@@ -69,6 +69,7 @@ set(TEST_SOURCES
     boolop-attr-test
     spot-ink-test
     ink-model-test
+    export-window-test
     ai-native-reader-test
     ai-native-import-test
     ai-native-writer-gradient-test

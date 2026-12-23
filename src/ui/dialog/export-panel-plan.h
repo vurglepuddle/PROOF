@@ -66,7 +66,8 @@ inline std::vector<Item> items(Input const &in)
 
 inline std::vector<File> files(std::vector<Item> const &items, std::vector<Format> const &formats,
                                Mode mode, std::string const &folder, std::string const &name,
-                               std::function<bool(std::string const &)> const &exists)
+                               std::function<bool(std::string const &)> const &exists,
+                               bool literal_suffix = false)
 {
     std::vector<File> out;
     std::set<std::string> used;
@@ -85,16 +86,25 @@ inline std::vector<File> files(std::vector<Item> const &items, std::vector<Forma
         }
         for (auto const &item : row_items) {
             auto label = safe_page_filename(item.label);
+            if (literal_suffix && label.empty()) label = safe_page_filename(item.hint_id);
             if (label.empty()) label = "_";
             auto base = safe_page_filename(name);
             if (base.empty()) base = label;
             else if (row_items.size() > 1) base += "-" + label;
-            auto suffix = format.suffix;
-            for (std::size_t pos = 0; format.raster && (pos = suffix.find("{dpi}", pos)) != std::string::npos;) {
-                auto dpi = std::to_string(static_cast<int>(format.dpi)); suffix.replace(pos, 5, dpi); pos += dpi.size();
+            if (literal_suffix) {
+                base += format.suffix;
+                // The suffix can turn a legal stem into a reserved device name.
+                if (safe_page_filename(base + format.extension) != base + format.extension)
+                    base.insert(0, "_");
+            } else {
+                // Old panel only, until it is retired.
+                auto suffix = format.suffix;
+                for (std::size_t pos = 0; format.raster && (pos = suffix.find("{dpi}", pos)) != std::string::npos;) {
+                    auto dpi = std::to_string(static_cast<int>(format.dpi)); suffix.replace(pos, 5, dpi); pos += dpi.size();
+                }
+                suffix = safe_page_filename(suffix);
+                if (!suffix.empty()) base += "-" + suffix;
             }
-            suffix = safe_page_filename(suffix);
-            if (!suffix.empty()) base += "-" + suffix;
             auto leaf = base + format.extension;
             for (unsigned n = 2; !used.insert(Glib::ustring(leaf).casefold().raw()).second; ++n)
                 leaf = base + "-" + std::to_string(n) + format.extension;

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef INKSCAPE_UI_DIALOG_EXPORT_FILE_H
+#define INKSCAPE_UI_DIALOG_EXPORT_FILE_H
+
+#include <memory>
+#include <optional>
+#include "export-panel-plan.h"
+#include "extension/export-report.h"
+
+class SPDocument;
+class SPPage;
+namespace Inkscape::Extension { class Output; }
+namespace Inkscape::Colors { class Color; }
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+enum class SizeKind { Scale, Width, Height, Dpi };
+struct Size {
+    SizeKind kind = SizeKind::Scale;
+    double value = 1;
+};
+struct Row {
+    Format format;
+    Size size;
+};
+struct Pixels {
+    int width, height;
+    double dpi;
+};
+struct PlannedFile {
+    File file;
+    std::string extension;
+    std::optional<Pixels> pixels; // Empty for original-size vector files.
+    std::size_t pages;
+};
+enum class State { Ready, NothingTicked, NoSelection, NoFormats, MissingFolder, InvalidName, InvalidSize };
+struct Plan {
+    State state;
+    std::vector<PlannedFile> outputs;
+    std::size_t replacements = 0;
+};
+
+// Item rectangles are in CSS pixels. No desktop, selection or mutable extension
+// state is needed to recalculate a file list.
+double one_x_dpi(SPDocument const &doc);
+std::optional<Row> next_size(std::vector<Row> const &rows, Format format);
+Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
+                std::string const &folder, std::string const &name);
+
+enum class Outcome { Written, Failed, Cancelled };
+struct Result {
+    Outcome outcome;
+    std::string reason;
+    Extension::ExportReport report;
+};
+struct Summary {
+    std::size_t written = 0, cancelled = 0;
+    std::vector<std::size_t> failed; // Indices into the frozen plan for Retry failed.
+};
+Summary summarize(std::vector<Result> const &results);
+
+// The caller resolves missing links once before freezing the plan and prompts
+// for replacements once. A new conflict after that decision is never approved.
+Result write_file(SPDocument &source, PlannedFile const &output, Extension::Output &extension,
+                  Colors::Color const &background, Extension::MissingLinkAction links,
+                  bool replace, std::function<bool(float)> const &progress = {});
+
+// Operates on the export copy. Pages must belong to that copy.
+std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item);
+void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
+                    std::vector<SPPage const *> const &pages);
+std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item);
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning
+#endif

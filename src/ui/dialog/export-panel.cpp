@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "export-panel.h"
 #include "export-panel-plan.h"
+#include "export-file.h"
 #include "export.h"
 #include "export-batch.h"
 #include "link-missing.h"
@@ -357,9 +358,8 @@ struct ExportPanel::Impl {
                     if (!std::isfinite(w) || !std::isfinite(h) || w < 1 || h < 1 || w > 2147483647 || h > 2147483647) throw std::runtime_error("The pixel size is out of range.");
                     ok = Export::exportRaster(file.item.area, static_cast<unsigned long>(w), static_cast<unsigned long>(h), spec.dpi, background.get_current_color(), file.filename, true, progress_callback, this, ext, selected.empty() ? nullptr : &selected);
                 } else {
-                    auto copy = doc->copy(); std::vector<SPPage const *> pages;
-                    for (auto const &id : file.item.pages) { auto *p = cast<SPPage>(copy->getObjectById(id)); if (!p) throw std::runtime_error("An export page is no longer available."); pages.push_back(p); }
-                    if (pages.empty()) { auto &pm = copy->getPageManager(); pm.disablePages(); copy->fitToRect(file.item.area, false); pm.enablePages(); pages.push_back(pm.getFirstPage()); }
+                    auto copy = doc->copy();
+                    auto pages = P::export_pages(*copy, file.item);
                     ok = Export::exportVector(ext, copy.get(), file.filename, true, selected, pages, links);
                 }
                 if (!ok && !stopped) failure(_("Export failed."));

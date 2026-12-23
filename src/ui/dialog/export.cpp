@@ -16,6 +16,7 @@
  */
 
 #include "export.h"
+#include "export-file.h"
 
 #include <glibmm/convert.h>
 #include <glibmm/fileutils.h>
@@ -30,10 +31,8 @@
 #include "inkscape.h"
 #include "io/resource.h"
 #include "io/sys.h"            // for sanitizeString, file_test
-#include "object/object-set.h" // for ObjectSet
+#include "object/sp-item.h"
 #include "object/sp-page.h"    // for SPPage
-#include "object/sp-root.h"    // for SPRoot
-#include "object/weakptr.h"    // for SPWeakPtr
 #include "preferences.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog/export-panel.h"
@@ -302,88 +301,8 @@ bool Export::exportVector(
         links = preset_links ? *preset_links : resolveMissingLinksForSave(desktop, copy_doc);
         if (links == Inkscape::Extension::MissingLinkAction::Cancel) return false;
     }
-    copy_doc->ensureUpToDate();
-
-    std::vector<SPItem const *> objects;
-    for (auto const &id : selected_ids) {
-        if (auto *item = cast<SPItem>(copy_doc->getObjectById(id))) objects.push_back(item);
-    }
-    std::set<std::string> obj_ids;
-    std::set<std::string> page_ids;
-    for (auto page : pages) {
-        if (auto _id = page->getId()) {
-            page_ids.insert(std::string(_id));
-        }
-        // If page then our item set is limited to the overlapping items
-        auto page_items = page->getOverlappingItems(true, true);
-
-        if (items.empty()) {
-            // Items is page_items, remove all items not in this page.
-            objects.insert(objects.end(), page_items.begin(), page_items.end());
-        } else {
-            for (auto &item : page_items) {
-                item->getIds(obj_ids);
-            }
-        }
-    }
-
-    // Delete any pages not specified, delete all pages if none specified
-    auto &pm = copy_doc->getPageManager();
-
-    // Make weak pointers to pages, since deletePage() can delete more than just the requested page.
-    std::vector<SPWeakPtr<SPPage>> copy_pages;
-    copy_pages.reserve(pm.getPageCount());
-    for (auto *page : pm.getPages()) {
-        copy_pages.emplace_back(page);
-    }
-
-    // We refuse to delete anything if everything would be deleted.
-    for (auto &page : copy_pages) {
-        if (page) {
-            auto _id = page->getId();
-            if (_id && page_ids.find(_id) == page_ids.end()) {
-                pm.deletePage(page.get(), false);
-            }
-        }
-    }
-
-    // Page export ALWAYS restricts, even if nothing would be on the page.
-    if (!items.empty() || !objects.empty() || !pages.empty()) {
-        std::vector<SPObject *> objects_to_export;
-        Inkscape::ObjectSet object_set(copy_doc);
-        for (auto &object : objects) {
-            auto _id = object->getId();
-            if (!_id || (!obj_ids.empty() && obj_ids.find(_id) == obj_ids.end())) {
-                // This item is off the page so can be ignored for export
-                continue;
-            }
-
-            SPObject *obj = copy_doc->getObjectById(_id);
-            if (!obj) {
-                Glib::ustring error = g_strdup_printf(_("Could not export to filename <b>%s</b>. (missing object)\n"), safeFile.c_str());
-
-                desktop->messageStack()->flash(Inkscape::ERROR_MESSAGE, error.c_str());
-                sp_ui_error_dialog(error.c_str());
-
-                return false;
-            }
-            copy_doc->ensureUpToDate();
-
-            object_set.add(obj, true);
-            objects_to_export.push_back(obj);
-        }
-
-        copy_doc->getRoot()->cropToObjects(objects_to_export);
-
-        if (pages.empty()) {
-            object_set.fitCanvas(false, true);
-        }
-    }
-
-    // Remove all unused definitions
-    copy_doc->vacuumDocument();
-
     try {
+        ExportPlanning::prepare_vector(copy_doc, selected_ids, pages);
         extension->save(copy_doc, path.c_str(), false, links);
     } catch (Inkscape::Extension::Output::save_failed &e) {
         Glib::ustring safeFile = Inkscape::IO::sanitizeString(path.c_str());
