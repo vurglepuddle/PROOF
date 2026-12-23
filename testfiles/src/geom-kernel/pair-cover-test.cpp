@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "geom-kernel/strict-pair.h"
+#include "geom-kernel/stretches.h"
+#include "fixtures.h"
+#include "reference.h"
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <numbers>
+
+using namespace Proof::GK;
+namespace F=GKTest::Fixtures;
+namespace {
+constexpr double eps=0x1p-24;
+InputSet paths(std::vector<Subpath> v,Geom::Affine m={}) { return {{{std::move(v),m,FillRule::NonZero,true,1}}}; }
+Subpath line(double x,double y,double a,double b) { return F::polygon({{x,y},{a,b}},false); }
+using Clock=std::chrono::steady_clock;
+double elapsed(Clock::time_point t) { return std::chrono::duration<double>(Clock::now()-t).count(); }
+}
+
+TEST(GKCover, Exits)
+{
+    CancelToken c;
+    Work w({},c);
+    auto run=[&](Subpath a,Subpath b) {
+        auto p=make_pieces(paths({a,b}),eps,w);
+        EXPECT_TRUE(p);
+        auto out=pair_cover(*p.value,w);
+        EXPECT_TRUE(out) << out.detail;
+        return std::move(*out.value);
+    };
+    auto unit=line(0,0,1,0);
+    auto q=run(unit,line(.5,-1,.5,1));
+    ASSERT_EQ(q.leaves.size(),1u);
+    auto x=std::get<Cross>(q.leaves[0].witness);
+    EXPECT_EQ(x.sign,1);
+    EXPECT_LE(x.residual,eps/64);
+    q=run(unit,line(1,0,1,1)); // coincident coordinates do not declare a Joint
+    EXPECT_TRUE(std::holds_alternative<Cross>(q.leaves.at(0).witness));
+    q=run(line(0,0,1,0),line(0,-.01,1,.01));
+    EXPECT_GT(q.leaves.size(),1u);
+    for (auto const &r:q.leaves) EXPECT_FALSE(std::holds_alternative<Cross>(r.witness));
+    q=run(line(0,0,2,2),line(0,1,2,3));
+    EXPECT_TRUE(std::holds_alternative<Apart>(q.leaves.at(0).witness));
+    q=run(line(0,0,0,0),line(0,0,eps/2,0));
+    EXPECT_TRUE(std::get<Match>(q.leaves.at(0).witness).ambiguous);
+    for (double k:{0.,.125,.5,1.}) {
+        auto quad=Subpath{{0,k*eps},{{{1,k*eps},Point(0,k*eps)}},false,{}};
+        q=run(unit,quad);
+        if (k>.5) {
+            EXPECT_EQ(q.index.culls.size(),1u);
+            continue;
+        }
+        ASSERT_EQ(q.leaves.size(),1u);
+        EXPECT_EQ(std::get<Match>(q.leaves[0].witness).kind,Pairing::Projection);
+    }
+    q=run(unit,line(1,0,0,0));
+    auto m=std::get<Match>(q.leaves[0].witness);
+    EXPECT_EQ(m.kind,Pairing::Affine); EXPECT_TRUE(m.reverse);
+    q=run(unit,line(.5,0,1.5,0));
+    m=std::get<Match>(q.leaves[0].witness);
+    EXPECT_EQ(m.kind,Pairing::Projection);
+    EXPECT_EQ(m.a.a,.5); EXPECT_EQ(m.b.b,.5);
+    auto a=F::circle(0,0,1); a.commands.resize(1); a.closed=false;
+    q=run(a,a);
+    EXPECT_EQ(std::get<Match>(q.leaves.at(0).witness).kind,Pairing::Angle);
+}
+
+TEST(GKCover, StrictHasNoProximityExits)
+{
+    CancelToken c;
+    Work w({},c);
+    for (auto path:{F::rectangle(0,0,1,1),F::circle(0,0,1),F::polygon({{0,0},{1,0},{1,1}},false)}) {
+        auto p=make_pieces(paths({path}),eps,w);
+        ASSERT_TRUE(p);
+        auto q=pair_cover(*p.value,w);
+        ASSERT_TRUE(q) << q.detail;
+        auto strict=strict_pairs(*p.value,w);
+        ASSERT_TRUE(strict) << strict.detail;
+        for (auto const &r:strict.value->leaves)
+            EXPECT_TRUE(std::holds_alternative<Joint>(r.witness) || r.distances.lo>0);
+    }
+    auto unit=line(0,0,1,0);
+    auto p=make_pieces(paths({unit,line(0,eps/8,1,eps/8)}),eps,w);
+    auto q=strict_pairs(*p.value,w);
+    ASSERT_TRUE(q);
+    EXPECT_EQ(q.value->index.culls.size(),1u);
+    for (auto b:{unit,line(1,0,1,1),line(.5,-1,.5,1),line(.2,0,.2,0)}) {
+        auto x=make_pieces(paths({unit,b}),eps,w);
+        auto fail=strict_pairs(*x.value,w);
+        EXPECT_FALSE(fail); EXPECT_FALSE(fail.value);
+    }
+    auto small=make_pieces(paths({line(0,0,1e-4,0),
+        {{0,0},{{{1e-4,9e-10},Point(5e-5,-5e-11)}},false,{}}}),eps,w);
+    EXPECT_FALSE(strict_pairs(*small.value,w));
+    Limits l; l.pairs=2;
+    Work low(l,c);
+    EXPECT_EQ(pair_cover(*p.value,low).status,Status::LimitExceeded);
+    c.cancel();
+    EXPECT_EQ(strict_pairs(*p.value,w).status,Status::Cancelled);
+}
+
+TEST(GKCover, Hairpin)
+{
+    CancelToken c;
+    for (double deg:{0.,37.}) for (bool split:{false,true}) {
+        Work w({},c);
+        double a=deg*std::numbers::pi/180;
+        auto path=F::cubic({0,0},{1e-8/3,100},{2e-8/3,100},{1e-8,0});
+        auto p=make_pieces(paths({path},Geom::Affine(cos(a),sin(a),-sin(a),cos(a),0,0)),eps,w);
+        ASSERT_TRUE(p);
+        if (!split) p.value->initial={*restrict_piece(*p.value,{0},w).value};
+        auto q=pair_cover(*p.value,w);
+        ASSERT_TRUE(q) << q.detail;
+        int weak=0,near=0,all=0,marked=0;
+        for (auto d:q.value->index.diagonal) {
+            weak+=d.axis && d.proof==Projection::Strict;
+            all+=!d.axis;
+        }
+        for (auto const &r:q.value->leaves) {
+            near+=std::holds_alternative<Match>(r.witness);
+            auto [x,y]=r.box;
+            if (x.a<=.25 && .25<=x.b && y.a<=.75 && .75<=y.b) {
+                ++marked;
+                EXPECT_TRUE(std::holds_alternative<Match>(r.witness));
+            }
+        }
+        if (split) EXPECT_GT(marked,0);
+        if (weak) {
+            for (auto const &d:q.value->index.diagonal) {
+                if (d.axis && d.proof==Projection::Strict) {
+                    EXPECT_FALSE(find_axis(restrict_piece(*p.value,d.range,w).value->directions,Projection::HalfLength));
+                }
+            }
+        }
+        if (!split && !deg) EXPECT_EQ(weak,1);
+        auto s=strict_pairs(*p.value,w);
+        auto runs=contacts(*p.value,*q.value,w);
+        ASSERT_TRUE(runs) << runs.detail;
+        unsigned unresolved=0,shorts=0;
+        for (auto const &r:runs.value->stretches) {
+            unresolved+=r.needs_disk;
+            shorts+=r.short_pair;
+        }
+        std::cout<<"hairpin angle="<<deg<<" knots="<<split<<" initial="<<p.value->initial.size()
+                 <<" diag="<<q.value->index.diagonal.size()<<" strictOnly="<<weak<<" tiny="<<all
+                 <<" leaves="<<q.value->leaves.size()<<" near="<<near<<" marked="<<marked
+                 <<" runs="<<runs.value->stretches.size()<<" disk="<<unresolved<<" short="<<shorts
+                 <<" strictPass="<<bool(s)<<" "<<s.detail<<'\n';
+    }
+}
+
+TEST(GKCost, Ledger)
+{
+    CancelToken c;
+    Limits l;
+    l.pairs=3'000'000;
+    for (bool fast:{false,true}) {
+        Work w(l,c);
+        auto start=Clock::now();
+        for (unsigned i=0;i<l.pairs;++i) {
+            bool ok=fast?(w.running() && w.tick<Cost::Pair>()):(w.poll() && w.charge(Cost::Pair));
+            if (!ok) FAIL();
+        }
+        std::cout<<"measure ledger fast="<<fast<<" seconds="<<elapsed(start)<<'\n';
+        EXPECT_FALSE(w.tick<Cost::Pair>());
+        EXPECT_EQ(w.counts().pairs,l.pairs);
+        EXPECT_EQ(w.charge(Cost::Pair).status,Status::LimitExceeded);
+    }
+    Work w(l,c);
+    c.cancel();
+    EXPECT_FALSE(w.tick<Cost::Interval>());
+    EXPECT_EQ(w.counts().intervals,0u);
+}
+
+TEST(GKCost, Layouts)
+{
+    if (!std::getenv("GK_LAYOUTS")) GTEST_SKIP() << "Run the separate GK_LAYOUTS measurement";
+    CancelToken c;
+    for (bool dense:{false,true}) {
+        std::vector<Subpath> v;
+        for (int i=0;i<300;++i) {
+            double step=dense?5.:230.;
+            Subpath s{};
+            s.closed=true;
+            for (int j=0;j<100;++j) {
+                double a=j*(2*std::numbers::pi/100);
+                Point q{(i%20)*step+100*cos(a),(i/20)*step+100*sin(a)};
+                if (!j) s.start=q;
+                else s.commands.push_back({q});
+            }
+            v.push_back(std::move(s));
+        }
+        Work w({},c);
+        auto inputs=paths(std::move(v));
+        auto t=Clock::now();
+        auto p=make_pieces(inputs,eps,w);
+        ASSERT_TRUE(p); ASSERT_EQ(p.value->segments.size(),30000u);
+        auto extraction=elapsed(t);
+        auto plan=pair_cover(*p.value,w);
+        auto duration=elapsed(t);
+        auto counts=w.counts();
+        int weak=0;
+        if (plan) for (auto const &d:plan.value->index.diagonal) weak+=d.axis && d.proof==Projection::Strict;
+        std::cout<<"measure dense="<<dense<<" extraction="<<extraction<<" seconds="<<duration
+                 <<" pairs="<<counts.pairs<<" candidates="<<counts.candidates<<" bytes="<<counts.bytes
+                 <<" weak="<<weak<<" leaves="<<(plan?plan.value->leaves.size():0)
+                 <<" ok="<<bool(plan)<<" "<<plan.detail<<'\n';
+        ASSERT_TRUE(plan);
+        auto runs=contacts(*p.value,*plan.value,w);
+        auto final=elapsed(t);
+        std::cout<<"measure 1c dense="<<dense<<" seconds="<<final<<" bytes="<<w.counts().bytes
+                 <<" pairs="<<w.counts().pairs<<" ok="<<bool(runs)<<" "<<runs.detail<<std::endl;
+        EXPECT_TRUE(runs);
+    }
+}

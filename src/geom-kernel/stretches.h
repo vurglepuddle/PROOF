@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef PROOF_GK_STRETCHES_H
+#define PROOF_GK_STRETCHES_H
+#include "gaps.h"
+
+namespace Proof::GK {
+enum class Contact { End, Crossing, Touch, Bundle, Distinct, TwoRoots };
+struct Stretch {
+    Relation map;
+    size_t begin,end; // half-open origin list in Contacts::near
+    Fork entry,exit;
+    Contact contact=Contact::Bundle;
+    bool short_pair=false,ambiguous=false,needs_disk=false;
+    Gap gap;
+};
+// Keep the cover alive. Joint and Cross entries are indices, not a second
+// mutable copy of their evidence. All replacements are conditional until
+// rechecked on emitted geometry. A failed order check restores the bundle.
+struct Contacts {
+    std::vector<size_t> joint,cross,near;
+    std::vector<Stretch> stretches;
+};
+Result<Contacts> contacts(Pieces const &,Cover const &,Work &);
+}
+#endif

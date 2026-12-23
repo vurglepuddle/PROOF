@@ -29,7 +29,7 @@ void order_boxes(Pieces const &p,PairPlan &plan,Work &w)
     std::vector<Key> keys(n),temp(n);
     IPoint box=p.initial[0].bounds.box;
     for (auto const &part:p.initial) {
-        take(w.poll());
+        poll(w);
         auto b=part.bounds.box;
         if (!b.x.finite() || !b.y.finite() || abs(b.x).hi>0x1p20 || abs(b.y).hi>0x1p20)
             fail(Status::InvalidInput,"index box");
@@ -41,22 +41,22 @@ void order_boxes(Pieces const &p,PairPlan &plan,Work &w)
         return spread(static_cast<uint32_t>(std::clamp(t,0.,1.)*UINT32_MAX));
     };
     for (size_t i=0;i<n;++i) {
-        take(w.poll());
+        poll(w);
         auto b=p.initial[i].bounds.box;
         keys[i]={rank(b.x,box.x) | (rank(b.y,box.y)<<1),i};
     }
     for (unsigned shift=0;shift<64;shift+=8) {
         auto byte=[&](Key key) { return (key.code>>shift)&255; };
         size_t offsets[256]={};
-        for (auto k:keys) { take(w.poll()); ++offsets[byte(k)]; }
+        for (auto k:keys) { poll(w); ++offsets[byte(k)]; }
         size_t sum=0;
         for (auto &v:offsets) { auto count=v; v=sum; sum+=count; }
-        for (auto k:keys) { take(w.poll()); temp[offsets[byte(k)]++]=k; }
+        for (auto k:keys) { poll(w); temp[offsets[byte(k)]++]=k; }
         keys.swap(temp);
     }
     take(w.reserve(n,sizeof(size_t)));
     plan.order.reserve(n);
-    for (auto k:keys) { take(w.poll()); plan.order.push_back(k.index); }
+    for (auto k:keys) { poll(w); plan.order.push_back(k.index); }
 }
 
 struct Builder {
@@ -64,9 +64,10 @@ struct Builder {
     Work &w;
     PairPlan plan;
     std::vector<Range> stack;
+    double strict_stop; // zero for the proximity pass
     size_t build(size_t a,size_t b)
     {
-        take(w.poll());
+        poll(w);
         size_t id=plan.nodes.size();
         auto box=pieces.initial[plan.order[a]].bounds.box;
         plan.nodes.push_back({box,a,b});
@@ -89,18 +90,27 @@ struct Builder {
         take(w.queue(plan.pending.size()+queued+1));
         append(stack,source.range,w);
         while (!stack.empty()) {
-            take(w.charge(Cost::Pair));
+            step<Cost::Pair>(w);
             auto r=stack.back();
             stack.pop_back();
             auto p=r.depth==source.range.depth?source:take(restrict_piece(pieces,r,w));
+            if (auto d=find_axis(p.directions,Projection::HalfLength)) {
+                append(plan.diagonal,Diagonal{r,d,0,Projection::HalfLength},w);
+                continue;
+            }
             if (auto d=find_axis(p.directions,Projection::Strict)) {
                 append(plan.diagonal,Diagonal{r,d},w);
                 continue;
             }
-            auto u=take(distance_bounds(p.bounds,p.bounds)).hi;
-            if (u<=pieces.eps) {
-                append(plan.diagonal,Diagonal{r,{},u},w);
-                continue;
+            if (strict_stop) {
+                if (p.point || p.bounds.radius<=strict_stop)
+                    fail(Status::NumericalFailure,"unresolved strict diagonal");
+            } else {
+                auto u=take(distance_bounds(p.bounds,p.bounds)).hi;
+                if (u<=pieces.eps) {
+                    append(plan.diagonal,Diagonal{r,{},u},w);
+                    continue;
+                }
             }
             auto halves=take(bisect(r,w));
             pending(halves[0],halves[1],queued+stack.size()+2);
@@ -110,7 +120,7 @@ struct Builder {
     }
     void visit(size_t i,size_t j,size_t queued)
     {
-        take(w.charge(Cost::Candidate));
+        step<Cost::Candidate>(w);
         take(w.queue(plan.pending.size()+queued+1));
         auto const &a=plan.nodes[i],&b=plan.nodes[j];
         if (i==j) {
@@ -121,7 +131,7 @@ struct Builder {
             return;
         }
         auto gap=box_gap(a.box,b.box);
-        if (gap>pieces.eps*.5) {
+        if (gap>(strict_stop?0:pieces.eps*.5)) {
             append(plan.culls,IndexCull{i,j,gap},w);
         } else if (a.leaf() && b.leaf()) {
             pending(pieces.initial[plan.order[a.begin]].range,pieces.initial[plan.order[b.begin]].range,queued);
@@ -136,23 +146,25 @@ struct Builder {
 };
 }
 
-Result<PairPlan> plan_pairs(Pieces const &p,Work &w)
+static Result<PairPlan> index_pairs(Pieces const &p,Work &w,bool strict)
 {
     return checked([&] {
         take(numeric_environment());
-        take(w.poll());
+        poll(w);
         if (!std::isfinite(p.eps) || p.eps<take(numeric_floor(p.magnitude)))
             fail(Status::InvalidInput,"index epsilon");
         size_t n=p.initial.size();
         if (!n) return PairPlan{};
-        Builder b{p,w,{},{}};
+        Builder b{p,w,{},{},strict?take(numeric_floor(p.magnitude))/512:0};
         order_boxes(p,b.plan,w);
         take(w.reserve(n,2*sizeof(BoxNode)));
         b.plan.nodes.reserve(2*n-1);
         b.build(0,n);
         b.visit(0,0,0);
-        take(w.poll());
+        poll(w);
         return std::move(b.plan);
     });
 }
+Result<PairPlan> plan_pairs(Pieces const &p,Work &w) { return index_pairs(p,w,false); }
+Result<PairPlan> Detail::strict_index(Pieces const &p,Work &w) { return index_pairs(p,w,true); }
 } // namespace Proof::GK

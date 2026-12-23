@@ -18,6 +18,12 @@ template<class T> T take(Result<T> r)
     return std::move(*r.value);
 }
 
+template<Cost kind> void step(Work &w)
+{
+    if (!w.tick<kind>()) take(w.charge(kind));
+}
+inline void poll(Work &w) { if (!w.running()) take(w.poll()); }
+
 template<class F> auto checked(F f) -> Result<decltype(f())>
 {
     using R=Result<decltype(f())>;

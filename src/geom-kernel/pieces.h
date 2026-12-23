@@ -15,6 +15,9 @@ struct Segment {
     std::array<IPoint,3> first{};
     std::optional<DecodedArc> arc;
     bool point=false;
+    std::optional<size_t> next; // Only a declared consecutive, bit-identical source join.
+    std::optional<size_t> previous;
+    bool path_start=false,path_end=false;
 };
 struct Range {
     size_t segment;
@@ -38,6 +41,7 @@ struct Pieces {
 };
 // Borrow the source for each restriction. Never subdivide a rounded child.
 Result<Piece> restrict_piece(Pieces const &,Range,Work &);
+Result<IPoint> evaluate(Pieces const &,size_t segment,double t,Work &);
 Result<std::array<Range,2>> bisect(Range,Work &);
 Result<Pieces> make_pieces(InputSet const &,double eps,Work &);
 

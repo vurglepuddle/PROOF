@@ -3,6 +3,7 @@
 #include "api.h"
 #include "checked.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numeric>
 
@@ -104,7 +105,7 @@ void conic(Piece &p,Segment const &s)
 
 Piece restrict_source(Segment const &s,Range range,Work &w)
 {
-    take(w.charge(Cost::Interval));
+    step<Cost::Interval>(w);
     take(w.depth(range.depth));
     Piece p{};
     p.range=range;
@@ -144,7 +145,7 @@ void initial(Pieces &out,Range range,Work &w)
 
 void add(Pieces &out,SourceRef ref,Point start,Command const &cmd,Geom::Affine const &m,Work &w)
 {
-    take(w.charge(Cost::Interval));
+    step<Cost::Interval>(w);
     Segment s{};
     s.source=ref;
     std::array<Point,4> v{start};
@@ -194,6 +195,24 @@ Result<Piece> restrict_piece(Pieces const &p,Range r,Work &w)
     });
 }
 
+Result<IPoint> evaluate(Pieces const &p,size_t id,double t,Work &w)
+{
+    return checked([&] {
+        take(numeric_environment());
+        step<Cost::Interval>(w);
+        if (id>=p.segments.size() || !(t>=0 && t<=1)) fail(Status::InvalidInput,"point parameter");
+        auto const &s=p.segments[id];
+        if (t==0 || s.point) return s.controls[0];
+        if (t==1) return s.controls[s.degree];
+        if (s.arc) return take(point_at(*s.arc,t));
+        auto q=s.controls;
+        for (unsigned n=s.degree;n;--n) for (unsigned i=0;i<n;++i)
+            q[i]={mix(q[i].x,q[i+1].x,t),mix(q[i].y,q[i+1].y,t)};
+        require_finite(q[0]);
+        return q[0];
+    });
+}
+
 Result<std::array<Range,2>> bisect(Range r,Work &w)
 {
     return checked([&] {
@@ -216,22 +235,49 @@ Result<Pieces> make_pieces(InputSet const &input,double eps,Work &w)
         out.eps=eps;
         for (size_t i=0;i<input.operands.size();++i) {
             auto const &op=input.operands[i];
-            take(w.poll());
+            poll(w);
             for (size_t j=0;j<op.paths.size();++j) {
                 auto const &path=op.paths[j];
                 Point start=path.start;
+                auto first=out.segments.size();
+                auto identical=[](Point a,Point b) {
+                    for (int k:{0,1}) if (std::bit_cast<uint64_t>(a[k])!=std::bit_cast<uint64_t>(b[k])) return false;
+                    return true;
+                };
+                auto emit=[&](SourceRef ref,Command const &cmd) {
+                    auto id=out.segments.size();
+                    add(out,ref,start,cmd,op.to_kernel,w);
+                    if (id!=out.segments.size() && id>first) {
+                        auto const &prev=out.segments[id-1].source;
+                        if (identical(start,path.commands[prev.segment].end)) out.segments[id-1].next=id;
+                    }
+                };
                 include(out,take(page_point(start,op.to_kernel)));
                 for (size_t k=0;k<path.commands.size();++k) {
                     auto const &cmd=path.commands[k];
-                    add(out,{i,j,k,op.tag},start,cmd,op.to_kernel,w);
+                    emit({i,j,k,op.tag},cmd);
                     start=cmd.end;
                 }
                 if ((!op.cutter || path.closed) && !same(start,path.start)) {
                     SourceRef ref{i,j,path.commands.size(),op.tag};
                     ref.kind=SourceKind::ImplicitClose;
-                    add(out,ref,start,{path.start},op.to_kernel,w);
+                    emit(ref,{path.start});
                 }
-                take(w.poll());
+                if ((!op.cutter || path.closed) && first<out.segments.size()) {
+                    auto const &f=out.segments[first].source;
+                    auto const &last=out.segments.back().source;
+                    auto from=f.segment?path.commands[f.segment-1].end:path.start;
+                    auto to=last.kind==SourceKind::ImplicitClose?path.start:path.commands[last.segment].end;
+                    if (identical(from,to)) out.segments.back().next=first;
+                } else if (first<out.segments.size()) {
+                    out.segments[first].path_start=true;
+                    out.segments.back().path_end=true;
+                }
+                for (size_t id=first;id<out.segments.size();++id) {
+                    poll(w);
+                    if (auto n=out.segments[id].next) out.segments[*n].previous=id;
+                }
+                poll(w);
             }
         }
         if (eps<take(numeric_floor(out.magnitude))) fail(Status::Unsupported,"recheck generated magnitude floor");

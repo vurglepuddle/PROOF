@@ -15,8 +15,9 @@ struct IndexCull { size_t first,second; double gap; }; // node product strictly 
 struct PendingPair { Range first,second; };
 struct Diagonal {
     Range range;
-    std::optional<Point> axis; // strict projection if present, otherwise AllPairs
+    std::optional<Point> axis; // no axis means AllPairs
     double upper=0;             // used only for AllPairs
+    Projection proof=Projection::Strict; // only HalfLength supplies an arclength bound
 };
 // Each product also accounts for its transpose. Only pending needs the pair
 // cover. Self diagonals never exempt a distinct rectangle or an adjacent piece.
@@ -29,5 +30,8 @@ struct PairPlan {
     std::vector<PendingPair> pending;
 };
 Result<PairPlan> plan_pairs(Pieces const &,Work &);
+namespace Detail {
+Result<PairPlan> strict_index(Pieces const &,Work &);
+}
 }
 #endif

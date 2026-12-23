@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef PROOF_GK_PAIR_DETAIL_H
+#define PROOF_GK_PAIR_DETAIL_H
+#include "pair-cover.h"
+
+namespace Proof::GK::Detail {
+Point centre(IPoint);
+IPoint vector_box(Point);
+IPoint endpoint(Piece const &,bool end);
+std::optional<Point> common_axis(Piece const &,Piece const &,bool reverse,Projection);
+std::optional<bool> declared(Pieces const &,Range,Range);
+Interval distances(Piece const &,Piece const &);
+using LeafTest=bool (*)(Pieces const &,Piece const &,Piece const &,Terminal &,Work &);
+void tile(Pieces const &,PairPlan const &,std::vector<Terminal> &,double stop,LeafTest,Work &);
+}
+#endif

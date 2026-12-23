@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "gaps.h"
+#include "pair-detail.h"
+#include "checked.h"
+#include <algorithm>
+#include <numeric>
+
+namespace Proof::GK {
+namespace {
+using namespace Detail;
+struct Inconclusive {};
+void require(bool b) { if (!b) throw Inconclusive{}; }
+int sign(Interval i) { return i.positive()?1:i.negative()?-1:0; }
+double mid(Interval i) { return std::midpoint(i.lo,i.hi); }
+template<class T> T attempt(Result<T> r)
+{
+    if (!r && (r.status==Status::Unsupported || r.status==Status::NumericalFailure)) throw Inconclusive{};
+    return take(std::move(r));
+}
+Piece piece(Pieces const &p,Traversal r,Work &w)
+{
+    auto t=r.domain();
+    return attempt(restrict_piece(p,{r.segment,t.lo,t.hi},w));
+}
+IPoint unit(Point axis)
+{
+    auto d=vector_box(axis);
+    auto n=attempt(norm(d));
+    return {attempt(divide(d.x,n)),attempt(divide(d.y,n))};
+}
+IPoint point(Pieces const &p,Traversal r,double t,Work &w) { return take(evaluate(p,r.segment,t,w)); }
+std::optional<Traversal> sample(Pieces const &p,Traversal r,bool exit,bool &end,Work &w)
+{
+    bool forward=(r.from<r.to)==exit;
+    double a=exit?r.to:r.from,b=forward?1:0;
+    if (a==b) {
+        auto const &s=p.segments[r.segment];
+        auto next=forward?s.next:s.previous;
+        if (!next) {
+            end=forward?s.path_end:s.path_start;
+            return {};
+        }
+        r.segment=*next;
+        a=1-b;
+    }
+    auto q=point(p,r,a,w);
+    double low=a,high=b;
+    for (unsigned i=0;i<64;++i) {
+        double t=i?std::midpoint(low,high):b;
+        auto dist=take(norm(point(p,r,t,w)-q));
+        if (dist.lo>=p.eps*2 && dist.hi<=p.eps*4)
+            return Traversal{r.segment,exit?a:t,exit?t:a};
+        if (dist.lo>p.eps*2) high=t;
+        else if (!i || t==low) break;
+        else low=t;
+    }
+    return {};
+}
+
+struct Graph {
+    Pieces const &p;
+    Traversal a,b;
+    IPoint d;
+    Work &w;
+    Interval x(Traversal r,double t) const { return dot(point(p,r,t,w),d); }
+    Interval y(IPoint v) const { return cross(d,v); }
+    Interval span() const {
+        Interval range(std::max(x(a,a.from).hi,x(b,b.from).hi),std::min(x(a,a.to).lo,x(b,b.to).lo));
+        require(range.finite() && range.lo<range.hi);
+        return range;
+    }
+    Interval parameters(Traversal r,Interval x) const {
+        return invert(p,r,d,x,w);
+    }
+    // Inversion yields a closed parameter bracket. Keep the whole bracket
+    // for value and derivative bounds, never the nominal root alone.
+    Piece at(Traversal r,Interval x) const {
+        auto t=parameters(r,x);
+        require(t.lo<t.hi);
+        return attempt(restrict_piece(p,{r.segment,t.lo,t.hi},w));
+    }
+    Interval difference(Interval x) const {
+        auto u=at(a,x),v=at(b,x);
+        return y(v.bounds.box-u.bounds.box);
+    }
+    Interval slope(Interval x) const {
+        auto f=[&](Traversal r) {
+            auto v=at(r,x).first;
+            return attempt(divide(y(v),dot(d,v)));
+        };
+        return f(b)-f(a);
+    }
+    Interval second(Traversal r) const {
+        auto v=piece(p,r,w);
+        auto dx=dot(d,v.first);
+        // Reversal changes both numerator and cubic denominator signs.
+        require((r.from<r.to?dx:-dx).positive());
+        return attempt(divide(v.curvature_numerator,square(dx)*dx));
+    }
+    GapLink link(Interval bracket,double ceiling) const {
+        Interval x(mid(bracket));
+        auto t=mid(parameters(a,x)),u=mid(parameters(b,x));
+        double eta=take(norm(point(p,a,t,w)-point(p,b,u,w))).hi;
+        require(eta<=ceiling);
+        return {t,u,eta,bracket};
+    }
+};
+
+GapLink isolate(Graph const &g,Interval r,int side,bool left)
+{
+    double eps=g.p.eps;
+    for (unsigned i=0;i<64 && r.width()>eps/16;++i) {
+        take(g.w.charge(Cost::Root));
+        double m=mid(r);
+        bool improved=false;
+        for (double x:{m,std::midpoint(r.lo,m),std::midpoint(m,r.hi)}) {
+            int s=sign(g.difference(Interval(x)))*side;
+            if (!s || x==r.lo || x==r.hi) continue;
+            if ((s>0)==left) r.lo=x; else r.hi=x;
+            improved=true;
+            break;
+        }
+        require(improved);
+    }
+    require(r.width()<=eps/16 && sign(g.slope(r))*side==(left?-1:1));
+    return g.link(r,eps/16);
+}
+
+Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r,Work &w)
+{
+    require(l.side && l.side==r.side);
+    require(l.a.segment==m.a.segment && r.a.segment==m.a.segment &&
+            l.b.segment==m.b.segment && r.b.segment==m.b.segment);
+    Traversal a{m.a.segment,l.a.from,r.a.to},b{m.b.segment,l.b.from,r.b.to};
+    auto u=piece(p,a,w),v=piece(p,b,w);
+    auto axis=common_axis(u,v,b.from>b.to,Projection::HalfLength);
+    require(axis && a.from<a.to);
+    Graph g{p,a,b,unit(*axis),w};
+    auto X=g.span();
+    for (auto range:{m.a,m.b}) {
+        require(g.x(range,range.from).lo>=X.lo && g.x(range,range.to).hi<=X.hi);
+    }
+    int s=l.side;
+    require(sign(g.difference(Interval(X.lo)))==s && sign(g.difference(Interval(X.hi)))==s);
+    auto curvature=(g.second(b)-g.second(a))*Interval(s);
+    require(curvature.positive() && curvature.finite());
+    auto search=X;
+    for (unsigned i=0;i<48;++i) {
+        take(w.charge(Cost::Root));
+        double x=mid(search);
+        int slope=sign(g.slope(Interval(x)))*s;
+        if (slope==0 || x==search.lo || x==search.hi) break;
+        (slope<0?search.lo:search.hi)=x;
+    }
+    double x=mid(search);
+    require(x>X.lo && x<X.hi);
+    auto G=g.difference(Interval(x))*Interval(s),H=abs(g.slope(Interval(x)));
+    Interval minimum((G-H*Interval(X.width())).lo,G.hi);
+    require(minimum.finite());
+    Gap out;
+    out.axis=*axis; out.side=s; out.domain=X; out.minimum=minimum; out.curvature_lower=curvature.lo;
+    if (minimum.lo>p.eps/4) out.decision=Gap::Decision::Distinct;
+    else if (minimum.hi<-p.eps/4) {
+        out.links[0]=isolate(g,{X.lo,x},s,true);
+        out.links[1]=isolate(g,{x,X.hi},s,false);
+        out.decision=Gap::Decision::TwoRoots;
+    } else if (minimum.lo>=-p.eps/2 && minimum.hi<=p.eps/2) {
+        out.links[0]=g.link(Interval(x),p.eps/2);
+        out.decision=Gap::Decision::Touch;
+    }
+    return out;
+}
+}
+
+Result<Fork> probe_fork(Pieces const &p,Correspondence const &m,bool exit,Work &w)
+{
+    return checked([&] {
+        take(w.poll());
+        try {
+            bool ea=false,eb=false;
+            auto a=sample(p,m.a,exit,ea,w),b=sample(p,m.b,exit,eb,w);
+            Fork f;
+            f.path_end=ea || eb;
+            if (!a || !b) return f;
+            auto u=piece(p,*a,w),v=piece(p,*b,w);
+            auto d=common_axis(u,v,b->from>b->to,Projection::HalfLength);
+            require(d && a->from<a->to);
+            Graph g{p,*a,*b,unit(*d),w};
+            f.a=*a; f.b=*b; f.axis=*d; f.x=mid(g.span());
+            f.difference=g.difference(Interval(f.x));
+            f.side=sign(f.difference);
+            return f;
+        } catch (Inconclusive const &) { return Fork{}; }
+    });
+}
+
+Result<Gap> convex_gap(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r,Work &w)
+{
+    return checked([&] {
+        take(w.poll());
+        try { return classify(p,m,l,r,w); }
+        catch (Inconclusive const &) { return Gap{}; }
+    });
+}
+} // namespace Proof::GK

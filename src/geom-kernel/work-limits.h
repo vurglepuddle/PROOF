@@ -47,6 +47,22 @@ public:
     Work &operator=(Work const &) = delete;
 
     Result<bool> poll() const;
+    bool running() const noexcept { return !token.cancelled(); }
+    // One unit on hot paths. On failure no debit was made. Call charge
+    // once for the named failure (cancellation is sticky).
+    template<Cost kind> bool tick() noexcept {
+        static_assert(kind==Cost::Pair || kind==Cost::Candidate || kind==Cost::Interval);
+        if (!running()) return false;
+        auto debit=[](uint64_t &used,uint64_t limit) {
+            if (used>=limit) return false;
+            ++used;
+            return true;
+        };
+        if constexpr (kind==Cost::Pair) return debit(used.pairs,limits.pairs);
+        if constexpr (kind==Cost::Interval) return debit(used.intervals,limits.intervals);
+        if constexpr (kind==Cost::Candidate) return debit(used.candidates,limits.candidates);
+        return false;
+    }
     Result<bool> charge(Cost, uint64_t count = 1);
     Result<bool> reserve(uint64_t count, size_t element_size, bool output = false);
     Result<bool> depth(uint32_t level);
