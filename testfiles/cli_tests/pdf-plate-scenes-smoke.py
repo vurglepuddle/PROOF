@@ -33,7 +33,8 @@ from PIL import Image
 
 PROCESS = ('Cyan', 'Magenta', 'Yellow', 'Black')
 INKS = {'Gold': '0 .2 .6 .2', 'Teal': '.8 0 .4 0', 'All': '1 1 1 1'}  # All is Registration
-WAITING = {'S01': 'overprint on text', 'D10': 'overprint on text'}  # take a page out when it passes
+WAITING = {'S01': 'overprint on text', 'D10': 'overprint on text',
+           'S14': 'gradients in inks'}  # take a page out when it passes
 TEAL_BOX = dict(Cyan=100, Magenta=6, Yellow=41, Black=3)
 
 
@@ -180,6 +181,16 @@ def scenes():
            f'stroke="{ink("All")}"/>' + rect(160, 140, 60, 40, ink('Gold')),
            [(80, 80, every, 2), (240, 40, every, 2), (240, 80, {}, 2), (190, 160, dict(Gold=100), 2)])
 
+    gold = 'proof:ink="Gold" proof:ink-alternate="device-cmyk(0 .2 .6 .2)"'
+    first = f'<stop offset="0" stop-color="device-cmyk(0 .2 .6 .2)" {gold}/>'
+    last = (f'<stop offset="1" stop-color="{WHITE}" {gold} proof:ink-tint="0"/>', f'<stop offset="1" stop-color="{C}"/>')
+    ramps = ''.join(f'<linearGradient id="ramp{i}" gradientUnits="userSpaceOnUse" x1="{x}" y1="0" x2="{x + 150}" y2="0">'
+                    f'{first}{end}</linearGradient>' for i, (x, end) in enumerate(zip((20, 190), last)))
+    yield ('S14', 'gradients from a spot to paper and to cyan', ramps,
+           rect(20, 120, 150, 76, 'url(#ramp0)') + rect(190, 120, 150, 76, 'url(#ramp1)'),
+           [(57, 158, dict(Gold=75), 10), (95, 158, dict(Gold=50), 10), (132, 158, dict(Gold=25), 10),
+            (227, 158, dict(Gold=75, Cyan=25), 10), (265, 158, dict(Gold=50, Cyan=50), 10)])
+
 
 def document(defs, body):
     swatches = ''.join(
@@ -247,7 +258,7 @@ def main():
         for path in folder.glob('p(*).tif'):
             with Image.open(path) as im:
                 plates[path.stem[2:-1]] = im.convert('L')
-        spots = {name for name in INKS if name != 'All' and f'#{name}' in body}
+        spots = {name for name in INKS if name != 'All' and (f'#{name}' in body or f'"{name}"' in defs)}
         faults = []
         if set(plates) != spots | set(PROCESS):
             faults.append(f'plates {sorted(plates)}')
