@@ -19,6 +19,7 @@
 #include "object/sp-anchor.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
+#include "object/sp-gradient.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-marker.h"
@@ -162,6 +163,13 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     // Directly painted shapes, images and text must honour visibility just as
     // item_to_transparency_group does. Hidden native objects remain editable.
     if (item->isHidden()) return;
+    // Mask, marker and pattern definitions can enter outside the page tree.
+    if (is<SPShape>(item) && !_doc._path_inks.contains(item) && item->getAttribute("proof:overprint")) {
+        auto flags = Ink::PaintResolver::overprint(*item);
+        if (flags.fill || flags.stroke || !flags.unknown.empty()) {
+            _doc.report.add(get_id(item), _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);
+        }
+    }
     // Special exception, return without drawing anything when using LaTeX
     if (!_doc.get_text_enabled() && (is<SPText>(item) || is<SPFlowtext>(item))) {
         return;
@@ -281,7 +289,9 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                 child_item->getLinkedRecursive(links, SPObject::LinkedObjectNature::DEPENDENT);
 
                 // Try not creating groups for *every* shape if they don't need them.
-                if (!is<SPGroup>(child_item) && !mask_id && links.empty() && !style_needs_group(child_item->style)) {
+                // An isolated form around a flat swatch or clone would lose its backdrop.
+                if (_doc._direct.contains(child_item) ||
+                    (!is<SPGroup>(child_item) && !mask_id && links.empty() && !style_needs_group(child_item->style))) {
                     // Paint the child-shape directly
                     paint_item(child_item, child_item->transform, context_style);
 
@@ -318,7 +328,9 @@ void DrawContext::paint_item_clone(SPUse const *use, SPStyle const *context_styl
     for (auto &child_obj : use->children) {
         if (auto child_item = cast<SPItem>(&child_obj)) {
             // Consume the SPUse object as the context style
-            if (auto item_id = _doc.item_to_transparency_group(child_item, use->style)) {
+            if (_doc._direct.contains(child_item)) {
+                paint_item(child_item, child_item->transform * Geom::Translate(use->x.computed, use->y.computed), use->style);
+            } else if (auto item_id = _doc.item_to_transparency_group(child_item, use->style)) {
                 paint_group(*item_id, child_item->style, Geom::Translate(use->x.computed, use->y.computed));
             } else {
                 g_warning("Couldn't paint clone: '%s'", get_id(use).c_str());
@@ -359,6 +371,34 @@ void DrawContext::paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle cons
 void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style)
 {
     auto const style = shape->style;
+    auto const found = _doc._path_inks.find(shape);
+    auto const *ink = !_soft_mask && found != _doc._path_inks.end() ? &found->second : nullptr;
+    bool active = false;
+    auto operation = [&](bool stroke) {
+        if (_soft_mask) return;
+        auto const *paint = ink ? (stroke ? &ink->stroke : &ink->fill) : nullptr;
+        active = paint && paint->has_value();
+        if (active && (*paint)->source == Ink::SourceSpace::Separation) {
+            // get_paint can fall back to the preview when a tint transform fails.
+            auto swatch = cast<SPGradient>(stroke ? style->getStrokePaintServer() : style->getFillPaintServer());
+            auto name = swatch->getAttribute("proof:ink");
+            auto plate = _doc._plates.find(name);
+            if (plate == _doc._plates.end() || !plate->second.second) {
+                active = false;
+                _doc.report.add(get_id(shape), _("The ink could not be separated. Its preview colour was used without overprint."), Severity::Warning);
+            }
+        }
+        if (active && (*paint)->source == Ink::SourceSpace::DeviceCMYK) {
+            // The style reader can have assigned an ICC space since the declaration.
+            // Emit the original device numbers, without a colour conversion.
+            auto const &c = (*paint)->process;
+            capypdf::Color colour;
+            colour.set_cmyk(c[0], c[1], c[2], c[3]);
+            if (stroke) _ctx.set_stroke(colour);
+            else _ctx.set_nonstroke(colour);
+        }
+        _ctx.cmd_gs(_doc.overprint_state(active, ink ? ink->mode : 1));
+    };
 
     bool evenodd = style->fill_rule.computed == SP_WIND_RULE_EVENODD;
     for (auto layer : get_paint_layers(style, context_style)) {
@@ -379,6 +419,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_FILL:
+                operation(false);
                 // Fill only without stroke, either because it's only fill, or not in order
                 set_shape(shape);
 
@@ -389,6 +430,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_STROKE:
+                operation(true);
                 // Stroke only without fill, either because it's only stroke, or not in order
                 if (set_shape(shape)) {
                     _ctx.cmd_s();
@@ -397,6 +439,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_MARKERS:
+                if (active) _ctx.cmd_gs(_doc.overprint_state(false, 1));
                 // Markers can still be visible if no_stroke is true
                 for (auto [loc, marker, tr] : shape->get_markers()) {
                     // Isolate each marker render
@@ -457,11 +500,6 @@ ItemContext::ItemContext(Document &doc, SPItem const *item)
 bool ItemContext::is_valid() const
 {
     return !_item->isHidden();
-}
-
-ItemCacheKey ItemContext::cache_key() const
-{
-    return {get_document_id(_item->document), get_id(_item), "", ""};
 }
 
 void ItemContext::paint()

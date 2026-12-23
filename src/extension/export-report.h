@@ -3,9 +3,12 @@
 #define INKSCAPE_EXTENSION_EXPORT_REPORT_H
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include <glibmm/i18n.h>
+#include <glibmm/ustring.h>
 
 namespace Inkscape::Extension {
 
@@ -24,9 +27,10 @@ struct ExportReport {
 
     void add(std::string object, std::string reason, Severity severity)
     {
-        if (std::none_of(findings.begin(), findings.end(), [&](auto const &f) {
-                return f.object == object && f.reason == reason && f.severity == severity;
-            })) findings.push_back({std::move(object), std::move(reason), severity});
+        auto &group = _groups[{severity, reason}];
+        if (!group.objects.insert(object).second) return;
+        if (group.first.size() < 3) group.first.push_back(object);
+        findings.push_back({std::move(object), std::move(reason), severity});
     }
     void error(std::string object, std::string reason) { add(std::move(object), std::move(reason), Severity::Error); }
     void missing_link(std::string object, std::string const &path, MissingLinkAction action) {
@@ -37,20 +41,39 @@ struct ExportReport {
     {
         return std::any_of(findings.begin(), findings.end(), [](auto const &f) { return f.severity == Severity::Error; });
     }
-    std::string details() const
+    std::string details(bool full = false) const
     {
         std::string text;
         for (auto const &f : findings) {
+            std::string who = f.object;
+            if (!full) {
+                auto const &group = _groups.at({f.severity, f.reason});
+                auto const count = group.objects.size();
+                if (who != group.first.front()) continue;
+                if (count > 1) {
+                    who = Glib::ustring::compose(_("%1 objects"), count).raw() + ": " + who;
+                    for (size_t i = 1; i < group.first.size(); ++i) who += ", " + group.first[i];
+                    if (count > group.first.size()) {
+                        who += ", " + Glib::ustring::compose(_("and %1 more"), count - group.first.size()).raw();
+                    }
+                }
+            }
             text += "\n" + std::string(f.severity == Severity::Error ? _("Error") : _("Warning")) +
-                    " [" + f.object + "]: " + f.reason;
+                    " [" + who + "]: " + f.reason;
         }
         return text;
     }
-    std::string summary() const
+    std::string summary(bool full = false) const
     {
         return std::string(!written ? _("Export failed.") : findings.empty() ? _("Export completed.") :
-            _("PDF written with export findings. Some content may be missing or not converted.")) + details();
+            _("PDF written with export findings. Some content may be missing or not converted.")) + details(full);
     }
+private:
+    struct Group {
+        std::set<std::string> objects;
+        std::vector<std::string> first;
+    };
+    std::map<std::pair<Severity, std::string>, Group> _groups;
 };
 
 // Fault injection for automated tests only. No preference or command-line option.

@@ -107,7 +107,6 @@ public:
     ItemContext(Document &doc, SPItem const *item);
 
     bool is_valid() const;
-    ItemCacheKey cache_key() const;
     void paint();
 
 private:

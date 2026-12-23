@@ -57,23 +57,6 @@ std::string get_id(SPObject const *obj)
     g_error("Object doesn't have any sort of id.");
 }
 
-std::string get_document_id(SPDocument const *doc)
-{
-    if (!doc) {
-        return "";
-    }
-    // Filename based documents
-    if (auto fn = doc->getDocumentFilename()) {
-        return fn;
-    }
-    // Memory based documents (a translated string that includes a unique number)
-    if (auto name = doc->getDocumentName()) {
-        return name;
-    }
-    g_warning("Couldn't get document_id for PDF output, there may be cache errors.");
-    return "unkown"; // Failure, not empty string
-}
-
 void Document::set_label(uint32_t page, std::string const &label)
 {
     _gen.add_page_labeling(page, {}, label, {});
@@ -90,18 +73,10 @@ std::optional<CapyPDF_TransparencyGroupId> Document::add_group(ItemContext &grou
     if (!group_ctx.is_valid()) {
         return {};
     }
-    auto const cache_key = group_ctx.cache_key();
-
-    if (auto const it = _item_cache.find(cache_key); it != _item_cache.end()) {
-        return it->second;
-    }
-
+    // The page root is painted once without the item's transform. It must
+    // never alias a form used for a placed item.
     group_ctx.paint();
-
-    auto const item_id = _gen.add_transparency_group(group_ctx._ctx);
-    _item_cache[cache_key] = item_id;
-
-    return item_id;
+    return _gen.add_transparency_group(group_ctx._ctx);
 }
 
 /**
@@ -118,29 +93,10 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
         return {};
     }
 
-    // Items are cached so they can be reused
-    ItemCacheKey cache_key = {get_document_id(item->document), get_id(item), "", ""};
+    // Clones share XML IDs, but have their own shadow items, inherited
+    // paint and overprint decisions. Context also matters for markers.
+    ItemCacheKey cache_key{item->document->serial(), item, context_style, is_soft_mask};
     auto tr = item->transform;
-
-    // Complex caching key modification for when marker styles changes because of context styles
-    if (context_style) {
-        bool fill_used = false, stroke_used = false;
-        get_context_use_recursive(item, fill_used, stroke_used);
-        if (fill_used) {
-            std::optional<double> opacity;
-            if (is_soft_mask) {
-                opacity = context_style->fill_opacity.as_double();
-            }
-            cache_key = {std::get<0>(cache_key), std::get<1>(cache_key), paint_to_cache_key(context_style->fill, opacity), std::get<3>(cache_key)};
-        }
-        if (stroke_used) {
-            std::optional<double> opacity;
-            if (is_soft_mask) {
-                opacity = context_style->stroke_opacity.as_double();
-            }
-            cache_key = {std::get<0>(cache_key), std::get<1>(cache_key), std::get<2>(cache_key), paint_to_cache_key(context_style->stroke, opacity)};
-        }
-    }
     if (auto marker = cast<SPMarker>(item)) {
         tr = marker->c2p * tr;
     }
@@ -180,7 +136,8 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     // Note: This would normally run through item_to_transparency_group, but SPMask isn't an SPItem
 
     // Items are cached so they can be reused
-    std::string cache_key = get_id(mask);
+    auto cache_key = std::make_tuple(mask->document->serial(), mask,
+        std::array{transform[0], transform[1], transform[2], transform[3], transform[4], transform[5]});
 
     if (auto const it = _mask_cache.find(cache_key); it != _mask_cache.end()) {
         return it->second;

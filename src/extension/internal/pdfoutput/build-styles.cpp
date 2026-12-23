@@ -25,6 +25,13 @@
 #include "colors/spaces/cmyk.h"
 #include "colors/spaces/lab.h"
 #include "object/sp-gradient.h"
+#include "object/sp-root.h"
+#include "object/sp-shape.h"
+#include "object/sp-marker.h"
+#include "object/sp-symbol.h"
+#include "object/sp-use.h"
+#include "document.h"
+#include <glibmm/ustring.h>
 #include "libnrtype/font-instance.h"
 #include "object/sp-paint-server.h"
 #include "spot-ink.h"
@@ -362,49 +369,6 @@ bool style_needs_group(SPStyle const *style)
 }
 
 /**
- * Turn a paint into a string for use in caching keys.
- */
-std::string paint_to_cache_key(SPIPaint const &paint, std::optional<double> opacity)
-{
-    // We don't use SPIPaint::get_value because we need a value from the inherited style.
-    if (paint.isNone()) {
-        return "none";
-    }
-    if (opacity) {
-        return std::to_string(*opacity);
-    } else if (paint.isColor()) {
-        return paint.getColor().toString();
-    }
-    if (paint.isPaintserver()) {
-        return paint.href->getObject()->getId();
-    }
-    return "";
-}
-
-/**
- * Find out if any of the item, or its decendents use context-fill and context-stroke
- */
-void get_context_use_recursive(SPItem const *item, bool &fill, bool &stroke)
-{
-    // Both styles must be checked for both values; four total
-    fill |= item->style->fill.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL;
-    fill |= item->style->stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL;
-    stroke |= item->style->fill.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE;
-    stroke |= item->style->stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE;
-    if (fill && stroke) {
-        return;
-    }
-    for (auto &obj : item->children) {
-        if (auto child_item = cast<SPItem>(&obj)) {
-            get_context_use_recursive(child_item, fill, stroke);
-            if (fill && stroke) {
-                return;
-            }
-        }
-    }
-}
-
-/**
  * Set the style for any graphic from the SVG style
  *
  * @param style - The SPStyle for this SPObject
@@ -474,6 +438,132 @@ std::optional<CapyPDF_GraphicsStateId> Document::get_shape_graphics_state(SPStyl
     }
     return {};
 }
+
+// M1: fill and stroke are separate PDF operations here. Select both flags for
+// each pass, including ordinary paint. These states change no alpha or mask.
+CapyPDF_GraphicsStateId Document::overprint_state(bool on, unsigned mode)
+{
+    auto &id = _overprint_states[on][mode];
+    if (!id) {
+        capypdf::GraphicsState state;
+        state.set_OP(on);
+        state.set_op(on);
+        state.set_OPM(mode);
+        id = _gen.add_graphics_state(state);
+    }
+    return *id;
+}
+
+void Document::prepare_overprint(SPDocument &doc, bool native)
+{
+    using namespace Ink;
+    std::optional<PaintResolver> resolver;
+    auto visit = [&](auto &self, SPItem const *item, bool blocked, SPUse const *owner) -> void {
+        if (item->isHidden()) return;
+        auto const *style = item->style;
+        auto const use = cast<SPUse>(item);
+        if (use && !owner) owner = use;
+        // Only a chain that ends in one shape can override its flags.
+        auto target = use ? use->child : nullptr;
+        while (auto link = cast<SPUse>(target)) target = link->child;
+        bool const clone = is<SPShape>(target);
+        blocked = blocked || !style || item->getMaskObject() || item->isFiltered() ||
+                  style->opacity.as_double() < 1 || style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+                  style->isolation.value == SP_CSS_ISOLATION_ISOLATE ||
+                  (item->getAttribute("proof:knockout") && std::string_view(item->getAttribute("proof:knockout")) != "false") ||
+                  (use && !clone && !is<SPGroup>(target)) || is<SPSymbol>(item) || is<SPMarker>(item);
+        auto flags = PaintResolver::overprint(*item);
+        for (auto instance = is<SPShape>(item) ? cast<SPUse>(item->parent) : nullptr;
+             instance; instance = cast<SPUse>(instance->parent)) {
+            auto parent_flags = PaintResolver::overprint(*instance);
+            if (instance->getAttribute("proof:overprint")) {
+                if (native && (flags.fill != parent_flags.fill || flags.stroke != parent_flags.stroke)) {
+                    report.add(get_id(owner), _("The PDF page uses the clone's overprint flags. Private Illustrator records keep the original's flags."), Severity::Warning);
+                }
+                flags.fill = parent_flags.fill;
+                flags.stroke = parent_flags.stroke;
+            }
+            if (parent_flags.mode) flags.mode = parent_flags.mode;
+            if (!parent_flags.unknown.empty()) flags.unknown = parent_flags.unknown;
+        }
+        if (!clone && (flags.fill || flags.stroke || !flags.unknown.empty() || flags.mode)) {
+            auto const id = get_id(owner ? static_cast<SPItem const *>(owner) : item);
+            auto warn = [&](std::string reason) { report.add(id, std::move(reason), Severity::Warning); };
+            if (!is<SPShape>(item)) {
+                if (flags.fill || flags.stroke || !flags.unknown.empty()) {
+                    warn(_("Only flat paths support overprint. This object's overprint was left off in the PDF."));
+                }
+            } else {
+                auto &path = _path_inks[item];
+                path.mode = flags.mode.value_or(1);
+                if (!flags.unknown.empty()) {
+                    warn(_("Invalid overprint flags or mode. Overprint was left off in the PDF."));
+                } else if (flags.fill || flags.stroke) {
+                    if (!resolver) resolver.emplace(doc);
+                    auto const &context = resolver->context();
+                    auto resolve = [&](bool stroke) -> std::optional<InkColour> {
+                        auto reject = [&](char const *why) -> std::optional<InkColour> {
+                            warn(Glib::ustring::compose(stroke ? _("Stroke overprint was left off in the PDF. %1")
+                                                               : _("Fill overprint was left off in the PDF. %1"), why).raw());
+                            return {};
+                        };
+                        if (blocked || style_has_gradient_transparency(style)) {
+                            return reject(_("A group, mask, filter or transparency setting can change the result."));
+                        }
+                        if (!context.colour.cmyk || !context.colour.unknown.empty()) {
+                            return reject(_("The page has no qualified CMYK blending space."));
+                        }
+                        auto paint = stroke ? resolver->stroke(*style, *item) : resolver->fill(*style, *item);
+                        if (auto why = std::get_if<UnknownPaint>(&paint.value)) return reject(why->reason.c_str());
+                        auto colour = std::get_if<InkColour>(&paint.value);
+                        if (!colour) return reject(_("The requested paint is missing or is not flat."));
+                        if (colour->source == SourceSpace::Separation || colour->source == SourceSpace::All) {
+                            auto server = stroke ? style->getStrokePaintServer() : style->getFillPaintServer();
+                            auto swatch = cast<SPGradient>(server);
+                            if (!swatch || !swatch->isSolid()) return reject(_("The ink has no solid PDF swatch."));
+                            auto ink = SpotInk::read(swatch->getRepr());
+                            if (!ink || ink->alternate.getOpacity() != 1) return reject(_("The ink has no valid PDF alternate."));
+                            if (colour->source == SourceSpace::All) {
+                                auto const &a = ink->alternate;
+                                if (a.getSpace()->getComponentType() != Colors::Space::Type::CMYK ||
+                                    a[0] != 1 || a[1] != 1 || a[2] != 1 || a[3] != 1) {
+                                    return reject(_("Unsupported registration alternate."));
+                                }
+                            }
+                        } else if (colour->source != SourceSpace::DeviceCMYK) {
+                            return reject(_("The process colour is not direct device CMYK."));
+                        }
+                        auto const device = EffectiveSpace::DeviceCMYK;
+                        auto set = painted_colourants(*colour, PaintClass::Flat, true, path.mode, {device, device}, context.target);
+                        if (auto why = std::get_if<UnknownPaint>(&set)) return reject(why->reason.c_str());
+                        return *colour;
+                    };
+                    if (flags.fill) path.fill = resolve(false);
+                    if (flags.stroke) path.stroke = resolve(true);
+                    if (path.fill || path.stroke) {
+                        _direct.insert(item);
+                        // Each enclosing use was qualified on the way down.
+                        // An isolated wrapper here would lose the backdrop.
+                        if (owner) {
+                            for (auto parent = item->parent; parent; parent = parent->parent) {
+                                if (auto link = cast<SPUse>(parent)) _direct.insert(link);
+                                if (parent == owner) break;
+                            }
+                        }
+                        if (native && !path.mode) {
+                            warn(_("The PDF page uses overprint mode 0. Private Illustrator records keep the flags only."));
+                        }
+                    }
+                }
+            }
+        }
+        for (auto const &child : item->children) {
+            if (auto next = cast<SPItem>(&child)) self(self, next, blocked, owner);
+        }
+    };
+    visit(visit, doc.getRoot(), false, nullptr);
+}
+
 
 /**
  * Load a font and cache the results.

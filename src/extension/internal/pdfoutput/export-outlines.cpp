@@ -9,6 +9,7 @@
 #include <glibmm/ustring.h>
 
 #include "document.h"
+#include "colors/ink/paint-resolver.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
@@ -84,10 +85,29 @@ bool has_stroked_child(SPObject *object)
     return false;
 }
 
+// Called before replacing a carrier. Its proof attributes may disappear or
+// the old stroke may become a fill, so do not apply a stale flag to new art.
+void note_outline_overprint(SPObject *object, ExportReport &report)
+{
+    if (object->getAttribute("proof:overprint")) {
+        auto const flags = Ink::PaintResolver::overprint(*object);
+        if (flags.fill || flags.stroke || !flags.unknown.empty()) {
+            report.add(object->getId() ? object->getId() : "(unnamed)",
+                       _("Outlining changes the paint operations. Overprint was left off the outlines in the PDF."),
+                       Severity::Warning);
+        }
+        object->getRepr()->removeAttribute("proof:overprint");
+    }
+    for (auto &child : object->children) note_outline_overprint(&child, report);
+}
+
 void unlink_clones(SPObject *object, ExportReport &report)
 {
     if (auto use = cast<SPUse>(object)) {
         auto const id = std::string(use->getId() ? use->getId() : "(unnamed)");
+        auto const flags = use->getAttribute("proof:overprint");
+        auto const mode = use->getAttribute("proof:overprint-mode");
+        std::string const overprint = flags ? flags : "", opm = mode ? mode : "";
         try { object = use->unlink(); }
         catch (std::exception const &e) { report.error(id, std::string(_("Could not unlink clone: ")) + e.what()); return; }
         catch (...) { report.error(id, _("Could not unlink clone: unknown exception.")); return; }
@@ -95,6 +115,8 @@ void unlink_clones(SPObject *object, ExportReport &report)
             report.error(id, _("Could not unlink clone for outline conversion."));
             return;
         }
+        if (!overprint.empty()) object->getRepr()->setAttribute("proof:overprint", overprint.c_str());
+        if (!opm.empty()) object->getRepr()->setAttribute("proof:overprint-mode", opm.c_str());
     }
     for (auto child : object->childList(false)) unlink_clones(child, report);
 }
@@ -117,6 +139,7 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                 auto const id = std::string(item->getId() ? item->getId() : "(unnamed)");
                 if (export_test_failure("outline", object_id)) throw std::runtime_error("injected outline conversion failure");
                 te_update_layout_now_recursive(item);
+                note_outline_overprint(item, report);
                 std::vector<SPItem *> selected;
                 std::vector<XML::Node *> converted;
                 sp_item_list_to_curves({item}, selected, converted);
@@ -136,6 +159,7 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
             auto item = cast<SPItem>(object);
             auto const id = std::string(item->getId() ? item->getId() : "(unnamed)");
             if (export_test_failure("outline", object_id)) throw std::runtime_error("injected outline conversion failure");
+            note_outline_overprint(item, report);
             if (!item_to_paths(item)) report.error(id, _("Could not convert stroke to outlines."));
         }
     } catch (std::exception const &e) { report.error(object_id, std::string(_("Outline conversion failed: ")) + e.what()); }

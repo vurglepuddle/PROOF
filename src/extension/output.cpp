@@ -252,14 +252,19 @@ Output::save(SPDocument *doc, gchar const *filename, bool detachbase, MissingLin
         auto new_doc = doc->copy();
         new_doc->ensureUpToDate();
         run_processing_actions(new_doc.get());
-        imp->save(this, new_doc.get(), filename);
+        try {
+            imp->save(this, new_doc.get(), filename);
+        } catch (...) {
+            if (!export_report.findings.empty()) g_printerr("%s\n", export_report.summary(true).c_str());
+            throw;
+        }
         if (needs_picture_bytes()) {
             for (auto *image : sp_images_missing(new_doc.get())) {
                 export_report.missing_link(image->getId() ? image->getId() : "(unnamed)", image->linkedFile(), links);
             }
             export_report.written = true;
         }
-        if (!export_report.findings.empty()) g_printerr("%s\n", export_report.summary().c_str());
+        if (!export_report.findings.empty()) g_printerr("%s\n", export_report.summary(true).c_str());
     }
 }
 

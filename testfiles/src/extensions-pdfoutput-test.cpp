@@ -74,6 +74,26 @@ TEST(ExportPanelPlanTest, AllItemModesAndIsolation)
     in.hide = false; EXPECT_EQ(EP::items(in).size(), 2); EXPECT_EQ(EP::items(in)[0].objects, std::vector<std::string>{"l1"});
     in.selection.clear(); in.hide = true; EXPECT_TRUE(EP::items(in).empty());
 }
+TEST(ExportReportTest, SummaryGroupsReasonsAndKeepsTheCompleteLog)
+{
+    using namespace Inkscape::Extension;
+    ExportReport report;
+    for (int i = 0; i < 214; ++i) {
+        auto id = "span" + std::to_string(i);
+        report.add(id, "Unsupported", Severity::Warning);
+        report.add(id, "Unsupported", Severity::Warning);
+    }
+    report.error("span0", "Unsupported");
+    report.error("span0", "Different");
+    EXPECT_EQ(report.findings.size(), 216u);
+    auto brief = report.summary();
+    EXPECT_NE(brief.find("214 objects: span0, span1, span2, and 211 more"), std::string::npos);
+    EXPECT_NE(brief.find("Error [span0]: Unsupported"), std::string::npos);
+    EXPECT_NE(brief.find("Error [span0]: Different"), std::string::npos);
+    EXPECT_EQ(brief.find("span213"), std::string::npos);
+    EXPECT_NE(report.summary(true).find("Warning [span213]: Unsupported"), std::string::npos);
+}
+
 TEST(ExportPanelPlanTest, MultipleFormatsGroupedPDFSuffixesAndConflicts)
 {
     EP::Input in; in.mode = EP::Mode::Pages;

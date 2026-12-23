@@ -14,6 +14,7 @@
 #define EXTENSION_INTERNAL_PDFOUTPUT_BUILDER_H
 
 #include <2geom/2geom.h>
+#include <array>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "attributes.h"
+#include "colors/ink/paint-resolver.h"
 #include "extension/export-report.h"
 #include "capypdf.hpp"
 #include "placed-pages.h"
@@ -62,8 +64,8 @@ class GroupContext;
 class ShapeContext;
 class ItemContext;
 
-// ItemCacheKey{doc_id, item_id, context_fill, context_stroke}
-typedef std::tuple<std::string, std::string, std::string, std::string> ItemCacheKey;
+using ItemCacheKey = std::tuple<unsigned long, SPItem const *, SPStyle const *, bool>;
+using MaskCacheKey = std::tuple<unsigned long, SPMask const *, std::array<double, 6>>;
 
 enum PaintLayer : std::uint_least8_t
 {
@@ -78,12 +80,9 @@ CapyPDF_Line_Cap get_linecap(SPStrokeCapType mode);
 CapyPDF_Line_Join get_linejoin(SPStrokeJoinType mode);
 
 std::string get_id(SPObject const *obj);
-std::string get_document_id(SPDocument const *doc);
 bool style_has_gradient_transparency(SPStyle const *style);
 bool style_needs_group(SPStyle const *style);
 bool gradient_has_transparency(SPPaintServer const *paint);
-std::string paint_to_cache_key(SPIPaint const &paint, std::optional<double> opacity);
-void get_context_use_recursive(SPItem const *item, bool &fill, bool &stroke);
 std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *context_style);
 
 /// PROOF: the placed pages couldn't be put into the PDF; it lacks them (placed-pages.h).
@@ -141,6 +140,10 @@ public:
     /// PlacedPagesFailed when they can't, the rest of the file written.
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
+
+    // Resolve once on the actual export tree, including each clone instance.
+    void prepare_overprint(SPDocument &doc, bool native);
+    CapyPDF_GraphicsStateId overprint_state(bool on, unsigned mode);
 
     void set_filter_resolution(unsigned res = 0) { _filter_resolution = res; }
     unsigned get_filter_resolution() const { return _filter_resolution; }
@@ -227,6 +230,14 @@ private:
 
     StyleMemory _paint_memory;
 
+    struct PathInk {
+        unsigned mode = 1;
+        std::optional<Ink::InkColour> fill, stroke;
+    };
+    std::map<SPItem const *, PathInk> _path_inks;
+    std::set<SPItem const *> _direct;
+    std::optional<CapyPDF_GraphicsStateId> _overprint_states[2][2];
+
     std::map<std::string, CapyPDF_IccColorSpaceId> _icc_cache;
     std::optional<CapyPDF_LabColorSpaceId> _lab;
     std::optional<CapyPDF_SeparationId> _registration_ink;
@@ -235,7 +246,7 @@ private:
     /// ink that has none (spot_plate).
     std::map<std::string, std::pair<std::string, std::optional<CapyPDF_SeparationId>>> _plates;
     std::map<ItemCacheKey, CapyPDF_TransparencyGroupId> _item_cache;
-    std::map<std::string, CapyPDF_TransparencyGroupId> _mask_cache;
+    std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
     std::map<std::string, CapyPDF_ImageId> _raster_cache;

@@ -124,6 +124,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     bool const strokes = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
                          mod->get_param_bool("strokesToPath");
     PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes, &pdf.report);
+    pdf.prepare_overprint(*doc, std::string_view(mod->get_id()) == "org.inkscape.output.ai.native");
     if (mod->get_param_optiongroup_is("textToPath", "LaTeX")) {
         pdf.set_text_enabled(false);
         if (!latex_render_document_text_to_file(doc, filename, true)) {
