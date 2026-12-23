@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include "doc-per-case-test.h"
 #include "document.h"
+#include "extension/export-report.h"
 #include "extension/internal/ai/ai-native-reader.h"
 #include "extension/internal/ai/ai-native-writer.h"
 #include "extension/internal/ai/ai-native-writer-gradient.h"
@@ -1188,7 +1189,12 @@ TEST_F(AiNativeWriterGradientTest, InkStopsDefinedInLabOrRgbAreWrittenAsIllustra
     auto clash = spotted(R"x(<stop offset="0" style="stop-color:lab(50 60 30)" proof:ink="Brand Red" )x"
                          R"x(proof:ink-alternate="lab(50 60 30)"/><stop offset="1" style="stop-color:device-cmyk(1 0 0 0)"/>)x");
     ASSERT_TRUE(clash);
-    auto const twice = AN::write_records(clash.get());
+    Inkscape::Extension::ExportReport report;
+    auto const twice = AN::write_records(clash.get(), AN::RecordsVersion::Modern, &report);
+    ASSERT_EQ(report.findings.size(), 1u);
+    EXPECT_FALSE(report.has_errors()); // the existing refusal below must still reach the caller
+    EXPECT_NE(report.findings[0].object.find("sw"), std::string::npos);
+    EXPECT_NE(report.findings[0].reason.find("Brand Red"), std::string::npos);
     EXPECT_TRUE(twice.records.empty());
     EXPECT_NE(std::find(twice.refused.begin(), twice.refused.end(), "one ink name with two definitions"),
               twice.refused.end());

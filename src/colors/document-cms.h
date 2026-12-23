@@ -23,6 +23,7 @@
 class SPDocument;
 
 namespace Inkscape {
+namespace Ink { class InkTable; }
 class ColorProfile;
 enum class ColorProfileStorage;
 
@@ -84,11 +85,15 @@ public:
     std::vector<std::shared_ptr<Space::CMS>> getSpaces() const;
     std::vector<ColorProfile *> getObjects() const;
 
+    /// Main thread, once per snapshot. Checks even direct XML edits before reusing the table.
+    std::shared_ptr<Ink::InkTable const> inkTable() const;
+
     std::shared_ptr<Space::AnySpace> findSvgColorSpace(std::string const &input) const;
 private:
     void refreshResources();
 
     SPDocument *_document = nullptr;
+    mutable std::shared_ptr<Ink::InkTable const> _inks;
     std::vector<std::shared_ptr<ColorProfileLink>> _links;
 
     sigc::scoped_connection _resource_connection;

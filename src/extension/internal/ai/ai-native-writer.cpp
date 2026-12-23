@@ -57,6 +57,7 @@
 #include "object/sp-use.h"
 #include "page-manager.h"
 #include "spot-ink.h"
+#include "extension/ink-conflicts.h"
 #include "style.h"
 
 namespace Inkscape::Extension::Internal::AiNative {
@@ -1440,6 +1441,11 @@ WrittenRecords Writer::write()
 
     WrittenRecords out;
     if (!_refused.empty()) {
+        if (_report && _refused.contains("one ink name with two definitions")) {
+            // Keep the existing refusal (and any other reasons) intact. Naming
+            // the carriers here must not trigger the early has_errors() exit.
+            report_ink_conflicts(*_report, *_doc);
+        }
         out.refused.assign(_refused.begin(), _refused.end());
         return out;
     }

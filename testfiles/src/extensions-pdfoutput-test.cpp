@@ -549,6 +549,17 @@ TEST(PrepressColorTest, LabFallbacksAndEmptyNamesAreFindings)
     EXPECT_EQ(findings[0].severity, Severity::Error);
     EXPECT_EQ(findings[0].reason, "Spot ink name is empty.");
     EXPECT_TRUE(pdf->export_report.written);
+    ASSERT_NO_THROW(save("<defs>"
+        "<linearGradient id='s1' inkscape:swatch='solid' proof:ink='Test' proof:ink-alternate='#ff0000'>"
+        "<stop stop-color='red'/></linearGradient>"
+        "<linearGradient id='s2' inkscape:swatch='solid' proof:ink='Test' proof:ink-alternate='#00ff00'>"
+        "<stop stop-color='green'/></linearGradient></defs>"
+        "<rect width='80' height='80' fill='url(#s1)' stroke='url(#s2)'/>"));
+    ASSERT_EQ(findings.size(), 1u) << pdf->export_report.summary();
+    EXPECT_EQ(findings[0].object, "s1, s2");
+    EXPECT_EQ(findings[0].severity, Severity::Warning);
+    EXPECT_NE(findings[0].reason.find("Test"), std::string::npos);
+    EXPECT_TRUE(pdf->export_report.written);
 }
 
 TEST(PictureProfileTest, CachedGrayTransformsKeepProfilesDepthAndAlphaDistinct)

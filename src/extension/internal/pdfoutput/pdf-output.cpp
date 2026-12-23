@@ -23,6 +23,7 @@
 #include "build-page.h"
 #include "export-outlines.h"
 #include "colors/document-colors.h"
+#include "extension/ink-conflicts.h"
 #include "colors/spaces/enum.h"
 #include "document.h"
 #include "extension/db.h"
@@ -115,6 +116,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     auto pdf = PdfBuilder::Document(filename, opt);
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
+    report_ink_conflicts(pdf.report, *doc);
     pdf.set_pdf17(mod->get_param_optiongroup_is("PDFversion", "PDF-1.7"));
     if (mod->get_param_bool("blurToBitmap")) {
         pdf.set_filter_resolution(mod->get_param_int("resolution"));
