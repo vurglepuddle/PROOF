@@ -136,13 +136,9 @@ void BuilderEvents::partner(size_t i,bool inverse,size_t id)
     } else {
         auto box=take(evaluate(p,seg,t,w));
         if (!accepts(t,box)) fail(Status::Unsupported,"partner bracket or residual");
-        // Both adjacent inserted cuts have certified chord lower bounds.
-        // Path distance to any farther insertion includes one of those arcs.
-        near(insertions,[&](size_t n) {
-            auto d=take(norm(box-e.cuts[n].box)).lo;
-            if (d<=p.eps/2)
-                throw Failure{Status::Unsupported,std::format("unresolved partner spacing ({} eps lower bound)",d/p.eps)};
-        });
+        // Never snap to a nearby cut that failed accepts(). Keep the real
+        // witness and propagate it too. Charge before queuing. The cut and
+        // closure limits bound even a cycle producing successively nearer cuts.
         take(w.queue(e.cuts.size()-popped+1));
         ++e.inserted;
         other=cut({seg,t},true);
@@ -186,6 +182,17 @@ void BuilderEvents::close()
                 visit(*this,sides,i,e.cuts[i].at);
             } catch (Failure &f) { located(p,e.cuts[i],std::move(f)); }
         }
+    }
+    // Check final neighbours, after all insertions. A larger certified
+    // chord separates all farther points in arclength. Every remaining
+    // pair must collapse together, including the intervening source cuts.
+    for (auto it=insertions.begin();it!=insertions.end();++it) {
+        poll(w);
+        auto next=std::next(it);
+        if (next==insertions.end() || next->first.segment!=it->first.segment) continue;
+        auto a=it->second,b=next->second;
+        if (take(norm(e.cuts[a].box-e.cuts[b].box)).lo<=p.eps/2)
+            append(e.close,Tie{a,b},w);
     }
     for (auto &r:e.runs) {
         auto &m=*contacts.stretches[r.stretch].map;

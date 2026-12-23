@@ -37,9 +37,10 @@ struct Events {
     std::vector<Run> runs;
     std::vector<size_t> conditional; // still subject to 2c, including Distinct
     std::vector<size_t> order; // indices sorted by source, then t
+    std::vector<Tie> close; // adjacent B insertions requiring a common charged collapse
     size_t inserted=0,reused=0;
 };
-struct Vertex {
+struct EventVertex {
     size_t representative; // index into Events::cuts
     Point position;
     double diameter,shift;
@@ -47,7 +48,7 @@ struct Vertex {
 struct Drop { size_t first,last; double radius; }; // full hull about final position
 struct Vertices {
     Events events;
-    std::vector<Vertex> nodes;
+    std::vector<EventVertex> nodes;
     std::vector<size_t> vertex; // every occurrence, including dropped ends
     std::vector<Drop> dropped; // sorted by first occurrence in path order
 };

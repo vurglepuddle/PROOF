@@ -23,7 +23,7 @@ struct GeneratorBlock {
     double first_margin=0,last_margin=0; // certified end errors
 };
 struct Correspondence {
-    enum class Form { Linear, Projected, Joined, Composed, Reversed, Restricted, Bracketed, Transposed } form;
+    enum class Form { Linear, Projected, Joined, Composed, Reversed, Restricted, Bracketed, Transposed, Clamped } form;
     Traversal a,b;
     double tube;
     Point axis{0,0};
@@ -42,6 +42,7 @@ Result<Relation> restrict_map(Pieces const &,Relation const &,Traversal,Traversa
 Result<Interval> mapped(Pieces const &,Relation const &,Interval source,bool inverse,Work &);
 
 namespace Detail {
+Result<Relation> clamped_map(Relation const &,Traversal,Traversal,double certified_tube,Work &);
 bool aligned_lines(Pieces const &,Correspondence const &); // projected endpoints coincide exactly
 Result<Relation> connector(Traversal,Traversal,double certified_tube,Work &);
 // Internal storage only. Requires an already proved increasing §6 map. No

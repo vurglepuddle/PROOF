@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "geom-kernel/bundles.h"
+#include "geom-kernel/emit.h"
 #include "fixtures.h"
 #include "reference.h"
 #include <algorithm>
@@ -118,7 +118,7 @@ TEST(GKBundles, WindingByOperandAndZeroWeight)
     }
 }
 
-TEST(GKBundles, OneClockOrRefusal)
+TEST(GKBundles, SpreadUsesOnlyTheChosenTree)
 {
     for (bool conflicting:{false,true}) {
         Scene f;
@@ -134,17 +134,12 @@ TEST(GKBundles, OneClockOrRefusal)
             f.add(*concatenate(*a.value,*b.value,f.w).value);
         }
         auto r=f.finish();
-        if (conflicting) {
-            EXPECT_EQ(r.status,Status::Unsupported);
-            EXPECT_NE(r.detail.find("cycle agreement"),std::string::npos) << r.detail;
-            EXPECT_FALSE(r.value);
-        } else {
-            ASSERT_TRUE(r);
-            EXPECT_EQ(r.value->edges.size(),1u);
-            auto &s=r.value->members[2].source;
-            EXPECT_EQ(s.map->form,Correspondence::Form::Composed);
-            EXPECT_TRUE(source_range(f.p,s,Interval(.5),false,f.w).value->contains(.5));
-        }
+        ASSERT_TRUE(r) << r.detail;
+        ASSERT_EQ(r.value->edges.size(),1u);
+        auto &s=r.value->members[2].source;
+        EXPECT_EQ(s.map->form,conflicting?Correspondence::Form::Joined:Correspondence::Form::Composed);
+        EXPECT_TRUE(source_range(f.p,s,Interval(.5),false,f.w).value->contains(conflicting?.5+eps/8:.5));
+        EXPECT_GE(r.value->edges[0].spread,conflicting?eps/8:0);
     }
 }
 
@@ -159,6 +154,88 @@ TEST(GKBundles, OverwideDespiteTiedEnds)
     EXPECT_EQ(r.status,Status::Unsupported);
     EXPECT_NE(r.detail.find("spread"),std::string::npos) << r.detail;
     EXPECT_FALSE(r.value);
+}
+
+TEST(GKBundles, AnyPairingOnShortHulls)
+{
+    Scene f;
+    f.start({line(0,eps),line(0,eps),line(0,eps)},false);
+    for (size_t i:{1,2}) {
+        // The sum around the root rounds above W. The nonlinear maps
+        // do not license a same-parameter comparison of the other two.
+        auto a=Detail::connector({0,0,.5},{i,0,i==1?.25:.75},eps,f.w);
+        auto b=Detail::connector({0,.5,1},{i,i==1?.25:.75,1},eps,f.w);
+        f.add(*concatenate(*a.value,*b.value,f.w).value);
+    }
+    auto r=f.finish();
+    ASSERT_TRUE(r) << r.detail;
+    ASSERT_EQ(r.value->edges.size(),1u);
+    EXPECT_LE(r.value->edges.front().spread,eps);
+}
+
+TEST(GKBundles, AllOrNoDrop)
+{
+    for (double b:{.4,.6}) {
+        Scene f;
+        f.start({line(0,.3*eps),line(b*eps,0)},false);
+        f.add(*Detail::connector({0,0,1},{1,1,0},.4*eps,f.w).value);
+        auto r=f.finish();
+        ASSERT_TRUE(r) << r.detail;
+        EXPECT_EQ(f.v.dropped.size(),b<.5?2u:0u);
+        EXPECT_EQ(r.value->edges.size(),b<.5?0u:1u);
+        EXPECT_EQ(r.value->proofs.size(),1u);
+    }
+}
+
+TEST(GKBundles, LongPauseLeavesReturn)
+{
+    Scene f;
+    // The second operand travels a loop while the first stays at 0.
+    f.start({line(0,1),GKTest::Fixtures::cubic({0,0},{.8*eps,0},{0,.8*eps},{0,0})},false);
+    f.add(*Detail::connector({0,0,0},{1,0,1},eps,f.w).value);
+    auto r=f.finish();
+    ASSERT_TRUE(r) << r.detail;
+    EXPECT_TRUE(f.v.dropped.empty());
+    ASSERT_EQ(r.value->members.size(),2u);
+    auto &loop=r.value->members.back();
+    EXPECT_EQ(f.v.vertex[loop.first],f.v.vertex[loop.last]);
+    auto z=mapped(f.p,r.value->proofs.at(0).map,Interval(0),false,f.w);
+    ASSERT_TRUE(z);
+    EXPECT_TRUE(z.value->contains(0) && z.value->contains(1));
+}
+
+TEST(GKBundles, DroppedStartCannotSkipSurvivor)
+{
+    Scene f;
+    double d=eps/4;
+    f.start({line(0,1),line(0,1),{{d,-1},{{{d,1}}},false,{}}});
+    auto ok=f.finish();
+    ASSERT_TRUE(ok) << ok.detail;
+    ASSERT_EQ(f.v.dropped.size(),2u);
+    auto &ties=f.v.events.runs.at(0).ties;
+    ASSERT_EQ(ties.size(),3u);
+    ties.erase(ties.begin()+1);
+    auto bad=bundles(f.in,f.p,f.contacts,f.v,f.w);
+    EXPECT_EQ(bad.status,Status::Unsupported);
+    EXPECT_NE(bad.detail.find("skipped"),std::string::npos);
+}
+
+TEST(GKBundles, ClampedWitnessEnclosesEndPause)
+{
+    Scene f;
+    f.start({line(0,1),line(0,1)},false);
+    auto a=Detail::connector({0,0,.5},{1,0,.5},0,f.w);
+    auto b=Detail::connector({0,.5,1},{1,.5,1},0,f.w);
+    auto m=concatenate(*a.value,*b.value,f.w);
+    double d=eps/128;
+    auto r=Detail::atomic_map(f.p,*m.value,{0,.25,.75},{1,.25+d,.75+d},f.w);
+    ASSERT_EQ(r->form,Correspondence::Form::Clamped);
+    auto hi=mapped(f.p,r,Interval(.75),false,f.w);
+    auto lo=mapped(f.p,r,Interval(.25+d),true,f.w);
+    ASSERT_TRUE(hi && lo);
+    EXPECT_TRUE(hi.value->contains(.75) && hi.value->contains(.75+d));
+    EXPECT_TRUE(lo.value->contains(.25) && lo.value->contains(.25+d));
+    EXPECT_LE(r->tube,eps/32);
 }
 
 TEST(GKBundles, InteriorPauseStaysOnMap)
@@ -194,6 +271,15 @@ TEST(GKBundles, InteriorPauseStaysOnMap)
     ASSERT_TRUE(y);
     EXPECT_TRUE(y.value->contains(.5) && y.value->contains(.5+d));
     EXPECT_TRUE(source_range(f.p,right,Interval(.5+d/2),true,f.w).value->contains(0));
+    auto out=emit(f.in,f.p,f.v,*split.value,f.w);
+    ASSERT_TRUE(out) << out.detail;
+    EdgeUse reverse{out.value->begin[1],true};
+    auto range=emitted_source(f.p,*split.value,*out.value,reverse,1,Interval(1),false,f.w);
+    ASSERT_TRUE(range);
+    EXPECT_TRUE(range.value->contains(.5) && range.value->contains(.5+d));
+    auto inverse=emitted_source(f.p,*split.value,*out.value,reverse,1,Interval(.5+d/2),true,f.w);
+    ASSERT_TRUE(inverse);
+    EXPECT_TRUE(inverse.value->contains(1));
 }
 
 TEST(GKBundles, ProjectionAndFullRootBrackets)

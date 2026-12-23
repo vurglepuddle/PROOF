@@ -2,7 +2,7 @@
 #include "geom-kernel/strict-pair.h"
 #include "geom-kernel/stretches.h"
 #include "geom-kernel/events.h"
-#include "geom-kernel/bundles.h"
+#include "geom-kernel/emit.h"
 #include "fixtures.h"
 #include "leaf-digest.h"
 #include "reference.h"
@@ -229,10 +229,21 @@ TEST(GKCost, Layouts)
             if (vtx) {
                 start=Clock::now();
                 auto groups=bundles(inputs,*p.value,*runs.value,*vtx.value,w);
+                EXPECT_TRUE(groups) << groups.detail;
                 std::cout<<"measure 2b1 spacing="<<step<<" seconds="<<elapsed(start)
                          <<" bytes="<<w.counts().bytes<<" edges="<<(groups?groups.value->edges.size():0)
-                         <<" "<<groups.detail<<std::endl;
+                         <<" close="<<vtx.value->events.close.size()
+                         <<" dropped="<<vtx.value->dropped.size()<<" "<<groups.detail<<std::endl;
+                if (groups) {
+                    start=Clock::now();
+                    auto emitted=emit(inputs,*p.value,*vtx.value,*groups.value,w);
+                    EXPECT_TRUE(emitted) << emitted.detail;
+                    std::cout<<"measure 2b2 spacing="<<step<<" seconds="<<elapsed(start)
+                             <<" bytes="<<w.counts().bytes<<" parts="<<(emitted?emitted.value->parts.size():0)
+                             <<" P/eps="<<(emitted?emitted.value->perturbation/eps:0)<<" "<<emitted.detail<<std::endl;
+                }
             }
+            EXPECT_TRUE(vtx) << vtx.detail;
         }
     }
 }

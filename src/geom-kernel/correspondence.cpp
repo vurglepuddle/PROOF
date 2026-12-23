@@ -130,6 +130,17 @@ Interval query(Pieces const &p,Relation const &m,Interval t,bool inverse,Work &w
             return query(p,inverse?m->left:m->right,u,inverse,w);
         }
         case Form::Transposed: return query(p,m->left,t,!inverse,w);
+        case Form::Clamped: {
+            // A clamp pulls either boundary value back to the entire
+            // corresponding tail of the parent, in either orientation.
+            auto outer=(inverse?m->left->b:m->left->a).domain();
+            if (t.lo==a.domain().lo) t.lo=outer.lo;
+            if (t.hi==a.domain().hi) t.hi=outer.hi;
+            auto y=query(p,m->left,t,inverse,w);
+            if (!y.finite()) fail(Status::NumericalFailure,"clamped image");
+            auto z=b.domain();
+            return {std::clamp(y.lo,z.lo,z.hi),std::clamp(y.hi,z.lo,z.hi)};
+        }
         case Form::Reversed: case Form::Restricted:
             return intersection(b.domain(),query(p,m->left,t,inverse,w));
         case Form::Projected: {
@@ -217,6 +228,14 @@ Result<Relation> compose(Relation const &x,Relation const &y,Work &w)
     return checked([&] {
         if (!x || !y || x->b!=y->a) fail(Status::Unsupported,"unsynchronized composition");
         return make({Form::Composed,x->a,y->b,(Interval(x->tube)+Interval(y->tube)).hi,{},x,y},w);
+    });
+}
+Result<Relation> Detail::clamped_map(Relation const &m,Traversal a,Traversal b,double tube,Work &w)
+{
+    return checked([&] {
+        if (!m || !fits(m->a,a) || !fits(m->b,b) || !(tube>=m->tube))
+            fail(Status::InvalidInput,"clamped restriction");
+        return make({Form::Clamped,a,b,tube,{},m},w);
     });
 }
 Result<Relation> transpose_map(Relation const &x,Work &w)

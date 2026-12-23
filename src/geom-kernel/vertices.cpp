@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "event-detail.h"
 #include <algorithm>
+#include <format>
+#include <numeric>
 
 namespace Proof::GK {
 namespace {
@@ -67,32 +69,115 @@ struct Classes {
             poll(w);
             for (size_t j=g[i].next;j!=none;j=g[j].next) {
                 g[a].diameter=std::max(g[a].diameter,apart(i,j));
-                if (g[a].diameter>2*p.eps)
-                    located(p,cut(j),{Status::Unsupported,"degenerate cluster"});
+                if (g[a].diameter>2*p.eps) {
+                    auto d=take(norm(cut(i).box-cut(j).box));
+                    located(p,cut(j),{Status::Unsupported,std::format(
+                        "degenerate cluster (distance [{}, {}] eps)",down(d.lo/p.eps),up(d.hi/p.eps))});
+                }
             }
         }
         if (!fits(a,vector_box(position(g[a].rep))))
             located(p,cut(g[a].rep),{Status::Unsupported,"degenerate cluster"});
     }
+    struct Family {
+        size_t parent,tail,last=none,next=none,count=1;
+        bool tried=false,held=false;
+    };
+    std::vector<Family> families{};
+    size_t head(size_t i) {
+        while (families[i].parent!=i) {
+            families[i].parent=families[families[i].parent].parent;
+            i=families[i].parent;
+        }
+        return i;
+    }
+    // Both ranges already have the same unordered pair of vertex classes.
+    // Join their drop decisions, transitively, before changing any class.
+    void synchronize(Tie x,Tie y) {
+        if (x.a==y.a || x.b==y.b) {
+            auto mark=[&](size_t i,size_t j) {
+                if (i!=j) families[head(cut(i).at<cut(j).at?i:j)].held=true;
+            };
+            mark(x.a,y.a);
+            mark(x.b,y.b);
+            return;
+        }
+        auto first=[&](size_t i,size_t j) {
+            if (cut(j).at<cut(i).at) std::swap(i,j);
+            if (families[i].last!=j) located(p,cut(i),{Status::Unsupported,"drop skipped a cut"});
+            return head(i);
+        };
+        auto a=first(x.a,y.a),b=first(x.b,y.b);
+        if (a==b) return;
+        if (families[a].count<families[b].count) std::swap(a,b);
+        families[families[a].tail].next=b;
+        families[a].tail=families[b].tail;
+        families[a].count+=families[b].count;
+        families[a].held|=families[b].held;
+        families[b].parent=a;
+    }
+    // At seams of coincident copies a whole short band can be tied to
+    // one mandatory vertex. A singular arc cannot realize that chord.
+    // Suggest ONE interior source knot per such family before contraction.
+    // Only injective arcs, no held side, no genuine returns. Re-run closure
+    // from scratch, including every partner of the knot. This is a hint,
+    // never a drop certificate. Both halves still need all the usual tests.
+    void suggest_knots(std::vector<Place> &knots) {
+        for (auto i:out.events.order) {
+            poll(w);
+            if (families[i].parent!=i || families[i].held || families[i].count<2 ||
+                root(i)!=root(families[i].last)) continue;
+            std::optional<Place> seed;
+            for (auto u=i;u!=none;u=families[u].next) {
+                step<Cost::Candidate>(w);
+                auto &a=cut(u),&b=cut(families[u].last);
+                auto &e=p.segments[a.at.segment].arc;
+                if (!e || (abs(e->theta_b-e->theta_a)*Interval(up(b.at.t-a.at.t))).hi>=2) {
+                    seed.reset();
+                    break;
+                }
+                auto piece=take(restrict_piece(p,{a.at.segment,a.at.t,b.at.t},w));
+                if (piece.bounds.radius>p.eps || !find_axis(piece.directions,Projection::Strict)) {
+                    seed.reset();
+                    break;
+                }
+                double t=std::midpoint(a.at.t,b.at.t);
+                if (!seed && a.at.t<t && t<b.at.t && take(norm(a.box-b.box)).lo>p.eps/2)
+                    seed=Place{a.at.segment,t};
+            }
+            if (seed) append(knots,*seed,w);
+        }
+    }
     void consider(size_t i,size_t j) {
+        auto f=head(i);
+        if (families[f].tried) return;
+        families[f].tried=true;
         auto a=root(i),b=root(j);
-        // A straight interval tied back to the same node has no loop
-        // geometry. It still needs a charged drop. Keep possible curved
-        // self-loops even when their control hull happens to be tiny.
-        auto &s=p.segments[cut(i).at.segment];
-        if (a==b && !s.point && (s.arc || s.degree!=1)) return;
-        if (take(norm(cut(i).box-cut(j).box)).lo>p.eps/2 || radius(i,j,cut(i).box)>p.eps/2) return;
         auto q=vector_box(position(representative(g[a].rep,g[b].rep)));
+        for (size_t u=f;u!=none;u=families[u].next) {
+            step<Cost::Candidate>(w);
+            auto v=families[u].last;
+            if (!((root(u)==a && root(v)==b) || (root(u)==b && root(v)==a))) return;
+            if (take(norm(cut(u).box-cut(v).box)).lo>p.eps/2 ||
+                radius(u,v,cut(u).box)>p.eps/2 || radius(u,v,q)>2*p.eps) return;
+            // A strictly monotone projection rules out a genuine return.
+            auto z=cut(u).at;
+            auto &s=p.segments[z.segment];
+            if (a==b && !s.point && (s.arc || s.degree!=1)) {
+                auto piece=take(restrict_piece(p,{z.segment,z.t,cut(v).at.t},w));
+                if (!find_axis(piece.directions,Projection::Strict)) return;
+            }
+        }
         double d=std::max(g[a].diameter,g[b].diameter);
         if (a!=b) for (size_t x=a;x!=none;x=g[x].next) for (size_t y=b;y!=none;y=g[y].next) {
             d=std::max(d,apart(x,y));
             if (d>2*p.eps) return;
         }
-        if (radius(i,j,q)>2*p.eps || !fits(a,q) || !fits(b,q)) return;
-        g[i].drop=j;
+        if (!fits(a,q) || !fits(b,q)) return;
+        for (size_t u=f;u!=none;u=families[u].next) { poll(w); g[u].drop=families[u].last; }
         g[join(a,b)].diameter=d;
     }
-    void build(bool contract) {
+    void build(bool contract,std::vector<Place> *knots) {
         auto &e=out.events;
         size_t n=e.cuts.size();
         take(w.reserve(n,sizeof(Group)+sizeof(size_t)));
@@ -103,17 +188,41 @@ struct Classes {
         for (size_t i=0;i<n;++i) if (g[i].parent==i) check(i);
         // Order includes both sides of each declared seam. Their endpoints
         // are already tied, so each nonempty interval is on a single segment.
-        if (contract) for (size_t k=1;k<n;++k) {
-            poll(w);
-            auto i=e.order[k-1],j=e.order[k];
-            if (cut(i).at.segment==cut(j).at.segment) consider(i,j);
+        if (contract) {
+            take(w.reserve(n,sizeof(Family)));
+            families.reserve(n);
+            for (size_t i=0;i<n;++i) { poll(w); families.push_back({i,i}); }
+            for (size_t k=1;k<n;++k) {
+                poll(w);
+                auto i=e.order[k-1],j=e.order[k];
+                if (cut(i).at.segment==cut(j).at.segment) families[i].last=j;
+            }
+            for (auto &run:e.runs) for (size_t k=1;k<run.ties.size();++k) {
+                poll(w);
+                synchronize(run.ties[k-1],run.ties[k]);
+            }
+            if (knots) {
+                suggest_knots(*knots);
+                if (!knots->empty()) return;
+            }
+            for (auto i:e.order) {
+                poll(w);
+                if (families[i].last!=none) consider(i,families[i].last);
+            }
+        }
+        for (auto [a,b]:e.close) {
+            for (auto i=a;i!=b;i=g[i].drop) {
+                step<Cost::Candidate>(w);
+                if (g[i].drop==none || root(i)!=root(b))
+                    located(p,cut(i),{Status::Unsupported,"unresolved partner spacing"});
+            }
         }
         for (size_t i:e.order) {
             poll(w);
             auto &r=g[root(i)];
             if (r.node==none) {
                 r.node=out.nodes.size();
-                append(out.nodes,Vertex{r.rep,position(r.rep),r.diameter,0},w);
+                append(out.nodes,EventVertex{r.rep,position(r.rep),r.diameter,0},w);
             }
             out.vertex[i]=r.node;
             auto &v=out.nodes[r.node];
@@ -132,14 +241,18 @@ Result<Vertices> vertices(Pieces const &p,Cover const &cover,Contacts const &c,W
 {
     return Detail::checked([&] {
         Detail::poll(w);
-        Detail::BuilderEvents builder{p,c,w,{},{},{}};
-        builder.seed(cover,options.revoke);
-        builder.close();
-        Vertices out;
-        out.events=std::move(builder.e);
-        Classes{p,w,out,{}}.build(options.contract);
-        Detail::poll(w);
-        return out;
+        std::vector<Place> knots;
+        for (bool retry=false;;retry=true) {
+            Detail::BuilderEvents builder{p,c,w,{},{},{}};
+            builder.seed(cover,options.revoke);
+            for (auto knot:knots) builder.cut(knot);
+            builder.close();
+            Vertices out;
+            out.events=std::move(builder.e);
+            Classes{p,w,out,{}}.build(options.contract,retry?nullptr:&knots);
+            Detail::poll(w);
+            if (retry || knots.empty()) return out;
+        }
     });
 }
 } // namespace Proof::GK

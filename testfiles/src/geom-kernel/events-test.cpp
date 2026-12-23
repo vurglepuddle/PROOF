@@ -112,6 +112,10 @@ TEST(GKEvents, ClosePartnersMustPassEveryCheck)
         if (d>eps/64) {
             EXPECT_EQ(z.status,Status::Unsupported);
             EXPECT_NE(z.detail.find("spacing"),std::string::npos);
+            auto resolved=f.run(true);
+            ASSERT_TRUE(resolved) << resolved.detail;
+            EXPECT_EQ(resolved.value->events.close.size(),1u);
+            EXPECT_EQ(resolved.value->dropped.size(),2u);
         } else {
             ASSERT_TRUE(z) << z.detail;
             EXPECT_EQ(z.value->events.inserted,1u);

@@ -62,14 +62,24 @@ Relation Detail::atomic_map(Pieces const &p,Relation const &m,Traversal a,Traver
 
     // Both rounded cuts were validated at closure. For a shifted endpoint
     // reprove the entire new traversal, including any new end overhang.
+    double cap=(Interval(m->tube)+Interval(p.eps/32)).lo;
+    if (a.from==a.to || b.from==b.to) {
+        auto fixed=a.from==a.to?a:b,moving=a.from==a.to?b:a;
+        auto point=take(evaluate(p,fixed.segment,fixed.from,w));
+        auto z=moving.domain();
+        auto piece=take(restrict_piece(p,{moving.segment,z.lo,z.hi},w));
+        double tube=0;
+        for (auto q:piece.bounds.points()) tube=std::max(tube,take(norm(q-point)).hi);
+        if (tube<=cap) return take(connector(a,b,tube,w));
+        fail(Status::Unsupported,"unproved pause restriction");
+    }
     auto part=[&](Traversal r) {
         auto z=r.domain();
         return take(restrict_piece(p,{r.segment,z.lo,z.hi},w));
     };
-    if (a.from>=a.to || b.from==b.to) fail(Status::Unsupported,"unproved pause restriction");
+    if (a.from>=a.to) fail(Status::Unsupported,"reversed projection restriction");
     auto x=part(a),y=part(b);
     bool reverse=b.from>b.to;
-    double cap=(Interval(m->tube)+Interval(p.eps/32)).lo;
     if (m->form==Form::Linear && !p.segments[a.segment].arc && !p.segments[b.segment].arc) {
         double tube=paired_controls(x.bounds,y.bounds,reverse);
         if (tube<=cap) return take(connector(a,b,tube,w));
@@ -85,6 +95,37 @@ Relation Detail::atomic_map(Pieces const &p,Relation const &m,Traversal a,Traver
         if (tube && *tube<=cap)
             return take(correspondence({x.range,y.range,reverse,false,Pairing::Projection,m->axis,*tube},w));
     }
+    // Componentwise clamp of the *original joint traversal*. At each
+    // new end certify a point on it with one coordinate exact and the
+    // whole other correction within eps/64 of the rounded end. Before
+    // the start witness, both clamped coordinates lie in those corrections.
+    // Likewise after the end witness (also covers reversed witness order).
+    // Between witnesses, a component outside its new range lies between
+    // that end and its witness, by monotonicity. Between witnesses both
+    // displacements are <= delta. On either tail one coordinate is exact
+    // and the other is within 2 delta of its witness via the rounded end.
+    // Both cases cost at most 2 delta <= eps/32.
+    auto correction=[&](double u,double v,bool inverse) {
+        auto z=take(mapped(p,m,Interval(u),inverse,w));
+        auto id=inverse?a.segment:b.segment;
+        z=hull(z,Interval(v));
+        if (z.lo==z.hi) return 0.;
+        if (auto &arc=p.segments[id].arc;arc &&
+            (abs(arc->theta_b-arc->theta_a)*Interval(z.width())).hi>=2)
+            return std::numeric_limits<double>::infinity();
+        auto q=take(evaluate(p,id,v,w));
+        auto h=take(restrict_piece(p,{id,z.lo,z.hi},w));
+        double r=0;
+        for (auto x:h.bounds.points()) r=std::max(r,take(norm(q-x)).hi);
+        return r;
+    };
+    auto error=[&](double u,double v) {
+        auto r=correction(u,v,false);
+        return r<=p.eps/64?r:correction(v,u,true);
+    };
+    double delta=std::max(error(a.from,b.from),error(a.to,b.to));
+    double tube=(Interval(m->tube)+Interval(2*delta)).hi;
+    if (delta<=p.eps/64 && tube<=cap) return take(clamped_map(m,a,b,tube,w));
     fail(Status::Unsupported,"unproved restricted correspondence");
 }
 } // namespace Proof::GK
