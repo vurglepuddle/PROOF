@@ -182,7 +182,9 @@ include(${CMAKE_SOURCE_DIR}/CMakeScripts/UnitTest.cmake)
 
 add_unit_test(test_geom-kernel TEST_SOURCE "geom-kernel-test.cpp"
     SOURCES "geom-kernel/numeric-test.cpp" "geom-kernel/det-math-test.cpp"
-            "geom-kernel/arc-decode-test.cpp"
+            "geom-kernel/arc-decode-test.cpp" "geom-kernel/contracts-test.cpp"
+            "geom-kernel/geometry-reference.cpp" "geom-kernel/reference-test.cpp"
+            "geom-kernel/pieces-test.cpp"
     EXTRA_LIBS proof_gk)
 target_compile_options(test_geom-kernel PRIVATE -ffp-contract=off -fno-fast-math)
 
