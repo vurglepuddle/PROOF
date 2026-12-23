@@ -140,11 +140,15 @@ target_sources(inkscape_base PRIVATE
 	dialog/dialog-window.cpp
 	dialog/document-properties.cpp
 	dialog/document-resources.cpp
-	dialog/export.cpp
 	dialog/export-file.cpp
+	dialog/export-window/state.cpp
+	dialog/export-window/art.cpp
+	dialog/export-window/run.cpp
+	dialog/export-window/formats.cpp
+	dialog/export-window/style.cpp
+	dialog/export-window/window.cpp
+	dialog/export-window/views.cpp
 	dialog/export-pdf-dialog.cpp
-	dialog/export-batch.cpp
-	dialog/export-panel.cpp
 	dialog/extensions-gallery.cpp
 	dialog/fill-and-stroke.cpp
 	dialog/filter-effects-dialog.cpp
@@ -232,8 +236,6 @@ target_sources(inkscape_base PRIVATE
 	widget/drop-down-list.cpp
 	widget/entity-entry.cpp
 	widget/entry.cpp
-	widget/export-lists.cpp
-	widget/export-preview.cpp
 	widget/filter-effect-chooser.cpp
 	widget/font-button.cpp
 	widget/font-collection-selector.cpp
@@ -383,17 +385,19 @@ target_sources(inkscape_base PRIVATE
 	dialog/dialog-base.h
 	dialog/dialog-container.h
 	dialog/dialog-data.h
+	dialog/saved-dialogs.h
 	dialog/dialog-manager.h
 	dialog/dialog-multipaned.h
 	dialog/dialog-notebook.h
 	dialog/dialog-window.h
 	dialog/document-properties.h
 	dialog/document-resources.h
-	dialog/export.h
 	dialog/export-file.h
+	dialog/export-window/state.h
+	dialog/export-window/formats.h
+	dialog/export-window/window.h
+	dialog/export-window/views.h
 	dialog/export-pdf-dialog.h
-	dialog/export-batch.h
-	dialog/export-panel.h
 	dialog/export-panel-plan.h
 	dialog/export-page-plan.h
 	dialog/extensions-gallery.h
@@ -579,8 +583,6 @@ target_sources(inkscape_base PRIVATE
 	widget/events/canvas-event.h
 	widget/events/debug.h
 	widget/events/enums.h
-	widget/export-lists.h
-	widget/export-preview.h
 	widget/filter-effect-chooser.h
 	widget/font-button.h
 	widget/font-collection-selector.h

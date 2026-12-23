@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "window.h"
+
+#include <glibmm/convert.h>
+#include <glibmm/main.h>
+#include "desktop.h"
+#include "document.h"
+#include "layer-manager.h"
+#include "object/sp-defs.h"
+#include "object/sp-image.h"
+#include "object/sp-page.h"
+#include "object/sp-root.h"
+#include "page-manager.h"
+#include "preferences.h"
+#include "selection.h"
+#include "util/preview.h"
+#include "util/units.h"
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+namespace {
+// New documents have no persistent path. Their serial stays unique for
+// this process, even if the allocator reuses a closed document's address.
+std::map<unsigned long, std::string> session_folders;
+
+Candidate candidate(SPItem *item)
+{
+    auto const *id = item->getId();
+    auto const *label = item->label();
+    auto box = item->documentVisualBounds();
+    return {id ? id : "", label && *label ? label : id ? id : _("Object"), box ? *box : Geom::Rect(), {}};
+}
+
+Geom::Rect viewport(SPDocument &doc, Geom::Rect area)
+{
+    return area * Geom::Translate(-(doc.getViewBox().min() * doc.getDocumentScale()));
+}
+
+std::string folder_key(SPDocument *doc)
+{
+    if (auto path = doc->getDocumentFilename(); path && *path) {
+        auto key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, path, -1);
+        std::string result = std::string("/dialogs/export-window/folders/d") + key;
+        g_free(key);
+        return result;
+    }
+    return {};
+}
+}
+
+void ExportWindow::restore()
+{
+    auto prefs = Preferences::get();
+    _doc->ensureUpToDate();
+    auto bounds = *_doc->preferredBounds();
+    _coords[2].set_value(bounds.width());
+    _coords[3].set_value(bounds.height());
+    _after.set_active(_preferences && prefs->getBool("/dialogs/export-window/open", false));
+    auto recipes = _preferences ? decode_rows(prefs->getString("/dialogs/export-window/rows")) : std::vector<Recipe>{};
+    _remembered_rows = !recipes.empty();
+    _formats.reset(recipes);
+    _mode = _doc->getPageManager().hasPages() ? Mode::Pages : Mode::Document;
+    hints(_doc->getRoot());
+    if (_preferences) {
+        auto key = folder_key(_doc);
+        if (auto it = session_folders.find(_doc->serial()); it != session_folders.end()) {
+            _folder.set_text(it->second);
+        } else if (!key.empty()) {
+            _folder.set_text(prefs->getString(key, _folder.get_text()));
+        } else {
+            auto last = prefs->getString("/dialogs/export-window/last-folder");
+            auto documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+            if (last.empty() || !g_file_test(Glib::filename_from_utf8(last).c_str(), G_FILE_TEST_IS_DIR)) {
+                last = Glib::filename_to_utf8(documents ? documents : g_get_home_dir());
+            }
+            _folder.set_text(last);
+        }
+    }
+}
+
+void ExportWindow::remember()
+{
+    save_position(*this);
+    auto prefs = Preferences::get();
+    prefs->setString("/dialogs/export-window/rows", encode_rows(_formats.recipes()));
+    prefs->setBool("/dialogs/export-window/open", _after.get_active());
+    if (_doc) {
+        auto key = folder_key(_doc);
+        if (!key.empty()) {
+            session_folders.erase(_doc->serial());
+            prefs->setString(key, _folder.get_text());
+        } else {
+            session_folders[_doc->serial()] = _folder.get_text();
+        }
+    }
+}
+
+std::string ExportWindow::directory() const
+{
+    return export_directory(_folder.get_text(), _doc ? _doc->getDocumentBase() : nullptr);
+}
+
+void ExportWindow::hints(SPObject *target)
+{
+    if (_edited || !target) return;
+    auto path = target->getExportFilename();
+    if (path.empty() && target != _doc->getRoot()) return;
+    if (path.empty() && _doc->getDocumentFilename()) path = Glib::filename_to_utf8(_doc->getDocumentFilename());
+    auto filename = Glib::path_get_basename(path.empty() ? _("Drawing") : path.raw());
+    auto pos = filename.rfind('.');
+    if (pos != std::string::npos) filename.resize(pos);
+    auto folder = export_directory(".", _doc->getDocumentBase());
+    if (!path.empty() && Glib::path_is_absolute(path.raw())) folder = Glib::path_get_dirname(path.raw());
+    if (target == _doc->getRoot()) {
+        if (auto previous = target->getAttribute("inkscape:export-batch-path")) folder = previous;
+        if (auto previous = target->getAttribute("inkscape:export-batch-name")) filename = previous;
+    } else if (!_remembered_rows) {
+        _formats.hint(target->getExportDpi().x(), one_x_dpi(*_doc));
+    }
+    _name.set_text(filename);
+    if (target == _doc->getRoot() || !folder_key(_doc).empty()) _folder.set_text(folder);
+}
+
+void ExportWindow::connect_document()
+{
+    if (_desktop) {
+        _connections.push_back(_desktop->connectDestroy([this](auto) { close_document(); }));
+        _connections.push_back(_desktop->connectDocumentReplaced([this](auto, auto) { close_document(); }));
+        _connections.push_back(_desktop->getSelection()->connectChanged([this](auto) { schedule_refresh(); }));
+    }
+    _connections.push_back(_doc->connectDestroy([this] { close_document(); }));
+    _connections.push_back(_doc->connectModified([this](unsigned) { schedule_refresh(); }));
+    _connections.push_back(_doc->getRoot()->connectModified([this](SPObject *, unsigned flags) {
+        if (!_updating && (flags & SP_OBJECT_MODIFIED_FLAG)) _grid.thumbnails.clear();
+    }));
+    _connections.push_back(_doc->getPageManager().connectPagesChanged([this](auto) { schedule_refresh(); }));
+    _connections.push_back(_doc->getPageManager().connectPageModified([this](auto) { schedule_refresh(); }));
+}
+
+void ExportWindow::release_document()
+{
+    _refresh.disconnect();
+    _connections.clear();
+    _objects.clear();
+    _grid.detach();
+    if (_vision && _doc && _doc->getRoot()) _doc->getRoot()->invoke_hide(_vision);
+    _vision = 0;
+    _drawing.reset();
+    _desktop = nullptr;
+    _doc = nullptr;
+}
+
+void ExportWindow::close_document()
+{
+    if (!_doc) return;
+    auto serial = _doc->serial();
+    if (_run) _run->cancel();
+    hide();
+    session_folders.erase(serial);
+    release_document();
+}
+
+void ExportWindow::schedule_refresh()
+{
+    if (_closed || _updating || !_doc) return;
+    set_title(Glib::ustring::compose(_("Export — %1"), _doc->getDocumentName() ? _doc->getDocumentName() : _("Untitled")));
+    if (_busy) {
+        _art_changed = true;
+        return;
+    }
+    if (_refresh.connected()) return;
+    _refresh = Glib::signal_idle().connect([this] {
+        refresh_art();
+        return false;
+    });
+}
+
+void ExportWindow::observe_art()
+{
+    // Invalidate both the old location and the new one. A mark can move
+    // completely off a board, or change colour without changing its bounds.
+    _objects.clear();
+    std::map<std::string, Geom::Rect> current;
+    auto visit = [&](auto &self, SPObject *parent) -> void {
+        for (auto &child : parent->children) {
+            auto item = cast<SPItem>(&child);
+            if (!item) {
+                if (is<SPDefs>(&child)) {
+                    _objects.push_back(child.connectModified([this](SPObject *, unsigned) {
+                        _grid.thumbnails.clear();
+                        schedule_refresh();
+                    }));
+                }
+                continue;
+            }
+            bool group = is<SPGroup>(item);
+            if (group) self(self, item);
+            if (!item->getId()) continue;
+            std::string id = item->getId();
+            if (auto bounds = item->documentVisualBounds()) current[id] = *bounds;
+            _objects.push_back(item->connectModified([this, id, group](SPObject *, unsigned flags) {
+                if (group && !(flags & (SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG))) return;
+                _dirty.insert(id);
+                schedule_refresh();
+            }));
+        }
+    };
+    visit(visit, _doc->getRoot());
+    auto invalidate = [&](auto const &from, auto const &to) {
+        for (auto const &[id, box] : from) {
+            auto it = to.find(id);
+            if (_dirty.contains(id) || it == to.end() || it->second != box) {
+                if (_mode == Mode::Pages) {
+                    auto origin = _doc->getViewBox().min() * _doc->getDocumentScale();
+                    _grid.thumbnails.invalidate(box * Geom::Translate(origin));
+                } else {
+                    _grid.thumbnails.invalidate(box);
+                }
+            }
+        }
+    };
+    invalidate(_previous, current);
+    invalidate(current, _previous);
+    _previous = std::move(current);
+    _dirty.clear();
+}
+
+void ExportWindow::mode(Mode next)
+{
+    _updating = true;
+    _mode = next;
+    _choices.at(next)->set_active(true);
+    _each.set_visible(next == Mode::Selection);
+    _only.set_visible(next == Mode::Selection);
+    _custom.set_visible(next == Mode::Custom);
+    _grid.thumbnails.clear();
+    _updating = false;
+    refresh_art();
+}
+
+void ExportWindow::update_custom()
+{
+    if (!_updating && _mode == Mode::Custom) refresh_art();
+}
+
+std::vector<Tile> ExportWindow::candidates()
+{
+    std::vector<Tile> result;
+    auto missing = sp_images_missing(_doc);
+    auto append = [&](Candidate c, SPItem *item = nullptr) {
+        auto box = _mode == Mode::Pages ? viewport(*_doc, c.area) : c.area;
+        bool alert = std::any_of(missing.begin(), missing.end(), [&](SPImage *image) {
+            if (item) return image == item || item->isAncestorOf(image);
+            auto bounds = image->documentVisualBounds();
+            return bounds && box.intersects(*bounds);
+        });
+        result.push_back({std::move(c), true, alert});
+    };
+    _selected.clear();
+    if (_desktop) {
+        for (auto item : _desktop->getSelection()->items()) _selected.push_back(candidate(item));
+    }
+    bool selection_filter = _mode != Mode::Selection && (!_selected.empty() || _selected_only.get_active());
+    _selected_only.set_visible(selection_filter);
+    _options.set_visible(_mode == Mode::Selection || selection_filter);
+    switch (_mode) {
+        case Mode::Pages:
+            for (auto page : _doc->getPageManager().getPages()) {
+                append({page->getId(), page->getLabel(), page->getDocumentRect(), {}});
+            }
+            if (result.empty()) append({"", _("Page 1"), *_doc->preferredBounds(), {}});
+            break;
+        case Mode::Selection:
+            for (auto const &c : _selected) append(c, cast<SPItem>(_doc->getObjectById(c.id)));
+            break;
+        case Mode::Layers:
+            if (_desktop) {
+                for (auto layer : _desktop->layerManager().getAllLayers()) {
+                    if (!layer->getId() || !layer->documentVisualBounds()) continue;
+                    auto c = candidate(layer);
+                    for (auto item : _desktop->getSelection()->items()) {
+                        if (item->getId() && (layer == item || layer->isAncestorOf(item))) {
+                            c.selected_children.emplace_back(item->getId());
+                        }
+                    }
+                    append(std::move(c), layer);
+                }
+            }
+            break;
+        case Mode::Custom: {
+            auto px = [&](int i) { return Util::Quantity::convert(_coords[i].get_value(), _unit, "px"); };
+            append({"", _("Custom"), Geom::Rect::from_xywh(px(0), px(1), px(2), px(3)), {}});
+            break;
+        }
+        case Mode::Document: {
+            auto bounds = _doc->getRoot()->documentVisualBounds();
+            append({"", _("Drawing"), bounds ? *bounds : *_doc->preferredBounds(), {}});
+            break;
+        }
+    }
+    return result;
+}
+
+void ExportWindow::refresh_art()
+{
+    if (!_doc || _busy || _closed) return;
+    _updating = true;
+    _doc->ensureUpToDate();
+    observe_art();
+    auto tiles = candidates();
+    _empty.set_visible(_mode == Mode::Selection && tiles.empty());
+    _grid.set_visible(!_empty.get_visible());
+    if (tiles.size() == 1 && !tiles[0].item.id.empty()) hints(_doc->getObjectById(tiles[0].item.id));
+    _tiles.replace(_mode, std::move(tiles));
+    _grid.refresh(_tiles, one_x_dpi(*_doc), [this](auto const &tile) { return render(tile); });
+    _updating = false;
+    update_plan();
+}
+
+Surface ExportWindow::render(Tile const &tile)
+{
+    if (!_doc || tile.item.area.hasZeroArea()) return {};
+    if (!_drawing) {
+        _vision = SPItem::display_key_new(1);
+        _drawing = std::make_shared<Drawing>();
+        auto root = _doc->getRoot()->invoke_show(*_drawing, _vision, SP_ITEM_SHOW_DISPLAY);
+        if (!root) {
+            _drawing.reset();
+            _vision = 0;
+            return {};
+        }
+        _drawing->setRoot(root);
+    }
+    DrawingItem *only = nullptr;
+    if (_mode == Mode::Selection || _mode == Mode::Layers) {
+        auto item = cast<SPItem>(_doc->getObjectById(tile.item.id));
+        if (!item || !(only = item->get_arenaitem(_vision))) return {};
+    }
+    auto area = _mode == Mode::Pages ? viewport(*_doc, tile.item.area) : tile.item.area;
+    return UI::Preview::render_preview(_doc, _drawing, 0xffffff00, only, 300, 248, area);
+}
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning

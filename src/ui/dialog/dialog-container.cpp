@@ -22,7 +22,7 @@
 #include "ui/dialog/dialog-window.h"
 #include "ui/dialog/document-properties.h"
 #include "ui/dialog/document-resources.h"
-#include "ui/dialog/export.h"
+#include "ui/dialog/saved-dialogs.h"
 #include "ui/dialog/extensions-gallery.h"
 #include "ui/dialog/fill-and-stroke.h"
 #include "ui/dialog/filter-effects-dialog.h"
@@ -109,7 +109,6 @@ std::unique_ptr<DialogBase> DialogContainer::dialog_factory(Glib::ustring const 
     else if (dialog_type == "DebugWindow")        return std::make_unique<Debug>();
     else if (dialog_type == "DocumentProperties") return std::make_unique<DocumentProperties>();
     else if (dialog_type == "DocumentResources")  return std::make_unique<DocumentResources>();
-    else if (dialog_type == "Export")             return std::make_unique<Export>();
     else if (dialog_type == "ExtensionsGallery")  return std::make_unique<ExtensionsGallery>(ExtensionsGallery::Effects);
     else if (dialog_type == "FillStroke")         return std::make_unique<FillAndStroke>();
     else if (dialog_type == "FilterEffects")      return std::make_unique<FilterEffectsDialog>();
@@ -304,6 +303,7 @@ bool DialogContainer::recreate_dialogs_from_state(InkscapeWindow* inkscape_windo
     for (int window_idx = 0; window_idx < windows_count; ++window_idx) {
         Glib::ustring group_name = "Window" + std::to_string(window_idx);
 
+        if (!SavedDialogs::has_window(*keyfile, group_name)) continue;
         // Step 3.0: get the window's container columns where we want to create the dialogs
         DialogWindow *dialog_window = new DialogWindow(inkscape_window, nullptr);
         DialogContainer *active_container = dialog_window->get_container();
@@ -346,6 +346,7 @@ bool DialogContainer::recreate_dialogs_from_state(InkscapeWindow* inkscape_windo
                 std::cerr << G_STRFUNC << ": " << error.what() << std::endl;
             }
 
+            if (!SavedDialogs::has_column(*keyfile, column_group_name)) continue;
             // Step 3.2.1: create the column
             auto col = active_container->create_column();
             auto column = col.get();
@@ -359,7 +360,7 @@ bool DialogContainer::recreate_dialogs_from_state(InkscapeWindow* inkscape_windo
                 // Step 3.2.2.0 read the list of dialogs in the current notebook
                 std::vector<Glib::ustring> dialogs;
                 try {
-                    dialogs = keyfile->get_string_list(column_group_name, key);
+                    dialogs = SavedDialogs(keyfile->get_string_list(column_group_name, key)).tabs;
                 } catch (Glib::Error const &error) {
                     std::cerr << G_STRFUNC << ": " << error.what() << std::endl;
                 }
@@ -610,6 +611,7 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
             std::cerr << "DialogContainer::load_container_state: " << error.what() << std::endl;
         }
 
+        if (!SavedDialogs::has_window(*keyfile, group_name)) continue;
         // Step 3.1: get the window's container columns where we want to create the dialogs
         DialogContainer *active_container = nullptr;
         DialogMultipaned *active_columns = nullptr;
@@ -655,6 +657,7 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
                 std::cerr << "DialogContainer::load_container_state: " << error.what() << std::endl;
             }
 
+            if (!SavedDialogs::has_column(*keyfile, column_group_name)) continue;
             // Step 3.2.1: create the column
             DialogMultipaned *column = nullptr;
             if (is_dockable) {
@@ -681,7 +684,10 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
                     std::cerr << "DialogContainer::load_container_state: " << error.what() << std::endl;
                 }
 
-                if (!dialogs.size()) {
+                auto tab = "Notebook" + std::to_string(notebook_idx) + "ActiveTab";
+                bool has_tab = keyfile->has_key(column_group_name, tab);
+                SavedDialogs saved(dialogs, has_tab ? keyfile->get_integer(column_group_name, tab) : -1);
+                if (saved.tabs.empty()) {
                     continue;
                 }
 
@@ -694,8 +700,7 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
 
                 auto const &dialog_data = get_dialog_data();
                 // Step 3.2.2.1 create each dialog in the current notebook
-                for (auto type : dialogs) {
-
+                for (auto const &type : saved.tabs) {
                     if (dialog_data.find(type) != dialog_data.end()) {
                         if (is_dockable) {
                             active_container->new_dialog(type, notebook, false);
@@ -713,11 +718,9 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
                         auto height = keyfile->get_integer(column_group_name, row);
                         notebook->set_requested_height(height);
                     }
-                    Glib::ustring tab = "Notebook" + std::to_string(notebook_idx) + "ActiveTab";
-                    if (keyfile->has_key(column_group_name, tab)) {
+                    if (has_tab) {
                         if (auto nb = notebook->get_notebook()) {
-                            auto page = keyfile->get_integer(column_group_name, tab);
-                            nb->set_current_page(page);
+                            nb->set_current_page(saved.active);
                         }
                     }
                 }

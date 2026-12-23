@@ -14,6 +14,25 @@
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
+#include "ui/dialog/saved-dialogs.h"
+
+TEST(SavedDialogs, RetiredExportDoesNotCreateEmptyContainers)
+{
+    using Inkscape::UI::Dialog::SavedDialogs;
+    auto file = Glib::KeyFile::create();
+    file->load_from_data("[Window0]\nColumnCount=2\n"
+                         "[Window0Column0]\nNotebookCount=1\nNotebook0Dialogs=Export;\n"
+                         "[Window0Column1]\nNotebookCount=1\nNotebook0Dialogs=Export;\n");
+    EXPECT_FALSE(SavedDialogs::has_column(*file, "Window0Column0"));
+    EXPECT_FALSE(SavedDialogs::has_window(*file, "Window0"));
+    file->set_string_list("Window0Column1", "Notebook0Dialogs", {"Text", "Export", "Objects"});
+    EXPECT_TRUE(SavedDialogs::has_window(*file, "Window0"));
+    SavedDialogs tabs(file->get_string_list("Window0Column1", "Notebook0Dialogs"), 2);
+    ASSERT_EQ(tabs.tabs.size(), 2u);
+    EXPECT_EQ(tabs.tabs.at(tabs.active), "Objects");
+    EXPECT_EQ(SavedDialogs({"Text", "Export"}, 1).active, 0);
+    EXPECT_TRUE(SavedDialogs({"Export"}).tabs.empty());
+}
 
 // test observer
 class TestObserver : public Inkscape::Preferences::Observer {

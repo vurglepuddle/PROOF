@@ -16,6 +16,8 @@
 #include "object/sp-root.h"
 #include "page-manager.h"
 #include "ui/dialog/export-file.h"
+#include "ui/dialog/export-window/state.h"
+#include "util/preview.h"
 #include "util/units.h"
 #if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
 #include <GlobalParams.h>
@@ -424,6 +426,180 @@ TEST_F(ExportWindow, WritesPixelsFailedRetryAndCancel)
         EXPECT_EQ(gdk_pixbuf_get_width(img), file.pixels->width);
         EXPECT_EQ(gdk_pixbuf_get_height(img), file.pixels->height);
         g_object_unref(img);
+    }
+}
+
+TEST_F(ExportWindow, EmptyBaseTemplateAndOpenedFile)
+{
+    ASSERT_STREQ(doc->getDocumentBase(), "");
+    EXPECT_EQ(export_directory(folder, doc->getDocumentBase()), folder);
+    EXPECT_EQ(export_directory(folder, nullptr), folder);
+    EXPECT_EQ(export_directory("relative", ""), Glib::filename_to_utf8(Glib::build_filename(Glib::get_home_dir(), "relative")));
+    auto source = Glib::build_filename(Glib::filename_from_utf8(folder), "example.svg");
+    Glib::file_set_contents(source, "<svg xmlns='http://www.w3.org/2000/svg'/>");
+    auto fresh = SPDocument::createNewDoc(source.c_str(), true);
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->getDocumentFilename(), nullptr);
+    EXPECT_EQ(Glib::filename_to_utf8(fresh->getDocumentBase()), folder);
+    doc->setDocumentFilename(source.c_str());
+    EXPECT_EQ(Glib::filename_to_utf8(doc->getDocumentBase()), folder);
+    EXPECT_EQ(export_directory(".", doc->getDocumentBase()), folder);
+    for (double base : {72., 96.}) {
+        for (double scale : {.5, 1., 1.5, 2., 3., 4.}) {
+            auto size = hinted_size(base * scale, base);
+            EXPECT_EQ(size.kind, SizeKind::Scale);
+            EXPECT_EQ(size.value, scale);
+        }
+        EXPECT_EQ(hinted_size(300., base).kind, SizeKind::Dpi);
+    }
+}
+
+TEST_F(ExportWindow, FortyBoardsKeepTheirPictures)
+{
+    ExportTileModel ticks;
+    ExportThumbnails cache;
+    std::vector<Tile> pages;
+    for (int i = 0; i < 40; ++i) {
+        auto id = "board" + std::to_string(i);
+        pages.push_back({{id, id, area(i * 120, 0, 100, 60), {}}});
+    }
+    ticks.replace(Mode::Pages, pages);
+    auto drawing = std::make_shared<Drawing>();
+    auto key = SPItem::display_key_new(1);
+    drawing->setRoot(doc->getRoot()->invoke_show(*drawing, key, SP_ITEM_SHOW_DISPLAY));
+    unsigned renders = 0;
+    auto refresh = [&](std::size_t count) {
+        auto plan = plan_files(ticks.input(false, false, {}), {png}, 72, folder, "drawing");
+        EXPECT_EQ(plan.outputs.size(), count);
+        for (auto const &tile : ticks.tiles()) {
+            auto image = cache.get(tile, [&](auto const &board) -> Surface {
+                ++renders;
+                return UI::Preview::render_preview(doc.get(), drawing, 0xffffff00, nullptr, 300, 248, board.item.area);
+            });
+            EXPECT_TRUE(image);
+        }
+    };
+    refresh(40);
+    EXPECT_EQ(renders, 40u);
+    ticks.toggle(1, false);
+    refresh(39);
+    ticks.toggle(8, true);
+    refresh(32);
+    png.format.suffix = "-small";
+    refresh(32);
+    folder = Glib::path_get_dirname(folder);
+    refresh(32);
+    ticks.all(false);
+    refresh(0);
+    ticks.toggle(3, false);
+    ticks.toggle(5, true);
+    refresh(3);
+    ticks.replace(Mode::Selection, {});
+    EXPECT_EQ(plan_files(ticks.input(false, false, {}), {png}, 72, folder, "drawing").state, State::NoSelection);
+    ticks.replace(Mode::Pages, pages);
+    refresh(3);
+    EXPECT_EQ(renders, 40u);
+    cache.invalidate(area(365, 10, 5, 5));
+    refresh(3);
+    EXPECT_EQ(renders, 41u);
+    doc->getRoot()->invoke_hide(key);
+}
+
+TEST_F(ExportWindow, GridFocusOrder)
+{
+    auto move = [](int i, Move m) { return move_focus(i, 40, 3, 2, m); };
+    EXPECT_EQ(move(0, Move::Left), 0);
+    EXPECT_EQ(move(2, Move::Right), 3);
+    EXPECT_EQ(move(5, Move::Down), 8);
+    EXPECT_EQ(move(5, Move::Up), 2);
+    EXPECT_EQ(move(5, Move::PageDown), 11);
+    EXPECT_EQ(move(5, Move::PageUp), 0);
+    EXPECT_EQ(move(2, Move::End), 39);
+    EXPECT_EQ(move(39, Move::Home), 0);
+    EXPECT_EQ(move(38, Move::Down), 39);
+    EXPECT_EQ(move_focus(0, 0, 3, 2, Move::Right), -1);
+}
+
+TEST_F(ExportWindow, RowsRetainIndividualSettings)
+{
+    png.format.suffix = " – new @2x";
+    png.size = {SizeKind::Width, 1200};
+    pdf.format.one_pdf = false;
+    Options options{{"quality", "90"}, {"string", "two words=one\nline"}};
+    auto rows = decode_rows(encode_rows({{png, "raster", options}, {pdf, "paper", {}}}));
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].row.format.suffix, png.format.suffix);
+    EXPECT_EQ(rows[0].row.size.kind, SizeKind::Width);
+    EXPECT_EQ(rows[0].row.size.value, 1200);
+    EXPECT_EQ(rows[0].options, options);
+    EXPECT_EQ(rows[1].id, "paper");
+    EXPECT_FALSE(rows[1].row.format.one_pdf);
+    EXPECT_TRUE(rows[1].options.empty());
+    EXPECT_TRUE(decode_rows("unreadable").empty());
+}
+
+TEST_F(ExportWindow, WriterSettingsAreScopedToTheRow)
+{
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    auto original = read_options(*ext);
+    ASSERT_TRUE(original.contains("png_interlacing"));
+    auto changed = original;
+    bool first = ext->get_param_bool("png_interlacing", false);
+    changed["png_interlacing"] = first ? "false" : "true";
+    apply_options(*ext, changed);
+    EXPECT_EQ(ext->get_param_bool("png_interlacing", false), !first);
+    apply_options(*ext, original);
+    EXPECT_EQ(read_options(*ext), original);
+}
+
+TEST_F(ExportWindow, RetryOnlyFailuresAndRecheckDestinations)
+{
+    ExportRun run(plan_files(boards(), {svg}, 72, folder, "drawing"));
+    auto snapshot = doc->copy();
+    doc.reset();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG));
+    ASSERT_TRUE(ext);
+    auto write = [&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        if (run.position == 1) throw std::runtime_error("disk full");
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false, poll);
+    };
+    while (run.active()) run.next(write, {});
+    EXPECT_EQ(summarize(run.results).written, 2u);
+    ASSERT_EQ(run.results[1].reason, "disk full");
+    auto path = Glib::filename_from_utf8(run.plan.outputs[1].file.filename);
+    Glib::file_set_contents(path, "arrived after failure");
+    run.retry();
+    ASSERT_EQ(run.pending, std::vector<std::size_t>{1});
+    EXPECT_EQ(run.plan.replacements, 1u);
+    // Declining replacement leaves the failed row eligible for another try.
+    EXPECT_EQ(Glib::file_get_contents(path), "arrived after failure");
+    run.retry();
+    run.next([&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, true, poll);
+    }, {});
+    EXPECT_NE(Glib::file_get_contents(path), "arrived after failure");
+    EXPECT_EQ(summarize(run.results).written, 3u);
+}
+
+TEST_F(ExportWindow, CloseDuringWrite)
+{
+    ExportRun run(plan_files(boards(), {png}, 72, folder, "drawing"));
+    auto snapshot = doc->copy();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    run.next([&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false, poll);
+    }, [&](float) {
+        run.cancel();
+        doc.reset();
+        return true;
+    });
+    EXPECT_FALSE(run.active());
+    EXPECT_TRUE(run.cancelled());
+    EXPECT_EQ(summarize(run.results).cancelled, 3u);
+    for (auto const &out : run.plan.outputs) {
+        EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(out.file.filename).c_str(), G_FILE_TEST_EXISTS));
     }
 }
 } // namespace

@@ -49,7 +49,7 @@ std::pair<std::string, std::string> name_and_folder(std::string const &file)
 class MissingLinks
 {
 public:
-    MissingLinks(SPDesktop *desktop, bool at_open, Extension::MissingLinkSave *staged = nullptr);
+    MissingLinks(SPDesktop *desktop, bool at_open, Extension::MissingLinkSave *staged = nullptr, bool exporting = false);
 
     int run();
 
@@ -64,6 +64,7 @@ private:
     SPDocument *_document;
     bool _at_open;
     bool _saving;
+    bool _exporting;
     Extension::MissingLinkSave *_staged;
 
     Gtk::Dialog _dialog;
@@ -79,11 +80,12 @@ private:
     std::vector<SPImage *> _pictures;
 };
 
-MissingLinks::MissingLinks(SPDesktop *desktop, bool at_open, Extension::MissingLinkSave *staged)
+MissingLinks::MissingLinks(SPDesktop *desktop, bool at_open, Extension::MissingLinkSave *staged, bool exporting)
     : _desktop(desktop)
     , _document(staged ? staged->document() : desktop->getDocument())
     , _at_open(at_open)
     , _saving(staged != nullptr)
+    , _exporting(exporting)
     , _staged(staged)
 {
     _dialog.set_title(_("Missing Links"));
@@ -215,7 +217,11 @@ void MissingLinks::fill()
         if (!_pictures.empty()) _message.set_text(_("Linked pictures are missing. Relink them, discard them, save anyway with a warning, "
             "or cancel. PDF output may leave missing pictures blank. Native Illustrator files keep their links and previews; "
             "saving is refused if a usable preview is unavailable. Discard removes a picture; Undo brings it back after saving."));
-        _confirm.set_label(_pictures.empty() ? _("_Continue") : _("_Save Anyway"));
+        if (_exporting && !_pictures.empty()) {
+            _message.set_text(_("Linked pictures are missing. Relink them, discard them, export anyway or cancel. "
+                                "Missing pictures may be blank in the exported files. Undo brings discarded pictures back."));
+        }
+        _confirm.set_label(_pictures.empty() ? _("_Continue") : _exporting ? _("_Export anyway") : _("_Save Anyway"));
     }
     if (std::any_of(_pictures.begin(), _pictures.end(), [this](auto *p) { return !can_discard(p); })) {
         _message.set_text(_message.get_text() + " " + _("Discard is unavailable inside clipping paths or masks, or without a matching object ID."));
@@ -290,13 +296,13 @@ int MissingLinks::run()
 
 } // namespace
 
-Extension::MissingLinkAction resolveMissingLinksForSave(SPDesktop *desktop, SPDocument *document)
+Extension::MissingLinkAction resolveMissingLinksForSave(SPDesktop *desktop, SPDocument *document, bool exporting)
 {
     using Extension::MissingLinkAction;
     if (sp_images_missing(document).empty()) return MissingLinkAction::RequirePresent;
     if (!desktop) return MissingLinkAction::Cancel;
     Extension::MissingLinkSave staged(document);
-    if (MissingLinks(desktop, false, &staged).run() != Gtk::ResponseType::ACCEPT) {
+    if (MissingLinks(desktop, false, &staged, exporting).run() != Gtk::ResponseType::ACCEPT) {
         return MissingLinkAction::Cancel;
     }
     auto const action = sp_images_missing(staged.document()).empty() ? MissingLinkAction::RequirePresent

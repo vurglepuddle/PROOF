@@ -43,7 +43,12 @@ inline std::vector<Item> items(Input const &in)
         case Mode::Document: add(in.document, in.hide ? selected : std::vector<std::string>{}); break;
         case Mode::Custom: add(in.custom, in.hide ? selected : std::vector<std::string>{}); break;
         case Mode::Pages:
-            for (auto const &c : in.pages) add(c, in.hide ? selected : std::vector<std::string>{}, {c.id});
+            for (auto const &c : in.pages) {
+                // A one-page SVG can have only its root viewport.
+                std::vector<std::string> pages;
+                if (!c.id.empty()) pages.push_back(c.id);
+                add(c, in.hide ? selected : std::vector<std::string>{}, pages);
+            }
             break;
         case Mode::Layers:
             for (auto const &c : in.layers) {
