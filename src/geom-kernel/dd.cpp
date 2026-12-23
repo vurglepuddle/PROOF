@@ -75,6 +75,16 @@ Result<DD> dd_multiply(DD a, DD b) {
     std::array<double,8> terms{}; unsigned n = 0;
     for (double x : {a.lo,a.hi}) for (double y : {b.lo,b.hi}) {
         auto p = two_product(x,y);
+        if (!p && p.status == Status::Unsupported) {
+            // The product is finite, but its exact low limb might underflow.
+            // Keep the rounded term. The upward spacing of its magnitude
+            // bounds either rounding direction, including rounding to zero.
+            double rounded = x*y;
+            double magnitude = std::abs(rounded);
+            error = add_error(error,up(magnitude)-magnitude);
+            terms[n++] = rounded;
+            continue;
+        }
         if (!p) return Result<DD>::failure(p.status,p.detail);
         terms[n++] = p.value->lo; terms[n++] = p.value->hi;
     }

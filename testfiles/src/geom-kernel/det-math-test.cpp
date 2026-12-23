@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "reference.h"
 #include "geom-kernel/det-math.h"
+#include "geom-kernel/det-math-coefficients.h"
+#include <boost/multiprecision/cpp_int.hpp>
 #include <algorithm>
 #include <iostream>
 #include <vector>
@@ -49,12 +51,32 @@ TEST(GKDetMath, ScalarContainmentWidthAndRepeatedBits) {
 }
 TEST(GKDetMath, CertificateConstants) {
     MP pi=acos(MP(-1));
-    MP split=MP(0x1.921fb54442d18p+0)+MP(0x1.1a62633145c07p-54)-MP(0x1.f1976b7ed8fbcp-110);
+    MP split=0;
+    for (double limb : Proof::GK::detail::pio2) split+=MP(limb);
     EXPECT_LT(abs(split-pi/2),MP(0x1p-160));
     MP factorial=1;
     for(int k=2;k<=30;++k) factorial*=k;
     EXPECT_LT(pow(MP(.786),30)/factorial,MP(0x1p-116));
     EXPECT_LT(pow(MP(.415),99)*2/99,MP(0x1p-118));
+}
+TEST(GKDetMath, ExactCoefficientBounds) {
+    using Q=boost::multiprecision::cpp_rational;
+    using Proof::GK::detail::cosine;
+    using Proof::GK::detail::sine;
+    static_assert(std::size(sine)==15 && std::size(cosine)==15);
+    Q factorial=1;
+    for (int k=0;k<=29;++k) {
+        SCOPED_TRACE(k);
+        if (k>0) factorial*=k;
+        auto const &a=(k%2 ? sine : cosine)[k/2];
+        // Each double converts exactly to a rational. Multiply by k! so
+        // that the desired centre is +1 or -1, with no rounded division.
+        Q centre=(Q(a.hi)+Q(a.lo))*factorial;
+        Q radius=Q(a.error)*factorial;
+        Q expected=(k/2)%2 ? -1 : 1;
+        EXPECT_LE(Q(abs(centre-expected)),radius);
+        EXPECT_LT(radius,Q(0x1p-100));
+    }
 }
 TEST(GKDetMath, IntervalExtremaAndArguments) {
     MP pi=acos(MP(-1));

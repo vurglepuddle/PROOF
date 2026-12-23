@@ -3,6 +3,7 @@
 #include "geom-kernel/dd.h"
 #include <cfenv>
 #include <cfloat>
+#include <iostream>
 #include <limits>
 #include <thread>
 
@@ -113,6 +114,28 @@ TEST(GKNumeric, ErrorFreeTransformsAndBoundedDD) {
     contains(enclosure(*s.value),MP(0x1p-100));
     auto ball=dd_multiply({1,0,.1},{-2,0,.2}); ASSERT_TRUE(ball);
     for(double a:{.9,1.1}) for(double b:{-2.2,-1.8}) contains(enclosure(*ball.value),MP(a)*MP(b));
+}
+TEST(GKNumeric, TinyProductsKeepRoundedValueAndChargeResidual) {
+    uint64_t digest=UINT64_C(14695981039346656037);
+    for (double x : {0x1p-500, -0x1p-500, 0x1p-1022, -0x1p-1074}) {
+        double y=0x1.0000000000001p-500;
+        EXPECT_EQ(two_product(x,y).status,Status::Unsupported);
+        auto p=dd_multiply({x},{y});
+        ASSERT_TRUE(p);
+        EXPECT_EQ(p.value->hi,x*y);
+        EXPECT_GT(p.value->error,0);
+        contains(enclosure(*p.value),MP(x)*MP(y));
+        for (double limb : {p.value->hi,p.value->lo,p.value->error}) GKTest::hash(digest,Interval(limb));
+    }
+    DD x{0x1p-440,0x1.0000000000001p-495};
+    auto p=dd_multiply(x,x);
+    ASSERT_TRUE(p);
+    EXPECT_GT(p.value->error,0);
+    MP exact=MP(x.hi)+MP(x.lo);
+    EXPECT_LE(abs(exact*exact-MP(p.value->hi)-MP(p.value->lo)),MP(p.value->error));
+    for (double limb : {p.value->hi,p.value->lo,p.value->error}) GKTest::hash(digest,Interval(limb));
+    std::cout << "Tiny-product process digest: " << std::hex << digest << std::dec << '\n';
+    EXPECT_EQ(dd_multiply({std::numeric_limits<double>::max()},{2}).status,Status::NumericalFailure);
 }
 TEST(GKNumeric, RepeatedBits) {
     auto reference=dd_multiply({1,0x1p-55,0},{.3,0x1p-58,0}); ASSERT_TRUE(reference);

@@ -3,7 +3,6 @@
 #include "dd.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <utility>
 
 namespace Proof::GK {
@@ -16,7 +15,6 @@ template <typename T> T take(Result<T> r) {
     return std::move(*r.value);
 }
 [[noreturn]] void ill() { throw Refusal{Status::Unsupported,"ill-conditioned arc"}; }
-bool bits(double a, double b) { return std::memcmp(&a,&b,sizeof a)==0; }
 DD from_interval(Interval x) {
     if (!x.finite()) ill();
     if (x.lo==x.hi) return {x.lo};
@@ -30,10 +28,21 @@ IPoint transform(IPoint p, Geom::Affine const &a, bool translate) {
     if (translate) r=r+IPoint{Interval(a[4]),Interval(a[5])};
     return r;
 }
-bool similarity(Geom::Affine const &a) {
-    // Signed zeros are the same exact zero matrix coefficient. All nonzero
-    // coefficients must match bit for bit; there is no near-similarity test.
-    return bits(a[0],a[3]) && ((a[1]==0&&a[2]==0)||bits(a[1],-a[2]));
+bool finite_input(ArcInput const &a) {
+    for (double x:{a.start[0],a.start[1],a.end[0],a.end[1],a.rx,a.ry,a.rotation_degrees,
+                   a.to_kernel[0],a.to_kernel[1],a.to_kernel[2],a.to_kernel[3],a.to_kernel[4],a.to_kernel[5]})
+        if (!std::isfinite(x)) return false;
+    return true;
+}
+SinCos rotation(double degrees) {
+    // Reduce the binary64 input before any rounding by pi/180. The remainder
+    // is exact (successive subtractions of aligned binary multiples of 360).
+    double d=std::fmod(degrees,360.0);
+    if (d==0) return {Interval(0),Interval(1)};
+    if (d==90 || d==-270) return {Interval(1),Interval(0)};
+    if (d==-90 || d==270) return {Interval(-1),Interval(0)};
+    if (std::abs(d)==180) return {Interval(0),Interval(-1)};
+    return take(det_sincos(Interval(d)*take(divide(pi_interval(),Interval(180)))));
 }
 }
 Result<double> numeric_floor(double m) {
@@ -43,19 +52,26 @@ Result<double> numeric_floor(double m) {
     // Compute the scaled power directly, even when M2 itself would overflow.
     return Result<double>::success(std::ldexp(1.0,exponent-40));
 }
-Result<DecodedArc> decode_arc(ArcInput const &a, double eps) {
-    if (auto env=numeric_environment(); !env) return Result<DecodedArc>::failure(env.status,env.detail);
-    if (!std::isfinite(eps)||eps<=0) return Result<DecodedArc>::failure(Status::InvalidInput,"invalid arc epsilon");
-    for (double x:{a.start[0],a.start[1],a.end[0],a.end[1],a.rx,a.ry,a.rotation,
-                   a.to_kernel[0],a.to_kernel[1],a.to_kernel[2],a.to_kernel[3],a.to_kernel[4],a.to_kernel[5]})
-        if (!std::isfinite(x)) return Result<DecodedArc>::failure(Status::InvalidInput,"nonfinite arc input");
-    if (a.rx==0 || a.ry==0)
-        return Result<DecodedArc>::failure(Status::Unsupported,"zero-radius arc is a line");
-    if (a.start==a.end)
-        return Result<DecodedArc>::failure(Status::Unsupported,"coincident arc endpoints");
+Result<DecodedSegment> decode_svg_segment(ArcInput const &a, double eps) {
+    using R=Result<DecodedSegment>;
+    if (auto env=numeric_environment(); !env) return R::failure(env.status,env.detail);
+    if (!std::isfinite(eps)||eps<=0) return R::failure(Status::InvalidInput,"invalid arc epsilon");
+    if (!finite_input(a)) return R::failure(Status::InvalidInput,"nonfinite arc input");
+    if (a.start==a.end) return R::success(std::monostate{});
     try {
+        auto determinant=enclosure(add(mul(DD{a.to_kernel[0]},DD{a.to_kernel[3]}),
+                                       negate(mul(DD{a.to_kernel[1]},DD{a.to_kernel[2]}))));
+        if (!determinant.finite() || determinant.contains(0)) ill();
+        if (a.rx==0 || a.ry==0) {
+            auto point=[&](Geom::Point const &p) {
+                auto q=transform({Interval(p[0]),Interval(p[1])},a.to_kernel,true);
+                if (!q.x.finite() || !q.y.finite() || q.x.width()>eps/64 || q.y.width()>eps/64) ill();
+                return q;
+            };
+            return R::success(DecodedLine{point(a.start),point(a.end)});
+        }
         double rx=std::abs(a.rx),ry=std::abs(a.ry);
-        auto trig=take(det_sincos(a.rotation));
+        auto trig=rotation(a.rotation_degrees);
         auto cp=trig.cos,sp=trig.sin;
         DD dx=mul(add(DD{a.start[0]},DD{-a.end[0]}),DD{.5});
         DD dy=mul(add(DD{a.start[1]},DD{-a.end[1]}),DD{.5});
@@ -94,12 +110,15 @@ Result<DecodedArc> decode_arc(ArcInput const &a, double eps) {
         out.c=transform(centre,a.to_kernel,true);
         out.u=transform({rxi*cp,rxi*sp},a.to_kernel,false);
         out.v=transform({-ryi*sp,ryi*cp},a.to_kernel,false);
-        out.circular=bits(a.rx,a.ry)&&similarity(a.to_kernel);
-        if (out.circular) out.v={-out.u.y,out.u.x}; // One shared radius and a quarter-turn.
+        // Exact equality on finite doubles permits either sign of zero. The
+        // determinant check excludes the zero matrix. Reflection lives in v,
+        // so neither the source sweep nor the parameter map is reversed here.
+        auto const &m=a.to_kernel;
+        bool direct=m[0]==m[3] && m[1]==-m[2];
+        bool reflected=m[0]==-m[3] && m[1]==m[2];
+        out.circular=rx==ry && (direct || reflected);
+        if (out.circular) out.v=direct ? IPoint{-out.u.y,out.u.x} : IPoint{out.u.y,-out.u.x};
         out.radii_scaled=scaled;
-        auto determinant=enclosure(add(mul(DD{a.to_kernel[0]},DD{a.to_kernel[3]}),
-                                       negate(mul(DD{a.to_kernel[1]},DD{a.to_kernel[2]}))));
-        if (determinant.contains(0)) ill();
         for (auto p:{out.c,out.u,out.v}) for (auto t:{p.x,p.y})
             if (!t.finite()||t.width()>eps/64) ill();
         if (abs(cross(out.u,out.v)).hi==0) ill();
@@ -114,12 +133,17 @@ Result<DecodedArc> decode_arc(ArcInput const &a, double eps) {
         }
         if (!a.sweep) delta=-delta;
         out.theta_b=out.theta_a+delta;
-        return Result<DecodedArc>::success(out);
-    } catch (Refusal const &r) {
-        if (r.status==Status::Unsupported && r.detail=="angle exceeds 16 radians")
-            return Result<DecodedArc>::failure(r.status,r.detail);
-        return Result<DecodedArc>::failure(Status::Unsupported,"ill-conditioned arc");
+        return R::success(out);
+    } catch (Refusal const &) {
+        return R::failure(Status::Unsupported,"ill-conditioned arc");
     }
+}
+Result<DecodedArc> decode_arc(ArcInput const &a, double eps) {
+    auto decoded=decode_svg_segment(a,eps);
+    if (!decoded) return Result<DecodedArc>::failure(decoded.status,decoded.detail);
+    if (auto arc=std::get_if<DecodedArc>(&*decoded.value)) return Result<DecodedArc>::success(*arc);
+    return Result<DecodedArc>::failure(Status::Unsupported,
+        std::holds_alternative<DecodedLine>(*decoded.value) ? "zero-radius arc is a line" : "coincident arc endpoints");
 }
 Result<Interval> angle_at(DecodedArc const &a, double lambda) {
     if (!std::isfinite(lambda)||lambda<0||lambda>1)
