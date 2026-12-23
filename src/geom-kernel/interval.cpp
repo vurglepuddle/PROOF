@@ -27,8 +27,6 @@ Result<bool> numeric_environment() {
     static thread_local auto const result = check_round_to_nearest();
     return result;
 }
-double down(double x) { return std::nextafter(x, -inf); }
-double up(double x) { return std::nextafter(x, inf); }
 Interval::Interval(double x) : Interval(x, x) {}
 Interval::Interval(double lower, double upper) : lo(lower), hi(upper) {
     if (std::isnan(lo) || std::isnan(hi) || lo > hi) { lo = inf; hi = -inf; }

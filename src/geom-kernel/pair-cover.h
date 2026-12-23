@@ -26,14 +26,16 @@ struct Match {
 };
 struct Terminal {
     PendingPair box;
-    Bounds a,b;
     Interval distances;
     std::variant<Apart,Joint,Cross,Match> witness;
 };
 struct Cover {
     PairPlan index; // pending lists the roots of the completed tiling
     std::vector<Terminal> leaves;
+    size_t apart=0; // includes the ones retained for replay
+    struct Hulls { Bounds a,b; };
+    std::vector<Hulls> replay; // test only, parallel to the unabridged leaves
 };
-Result<Cover> pair_cover(Pieces const &,Work &);
+Result<Cover> pair_cover(Pieces const &,Work &,bool replay=false);
 }
 #endif

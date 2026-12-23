@@ -25,6 +25,7 @@ struct Limits {
     uint64_t cuts = 8'000'000, maps = 16'000'000, probes = 400'000'000;
     uint64_t queue = 8'000'000, output_bytes = 2ull << 30;
     uint32_t depth = 64, probe_edges = 4096;
+    uint64_t closure=40'000'000;
 };
 
 // Value snapshot for diagnostics. Bytes count all reservations, even after release.
@@ -33,9 +34,10 @@ struct Counts {
     uint64_t pairs = 0, edges = 0, bytes = 0, candidates = 0, intervals = 0, roots = 0;
     uint64_t cuts = 0, maps = 0, probes = 0, output_bytes = 0, peak_queue = 0;
     uint32_t peak_depth = 0;
+    uint64_t closure=0;
 };
 
-enum class Cost { Pair, Edge, Candidate, Interval, Root, Cut, Map, Probe };
+enum class Cost { Pair, Edge, Candidate, Interval, Root, Cut, Map, Probe, Closure };
 
 // A call owns one non-copyable ledger across retries. The token must outlive it.
 // Charge before doing work. Failed charges never wrap or partially debit a count.

@@ -71,7 +71,8 @@ double hypotenuse(Interval x,Interval y)
     if (abs(y).hi==0) return abs(x).hi;
     return take(norm({x,y})).hi;
 }
-double polynomial_tube(Bounds a,Bounds b,bool reverse)
+} // namespace
+double Detail::paired_controls(Bounds a,Bounds b,bool reverse)
 {
     if (reverse) std::reverse(b.controls.begin(),b.controls.begin()+b.count);
     auto elevate=[](Bounds &v,unsigned count) {
@@ -95,6 +96,7 @@ double polynomial_tube(Bounds a,Bounds b,bool reverse)
     return r;
 }
 
+namespace {
 struct Frame { IPoint c,u,v; Interval span; };
 Frame frame(DecodedArc const &e,Range r,bool reverse)
 {
@@ -211,18 +213,27 @@ std::optional<Match> projected(Pieces const &p,Piece const &a,Piece const &b,boo
         if (tau<=p.eps) return Match{x,y,rev,false,Pairing::Angle,d,tau};
     }
     auto u=take(restrict_piece(p,x,w)),v=take(restrict_piece(p,y,w));
+    auto bound=projection_tube(u,v,rev,d);
+    if (bound && *bound<=p.eps) return Match{x,y,rev,false,Pairing::Projection,d,*bound};
+    return {};
+}
+} // namespace
+
+std::optional<double> Detail::projection_tube(Piece const &u,Piece const &v,bool rev,Point d,bool require_overlap)
+{
     auto l=project(endpoint(u,false),d),r=project(endpoint(u,true),d);
     auto s=project(endpoint(v,rev),d),t=project(endpoint(v,!rev),d);
-    if (std::max(l.hi,s.hi)>=std::min(r.lo,t.lo)) return {};
+    if (require_overlap && std::max(l.hi,s.hi)>=std::min(r.lo,t.lo)) return {};
     Interval height=Interval::empty();
     for (auto h:{&u.bounds,&v.bounds}) for (auto q:h->points()) height=hull(height,project(q,{-d[1],d[0]}));
     auto transverse=difference(Interval(height.hi),Interval(height.lo));
     double bound=hypotenuse(transverse,max(abs(difference(l,s)),abs(difference(r,t))));
-    if (!(d[0]==0 || d[1]==0)) bound=take(divide(Interval(bound),take(norm(vector_box(d))))).hi;
-    if (bound<=p.eps) return Match{x,y,rev,false,Pairing::Projection,d,bound};
-    return {};
+    if (!((d[0]==0 && std::abs(d[1])==1) || (d[1]==0 && std::abs(d[0])==1)))
+        bound=take(divide(Interval(bound),take(norm(vector_box(d))))).hi;
+    return bound;
 }
 
+namespace {
 // A spanning band must contain at least one endpoint of either box.
 // Skip expensive projection inversions for oblique line intersections when
 // all four ends are beyond the tube even from the infinite opposing line.
@@ -249,7 +260,7 @@ std::optional<Match> band(Pieces const &p,Piece const &a,Piece const &b,Work &w)
         if (bool(x.arc)==bool(y.arc)) {
             double tau=x.arc?arc_tube(frame(*x.arc,a.range,false),frame(*y.arc,b.range,rev),
                                       x.arc->circular && y.arc->circular)
-                            :polynomial_tube(a.bounds,b.bounds,rev);
+                            :paired_controls(a.bounds,b.bounds,rev);
             if (tau<=p.eps) return Match{a.range,b.range,rev,false,x.arc?Pairing::Angle:Pairing::Affine,*d,tau};
         }
         if (auto m=projected(p,a,b,rev,*d,w)) return m;
@@ -309,11 +320,12 @@ bool terminal(Pieces const &p,Piece const &a,Piece const &b,Terminal &r,Work &w)
 }
 }
 
-Result<Cover> pair_cover(Pieces const &p,Work &w)
+Result<Cover> pair_cover(Pieces const &p,Work &w,bool replay)
 {
     return checked([&] {
-        Cover result{take(plan_pairs(p,w)),{}};
-        tile(p,result.index,result.leaves,p.eps/16,terminal,w);
+        Cover result;
+        result.index=take(plan_pairs(p,w));
+        tile(p,result.index,result.leaves,p.eps/16,terminal,w,&result,replay);
         return result;
     });
 }

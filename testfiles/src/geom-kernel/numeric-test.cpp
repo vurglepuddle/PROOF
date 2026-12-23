@@ -10,6 +10,16 @@
 using namespace Proof::GK;
 using namespace GKTest;
 
+TEST(GKNumeric, DirectedNeighbours) {
+    constexpr auto inf=std::numeric_limits<double>::infinity();
+    for (auto x:{0.,std::numeric_limits<double>::denorm_min(),std::numeric_limits<double>::min(),
+                 .125,1.,1e6,std::numeric_limits<double>::max(),inf})
+        for (auto v:{x,-x}) {
+            EXPECT_EQ(bits(up(v)),bits(std::nextafter(v,inf)));
+            EXPECT_EQ(bits(down(v)),bits(std::nextafter(v,-inf)));
+        }
+}
+
 TEST(GKNumeric, BuildAndRuntimeConditions) {
     static_assert(std::numeric_limits<double>::is_iec559);
     static_assert(FLT_EVAL_METHOD==0);

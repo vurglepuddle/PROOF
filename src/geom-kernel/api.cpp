@@ -54,6 +54,14 @@ Result<IPoint> page_point(Point p, Geom::Affine const &m)
     using R = Result<IPoint>;
     if (auto env=numeric_environment(); !env) return R::failure(env.status,env.detail);
     if (!finite(p)) return R::failure(Status::InvalidInput,"nonfinite point");
+    // Identity. Keep the DD route when two_product would widen a tiny product.
+    auto ordinary=[](double x) { return !x || std::abs(x)>=0x1p-970; };
+    if (m[0]==1 && m[1]==0 && m[2]==0 && m[3]==1 && m[4]==0 && m[5]==0 &&
+        ordinary(p[0]) && ordinary(p[1])) {
+        if (std::max(std::abs(p[0]),std::abs(p[1]))>0x1p20)
+            return R::failure(Status::InvalidInput,"page coordinate outside workspace");
+        return R::success({Interval(p[0]+0.),Interval(p[1]+0.)});
+    }
     auto coordinate=[&](unsigned i) {
         auto x=dd_multiply({p[0]},{m[i]}), y=dd_multiply({p[1]},{m[i+2]});
         if (!x || !y) return Interval::empty();

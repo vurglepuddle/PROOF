@@ -23,7 +23,7 @@ struct GeneratorBlock {
     double first_margin=0,last_margin=0; // certified end errors
 };
 struct Correspondence {
-    enum class Form { Linear, Projected, Joined, Composed, Reversed, Restricted, Bracketed } form;
+    enum class Form { Linear, Projected, Joined, Composed, Reversed, Restricted, Bracketed, Transposed } form;
     Traversal a,b;
     double tube;
     Point axis{0,0};
@@ -37,10 +37,12 @@ Result<Relation> correspondence(Match const &,Work &);
 Result<Relation> concatenate(Relation const &,Relation const &,Work &);
 Result<Relation> compose(Relation const &,Relation const &,Work &);
 Result<Relation> reverse_map(Relation const &,Work &);
+Result<Relation> transpose_map(Relation const &,Work &);
 Result<Relation> restrict_map(Pieces const &,Relation const &,Traversal,Traversal,Work &);
 Result<Interval> mapped(Pieces const &,Relation const &,Interval source,bool inverse,Work &);
 
 namespace Detail {
+bool aligned_lines(Pieces const &,Correspondence const &); // projected endpoints coincide exactly
 Result<Relation> connector(Traversal,Traversal,double certified_tube,Work &);
 // Internal storage only. Requires an already proved increasing §6 map. No
 // fit route is enabled by accepting a well-formed table. Queries enclose

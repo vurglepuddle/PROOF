@@ -184,6 +184,12 @@ void add(Pieces &out,SourceRef ref,Point start,Command const &cmd,Geom::Affine c
 }
 }
 
+IPoint Detail::line_value(Segment const &s,double t)
+{
+    auto a=s.controls[0],b=s.controls[1];
+    return {mix(a.x,b.x,t),mix(a.y,b.y,t)};
+}
+
 Result<Piece> restrict_piece(Pieces const &p,Range r,Work &w)
 {
     return checked([&] {
@@ -205,6 +211,7 @@ Result<IPoint> evaluate(Pieces const &p,size_t id,double t,Work &w)
         if (t==0 || s.point) return s.controls[0];
         if (t==1) return s.controls[s.degree];
         if (s.arc) return take(point_at(*s.arc,t));
+        if (s.degree==1) return line_value(s,t);
         auto q=s.controls;
         for (unsigned n=s.degree;n;--n) for (unsigned i=0;i<n;++i)
             q[i]={mix(q[i].x,q[i+1].x,t),mix(q[i].y,q[i+1].y,t)};
@@ -233,6 +240,16 @@ Result<Pieces> make_pieces(InputSet const &input,double eps,Work &w)
             fail(Status::Unsupported,"piece epsilon below floor");
         Pieces out;
         out.eps=eps;
+        size_t n=0;
+        for (auto const &op:input.operands) for (auto const &path:op.paths) {
+            poll(w);
+            n+=path.commands.size();
+            if ((!op.cutter || path.closed) && !path.commands.empty() &&
+                !same(path.start,path.commands.back().end)) ++n;
+        }
+        take(w.reserve(n,sizeof(Segment)+sizeof(Piece)));
+        out.segments.reserve(n);
+        out.initial.reserve(n);
         for (size_t i=0;i<input.operands.size();++i) {
             auto const &op=input.operands[i];
             poll(w);

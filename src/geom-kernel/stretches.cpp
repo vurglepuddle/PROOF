@@ -76,6 +76,12 @@ Result<Contacts> contacts(Pieces const &p,Cover const &c,Work &w)
         take(w.poll());
         Contacts out;
         auto const &v=c.leaves;
+        size_t counts[4]={};
+        for (auto const &r:v) { poll(w); ++counts[r.witness.index()]; }
+        take(w.reserve(counts[1]+counts[2]+counts[3],sizeof(size_t)));
+        out.joint.reserve(counts[1]);
+        out.cross.reserve(counts[2]);
+        out.near.reserve(counts[3]);
         for (size_t i=0;i<v.size();++i) {
             poll(w);
             if (std::holds_alternative<Joint>(v[i].witness)) append(out.joint,i,w);
@@ -107,6 +113,8 @@ Result<Contacts> contacts(Pieces const &p,Cover const &c,Work &w)
             return std::tuple{sort_key(t),key(t.box.first),key(t.box.second)};
         });
         std::vector<Relation> parts;
+        take(w.reserve(out.near.size(),sizeof(Stretch)));
+        out.stretches.reserve(out.near.size());
         for (size_t i=0;i<out.near.size();) {
             Stretch s{};
             s.begin=i;

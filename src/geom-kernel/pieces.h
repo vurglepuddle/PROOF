@@ -46,6 +46,7 @@ Result<std::array<Range,2>> bisect(Range,Work &);
 Result<Pieces> make_pieces(InputSet const &,double eps,Work &);
 
 namespace Detail {
+IPoint line_value(Segment const &,double t);
 // Bounded scratch for derivative/inflection brackets, loop and angle hints.
 struct Knots { std::array<double,64> t{}; unsigned count=0; };
 Result<Knots> initial_knots(Segment const &,Work &);

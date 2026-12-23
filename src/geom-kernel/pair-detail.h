@@ -10,7 +10,11 @@ IPoint endpoint(Piece const &,bool end);
 std::optional<Point> common_axis(Piece const &,Piece const &,bool reverse,Projection);
 std::optional<bool> declared(Pieces const &,Range,Range);
 Interval distances(Piece const &,Piece const &);
+double paired_controls(Bounds,Bounds,bool reverse);
+std::optional<double> projection_tube(Piece const &,Piece const &,bool reverse,Point axis,
+                                      bool require_overlap=true);
 using LeafTest=bool (*)(Pieces const &,Piece const &,Piece const &,Terminal &,Work &);
-void tile(Pieces const &,PairPlan const &,std::vector<Terminal> &,double stop,LeafTest,Work &);
+void tile(Pieces const &,PairPlan const &,std::vector<Terminal> &,double stop,LeafTest,Work &,
+          Cover *cover=nullptr,bool replay=false);
 }
 #endif

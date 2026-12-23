@@ -44,14 +44,25 @@ std::optional<Traversal> sample(Pieces const &p,Traversal r,bool exit,bool &end,
         a=1-b;
     }
     auto q=point(p,r,a,w);
-    double low=a,high=b;
+    auto const &s=p.segments[r.segment];
+    double high=b;
+    if (!s.arc && s.degree==1) {
+        // Jump down the same bisection ladder on straight pieces. A lower
+        // speed times the parameter span proves skipped samples exceed 4 eps.
+        auto speed=take(norm(s.first[0])).lo;
+        for (int i=0;i<52 && down(down(std::abs(b-a))*speed)>4*p.eps;++i) {
+            high=b;
+            b=std::midpoint(a,b);
+        }
+    }
+    double low=a;
     for (unsigned i=0;i<64;++i) {
         double t=i?std::midpoint(low,high):b;
         auto dist=take(norm(point(p,r,t,w)-q));
         if (dist.lo>=p.eps*2 && dist.hi<=p.eps*4)
             return Traversal{r.segment,exit?a:t,exit?t:a};
         if (dist.lo>p.eps*2) high=t;
-        else if (!i || t==low) break;
+        else if (t==high || t==low) break;
         else low=t;
     }
     return {};
@@ -129,6 +140,8 @@ GapLink isolate(Graph const &g,Interval r,int side,bool left)
 Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r,Work &w)
 {
     require(l.side && l.side==r.side);
+    auto line=[&](Traversal r) { auto &s=p.segments[r.segment]; return !s.arc && s.degree==1; };
+    require(!line(m.a) || !line(m.b)); // identically zero second derivative
     require(l.a.segment==m.a.segment && r.a.segment==m.a.segment &&
             l.b.segment==m.b.segment && r.b.segment==m.b.segment);
     Traversal a{m.a.segment,l.a.from,r.a.to},b{m.b.segment,l.b.from,r.b.to};

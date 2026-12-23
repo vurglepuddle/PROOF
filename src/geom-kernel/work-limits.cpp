@@ -31,6 +31,7 @@ Result<bool> Work::charge(Cost kind, uint64_t n)
         case Cost::Cut:       return add(used.cuts, limits.cuts, "propagated cuts");
         case Cost::Map:       return add(used.maps, limits.maps, "maps");
         case Cost::Probe:     return add(used.probes, limits.probes, "probes");
+        case Cost::Closure:   return add(used.closure, limits.closure, "closure work");
     }
     return Result<bool>::failure(Status::InvalidInput, "invalid cost");
 }

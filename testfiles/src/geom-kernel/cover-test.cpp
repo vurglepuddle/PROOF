@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "fixtures.h"
+#include "leaf-digest.h"
 #include "reference.h"
 #include "geom-kernel/stretches.h"
 #include <algorithm>
@@ -92,6 +93,7 @@ Curves reference(std::vector<Subpath> const &paths,double shift)
     return out;
 }
 struct Stats {
+    GKTest::LeafDigest outcomes;
     uint64_t digest=0,pairs=0,close=0,leaves=0,weak=0,diagonal=0,maps=0,probes=0;
     unsigned max_grid=0;
 };
@@ -369,14 +371,14 @@ void apart(Curve const &a,Curve const &b,Range x,Range y,MP eps)
     ASSERT_GT(z.d,eps/2);
 }
 
-void leaf(Curves const &curves,Pieces const &p,Terminal const &r,Stats &stats)
+void leaf(Curves const &curves,Pieces const &p,Terminal const &r,Cover::Hulls const &h,Stats &stats)
 {
     auto [x,y]=r.box;
     depth(p,x); depth(p,y);
     auto const &a=curves.at(x.segment),&b=curves.at(y.segment);
     MP eps=p.eps;
     auto u=a.clip(x.a,x.b),v=b.clip(y.a,y.b);
-    check_hull(u,r.a); check_hull(v,r.b);
+    check_hull(u,h.a); check_hull(v,h.b);
     EXPECT_GE(separation(u,v,a,b)+tiny,r.distances.lo);
     EXPECT_LE(maximum(u,v),MP(r.distances.hi)+tiny);
     for (auto z:{x,y}) {
@@ -540,7 +542,7 @@ void verify(Curves const &curves,Pieces const &p,Cover const &cv,Contacts const 
     }
     for (auto const &r:cv.leaves) {
         ++stats.leaves;
-        leaf(curves,p,r,stats);
+        leaf(curves,p,r,cv.replay.at(&r-cv.leaves.data()),stats);
         if (::testing::Test::HasFailure()) return;
     }
     CancelToken cancel;
@@ -670,8 +672,19 @@ void run(int i,bool shifted,Stats &stats,bool long_run)
     Work w(limits,cancel);
     auto p=make_pieces({{{paths,Geom::Affine(1,0,0,1,offset,-offset),FillRule::NonZero,true,0}}},e,w);
     ASSERT_TRUE(p) << p.detail;
-    auto cv=pair_cover(*p.value,w);
+    auto cv=pair_cover(*p.value,w,true);
     ASSERT_TRUE(cv) << cv.detail;
+    stats.outcomes.add(*cv.value,*p.value);
+    Work compact(limits,cancel);
+    auto small=pair_cover(*p.value,compact);
+    ASSERT_TRUE(small) << small.detail;
+    GKTest::LeafDigest full,retained;
+    full.add(*cv.value,*p.value);
+    retained.add(*small.value,*p.value);
+    EXPECT_EQ(full.bits,retained.bits);
+    EXPECT_EQ(cv.value->leaves.size(),small.value->leaves.size()+small.value->apart);
+    EXPECT_EQ(cv.value->apart,small.value->apart);
+    EXPECT_TRUE(small.value->replay.empty());
     if (long_run) std::cout<<"covered "<<i<<" boxes="<<cv.value->leaves.size()<<std::endl;
     auto cs=contacts(*p.value,*cv.value,w);
     ASSERT_TRUE(cs) << cs.detail;
@@ -689,7 +702,7 @@ void report(Stats const &s)
 {
     std::cout<<"batch pairs="<<s.pairs<<" probes="<<s.probes<<" close="<<s.close<<" maps="<<s.maps
              <<" leaves="<<s.leaves<<" weak="<<s.weak<<"/"<<s.diagonal<<" maxGridPower="<<s.max_grid
-             <<" digest="<<std::hex<<s.digest<<std::dec<<'\n';
+             <<" digest="<<std::hex<<s.digest<<" contacts="<<s.outcomes.bits<<std::dec<<'\n';
 }
 TEST(GKIndependent, RoutineE)
 {

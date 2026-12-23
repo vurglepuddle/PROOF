@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "geom-kernel/strict-pair.h"
 #include "geom-kernel/stretches.h"
+#include "geom-kernel/events.h"
+#include "geom-kernel/bundles.h"
 #include "fixtures.h"
+#include "leaf-digest.h"
 #include "reference.h"
 #include <chrono>
 #include <cstdlib>
@@ -25,7 +28,7 @@ TEST(GKCover, Exits)
     auto run=[&](Subpath a,Subpath b) {
         auto p=make_pieces(paths({a,b}),eps,w);
         EXPECT_TRUE(p);
-        auto out=pair_cover(*p.value,w);
+        auto out=pair_cover(*p.value,w,true);
         EXPECT_TRUE(out) << out.detail;
         return std::move(*out.value);
     };
@@ -177,10 +180,9 @@ TEST(GKCost, Layouts)
 {
     if (!std::getenv("GK_LAYOUTS")) GTEST_SKIP() << "Run the separate GK_LAYOUTS measurement";
     CancelToken c;
-    for (bool dense:{false,true}) {
+    for (double step:{230.,100.,5.}) {
         std::vector<Subpath> v;
         for (int i=0;i<300;++i) {
-            double step=dense?5.:230.;
             Subpath s{};
             s.closed=true;
             for (int j=0;j<100;++j) {
@@ -202,15 +204,35 @@ TEST(GKCost, Layouts)
         auto counts=w.counts();
         int weak=0;
         if (plan) for (auto const &d:plan.value->index.diagonal) weak+=d.axis && d.proof==Projection::Strict;
-        std::cout<<"measure dense="<<dense<<" extraction="<<extraction<<" seconds="<<duration
+        std::cout<<"measure spacing="<<step<<" extraction="<<extraction<<" seconds="<<duration
                  <<" pairs="<<counts.pairs<<" candidates="<<counts.candidates<<" bytes="<<counts.bytes
-                 <<" weak="<<weak<<" leaves="<<(plan?plan.value->leaves.size():0)
+                 <<" weak="<<weak<<" leaves="<<(plan?plan.value->leaves.size()+plan.value->apart:0)
                  <<" ok="<<bool(plan)<<" "<<plan.detail<<'\n';
         ASSERT_TRUE(plan);
         auto runs=contacts(*p.value,*plan.value,w);
         auto final=elapsed(t);
-        std::cout<<"measure 1c dense="<<dense<<" seconds="<<final<<" bytes="<<w.counts().bytes
+        std::cout<<"measure 1c spacing="<<step<<" seconds="<<final<<" bytes="<<w.counts().bytes
                  <<" pairs="<<w.counts().pairs<<" ok="<<bool(runs)<<" "<<runs.detail<<std::endl;
         EXPECT_TRUE(runs);
+        GKTest::LeafDigest h;
+        h.add(*plan.value,*p.value);
+        std::cout<<"measure spacing="<<step<<" apart="<<h.apart<<" joint="<<h.joint<<" cross="<<h.cross
+                 <<" all="<<h.all<<" band="<<h.band<<" X="<<(runs?runs.value->cross.size():0)
+                 <<" stretches="<<(runs?runs.value->stretches.size():0)
+                 <<" digest="<<std::hex<<h.bits<<std::dec<<std::endl;
+        if (runs && std::getenv("GK_VERTICES")) {
+            auto start=Clock::now();
+            auto vtx=vertices(*p.value,*plan.value,*runs.value,w);
+            std::cout<<"measure 2a spacing="<<step<<" seconds="<<elapsed(start)
+                     <<" bytes="<<w.counts().bytes<<" closure="<<w.counts().closure
+                     <<" vertices="<<(vtx?vtx.value->nodes.size():0)<<" "<<vtx.detail<<std::endl;
+            if (vtx) {
+                start=Clock::now();
+                auto groups=bundles(inputs,*p.value,*runs.value,*vtx.value,w);
+                std::cout<<"measure 2b1 spacing="<<step<<" seconds="<<elapsed(start)
+                         <<" bytes="<<w.counts().bytes<<" edges="<<(groups?groups.value->edges.size():0)
+                         <<" "<<groups.detail<<std::endl;
+            }
+        }
     }
 }

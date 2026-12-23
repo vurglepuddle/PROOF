@@ -69,6 +69,7 @@ bool knot(Pieces const &p,Relation const &m,double x,double y,Work &w)
     if (!a.domain().contains(x) || !b.domain().contains(y)) return false;
     switch (m->form) {
         case Form::Joined: return knot(p,m->left,x,y,w) || knot(p,m->right,x,y,w);
+        case Form::Transposed: return knot(p,m->left,y,x,w);
         case Form::Restricted: case Form::Reversed: return knot(p,m->left,x,y,w);
         case Form::Projected: {
             if (a.segment>=p.segments.size() || b.segment>=p.segments.size()) return false;
@@ -128,6 +129,7 @@ Interval query(Pieces const &p,Relation const &m,Interval t,bool inverse,Work &w
             auto u=query(p,inverse?m->right:m->left,t,inverse,w);
             return query(p,inverse?m->left:m->right,u,inverse,w);
         }
+        case Form::Transposed: return query(p,m->left,t,!inverse,w);
         case Form::Reversed: case Form::Restricted:
             return intersection(b.domain(),query(p,m->left,t,inverse,w));
         case Form::Projected: {
@@ -144,9 +146,33 @@ Interval query(Pieces const &p,Relation const &m,Interval t,bool inverse,Work &w
 }
 }
 
+bool Detail::aligned_lines(Pieces const &p,Correspondence const &m)
+{
+    auto &a=p.segments[m.a.segment],&b=p.segments[m.b.segment];
+    if (a.arc || b.arc || a.degree!=1 || b.degree!=1) return false;
+    for (bool end:{false,true}) {
+        auto x=projection(p,m.a,end?m.a.to:m.a.from,m.axis);
+        auto y=projection(p,m.b,end?m.b.to:m.b.from,m.axis);
+        if (!x || !y) return false;
+        auto d=enclosure(take(dd_add(*x,negate(*y))));
+        if (d.lo!=0 || d.hi!=0) return false;
+    }
+    return true;
+}
+
 Interval Detail::invert(Pieces const &p,Traversal r,IPoint d,Interval x,Work &w)
 {
     if (!x.finite()) fail(Status::NumericalFailure,"unbounded inverse");
+    // A line projects affinely. Enclose the whole inverse directly,
+    // including any clamped endpoints. Fall back on ambiguous slopes.
+    auto const &s=p.segments[r.segment];
+    if (!s.arc && s.degree==1) {
+        auto q=divide(x-dot(s.controls[0],d),dot(s.first[0],d));
+        if (q) {
+            auto z=r.domain();
+            return {std::clamp(q.value->lo,z.lo,z.hi),std::clamp(q.value->hi,z.lo,z.hi)};
+        }
+    }
     auto bracket=[&](bool lower) {
         double l=r.from,h=r.to;
         for (unsigned i=0;i<64;++i) {
@@ -191,6 +217,13 @@ Result<Relation> compose(Relation const &x,Relation const &y,Work &w)
     return checked([&] {
         if (!x || !y || x->b!=y->a) fail(Status::Unsupported,"unsynchronized composition");
         return make({Form::Composed,x->a,y->b,(Interval(x->tube)+Interval(y->tube)).hi,{},x,y},w);
+    });
+}
+Result<Relation> transpose_map(Relation const &x,Work &w)
+{
+    return checked([&] {
+        if (!x) fail(Status::InvalidInput,"missing map");
+        return make({Form::Transposed,x->b,x->a,x->tube,{},x},w);
     });
 }
 Result<Relation> reverse_map(Relation const &x,Work &w)

@@ -159,6 +159,8 @@ static Result<PairPlan> index_pairs(Pieces const &p,Work &w,bool strict)
         order_boxes(p,b.plan,w);
         take(w.reserve(n,2*sizeof(BoxNode)));
         b.plan.nodes.reserve(2*n-1);
+        take(w.reserve(n,sizeof(Diagonal)));
+        b.plan.diagonal.reserve(n);
         b.build(0,n);
         b.visit(0,0,0);
         poll(w);

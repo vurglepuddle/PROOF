@@ -3,6 +3,8 @@
 #define PROOF_GK_INTERVAL_H
 #include "status.h"
 #include <cfloat>
+#include <bit>
+#include <cstdint>
 #include <limits>
 
 namespace Proof::GK {
@@ -14,8 +16,14 @@ Result<bool> check_round_to_nearest();
 // Called once per calling thread; the rounding mode must then remain unchanged.
 // Low-level arithmetic assumes that the caller has obtained a successful check.
 Result<bool> numeric_environment();
-double down(double x);
-double up(double x);
+// nextafter(x,+infinity) on binary64. Positive magnitudes are consecutive
+// unsigned encodings, negatives run backwards, and both zeros step to +minsub.
+inline double up(double x) {
+    if (x==0) return std::numeric_limits<double>::denorm_min();
+    if (!(x<std::numeric_limits<double>::infinity())) return x;
+    return std::bit_cast<double>(std::bit_cast<uint64_t>(x)+(x<0?-1:1));
+}
+inline double down(double x) { return -up(-x); }
 struct Interval {
     double lo = 0, hi = 0;
     Interval() = default;
