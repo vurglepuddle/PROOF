@@ -69,6 +69,7 @@ struct TextStyle
     std::optional<TextPattern> fill_pattern, stroke_pattern;
     /// The fill or the stroke is an ink, by name. `fill` or `stroke` is then what it looks like.
     std::optional<TextInk> fill_ink, stroke_ink;
+    bool overprint_fill = false, overprint_stroke = false;
     /// Where the characters stand: 0 on the line, 1 superscript, 2 subscript. Illustrator
     /// makes those of the same font, smaller and moved, by what the document says
     /// (TextDocument::type). `size` and `baseline_shift` stay the type's own.

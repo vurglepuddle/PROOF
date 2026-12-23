@@ -19,6 +19,8 @@
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/font-instance.h"
 #include "style.h"
+#include "object/sp-gradient.h"
+#include "object/sp-string.h"
 #include "style-text.h"
 #include "util-string/string-convert.h"
 
@@ -129,6 +131,45 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
             _tx.cmd_gs(gsid);
         }
     }
+}
+
+// Even an ordinary operation explicitly selects both flags off. A text
+// object can be drawn inside a form whose caller controls the initial gs.
+void TextContext::set_operation(SPObject const *source, SPStyle const *style, SPStyle const *context_style,
+                                bool stroke, bool scoped)
+{
+    if (_soft_mask) return;
+    auto found = _doc._text_inks.find(source);
+    auto ink = found == _doc._text_inks.end() ? nullptr : &found->second;
+    auto mode = ink ? ink->mode : 1;
+    if (!scoped) {
+        _tx.cmd_gs(_doc.overprint_state(false, mode));
+        return;
+    }
+    auto chosen = ink ? (stroke ? &ink->stroke : &ink->fill) : nullptr;
+    bool active = chosen && chosen->has_value();
+    auto select = [&](capypdf::Color &colour) {
+        if (stroke) _tx.set_stroke(colour);
+        else _tx.set_nonstroke(colour);
+    };
+    if (active && (*chosen)->source == Ink::SourceSpace::DeviceCMYK) {
+        auto const &c = (*chosen)->process;
+        capypdf::Color colour;
+        colour.set_cmyk(c[0], c[1], c[2], c[3]);
+        select(colour);
+    } else {
+        SPIPaint const &p = stroke ? static_cast<SPIPaint const &>(style->stroke) : style->fill;
+        if (auto colour = _doc.get_paint(p, context_style, {})) select(*colour);
+        if (active && (*chosen)->source == Ink::SourceSpace::Separation) {
+            auto swatch = cast<SPGradient>(p.href->getObject());
+            auto plate = _doc._plates.find(swatch->getAttribute("proof:ink"));
+            if (plate == _doc._plates.end() || !plate->second.second) {
+                active = false;
+                _doc.report.add(ink->label, _("The ink could not be separated. Its preview colour was used without overprint."), Severity::Warning);
+            }
+        }
+    }
+    _tx.cmd_gs(_doc.overprint_state(active, mode));
 }
 
 void TextContext::set_text_mode(CapyPDF_Text_Mode mode)
@@ -271,43 +312,67 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
     // inherit from what was set just before this call, but may also modify styles in a linear fashion.
     StyleMemory text_paint_memory = _doc.paint_memory();
 
-    auto &input_stream = layout.input_stream();
-    for (Layout::Span const &span : layout.spans()) {
-        auto text_source = static_cast<Layout::InputStreamTextSource const *>(input_stream[span.in_input_stream_item]);
+    auto const &input = layout.input_stream();
+    auto const &spans = layout.spans();
+    // A gs can change between two otherwise identical spans. Do not inherit
+    // the preceding operation's flags, or its forced device coordinates.
+    bool const scoped = !_soft_mask && std::any_of(input.begin(), input.end(), [&](auto entry) {
+        auto match = _doc._text_inks.find(entry->source);
+        return match != _doc._text_inks.end() && (match->second.fill || match->second.stroke);
+    });
+    auto paint = [&](Layout::Span const &span, int pass) {
+        auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item]);
+        if (!src || span.line(&layout).hidden) return;
 
-        if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden) {
-            // Hidden spans correspond to text overlfow.
-            continue;
+        auto style = src->style;
+        auto layers = get_paint_layers(style, context_style);
+        if (pass >= 0) {
+            auto const &order = style->paint_order.get_layers();
+            bool const reverse = std::ranges::find(order, SP_CSS_PAINT_ORDER_STROKE) <
+                                 std::ranges::find(order, SP_CSS_PAINT_ORDER_FILL);
+            auto wanted = (pass == 1) != reverse ? PAINT_STROKE : PAINT_FILL;
+            if (std::find(layers.begin(), layers.end(), wanted) == layers.end()) return;
+            layers = {wanted};
         }
-
-        // This non-scoped memory means the PDF lacks style scope within the Text Block.
-        auto style = text_source->style;
         auto style_map = text_paint_memory.get_changes_and_remember(style);
+        if (scoped) {
+            // set_operation selects the actual colour, including the reset
+            // from a direct CMYK operation to ordinary colour management.
+            style_map.erase(SPAttr::FILL);
+            style_map.erase(SPAttr::STROKE);
+        }
         tx.set_paint_style(style_map, style, context_style);
-
         if (!span.font || !tx.set_text_style(span.font, style)) {
             _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
-            continue;
+            return;
         }
-
-        for (auto layer : get_paint_layers(style, context_style)) {
-            switch (layer) {
-                case PAINT_FILLSTROKE:
-                    tx.set_text_mode(CAPY_TEXT_FILL_STROKE);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_FILL:
-                    tx.set_text_mode(CAPY_TEXT_FILL);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_STROKE:
-                    tx.set_text_mode(CAPY_TEXT_STROKE);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_MARKERS:
-                    break; // NOT ALLOWED
+        if (src->source && !_doc._text_inks.contains(src->source)) {
+            auto carrier = is<SPString>(src->source) ? src->source->parent : src->source;
+            auto flags = Ink::PaintResolver::overprint(*carrier);
+            if (flags.fill || flags.stroke) {
+                _doc.report.add(_doc.current_object + " “" + Glib::ustring(src->text_begin, src->text_end).raw() + "”",
+                                _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);
             }
         }
+        for (auto layer : layers) {
+            if (layer == PAINT_MARKERS) continue;
+            bool const stroke = layer == PAINT_STROKE;
+            tx.set_operation(src->source, style, context_style, stroke, scoped);
+            tx.set_text_mode(stroke ? CAPY_TEXT_STROKE : CAPY_TEXT_FILL);
+            tx.render_text(layout, span);
+        }
+    };
+
+    // Measured Illustrator order within a line. Keep unflagged layouts on
+    // their original path. An explicit stroke-first reverses the two passes.
+    for (std::size_t first = 0; first < spans.size();) {
+        auto end = first + 1;
+        while (end < spans.size() && &spans[end].line(&layout) == &spans[first].line(&layout)) ++end;
+        for (auto i = first; i < end; ++i) paint(spans[i], scoped ? 0 : -1);
+        if (scoped) {
+            for (auto i = first; i < end; ++i) paint(spans[i], 1);
+        }
+        first = end;
     }
 
     try {

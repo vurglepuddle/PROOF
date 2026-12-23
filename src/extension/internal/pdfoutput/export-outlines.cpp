@@ -139,7 +139,24 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                 auto const id = std::string(item->getId() ? item->getId() : "(unnamed)");
                 if (export_test_failure("outline", object_id)) throw std::runtime_error("injected outline conversion failure");
                 te_update_layout_now_recursive(item);
-                note_outline_overprint(item, report);
+                // Glyph paths keep the flags of each run. Painting paths
+                // separately can change the result where stroked runs overlap.
+                bool const stroked = has_stroked_child(item);
+                auto check = [&](auto &self, SPObject const *node) -> void {
+                    if (auto str = cast<SPString>(node)) {
+                        auto flags = Ink::PaintResolver::overprint(*node->parent);
+                        auto label = id + " “" + str->string.raw() + "”";
+                        if (!flags.unknown.empty()) {
+                            report.add(label, _("Invalid overprint flags or mode. Overprint was left off in the PDF."), Severity::Warning);
+                        } else if ((flags.fill || flags.stroke) && stroked) {
+                            report.add(label, strokes
+                                ? _("Outlining strokes changes the paint operations. Overprint was left off the affected outlines in the PDF.")
+                                : _("Text was outlined. Check overprint where strokes and letters overlap."), Severity::Warning);
+                        }
+                    }
+                    for (auto const &child : node->children) self(self, &child);
+                };
+                check(check, item);
                 std::vector<SPItem *> selected;
                 std::vector<XML::Node *> converted;
                 sp_item_list_to_curves({item}, selected, converted);

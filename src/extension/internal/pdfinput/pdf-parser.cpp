@@ -719,6 +719,8 @@ void PdfParser::opSetExtGState(Object args[], int /*numArgs*/)
         printf("\n");
     }
 
+    // Glyphs pending in the builder still borrow the old graphics state.
+    builder->beforeStateChange(state);
     // transparency support: blend mode, fill/stroke opacity
     if (!_POPPLER_CALL_ARGS_DEREF(obj2, obj1.dictLookup, "BM").isNull()) {
         GfxBlendMode mode = gfxBlendNormal;
@@ -735,6 +737,9 @@ void PdfParser::opSetExtGState(Object args[], int /*numArgs*/)
         state->setStrokeOpacity(obj2.getNum());
     }
 
+    if (_POPPLER_CALL_ARGS_DEREF(obj2, obj1.dictLookup, "OPM").isInt()) {
+        state->setOverprintMode(obj2.getInt());
+    }
     // fill/stroke overprint
     GBool haveFillOP = gFalse;
     if ((haveFillOP = _POPPLER_CALL_ARGS_DEREF(obj2, obj1.dictLookup, "op").isBool())) {

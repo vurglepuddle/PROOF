@@ -40,7 +40,7 @@ using namespace Inkscape;
 static const gchar *tref_edit_message = _("You cannot edit <b>cloned character data</b>.");
 static void move_child_nodes(XML::Node *from_repr, XML::Node *to_repr, bool prepend = false);
 
-static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration);
+static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration, bool first = true);
 
 Text::Layout const *te_get_layout(SPItem const *item)
 {
@@ -2035,10 +2035,20 @@ It may be that some of the later tidy operators that I wrote are actually
 general cases of the earlier operators, and hence the special-case-only
 versions can be removed. I haven't analysed my work in detail to figure
 out if this is so. */
-static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration)
+static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration, bool first)
 {
     gchar const *root_style = (root)->getRepr()->attribute("style");
     if(root_style && strstr(root_style,"text-decoration"))has_text_decoration = true;
+    // These operators compare CSS only. Removing a wrapper or joining
+    // siblings across a print boundary can change the plates of other words.
+    auto print_boundary = [](auto &self, SPObject const *o) -> bool {
+        if (o->getAttribute("proof:overprint") || o->getAttribute("proof:overprint-mode")) return true;
+        for (auto const &child : o->children) {
+            if (self(self, &child)) return true;
+        }
+        return false;
+    };
+    if (first && print_boundary(print_boundary, root)) return false;
     static constexpr bool (* const tidy_operators[])(SPObject**, bool) = {
         tidy_operator_empty_spans,
         tidy_operator_inexplicable_spans,
@@ -2055,7 +2065,7 @@ static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration)
             continue;
         }
         if (child->hasChildren()) {
-            changes |= tidy_xml_tree_recursively(child, has_text_decoration);
+            changes |= tidy_xml_tree_recursively(child, has_text_decoration, false);
         }
 
         unsigned i;

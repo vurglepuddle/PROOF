@@ -829,6 +829,15 @@ bool SvgBuilder::shouldMergePath(bool is_fill, const std::string &path)
     return prev_val == "none";
 }
 
+static void set_overprint(Inkscape::XML::Node *node, GfxState *state, bool fill, bool stroke)
+{
+    bool const f = fill && state->getFillOverprint();
+    bool const s = stroke && state->getStrokeOverprint();
+    if (f || s) node->setAttribute("proof:overprint", f && s ? "fill stroke" : f ? "fill" : "stroke");
+    // PDF defaults to mode zero. A missing mode in a PROOF object means one.
+    node->setAttribute("proof:overprint-mode", state->getOverprintMode() ? "1" : "0");
+}
+
 /**
  * Set the fill XOR stroke of the previously added path, if that path
  * is missing the given attribute AND the path is exactly the same.
@@ -839,6 +848,12 @@ bool SvgBuilder::mergePath(GfxState *state, bool is_fill, const std::string &pat
 {
     if (shouldMergePath(is_fill, path)) {
         auto prev = _container->lastChild();
+        auto mode = prev->attribute("proof:overprint-mode");
+        if (!mode || *mode != (state->getOverprintMode() ? '1' : '0')) return false;
+        if (is_fill ? state->getFillOverprint() : state->getStrokeOverprint()) {
+            prev->setAttribute("proof:overprint", prev->attribute("proof:overprint") ? "fill stroke" :
+                                                 is_fill ? "fill" : "stroke");
+        }
         SPCSSAttr *css = sp_repr_css_attr_new();
         if (is_fill) {
             _setFillStyle(css, state, even_odd);
@@ -875,6 +890,7 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
 
     Inkscape::XML::Node *path = _addToContainer("svg:path");
     path->setAttribute("d", pathtext);
+    set_overprint(path, state, fill, stroke);
     g_free(pathtext);
 
     // Set style
@@ -1976,6 +1992,7 @@ void SvgBuilder::_setTextStyle(Inkscape::XML::Node *node, GfxState *state, SPCSS
 
     state = state->save();
     state->setCTM(ta[0], ta[1], ta[2], ta[3], ta[4], ta[5]);
+    set_overprint(node, state, has_fill, has_stroke);
     auto style = _setStyle(state, has_fill, has_stroke);
     sp_repr_css_change(node, style, "style");
     state = state->restore();

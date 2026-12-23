@@ -1043,13 +1043,19 @@ XML::Node *Builder::text(Node const &n)
                          (run.style.underline && run.style.strikethrough ? " " : "") +
                          (run.style.strikethrough ? "line-through" : "") + ";";
             }
-            if (style.empty() && !automatic) {
+            bool const fill_over = run.style.overprint_fill;
+            bool const stroke_over = run.style.overprint_stroke;
+            if (style.empty() && !automatic && !fill_over && !stroke_over) {
                 plain += contents;
                 continue;
             }
             write_plain();
             auto piece = create("svg:tspan");
-            piece->setAttribute("style", style);
+            if (!style.empty()) piece->setAttribute("style", style);
+            if (fill_over || stroke_over) {
+                piece->setAttribute("proof:overprint", fill_over && stroke_over ? "fill stroke" :
+                                                       fill_over ? "fill" : "stroke");
+            }
             if (automatic) piece->setAttribute(AUTOMATIC_HYPHEN_ATTRIBUTE, "true");
             if (font_differs) own.name(piece);
             append(piece, _xml->createTextNode(contents.c_str())); append(span, piece);

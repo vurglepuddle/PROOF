@@ -38,6 +38,7 @@
 #include "object/sp-shape.h"
 #include "object/sp-shape-reference.h"
 #include "object/sp-string.h"
+#include "colors/ink/paint-resolver.h"
 #include "object/sp-text.h"
 #include "object/sp-textpath.h"
 #include "object/sp-tspan.h"
@@ -1086,6 +1087,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         f[12] = transform == SP_CSS_TEXT_TRANSFORM_UPPERCASE ? "2" : caps == SP_CSS_FONT_VARIANT_CAPS_SMALL ? "1" : "0";
         // Fill and stroke. Illustrator strokes characters over their fill.
         auto const fill = type_paint(st->fill, st, st->fill_opacity.value / double(SP_SCALE24_MAX), own, by_ink);
+        // Illustrator 29.2.1 stores these character features separately from paint.
+        auto const over = Inkscape::Ink::PaintResolver::overprint(*owner);
+        if (!over.unknown.empty()) own.insert("invalid overprint on type");
+        if (over.fill) f[59] = "true";
+        if (over.stroke) f[60] = "true";
         f[56] = fill ? "true" : "false";
         if (fill) f[53] = *fill;
         std::optional<std::string> stroke;

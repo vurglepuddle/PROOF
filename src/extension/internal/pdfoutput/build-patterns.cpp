@@ -67,11 +67,13 @@ static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector 
 void Document::note_gradient(SPGradient const *gradient, std::optional<double> opacity, bool raster)
 {
     bool lab = false;
+    std::set<std::string> inks;
     auto visit = [&](auto const &self, SPObject const *object) -> void {
         if (auto const *name = object->getRepr()->attribute("proof:ink"); name && !*name) {
             report.error(current_object, _("Spot ink name is empty."));
         }
         if (auto const *stop = cast<SPStop>(object)) {
+            if (auto name = stop->getAttribute("proof:ink"); name && *name) inks.emplace(name);
             lab = lab || stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB;
         }
         if (auto ink = SpotInk::read(object->getRepr())) {
@@ -81,6 +83,16 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
     };
     visit(visit, gradient);
     if (auto const *vector = gradient->getVector(); vector && vector != gradient) visit(visit, vector);
+    if (!inks.empty()) {
+        std::string names;
+        for (auto const &name : inks) {
+            if (!names.empty()) names += ", ";
+            names += name;
+        }
+        report.add(current_object, Glib::ustring::compose(
+            _("Gradient %1 was converted to process colour. These inks lost their plates: %2"),
+            get_id(gradient), names).raw(), Severity::Warning);
+    }
     if (!lab || (!raster && gradient->isSolid())) return;
     if (raster) {
         report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);

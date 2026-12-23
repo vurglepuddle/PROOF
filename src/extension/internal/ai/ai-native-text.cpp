@@ -579,6 +579,8 @@ TextStyle style(Value const &own, Value const &defaults, Setup const &setup,
     };
     if (pick("56").flag()) out.fill = paint("53", out.fill_opacity);
     if (pick("57").flag()) out.stroke = paint("54", out.stroke_opacity);
+    out.overprint_fill = find("59") && pick("59").flag();
+    out.overprint_stroke = find("60") && pick("60").flag();
     out.stroke_width = number("63", 1);
     if (out.stroke_width < 0 || out.stroke_width > 1e6) throw Bad("invalid text stroke width");
     // Features beyond the supported style subset must not be silently normalised.
@@ -1447,6 +1449,7 @@ bool same_drawing(PointText const &a, PointText const &b)
                    a.path->outline * a.to_art != b.path->outline * b.to_art)) return false;
     auto same_style = [](TextStyle const &s, TextStyle const &t) {
         return s.font == t.font && s.design == t.design && s.size == t.size && s.fill == t.fill && s.stroke == t.stroke &&
+               s.overprint_fill == t.overprint_fill && s.overprint_stroke == t.overprint_stroke &&
                s.fill_opacity == t.fill_opacity && s.stroke_opacity == t.stroke_opacity &&
                (!s.stroke || s.stroke_width == t.stroke_width) && s.tracking == t.tracking &&
                s.horizontal_scale == t.horizontal_scale && s.vertical_scale == t.vertical_scale &&

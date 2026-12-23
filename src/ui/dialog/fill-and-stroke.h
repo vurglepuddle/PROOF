@@ -16,7 +16,9 @@
 #ifndef INKSCAPE_UI_DIALOG_FILL_AND_STROKE_H
 #define INKSCAPE_UI_DIALOG_FILL_AND_STROKE_H
 
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/menubutton.h>
+#include "overprint-controls.h"
 #include <gtkmm/notebook.h>
 
 #include "ui/dialog/dialog-base.h"
@@ -77,6 +79,12 @@ private:
     void _ConnectPaintSignals(UI::Widget::PaintSwitch *paint_switch, bool is_fill);
     void _updateFromSelection();
     void _layoutPageAdvanced();
+    void _addOverprint(bool stroke);
+    PrintSelection _printSelection();
+    void _refreshOverprint();
+    Gtk::CheckButton *_overprint[2]{};
+    Gtk::Label *_warnings[2]{};
+    sigc::scoped_connection _cursor_moved;
     int npage = 0;
     bool page_changed = false;
     bool changed_fill = true;

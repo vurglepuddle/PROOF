@@ -6,6 +6,10 @@
 #include "colors/cms/profile.h"
 #include "doc-per-case-test.h"
 #include "document.h"
+#include "document-undo.h"
+#include "object/sp-text.h"
+#include "ui/dialog/overprint-controls.h"
+#include "text-editing.h"
 #include "object/sp-object.h"
 #include "xml/repr.h"
 
@@ -352,6 +356,104 @@ TEST_F(InkModelTest, UnknownDocumentAssignmentAndDifferentProfileBytes)
     EXPECT_TRUE(s->context.inks->conflicts().empty());
     EXPECT_FALSE(s->context.colour.unknown.empty());
     EXPECT_TRUE(std::holds_alternative<UnknownPaint>(item(*s, "r").fill.value));
+}
+
+using namespace Inkscape::UI::Dialog;
+
+TEST_F(InkModelTest, TextFlagsReplaceOnlyWithinStory)
+{
+    load(R"svg(<g proof:overprint="fill stroke" proof:overprint-mode="0">
+      <text id="t"><tspan id="a">a</tspan><tspan proof:overprint="stroke" proof:overprint-mode="1">
+      <tspan id="b">b</tspan><tspan id="c" proof:overprint="none">c</tspan>
+      <tspan id="d" proof:overprint="fill" proof:overprint-mode="0">d</tspan></tspan></text></g>)svg");
+    auto get = [&](char const *id) { return PaintResolver::overprint(*doc->getObjectById(id)); };
+    EXPECT_FALSE(get("a").fill || get("a").stroke || get("a").mode);
+    EXPECT_TRUE(get("b").stroke && !get("b").fill);
+    EXPECT_FALSE(get("c").fill || get("c").stroke);
+    EXPECT_EQ(get("c").mode, 1u);
+    EXPECT_TRUE(get("d").fill && !get("d").stroke);
+    EXPECT_EQ(get("d").mode, 0u);
+}
+
+TEST_F(InkModelTest, MixedPaintOneUndoAndWhite)
+{
+    load(R"svg(<rect id="a" proof:overprint="stroke" fill="device-cmyk(0 0 0 0)"/>
+      <rect id="b" proof:overprint="fill" fill="device-cmyk(1 0 0 0)"/>
+      <g id="group"><rect id="rgb" fill="red" proof:overprint="fill"/></g>
+      <g opacity=".5"><rect id="faded" fill="device-cmyk(1 0 0 0)" proof:overprint="fill"/></g>)svg");
+    doc->getReprRoot()->setAttribute("proof:color-mode", "CMYK");
+    doc->ensureUpToDate();
+    DocumentUndo::done(doc.get(), RC_("Undo", "Set up"), "");
+    auto get = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    PrintSelection both{{get("a"), get("b")}, {}};
+    EXPECT_TRUE(overprint_control(both, false).mixed);
+    EXPECT_FALSE(overprint_control(both, true).enabled);
+    EXPECT_FALSE(overprint_control({{get("group")}, {}}, false).enabled);
+    ASSERT_TRUE(set_overprint(both, false, true));
+    auto state = overprint_control(both, false);
+    EXPECT_TRUE(state.active && !state.mixed);
+    EXPECT_NE(state.warning.find("disappear"), std::string::npos);
+    EXPECT_TRUE(PaintResolver::overprint(*get("a")).stroke);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(overprint_control(both, false).mixed);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    get("a")->getRepr()->setAttribute("proof:overprint-mode", "0");
+    auto warning = overprint_control(both, false).warning;
+    EXPECT_EQ(warning.find("disappear"), std::string::npos);
+    EXPECT_NE(warning.find("mode 0"), std::string::npos);
+    EXPECT_NE(overprint_control({{get("rgb")}, {}}, false).warning.find("direct device"), std::string::npos);
+    EXPECT_NE(overprint_control({{get("faded")}, {}}, false).warning.find("group"), std::string::npos);
+}
+
+TEST_F(InkModelTest, SelectedCharactersKeepOtherFlagAndSurviveUndo)
+{
+    load(R"svg(<text id="t" xml:space="preserve" fill="device-cmyk(0 0 1 0)" stroke="device-cmyk(0 0 0 1)"
+        proof:overprint="stroke" style="font-family:Arial">é one two</text>)svg");
+    auto text = cast<SPText>(doc->getObjectById("t"));
+    ASSERT_TRUE(text);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Set up"), "");
+    PrintSelection word{{text}, std::pair{5, 2}};
+    PrintSelection all{{text}, {}};
+    ASSERT_TRUE(set_overprint(word, false, true));
+    auto check = [&] {
+        doc->ensureUpToDate();
+        auto &layout = text->layout;
+        EXPECT_EQ(sp_te_get_string_multiline(text, layout.begin(), layout.end()).raw(), "é one two");
+        EXPECT_TRUE(overprint_control(word, false).active);
+        EXPECT_TRUE(overprint_control(all, false).mixed);
+        EXPECT_FALSE(overprint_control(all, true).mixed);
+        EXPECT_TRUE(overprint_control(all, true).active);
+    };
+    check();
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(overprint_control(all, false).active);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check();
+    ASSERT_TRUE(set_overprint(word, true, false));
+    EXPECT_TRUE(overprint_control(word, false).active);
+    EXPECT_FALSE(overprint_control(word, true).active);
+    EXPECT_TRUE(overprint_control(all, true).mixed);
+    ASSERT_TRUE(set_overprint(all, false, false));
+    EXPECT_FALSE(overprint_control(all, false).active);
+    EXPECT_TRUE(overprint_control(all, true).mixed);
+}
+
+TEST_F(InkModelTest, RangeCrossesRunsAndKeepsTheWords)
+{
+    load(R"svg(<text id="t" fill="device-cmyk(1 0 0 0)" stroke="device-cmyk(0 0 0 1)"
+       style="font-family:Arial">red <tspan proof:overprint="stroke">blue</tspan> green</text>)svg");
+    auto text = cast<SPText>(doc->getObjectById("t"));
+    PrintSelection middle{{text}, std::pair{2, 11}};
+    ASSERT_TRUE(set_overprint(middle, false, true));
+    doc->ensureUpToDate();
+    auto &layout = text->layout;
+    EXPECT_EQ(sp_te_get_string_multiline(text, layout.begin(), layout.end()).raw(), "red blue green");
+    for (int i = 0; i < 14; ++i) {
+        PrintSelection one{{text}, std::pair{i, i + 1}};
+        EXPECT_EQ(overprint_control(one, false).active, i >= 2 && i < 11) << i;
+        EXPECT_EQ(overprint_control(one, true).active, i >= 4 && i < 8) << i;
+    }
 }
 
 } // namespace

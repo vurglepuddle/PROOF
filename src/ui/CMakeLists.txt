@@ -172,6 +172,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/stroke-panel.cpp
 	dialog/object-properties.cpp
 	dialog/objects.cpp
+	dialog/overprint-controls.cpp
 	dialog/polar-arrange-tab.cpp
 	dialog/print.cpp
 	dialog/prototype.cpp
@@ -423,6 +424,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/stroke-panel.h
 	dialog/object-properties.h
 	dialog/objects.h
+	dialog/overprint-controls.h
 	dialog/polar-arrange-tab.h
 	dialog/print.h
 	dialog/prototype.h

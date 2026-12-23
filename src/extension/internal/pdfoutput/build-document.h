@@ -232,9 +232,12 @@ private:
 
     struct PathInk {
         unsigned mode = 1;
+        std::string label;
         std::optional<Ink::InkColour> fill, stroke;
     };
     std::map<SPItem const *, PathInk> _path_inks;
+    // Key by layout input, since equal CSS need not mean equal print flags.
+    std::map<SPObject const *, PathInk> _text_inks;
     std::set<SPItem const *> _direct;
     std::optional<CapyPDF_GraphicsStateId> _overprint_states[2][2];
 

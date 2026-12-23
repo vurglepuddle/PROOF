@@ -26,6 +26,7 @@
 #include "message-stack.h"
 #include "path-chemistry.h"
 #include "text-editing.h"
+#include "colors/ink/paint-resolver.h"
 
 #include "path/path-curve.h"
 
@@ -525,7 +526,12 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
     Glib::ustring original_text = sp_te_get_string_multiline(item, layout->begin(), layout->end());
 
     SPObject *prev_parent = nullptr;
-    std::vector<std::pair<Geom::PathVector, SPStyle *>> curves;
+    struct Run {
+        Geom::PathVector path;
+        SPStyle *style;
+        Inkscape::Ink::Overprint flags;
+    };
+    std::vector<Run> curves;
 
     Inkscape::XML::Node *result = xml_doc->createElement("svg:g");
     // temporary add the group to doc, some of the transformation logic expects object to be within document tree
@@ -582,10 +588,10 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
             for (auto sp = pos_obj->parent; sp && sp != item; sp = sp->parent) {
                 style->merge(sp->style);
             }
-            curves.emplace_back(curve, style);
+            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj)});
         } else {
             for (auto &path : curve) {
-                curves.back().first.push_back(path);
+                curves.back().path.push_back(path);
             }
         }
 
@@ -600,10 +606,15 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 
     auto result_style = std::make_unique<SPStyle>(item->document);
 
-    for (auto &[pathv, style] : curves) {
+    for (auto &[pathv, style, flags] : curves) {
         Glib::ustring glyph_style = style->writeIfDiff(item->style);
         auto new_path = xml_doc->createElement("svg:path");
         new_path->setAttributeOrRemoveIfEmpty("style", glyph_style);
+        if (flags.unknown.empty() && (flags.fill || flags.stroke)) {
+            new_path->setAttribute("proof:overprint", flags.fill && flags.stroke ? "fill stroke" :
+                                                    flags.fill ? "fill" : "stroke");
+        }
+        if (flags.mode) new_path->setAttribute("proof:overprint-mode", *flags.mode ? "1" : "0");
         new_path->setAttribute("d", sp_svg_write_path(pathv));
         if (curves.size() == 1 && !need_group) {
             Inkscape::GC::release(result);

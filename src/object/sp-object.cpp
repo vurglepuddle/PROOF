@@ -1203,6 +1203,11 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
         !std::strcmp(key, "proof:path-spacing")) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
+    // Selection and Undo must refresh the two print controls, even though
+    // these attributes do not change the normal RGB display.
+    if (!std::strcmp(key, "proof:overprint") || !std::strcmp(key, "proof:overprint-mode")) {
+        requestModified(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+    }
     // PROOF: redraw the transform box when its angle changes, also on undo and redo.
     if (!std::strcmp(key, Inkscape::BOX_ANGLE_ATTRIBUTE)) {
         requestModified(SP_OBJECT_MODIFIED_FLAG);

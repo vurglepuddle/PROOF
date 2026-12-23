@@ -25,6 +25,7 @@ public:
 
     bool set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style);
     void set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style);
+    void set_operation(SPObject const *source, SPStyle const *style, SPStyle const *context_style, bool stroke, bool scoped);
     void set_text_mode(CapyPDF_Text_Mode mode);
     void render_text(Text::Layout const &layout, Text::Layout::Span const &span);
     void finalize();
