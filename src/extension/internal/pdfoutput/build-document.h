@@ -81,6 +81,7 @@ CapyPDF_Line_Cap get_linecap(SPStrokeCapType mode);
 CapyPDF_Line_Join get_linejoin(SPStrokeJoinType mode);
 
 std::string get_id(SPObject const *obj);
+Geom::OptRect form_bounds(SPItem const *item);
 bool style_has_gradient_transparency(SPStyle const *style);
 bool style_needs_group(SPStyle const *style);
 bool gradient_has_transparency(SPPaintServer const *paint);

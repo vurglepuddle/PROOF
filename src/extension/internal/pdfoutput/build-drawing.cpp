@@ -512,7 +512,7 @@ void DrawContext::end_ocg()
 }
 
 ItemContext::ItemContext(Document &doc, SPItem const *item)
-    : GroupContext(doc, item ? item->visualBounds(Geom::identity(), true, false, true) : Geom::OptRect(), false)
+    : GroupContext(doc, item ? form_bounds(item) : Geom::OptRect(), false)
     , _item{item}
 {}
 

@@ -30,6 +30,7 @@
 #include "extension/internal/pdfinput/placed-page.h"
 #endif
 #include "object/sp-anchor.h"
+#include "object/even-stroke.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
@@ -80,6 +81,48 @@ std::optional<CapyPDF_TransparencyGroupId> Document::add_group(ItemContext &grou
     return _gen.add_transparency_group(group_ctx._ctx);
 }
 
+// A form's BBox is a hard clip. Layout::bounds allows half a pen for
+// text, but a sharp corner of a V or an A can reach much farther. Enclose
+// the pen in form coordinates, also in every containing form. This is
+// a conservative clip allowance, not a new visual size for the editor.
+static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom::Affine frame)
+{
+    if (auto item = cast<SPItem>(&object); item && (is<SPText>(item) || is<SPFlowtext>(item))) {
+        double reach = 0;
+        auto scan = [&](auto &&self, SPObject const &node) -> void {
+            if (auto s = node.style; s && !s->stroke.isNone() && s->stroke_opacity.value &&
+                                     !s->vector_effect.stroke && !s->stroke_extensions.hairline) {
+                double const limit = std::max(std::sqrt(2.), double(s->stroke_miterlimit.value));
+                reach = std::max(reach, .5 * s->stroke_width.computed * limit);
+            }
+            for (auto const &child : node.children) self(self, child);
+        };
+        scan(scan, object);
+        if (reach == 0) return;
+        if (auto letters = item->geometricBounds(frame)) {
+            auto const m = pen_space(*item).inverse() * frame;
+            letters->expandBy(reach * std::hypot(m[0], m[2]), reach * std::hypot(m[1], m[3]));
+            box.unionWith(*letters);
+        }
+        return;
+    }
+    if (auto use = cast<SPUse>(&object)) {
+        frame = Geom::Translate(use->x.computed, use->y.computed) * frame;
+    }
+    for (auto const &child : object.children) {
+        if (auto leaf = cast<SPItem>(&child); leaf && !leaf->isHidden()) {
+            include_text_joins(box, *leaf, leaf->transform * frame);
+        }
+    }
+}
+
+Geom::OptRect form_bounds(SPItem const *item)
+{
+    auto box = item->visualBounds(Geom::identity(), true, false, true);
+    if (box) include_text_joins(box, *item, Geom::identity());
+    return box;
+}
+
 /**
  * Render any type of item into a transparency group.
  *
@@ -107,7 +150,7 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
     }
 
     // Groups require pre-defined clipping regions which must not be transformed
-    auto bbox = item->visualBounds(Geom::identity(), true, false, true);
+    auto bbox = form_bounds(item);
     if (!bbox || bbox->width() == 0 || bbox->height() == 0) {
         return {};
     }
@@ -145,6 +188,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     }
 
     auto bbox = mask->visualBounds(transform);
+    if (bbox) include_text_joins(bbox, *mask, transform);
     if (!bbox) {
         return {};
     }
@@ -186,7 +230,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::style_to_transparency_mask(
     // gradient's other users have different transforms and must not contribute to this mask.
     auto const *item = cast<SPItem>(style->object);
     if (!item || !style_has_gradient_transparency(style)) return {};
-    auto const bbox = item->visualBounds(Geom::identity(), true, false, true);
+    auto const bbox = form_bounds(item);
     if (!bbox) return {};
     auto gradient_mask = PdfBuilder::GroupContext(*this, *bbox, true);
     auto const style_map = _paint_memory.get_ifset(style);

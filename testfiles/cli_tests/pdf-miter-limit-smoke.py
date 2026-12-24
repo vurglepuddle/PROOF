@@ -2,7 +2,7 @@
 """Sharp corners in a PDF are cut where the canvas cuts them: SVG's miter limit is 4 unless said, PDF's is 10.
 
 A shape alone on the page hides the fault: the form's box, measured with the canvas's limit, clips the long
-point off. So every drawing here lies on a pale sheet."""
+point off. So every drawing here lies on a pale sheet, except the letters, which test that box."""
 import argparse
 import os
 from pathlib import Path
@@ -39,6 +39,9 @@ CASES = {
                 '</pattern></defs><rect width="600" height="280" fill="url(#t)"/>', [4]),
     'marker': ('<defs><marker id="m" markerUnits="userSpaceOnUse" orient="0" overflow="visible">' + shape(0) +
                '</marker></defs><path d="M20 40 H300" style="fill:none;stroke:#000;marker-start:url(#m)"/>', [4]),
+    # Without a sheet: the box around type must leave room for the point of a V.
+    'letters': ('<text x="150" y="300" style="font-family:Arial;font-weight:bold;font-size:150px;fill:#000;'
+                'stroke:#000;stroke-width:30;stroke-miterlimit:10">VMW</text>', [10]),
     'even': (shape(0, extra='transform="matrix(3,0,0,1,0,0)" proof:even-stroke="true"'), [4]),
 }
 
@@ -64,13 +67,14 @@ def main():
     failed = []
     for name, (body, limits) in CASES.items():
         svg, pdf, png = (out / (name + end) for end in ('.svg', '.pdf', '.png'))
+        sheet = '' if name == 'letters' else f'<rect width="{W}" height="{H}" style="fill:#eef"/>'
         svg.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
                        f'width="{W}" height="{H}" viewBox="0 0 {W} {H}">'
-                       f'<rect width="{W}" height="{H}" style="fill:#eef"/>{body}</svg>', encoding='utf-8')
+                       f'{sheet}{body}</svg>', encoding='utf-8')
         run(args.inkscape, svg, f'--export-filename={png}', '--export-area-page', '--export-background=white')
         run(args.inkscape, svg, f'--export-filename={pdf}', '--export-area-page')
         run(args.pdftoppm, '-png', '-r', '96', '-singlefile', pdf, out / (name + '-poppler'))
-        run(args.gs, '-q', '-dNOPAUSE', '-dBATCH', '-sDEVICE=png16m', '-r96', '-dTextAlphaBits=4',
+        run(args.gs, '-q', '-dNOPAUSE', '-dBATCH', '-sDEVICE=png16m', '-r96', '-dGridFitTT=0', '-dTextAlphaBits=4',
             '-dGraphicsAlphaBits=4', f'-sOutputFile={out / (name + "-gs.png")}', pdf)
         stated = [float(value) for item in PdfReader(pdf).pages
                   for value in walk(item)]
