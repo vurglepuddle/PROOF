@@ -39,27 +39,21 @@ void
 select_path_difference(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathDiff();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::MinusFront);
 }
 
 void
 select_path_intersection(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathIntersect();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Intersect);
 }
 
 void
 select_path_exclusion(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathSymDiff();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Exclude);
 }
 
 void
@@ -246,8 +240,8 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_path =
 {
     // clang-format offs
     {"app.path-union",               N_("Union"),                    SECTION, N_("Create union of selected paths")},
-    {"app.path-difference",          N_("Difference"),               SECTION, N_("Create difference of selected paths (bottom minus top)")},
-    {"app.path-intersection",        N_("Intersection"),             SECTION, N_("Create intersection of selected paths")},
+    {"app.path-difference",          N_("Difference"),               SECTION, N_("Cut every selected shape in front out of the one at the back")},
+    {"app.path-intersection",        N_("Intersection"),             SECTION, N_("Keep only the area that all selected shapes share")},
     {"app.path-exclusion",           N_("Exclusion"),                SECTION, N_("Create exclusive OR of selected paths (those parts that belong to only one path)")},
     {"app.path-division",            N_("Division"),                 SECTION, N_("Cut the bottom path into pieces")},
     {"app.path-cut",                 N_("Cut Path"),                 SECTION, N_("Cut the bottom path's stroke into pieces, removing fill")},

@@ -3,6 +3,7 @@
 #include "unite-geometry.h"
 #include "path-util.h"
 #include "path-chemistry.h"
+#include "colors/ink/paint-resolver.h"
 #include "desktop.h"
 #include "document.h"
 #include "document-undo.h"
@@ -48,10 +49,12 @@ std::string name(SPItem *item)
     return label ? label : _("Unnamed object");
 }
 
-std::string appearance(SPItem *item)
+// What the outline alone doesn't say. Of a shape that is only cut out, the look doesn't matter.
+std::string appearance(SPItem *item, bool cutter = false)
 {
     if (item->getClipObject()) return _("has a clip");
     if (item->getMaskObject()) return _("has a mask");
+    if (cutter) return {};
     if (item->isFiltered()) return _("has a filter");
     if (is<SPGroup>(item)) {
         if (item->style->opacity.value != SP_SCALE24_MAX) return _("has group opacity");
@@ -59,6 +62,33 @@ std::string appearance(SPItem *item)
         if (item->style->isolation.value != SP_CSS_ISOLATION_AUTO) return _("isolates its contents");
     }
     return {};
+}
+
+// One path takes one paint. Whether all the letters of this type have the paint it takes.
+bool one_paint(SPItem const &type)
+{
+    auto run = paint_owner(type);
+    auto flags = Ink::PaintResolver::instance_overprint(*run);
+    auto same = [&](SPObject const &other) {
+        auto a = run->style, b = other.style;
+        auto more = Ink::PaintResolver::instance_overprint(other);
+        return a->fill == b->fill && a->stroke == b->stroke && a->fill_opacity == b->fill_opacity &&
+               a->stroke_opacity == b->stroke_opacity && a->stroke_width.computed == b->stroke_width.computed &&
+               a->stroke_dasharray == b->stroke_dasharray && flags.fill == more.fill && flags.stroke == more.stroke &&
+               flags.mode == more.mode && flags.unknown == more.unknown;
+    };
+    auto visit = [&](auto &self, SPObject const &parent) -> bool {
+        for (auto &child : parent.children) {
+            if (auto text = cast<SPString>(&child)) {
+                bool const blank = text->string.find_first_not_of(" \n\t") == Glib::ustring::npos;
+                if (!blank && &parent != run && !same(parent)) return false;
+            } else if (!self(self, child)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return visit(visit, type);
 }
 
 struct Refusal { std::string reason; };
@@ -136,7 +166,7 @@ double rounding(SPItem *item, Leaf const &leaf)
 struct Snapshot {
     Plan plan;
     std::vector<SPItem *> roots, members, groups;
-    SPItem *front = nullptr;
+    SPItem *owner = nullptr; // Its paint, place and name are the result's.
     SPItem *place = nullptr;
     SPItem *paint = nullptr;
     std::string warning;
@@ -151,7 +181,9 @@ struct Snapshot {
             if (warning.empty()) warning = because(name(item), why);
             plan.older(plan.leaves.size(), std::move(why));
         };
-        auto effect = appearance(item);
+        // The shape at the back comes first. All that follows is cut out of it.
+        bool const cutter = plan.command == PathCommand::MinusFront && owner;
+        auto effect = appearance(item, cutter);
         fallback(effect);
         if (auto g = cast<SPGroup>(item)) {
             if (g->isLayer() || std::string_view(g->getRepr()->name()) != "svg:g")
@@ -172,7 +204,7 @@ struct Snapshot {
             // root() is the styled instance in the shadow tree. A direct
             // instance has one accumulated placement and one paint cascade.
             if (use->cloneDepth() != 1) fallback(_("is a clone of a clone"));
-            fallback(appearance(original));
+            fallback(appearance(original, cutter));
         }
         auto page = use ? use->get_root_transform() * i2anc_affine(item->parent, nullptr) : item->i2doc_affine();
         if (!std::isfinite(page.det()) || page.det() == 0) reject(_("has a collapsed transform"));
@@ -207,9 +239,7 @@ struct Snapshot {
             }
             leaf.rectangle = is<SPRect>(shape) && !shape->hasPathEffectRecursive();
         } else if (is<SPText>(original) || is<SPFlowtext>(original)) {
-            auto child = original->firstChild();
-            if (!is<SPText>(original) || !child || !is<SPString>(child) || child->getNext())
-                fallback(_("is type with separate text runs or layout"));
+            if (!cutter && !one_paint(*original)) fallback(_("is type in more than one colour or stroke"));
             if (auto path = curve_for_item(original)) add(*path);
             if (leaf.paths.empty()) reject(_("has no text outlines"));
         } else if (is<SPImage>(original)) {
@@ -220,7 +250,8 @@ struct Snapshot {
         if (!leaf.paths.empty() && plan.reason.empty()) leaf.rounding = rounding(item, leaf);
         plan.leaves.push_back(std::move(leaf));
         members.push_back(item);
-        front = item;
+        if (cutter) return;
+        owner = item;
         paint = original;
         place = parent_slot;
     }
@@ -251,10 +282,10 @@ std::string matrix(Geom::Affine const &m)
     return result + ')';
 }
 
-// The front shape as a path, without its outline.
+// The shape that gives the paint, as a path without its outline.
 XML::Node *replacement(Snapshot const &s)
 {
-    auto old = s.front->getRepr();
+    auto old = s.owner->getRepr();
     auto path = old->document()->createElement("svg:path");
     for (auto const &attr : old->attributeList()) {
         auto key = g_quark_to_string(attr.key);
@@ -269,17 +300,17 @@ XML::Node *replacement(Snapshot const &s)
         if (k.starts_with("sodipodi:") || std::ranges::find(geometry, k) != std::end(geometry)) continue;
         path->setAttribute(key, attr.value);
     }
-    if (s.front != s.place || s.front != s.paint) {
-        auto transform = is<SPUse>(s.front) ? cast<SPUse>(s.front)->get_root_transform() : s.front->transform;
-        transform *= i2anc_affine(s.front->parent, s.place->parent);
+    if (s.owner != s.place || s.owner != s.paint) {
+        auto transform = is<SPUse>(s.owner) ? cast<SPUse>(s.owner)->get_root_transform() : s.owner->transform;
+        transform *= i2anc_affine(s.owner->parent, s.place->parent);
         path->setAttributeOrRemoveIfEmpty("transform", transform.isIdentity() ? "" : matrix(transform));
     }
     auto run = paint_owner(*s.paint);
-    if (s.front != s.place || run != s.front) {
+    if (s.owner != s.place || run != s.owner) {
         // The groups around it go. Keep what it took from them, as Ungroup does.
-        SPStyle combined(s.front->document);
+        SPStyle combined(s.owner->document);
         combined.readFromObject(run);
-        if (s.front == s.paint) {
+        if (s.owner == s.paint) {
             for (auto o = run->parent; o != s.place->parent; o = o->parent) combined.merge(o->style);
             path->setAttributeOrRemoveIfEmpty("style", combined.write());
         } else {
@@ -315,9 +346,9 @@ void outline(XML::Node *path, Piece const &piece)
     path->setAttribute("d", piece.data);
 }
 
-// Shapes that stay apart become a group of separate paths, as in
-// Illustrator. All look like the front shape. Only the last is that shape.
-XML::Node *united(Snapshot const &s)
+// Shapes that are apart become a group of separate paths, as in Illustrator.
+// All look like the shape that gives the paint. Only the last is that shape.
+XML::Node *result_of(Snapshot const &s)
 {
     auto &pieces = s.plan.pieces;
     auto path = replacement(s);
@@ -363,13 +394,13 @@ void publish(Snapshot const &s, ObjectSet &selection)
         xml->beginTransaction();
     }
     try {
-        auto node = united(s);
+        auto node = result_of(s);
         auto parent = s.place->getRepr()->parent();
         auto pos = s.place->getRepr()->position();
         selection.clear();
         // Removing a live effect via deleteObject can replace the object
-        // itself. Detach the front without emitting delete to its dependants.
-        sp_repr_unparent(s.front->getRepr());
+        // itself. Detach the owner without emitting delete to its dependants.
+        sp_repr_unparent(s.owner->getRepr());
         parent->addChildAtPos(node, pos);
         GC::release(node);
         auto child = s.plan.pieces.size() > 1 ? node->firstChild() : node;
@@ -383,7 +414,7 @@ void publish(Snapshot const &s, ObjectSet &selection)
         }
         for (bool uses : {true, false}) {
             for (auto item : s.members) {
-                if (item != s.front && item->parent && is<SPUse>(item) == uses) item->deleteObject();
+                if (item != s.owner && item->parent && is<SPUse>(item) == uses) item->deleteObject();
             }
         }
         for (auto it = s.groups.rbegin(); it != s.groups.rend(); ++it) {
@@ -400,22 +431,56 @@ void publish(Snapshot const &s, ObjectSet &selection)
         selection.setReprList(restore);
         throw;
     }
-    if (sensitive) DocumentUndo::done(doc, RC_("Undo", "Union"), INKSCAPE_ICON("path-union"));
-    else xml->commit();
+    if (!sensitive) {
+        xml->commit();
+    } else if (s.plan.command == PathCommand::MinusFront) {
+        DocumentUndo::done(doc, RC_("Undo", "Difference"), INKSCAPE_ICON("path-difference"));
+    } else if (s.plan.command == PathCommand::Intersect) {
+        DocumentUndo::done(doc, RC_("Undo", "Intersection"), INKSCAPE_ICON("path-intersection"));
+    } else if (s.plan.command == PathCommand::Exclude) {
+        DocumentUndo::done(doc, RC_("Undo", "Exclusion"), INKSCAPE_ICON("path-exclusion"));
+    } else {
+        DocumentUndo::done(doc, RC_("Undo", "Union"), INKSCAPE_ICON("path-union"));
+    }
+}
+
+char const *title(PathCommand command)
+{
+    return command == PathCommand::MinusFront ? _("Difference") :
+           command == PathCommand::Intersect ? _("Intersection") :
+           command == PathCommand::Exclude ? _("Exclusion") : _("Union");
+}
+
+// Without area there is nothing to cut out of, or to share.
+void check_areas(Snapshot const &s)
+{
+    auto &leaves = s.plan.leaves;
+    auto bare = [](Leaf const &leaf) { return leaf.paths.empty(); };
+    if (s.plan.command == PathCommand::Unite) return;
+    if (leaves.size() < 2) throw Refusal{_("Select at least two shapes.")};
+    if (s.plan.command == PathCommand::MinusFront) {
+        if (bare(leaves.front())) throw Refusal{because(leaves.front().name, _("is at the back and encloses no area"))};
+    } else if (s.plan.command == PathCommand::Intersect) {
+        auto found = std::ranges::find_if(leaves, bare);
+        if (found != leaves.end()) throw Refusal{because(found->name, _("encloses no area"))};
+    }
 }
 }
 
-UniteReport unite_paths(ObjectSet &selection, std::chrono::milliseconds deadline, bool account_for_rounding)
+UniteReport combine_paths(ObjectSet &selection, PathCommand command, std::chrono::milliseconds deadline,
+                          bool account_for_rounding)
 {
     Wait wait(selection.desktop());
     UniteReport report;
     auto start = Clock::now();
     try {
         Snapshot s;
+        s.plan.command = command;
         s.roots = selection.items_vector();
         if (s.roots.empty()) throw Refusal{_("Select at least one path.")};
         std::ranges::sort(s.roots, sp_object_compare_position_bool);
         for (auto root : s.roots) s.visit(root, root);
+        check_areas(s);
         report.snapshot_ms = ms(start);
         if (s.plan.reason.empty()) {
             try {
@@ -435,20 +500,30 @@ UniteReport unite_paths(ObjectSet &selection, std::chrono::milliseconds deadline
             }
             report.legacy = true;
             report.message = Glib::ustring::compose(
-                _("Union used the older method, which can shift curves slightly: %1."), s.warning).raw();
+                _("%1 used the older method, which can shift curves slightly: %2."), title(command), s.warning).raw();
         }
+        if (s.plan.empty && command == PathCommand::MinusFront) {
+            throw Refusal{because(s.plan.leaves.front().name, _("is covered completely, so nothing would be left."))};
+        }
+        if (s.plan.empty && command == PathCommand::Intersect) {
+            throw Refusal{_("There is no area that all the shapes share.")};
+        }
+        if (s.plan.empty) throw Refusal{_("The shapes cover each other completely, so nothing would be left.")};
         if (s.plan.pieces.empty()) throw Refusal{_("The selection encloses no area.")};
-        front_last(s.plan);
-        if (!s.current(selection)) throw Refusal{_("The selection changed. Try Union again.")};
+        named_last(s.plan);
+        if (!s.current(selection)) throw Refusal{_("The selection changed. Try again.")};
         auto commit = Clock::now();
         publish(s, selection);
         report.commit_ms = ms(commit);
         report.changed = true;
     } catch (Refusal const &e) {
-        report.message = Glib::ustring::compose(_("Union made no changes: %1"), e.reason).raw();
+        report.legacy = false;
+        report.message = Glib::ustring::compose(_("%1 made no changes: %2"), title(command), e.reason).raw();
     } catch (std::exception const &e) {
         report.detail = e.what();
-        report.message = _("Union made no changes. The selected paths could not be combined.");
+        report.legacy = false;
+        report.message = Glib::ustring::compose(_("%1 made no changes. The selected paths could not be combined."),
+                                                title(command)).raw();
     }
     if (!report.message.empty()) {
         if (auto desk = selection.desktop()) {

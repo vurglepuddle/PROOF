@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Synthetic CLI Union, retained paint, PDF and editable native round trips."""
+"""Synthetic CLI Union, Difference, Intersection and Exclusion, retained paint, PDF and editable native round trips."""
 import argparse
 import math
 import os
@@ -210,12 +210,22 @@ def pdf_geometry(page):
     return union_all(shapes)
 
 
+# The action, the shape whose paint and name stay, and the area that is left.
+COMMANDS = {
+    "union": ("path-union", "b", lambda a, b: union_all([a, b])),
+    "difference": ("path-difference", "a", lambda a, b: a.difference(b)),
+    "intersection": ("path-intersection", "b", lambda a, b: a.intersection(b)),
+    "exclusion": ("path-exclusion", "b", lambda a, b: a.symmetric_difference(b)),
+}
+
+
 def main():
     parser = argparse.ArgumentParser()
     for arg in ("inkscape", "dll-dir", "data-dir", "output"):
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--part", choices=("geometry", "paint", "print", "all"), default="all")
     parser.add_argument("--case", action="append")
+    parser.add_argument("--command", choices=COMMANDS, action="append", help="For the geometry and the print part")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -235,7 +245,7 @@ def main():
         assert not p.returncode and target.exists(), (target, p.stderr[-500:])
         return p.stderr, ms
 
-    def unite(tag, a, b, old=False, defs=""):
+    def unite(tag, a, b, old=False, defs="", command="union", nothing=False):
         # An oversized, inert back clip requests the normal production fallback.
         if old:
             defs += '<clipPath id="noop"><rect width="220" height="160"/></clipPath>'
@@ -244,34 +254,57 @@ def main():
         source.write_text(SVG + "<defs>" + defs + "</defs>" +
                           a.replace("/>", ' id="a" fill="#174362"/>') +
                           b.replace("/>", ' id="b"/>') + "</svg>", encoding="utf-8")
-        err, ms = run(source, result, "--actions=select-by-id:b,a;path-union")
-        assert (b"older method" in err) == old, (tag, err)
+        action, keeps, _ = COMMANDS[command]
+        err, ms = run(source, result, "--actions=select-by-id:b,a;"+action)
         root = ET.parse(result)
-        path = root.find(".//*[@id='b']")
-        assert path is not None and path.tag.endswith("}path") and root.find(".//*[@id='a']") is None
+        if nothing:
+            assert b"made no changes" in err, (tag, err)
+            assert all(root.find(f".//*[@id='{i}']") is not None for i in "ab"), tag
+            return result, "", ms
+        assert (b"older method" in err) == old, (tag, err)
+        path = root.find(f".//*[@id='{keeps}']")
+        assert path is not None and path.tag.endswith("}path")
+        assert root.find(".//*[@id='"+"ab".replace(keeps, "")+"']") is None
         # Shapes that meet only at a point or not at all: a group, front shape last.
         group = next((g for g in root.iter("{http://www.w3.org/2000/svg}g") if path in list(g)), None)
         pieces = [path] if group is None else list(group)
-        assert pieces[-1] is path and len(pieces) == (2 if "Touch" in tag else 1), (tag, len(pieces))
+        expected = COMMANDS[command][2](*areas[tag]) if tag in areas else None
+        count = len(getattr(expected, "geoms", [expected]))
+        assert pieces[-1] is path and len(pieces) == count, (tag, len(pieces), count)
         assert len({p.get("fill") for p in pieces}) == 1
-        return result, "".join(p.get("d") for p in pieces), ms
+        return result, [p.get("d") for p in pieces], ms
 
-    if args.part in ("geometry", "all"):
+    areas = {}
+    commands = args.command or list(COMMANDS)
+    for command in commands if args.part in ("geometry", "all") else ():
         sheet = Image.new("RGB", (980, 6*342), "white")
         draw = ImageDraw.Draw(sheet)
         font = ImageFont.load_default(size=21)
         for row, (name, a, ga, b, gb) in enumerate(cases()):
-            true = union_all([ga,gb])
+            if args.case and name not in args.case:
+                continue
+            true = COMMANDS[command][2](ga, gb)
+            nothing = true.area < 1e-6
             for col, old in enumerate((True, False)):
-                label = "Older" if old else "Union"
-                target, data, ms = unite(name+label, a, b, old)
-                result, nodes, lines = sample(data)
+                label = "Older" if old else command.capitalize()
+                tag = name+label+("" if command == "union" or not old else command.capitalize())
+                areas[tag] = ga, gb
+                target, data, ms = unite(tag, a, b, old, command=command, nothing=nothing)
+                if nothing:
+                    print(name, label, "nothing left, nothing changed", flush=True)
+                    continue
+                parts = [sample(d) for d in data] # each starts from the page's corner
+                result = union_all([p[0] for p in parts])
+                nodes = np.vstack([p[1] for p in parts])
+                lines = [line for p in parts for line in p[2]]
                 error = max(directed(result,true), directed(true,result))
                 diff = result.symmetric_difference(true).area
                 print(name, label, len(nodes), f"sampled_px={error:.9g} diff_px2={diff:.9g} ms={ms:.0f}", flush=True)
-                if not old:
+                if old:
+                    assert error < .1, (name, data)
+                else:
                     assert error < .0005 and diff < .05, (name, data)
-                    if name == "Circles":
+                    if name == "Circles" and command == "union":
                         assert len(nodes) == 8
                 x, y = 490*col + 20, 342*row
                 draw.text((x,y+5), f"{name}    {label}    {len(nodes)} anchors", font=font, fill="#173955")
@@ -281,15 +314,16 @@ def main():
                 for p in nodes:
                     u,v = xy(p)
                     draw.ellipse((u-5,v-5,u+5,v+5), fill="#15eeee", outline="#07324a", width=2)
-        sheet.save(out/"sheet.png")
+        sheet.save(out/f"sheet-{command}.png")
 
     if args.part in ("print", "all"):
-        for name, a, ga, b, gb in cases():
-            if args.case and name not in args.case:
+        for command, (name, a, ga, b, gb) in ((c, case) for c in commands for case in cases()):
+            expected = COMMANDS[command][2](ga, gb)
+            if (args.case and name not in args.case) or expected.area < 1e-6:
                 continue
-            tag = "Print"+name
-            source, _, _ = unite(tag, a, b)
-            expected = union_all([ga,gb])
+            tag = "Print"+name+command.capitalize()
+            areas[tag] = ga, gb
+            source, _, _ = unite(tag, a, b, command=command)
             for ext, writer in (("pdf", "pdf.capypdf"), ("ai", "ai.native")):
                 target = out/(tag+"."+ext)
                 run(source, target, "--export-extension=org.inkscape.output."+writer)
@@ -309,7 +343,8 @@ def main():
                 subprocess.run([args.dll_dir/"pdftoppm.exe", "-singlefile", "-scale-to", str(W*12), "-png",
                                 target, prefix], check=True, env=env, capture_output=True, timeout=30)
                 im = np.asarray(Image.open(prefix.with_suffix(".png")).convert("L"))
-                area = (255.-im).sum()/(255*144)
+                assert im.min() < 80, (name, ext, "no ink")
+                area = (255.-im).sum()/((255.-im.min())*144) # in any one colour
                 print(name, ext, f"area={area:.4f} expected={expected.area:.4f}", flush=True)
                 assert abs(area-expected.area) < expected.length/10
                 if ext == "ai":

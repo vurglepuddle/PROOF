@@ -25,11 +25,16 @@ struct Leaf {
 // One outline with its holes.
 struct Piece { std::string data, nodes; };
 struct Plan {
-    std::vector<Leaf> leaves;
+    PathCommand command = PathCommand::Unite;
+    std::vector<Leaf> leaves; // back to front
     // Several when shapes stay apart or meet only at a point.
     std::vector<Piece> pieces;
+    // Worked out reliably, and nothing is left.
+    bool empty = false;
     std::string reason;
     size_t source = 0;
+    // The shape whose paint, place and coordinates the result has.
+    size_t owner() const { return command == PathCommand::MinusFront ? 0 : leaves.size() - 1; }
     void older(size_t index, std::string why) {
         if (reason.empty()) {
             source = index;
@@ -39,8 +44,9 @@ struct Plan {
 };
 void exact(Plan &, UniteReport &, Clock::time_point until, bool account_for_rounding);
 bool older(Plan &);
-// Put the piece that holds the front shape last. It carries on that shape's
-// name, and stays in front, so another Union finds the same one again.
-void front_last(Plan &);
+// The last piece carries on the name of the shape that gives the paint. For Union and
+// Exclusion that is the piece that holds the front shape's edge, so another Union finds
+// the same one again. For the others it is the largest.
+void named_last(Plan &);
 }
 #endif

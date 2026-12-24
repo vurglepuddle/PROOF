@@ -7,14 +7,22 @@
 namespace Inkscape {
 class ObjectSet;
 
-// Menu and app.path-union only. ObjectSet::pathUnion remains the tools' API.
+// Union, Difference (what is in front is cut out of the shape at the back), Intersection (what
+// all the shapes share) and Exclusion (what an odd number of them covers). Menu and app.path-*
+// only. ObjectSet::pathUnion, pathDiff, pathIntersect and pathSymDiff remain the tools' API.
+enum class PathCommand { Unite, MinusFront, Intersect, Exclude };
 struct UniteReport {
     bool changed = false, legacy = false;
     std::string message, detail;
     double epsilon = 0, writing = 0;
     double snapshot_ms = 0, map_ms = 0, extract_ms = 0, verify_ms = 0, commit_ms = 0;
 };
-UniteReport unite_paths(ObjectSet &, std::chrono::milliseconds deadline = std::chrono::seconds(4),
-                        bool account_for_rounding = true);
+UniteReport combine_paths(ObjectSet &, PathCommand, std::chrono::milliseconds deadline = std::chrono::seconds(4),
+                          bool account_for_rounding = true);
+inline UniteReport unite_paths(ObjectSet &set, std::chrono::milliseconds deadline = std::chrono::seconds(4),
+                               bool account_for_rounding = true)
+{
+    return combine_paths(set, PathCommand::Unite, deadline, account_for_rounding);
+}
 }
 #endif

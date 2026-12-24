@@ -240,10 +240,14 @@ std::shared_ptr<GK::InputSet> aligned(Plan const &plan, GK::InputSet const &in,
                                      double eps, double sigma, GK::CancelToken const &token)
 {
     auto &ops = in.operands;
-    auto &model = ops.back().paths.front();
-    auto &top = plan.leaves[ops.back().tag];
+    // The shape that gives the coordinates never moves. Count the others from it.
+    bool const backwards = plan.owner() == 0;
+    auto nth = [&](size_t i) { return backwards ? ops.size() - 1 - i : i; };
+    auto &fixed = ops[nth(ops.size() - 1)];
+    auto &model = fixed.paths.front();
+    auto &top = plan.leaves[fixed.tag];
     bool oval = top.ellipse.has_value();
-    if ((!top.rectangle && !oval) || top.page != plan.leaves.back().page ||
+    if ((!top.rectangle && !oval) || fixed.tag != plan.owner() ||
         ops.size() > 512 || model.commands.size() < 3 || model.commands.size() > 4) return {};
     for (auto &op : ops) {
         auto &s = plan.leaves[op.tag];
@@ -261,11 +265,11 @@ std::shared_ptr<GK::InputSet> aligned(Plan const &plan, GK::InputSet const &in,
     bool changed = false;
     for (size_t i = ops.size()-1; i-- > 0;) {
         if (token.cancelled()) return {};
-        auto &a = ops[i];
+        auto &a = ops[nth(i)];
         auto &p = a.paths.front();
         bool found = false;
         for (size_t j = ops.size(); j-- > i+1 && !found;) {
-            auto &b = out->operands[j];
+            auto &b = out->operands[nth(j)];
             double limit = std::min({GK::down(.20/sigma),
                 (plan.leaves[a.tag].rounding + plan.leaves[b.tag].rounding) / in.output_scale});
             if (!(limit > 0)) continue;
@@ -288,8 +292,8 @@ std::shared_ptr<GK::InputSet> aligned(Plan const &plan, GK::InputSet const &in,
                 for (auto &c : proposed.commands) c.end = move(c.end);
                 auto error = GK::snap_error(a, proposed, eps, w);
                 if (!error || *error.value > limit) continue;
-                out->operands[i].paths[0] = std::move(proposed);
-                out->operands[i].to_kernel = Geom::identity();
+                out->operands[nth(i)].paths[0] = std::move(proposed);
+                out->operands[nth(i)].to_kernel = Geom::identity();
                 changed = found = true;
                 break;
             }
@@ -377,8 +381,16 @@ bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const
     report.map_ms += ms(start);
     if (!map.result) return reject(map.diagnostics);
     start = Clock::now();
-    auto answer = GK::pathfinder(*map.result.value, GK::PathfinderOp::Unite, {}, t, {}, token);
+    constexpr GK::PathfinderOp ops[] = {GK::PathfinderOp::Unite, GK::PathfinderOp::MinusFront,
+                                        GK::PathfinderOp::Intersect, GK::PathfinderOp::Exclude};
+    auto const op = ops[size_t(plan.command)];
+    auto answer = GK::pathfinder(*map.result.value, op, {}, t, {}, token);
     report.extract_ms += ms(start);
+    if (answer.result && answer.result.value->shapes.empty()) {
+        report.detail.clear();
+        plan.empty = true;
+        return true;
+    }
     if (!answer.result || answer.result.value->shapes.size() != 1) return reject(answer.diagnostics);
     report.epsilon = answer.diagnostics.used_eps;
     start = Clock::now();
@@ -390,15 +402,15 @@ bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const
         if (token.cancelled()) break;
         auto rounded = paths;
         auto d = spell(rounded, precision);
-        // Prefer a longer spelling over rounding an intact source
-        // command of the front object, including a reversed cubic.
+        // Prefer a longer spelling over rounding an intact source command
+        // of the object that gives the paint, including a reversed cubic.
         if (precision < 17) {
             bool moved = false;
             for (size_t i = 0; i < paths.size(); ++i) {
                 auto &contour = shape.contours[i];
                 for (size_t j = 0; j < paths[i].commands.size(); ++j) {
                     auto &ref = contour.sources[contour.source_begin[contour.span_begin[j]]];
-                    if (ref.tag + 1 != plan.leaves.size() || ref.t0 != 0 || ref.t1 != 1) continue;
+                    if (ref.tag != plan.owner() || ref.t0 != 0 || ref.t1 != 1) continue;
                     auto &a = paths[i].commands[j], &b = rounded[i].commands[j];
                     moved |= a.end != b.end || (!j && paths[i].start != rounded[i].start);
                     if (auto h = std::get_if<Handles>(&a.controls)) moved |= *h != std::get<Handles>(b.controls);
@@ -435,12 +447,12 @@ void exact(Plan &plan, UniteReport &report, Clock::time_point until, bool accoun
     Deadline deadline(until);
     auto &token = deadline.token;
     auto in = std::make_shared<GK::InputSet>();
-    auto frame = plan.leaves.back().page;
-    // Work in the front shape's coordinates. The largest singular value
+    auto frame = plan.leaves[plan.owner()].page;
+    // Work in the coordinates of the shape that gives the paint. The largest singular value
     // charges EVERY local movement, including the write, in physical units.
     auto scale = GK::page_scale(*in, frame);
     if (!scale) {
-        plan.older(plan.leaves.size() - 1, _("has a very uneven stretch"));
+        plan.older(plan.owner(), _("has a very uneven stretch"));
         return;
     }
     in->output_scale = GK::up(*scale.value * GK::up(96. / 25400.));
@@ -492,19 +504,21 @@ void exact(Plan &plan, UniteReport &report, Clock::time_point until, bool accoun
             t.eps = 0;
             if (token.cancelled()) {
                 plan.pieces.clear();
-                plan.older(plan.source, _("took over four seconds to unite"));
+                plan.empty = false;
+                plan.older(plan.source, _("took over four seconds"));
                 return;
             }
         }
     }
     if (attempt(plan, report, in, t, token) && !token.cancelled()) return;
     plan.pieces.clear();
+    plan.empty = false;
     auto reason = _("has edges too close to distinguish reliably");
     if (report.detail.starts_with("pieces ") || report.detail.starts_with("admission "))
-        reason = _("has coordinates or curves outside the range for an exact Union");
+        reason = _("has coordinates or curves outside the range for exact curves");
     if (report.verify_ms > 0)
         reason = _("could not keep the same outline when saved");
-    plan.older(plan.source, token.cancelled() ? _("took over four seconds to unite") : reason);
+    plan.older(plan.source, token.cancelled() ? _("took over four seconds") : reason);
 }
 
 // Same Livarot path ids, simultaneous cuts, quantization and back data as
@@ -540,16 +554,32 @@ bool older(Plan &plan)
         op.path->Fill(tmp.get(), paths.size());
         paths.push_back(op.path.get());
         b->ConvertToShape(tmp.get(), op.rule);
-        if (!a->numberOfEdges()) a.swap(b);
-        else if (b->numberOfEdges()) {
-            tmp->Booleen(b.get(), a.get(), bool_op_union);
+        if (&op == &ops.front()) {
+            a.swap(b);
+        } else if (plan.command == PathCommand::Intersect) {
+            tmp->Booleen(b.get(), a.get(), bool_op_inters);
+            a.swap(tmp);
+        } else if (!b->numberOfEdges()) {
+            continue;
+        } else if (plan.command == PathCommand::MinusFront) {
+            tmp->Booleen(a.get(), b.get(), bool_op_diff);
+            a.swap(tmp);
+        } else if (!a->numberOfEdges()) {
+            a.swap(b);
+        } else {
+            tmp->Booleen(b.get(), a.get(), plan.command == PathCommand::Exclude ? bool_op_symdiff : bool_op_union);
             a.swap(tmp);
         }
+        if ((plan.command == PathCommand::MinusFront || plan.command == PathCommand::Intersect) && !a->numberOfEdges()) break;
+    }
+    if (plan.command != PathCommand::Unite && !a->numberOfEdges()) {
+        plan.empty = true;
+        return true;
     }
     Path result;
     a->ConvertToForme(&result, paths.size(), paths.data());
     if (result.descr_cmd.size() <= 1) return false;
-    auto frame = plan.leaves.back().page;
+    auto frame = plan.leaves[plan.owner()].page;
     auto inverse = frame.inverse();
     if (inverse == Geom::identity() && frame != Geom::identity()) return false;
     result.Transform(inverse);
@@ -565,18 +595,24 @@ bool older(Plan &plan)
     return true;
 }
 
-void front_last(Plan &plan)
+void named_last(Plan &plan)
 {
     auto &front = plan.leaves.back().paths;
-    if (plan.pieces.size() < 2 || front.empty()) return;
+    bool const united = plan.command == PathCommand::Unite || plan.command == PathCommand::Exclude;
+    if (plan.pieces.size() < 2 || (united && front.empty())) return;
     // On the result's edge the winding is a matter of rounding. The distance isn't.
-    auto point = front.front().front().pointAt(.5);
+    auto point = united ? front.front().front().pointAt(.5) : Point();
     size_t best = 0;
     double nearest = INFINITY;
     for (size_t i = 0; i < plan.pieces.size(); ++i) {
         auto piece = sp_svg_read_pathv(plan.pieces[i].data.c_str());
         double distance = 0;
-        if (!piece.winding(point)) piece.nearestTime(point, &distance);
+        if (!united) {
+            auto box = piece.boundsExact();
+            distance = box ? -box->area() : 0;
+        } else if (!piece.winding(point)) {
+            piece.nearestTime(point, &distance);
+        }
         if (distance < nearest) {
             nearest = distance;
             best = i;

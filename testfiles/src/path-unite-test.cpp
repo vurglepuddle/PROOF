@@ -389,6 +389,13 @@ TEST_F(UniteTest, SingleTextRunAndDirectClone)
 {
     open("<rect id='a' width='3' height='5'/><text id='b' x='25' y='20' style='font-size:20px;fill:green'>Ink</text>");
     EXPECT_EQ(apart().size(), 4);
+    // PROOF's own type has a run for each line, and more where the size or the font changes.
+    open("<rect id='a' width='3' height='5'/><text id='b' x='25' y='20' style='font-size:20px;fill:green'><tspan "
+         "sodipodi:role='line' x='25' y='20' style='fill:blue'>I<tspan style='font-size:30px'>n</tspan>k</tspan>\n"
+         "<tspan sodipodi:role='line' x='25' y='50' style='fill:blue'>l</tspan></text>");
+    auto letters = apart();
+    EXPECT_EQ(letters.size(), 5);
+    EXPECT_NE(std::string(letters.back()->getAttribute("style")).find("fill:blue"), std::string::npos);
     // Out of a plain group, without a transform to no effect.
     open(back + "<g id='g'><rect id='b' x='20' width='40' height='40' fill='blue'/></g>", {"a","g"});
     ASSERT_TRUE(result());
@@ -466,8 +473,8 @@ TEST_F(UniteTest, NamedFallbacks)
     };
     open(back + front);
     check("four seconds", 0ms);
-    open(back + "<text id='b' x='25' y='20' style='font-size:20px;fill:green'><tspan>Ink</tspan></text>");
-    check("is type");
+    open(back + "<text id='b' x='25' y='20' style='font-size:20px;fill:green'><tspan>I<tspan style='fill:red'>n</tspan>k</tspan></text>");
+    check("more than one colour");
     open("<defs><rect id='source' width='40' height='40' fill='blue'/><use id='original' xlink:href='#source'/></defs>" + back +
          "<use id='b' xlink:href='#original' x='20'/>");
     check("clone");
@@ -504,6 +511,263 @@ TEST_F(UniteTest, RefusalPreservesDocumentSelectionAndHistory)
         EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
         EXPECT_EQ(selected, sel->items_vector());
         EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
+// Difference and Intersection. "covers" is asked in page coordinates.
+struct CommandTest : UniteTest {
+    PathCommand command = PathCommand::MinusFront;
+    UniteReport run(std::chrono::milliseconds deadline = 4000ms) {
+        auto report = combine_paths(*sel, command, deadline);
+        doc->ensureUpToDate();
+        return report;
+    }
+    std::vector<SPPath *> made(std::string id, size_t count = 1, bool legacy = false) {
+        auto report = run();
+        EXPECT_TRUE(report.changed) << report.message << report.detail;
+        EXPECT_EQ(report.legacy, legacy) << report.message << report.detail;
+        EXPECT_EQ(sel->size(), 1);
+        auto out = pieces();
+        EXPECT_EQ(out.size(), count);
+        EXPECT_FALSE(out.empty());
+        if (!out.empty()) EXPECT_EQ(out.back(), doc->getObjectById(id));
+        return out;
+    }
+    bool covers(Geom::Point p) {
+        for (auto path : pieces()) if ((*path->curve() * path->i2doc_affine()).winding(p)) return true;
+        return false;
+    }
+    void refuses(std::string const &why) {
+        auto before = sp_repr_save_buf(doc->getReprDoc());
+        auto selected = sel->items_vector();
+        auto r = run();
+        EXPECT_FALSE(r.changed);
+        EXPECT_FALSE(r.legacy);
+        EXPECT_NE(r.message.find(why), std::string::npos) << r.message;
+        EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_EQ(selected, sel->items_vector());
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+};
+
+TEST_F(CommandTest, DifferenceKeepsTheBackShape)
+{
+    // As measured in Illustrator: the back one's paint, stroke, opacity and place, less all in front.
+    open(R"(<g inkscape:groupmode='layer' id='low' transform='translate(4 5)'><rect id='under' width='9' height='9'/>
+            <rect id='a' inkscape:label='My sign' width='60' height='40' transform='translate(2 0)'
+             proof:overprint='fill' style='fill:#123456;stroke:#334455;stroke-width:3;opacity:0.7;mix-blend-mode:multiply'/>
+            <rect id='between' width='20' height='40'/><use id='ref' xlink:href='#a' x='100'/>
+            <rect id='c' x='-3' y='-10' width='15' height='30' style='opacity:.2;fill:lime'/></g>
+            <g inkscape:groupmode='layer' id='hi'><rect id='b' x='56' width='40' height='90' fill='blue'/></g>)", {"b", "a", "c"});
+    auto style = std::string(doc->getObjectById("a")->getAttribute("style"));
+    auto p = made("a").back();
+    ASSERT_TRUE(p);
+    EXPECT_STREQ(p->label(), "My sign");
+    EXPECT_STREQ(p->getAttribute("style"), style.c_str());
+    EXPECT_STREQ(p->getAttribute("transform"), "translate(2 0)");
+    EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+    EXPECT_EQ(doc->getObjectById("under")->getNext(), p);
+    EXPECT_EQ(p->getNext(), doc->getObjectById("between"));
+    EXPECT_FALSE(doc->getObjectById("b") || doc->getObjectById("c"));
+    EXPECT_EQ(cast<SPUse>(doc->getObjectById("ref"))->trueOriginal(), p);
+    EXPECT_EQ(p->curve()->size(), 1);
+    EXPECT_EQ((*p->curve())[0].size(), 6);
+    EXPECT_FALSE(covers({10, 10}));
+    EXPECT_TRUE(covers({10, 40}));
+    EXPECT_TRUE(covers({50, 10}));
+    EXPECT_FALSE(covers({60, 40}));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("b") && doc->getObjectById("c"));
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("a")));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_FALSE(doc->getObjectById("b"));
+}
+
+TEST_F(CommandTest, DifferenceContactAndContainment)
+{
+    auto cut = [&](std::string const &shape) { open(back + "<rect id='b' fill='blue' " + shape + "/>"); };
+    // Apart, along an edge, at a corner: the back one stays as it was and the front one goes.
+    for (auto at : {"x='70'", "x='40'", "x='40' y='40'"}) {
+        cut(std::string("width='40' height='40' ") + at);
+        auto p = made("a").back();
+        EXPECT_EQ((*p->curve())[0].size(), 4) << at;
+        EXPECT_NEAR(p->documentGeometricBounds()->area(), 1600, 1e-6);
+        EXPECT_FALSE(doc->getObjectById("b"));
+    }
+    cut("x='10' y='10' width='4' height='4'");
+    EXPECT_EQ(made("a").back()->curve()->size(), 2);
+    EXPECT_FALSE(covers({12, 12}));
+    EXPECT_TRUE(covers({20, 12}));
+    // Cut in two: a group, and the larger part keeps the name.
+    cut("x='10' y='-5' width='4' height='60'");
+    auto two = made("a", 2);
+    EXPECT_NEAR(two[0]->documentGeometricBounds()->width(), 10, 1e-6);
+    EXPECT_NEAR(two[1]->documentGeometricBounds()->width(), 26, 1e-6);
+    EXPECT_STREQ(two[0]->getAttribute("fill"), "red");
+    for (auto all : {"width='40' height='40'", "x='-1' y='-1' width='50' height='50'"}) {
+        cut(all);
+        refuses("covered completely");
+    }
+}
+
+TEST_F(CommandTest, DifferenceOpenLinesAndPaint)
+{
+    // A line in front takes nothing away and goes. At the back there is nothing to cut.
+    open(back + "<path id='b' d='M-5 20H60' fill='none' stroke='black'/>");
+    EXPECT_EQ((*made("a").back()->curve())[0].size(), 4);
+    EXPECT_FALSE(doc->getObjectById("b"));
+    open("<path id='a' d='M-5 20H60' fill='none' stroke='black'/>" + front);
+    refuses("encloses no area");
+    open("<rect id='a' width='40' height='40' fill='none' stroke='green'/>" + front);
+    EXPECT_TRUE(made("a").back()->style->fill.isNone());
+    open(back, {"a"});
+    refuses("at least two");
+    // What only cuts can look any way it likes, unless that changes its shape.
+    for (auto look : {"opacity='.4'", "style='mix-blend-mode:multiply'", "style='isolation:isolate'", "filter='url(#e)'"}) {
+        open("<defs><filter id='e'><feGaussianBlur stdDeviation='2'/></filter></defs>" + back + "<g id='g' " + look + ">" + front + "</g>", {"a", "g"});
+        made("a");
+        EXPECT_FALSE(covers({30, 20})) << look;
+        EXPECT_FALSE(doc->getObjectById("g"));
+    }
+    open("<defs><clipPath id='e'><rect width='200' height='200'/></clipPath></defs>" + back + "<g id='g' clip-path='url(#e)'>" + front + "</g>", {"a", "g"});
+    made("a", 1, true);
+}
+
+TEST_F(CommandTest, DifferenceTakesGroupsApart)
+{
+    // In Illustrator the shape furthest back is the one that is cut, also by others of its own group.
+    std::string group = "<g id='g' transform='translate(5 0)' fill='red'><rect id='a' width='40' height='40'/>"
+                        "<rect id='in' x='20' y='20' width='40' height='40'/></g>";
+    open("<rect id='under' width='3' height='3'/>" + group + "<rect id='b' x='-3' width='18' height='10'/>", {"b", "g"});
+    auto p = made("a").back();
+    EXPECT_FALSE(doc->getObjectById("g") || doc->getObjectById("in"));
+    EXPECT_EQ(doc->getObjectById("under")->getNext(), p);
+    EXPECT_FALSE(covers({30, 30}));
+    EXPECT_FALSE(covers({10, 5}));
+    EXPECT_TRUE(covers({10, 20}));
+    EXPECT_TRUE(covers({40, 10}));
+    EXPECT_FALSE(p->style->fill.isNone());
+    // One group on its own has all it needs.
+    open(group, {"g"});
+    made("a");
+    EXPECT_FALSE(covers({30, 30}));
+}
+
+TEST_F(CommandTest, DifferenceWithTypeAndClones)
+{
+    open("<rect id='a' width='80' height='60' fill='red'/>"
+         "<text id='b' x='10' y='50' style='font-size:50px;font-family:Arial;font-weight:bold'>I</text>");
+    auto box = *cast<SPItem>(doc->getObjectById("b"))->documentGeometricBounds();
+    auto p = made("a").back();
+    EXPECT_EQ(p->curve()->size(), 2);
+    EXPECT_FALSE(covers(box.midpoint()));
+    EXPECT_TRUE(covers({70, 5}));
+    // Letters that only cut can have any colours.
+    open("<rect id='a' width='80' height='60' fill='red'/><text id='b' x='10' y='50' style='font-size:50px;font-family:Arial'>"
+         "<tspan style='fill:lime'>I</tspan><tspan style='fill:blue'>I</tspan></text>");
+    EXPECT_EQ(made("a").back()->curve()->size(), 3);
+    // Clones on either side. What they show is used, and their original stays.
+    std::string const source = "<defs><rect id='source' width='40' height='40' style='fill:lime;stroke:red'/></defs>";
+    open(source + "<use id='a' xlink:href='#source' x='5'/>" + "<use id='b' xlink:href='#source' transform='translate(20 20)'/>");
+    p = made("a").back();
+    EXPECT_TRUE(doc->getObjectById("source"));
+    EXPECT_NE(std::string(p->getAttribute("style")).find("fill:lime"), std::string::npos) << p->getAttribute("style");
+    EXPECT_NEAR(p->documentGeometricBounds()->left(), 5, 1e-8);
+    EXPECT_FALSE(covers({30, 30}));
+    EXPECT_TRUE(covers({30, 10}));
+}
+
+TEST_F(CommandTest, IntersectionIsWhatAllShare)
+{
+    command = PathCommand::Intersect;
+    open("<rect id='a' width='60' height='60' fill='red'/><rect id='middle' width='5' height='5'/>"
+         "<rect id='c' x='20' width='60' height='60' fill='lime'/><rect id='above' width='5' height='5'/>"
+         "<rect id='b' x='40' y='30' width='60' height='60' style='fill:blue;stroke:red;opacity:.6;mix-blend-mode:multiply'/>",
+         {"c", "b", "a"});
+    auto style = std::string(doc->getObjectById("b")->getAttribute("style"));
+    auto p = made("b").back();
+    EXPECT_STREQ(p->getAttribute("style"), style.c_str());
+    EXPECT_EQ(doc->getObjectById("above")->getNext(), p);
+    EXPECT_FALSE(doc->getObjectById("a") || doc->getObjectById("c"));
+    EXPECT_EQ(*p->documentGeometricBounds(), Geom::Rect::from_xywh(40, 30, 20, 30));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("c"));
+
+    // Two of three overlap, but nothing is common to all. So do an edge and a corner.
+    open("<rect id='a' width='60' height='60'/><rect id='c' x='20' width='60' height='60'/><rect id='b' x='70' width='9' height='9'/>",
+         {"a", "b", "c"});
+    refuses("no area that all");
+    for (auto at : {"x='70'", "x='40'", "x='40' y='40'"}) {
+        open(back + "<rect id='b' width='40' height='40' " + at + "/>");
+        refuses("no area that all");
+    }
+    open(back + "<path id='b' d='M-5 20H60' fill='none' stroke='black'/>");
+    refuses("encloses no area");
+    // Two areas in common: a group, the larger one last.
+    open("<path id='a' d='M0 0H90V40H60V10H20V40H0Z'/><rect id='b' x='-5' y='20' width='200' height='10' fill='blue'/>");
+    auto two = made("b", 2);
+    EXPECT_NEAR(two[0]->documentGeometricBounds()->width(), 20, 1e-6);
+    EXPECT_NEAR(two[1]->documentGeometricBounds()->width(), 30, 1e-6);
+    // Alike, one on the other.
+    open(back + "<rect id='b' width='40' height='40' fill='blue'/>");
+    EXPECT_EQ((*made("b").back()->curve())[0].size(), 4);
+}
+
+TEST_F(CommandTest, ExclusionLeavesOutWhatIsCoveredTwice)
+{
+    command = PathCommand::Exclude;
+    open(back + "<rect id='b' x='20' y='20' width='40' height='40' style='fill:blue;opacity:.5' proof:overprint='fill'/>");
+    auto two = made("b", 2);
+    EXPECT_FALSE(covers({30, 30}));
+    EXPECT_TRUE(covers({10, 10}));
+    EXPECT_TRUE(covers({50, 50}));
+    for (auto p : two) {
+        EXPECT_NE(std::string(p->getAttribute("style")).find("fill:blue"), std::string::npos);
+        EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+        EXPECT_EQ((*p->curve())[0].size(), 6);
+    }
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("a"));
+    // One inside the other makes a hole. Three on top of each other are there again.
+    open(back + "<rect id='b' x='10' y='10' width='20' height='20' fill='blue'/>");
+    EXPECT_EQ(made("b").back()->curve()->size(), 2);
+    EXPECT_FALSE(covers({20, 20}));
+    open(back + "<rect id='c' x='10' y='10' width='20' height='20'/><rect id='b' x='10' y='10' width='20' height='20' fill='blue'/>", {"a", "b", "c"});
+    EXPECT_EQ(made("b").back()->curve()->size(), 1);
+    EXPECT_TRUE(covers({20, 20}));
+    open(back + "<rect id='b' x='40' width='40' height='40' fill='blue'/>");
+    EXPECT_EQ((*made("b").back()->curve())[0].size(), 4);
+    open(back + "<path id='b' d='M-5 20H60' style='fill:none;stroke:black'/>");
+    EXPECT_TRUE(made("b").back()->style->fill.isNone());
+    open(back + "<rect id='b' width='40' height='40' fill='blue'/>");
+    refuses("cover each other");
+}
+
+TEST_F(CommandTest, OlderMethodGivesTheSameShapes)
+{
+    std::string const body = "<circle id='a' cx='50' cy='50' r='40' fill='red'/><rect id='c' x='40' y='-5' width='20' height='120'/>"
+                             "<rect id='b' x='30' y='30' width='80' height='15' fill='blue'/>";
+    for (auto which : {PathCommand::MinusFront, PathCommand::Intersect, PathCommand::Exclude}) {
+        command = which;
+        std::vector<bool> seen[2];
+        for (int old : {0, 1}) {
+            open(body, {"a", "b", "c"});
+            auto r = run(old ? 0ms : 4000ms);
+            ASSERT_TRUE(r.changed) << r.message;
+            EXPECT_EQ(r.legacy, old) << r.message << r.detail;
+            auto name = which == PathCommand::Intersect ? "Intersection" : which == PathCommand::Exclude ? "Exclusion" : "Difference";
+            if (old) EXPECT_NE(r.message.find(std::string(name) + " used"), std::string::npos) << r.message;
+            EXPECT_EQ(pieces().back(), doc->getObjectById(which == PathCommand::MinusFront ? "a" : "b"));
+            for (double y = 2.5; y < 110; y += 5) for (double x = 2.5; x < 120; x += 5) seen[old].push_back(covers({x, y}));
+        }
+        EXPECT_EQ(seen[0], seen[1]);
+        EXPECT_NE(std::ranges::count(seen[0], true), 0);
+        // With nothing left, the older method makes no changes either.
+        open("<rect id='a' x='40' width='30' height='30'/><rect id='b' x='40' width='30' height='30'/><rect id='c' x='90' width='5' height='5'/>",
+             which == PathCommand::Exclude ? std::vector<std::string>{"a", "b"} : std::vector<std::string>{"a", "b", "c"});
+        auto r = run(0ms);
+        EXPECT_FALSE(r.changed);
+        EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("b") && doc->getObjectById("c"));
     }
 }
 
