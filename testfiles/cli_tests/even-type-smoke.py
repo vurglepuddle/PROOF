@@ -232,14 +232,15 @@ def main():
             if ext == 'png':
                 assert np.array_equal(np.array(Image.open(dest)), np.array(Image.open(ref)))
             elif ext == 'pdf':
-                assert operators(dest) == operators(ref)
+                # The one change since: every stroke states its miter limit (pdf-miter-limit-smoke.py).
+                assert [o for o in operators(dest) if o[0] != b'M'] == [o for o in operators(ref) if o[0] != b'M']
                 def content(file):
                     pdf = PdfReader(file)
                     yield pdf.pages[0].get_contents().get_data()
                     for k in range(1, pdf.trailer['/Size']):
                         obj = pdf.get_object(k)
                         if hasattr(obj, 'get') and obj.get('/Subtype') == '/Form':
-                            yield obj.get_data()
+                            yield b''.join(line for line in obj.get_data().splitlines(True) if not line.endswith(b' M\n'))
                 assert list(content(dest)) == list(content(ref))
             else:
                 assert dest.read_bytes() == ref.read_bytes()

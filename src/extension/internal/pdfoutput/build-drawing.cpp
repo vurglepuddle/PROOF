@@ -414,9 +414,11 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
         if (round) {
             save_state();
             transform(pen.inverse());
-            // PDF defaults to 10, SVG to 4. The implicit limit matters
-            // at sharp corners, particularly on outlined letters.
-            if (layer == PAINT_STROKE) _ctx.cmd_M(style->stroke_miterlimit.value);
+        }
+        // A miter limit nobody set is 4 in SVG and 10 in PDF. Left out, sharp
+        // corners print as long points where the canvas cuts them off.
+        if (!style->stroke_miterlimit.set && (layer == PAINT_STROKE || layer == PAINT_FILLSTROKE)) {
+            _ctx.cmd_M(style->stroke_miterlimit.value);
         }
         switch (layer) {
             case PAINT_FILLSTROKE:
