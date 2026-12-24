@@ -8,8 +8,8 @@
  * into one form, and shown and printed from it.
  *
  * CMYK numbers are the document's (Illustrator's "Preserve Numbers"): on screen they show
- * through the document's CMYK profile when it has one, else the picture's own, else the
- * working CMYK profile; in a PDF they go out unchanged as DeviceCMYK. RGB and gray with embedded profiles are converted to sRGB; untagged pictures keep their values.
+ * through the document's CMYK profile or the working CMYK profile. In a PDF they go
+ * out unchanged as DeviceCMYK. RGB and gray retain embedded profile handling.
  */
 #ifndef SEEN_INKSCAPE_DISPLAY_RASTER_PIXELS_H
 #define SEEN_INKSCAPE_DISPLAY_RASTER_PIXELS_H
@@ -17,6 +17,7 @@
 #include <cairo.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,8 +50,11 @@ struct RasterPixels
 /// The channel count of an embedded RGB, Gray or CMYK profile; zero when invalid/unsupported.
 unsigned raster_profile_channels(std::string_view profile);
 
-/// For the screen: a premultiplied ARGB32 surface. CMYK goes through `profile` (or, when that
-/// is empty, the picture's own profile, else the working CMYK profile) into sRGB; RGB and gray
+/// Decode four-component JPEGs before the general loader reduces them to RGB.
+std::optional<RasterPixels> read_cmyk_jpeg(std::string_view bytes);
+
+/// For the screen: a premultiplied ARGB32 surface. CMYK goes through the document
+/// or working profile into sRGB. RGB and gray go
 /// through their embedded profile when present. Nothing when a required transform cannot be made.
 cairo_surface_t *raster_surface(RasterPixels const &pixels, std::shared_ptr<Colors::CMS::Profile> profile,
                                 Colors::RenderingIntent intent = Colors::RenderingIntent::RELATIVE_COLORIMETRIC);

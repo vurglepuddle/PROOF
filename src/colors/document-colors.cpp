@@ -15,6 +15,7 @@
 #include "utils.h"
 #include "document.h"
 #include "object/color-profile.h"
+#include "object/sp-image.h"
 #include "object/sp-root.h"
 #include "preferences.h"
 #include "style.h"
@@ -131,7 +132,8 @@ void refresh(SPDocument *document) {
     if (!document || !document->getRoot()) return;
     visit(document->getRoot(), [](SPObject *object) {
         if (object->style) object->style->readFromObject(object);
-        object->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+        object->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG |
+                                     (is<SPImage>(object) ? SP_IMAGE_HREF_MODIFIED_FLAG : 0));
     });
 }
 

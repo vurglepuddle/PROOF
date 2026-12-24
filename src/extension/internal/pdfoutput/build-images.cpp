@@ -223,6 +223,7 @@ void DrawContext::paint_raster(SPImage const *image)
         _ctx.cmd_Do(group);
         restore_state();
     } else if (raster_id) {
+        _doc.report_picture(*raster_id);
         // Format the width and height into a transformation matrix, the image is a unit square painted
         // from the bottom upwards so must be scaled out and flipped. A slice's paint box
         // can be larger than its viewport: clip before applying the pixel transform, as

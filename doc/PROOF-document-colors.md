@@ -46,10 +46,32 @@ process colors; values may change. The picker retains the profile while
 editing individual channels. A color wheel or RGB hex edit is a color-space
 conversion and does not promise to preserve the other CMYK channels.
 
-**CMYK pictures** keep their numbers the same way (since 2026-10-16): a placed
-CMYK TIFF shows through the document's profile, whatever profile the picture
-carries, and prints its numbers as they are. See
-[PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
+## What goes to the press
+
+In PDF and the PDF page of a native Illustrator file, CMYK in the document's
+own profile prints as the ink amounts you entered (DeviceCMYK). For example,
+100% black goes to the black plate alone. PROOF compares the profile files
+byte for byte. A matching name alone doesn't count.
+
+An assigned CMYK press profile goes into the PDF as its output intent. This
+tells the printer which press conditions the numbers are for. It makes no
+PDF/X claim. If a CMYK document has no usable press profile, export tells you.
+RGB documents get no CMYK output intent.
+
+Paint and gradients in another CMYK profile keep that profile where supported.
+Export names the objects. A printer may convert those colors, and PROOF can't
+promise overprint for them. Use the document's CMYK or an ink for overprint.
+On a clone, the Fill and Stroke switches can override the original separately
+(`proof:overprint-fill` and `proof:overprint-stroke`). An unset switch follows
+the original.
+
+For CMYK **pictures**, PROOF always keeps the ink amounts. Linked and embedded
+JPEG, TIFF and Photoshop pictures show through the document's CMYK profile
+(or the working CMYK profile if none is assigned). Without either, the screen
+uses the same uncalibrated estimate as CMYK paint. Export names the pictures
+made for each different press. Their profiles don't override those numbers
+in the PDF. Tagged RGB and gray pictures still use their own profiles.
+See [PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
 
 For the corporate 5/100/45/22 swatch, choose CMYK and the profile used for the
 print job, then apply. Its four channels remain 5/100/45/22. Match Illustrator's
@@ -121,9 +143,8 @@ Paper-white simulation, overprint simulation and a calibrated monitor/press
 match have not been qualified. The preview assumes the assigned profile
 matches the intended printing conditions.
 
-The PDF-based **Illustrator interchange (.ai)** writer remains RGB and does
-not preserve CMYK separations or spot ink identity. Use the dedicated prepress
-PDF workflow for press output and verify its output settings separately.
+The editable records of a native Illustrator file have their own limits.
+Check export messages and verify separations before printing.
 See [AI interchange](PROOF-ai-interchange.md) for supported interchange scope.
 
 ## Validation

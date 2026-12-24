@@ -281,6 +281,26 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
             }
 
             if (pb) {
+                // An embedded native picture can have a separate PNG preview.
+                // Reinterpret only samples still bound to these exact bytes,
+                // including after a change of the document's press profile.
+                if (auto samples = getRepr()->attribute("proof:samples"); samples && !missing) {
+                    gsize len = 0;
+                    std::string mime;
+                    if (auto bytes = pb->getMimeData(len, mime)) {
+                        auto kept = Inkscape::RetainedSamples::read(samples, getRepr()->attribute("proof:samples-for"),
+                            {reinterpret_cast<char const *>(bytes), len}, pb->width(), pb->height());
+                        if (kept.state == Inkscape::RetainedSamples::State::Valid &&
+                            kept.pixels->model == Inkscape::RasterPixels::Model::CMYK) {
+                            if (auto surface = Inkscape::raster_surface(*kept.pixels, cmyk)) {
+                                auto data = static_cast<guchar *>(g_memdup2(bytes, len));
+                                cairo_surface_set_mime_data(surface, mime.c_str(), data, len, g_free, data);
+                                delete pb;
+                                pb = new Inkscape::Pixbuf(surface);
+                            }
+                        }
+                    }
+                }
                 if (color_profile) {
                     if (auto cp = document->getDocumentCMS().getSpace(color_profile)) {
                         pb->ensurePixelFormat(Inkscape::Pixbuf::PF_GDK);

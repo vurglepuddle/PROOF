@@ -195,6 +195,8 @@ Pixbuf *Pixbuf::create_from_own_pixels(guchar *data, gsize len, std::shared_ptr<
         pixels = read_psd(bytes);
     } else if (is_cmyk_tiff(bytes)) {
         pixels = read_tiff(bytes);
+    } else if (bytes.starts_with("\xff\xd8")) {
+        pixels = read_cmyk_jpeg(bytes);
 #ifdef WITH_POPPLER
     } else if (Extension::Internal::looks_like_pdf(bytes)) {
         // A placed page (a linked .pdf or .ai), drawn by Poppler.
@@ -204,7 +206,10 @@ Pixbuf *Pixbuf::create_from_own_pixels(guchar *data, gsize len, std::shared_ptr<
     if (pixels) surface = raster_surface(*pixels, cmyk);
     if (!surface) return nullptr;
     auto *pixbuf = new Pixbuf(surface);
-    pixbuf->_setMimeData(data, len, "own");
+    auto format = bytes.starts_with("\xff\xd8") ? "jpeg" :
+                  pixels && pixels->model == RasterPixels::Model::CMYK ?
+                  (looks_like_psd(bytes) ? "cmyk-psd" : "cmyk-tiff") : "own";
+    pixbuf->_setMimeData(data, len, format);
     return pixbuf;
 }
 
@@ -662,7 +667,8 @@ Cairo::RefPtr<Cairo::Surface> Pixbuf::getSurface()
 guchar const *Pixbuf::getMimeData(gsize &len, std::string &mimetype) const
 {
     static gchar const *mimetypes[] = {
-        CAIRO_MIME_TYPE_JPEG, CAIRO_MIME_TYPE_JP2, CAIRO_MIME_TYPE_PNG, nullptr };
+        CAIRO_MIME_TYPE_JPEG, CAIRO_MIME_TYPE_JP2, CAIRO_MIME_TYPE_PNG,
+        "image/tiff", "image/vnd.adobe.photoshop", nullptr };
     static guint mimetypes_len = g_strv_length(const_cast<gchar**>(mimetypes));
 
     guchar const *data = nullptr;
@@ -718,6 +724,10 @@ void Pixbuf::_setMimeData(guchar *data, gsize len, Glib::ustring const &format)
         mimetype = CAIRO_MIME_TYPE_JP2;
     } else if (format == "png") {
         mimetype = CAIRO_MIME_TYPE_PNG;
+    } else if (format == "cmyk-tiff") {
+        mimetype = "image/tiff";
+    } else if (format == "cmyk-psd") {
+        mimetype = "image/vnd.adobe.photoshop";
     }
 
     if (mimetype != nullptr) {

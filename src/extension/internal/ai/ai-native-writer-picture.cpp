@@ -344,7 +344,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     }
 
     // CMYK numbers as they are: what an Illustrator picture brought for print, else the
-    // picture's own when it is a TIFF or a Photoshop file, which PROOF reads itself.
+    // picture's own when it is a TIFF, CMYK JPEG or Photoshop file.
     std::optional<Samples> samples;
     auto const sized = [&](std::optional<RasterPixels> const &p) {
         return p && int(p->width) == w && int(p->height) == h;
@@ -360,6 +360,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     if (!samples) {
         auto own = read_tiff(*bytes);
         if (!own) own = read_psd(*bytes);
+        if (!own) own = read_cmyk_jpeg(*bytes);
         if (sized(own)) samples = from_raster(*own);
     }
     if (!samples) samples = from_pixbuf(*image->pixbuf);

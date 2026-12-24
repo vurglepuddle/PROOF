@@ -25,7 +25,7 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 
 | Where | What |
 |---|---|
-| Screen | Through the document's CMYK profile, into sRGB, with its transparency. The picture's own profile only when the document has no CMYK profile (an RGB document), else the working CMYK profile |
+| Screen | Through the document's CMYK profile into sRGB, with its transparency. Without an assigned CMYK profile PROOF uses the working CMYK profile. This also applies to CMYK JPEG and Photoshop pictures. |
 | PDF | Its numbers unchanged, as `DeviceCMYK` under the document's output profile, at their own depth (8 or 16 bits), Flate-compressed (lossless). Not tagged with the picture's own profile, which a RIP would convert from |
 | Transparency | Straight in the image's SMask. Photoshop keeps CMYK transparency premultiplied (`ExtraSamples` 1): the inks are divided back out, so a soft edge keeps its full ink and fades by its mask |
 | `.ai` import | A linked CMYK TIFF whose own profile differs from the document's is named in the notes: "1 linked CMYK picture carries a profile other than the document's (name: profile); its numbers are kept, and shown through the document's profile" |
@@ -122,21 +122,16 @@ paths.
 
 - A Photoshop file shows its merged image only: not its layers, so not a layer
   comp or layer visibility chosen in Illustrator's placement options.
-- A Photoshop file in RGB or gray shows its values as they are on screen (its
-  profile isn't applied, as for every RGB picture in PROOF) and goes to the
-  PDF as `DeviceRGB` or `DeviceGray`, its profile dropped.
+- Tagged RGB and gray Photoshop pictures keep their profiles in PDF and use
+  them for display. This also applies to TIFF with transparency.
 - At `.ai` import a linked Photoshop file is read whole to check that its
   merged image can be read, then again to show it.
-- An RGB TIFF with transparency goes out as `DeviceRGB`: CapyPDF's raster
-  builder takes no profile, so its own is dropped. One without transparency
-  keeps CapyPDF's path and its profile.
 - Spot channels in a TIFF are left out, not printed as spot plates.
 - Pictures with planes apart (`PlanarConfiguration` 2), 32-bit or floating
   samples aren't read here.
-- The profile note is made at `.ai` import only; an SVG document's linked
-  TIFFs aren't checked for it.
-- Whether a TIFF already shown redraws when the document is given another
-  profile has not been checked.
+- PDF and native Illustrator export also report pictures made for another
+  press, once per different profile. A CMYK JPEG keeps its compressed data
+  and prints in DeviceCMYK.
 
 ## Checks
 

@@ -23,6 +23,7 @@
 #include "build-drawing.h"
 #include "build-page.h"
 #include "build-text.h"
+#include "colors/cms/profile.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
 #ifdef WITH_POPPLER
@@ -303,7 +304,9 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         builder.set_alpha_data(reinterpret_cast<char const *>(tiff->alpha.data()), tiff->alpha.size());
     }
     auto image = builder.build();
-    return _gen.add_image(image, props);
+    auto id = _gen.add_image(image, props);
+    if (tiff->model == RasterPixels::Model::CMYK) remember_picture(id, tiff->profile);
+    return id;
 }
 
 std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> Document::placed_page(std::string const &filename, int index)
@@ -354,6 +357,35 @@ void Document::write()
     }
 }
 
+void Document::remember_picture(CapyPDF_ImageId image, std::string_view profile)
+{
+    if (Ink::press_numbers(_press, {reinterpret_cast<unsigned char const *>(profile.data()), profile.size()})) return;
+    auto known = _picture_profiles.find(profile);
+    if (known == _picture_profiles.end()) {
+        auto [it, inserted] = _picture_profiles.try_emplace(std::string(profile));
+        std::string name;
+        try {
+            if (auto icc = Colors::CMS::Profile::create_from_data(it->first)) name = icc->getName();
+        } catch (Colors::CMS::CmsProfileError const &) {
+            // An unreadable description must not lose the ink amounts or the warning.
+        }
+        if (name.empty()) name = _("unnamed press");
+        it->second = Glib::ustring::compose(
+            _("CMYK ink amounts kept. These pictures were made for %1 (picture profile %2)."),
+            name, _picture_profiles.size()).raw();
+        known = it;
+    }
+    _picture_warnings.emplace(image.id, known->second);
+}
+
+void Document::report_picture(CapyPDF_ImageId image)
+{
+    // Even on a cache hit the placement has its own name.
+    if (auto it = _picture_warnings.find(image.id); it != _picture_warnings.end()) {
+        report.add(current_object, it->second, Severity::Warning, true);
+    }
+}
+
 CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::ImagePdfProperties &props)
 {
 #ifdef PROOF_CAPYPDF_RAW_PROFILE
@@ -362,10 +394,12 @@ CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::Image
     };
     Picture picture{std::move(image)};
     auto data = capypdf::proof::cmyk_picture_profile(picture, false);
-    if (!data.empty() && Ink::press_numbers(_press, {reinterpret_cast<unsigned char const *>(data.data()), data.size()})) {
-        capypdf::proof::cmyk_picture_profile(picture, true);
-    }
-    return _gen.add_image(picture, props);
+    if (data.empty()) return _gen.add_image(picture, props);
+    std::string profile(data);
+    capypdf::proof::cmyk_picture_profile(picture, true);
+    auto id = _gen.add_image(picture, props);
+    remember_picture(id, profile);
+    return id;
 #else
     return _gen.add_image(image, props);
 #endif

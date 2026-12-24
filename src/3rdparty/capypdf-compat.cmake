@@ -470,7 +470,15 @@ proof_capypdf_overlay(imagefileops.cpp
         }
         if(palette_size == 2) {]==])
 
-# Preserve the compressed codestream. A press JPEG loses only the PDF ICC override.
+# Preserve the compressed codestream. Only Adobe CMYK and YCCK are inverted.
+proof_capypdf_overlay(imagefileops.cpp
+    [==[        im.decode = std::vector<double>{1, 0, 1, 0, 1, 0, 1, 0};
+        break;
+    case JCS_YCCK:]==]
+    [==[        if(cinfo.saw_Adobe_marker)
+            im.decode = std::vector<double>{1, 0, 1, 0, 1, 0, 1, 0};
+        break;
+    case JCS_YCCK:]==])
 proof_capypdf_overlay(capi.cpp
     [==[struct _capyPDF_RasterImage {
     RasterImage ri;

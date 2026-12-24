@@ -4,6 +4,12 @@
  */
 
 #include "raster-pixels.h"
+#include "config.h"
+
+#ifdef HAVE_JPEG
+#include <csetjmp>
+#include <jpeglib.h>
+#endif
 
 #include <lcms2.h>
 #include <map>
@@ -15,6 +21,55 @@
 #include "colors/document-colors.h"
 
 namespace Inkscape {
+
+std::optional<RasterPixels> read_cmyk_jpeg(std::string_view bytes)
+{
+#ifdef HAVE_JPEG
+    if (!bytes.starts_with("\xff\xd8") || bytes.size() > G_MAXULONG) return {};
+    // libjpeg's default fatal error handler exits the application. Keep all
+    // mutable state on the heap and create no owning objects across a jump.
+    struct Reader {
+        jpeg_decompress_struct jpeg{};
+        jpeg_error_mgr errors{};
+        std::jmp_buf jump;
+        RasterPixels result;
+        ~Reader() { jpeg_destroy_decompress(&jpeg); }
+    };
+    auto reader = std::make_unique<Reader>();
+    auto &jpeg = reader->jpeg;
+    jpeg.err = jpeg_std_error(&reader->errors);
+    jpeg.client_data = reader.get();
+    reader->errors.error_exit = [](j_common_ptr p) {
+        std::longjmp(static_cast<Reader *>(p->client_data)->jump, 1);
+    };
+    if (setjmp(reader->jump)) return {};
+    jpeg_create_decompress(&jpeg);
+    jpeg_mem_src(&jpeg, reinterpret_cast<unsigned char const *>(bytes.data()), bytes.size());
+    if (jpeg_read_header(&jpeg, TRUE) != JPEG_HEADER_OK || jpeg.data_precision != 8 ||
+        (jpeg.jpeg_color_space != JCS_CMYK && jpeg.jpeg_color_space != JCS_YCCK)) return {};
+    jpeg.out_color_space = JCS_CMYK;
+    if (!jpeg_start_decompress(&jpeg) || jpeg.output_components != 4) return {};
+    auto &pixels = reader->result;
+    pixels.model = RasterPixels::Model::CMYK;
+    pixels.width = jpeg.output_width;
+    pixels.height = jpeg.output_height;
+    auto stride = std::size_t(pixels.width) * 4;
+    if (!stride || pixels.height > G_MAXINT / stride) return {};
+    pixels.colour.resize(stride * pixels.height);
+    while (jpeg.output_scanline < pixels.height) {
+        auto row = pixels.colour.data() + jpeg.output_scanline * stride;
+        if (!jpeg_read_scanlines(&jpeg, &row, 1)) return {};
+    }
+    // Adobe JPEG samples measure remaining light. PDF uses the matching Decode array.
+    if (jpeg.saw_Adobe_marker || jpeg.jpeg_color_space == JCS_YCCK) {
+        for (auto &v : pixels.colour) v = 255 - v;
+    }
+    jpeg_finish_decompress(&jpeg);
+    return std::move(pixels);
+#else
+    return {};
+#endif
+}
 
 unsigned raster_profile_channels(std::string_view bytes)
 {
@@ -59,23 +114,15 @@ cairo_surface_t *raster_surface(RasterPixels const &pixels, std::shared_ptr<Colo
     bool const cmyk = pixels.model == RasterPixels::Model::CMYK;
     cmsHTRANSFORM transform = nullptr;
     if (cmyk) {
-        // Preserve Numbers: the document's profile first; the picture's own, and the working
-        // profile, only where the document has none.
-        if (!profile && !pixels.profile.empty()) {
-            try {
-                profile = Colors::CMS::Profile::create_from_data(pixels.profile);
-            } catch (...) {
-                profile.reset();
-            }
-            if (profile && cmsGetColorSpace(profile->getHandle()) != cmsSigCmykData) profile.reset();
-        }
+        // A linked profile never decides what press these numbers preview on.
         if (!profile) profile = Colors::DocumentColors::workingProfile(Colors::Space::Type::CMYK);
-        if (!profile || !profile->getHandle()) return nullptr;
-        auto srgb = Colors::CMS::Profile::create_srgb();
-        transform = cmsCreateTransform(profile->getHandle(), pixels.bits == 16 ? TYPE_CMYK_16 : TYPE_CMYK_8,
-                                       srgb->getHandle(), TYPE_RGB_8, Colors::CMS::Transform::lcms_intent(intent),
-                                       Colors::CMS::Transform::lcms_bpc(intent));
-        if (!transform) return nullptr;
+        if (profile && profile->getHandle()) {
+            auto srgb = Colors::CMS::Profile::create_srgb();
+            transform = cmsCreateTransform(profile->getHandle(), pixels.bits == 16 ? TYPE_CMYK_16 : TYPE_CMYK_8,
+                                           srgb->getHandle(), TYPE_RGB_8, Colors::CMS::Transform::lcms_intent(intent),
+                                           Colors::CMS::Transform::lcms_bpc(intent));
+            if (!transform) return nullptr;
+        }
     }
     if (!cmyk && !pixels.profile.empty()) {
         transform = embedded_transform(pixels, intent);
@@ -107,7 +154,11 @@ cairo_surface_t *raster_surface(RasterPixels const &pixels, std::shared_ptr<Colo
         } else {
             for (std::uint32_t x = 0; x < pixels.width; ++x) {
                 for (unsigned k = 0; k < 3; ++k) {
-                    rgb[x * 3 + k] = std::uint8_t(sample(in, std::size_t(x) * channels + (channels == 1 ? 0 : k)));
+                    auto v = sample(in, std::size_t(x) * channels + (channels == 1 ? 0 : k));
+                    // Same uncalibrated formula as DeviceCMYK vector paint if
+                    // neither a document nor a working profile is available.
+                    if (cmyk) v = ((255 - v) * (255 - sample(in, 4 * x + 3)) + 127) / 255;
+                    rgb[x * 3 + k] = std::uint8_t(v);
                 }
             }
         }

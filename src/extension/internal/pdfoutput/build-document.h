@@ -147,6 +147,7 @@ public:
     void prepare_overprint(SPDocument &doc, bool native);
     void add_output_intent(SPDocument &doc);
     CapyPDF_ImageId add_picture(capypdf::RasterImage image, capypdf::ImagePdfProperties &props);
+    void report_picture(CapyPDF_ImageId image);
     CapyPDF_GraphicsStateId overprint_state(bool on, unsigned mode);
 
     void set_filter_resolution(unsigned res = 0) { _filter_resolution = res; }
@@ -261,6 +262,9 @@ private:
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
     std::map<std::string, CapyPDF_ImageId> _raster_cache;
+    void remember_picture(CapyPDF_ImageId image, std::string_view profile);
+    std::map<std::string, std::string, std::less<>> _picture_profiles;
+    std::map<int, std::string> _picture_warnings;
     std::string _filename;
     std::map<std::pair<std::string, int>, std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>>> _placed_cache;
     std::vector<PlacedPage> _placed;

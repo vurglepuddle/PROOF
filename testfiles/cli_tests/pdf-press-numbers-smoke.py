@@ -8,13 +8,14 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import struct
 
-from PIL import Image
+from PIL import Image, ImageCms
 from pypdf import PdfReader
 from pypdf.generic import IndirectObject
 
 
-def profiles(out, run, program):
+def profiles(out, run, program, gs):
     # Change only the device manufacturer. Description and ICC header ID
     # remain identical. A name or header-based comparison would collapse them.
     press = (Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc').read_bytes()
@@ -80,8 +81,76 @@ def profiles(out, run, program):
             images.append(f'<image x="{50 * len(images)}" width="40" height="40" xlink:href="{link}"/>')
     objects, log = write('pictures', document(''.join(images)), 'pdf')
     spaces = [profile(o['/ColorSpace']) for o in objects if isinstance(o, dict) and o.get('/Subtype') == '/Image']
-    assert len(spaces) == 6 and spaces.count('/DeviceCMYK') == 5 and spaces.count(foreign) == 1, log[-600:]
+    assert spaces == ['/DeviceCMYK'] * 6, log[-600:]
+    assert log.count('CMYK ink amounts kept') == 1, log[-600:]
     print('PASS press, foreign and untagged JPEG and TIFF')
+
+    ink = (51, 153, 0, 0)
+    original = Image.new('CMYK', (8, 8), ink)
+    # Keep the description identical, but give the foreign press a different
+    # cyan curve. This fixture's three A2B intents share the same lut16.
+    start = struct.unpack_from('>I', foreign, foreign.index(b'A2B1', 132) + 4)[0]
+    assert foreign[start:start+4] == b'mft2' and foreign[start+48:start+50] == bytes([1, 0])
+    curve = struct.pack('>256H', *(round((i/255)**2 * 65535) for i in range(256)))
+    foreign = foreign[:start+52] + curve + foreign[start+52+len(curve):]
+    resource = (b'8BIM' + struct.pack('>H2xI', 1039, len(foreign)) + foreign +
+                b'\0' * (len(foreign) % 2))
+    psd = (b'8BPS' + struct.pack('>H6xHIIHHII', 1, 4, 8, 8, 8, 4, 0, len(resource)) +
+           resource + bytes(6) + b''.join(bytes([255 - v]) * 64 for v in ink))
+    images = []
+    names = []
+    for fmt in ('jpeg', 'tiff', 'psd'):
+        path = out / ('placed.' + fmt)
+        if fmt == 'psd':
+            path.write_bytes(psd)
+        else:
+            original.save(path, icc_profile=foreign)
+        mime = 'vnd.adobe.photoshop' if fmt == 'psd' else fmt
+        embedded = f'data:image/{mime};base64,' + base64.b64encode(path.read_bytes()).decode()
+        for index, href in enumerate((embedded, path.as_uri(), path.as_uri())):
+            names.append(fmt + str(index))
+            images.append(f'<image id="{names[-1]}" x="{40 * len(images)}" width="40" height="40" xlink:href="{href}"/>')
+    for kind in ('pdf', 'ai'):
+        objects, log = write('placements', document(''.join(images)), kind)
+        warning = [line for line in log.splitlines() if 'CMYK ink amounts kept' in line]
+        assert len(warning) == 1 and all(n in warning[0] for n in names), log[-900:]
+        spaces = [o['/ColorSpace'] for o in objects if isinstance(o, dict) and o.get('/Subtype') == '/Image']
+        assert spaces and set(spaces) == {'/DeviceCMYK'}, spaces
+        run(gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep', '-r96',
+            f'-sOutputFile={out / kind}-ink.tif', out / ('placements.' + kind))
+        for plate, value in zip(('Cyan', 'Magenta', 'Yellow', 'Black'), ink):
+            with Image.open(out / f'{kind}-ink({plate}).tif') as im:
+                values = [255 - im.getpixel((20 + 40*i, 20)) for i in range(len(names))]
+                assert max(abs(x - value) for x in values) <= 1, (kind, plate, values)
+        print('PASS nine placements, four plates and one named warning', kind)
+    expected = ImageCms.profileToProfile(original, ImageCms.ImageCmsProfile(io.BytesIO(press)),
+                                         ImageCms.createProfile('sRGB'), outputMode='RGB',
+                                         renderingIntent=1, flags=0x2000).getpixel((0, 0))  # black point compensation
+    wrong = ImageCms.profileToProfile(original, ImageCms.ImageCmsProfile(io.BytesIO(foreign)),
+                                      ImageCms.createProfile('sRGB'), outputMode='RGB',
+                                      renderingIntent=1, flags=0x2000).getpixel((0, 0))
+    assert max(abs(x-y) for x, y in zip(wrong, expected)) > 10, (wrong, expected)
+    run(program, out / 'placements.svg', f'--export-filename={out / "placements.png"}')
+    with Image.open(out / 'placements.png') as im:
+        for i, name in enumerate(names):
+            actual = im.convert('RGB').getpixel((20 + 40*i, 20))
+            assert max(abs(x-y) for x, y in zip(actual, expected)) <= 2, (name, actual, expected)
+    print('PASS nine press previews', expected)
+    # Old screen bytes must not decide the press preview of valid retained CMYK.
+    preview = io.BytesIO()
+    Image.new('RGB', (8, 8), 'red').save(preview, 'PNG')
+    display = preview.getvalue()
+    digest = hashlib.sha256(display).hexdigest()[:16]
+    kept = base64.b64encode((out / 'placed.tiff').read_bytes()).decode()
+    screen = base64.b64encode(display).decode()
+    body = (f'<image width="40" height="40" proof:samples-for="{digest}" '
+            f'proof:samples="data:image/tiff;base64,{kept}" xlink:href="data:image/png;base64,{screen}"/>')
+    (out / 'kept.svg').write_text(document(body), encoding='utf-8')
+    run(program, out / 'kept.svg', f'--export-filename={out / "kept.png"}')
+    with Image.open(out / 'kept.png') as im:
+        actual = im.convert('RGB').getpixel((20, 20))
+        assert max(abs(x-y) for x, y in zip(actual, expected)) <= 2, (actual, expected)
+    print('PASS bound CMYK samples use the assigned press')
 
     # A filter takes the RGB raster path, even for a solid K-only fill.
     blur = '<filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>'
@@ -144,7 +213,7 @@ def main():
         ok = expected == got - {(0, 0, 0, 0)} and 'left off' not in log and 'opens from its PDF page' not in log
         failed += not ok
         print('PASS' if ok else 'FAIL', kind, sorted(got)[:15], flush=True)
-    profiles(out, run, args.inkscape)
+    profiles(out, run, args.inkscape, args.gs)
     raise SystemExit(bool(failed))
 
 
