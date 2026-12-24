@@ -76,6 +76,8 @@ TEST(GKDetMath, ExactCoefficientBounds) {
         Q expected=(k/2)%2 ? -1 : 1;
         EXPECT_LE(Q(abs(centre-expected)),radius);
         EXPECT_LT(radius,Q(0x1p-100));
+        EXPECT_LE(abs(a.hi),1.);
+        EXPECT_LE(abs(a.lo),0x1p-51);
     }
 }
 TEST(GKDetMath, IntervalExtremaAndArguments) {

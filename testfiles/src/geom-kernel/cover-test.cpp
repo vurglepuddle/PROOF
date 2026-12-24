@@ -317,9 +317,16 @@ void match(Terminal const &r,Match const &m,Curves const &curves,MP eps,MP m2,St
     } else if (a.arc() && b.arc()) {
         MP alpha=a.angle*(x1-x0),beta=b.angle*(y1-y0);
         auto start=u.front()-a.centre,other=v.front()-b.centre;
-        EXPECT_GT(alpha*beta,0);
+
         upper=length(a.centre-b.centre)+length(start-other)+length(other)*abs(alpha-beta);
-        upper=std::min(upper,length(u.front()-v.front())+abs(alpha)*length(start-other)+length(other)*abs(alpha-beta));
+        if (alpha*beta>0)
+            upper=std::min(upper,length(u.front()-v.front())+abs(alpha)*length(start-other)+length(other)*abs(alpha-beta));
+        // Independent true radii and signed sweep. Factor the two unit
+        // rotations about their start. The transverse term changes sign
+        // for opposite angular directions.
+        auto dv=alpha*beta>0?start-other:start+other;
+        upper=std::min(upper,length(u.front()-v.front())+alpha*alpha*length(start-other)/2+
+                             abs(alpha)*length(dv)+length(other)*abs(abs(alpha)-abs(beta)));
         rate=std::max(length(start)*abs(alpha),length(other)*abs(beta));
     } else {
         ASSERT_FALSE(a.arc() || b.arc());

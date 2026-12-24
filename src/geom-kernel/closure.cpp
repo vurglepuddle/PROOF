@@ -104,6 +104,15 @@ void BuilderEvents::partner(size_t i,bool inverse,size_t id)
         // The whole correction, not just the two sampled points, is small.
         if (auto &arc=p.segments[seg].arc;arc &&
             (abs(arc->theta_b-arc->theta_a)*Interval(z.width())).hi>=2) return false;
+        auto const &s=p.segments[seg];
+        if (!s.arc && s.degree>1) {
+            // Every derivative lies in the source derivative hull.
+            // The full correction from u, including its point box,
+            // fits if max speed times span plus box diameter fits.
+            double speed=0;
+            for (unsigned j=0;j<s.degree;++j) speed=std::max(speed,take(norm(s.first[j])).hi);
+            if ((Interval(speed)*Interval(z.width())+take(norm(box-box))).hi<=p.eps/64) return true;
+        }
         auto v=take(restrict_piece(p,{seg,z.lo,z.hi},w));
         for (auto b:v.bounds.points()) if (distance(b,box)>p.eps/64) return false;
         return true;
@@ -189,10 +198,43 @@ void BuilderEvents::close()
     for (auto it=insertions.begin();it!=insertions.end();++it) {
         poll(w);
         auto next=std::next(it);
-        if (next==insertions.end() || next->first.segment!=it->first.segment) continue;
-        auto a=it->second,b=next->second;
-        if (take(norm(e.cuts[a].box-e.cuts[b].box)).lo<=p.eps/2)
+        auto a=it->second;
+        if (next!=insertions.end() && next->first.segment==it->first.segment) {
+            auto b=next->second;
+            if (take(norm(e.cuts[a].box-e.cuts[b].box)).lo<=p.eps/2)
+                append(e.close,Tie{a,b},w);
+            continue;
+        }
+        // Neighbours on either side of a seam, including wraparound.
+        // Chords of intervening restrictions add to an arclength lower
+        // bound. If inconclusive, require the entire chain to collapse.
+        // Anchor links already join each segment end to the next start.
+        size_t id=it->first.segment,first=a;
+        double length=0;
+        for (;;) {
+            take(w.charge(Cost::Closure));
+            auto after=p.segments[id].next;
+            if (!after) break;
+            auto end=index.at({id,1});
+            length=down(length+take(norm(e.cuts[first].box-e.cuts[end].box)).lo);
+            if (length>p.eps/2) break;
+            id=*after;
+            first=index.at({id,0});
+            auto q=insertions.lower_bound({id,0});
+            if (q==insertions.end() || q->first.segment!=id) continue;
+            auto b=q->second;
+            if (a==b || down(length+take(norm(e.cuts[first].box-e.cuts[b].box)).lo)>p.eps/2) break;
+            size_t start=it->first.segment;
+            for (;;) {
+                take(w.charge(Cost::Closure));
+                append(e.close,Tie{a,index.at({start,1})},w);
+                start=*p.segments[start].next;
+                a=index.at({start,0});
+                if (start==id) break;
+            }
             append(e.close,Tie{a,b},w);
+            break;
+        }
     }
     for (auto &r:e.runs) {
         auto &m=*contacts.stretches[r.stretch].map;

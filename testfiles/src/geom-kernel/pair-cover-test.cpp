@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "geom-kernel/strict-map.h"
 #include "geom-kernel/strict-pair.h"
 #include "geom-kernel/stretches.h"
 #include "geom-kernel/events.h"
@@ -241,6 +242,13 @@ TEST(GKCost, Layouts)
                     std::cout<<"measure 2b2 spacing="<<step<<" seconds="<<elapsed(start)
                              <<" bytes="<<w.counts().bytes<<" parts="<<(emitted?emitted.value->parts.size():0)
                              <<" P/eps="<<(emitted?emitted.value->perturbation/eps:0)<<" "<<emitted.detail<<std::endl;
+                    if (emitted) {
+                        start=Clock::now();
+                        auto map=strict_map(*emitted.value,*vtx.value,*groups.value,eps,w);
+                        std::cout<<"measure 2b3 spacing="<<step<<" seconds="<<elapsed(start)
+                                 <<" bytes="<<w.counts().bytes<<" pairs="<<w.counts().pairs
+                                 <<" ok="<<bool(map)<<" "<<map.detail<<std::endl;
+                    }
                 }
             }
             EXPECT_TRUE(vtx) << vtx.detail;

@@ -51,7 +51,8 @@ Result<Relation> connector(Traversal,Traversal,double certified_tube,Work &);
 Result<Relation> retain_brackets(Traversal,Traversal,double,GeneratorBlock const &,Work &);
 // axis must already be certified increasing over the oriented traversal.
 // Invert the clamped projection, retaining all possible parameter values.
-Interval invert(Pieces const &,Traversal,IPoint axis,Interval x,Work &);
+// Optional derivative hull must cover this entire traversal.
+Interval invert(Pieces const &,Traversal,IPoint axis,Interval x,Work &,IPoint const *first=nullptr);
 }
 }
 #endif

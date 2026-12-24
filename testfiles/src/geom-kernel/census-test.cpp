@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "geom-kernel/strict-map.h"
 #include "geom-kernel/emit.h"
 #include "fixtures.h"
 #include "reference.h"
 #include <iostream>
 #include <numbers>
+#include <chrono>
+#include "leaf-digest.h"
+
 
 namespace {
 using namespace Proof::GK;
 namespace F=GKTest::Fixtures;
+using Clock=std::chrono::steady_clock;
+double elapsed(Clock::time_point t) { return std::chrono::duration<double>(Clock::now()-t).count(); }
 using Set=std::vector<Subpath>;
 constexpr double pi=std::numbers::pi;
 Point radial(double r,double a) { return Point(r*std::cos(a),r*std::sin(a)); }
@@ -42,25 +48,87 @@ void round_points(Set &paths)
     }
 }
 
-struct Outcome { char const *stage; Status status; std::string reason; size_t edges=0; };
-Outcome assess(InputSet const &in)
+struct Outcome { char const *stage; Status status; std::string reason; size_t edges=0; double through_emit=0; uint64_t bytes=0; };
+Outcome assess(InputSet const &in,double eps=0x1p-24)
 {
     CancelToken token;
     Work w({},token);
-    auto p=make_pieces(in,0x1p-24,w);
+    auto now=Clock::now();
+    auto start=now;
+    bool profile=std::getenv("GK_PROFILE");
+    auto stamp=[&](char const *stage){
+        if (profile) std::cout<<stage<<"="<<elapsed(now)<<" ";
+        now=Clock::now();
+    };
+    auto p=make_pieces(in,eps,w);
     if (!p) return {"pieces",p.status,p.detail};
+    stamp("make");
     auto c=pair_cover(*p.value,w);
     if (!c) return {"cover",c.status,c.detail};
+    stamp("cover");
+    if (profile) {
+        GKTest::LeafDigest h;
+        h.add(*c.value,*p.value);
+        std::cout<<"pairs="<<w.counts().pairs<<" depth="<<w.counts().peak_depth
+                 <<" exits="<<h.apart<<"/"<<h.joint<<"/"<<h.cross<<"/"<<h.all<<"/"<<h.band
+                 <<" leaves="<<std::hex<<h.bits<<std::dec<<" ";
+        now=Clock::now();
+    }
     auto r=contacts(*p.value,*c.value,w);
     if (!r) return {"contacts",r.status,r.detail};
+    stamp("contacts");
+    if (profile) std::cout<<"runs="<<r.value->stretches.size()<<" ";
     auto v=vertices(*p.value,*c.value,*r.value,w);
+    stamp("vertices");
+    if (profile) std::cout<<"vpairs="<<w.counts().pairs<<" cuts="<<w.counts().cuts<<" it="<<w.counts().intervals<<" closure="<<w.counts().closure<<" ";
     if (!v) return {"vertices",v.status,v.detail};
     auto b=bundles(in,*p.value,*r.value,*v.value,w);
     if (!b) return {"bundles",b.status,b.detail};
+    stamp("bundles");
     auto e=emit(in,*p.value,*v.value,*b.value,w);
+    stamp("emit");
     if (!e) return {"emit",e.status,e.detail};
     EXPECT_LE(e.value->perturbation,5*p.value->eps);
-    return {"emit",Status::Ok,"ok",e.value->parts.size()};
+    auto through_emit=elapsed(start);
+    auto map=strict_map(*e.value,*v.value,*b.value,p.value->eps,w);
+    stamp("map");
+    if (!map) return {"map",map.status,map.detail,e.value->parts.size(),through_emit,w.counts().bytes};
+    return {"map",Status::Ok,"ok",e.value->parts.size(),through_emit,w.counts().bytes};
+}
+
+TEST(GKCost, Packed)
+{
+    if (!std::getenv("GK_PACKED")) GTEST_SKIP() << "Separate packing measurement";
+    for (bool cubic:{false,true}) {
+        Set v;
+        for (int i=0;i<300;++i) {
+            double x=(i%20)*100+(i/20%2)*50,h=50*std::sqrt(3.);
+            int row=i/20;
+            if (!cubic) {
+                v.push_back(circle(x,row*h,false));
+                continue;
+            }
+            // Four quarter cubics bulge through their neighbours at
+            // 60 degrees. Use six spans and share contact anchor bits.
+            double y=row*h,u=(row+.5)*h,l=(row-.5)*h;
+            Point a[]={{x+50,y},{x+25,u},{x-25,u},{x-50,y},{x-25,l},{x+25,l}};
+            Point d[]={{0,50},{-h/2,25},{-h/2,-25},{0,-50},{h/2,-25},{h/2,25}};
+            double k=4*(2-std::sqrt(3.))/3;
+            Subpath path{a[0],{},true,{}};
+            for (int j=0;j<6;++j) {
+                int n=(j+1)%6;
+                path.commands.push_back({a[n],std::array{a[j]+d[j]*k,a[n]-d[n]*k}});
+            }
+            v.push_back(std::move(path));
+        }
+        auto start=Clock::now();
+        auto z=assess({{{std::move(v),{},FillRule::NonZero,false,0}}});
+        std::cout<<"packed "<<(cubic?"cubic":"arc")<<" "<<z.stage<<" "<<z.edges<<" "<<z.reason
+                 <<" through_emit="<<z.through_emit<<" seconds="<<elapsed(start)<<" bytes="<<z.bytes<<std::endl;
+        EXPECT_STREQ(z.stage,"map");
+        if (cubic) EXPECT_EQ(z.status,Status::Ok) << z.reason;
+        EXPECT_NE(z.status,Status::InvalidInput);
+    }
 }
 
 TEST(GKAvailability, Census)
@@ -72,13 +140,23 @@ TEST(GKAvailability, Census)
             auto copy=paths;
             if (mode==1) round_points(copy);
             auto m=mode==2?Geom::Affine(1.75,.125,.25,.625,900,-350):Geom::Affine{};
-            auto z=assess({{{std::move(copy),m,FillRule::NonZero,false,0}}});
+            InputSet in{{{std::move(copy),m,FillRule::NonZero,false,0}}};
+            auto start=Clock::now();
+            auto z=assess(in);
+            auto seconds=elapsed(start);
             ++total;
             ok+=z.status==Status::Ok;
             EXPECT_NE(z.status,Status::InvalidInput) << name << ' ' << z.reason;
             EXPECT_NE(z.status,Status::Cancelled);
             std::cout<<"census "<<name<<' '<<std::array{"base","round","stretch"}[mode]<<' '
-                     <<z.stage<<' '<<z.edges<<' '<<z.reason<<std::endl;
+                     <<z.stage<<' '<<z.edges<<' '<<z.reason<<" seconds="<<seconds<<" through_emit="<<z.through_emit<<std::endl;
+            if (std::string_view(name)!="petals" || mode!=2) EXPECT_EQ(z.status,Status::Ok) << z.reason;
+            if (mode==2 && std::string_view(name)=="petals" && std::getenv("GK_EPS_TRIAL")) {
+                for (int factor:{2,4,8}) {
+                    auto trial=assess(in,0x1p-24*factor);
+                    std::cout<<"trial "<<factor<<" "<<trial.stage<<" "<<trial.edges<<" "<<trial.reason<<std::endl;
+                }
+            }
             GKTest::hash(hash,Interval(double(z.edges)));
             for (unsigned char c:z.reason) hash=(hash^c)*1099511628211ULL;
         }
@@ -91,6 +169,10 @@ TEST(GKAvailability, Census)
     auto disk=F::circle(0,0,50);
     run("touch",{disk,F::circle(100,0,50)});
     run("copies",{disk,disk,disk});
+    auto bez=circle(0,0,true);
+    run("touch-cubic",{bez,circle(100,0,true)});
+    run("copies-cubic",{bez,bez,bez});
+    run("inner",{disk,F::circle(25,0,25)});
     run("rings",{disk,F::circle(0,0,40,true),F::circle(0,0,30),F::circle(0,0,20,true)});
     Set rects;
     for (int i=0;i<12;++i) rects.push_back(F::rectangle((i%4)*80,(i/4)*60,80,60));
@@ -120,7 +202,7 @@ TEST(GKAvailability, Census)
     run("eight",{{{-50,-30},{{{50,30},std::array{Point(-20,-30),Point(20,30)}},
                    {{50,-30}},{{-50,30},std::array{Point(20,-30),Point(-20,30)}}},true,{}}});
     run("retrace",{F::polygon({{0,0},{80,0},{20,0},{80,0},{80,50},{0,50}})});
-    EXPECT_EQ(total,39);
+    EXPECT_EQ(total,48);
     std::cout<<"census total "<<ok<<"/"<<total<<" digest "<<std::hex<<hash<<std::dec<<std::endl;
 }
 }

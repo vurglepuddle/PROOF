@@ -128,6 +128,31 @@ TEST(GKEvents, ClosePartnersMustPassEveryCheck)
     }
 }
 
+TEST(GKEvents, PartnersAcrossJointAndSeam)
+{
+    for (bool seam:{false,true}) {
+        Scene f;
+        double d=eps/8;
+        Subpath target=seam?Subpath{{0,0},{{{1,0}},{{-1,0}},{{0,0}}},true,{}}
+                           :Subpath{{-1,0},{{{0,0}},{{1,0}}},false,{}};
+        f.input({line(-1,0),line(0,1),target,vertical(-d),vertical(d)},false);
+        for (size_t i:{0u,1u}) {
+            Stretch s{};
+            s.map=*Detail::connector({i,0,1},{seam?(i?2u:4u):2+i,0,1},0,f.w).value;
+            f.c.stretches.push_back(s);
+            f.cv.leaves.push_back({{{i},{(seam?5u:4u)+i}},Interval(0,2),Cross{i?d:1-d,.5,0,1}});
+            f.c.cross.push_back(i);
+        }
+        auto no=f.run();
+        EXPECT_EQ(no.status,Status::Unsupported);
+        EXPECT_NE(no.detail.find("spacing"),std::string::npos);
+        auto yes=f.run(true);
+        ASSERT_TRUE(yes) << yes.detail;
+        EXPECT_EQ(yes.value->events.close.size(),2u);
+        EXPECT_EQ(yes.value->dropped.size(),4u);
+    }
+}
+
 TEST(GKEvents, ConditionalEvidenceCanBeRevoked)
 {
     for (double h:{.35,0.,-.375}) {

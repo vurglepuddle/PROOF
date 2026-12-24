@@ -15,6 +15,6 @@ std::optional<double> projection_tube(Piece const &,Piece const &,bool reverse,P
                                       bool require_overlap=true);
 using LeafTest=bool (*)(Pieces const &,Piece const &,Piece const &,Terminal &,Work &);
 void tile(Pieces const &,PairPlan const &,std::vector<Terminal> &,double stop,LeafTest,Work &,
-          Cover *cover=nullptr,bool replay=false);
+          Cover *cover=nullptr,bool replay=false,size_t *strict_separated=nullptr);
 }
 #endif

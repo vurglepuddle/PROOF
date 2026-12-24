@@ -295,6 +295,32 @@ TEST(GKEmit, OppositeSemicirclesRemainSynchronizedAfterSplit)
     }
 }
 
+TEST(GKEmit, MandatoryArcBandStillRetries)
+{
+    // Reproduce the old seam configuration with exact coincident arcs.
+    // At 2^-31 the chord is 0.614 epsilon, too long for a single drop.
+    Subpath path{{50,0},{{{0,50},ArcTo{50,50,0,false,true}}},false,{}};
+    InputSet in{{{{path,path},{},FillRule::NonZero,true,0}}};
+    CancelToken token;
+    Work w({},token);
+    auto p=make_pieces(in,eps,w);
+    ASSERT_TRUE(p);
+    Contacts c;
+    double end=0x1p-31;
+    Stretch direct{},opposite{};
+    direct.map=*Detail::connector({0,0,1},{1,0,1},0,w).value;
+    opposite.map=*Detail::connector({0,0,end},{1,end,0},eps,w).value;
+    c.stretches={direct,opposite};
+    auto v=vertices(*p.value,{},c,w);
+    ASSERT_TRUE(v) << v.detail;
+    auto b=bundles(in,*p.value,c,*v.value,w);
+    ASSERT_TRUE(b) << b.detail;
+    auto out=emit(in,*p.value,*v.value,*b.value,w);
+    ASSERT_TRUE(out) << out.detail;
+    EXPECT_GT(out.value->dropped,eps/2);
+    EXPECT_EQ(v.value->dropped.size(),4u);
+}
+
 TEST(GKEmit, CoincidentCopySeamAndDrops)
 {
     auto circle=Fixtures::circle(0,0,50);
@@ -314,7 +340,8 @@ TEST(GKEmit, CoincidentCopySeamAndDrops)
     auto out=emit(in,*p.value,*v.value,*b.value,w);
     ASSERT_TRUE(out) << out.detail;
     EXPECT_EQ(out.value->parts.size(),4u);
-    EXPECT_GT(out.value->dropped,eps/2);
+    // A restricted tip witness can now drop much less than half epsilon.
+    EXPECT_GT(out.value->dropped,0.);
     EXPECT_GE(out.value->perturbation,out.value->dropped);
     for (auto &drop:v.value->dropped) {
         auto a=v.value->events.cuts[drop.first],z=v.value->events.cuts[drop.last];

@@ -110,7 +110,7 @@ Frame frame(DecodedArc const &e,Range r,bool reverse)
     return {e.c,e.u*sc.cos+e.v*sc.sin,y,abs(span)};
 }
 
-double arc_tube(Frame a,Frame b,bool circles)
+double arc_tube(Frame a,Frame b,bool circles,double eps)
 {
     auto du=take(norm(a.u-b.u)),dv=take(norm(a.v-b.v));
     auto bound=take(norm(a.c-b.c))+take(norm({du,dv}))
@@ -123,8 +123,17 @@ double arc_tube(Frame a,Frame b,bool circles)
         auto h=cross(a.u,a.v)*cross(b.u,b.v);
         if (h.finite() && h.positive()) {
             auto tight=take(norm((a.c-b.c)+(a.u-b.u)))+a.span*du+abs(a.span-b.span)*take(norm(b.u));
-            if (tight.finite()) return std::min(bound.hi,tight.hi);
+            if (tight.finite()) bound=min(bound,tight);
         }
+    }
+    // Same angle pairing on the same common cone, even for opposite
+    // hands. Cancel the initial displacement before taking norms.
+    // With t in [0,1], |cos(t*a)-1| <= a^2/2, |sin(t*a)| <= a.
+    // The unmatched phase still pays the full speed bound.
+    if (bound.hi>eps) {
+        auto tight=take(norm((a.c-b.c)+(a.u-b.u)))+square(a.span)*Interval(.5)*du+a.span*dv
+                  +(take(norm(b.u))+take(norm(b.v)))*abs(a.span-b.span);
+        if (tight.finite()) bound=min(bound,tight);
     }
     return bound.hi;
 }
@@ -171,25 +180,43 @@ double cut(Pieces const &p,Range r,bool reverse,Point d,double x,Work &w)
         auto middle=[](Interval z){return std::midpoint(z.lo,z.hi);};
         double u=middle(project(f.u,d)),v=middle(project(f.v,d)),c=middle(project(f.c,d));
         double angle=middle(f.span);
-        for (int j=0;j<55;++j) {
+        double m=std::midpoint(lo,hi);
+        for (int j=0;j<10;++j) {
             step<Cost::Interval>(w);
-            double m=std::midpoint(lo,hi);
             if (m==lo || m==hi) break;
             double z=angle*((m-r.a)/(r.b-r.a)),cs=1,sn=1;
             for (int n=24;n>=2;n-=2) {
                 cs=1-cs*z*z/(n*(n-1));
                 sn=1-sn*z*z/(n*(n+1));
             }
-            if ((u*cs+v*z*sn<x-c)!=reverse) lo=m; else hi=m;
+            double value=(u*cs+v*z*sn)-(x-c);
+            if (!value) return m;
+            if ((value<0)!=reverse) lo=m; else hi=m;
+            double derivative=angle*(v*cs-u*z*sn);
+            double candidate=derivative?m-value*(r.b-r.a)/derivative:std::midpoint(lo,hi);
+            if (candidate==m) return m;
+            m=candidate>lo && candidate<hi?candidate:std::midpoint(lo,hi);
         }
-        return std::midpoint(lo,hi);
+        return m;
+    }
+    // The rounded scalar polynomial proposes a cut only. Its root
+    // accuracy cannot grant a match. Keep the original outward control
+    // and projection proofs on the restricted pieces.
+    double controls[4]{};
+    for (unsigned i=0;i<=s.degree;++i) {
+        auto v=centre(s.controls[i]);
+        controls[i]=(v[0]*d[0]+v[1]*d[1])-x;
     }
     for (int i=0;i<55;++i) {
+        step<Cost::Interval>(w);
         double m=std::midpoint(lo,hi);
         if (m==lo || m==hi) break;
-        auto v=project(take(evaluate(p,r.segment,m,w)),d);
-        if (v.contains(x)) return m;
-        if ((v.hi<x)!=reverse) lo=m; else hi=m;
+        double a=1-m;
+        double h=a*controls[0]+m*controls[1],j=a*controls[1]+m*controls[2];
+        double v=a*h+m*j;
+        if (s.degree==3) v=a*v+m*(a*j+m*(a*controls[2]+m*controls[3]));
+        if (v==0) return m;
+        if ((v<0)!=reverse) lo=m; else hi=m;
     }
     return std::midpoint(lo,hi);
 }
@@ -209,10 +236,19 @@ std::optional<Match> projected(Pieces const &p,Piece const &a,Piece const &b,boo
     if (!(x.a<x.b && y.a<y.b)) return {};
     auto const &ea=p.segments[x.segment].arc,&eb=p.segments[y.segment].arc;
     if (ea && eb) {
-        auto tau=arc_tube(frame(*ea,x,false),frame(*eb,y,rev),ea->circular && eb->circular);
+        auto tau=arc_tube(frame(*ea,x,false),frame(*eb,y,rev),ea->circular && eb->circular,p.eps);
         if (tau<=p.eps) return Match{x,y,rev,false,Pairing::Angle,d,tau};
     }
-    auto u=take(restrict_piece(p,x,w)),v=take(restrict_piece(p,y,w));
+    // Reuse an unchanged side of the restriction, including its
+    // outward controls. Only a moved cut requires a fresh blossom.
+    auto restrict=[&](Piece const &q,Range r) {
+        return q.range.a==r.a && q.range.b==r.b?q:take(restrict_piece(p,r,w));
+    };
+    auto u=restrict(a,x),v=restrict(b,y);
+    if (!ea && !eb && (p.segments[x.segment].degree>1 || p.segments[y.segment].degree>1)) {
+        auto tau=paired_controls(u.bounds,v.bounds,rev);
+        if (tau<=p.eps) return Match{x,y,rev,false,Pairing::Affine,d,tau};
+    }
     auto bound=projection_tube(u,v,rev,d);
     if (bound && *bound<=p.eps) return Match{x,y,rev,false,Pairing::Projection,d,*bound};
     return {};
@@ -255,15 +291,49 @@ std::optional<Match> band(Pieces const &p,Piece const &a,Piece const &b,Work &w)
     if (!x.arc && !y.arc && x.degree==1 && y.degree==1 &&
         remote_ends(a,b,p.eps) && remote_ends(b,a,p.eps)) return {};
     for (bool rev:{false,true}) {
+        if (x.arc || y.arc || x.degree>1 || y.degree>1) {
+            // With a common half-length axis, any two oriented
+            // generators are at most 120 degrees apart. Rule out the
+            // wrong traversal before searching candidate axes.
+            auto g=a.directions.generators[0],h=b.directions.generators[0];
+            auto prod=dot(g,h);
+            if (rev) prod=-prod;
+            if (prod.negative() && (square(prod)*Interval(4)).lo>(norm_sq(g)*norm_sq(h)).hi) continue;
+        }
         auto d=common_axis(a,b,rev,Projection::HalfLength);
         if (!d) continue;
-        if (bool(x.arc)==bool(y.arc)) {
+        // A full angle pairing includes both pairs of endpoints.
+        // A strictly greater gap can only skip that proposal.
+        if (bool(x.arc)==bool(y.arc) && (!x.arc ||
+            (box_gap(endpoint(a,false),endpoint(b,rev))<=p.eps &&
+             box_gap(endpoint(a,true),endpoint(b,!rev))<=p.eps))) {
             double tau=x.arc?arc_tube(frame(*x.arc,a.range,false),frame(*y.arc,b.range,rev),
-                                      x.arc->circular && y.arc->circular)
+                                      x.arc->circular && y.arc->circular,p.eps)
                             :paired_controls(a.bounds,b.bounds,rev);
             if (tau<=p.eps) return Match{a.range,b.range,rev,false,x.arc?Pairing::Angle:Pairing::Affine,*d,tau};
         }
         if (auto m=projected(p,a,b,rev,*d,w)) return m;
+        // A common cone with A ending where B starts (or vice versa)
+        // permits short spanning restrictions on the two opposed tips.
+        // Use an exact parameter suggestion only. Reprove the full tube.
+        if (x.arc || y.arc || x.degree>1 || y.degree>1) for (bool end:{true,false}) {
+            if (take(norm(endpoint(a,end)-endpoint(b,end==rev))).hi>p.eps/4) continue;
+            auto tip=[](Piece const &v,bool at_end) {
+                Range r=v.range;
+                double s=at_end?r.b:r.a;
+                double t=std::nextafter(s,at_end?r.a:r.b);
+                if (at_end) r.a=t; else r.b=t;
+                return r;
+            };
+            auto u=tip(a,end),v=tip(b,end==rev);
+            if (x.arc && y.arc) {
+                double tau=arc_tube(frame(*x.arc,u,false),frame(*y.arc,v,rev),x.arc->circular && y.arc->circular,p.eps);
+                if (tau<=p.eps) return Match{u,v,rev,false,Pairing::Angle,*d,tau};
+            } else if (!x.arc && !y.arc) {
+                double tau=paired_controls(take(restrict_piece(p,u,w)).bounds,take(restrict_piece(p,v,w)).bounds,rev);
+                if (tau<=p.eps) return Match{u,v,rev,false,Pairing::Affine,*d,tau};
+            }
+        }
     }
     return {};
 }

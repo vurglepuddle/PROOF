@@ -45,6 +45,30 @@ std::optional<Traversal> sample(Pieces const &p,Traversal r,bool exit,bool &end,
     }
     auto q=point(p,r,a,w);
     auto const &s=p.segments[r.segment];
+    // Try the tangent-speed estimate first. Only the certified chord
+    // test can accept the sample. Keep the bisection for a poor hint.
+    if (s.arc || s.degree>1) {
+        IPoint v{};
+        if (s.arc) {
+            auto &e=*s.arc;
+            auto sc=take(det_sincos(take(angle_at(e,a))));
+            v=(e.v*sc.cos-e.u*sc.sin)*(e.theta_b-e.theta_a);
+        } else {
+            auto g=s.first;
+            for (unsigned n=s.degree;n>1;--n) for (unsigned i=0;i<n-1;++i)
+                g[i]=g[i]*Interval(1-a)+g[i+1]*Interval(a);
+            v=g[0];
+        }
+        double speed=take(norm(v)).hi;
+        if (speed>0) {
+            double t=a+(forward?3:-3)*p.eps/speed;
+            if (t>=0 && t<=1 && t!=a) {
+                auto dist=take(norm(point(p,r,t,w)-q));
+                if (dist.lo>=p.eps*2 && dist.hi<=p.eps*4)
+                    return Traversal{r.segment,exit?a:t,exit?t:a};
+            }
+        }
+    }
     double high=b;
     if (!s.arc && s.degree==1) {
         // Jump down the same bisection ladder on straight pieces. A lower
@@ -73,6 +97,22 @@ struct Graph {
     Traversal a,b;
     IPoint d;
     Work &w;
+    Piece const &left,&right;
+    // The domain and axis never change within one graph test.
+    // Retain the last whole inverse bracket per side for repeated
+    // slope/value/link queries at exactly the same abscissa.
+    struct Entry { Interval key=Interval::empty(),parameter; std::optional<Piece> restricted; };
+    mutable Entry cache[2]{};
+    Entry &entry(Traversal r,Interval x) const {
+        bool other=r.segment!=a.segment || r.from!=a.from || r.to!=a.to;
+        auto &hit=cache[other];
+        if (hit.key.lo!=x.lo || hit.key.hi!=x.hi) {
+            hit.parameter=invert(p,r,d,x,w,other?&right.first:&left.first);
+            hit.restricted.reset();
+            hit.key=x;
+        }
+        return hit;
+    }
     Interval x(Traversal r,double t) const { return dot(point(p,r,t,w),d); }
     Interval y(IPoint v) const { return cross(d,v); }
     Interval span() const {
@@ -81,14 +121,16 @@ struct Graph {
         return range;
     }
     Interval parameters(Traversal r,Interval x) const {
-        return invert(p,r,d,x,w);
+        return entry(r,x).parameter;
     }
     // Inversion yields a closed parameter bracket. Keep the whole bracket
     // for value and derivative bounds, never the nominal root alone.
     Piece at(Traversal r,Interval x) const {
-        auto t=parameters(r,x);
+        auto &hit=entry(r,x);
+        auto t=hit.parameter;
         require(t.lo<t.hi);
-        return attempt(restrict_piece(p,{r.segment,t.lo,t.hi},w));
+        if (!hit.restricted) hit.restricted=attempt(restrict_piece(p,{r.segment,t.lo,t.hi},w));
+        return *hit.restricted;
     }
     Interval difference(Interval x) const {
         auto u=at(a,x),v=at(b,x);
@@ -148,7 +190,7 @@ Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r
     auto u=piece(p,a,w),v=piece(p,b,w);
     auto axis=common_axis(u,v,b.from>b.to,Projection::HalfLength);
     require(axis && a.from<a.to);
-    Graph g{p,a,b,unit(*axis),w};
+    Graph g{p,a,b,unit(*axis),w,u,v};
     auto X=g.span();
     for (auto range:{m.a,m.b}) {
         require(g.x(range,range.from).lo>=X.lo && g.x(range,range.to).hi<=X.hi);
@@ -158,14 +200,20 @@ Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r
     auto curvature=(g.second(b)-g.second(a))*Interval(s);
     require(curvature.positive() && curvature.finite());
     auto search=X;
+    double x=mid(search);
     for (unsigned i=0;i<48;++i) {
         take(w.charge(Cost::Root));
-        double x=mid(search);
-        int slope=sign(g.slope(Interval(x)))*s;
+        auto derivative=g.slope(Interval(x));
+        if ((abs(derivative)*Interval(X.width())).hi<=p.eps/128) break;
+        int slope=sign(derivative)*s;
         if (slope==0 || x==search.lo || x==search.hi) break;
         (slope<0?search.lo:search.hi)=x;
+        // Newton suggests a minimum only. Keep the certified sign
+        // bracket and fall back to bisection. The tangent inequality
+        // below charges the actual residual slope on the entire span.
+        double next=x-s*mid(derivative)/mid(curvature);
+        x=i<5 && next>search.lo && next<search.hi?next:mid(search);
     }
-    double x=mid(search);
     require(x>X.lo && x<X.hi);
     auto G=g.difference(Interval(x))*Interval(s),H=abs(g.slope(Interval(x)));
     Interval minimum((G-H*Interval(X.width())).lo,G.hi);
@@ -198,7 +246,7 @@ Result<Fork> probe_fork(Pieces const &p,Correspondence const &m,bool exit,Work &
             auto u=piece(p,*a,w),v=piece(p,*b,w);
             auto d=common_axis(u,v,b->from>b->to,Projection::HalfLength);
             require(d && a->from<a->to);
-            Graph g{p,*a,*b,unit(*d),w};
+            Graph g{p,*a,*b,unit(*d),w,u,v};
             f.a=*a; f.b=*b; f.axis=*d; f.x=mid(g.span());
             f.difference=g.difference(Interval(f.x));
             f.side=sign(f.difference);

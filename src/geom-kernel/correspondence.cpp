@@ -171,7 +171,7 @@ bool Detail::aligned_lines(Pieces const &p,Correspondence const &m)
     return true;
 }
 
-Interval Detail::invert(Pieces const &p,Traversal r,IPoint d,Interval x,Work &w)
+Interval Detail::invert(Pieces const &p,Traversal r,IPoint d,Interval x,Work &w,IPoint const *first)
 {
     if (!x.finite()) fail(Status::NumericalFailure,"unbounded inverse");
     // A line projects affinely. Enclose the whole inverse directly,
@@ -182,6 +182,32 @@ Interval Detail::invert(Pieces const &p,Traversal r,IPoint d,Interval x,Work &w)
         if (q) {
             auto z=r.domain();
             return {std::clamp(q.value->lo,z.lo,z.hi),std::clamp(q.value->hi,z.lo,z.hi)};
+        }
+    }
+    // A monotone projection has a clamped inverse. For any t in
+    // the bracket, the mean value theorem encloses each inverse by
+    // t + (x - projection(t))/slope. The same interval clamped to
+    // the original domain covers queries beyond either end, by the
+    // same inequality on the last chord to that end.
+    auto domain=r.domain();
+    if (domain.width()<.25 && domain.lo<domain.hi &&
+        (!s.arc || (abs(s.arc->theta_b-s.arc->theta_a)*Interval(domain.width())).hi<2)) {
+        auto v=first?*first:take(restrict_piece(p,{r.segment,domain.lo,domain.hi},w)).first;
+        auto slope=dot(v,d);
+        if (slope.finite() && !slope.contains(0)) {
+            auto current=domain;
+            for (int i=0;i<6;++i) {
+                double t=std::midpoint(current.lo,current.hi);
+                auto h=dot(take(evaluate(p,r.segment,t,w)),d);
+                auto offset=divide(x-h,slope);
+                if (!offset) break;
+                auto y=Interval(t)+*offset.value;
+                Interval next(std::clamp(y.lo,domain.lo,domain.hi),std::clamp(y.hi,domain.lo,domain.hi));
+                next=intersection(current,next);
+                if (!next.finite()) break;
+                if (next.width()>=current.width()*.8 || next.lo==next.hi) return next;
+                current=next;
+            }
         }
     }
     auto bracket=[&](bool lower) {

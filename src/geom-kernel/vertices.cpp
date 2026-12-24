@@ -116,23 +116,24 @@ struct Classes {
         families[a].held|=families[b].held;
         families[b].parent=a;
     }
-    // At seams of coincident copies a whole short band can be tied to
-    // one mandatory vertex. A singular arc cannot realize that chord.
+    // A short tied range can have one mandatory vertex at both ends.
+    // A line would then be constant and an arc would be singular.
     // Suggest ONE interior source knot per such family before contraction.
-    // Only injective arcs, no held side, no genuine returns. Re-run closure
+    // Only injective arcs or lines, no held side, no genuine returns. Re-run closure
     // from scratch, including every partner of the knot. This is a hint,
     // never a drop certificate. Both halves still need all the usual tests.
     void suggest_knots(std::vector<Place> &knots) {
         for (auto i:out.events.order) {
             poll(w);
-            if (families[i].parent!=i || families[i].held || families[i].count<2 ||
+            if (families[i].parent!=i || families[i].held || families[i].last==none ||
                 root(i)!=root(families[i].last)) continue;
             std::optional<Place> seed;
             for (auto u=i;u!=none;u=families[u].next) {
                 step<Cost::Candidate>(w);
                 auto &a=cut(u),&b=cut(families[u].last);
                 auto &e=p.segments[a.at.segment].arc;
-                if (!e || (abs(e->theta_b-e->theta_a)*Interval(up(b.at.t-a.at.t))).hi>=2) {
+                if ((!e && p.segments[a.at.segment].degree!=1) ||
+                    (e && (abs(e->theta_b-e->theta_a)*Interval(up(b.at.t-a.at.t))).hi>=2)) {
                     seed.reset();
                     break;
                 }
@@ -173,7 +174,10 @@ struct Classes {
             d=std::max(d,apart(x,y));
             if (d>2*p.eps) return;
         }
-        if (!fits(a,q) || !fits(b,q)) return;
+        // Unmoved classes already certified all their earlier drops at
+        // this very representative. New drops were checked above.
+        auto rep=representative(g[a].rep,g[b].rep);
+        if ((g[a].rep!=rep && !fits(a,q)) || (g[b].rep!=rep && !fits(b,q))) return;
         for (size_t u=f;u!=none;u=families[u].next) { poll(w); g[u].drop=families[u].last; }
         g[join(a,b)].diameter=d;
     }

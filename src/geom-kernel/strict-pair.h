@@ -5,7 +5,7 @@
 namespace Proof::GK {
 // Supply emitted primitives with initial restricted to all kept ranges, including
 // collars. Only strict separation, strict monotonicity and local joints apply.
-struct StrictCover { PairPlan index; std::vector<Terminal> leaves; };
-Result<StrictCover> strict_pairs(Pieces const &,Work &);
+struct StrictCover { PairPlan index; std::vector<Terminal> leaves; size_t separated=0; };
+Result<StrictCover> strict_pairs(Pieces const &,Work &,bool compact=false);
 }
 #endif

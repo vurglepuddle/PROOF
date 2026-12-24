@@ -2,6 +2,7 @@
 #include "pair-detail.h"
 #include "checked.h"
 #include <algorithm>
+#include <format>
 #include <numeric>
 #include <tuple>
 
@@ -106,7 +107,7 @@ static Piece part(Pieces const &p,Range r,Work &w)
 }
 
 void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double stop,LeafTest test,Work &w,
-          Cover *cover,bool replay)
+          Cover *cover,bool replay,size_t *strict_separated)
 {
     struct Pending {
         Piece fixed;
@@ -127,6 +128,10 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
             if (line) {
                 // The exact coordinate gap is >= downward-rounded subtraction
                 // of outward bounds. It is already a term of distance_bounds.
+                if (strict_separated && box_gap(a.bounds.box,b.bounds.box)>0) {
+                    ++*strict_separated;
+                    return;
+                }
                 if (compact && box_gap(a.bounds.box,b.bounds.box)>p.eps*.5) {
                     ++cover->apart;
                     return;
@@ -135,6 +140,7 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
                     v->bounds.radius=take(norm(endpoint(*v,true)-endpoint(*v,false))).hi;
             }
             auto d=distances(a,b);
+            if (strict_separated && d.lo>0) { ++*strict_separated; return; }
             if (compact && d.lo>p.eps*.5) {
                 ++cover->apart;
                 return;
@@ -151,6 +157,12 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
                 return;
             }
             double x=a.bounds.radius,y=b.bounds.radius;
+            if (x<=stop && y<=stop && strict_separated) {
+                auto q=centre(endpoint(a,false));
+                throw Failure{Status::NumericalFailure,std::format(
+                    "strict exterior unresolved at page ({}, {}), part {} [{}, {}], part {} [{}, {}], gap [{}, {}]",
+                    q[0],q[1],a.range.segment,a.range.a,a.range.b,b.range.segment,b.range.a,b.range.b,d.lo,d.hi)};
+            }
             if (x<=stop && y<=stop) fail(Status::NumericalFailure,"unresolved pair at stopping radius");
             bool first=x>y || (x==y && std::tie(box.first.segment,box.first.a)<
                                         std::tie(box.second.segment,box.second.a));
