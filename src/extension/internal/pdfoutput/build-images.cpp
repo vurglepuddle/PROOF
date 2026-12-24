@@ -286,8 +286,8 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
     note(note, item);
 
     std::vector<SPItem const *> items = {item};
-    auto const bbox = item->visualBounds(item->i2doc_affine(), true, false, true);
-    auto const gbox = item->visualBounds(Geom::identity(), true, false, true);
+    auto const i2doc = item->i2doc_affine();
+    auto const bbox = item->visualBounds(i2doc, true, false, true);
     auto aa = antialias ? Antialiasing::Good : Antialiasing::None;
 
     auto pb = std::unique_ptr<Pixbuf>{sp_generate_internal_bitmap(doc, *bbox, resolution, items, false, nullptr, 1, aa)};
@@ -334,7 +334,10 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
 
     auto image = builder.build();
 
-    auto boxtr = Geom::Affine(gbox->width(), 0, 0, -gbox->height(), gbox->left(), gbox->bottom());
+    // The picture shows the item as it stands on the page, turned and stretched, so that is where it goes.
+    // It is a whole number of pixels, which can be a little more than the box.
+    auto const size = Geom::Point(width, height) * Util::Quantity::convert(1.0 / resolution, "in", "px");
+    auto const boxtr = Geom::Affine(size.x(), 0, 0, -size.y(), bbox->left(), bbox->top() + size.y()) * i2doc.inverse();
     auto props = capypdf::ImagePdfProperties();
 
     auto image_id = _doc.generator().add_image(image, props);

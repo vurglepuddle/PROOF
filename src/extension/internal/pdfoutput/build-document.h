@@ -160,8 +160,7 @@ public:
     std::optional<CapyPDF_TransparencyGroupId> add_group(ItemContext &context);
     std::optional<CapyPDF_TransparencyGroupId>
     item_to_transparency_group(SPItem const *item, SPStyle const *context_style = nullptr, bool is_soft_mask = false);
-    std::optional<CapyPDF_TransparencyGroupId> mask_to_transparency_group(SPMask const *mask,
-                                                                          Geom::Affine const &transform);
+    std::optional<CapyPDF_TransparencyGroupId> mask_to_transparency_group(SPItem const &masked);
     std::optional<CapyPDF_TransparencyGroupId> style_to_transparency_mask(SPStyle const *style,
                                                                           SPStyle const *context_style);
 

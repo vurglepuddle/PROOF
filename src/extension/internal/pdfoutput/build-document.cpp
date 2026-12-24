@@ -174,11 +174,19 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
 }
 
 /**
- * Render a mask out to a transparency group context.
+ * Render the mask of an item out to a transparency group context.
  */
-std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(SPMask const *mask,
-                                                                                Geom::Affine const &transform)
+std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(SPItem const &masked)
 {
+    auto const *mask = masked.getMaskObject();
+    auto transform = masked.transform;
+    if (mask->mask_content_units() == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX) {
+        // The mask is drawn as a part of the item's box.
+        if (auto box = masked.geometricBounds()) {
+            transform = Geom::Scale(box->dimensions()) * Geom::Translate(box->min()) * transform;
+        }
+    }
+
     // Note: This would normally run through item_to_transparency_group, but SPMask isn't an SPItem
 
     // Items are cached so they can be reused
@@ -209,7 +217,8 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
         if (auto child_item = cast<SPItem>(&obj)) {
             std::optional<CapyPDF_TransparencyGroupId> nested_mask;
             if (auto child_mask = child_item->getMaskObject(); child_mask && !group_ctx.should_rasterize(*child_item)) {
-                nested_mask = mask_to_transparency_group(child_mask, child_item->transform);
+                nested_mask = mask_to_transparency_group(*child_item);
+                if (!nested_mask) continue; // Nothing shows through an empty mask.
             }
             if (auto item_id = item_to_transparency_group(child_item)) {
                 group_ctx.paint_group(*item_id, child_item->style, Geom::identity(), nested_mask);

@@ -309,8 +309,13 @@ std::vector<SPObject *> BooleanBuilder::shape_commit(bool all, bool replace)
             repr->setAttribute("xlink:href", href_id);
             repr->setAttribute("clip-path", std::string("url(#") + clip_id + ")");
             repr->setAttribute("transform", sp_svg_transform_write(clone_tr));
-            for (auto key : {"proof:overprint", "proof:overprint-mode", "proof:overprint-fill", "proof:overprint-stroke"}) {
-                if (is<SPUse>(item)) repr->setAttribute(key, item->getAttribute(key));
+            if (is<SPUse>(item)) {
+                // It goes on showing the picture in its own place, at its own size and opacity.
+                for (auto key : {"proof:overprint", "proof:overprint-mode", "proof:overprint-fill", "proof:overprint-stroke",
+                                 "x", "y", "width", "height"}) {
+                    repr->setAttribute(key, item->getAttribute(key));
+                }
+                repr->setAttributeOrRemoveIfEmpty("style", item->style->writeIfDiff(parent->style));
             }
         } else {
             auto const &shown = item ? *item : *root;

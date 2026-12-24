@@ -136,6 +136,41 @@ twice its size printed at half of it, in the wrong place. An `.ai` file had the 
 clone also lost the x and y that place it. Clones made in PROOF are placed by a transform and were right; the fault was
 in symbols and in clones from other programs. `testfiles/cli_tests/clone-place-smoke.py`.
 
+## Clips and masks print as they show (2026-12-25)
+
+What shows through a clip or a mask is now the same on screen, in a PDF, in EPS and PostScript, and from
+Print. Until then a clip made of anything but one plain shape could print differently, without a warning:
+
+- **A clone as the clip** printed in the wrong place when it was placed by its x and y. A clone of a
+  clone, a clone in a group and a symbol clipped wrongly or not at all.
+- **Type as the clip** ignored its own move, turn or scale. In a group, or beside another shape, it didn't
+  clip at all.
+- **Overlapping shapes in one clip** left a hole where they overlap if their outlines ran in opposite
+  directions.
+- **A clip that has a clip of its own** let everything through.
+- **An empty clip, or one with only hidden shapes,** hides the artwork on screen but printed all of it. So
+  did an empty mask on a shape.
+- **A clip or mask sized to the object** (`objectBoundingBox`) hid the artwork.
+- In EPS and from Print, a clip with a hole printed without the hole.
+
+`SPClipPath::getParts` works out what a clip lets through, by the canvas's rules. PDF, EPS, Print and the
+Shape Builder all ask it. Overlapping shapes are joined into one outline, so a clip stays a clip in the file
+and needs no transparency.
+
+Two things SVG allows are ignored on screen and in print alike: a `transform` on the `clipPath` itself,
+and a `clip-path` on the `clipPath` itself.
+
+In EPS and from Print, masks were drawn at 72 ppi. They take the resolution of filter effects now, and that is
+300 ppi for Print (it was 72) and the default for EPS and PostScript (it was 96), as for PDF.
+
+**Blurs, shadows and other effects on something turned** printed turned twice and squashed in a PDF. An effect is
+exported as a picture of the object as it stands on the page, and that picture was then turned with the object
+once more. It goes where it stands now, at its true size; it was up to a pixel too small, in EPS and Print
+too. A clip on such an object was in the wrong place as well.
+
+Checks: `SPItemTest.ClipLetsThroughWhatShows`; `pdf-clip-smoke.py`, 48 clips, masks and effects, each on a shape
+and on a group, screen against PDF and PostScript at three times the size.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer

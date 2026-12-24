@@ -59,6 +59,7 @@ struct CairoRenderState {
 
     SPClipPath *clip_path = nullptr;
     SPMask* mask = nullptr;
+    Geom::OptRect item_box; /// what a clip or mask in objectBoundingBox units is measured in
 
     Geom::Affine transform;  /// the current transform matrix
 };
@@ -81,16 +82,6 @@ public:
         FILL_OVER_STROKE,
         FILL_ONLY,
         STROKE_ONLY
-    };
-
-    enum CairoRenderMode {
-        RENDER_MODE_NORMAL,
-        RENDER_MODE_CLIP
-    };
-
-    enum CairoClipMode {
-        CLIP_MODE_PATH,
-        CLIP_MODE_MASK
     };
 
     CairoRenderContext createSimilar(double width, double height) const;
@@ -132,12 +123,6 @@ public:
     /** On targets supporting multiple pages, sends subsequent rendering to a new page*/
     void newPage();
 
-    /* Render/clip mode setting/query */
-    void setRenderMode(CairoRenderMode mode);
-    CairoRenderMode getRenderMode() const { return _render_mode; }
-    void setClipMode(CairoClipMode mode);
-    CairoClipMode getClipMode() const { return _clip_mode; }
-
     void addPathVector(Geom::PathVector const &pv);
     void setPathVector(Geom::PathVector const &pv);
 
@@ -167,7 +152,7 @@ public:
     Geom::Affine getParentTransform() const;
 
     /* Clipping methods */
-    void addClipPath(Geom::PathVector const &pv, SPIEnum<SPWindRule> const *fill_rule);
+    void addClipPath(Geom::PathVector const &pv, bool evenodd);
     void addClippingRect(double x, double y, double width, double height);
 
     bool renderPathVector(Geom::PathVector const &pathv, SPStyle const *style, Geom::OptRect const &pbox, CairoPaintOrder order = STROKE_OVER_FILL);
@@ -189,7 +174,6 @@ private:
 
     float _width = 0.0;
     float _height = 0.0;
-    unsigned _dpi = 72;
     unsigned int _pdf_level = 1;
     unsigned int _ps_level = 1;
     unsigned _bitmapresolution = 72;
@@ -204,8 +188,6 @@ private:
     bool _is_pdf : 1 = false;
     bool _is_ps  : 1 = false;
 
-    unsigned int _clip_rule : 8;
-    unsigned int _clip_winding_failed : 1;
     unsigned int _vector_based_target : 1 = false;
     OmitTextPageState _omittext_state = OmitTextPageState::EMPTY;
 
@@ -219,9 +201,6 @@ private:
     PangoLayout *_layout = nullptr;
     std::vector<CairoRenderState> _state_stack;
     CairoRenderer *_renderer;
-
-    CairoRenderMode _render_mode = RENDER_MODE_NORMAL;
-    CairoClipMode _clip_mode = CLIP_MODE_MASK;
 
     // Metadata to set on the cairo surface (if the surface supports it)
     struct CairoRenderContextMetadata {

@@ -39,9 +39,6 @@ public:
 
     bool mask_content_units() const { return maskContentUnits; }
 
-    // Fixme: Hack used by cairo-renderer.
-    Geom::OptRect get_last_bbox() const { return views.back().bbox; }
-
     static char const *create(std::vector<Inkscape::XML::Node*> &reprs, SPDocument *document);
 
     Inkscape::DrawingItem *show(Inkscape::Drawing &drawing, unsigned key, Geom::OptRect const &bbox);

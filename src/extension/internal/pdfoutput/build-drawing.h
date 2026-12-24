@@ -57,7 +57,7 @@ public:
 
     bool set_shape(SPShape const *shape);
     bool set_shape_pathvector(Geom::PathVector const &pathv);
-    void set_clip_path(std::optional<Geom::PathVector> clip, SPStyle *style = nullptr);
+    void set_clip_path(Geom::PathVector const &clip, bool evenodd = false);
     void set_clip_rectangle(Geom::OptRect const &rect);
 
     void set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style,

@@ -489,24 +489,17 @@ static void sp_asbitmap_render(SPItem const *item, CairoRenderContext *ctx, SPPa
 
     if (width == 0 || height == 0) return;
 
-    // Scale to exactly fit integer bitmap inside bounding box
-    double scale_x = bbox->width() / width;
-    double scale_y = bbox->height() / height;
+    // The bitmap is a whole number of pixels, which can be a little more than the bounding box.
+    double const scale = Inkscape::Util::Quantity::convert(1 / res, "in", "px");
 
     // Location of bounding box in document coordinates.
     double shift_x = bbox->min()[Geom::X];
     double shift_y = bbox->top();
 
-    // For default 96 dpi, snap bitmap to pixel grid
-    if (res == Inkscape::Util::Quantity::convert(1, "in", "px")) {
-        shift_x = round (shift_x);
-        shift_y = round (shift_y);
-    }
-
     // Calculate the matrix that will be applied to the image so that it exactly overlaps the source objects
 
     // Matrix to put bitmap in correct place on document
-    Geom::Affine t_on_document = Geom::Scale(scale_x, scale_y) * Geom::Translate(shift_x, shift_y);
+    Geom::Affine t_on_document = Geom::Scale(scale) * Geom::Translate(shift_x, shift_y);
 
     // ctx matrix already includes item transformation. We must substract.
     Geom::Affine t_item =  item->i2doc_affine();
@@ -574,10 +567,9 @@ static void sp_item_invoke_render(SPItem const *item, CairoRenderContext *ctx, S
 bool CairoRenderer::_shouldRasterize(CairoRenderContext *ctx, SPItem const *item)
 {
     // rasterize filtered items as per user setting
-    // however, clipPaths ignore any filters, so do *not* rasterize
     // TODO: might apply to some degree to masks with filtered elements as well;
     //       we need to figure out where in the stack it would be safe to rasterize
-    if (ctx->getFilterToBitmap() && !item->isInClipPath()) {
+    if (ctx->getFilterToBitmap()) {
         if (auto const *clone = cast<SPUse>(item)) {
             return clone->anyInChain([](SPItem const *i) { return i && i->isFiltered(); });
         } else {
@@ -666,8 +658,9 @@ bool CairoRenderer::setupDocument(CairoRenderContext *ctx, SPDocument *doc, SPIt
         px_to_ctx_units = Inkscape::Util::Quantity::convert(1, "px", "pt");
     }
 
-    auto width = d.width() * px_to_ctx_units;
-    auto height = d.height() * px_to_ctx_units;
+    // PostScript pages are a whole number of points, rounded up: 1200.0000000000002 would become 1201.
+    auto width = Geom::decimal_round(d.width() * px_to_ctx_units, 6);
+    auto height = Geom::decimal_round(d.height() * px_to_ctx_units, 6);
 
     ctx->setMetadata(*doc);
 
@@ -763,68 +756,23 @@ CairoRenderer::applyClipPath(CairoRenderContext *ctx, SPClipPath const *cp)
     if (cp == nullptr)
         return;
 
-    CairoRenderContext::CairoRenderMode saved_mode = ctx->getRenderMode();
-    ctx->setRenderMode(CairoRenderContext::RENDER_MODE_CLIP);
-
-    // FIXME: the access to the first clippath view to obtain the bbox is completely bogus
-    Geom::Affine saved_ctm;
-    if (cp->clippath_units() == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && cp->get_last_bbox()) {
-        Geom::Rect clip_bbox = *cp->get_last_bbox();
-        Geom::Affine t(Geom::Scale(clip_bbox.dimensions()));
-        t[4] = clip_bbox.left();
-        t[5] = clip_bbox.top();
-        t *= ctx->getCurrentState()->transform;
-        saved_ctm = ctx->getTransform();
-        ctx->setTransform(t);
+    auto const *state = ctx->getCurrentState();
+    for (auto const &part : cp->getParts(state->item_box, state->item_transform)) {
+        ctx->addClipPath(part.path, part.evenodd);
     }
-
-    TRACE(("BEGIN clip\n"));
-    SPObject const *co = cp;
-    for (auto& child: co->children) {
-        SPItem const *item = cast<SPItem>(&child);
-        if (item) {
-            // combine transform of the item in clippath and the item using clippath:
-            Geom::Affine tempmat = item->transform * ctx->getCurrentState()->item_transform;
-
-            // render this item in clippath
-            ctx->pushState();
-            ctx->transform(tempmat);
-            ctx->setStateForItem(item);
-            _doRender(item, ctx);
-            ctx->popState();
-        }
-    }
-    TRACE(("END clip\n"));
-
-    // do clipping only if this was the first call to applyClipPath
-    if (ctx->getClipMode() == CairoRenderContext::CLIP_MODE_PATH
-        && saved_mode == CairoRenderContext::RENDER_MODE_NORMAL)
-        cairo_clip(ctx->_cr);
-
-    if (cp->clippath_units() == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX)
-        ctx->setTransform(saved_ctm);
-
-    ctx->setRenderMode(saved_mode);
 }
 
 // Apply an SVG mask
 void
-CairoRenderer::applyMask(CairoRenderContext *ctx, SPMask const *mask)
+CairoRenderer::applyMask(CairoRenderContext *ctx, SPMask const *mask, Geom::OptRect const &box)
 {
     g_assert( ctx != nullptr && ctx->_is_valid );
 
     if (mask == nullptr)
         return;
 
-    // FIXME: the access to the first mask view to obtain the bbox is completely bogus
-    // TODO: should the bbox be transformed if maskUnits != userSpaceOnUse ?
-    if (mask->mask_content_units() == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && mask->get_last_bbox()) {
-        Geom::Rect mask_bbox = *mask->get_last_bbox();
-        Geom::Affine t(Geom::Scale(mask_bbox.dimensions()));
-        t[4] = mask_bbox.left();
-        t[5] = mask_bbox.top();
-        t *= ctx->getCurrentState()->transform;
-        ctx->setTransform(t);
+    if (mask->mask_content_units() == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && box) {
+        ctx->transform(Geom::Scale(box->dimensions()) * Geom::Translate(box->min()));
     }
 
     // Clip mask contents... but...

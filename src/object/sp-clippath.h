@@ -17,6 +17,7 @@
  */
 
 #include <vector>
+#include <2geom/pathvector.h>
 #include <2geom/rect.h>
 
 #include "object-view.h"
@@ -39,9 +40,6 @@ public:
 
     bool clippath_units() const { return clipPathUnits; }
 
-    // Fixme: Hack used by cairo-renderer.
-    Geom::OptRect get_last_bbox() const { return views.back().bbox; }
-
     static char const *create(std::vector<Inkscape::XML::Node*> &reprs, SPDocument *document);
 
     Inkscape::DrawingItem *show(Inkscape::Drawing &drawing, unsigned key, Geom::OptRect const &bbox);
@@ -50,8 +48,26 @@ public:
 
     Geom::OptRect geometricBounds(Geom::Affine const &transform) const;
     Geom::OptRect visualBounds(Geom::Affine const &transform) const;
-    Geom::PathVector getPathVector(Geom::Affine const &transform) const;
-    SPText const *getTextObject() const;
+
+    /// One outline that a clip lets things show through.
+    struct Part
+    {
+        Geom::PathVector path;
+        bool evenodd = false;
+        SPItem const *text = nullptr; ///< The type that `path` is the outline of, where it stands as it is.
+    };
+
+    /**
+     * What this clip lets through, as outlines to apply one after another: what shows is inside all of
+     * them. There is always one at least, and an empty one lets nothing through.
+     *
+     * @arg bbox - The clipped object's geometric box, for a clip measured in it.
+     * @arg transform - From the clipped object's coordinates to those the outlines are wanted in.
+     */
+    std::vector<Part> getParts(Geom::OptRect const &bbox, Geom::Affine const &transform = Geom::identity()) const;
+
+    /// The same as one path, to be filled with the nonzero rule.
+    Geom::PathVector getPathVector(Geom::OptRect const &bbox, Geom::Affine const &transform = Geom::identity()) const;
     void transform_multiply(Geom::Affine postmul, bool set = true);
     void removeTransformsRecursively(SPObject const *root);
 

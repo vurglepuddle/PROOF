@@ -114,23 +114,9 @@ SPClipPath *SPItem::getClipObject() const
 std::optional<Geom::PathVector> SPItem::getClipPathVector() const
 {
     if (auto clip = getClipObject()) {
-        return clip->getPathVector(Geom::identity());
+        return clip->getPathVector(geometricBounds());
     }
     return {};
-}
-
-/**
- * Return the text object, IF and only if this item is clipped
- * by a single SPText object.
- *
- * @return The text object, or nulptr if no clip or not a text clip.
- */
-SPText const *SPItem::getClipTextObject() const
-{
-    if (auto clip = getClipObject()) {
-        return clip->getTextObject();
-    }
-    return nullptr;
 }
 
 /**
@@ -163,7 +149,7 @@ std::optional<Geom::PathVector> SPItem::getClipPathVector(SPItem const *root) co
 
         // Combine with clip of ancestor.
         if (auto clip = anc_item->getClipObject()) {
-            intersection = intersect_clips(std::move(intersection), clip->getPathVector(cumulative_transform));
+            intersection = intersect_clips(std::move(intersection), clip->getPathVector(anc_item->geometricBounds(), cumulative_transform));
         }
 
         if (anc == root) {
@@ -1253,14 +1239,6 @@ bool SPItem::isFiltered() const {
 SPObject* SPItem::isInMask() const {
     SPObject* parent = this->parent;
     while (parent && !is<SPMask>(parent)) {
-        parent = parent->parent;
-    }
-    return parent;
-}
-
-SPObject* SPItem::isInClipPath() const {
-    SPObject* parent = this->parent;
-    while (parent && !is<SPClipPath>(parent)) {
         parent = parent->parent;
     }
     return parent;

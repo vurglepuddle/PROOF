@@ -33,6 +33,7 @@
 #include "object/sp-use.h"
 #include "object/uri.h"
 #include "style.h"
+#include "text-editing.h"
 #include "util/scope_exit.h"
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
@@ -164,6 +165,14 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     // Directly painted shapes, images and text must honour visibility just as
     // item_to_transparency_group does. Hidden native objects remain editable.
     if (item->isHidden()) return;
+    auto const rasterize = should_rasterize(*item);
+    std::vector<SPClipPath::Part> clips;
+    if (auto clip = item->getClipObject()) {
+        // A picture of the item is placed without entering the item's own coordinates.
+        clips = clip->getParts(item->geometricBounds(), rasterize ? tr : Geom::identity());
+        // Nothing shows through a clip with nothing in it. An empty path would not clip at all.
+        if (std::ranges::any_of(clips, [](auto const &part) { return part.path.empty(); })) return;
+    }
     // Mask, marker and pattern definitions can enter outside the page tree.
     if (is<SPShape>(item) && !_doc._path_inks.contains(item) && (item->cloned || item->getAttribute("proof:overprint"))) {
         auto flags = Ink::PaintResolver::instance_overprint(*item);
@@ -187,7 +196,6 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     // span inherits the text's dash array, which CapyPDF cannot clear.
     if (per_span) style_map.erase(SPAttr::STROKE_DASHARRAY);
     auto style_scope = _doc.paint_memory().remember(style_map);
-    auto rasterize = should_rasterize(*item);
 
     bool isolate = tr != Geom::identity() || !style_map.empty() || true; // has_pattern || has_opacity etc etc
     if (isolate) {
@@ -204,26 +212,13 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
                             is<SPShape>(item) ? item->geometricBounds() : Geom::OptRect{});
         }
 
-        // This text is not affected by the get_text_enabled option.
-        if (auto text_clip = item->getClipTextObject()) {
-            clip_text_layout(text_clip->layout);
-        } else {
-            // The clip geometry owns clip-rule, independently of the clipped artwork.
-            // A single path (including a compound path) retains its winding rule.
-            // Multiple clip objects still use getClipPathVector's merged geometry.
-            SPItem const *geometry = nullptr;
-            if (auto clip = item->getClipObject()) {
-                for (auto const &child : clip->children) {
-                    if (auto shape = cast<SPItem>(&child)) {
-                        if (geometry) {
-                            geometry = nullptr;
-                            break;
-                        }
-                        geometry = shape;
-                    }
-                }
+        for (auto const &clip : clips) {
+            if (clip.text) {
+                // This text is not affected by the get_text_enabled option.
+                clip_text_layout(*te_get_layout(clip.text));
+            } else {
+                set_clip_path(clip.path, clip.evenodd);
             }
-            set_clip_path(item->getClipPathVector(), geometry ? geometry->style : nullptr);
         }
     }
 
@@ -290,7 +285,8 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                 auto mask = child_item->getMaskObject();
                 // If the item needs to be rasterized, that process will handle masking for us, no need to do it ourselves
                 if (mask && !should_rasterize(*child_item)) {
-                    mask_id = _doc.mask_to_transparency_group(mask, child_item->transform);
+                    mask_id = _doc.mask_to_transparency_group(*child_item);
+                    if (!mask_id) return; // Nothing shows through an empty mask.
                 }
 
                 // Find out if this object is a source for a clone
@@ -477,18 +473,15 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
 /**
  * Apply the clip path to the existing context.
  */
-void DrawContext::set_clip_path(std::optional<Geom::PathVector> clip, SPStyle *style)
+void DrawContext::set_clip_path(Geom::PathVector const &clip, bool evenodd)
 {
-    if (clip) {
-        set_shape_pathvector(*clip);
-        // Default to NONZERO when style is nullptr.
-        if (style && style->clip_rule.computed == SP_WIND_RULE_EVENODD) {
-            _ctx.cmd_Wstar();
-        } else {
-            _ctx.cmd_W();
-        }
-        _ctx.cmd_n();
+    set_shape_pathvector(clip);
+    if (evenodd) {
+        _ctx.cmd_Wstar();
+    } else {
+        _ctx.cmd_W();
     }
+    _ctx.cmd_n();
 }
 
 /**
