@@ -20,6 +20,7 @@
 #include "actions/actions-undo-document.h"
 #include "display/control/canvas-item-group.h"
 #include "display/control/canvas-item-bpath.h"
+#include "object/even-stroke.h"
 #include "object/object-set.h"
 #include "object/sp-image.h"
 #include "object/sp-use.h"
@@ -312,7 +313,15 @@ std::vector<SPObject *> BooleanBuilder::shape_commit(bool all, bool replace)
                 if (is<SPUse>(item)) repr->setAttribute(key, item->getAttribute(key));
             }
         } else {
-            copy_print_settings(repr, item ? *item : *root);
+            auto const &shown = item ? *item : *root;
+            copy_print_settings(repr, shown);
+            // Its stroke, gradients and patterns are made for its own coordinates, so keep those.
+            auto const frame = i2anc_affine(&shown, parent);
+            if (!frame.isIdentity() && !frame.isSingular()) {
+                repr->setAttribute("d", sp_svg_write_path(subitem->get_pathv() * parent->dt2i_affine() * frame.inverse()));
+                repr->setAttribute("transform", sp_svg_transform_write(frame));
+            }
+            scale_stroke(repr, *style, stroke_scale(&shown));
         }
 
         parent->getRepr()->addChild(repr, root->getRepr());

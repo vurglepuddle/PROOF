@@ -15,6 +15,7 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <cmath>
 #include <ranges>
 #include <string>
 #include <glibmm/i18n.h>
@@ -43,6 +44,7 @@
 
 #include "ui/icon-names.h"
 
+#include "svg/stringstream.h"
 #include "svg/svg.h"
 
 #include "xml/attribute-record.h"
@@ -875,6 +877,22 @@ void Inkscape::copy_print_settings(Inkscape::XML::Node *path, SPItem const &item
     } else { // Not ours to interpret. The exports name it.
         for (auto key : {"proof:overprint", "proof:overprint-mode"}) path->setAttribute(key, owner->getAttribute(key));
     }
+}
+
+void Inkscape::scale_stroke(XML::Node *path, SPStyle const &shown, double by)
+{
+    if (std::abs(by - 1) < 1e-10 || shown.stroke.isNone() || shown.stroke_extensions.hairline ||
+        shown.vector_effect.stroke) return;
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property_double(css, "stroke-width", shown.stroke_width.computed * by);
+    if (auto &dashes = shown.stroke_dasharray.values; !dashes.empty()) {
+        SVGOStringStream list;
+        for (auto const &dash : dashes) list << dash.computed * by << ' ';
+        sp_repr_css_set_property(css, "stroke-dasharray", list.str().c_str());
+        sp_repr_css_set_property_double(css, "stroke-dashoffset", shown.stroke_dashoffset.computed * by);
+    }
+    sp_repr_css_change(path, css, "style");
+    sp_repr_css_attr_unref(css);
 }
 
 void Inkscape::copy_paint_attributes(Inkscape::XML::Node *path, Inkscape::XML::Node const *src)

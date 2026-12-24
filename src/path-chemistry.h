@@ -21,6 +21,7 @@ class SPDocument;
 class SPItem;
 class SPObject;
 
+class SPStyle;
 namespace Inkscape {
 class Selection;
 class ObjectSet;
@@ -36,6 +37,8 @@ SPObject *paint_owner(SPItem const &item);
 // PROOF: what a new path needs, besides the style, to print as the object did:
 // its overprint and its even stroke.
 void copy_print_settings(XML::Node *path, SPItem const &item);
+/// Write the stroke of "shown" onto a path in other coordinates: widths and dashes times "by".
+void scale_stroke(XML::Node *path, SPStyle const &shown, double by);
 // Paint in attributes instead of the style, as other programs write it.
 void copy_paint_attributes(XML::Node *path, XML::Node const *src);
 } // namespace Inkscape
