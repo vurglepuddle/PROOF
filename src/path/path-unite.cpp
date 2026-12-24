@@ -592,11 +592,11 @@ void done(SPDocument *doc, PathCommand command)
         case PathCommand::MinusFront: DocumentUndo::done(doc, RC_("Undo", "Difference"), INKSCAPE_ICON("path-difference")); break;
         case PathCommand::Intersect: DocumentUndo::done(doc, RC_("Undo", "Intersection"), INKSCAPE_ICON("path-intersection")); break;
         case PathCommand::Exclude: DocumentUndo::done(doc, RC_("Undo", "Exclusion"), INKSCAPE_ICON("path-exclusion")); break;
-        case PathCommand::MinusBack: DocumentUndo::done(doc, RC_("Undo", "Minus Back"), INKSCAPE_ICON("path-difference")); break;
-        case PathCommand::Divide: DocumentUndo::done(doc, RC_("Undo", "Divide"), INKSCAPE_ICON("path-fracture")); break;
-        case PathCommand::Trim: DocumentUndo::done(doc, RC_("Undo", "Trim"), INKSCAPE_ICON("path-flatten")); break;
-        case PathCommand::Merge: DocumentUndo::done(doc, RC_("Undo", "Merge"), INKSCAPE_ICON("path-flatten")); break;
-        case PathCommand::Crop: DocumentUndo::done(doc, RC_("Undo", "Crop"), INKSCAPE_ICON("path-intersection")); break;
+        case PathCommand::MinusBack: DocumentUndo::done(doc, RC_("Undo", "Minus Back"), INKSCAPE_ICON("path-minus-back")); break;
+        case PathCommand::Divide: DocumentUndo::done(doc, RC_("Undo", "Divide"), INKSCAPE_ICON("path-divide")); break;
+        case PathCommand::Trim: DocumentUndo::done(doc, RC_("Undo", "Trim"), INKSCAPE_ICON("path-trim")); break;
+        case PathCommand::Merge: DocumentUndo::done(doc, RC_("Undo", "Merge"), INKSCAPE_ICON("path-merge")); break;
+        case PathCommand::Crop: DocumentUndo::done(doc, RC_("Undo", "Crop"), INKSCAPE_ICON("path-crop")); break;
     }
 }
 

@@ -1,10 +1,24 @@
-# Union, Difference, Intersection and Exclusion
+# The Pathfinder commands
 
-These four commands keep the original curves, check the outline they save and
-undo in one step. Union comes first. [Difference](#difference),
-[Intersection](#intersection) and [Exclusion](#exclusion) follow, and what they
-have in common is in
-[What goes into the outline?](#what-goes-into-the-outline)
+**Path › Pathfinder** holds nine commands, named and ordered as in Illustrator:
+
+| Command | What you get |
+|---|---|
+| [Unite](#union) | One shape. The front paint wins. Also **Path › Union** |
+| [Minus Front](#difference) | The back shape, less everything in front. Also **Path › Difference** |
+| [Intersect](#intersection) | The area that all the shapes share. Also **Path › Intersection** |
+| [Exclude](#exclusion) | A hole wherever two shapes overlap. Also **Path › Exclusion** |
+| [Divide](#divide) | One path for each area you can see |
+| [Trim](#trim) | What is hidden behind other shapes is gone, and so are strokes |
+| [Merge](#merge) | As Trim, and neighbours that print alike become one shape |
+| [Crop](#crop) | What lies inside the front shape, without strokes |
+| [Minus Back](#minus-back) | The front shape, less everything behind it |
+
+They keep the original curves, check the outline they save and undo in one step.
+What they have in common is in
+[What goes into the outline?](#what-goes-into-the-outline) Illustrator's tenth
+command, Outline, isn't here yet: it makes lines with no width, which PROOF would
+not show.
 
 ## Union
 
@@ -63,6 +77,55 @@ Choose **Path › Exclusion** to cut a hole wherever two shapes overlap. With mo
 shapes, an area stays if an odd number of them covers it. The front shape's
 paint, name and place win. Separate parts come back as one group.
 
+## Minus Back
+
+Choose **Path › Pathfinder › Minus Back** to cut everything behind out of the
+shape in front. It is Difference seen from the other side: the front shape keeps
+its paint, stroke, opacity, name and place, and the others go.
+
+## Divide
+
+Choose **Path › Pathfinder › Divide** to cut the shapes along each other's edges.
+Every area becomes a path of its own, with the paint you see there, and strokes
+stay. The picture doesn't change apart from hairline seams and the strokes that
+now run along the new edges.
+
+An open line without a fill cuts the areas it crosses, then goes. Where the shape
+in front has no fill, the area keeps the fill and stroke of the shape behind.
+
+## Trim
+
+Choose **Path › Pathfinder › Trim** to remove whatever is hidden behind another
+shape. All strokes go, as in Illustrator, and so do shapes without a fill.
+
+## Merge
+
+Merge does what Trim does, then joins neighbours that print alike into one shape.
+They need the same fill colour, opacity, blend mode and overprint; `red` and
+`#ff0000` count as the same. Gradients and patterns are never joined.
+
+## Crop
+
+Choose **Path › Pathfinder › Crop** to keep only what lies inside the shape in
+front. That shape goes, and so do all strokes.
+
+## What the last four have in common
+
+The new paths come back as one group, in the front shape's place and layer. If
+there is only one, it stays by itself. The largest piece of each shape keeps that
+shape's name, and its clones follow that piece.
+
+**Shapes you can see through** need one more piece. If the shape in front has
+opacity, a blend mode, overprint, a pattern or a gradient that fades, the area
+where it covers another shape comes back twice: once in each paint, one above the
+other. This keeps the colours as they were, on screen and in print.
+
+A gradient stays where it was on the page. It doesn't start again in every piece.
+
+PROOF differs from Illustrator in three ways here. It leaves no paths without
+paint behind (Illustrator does for holes and after Crop), type takes part as
+outlines, and a gradient without transparency counts as solid.
+
 ## Groups
 
 A selected group is taken apart, as in Illustrator, and each shape in it counts
@@ -105,4 +168,12 @@ fail or take more than about four seconds. The message names the object
 and explains why. The older method can move curves slightly. It uses the
 underlying paths, so check clipped and filtered artwork before printing.
 
-If neither method can finish, the selection and drawing stay as they were.
+Divide, Trim, Merge and Crop have no older method behind them. They stop and say
+why when a shape or its group has a clip, a mask or a filter, when a group has an
+opacity or blend mode of its own, for pictures and for type in several colours,
+and for a pattern or mesh that is sized to its shape, because it would shrink to
+each piece. Shapes from different layers also stop them if one of those layers has
+an opacity or blend mode of its own. For Divide and Trim the message suggests
+Fracture or Flatten where those can still help.
+
+If a command can't finish, the selection and drawing stay as they were.
