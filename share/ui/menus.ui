@@ -1011,6 +1011,69 @@
         </item>
       </section>
       <section>
+        <submenu id="pathfinder">
+          <attribute name="label" translatable="yes">Path_finder</attribute>
+          <section>
+            <item>
+              <attribute name="label" translatable="yes">_Unite</attribute>
+              <attribute name="action">app.path-union</attribute>
+              <attribute name="icon">path-union</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">Minus _Front</attribute>
+              <attribute name="action">app.path-difference</attribute>
+              <attribute name="icon">path-difference</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">_Intersect</attribute>
+              <attribute name="action">app.path-intersection</attribute>
+              <attribute name="icon">path-intersection</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">E_xclude</attribute>
+              <attribute name="action">app.path-exclusion</attribute>
+              <attribute name="icon">path-exclusion</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+          </section>
+          <section>
+            <item>
+              <attribute name="label" translatable="yes">_Divide</attribute>
+              <attribute name="action">app.path-divide</attribute>
+              <attribute name="icon">path-divide</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">_Trim</attribute>
+              <attribute name="action">app.path-trim</attribute>
+              <attribute name="icon">path-trim</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">_Merge</attribute>
+              <attribute name="action">app.path-merge</attribute>
+              <attribute name="icon">path-merge</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">_Crop</attribute>
+              <attribute name="action">app.path-crop</attribute>
+              <attribute name="icon">path-crop</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">Minus _Back</attribute>
+              <attribute name="action">app.path-minus-back</attribute>
+              <attribute name="icon">path-minus-back</attribute>
+              <attribute name="use-icon">True</attribute>
+            </item>
+          </section>
+        </submenu>
+      </section>
+      <section>
         <item>
           <attribute name="label" translatable="yes">_Union</attribute>
           <attribute name="action">app.path-union</attribute>

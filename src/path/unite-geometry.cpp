@@ -69,6 +69,21 @@ GK::Node guess(GK::Subpath const &path, size_t j)
     return Geom::are_near(Geom::unit_vector(before), Geom::unit_vector(after), 1e-4) ? GK::Node::Smooth : GK::Node::Corner;
 }
 
+bool read(Geom::PathVector const &lines, GK::Operand &op)
+{
+    op.cutter = true;
+    for (auto const &path : lines) {
+        GK::Subpath p{path.initialPoint(), {}, false, {}};
+        for (size_t i = 0; i < path.size_open(); ++i) {
+            auto c = command(path[i]);
+            if (!c) return false;
+            p.commands.push_back(*c);
+        }
+        op.paths.push_back(std::move(p));
+    }
+    return true;
+}
+
 bool read(Leaf const &leaf, GK::Operand &op)
 {
     if (leaf.ellipse) {
@@ -207,6 +222,27 @@ std::string spell(std::vector<GK::Subpath> &paths, int precision)
         d += 'Z';
     }
     return d;
+}
+
+std::vector<GK::Subpath> moved(std::vector<GK::Subpath> paths, Geom::Affine const &m)
+{
+    for (auto &p : paths) {
+        auto from = p.start;
+        for (auto &c : p.commands) {
+            auto to = c.end;
+            if (auto b = std::get_if<Handles>(&c.controls)) for (auto &h : *b) h *= m;
+            if (auto q = std::get_if<Point>(&c.controls)) *q *= m;
+            if (auto r = std::get_if<GK::ArcTo>(&c.controls)) {
+                Geom::EllipticalArc arc(from, r->rx, r->ry, Geom::rad_from_deg(r->degrees), r->large_arc, r->sweep, to);
+                arc *= m;
+                *r = {arc.ray(Geom::X), arc.ray(Geom::Y), Geom::deg_from_rad(arc.rotationAngle()), arc.largeArc(), arc.sweep()};
+            }
+            from = to;
+            c.end = to * m;
+        }
+        p.start *= m;
+    }
+    return paths;
 }
 
 bool parsed(std::string const &d, std::vector<GK::Subpath> const &paths)
@@ -368,51 +404,43 @@ std::vector<Piece> separate(GK::InputSet const &in, GK::Shape const &shape,
     return pieces;
 }
 
-bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const> const &input,
-             GK::Tolerances t, GK::CancelToken const &token)
+// A boundary in the coordinates of one shape, written and read back. "sigma" is the
+// size on the page of a unit of the plan's own coordinates, in micrometres.
+std::optional<std::string> written(Plan const &plan, UniteReport &report, GK::Shape const &shape,
+                                   std::vector<GK::Subpath> const &paths, size_t leaf, double sigma,
+                                   double allowance, GK::Work &work, GK::CancelToken const &token)
 {
-    auto reject = [&](GK::Diagnostics const &d) {
-        report.detail = d.stage + " " + d.predicate;
-        plan.source = d.involved.empty() ? input->operands.front().tag : d.involved.front().tag;
-        return false;
-    };
-    auto start = Clock::now();
-    auto map = GK::build_arrangement(input, t, {}, token);
-    report.map_ms += ms(start);
-    if (!map.result) return reject(map.diagnostics);
-    start = Clock::now();
-    constexpr GK::PathfinderOp ops[] = {GK::PathfinderOp::Unite, GK::PathfinderOp::MinusFront,
-                                        GK::PathfinderOp::Intersect, GK::PathfinderOp::Exclude,
-                                        GK::PathfinderOp::MinusBack};
-    auto const op = ops[size_t(plan.command)];
-    auto answer = GK::pathfinder(*map.result.value, op, {}, t, {}, token);
-    report.extract_ms += ms(start);
-    if (answer.result && answer.result.value->shapes.empty()) {
-        report.detail.clear();
-        plan.empty = true;
-        return true;
+    auto &home = plan.leaves[plan.owner()].page, &page = plan.leaves[leaf].page;
+    bool const same = home == page;
+    Geom::Affine there;
+    auto intent = paths;
+    if (!same) {
+        GK::Operand op;
+        op.paths = paths;
+        op.to_kernel = there = home * page.inverse();
+        if (!frame_agrees(op, page, home)) {
+            report.detail = "coordinates of another shape";
+            return {};
+        }
+        intent = moved(paths, there);
+        auto m = page * home.inverse();
+        sigma *= .5000001 * (std::hypot(m[0]+m[3], m[1]-m[2]) + std::hypot(m[0]-m[3], m[1]+m[2]));
     }
-    if (!answer.result || answer.result.value->shapes.size() != 1) return reject(answer.diagnostics);
-    report.epsilon = answer.diagnostics.used_eps;
-    start = Clock::now();
-    auto &shape = answer.result.value->shapes.front();
-    auto paths = boundary(shape);
-    GK::Work work({}, token);
-    auto sigma = answer.diagnostics.sigma;
     for (int precision : {std::clamp(Util::get_default_numeric_precision(), 1, 16), 17}) {
         if (token.cancelled()) break;
-        auto rounded = paths;
+        auto rounded = intent;
         auto d = spell(rounded, precision);
         // Prefer a longer spelling over rounding an intact source command
         // of the object that gives the paint, including a reversed cubic.
-        if (precision < 17) {
+        if (precision < 17 && same) {
             bool moved = false;
             for (size_t i = 0; i < paths.size(); ++i) {
                 auto &contour = shape.contours[i];
                 for (size_t j = 0; j < paths[i].commands.size(); ++j) {
                     auto &ref = contour.sources[contour.source_begin[contour.span_begin[j]]];
-                    if (ref.tag != plan.owner() || ref.t0 != 0 || ref.t1 != 1) continue;
-                    auto &a = paths[i].commands[j], &b = rounded[i].commands[j];
+                    if (ref.tag != leaf || ref.t0 != 0 || ref.t1 != 1) continue;
+                    auto &a = paths[i].commands[j];
+                    auto &b = rounded[i].commands[j];
                     moved |= a.end != b.end || (!j && paths[i].start != rounded[i].start);
                     if (auto h = std::get_if<Handles>(&a.controls)) moved |= *h != std::get<Handles>(b.controls);
                     if (auto q = std::get_if<Point>(&a.controls)) moved |= *q != std::get<Point>(b.controls);
@@ -428,18 +456,87 @@ bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const
             report.detail = "SVG parser changed the commands";
             continue;
         }
-        auto check = GK::check_written(paths, rounded, report.epsilon, GK::down(t.serialization / sigma), work);
+        auto check = GK::check_written(paths, rounded, report.epsilon, GK::down(allowance / sigma), work, there);
         if (check) {
             report.detail.clear();
-            plan.pieces = separate(*input, shape, paths, d);
-            report.writing = *check.value * sigma;
-            report.verify_ms += ms(start);
-            return true;
+            report.writing = std::max(report.writing, *check.value * sigma);
+            return d;
         }
         report.detail = check.detail;
     }
+    return {};
+}
+
+bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const> const &input,
+             GK::Tolerances t, GK::CancelToken const &token)
+{
+    auto reject = [&](GK::Diagnostics const &d) {
+        report.detail = d.stage + " " + d.predicate;
+        plan.source = d.involved.empty() ? input->operands.front().tag : d.involved.front().tag;
+        return false;
+    };
+    auto start = Clock::now();
+    auto map = GK::build_arrangement(input, t, {}, token);
+    report.map_ms += ms(start);
+    if (!map.result) return reject(map.diagnostics);
+    start = Clock::now();
+    constexpr GK::PathfinderOp ops[] = {GK::PathfinderOp::Unite, GK::PathfinderOp::MinusFront,
+                                        GK::PathfinderOp::Intersect, GK::PathfinderOp::Exclude,
+                                        GK::PathfinderOp::MinusBack, GK::PathfinderOp::Divide,
+                                        GK::PathfinderOp::Trim, GK::PathfinderOp::Merge, GK::PathfinderOp::Crop};
+    auto const op = ops[size_t(plan.command)];
+    GK::PathfinderOptions options;
+    if (plan.several()) {
+        for (auto &operand : input->operands) {
+            auto &leaf = plan.leaves[operand.tag];
+            options.has_fill.push_back(leaf.filled && !operand.cutter);
+            options.see_through.push_back(leaf.see_through);
+            options.paint_class.push_back(leaf.paint);
+        }
+        options.drop_unpainted = plan.command != PathCommand::Divide;
+    }
+    auto answer = GK::pathfinder(*map.result.value, op, options, t, {}, token);
+    report.extract_ms += ms(start);
+    if (answer.result && answer.result.value->shapes.empty()) {
+        report.detail.clear();
+        plan.empty = true;
+        return true;
+    }
+    if (!answer.result || (!plan.several() && answer.result.value->shapes.size() != 1)) return reject(answer.diagnostics);
+    report.epsilon = answer.diagnostics.used_eps;
+    start = Clock::now();
+    GK::Work work({}, token);
+    std::vector<Piece> pieces;
+    report.writing = 0;
+    for (auto &shape : answer.result.value->shapes) {
+        auto paths = boundary(shape);
+        // An area without any fill shows a stroke at most: the one at the back, as in Illustrator.
+        std::vector<size_t> shown;
+        if (!plan.several()) {
+            shown.push_back(plan.owner());
+        } else if (shape.visible.empty()) {
+            shown.push_back(input->operands[shape.covering.front()].tag);
+        } else {
+            for (auto operand : shape.visible) shown.push_back(input->operands[operand].tag);
+        }
+        for (auto leaf : shown) {
+            auto d = written(plan, report, shape, paths, leaf, answer.diagnostics.sigma, t.serialization, work, token);
+            if (!d) {
+                report.verify_ms += ms(start);
+                plan.source = leaf;
+                return false;
+            }
+            for (auto &piece : separate(*input, shape, paths, *d)) {
+                piece.leaf = leaf;
+                // Painted twice, an area has its stroke once, underneath.
+                piece.stroked = !plan.several() || (plan.command == PathCommand::Divide && leaf == shown.front());
+                pieces.push_back(std::move(piece));
+            }
+        }
+    }
+    plan.pieces = std::move(pieces);
     report.verify_ms += ms(start);
-    return false;
+    return true;
 }
 }
 
@@ -459,20 +556,22 @@ void exact(Plan &plan, UniteReport &report, Clock::time_point until, bool accoun
     in->output_scale = GK::up(*scale.value * GK::up(96. / 25400.));
     for (size_t i = 0; i < plan.leaves.size(); ++i) {
         auto &leaf = plan.leaves[i];
-        if (leaf.paths.empty()) continue;
-        GK::Operand op;
-        op.tag = i;
-        op.rule = leaf.evenodd ? GK::FillRule::EvenOdd : GK::FillRule::NonZero;
-        if (leaf.page != frame) op.to_kernel = leaf.page * frame.inverse();
-        if (!read(leaf, op)) {
-            plan.older(i, _("has a curve that needs conversion"));
-            return;
+        for (bool line : {false, true}) {
+            if (line ? leaf.lines.empty() : leaf.paths.empty()) continue;
+            GK::Operand op;
+            op.tag = i;
+            op.rule = leaf.evenodd ? GK::FillRule::EvenOdd : GK::FillRule::NonZero;
+            if (leaf.page != frame) op.to_kernel = leaf.page * frame.inverse();
+            if (!(line ? read(leaf.lines, op) : read(leaf, op))) {
+                plan.older(i, _("has a curve that needs conversion"));
+                return;
+            }
+            if (!frame_agrees(op, frame, leaf.page)) {
+                plan.older(i, _("has a transform too uneven to preserve exactly"));
+                return;
+            }
+            in->operands.push_back(std::move(op));
         }
-        if (!frame_agrees(op, frame, leaf.page)) {
-            plan.older(i, _("has a transform too uneven to preserve exactly"));
-            return;
-        }
-        in->operands.push_back(std::move(op));
     }
     if (in->operands.empty()) return;
     plan.source = in->operands.front().tag;
@@ -601,11 +700,26 @@ bool older(Plan &plan)
     } else {
         for (auto &part : parts) plan.pieces.push_back({sp_svg_write_path(part), {}});
     }
+    for (auto &piece : plan.pieces) piece.leaf = plan.owner();
     return true;
 }
 
 void named_last(Plan &plan)
 {
+    if (plan.several()) {
+        auto area = [](Piece const &piece) {
+            auto box = sp_svg_read_pathv(piece.data.c_str()).boundsExact();
+            return box ? box->area() : 0;
+        };
+        std::ranges::stable_sort(plan.pieces, {}, &Piece::leaf);
+        for (auto first = plan.pieces.begin(); first != plan.pieces.end();) {
+            auto last = std::find_if(first, plan.pieces.end(), [&](auto &p) { return p.leaf != first->leaf; });
+            auto it = std::ranges::max_element(first, last, {}, area);
+            std::rotate(it, it + 1, last);
+            first = last;
+        }
+        return;
+    }
     auto &front = plan.leaves.back().paths;
     bool const united = plan.command == PathCommand::Unite || plan.command == PathCommand::Exclude;
     if (plan.pieces.size() < 2 || (united && front.empty())) return;

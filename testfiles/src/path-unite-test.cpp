@@ -5,6 +5,8 @@
 #include "document-undo.h"
 #include "object/object-set.h"
 #include "object/sp-item-group.h"
+#include "object/sp-linear-gradient.h"
+#include "object/sp-paint-server.h"
 #include "object/sp-path.h"
 #include "object/sp-use.h"
 #include "object/stroke-measure.h"
@@ -872,6 +874,342 @@ TEST_F(CommandTest, OlderMethodGivesTheSameShapes)
         EXPECT_FALSE(r.changed);
         EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("b") && doc->getObjectById("c"));
     }
+}
+
+// Divide, Trim, Merge and Crop, on the drawings measured in Illustrator (brief: 01-pathfinder-measurements).
+struct PiecesTest : CommandTest {
+    // What a point shows, from the back: r, g, b, - for no fill, and + after a piece that has a stroke.
+    std::string at(double x, double y) {
+        std::string seen;
+        for (auto path : pieces()) {
+            if (!(*path->curve() * path->i2doc_affine()).winding(Geom::Point(x, y))) continue;
+            seen += fill(path);
+            if (!path->style->stroke.isNone()) seen += "+";
+        }
+        return seen;
+    }
+    static char fill(SPItem *item) {
+        auto &fill = item->style->fill;
+        if (fill.isNone()) return '-';
+        if (fill.isPaintserver()) return '%';
+        auto colour = fill.getColor().toRGBA();
+        return colour == 0xff0000ff ? 'r' : colour == 0x00ff00ff ? 'g' : colour == 0x0000ffff ? 'b' : colour == 0x000000ff ? 'k' : '?';
+    }
+    // From the back, the pieces that carry on an object's name.
+    std::string names() {
+        std::string result;
+        for (auto path : pieces()) {
+            auto id = std::string(path->getId());
+            if (id.size() == 1) result += id;
+        }
+        return result;
+    }
+    std::vector<SPPath *> cut(PathCommand which, std::string const &body, std::vector<std::string> ids = {"a", "b"}) {
+        command = which;
+        open(body, ids);
+        auto r = run();
+        EXPECT_TRUE(r.changed) << r.message << r.detail;
+        EXPECT_FALSE(r.legacy);
+        EXPECT_LT(r.writing, .11);
+        return pieces();
+    }
+    void refuse(PathCommand which, std::string const &body, std::string const &why, std::vector<std::string> ids = {"a", "b"}) {
+        command = which;
+        open(body, ids);
+        refuses(why);
+    }
+    static std::string square(char const *id, int x, std::string const &look, int size = 60) {
+        return "<rect id='" + std::string(id) + "' x='" + std::to_string(x) + "' y='" + std::to_string(x) + "' width='" +
+               std::to_string(size) + "' height='" + std::to_string(size) + "' style='" + look + "'/>";
+    }
+};
+auto const Divide = PathCommand::Divide, Trim = PathCommand::Trim, Merge = PathCommand::Merge, Crop = PathCommand::Crop;
+std::string const penned = "fill:red;stroke:#000;stroke-width:2", thick = "stroke:lime;stroke-width:5";
+
+TEST_F(PiecesTest, DivideGivesEachAreaThePaintOnTop)
+{
+    auto const body = "<rect id='under' width='9' height='9'/>" + square("a", 0, penned) + "<rect id='between' width='9' height='9'/>" +
+                      square("b", 30, "fill:blue;" + thick) + "<rect id='above' width='9' height='9'/>";
+    auto out = cut(Divide, body, {"b", "a"});
+    EXPECT_EQ(out.size(), 3);
+    EXPECT_EQ(at(10, 40) + at(40, 40) + at(80, 80), "r+b+b+");
+    EXPECT_EQ(names(), "ab");
+    EXPECT_EQ(out.back()->getId(), std::string("b"));
+    EXPECT_EQ((*out.back()->curve())[0].size(), 6); // the larger one
+    auto group = sel->single();
+    ASSERT_TRUE(is<SPGroup>(group));
+    EXPECT_EQ(doc->getObjectById("under")->getNext(), doc->getObjectById("between"));
+    EXPECT_EQ(doc->getObjectById("between")->getNext(), group);
+    EXPECT_EQ(group->getNext(), doc->getObjectById("above"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("a")) || is<SPPath>(doc->getObjectById("b")));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_TRUE(is<SPPath>(doc->getObjectById("b")));
+    // The front lets the back through: the overlap is there twice, and its stroke only below.
+    for (auto look : {"opacity:.6", "fill-opacity:.6", "mix-blend-mode:multiply"}) {
+        EXPECT_EQ(cut(Divide, square("a", 0, penned) + square("b", 30, "fill:blue;" + thick + ";" + look)).size(), 4);
+        EXPECT_EQ(at(10, 40) + " " + at(40, 40) + " " + at(80, 80), "r+ r+b b+") << look;
+    }
+    auto over = square("b", 30, "fill:blue");
+    over.insert(over.size() - 2, " proof:overprint='fill'");
+    EXPECT_EQ(cut(Divide, square("a", 0, penned) + over).size(), 4);
+    EXPECT_EQ(at(40, 40), "r+b");
+    for (auto p : pieces()) EXPECT_EQ(p->getAttribute("proof:overprint") != nullptr, fill(p) == 'b');
+}
+
+TEST_F(PiecesTest, DivideWithoutFills)
+{
+    // An area whose front has no fill keeps the fill and stroke behind it.
+    EXPECT_EQ(cut(Divide, square("a", 0, penned) + square("b", 30, "fill:none;" + thick)).size(), 3);
+    EXPECT_EQ(at(10, 40) + " " + at(40, 40) + " " + at(80, 80), "r+ r+ -+");
+    EXPECT_NEAR(cast<SPItem>(doc->getObjectById("b"))->style->stroke_width.computed, 5, 1e-9);
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:none;stroke:#000;stroke-width:2") + square("b", 30, "fill:none;" + thick)).size(), 3);
+    for (auto p : pieces()) {
+        bool const front = !(*p->curve()).winding({10, 40}) && !(*p->curve()).winding({40, 40});
+        EXPECT_NEAR(p->style->stroke_width.computed, front ? 5 : 2, 1e-9);
+    }
+    // A line cuts, and goes. So does one that crosses itself.
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:red") + "<path id='b' d='M-9 20H90' style='fill:none;stroke:#000'/>").size(), 2);
+    EXPECT_EQ(names(), "a");
+    EXPECT_EQ(at(30, 10) + at(30, 50), "rr");
+    EXPECT_EQ(cut(Divide, "<path id='a' d='M20 -9V90 M-9 30C40 0 40 60 90 30' style='fill:none;stroke:#000'/>" + square("b", 0, "fill:blue")).size(), 4);
+    // One that stops inside doesn't.
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:red") + "<path id='b' d='M-9 20H30' style='fill:none;stroke:#000'/>").size(), 1);
+    EXPECT_FALSE(is<SPGroup>(sel->single()));
+    refuse(Divide, "<path id='a' d='M-9 20H30' style='fill:none;stroke:#000'/><path id='b' d='M9 0V30' style='fill:none;stroke:#000'/>", "encloses no area");
+    // An open path with a fill is closed.
+    EXPECT_EQ(cut(Divide, "<path id='a' d='M0 0H80V60' style='fill:red'/>" + square("b", 30, "fill:blue")).size(), 3);
+    EXPECT_EQ(at(50, 10) + at(70, 45) + at(50, 80), "rbb");
+}
+
+TEST_F(PiecesTest, DivideHolesNestingAndContact)
+{
+    // The hole of a path is not an area with a paint.
+    auto const ring = "<path id='a' fill-rule='evenodd' d='M0 0H80V80H0Z M20 20H60V60H20Z' style='fill:red'/>";
+    EXPECT_EQ(cut(Divide, ring + square("b", 70, "fill:blue")).size(), 3);
+    EXPECT_EQ(at(40, 40) + "|" + at(10, 10) + at(75, 75), "|rb");
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:red", 90) + square("b", 20, "fill:blue", 30)).size(), 2);
+    EXPECT_EQ(cast<SPPath>(doc->getObjectById("a"))->curve()->size(), 2);
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:red") + square("b", 0, "fill:blue")).size(), 1);
+    EXPECT_EQ(at(30, 30), "b");
+    EXPECT_FALSE(doc->getObjectById("a"));
+    EXPECT_EQ(cut(Divide, square("a", 0, "fill:red") + square("b", 60, "fill:blue")).size(), 2);
+    // One path on its own: its separate parts, and where it crosses itself.
+    EXPECT_EQ(cut(Divide, "<path id='a' d='M0 0H20V20H0Z M40 0H60V20H40Z' style='fill:red'/>", {"a"}).size(), 2);
+    auto three = square("a", 0, "fill:red") + square("c", 20, "fill:lime") + square("b", 40, "fill:blue");
+    EXPECT_EQ(cut(Divide, three, {"a", "b", "c"}).size(), 7); // The middle one shows in two corners.
+    EXPECT_EQ(at(10, 10) + at(30, 30) + at(50, 50) + at(70, 70) + at(90, 90), "rgbbb");
+    EXPECT_EQ(names(), "acb");
+}
+
+TEST_F(PiecesTest, TrimAndMergeTakeStrokesAway)
+{
+    for (auto which : {Trim, Merge}) {
+        EXPECT_EQ(cut(which, square("a", 0, penned) + square("b", 30, "fill:blue;" + thick)).size(), 2);
+        EXPECT_EQ(at(10, 40) + at(40, 40) + at(80, 80), "rbb");
+        EXPECT_EQ((*pieces().back()->curve())[0].size(), 6); // An anchor where the back meets it, as in Illustrator.
+        // As in Illustrator, a front that shows the back is cut along it.
+        EXPECT_EQ(cut(which, square("a", 0, penned) + square("b", 30, "fill:blue;opacity:.6;" + thick)).size(), 4);
+        EXPECT_EQ(at(10, 40) + " " + at(40, 40) + " " + at(80, 80), "r rb b");
+        // What has no fill goes, whether in front or behind, and cuts nothing.
+        EXPECT_EQ(cut(which, square("a", 0, penned) + square("b", 30, "fill:none;" + thick)).size(), 1);
+        EXPECT_EQ(at(40, 40), "r");
+        EXPECT_FALSE(doc->getObjectById("b"));
+        EXPECT_EQ(cut(which, square("a", 0, "fill:none;stroke:#000") + square("b", 30, "fill:blue")).size(), 1);
+        EXPECT_EQ(cut(which, square("a", 0, penned) + "<path id='b' d='M-9 20H90' style='fill:none;stroke:#000'/>").size(), 1);
+        EXPECT_EQ((*pieces().back()->curve())[0].size(), 4);
+        refuse(which, square("a", 0, "fill:none;stroke:#000") + square("b", 30, "fill:none;stroke:#000"), "has a fill");
+        refuse(which, square("a", 0, "fill:red"), "at least two", {"a"});
+        auto three = square("a", 0, "fill:red") + square("c", 20, "fill:lime") + square("b", 40, "fill:blue");
+        EXPECT_EQ(cut(which, three, {"a", "b", "c"}).size(), 3);
+        EXPECT_EQ(at(10, 10) + at(30, 30) + at(50, 50) + at(90, 90), "rgbb");
+    }
+    // Markers are part of the stroke, also from an attribute.
+    auto p = cut(Trim, "<defs><marker id='m' markerWidth='9' markerHeight='9'><path d='M0 0H9V9Z'/></marker></defs>"
+                 "<path id='a' stroke='#000' marker-start='url(#m)' proof:overprint='fill stroke' d='M0 0H50V50H0Z' style='fill:red;marker-end:url(#m)'/>" +
+                 square("b", 30, "fill:blue")).front();
+    EXPECT_FALSE(p->hasMarkers());
+    EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+}
+
+TEST_F(PiecesTest, MergeJoinsEqualNeighbours)
+{
+    auto const two = square("a", 0, "fill:red") + square("c", 30, "fill:red;stroke:#000");
+    EXPECT_EQ(cut(Trim, two, {"a", "c"}).size(), 2);
+    EXPECT_EQ(cut(Merge, two, {"a", "c"}).size(), 1);
+    EXPECT_EQ(names(), "c");
+    EXPECT_EQ((*pieces().back()->curve())[0].size(), 8);
+    // Side by side, but not at a corner, and not through what lies between them.
+    EXPECT_EQ(cut(Merge, "<rect id='a' width='40' height='40' fill='red'/><rect id='b' x='40' width='40' height='40' fill='#ff0000'/>").size(), 1);
+    EXPECT_EQ(cut(Merge, "<rect id='a' width='40' height='40' fill='red'/><rect id='b' x='40' y='40' width='40' height='40' fill='red'/>").size(), 2);
+    EXPECT_EQ(cut(Merge, two + "<rect id='b' x='-5' y='28' width='99' height='34' fill='blue'/>", {"a", "b", "c"}).size(), 3);
+    // Anything that would print differently keeps them apart.
+    for (auto look : {"fill:#fe0000", "fill:red;opacity:.5", "fill:red;fill-opacity:.5", "fill:red;mix-blend-mode:multiply"}) {
+        EXPECT_GE(cut(Merge, square("a", 0, "fill:red") + square("b", 30, look)).size(), 2) << look;
+    }
+    auto over = square("b", 30, "fill:red");
+    over.insert(over.size() - 2, " proof:overprint='fill'");
+    EXPECT_EQ(cut(Merge, square("a", 0, "fill:red") + over).size(), 4);
+    // Two that are equally see-through are darker where both are.
+    EXPECT_EQ(cut(Merge, square("a", 0, "fill:red;opacity:.5") + square("b", 30, "fill:red;opacity:.5")).size(), 4);
+    EXPECT_EQ(at(10, 10) + " " + at(40, 40), "r rr");
+}
+
+TEST_F(PiecesTest, CropKeepsWhatIsInside)
+{
+    // The front shape only cuts. Its look doesn't matter, and it goes.
+    for (auto look : {"fill:blue", "fill:none;stroke:#000", "fill:blue;opacity:.3"}) {
+        auto body = square("a", 0, penned) + square("c", 20, "fill:lime;" + thick) + square("b", 40, look);
+        EXPECT_EQ(cut(Crop, body, {"a", "b", "c"}).size(), 1);
+        EXPECT_EQ(at(50, 50) + at(30, 30) + at(90, 90), "g");
+        EXPECT_EQ(names(), "c");
+        EXPECT_FALSE(doc->getObjectById("a") || doc->getObjectById("b"));
+        EXPECT_EQ(sel->single(), pieces().back());
+    }
+    EXPECT_EQ(cut(Crop, square("a", 0, "fill:red") + square("c", 20, "fill:lime;opacity:.5") + square("b", 10, "fill:blue"), {"a", "b", "c"}).size(), 4);
+    EXPECT_EQ(at(15, 15) + " " + at(40, 40) + " " + at(65, 65) + " " + at(5, 5), "r rg g ");
+    refuse(Crop, square("a", 0, "fill:red") + square("b", 70, "fill:blue"), "nothing would be left");
+    refuse(Crop, square("a", 0, "fill:none;stroke:#000") + square("b", 30, "fill:blue"), "nothing with a fill behind");
+    refuse(Crop, square("a", 0, "fill:red") + "<path id='b' d='M-9 20H90' style='fill:none;stroke:#000'/>", "in front and encloses no area");
+    // Type and coloured letters can cut too.
+    cut(Crop, square("a", 0, "fill:red") + "<text id='b' x='5' y='50' style='font-size:50px;font-family:Arial;font-weight:bold'>"
+        "<tspan style='fill:lime'>I</tspan><tspan style='fill:blue'>I</tspan></text>");
+    EXPECT_EQ(pieces().size(), 2);
+}
+
+TEST_F(PiecesTest, EachPieceStaysInItsOwnCoordinates)
+{
+    // A turned circle, a mirrored and stretched square and a curved path in a scaled group, each with a stroke that a
+    // change of coordinates would make wider. The areas must still meet along one line.
+    std::string const body =
+        "<circle id='a' r='30' transform='translate(60 60) rotate(33) scale(1.3)' style='fill:red;stroke:#000;stroke-width:2'/>"
+        "<g transform='translate(9 5) scale(.5)' style='fill:lime'><g id='g' transform='scale(2)'>"
+        "<path id='c' d='M40 40C60 20 120 40 100 70S50 110 40 40Z' style='stroke:#000;stroke-width:3' transform='rotate(7)'/></g></g>"
+        "<rect id='b' width='40' height='30' transform='matrix(-1.2 .3 .2 .9 110 50)' style='fill:blue;stroke:#000;stroke-width:4'/>";
+    open(body, {"a", "b", "g"});
+    std::map<std::string, Geom::PathVector> before;
+    for (auto id : {"a", "b", "c"}) {
+        auto shape = cast<SPShape>(doc->getObjectById(id));
+        before[id] = *shape->curve() * shape->i2doc_affine();
+    }
+    for (auto which : {Divide, Trim}) {
+        cut(which, body, {"a", "b", "g"});
+        EXPECT_FALSE(doc->getObjectById("g"));
+        std::map<double, double> widths;
+        for (auto p : pieces()) {
+            auto id = fill(p) == 'r' ? 'a' : fill(p) == 'b' ? 'b' : 'c';
+            auto now = p->i2doc_affine();
+            auto was = std::map<char, Geom::Affine>{{'a', Geom::Scale(1.3) * Geom::Rotate::from_degrees(33) * Geom::Translate(60, 60)},
+                {'b', Geom::Affine(-1.2, .3, .2, .9, 110, 50)}, {'c', Geom::Rotate::from_degrees(7) * Geom::Translate(9, 5)}}[id];
+            for (int i = 0; i < 6; ++i) EXPECT_NEAR(now[i], was[i], 1e-9) << id;
+            if (which == Divide) EXPECT_NEAR(p->style->stroke_width.computed, id == 'a' ? 2 : id == 'b' ? 4 : 3, 1e-9);
+            else EXPECT_TRUE(p->style->stroke.isNone());
+        }
+        unsigned wrong = 0, inside = 0;
+        for (double y = .37; y < 130; y += 1.1) for (double x = .41; x < 130; x += 1.1) {
+            Geom::Point point(x, y);
+            std::string want = before["b"].winding(point) ? "b" : before["c"].winding(point) ? "g" : before["a"].winding(point) ? "r" : "";
+            auto seen = at(x, y);
+            std::erase(seen, '+');
+            inside += !want.empty();
+            wrong += seen != want;
+        }
+        EXPECT_EQ(wrong, 0);
+        EXPECT_GT(inside, 3000);
+    }
+}
+
+TEST_F(PiecesTest, GradientsStayWhereTheyWere)
+{
+    std::string const defs =
+        "<defs><linearGradient id='v'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
+        "<linearGradient id='box' xlink:href='#v'/><radialGradient id='user' xlink:href='#v' gradientUnits='userSpaceOnUse' cx='30' cy='30' r='30'/>"
+        "<radialGradient id='thin' cx='.5' cy='.5' r='.5'><stop stop-color='red'/><stop offset='1' stop-color='red' stop-opacity='0'/></radialGradient></defs>";
+    // Sized to its shape: every piece gets the one gradient that covers the whole shape.
+    auto out = cut(Divide, defs + "<rect id='a' x='10' y='10' width='60' height='40' transform='scale(2)' style='fill:url(#box)'/>" + square("b", 80, "fill:blue"));
+    EXPECT_EQ(out.size(), 3);
+    auto gradient = cast<SPLinearGradient>(out.front()->style->getFillPaintServer());
+    ASSERT_TRUE(gradient);
+    EXPECT_NE(std::string(gradient->getId()), "box");
+    EXPECT_EQ(gradient->getUnits(), SP_GRADIENT_UNITS_USERSPACEONUSE);
+    EXPECT_NEAR((Geom::Point(gradient->x1.computed, gradient->y1.computed) * gradient->gradientTransform)[0], 10, 1e-6);
+    EXPECT_NEAR((Geom::Point(gradient->x2.computed, gradient->y2.computed) * gradient->gradientTransform)[0], 70, 1e-6);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_STREQ(doc->getObjectById("a")->getAttribute("style"), "fill:url(#box)");
+    // One that is opaque hides what is under it. One that fades does not.
+    EXPECT_EQ(cut(Trim, defs + square("a", 0, "fill:red") + square("b", 0, "fill:url(#user)")).size(), 1);
+    EXPECT_STREQ(cast<SPPath>(sel->single())->style->getFillPaintServer()->getId(), "user");
+    EXPECT_EQ(cut(Trim, defs + square("a", 0, "fill:red") + square("b", 0, "fill:url(#thin)")).size(), 2);
+    refuse(Trim, "<defs><pattern id='p' width='.5' height='.5'><rect width='9' height='9'/></pattern></defs>" + square("a", 0, "fill:url(#p)") +
+           square("b", 30, "fill:blue"), "sized to the whole shape");
+}
+
+TEST_F(PiecesTest, ShapesFromOtherPlaces)
+{
+    // From another layer: what the layer gave is written out, and what the new one gives must not colour it.
+    std::string const layers =
+        "<g inkscape:groupmode='layer' id='low' transform='translate(5 0)' style='stroke:#000;stroke-width:3'><rect id='a' width='60' height='60'/>"
+        "<g id='g' style='fill:lime'><rect id='c' y='70' width='60' height='60'/></g></g>"
+        "<g inkscape:groupmode='layer' id='hi' transform='scale(2)' style='fill:blue'><rect id='b' x='20' y='10' width='30' height='60'/></g>";
+    cut(Divide, layers, {"a", "b", "g"});
+    EXPECT_EQ(sel->single()->parent, doc->getObjectById("hi"));
+    EXPECT_FALSE(doc->getObjectById("g"));
+    auto a = cast<SPPath>(doc->getObjectById("a")), c = cast<SPPath>(doc->getObjectById("c")), b = cast<SPPath>(doc->getObjectById("b"));
+    ASSERT_TRUE(a && b && c);
+    EXPECT_EQ(fill(a), 'k');
+    EXPECT_EQ(fill(c), 'g');
+    EXPECT_EQ(fill(b), 'b');
+    for (auto p : {a, c}) {
+        EXPECT_FALSE(p->style->stroke.isNone());
+        EXPECT_NEAR(p->style->stroke_width.computed, 3, 1e-9);
+        auto m = p->i2doc_affine();
+        for (int i = 0; i < 6; ++i) EXPECT_NEAR(m[i], Geom::Affine(Geom::Translate(5, 0))[i], 1e-9);
+    }
+    EXPECT_TRUE(b->style->stroke.isNone());
+    // A look that one layer has and the other doesn't can't come along.
+    auto faded = layers;
+    faded.replace(faded.find("stroke:#000"), 11, "opacity:.5;");
+    refuse(Divide, faded, "group opacity", {"a", "b"});
+    faded = layers;
+    faded.replace(faded.find("fill:blue"), 9, "opacity:.5");
+    refuse(Divide, faded, "group opacity", {"a", "b"});
+    // In one and the same layer it changes nothing.
+    cut(Divide, "<g inkscape:groupmode='layer' id='low' style='opacity:.5'>" + square("a", 0, "fill:red") + square("b", 30, "fill:blue") + "</g>");
+    EXPECT_EQ(at(40, 40), "b");
+    for (auto attr : {"style='opacity:.5'", "style='mix-blend-mode:multiply'", "style='isolation:isolate'"}) {
+        refuse(Trim, square("a", 0, "fill:red") + "<g id='b' " + attr + "><rect width='9' height='9'/></g>", "“b”");
+    }
+}
+
+TEST_F(PiecesTest, ClonesTypeAndPictures)
+{
+    std::string const source = "<defs><rect id='source' width='40' height='40' style='fill:lime;stroke:red'/></defs>";
+    auto out = cut(Divide, source + "<use id='a' xlink:href='#source' x='5'/><use id='b' xlink:href='#source' transform='translate(20 20) scale(2)' style='opacity:.5'/>");
+    EXPECT_EQ(out.size(), 4);
+    EXPECT_EQ(at(10, 10) + " " + at(30, 30) + " " + at(80, 80), "g+ g+g g+");
+    EXPECT_NEAR(out.back()->style->opacity.as_double(), .5, 1e-6);
+    EXPECT_TRUE(doc->getObjectById("source"));
+    // An original and its clone at once. A clone that wasn't selected follows the largest piece.
+    out = cut(Divide, square("a", 0, "fill:red") + "<use id='b' xlink:href='#a' x='30' y='30'/><use id='later' xlink:href='#a' x='200'/>");
+    EXPECT_EQ(out.size(), 3);
+    EXPECT_EQ(at(10, 10) + at(40, 40) + at(80, 80), "rrr");
+    EXPECT_EQ(cast<SPUse>(doc->getObjectById("later"))->trueOriginal(), doc->getObjectById("a"));
+    cut(Divide, square("a", 0, "fill:red") + "<text id='b' x='10' y='50' style='font-size:50px;font-family:Arial;font-weight:bold;fill:blue'>I</text>");
+    EXPECT_EQ(pieces().size(), 2);
+    refuse(Divide, square("a", 0, "fill:red") + "<text id='b' x='10' y='50' style='font-size:50px;font-family:Arial'>"
+           "<tspan style='fill:lime'>I</tspan><tspan style='fill:blue'>I</tspan></text>", "more than one colour");
+    refuse(Divide, square("a", 0, "fill:red") + "<image id='b' width='9' height='9'/>", "is a picture");
+    refuse(Trim, "<defs><clipPath id='e'><rect width='200' height='200'/></clipPath></defs>" + square("a", 0, "fill:red") +
+           "<rect id='b' width='50' height='50' clip-path='url(#e)'/>", "has a clip");
+    refuse(Divide, "<defs><filter id='e'><feGaussianBlur stdDeviation='2'/></filter></defs>" + square("a", 0, "fill:red") +
+           "<rect id='b' width='50' height='50' filter='url(#e)'/>", "has a filter");
+    // Out of time there is no older method to fall back on.
+    command = Divide;
+    open(square("a", 0, "fill:red") + square("b", 30, "fill:blue"));
+    auto r = run(0ms);
+    EXPECT_FALSE(r.changed || r.legacy);
+    EXPECT_NE(r.message.find("Fracture"), std::string::npos) << r.message;
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("a")));
 }
 
 TEST_F(UniteTest, RefuseBeforeUnlinkingOrRemovingAnEffect)
