@@ -82,7 +82,9 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
         auto &s=contacts.stretches[i];
         auto a=s.map->a,b=s.map->b;
         bool restore=!revoke.empty() && revoke.front()==i;
-        bool conditional=!s.short_pair && s.contact!=Contact::Bundle;
+        // A shared convex proof can cover a short submatch of a
+        // longer band. Revocation restores its original S link too.
+        bool conditional=s.gap.decision!=Gap::Decision::Bundle;
         if (restore) {
             if (!conditional) fail(Status::InvalidInput,"revocation of unconditional contact");
             revoke=revoke.subspan(1);

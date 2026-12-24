@@ -129,6 +129,29 @@ double discrepancy(DecodedArc const &intent,DecodedArc const &actual,Point start
 struct Anchor { I theta; IPoint original; Point stored; double error; };
 }
 
+void bias_arc(Emitted &part,ArcReadback &old,int direction,double eps,Work &w)
+{
+    step<Cost::Interval>(w);
+    auto &g=part.geometry;
+    auto &r=std::get<ArcTo>(g.command.controls);
+    // On a minor arc, scaling both radii up turns the initial tangent
+    // towards the chord, down turns it away. This only suggests a candidate.
+    // Short parts have a proportionally smaller angular response.
+    double factor=1+direction*(abs(old.svg.theta_b-old.svg.theta_a).hi<.25?0x1p-39:0x1p-43);
+    r.rx*=factor;
+    r.ry*=factor;
+    auto svg=take(decode_arc({g.start,g.command.end,r.rx,r.ry,r.degrees,r.large_arc,r.sweep,{}},eps));
+    auto cache=cached(g.start,g.command.end,r);
+    // Compose two equal-parameter comparisons. The original readback
+    // remains charged. Pay the entire SVG change from arithmetic, and
+    // include the new cache discrepancy in the readback limit.
+    auto &c=part.cost;
+    c.arithmetic=up(c.arithmetic+discrepancy(old.svg,svg,g.start));
+    c.decoded=up(c.decoded+discrepancy(svg,cache,g.start));
+    old={svg,cache};
+    part.reused=false;
+}
+
 ArcParts repair_arc(DecodedArc const &e,Range range,IPoint a,IPoint b,Point start,Point end,
                     ArcTo const *reuse,double eps,Work &w)
 {

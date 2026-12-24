@@ -32,6 +32,17 @@ Result<Interval> source_range(Pieces const &p,SourceRef const &s,Interval x,bool
 {
     return checked([&] {
         step<Cost::Interval>(w);
+        if (s.progress0!=0 || s.progress1!=1) {
+            if (!(0<=s.progress0 && s.progress0<=s.progress1 && s.progress1<=1))
+                fail(Status::InvalidInput,"source progress");
+            SourceRef parent=s;
+            parent.progress0=0; parent.progress1=1;
+            if (!inverse) return take(source_range(p,parent,convert(x,s.progress0,s.progress1,false),false,w));
+            auto y=intersection(Interval(s.progress0,s.progress1),take(source_range(p,parent,x,true,w)));
+            if (y.is_empty()) return y;
+            if (s.progress0==s.progress1) return Interval(0,1);
+            return convert(y,s.progress0,s.progress1,true);
+        }
         if (!(0<=s.t0 && s.t0<=s.t1 && s.t1<=1)) fail(Status::InvalidInput,"source range");
         double a=s.reversed?s.t1:s.t0,b=s.reversed?s.t0:s.t1;
         if (!s.map) return convert(x,a,b,inverse);

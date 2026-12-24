@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "geom-kernel/strict-map.h"
+#include "geom-kernel/arrangement.h"
 #include "geom-kernel/emit.h"
 #include "fixtures.h"
 #include "reference.h"
@@ -48,8 +48,8 @@ void round_points(Set &paths)
     }
 }
 
-struct Outcome { char const *stage; Status status; std::string reason; size_t edges=0; double through_emit=0; uint64_t bytes=0; };
-Outcome assess(InputSet const &in,double eps=0x1p-24)
+struct Outcome { char const *stage; Status status; std::string reason; size_t edges=0; double through_emit=0; uint64_t bytes=0; size_t faces=0; uint64_t digest=0; };
+Outcome assess(InputSet const &in,double eps=0x1p-24,double check_gap=0)
 {
     CancelToken token;
     Work w({},token);
@@ -78,6 +78,8 @@ Outcome assess(InputSet const &in,double eps=0x1p-24)
     if (!r) return {"contacts",r.status,r.detail};
     stamp("contacts");
     if (profile) std::cout<<"runs="<<r.value->stretches.size()<<" ";
+    auto seam=source_seams(in,*p.value,*r.value,w);
+    if (!seam) return {"seams",seam.status,seam.detail};
     auto v=vertices(*p.value,*c.value,*r.value,w);
     stamp("vertices");
     if (profile) std::cout<<"vpairs="<<w.counts().pairs<<" cuts="<<w.counts().cuts<<" it="<<w.counts().intervals<<" closure="<<w.counts().closure<<" ";
@@ -85,49 +87,125 @@ Outcome assess(InputSet const &in,double eps=0x1p-24)
     auto b=bundles(in,*p.value,*r.value,*v.value,w);
     if (!b) return {"bundles",b.status,b.detail};
     stamp("bundles");
-    auto e=emit(in,*p.value,*v.value,*b.value,w);
+    if (std::getenv("GK_INFO")) {
+        size_t touches=0,roots=0,distinct=0;
+        for(auto id:v.value->events.conditional) {
+            auto &z=r.value->stretches[id];
+            touches+=z.contact==Contact::Touch;
+            roots+=z.contact==Contact::TwoRoots;
+            distinct+=z.contact==Contact::Distinct;
+        }
+        std::cout<<" T="<<touches<<" R="<<roots<<" D="<<distinct<<" S="<<v.value->events.runs.size()<<" ";
+    }
+    auto e=emit(in,*p.value,*v.value,*b.value,w,&*r.value);
     stamp("emit");
     if (!e) return {"emit",e.status,e.detail};
     EXPECT_LE(e.value->perturbation,5*p.value->eps);
+    if (std::getenv("GK_INFO")) std::cout<<"bias="<<e.value->biased<<" ";
+    if (check_gap<0) {
+        EXPECT_EQ(e.value->biased,0);
+        // The two small welded runs straddle the centre line. Verify both
+        // intersection neighbourhoods, not an incidental subdivision count.
+        double d=100+check_gap*eps;
+        double h=std::sqrt((50-d/2)*(50+d/2));
+        bool plus=false,minus=false;
+        for (auto const &link:v.value->events.links) {
+            auto a=v.value->events.cuts[link.a].at.segment,b=v.value->events.cuts[link.b].at.segment;
+            if (p.value->segments[a].source.path==p.value->segments[b].source.path) continue;
+            auto q=v.value->nodes[v.value->vertex[link.a]].position;
+            double x=.6*q[0]+.8*q[1],y=.6*q[1]-.8*q[0];
+            if (std::abs(x-d/2)<5*eps && std::abs(std::abs(y)-h)<h*.6)
+                (y>0?plus:minus)=true;
+        }
+        EXPECT_TRUE(plus && minus);
+    }
     auto through_emit=elapsed(start);
     auto map=strict_map(*e.value,*v.value,*b.value,p.value->eps,w);
     stamp("map");
     if (!map) return {"map",map.status,map.detail,e.value->parts.size(),through_emit,w.counts().bytes};
-    return {"map",Status::Ok,"ok",e.value->parts.size(),through_emit,w.counts().bytes};
+    Diagnostics d;
+    auto before=w.counts();
+    auto faces=certify(in,*p.value,*c.value,*r.value,*v.value,*b.value,*e.value,*map.value,d,w);
+    if (d.retries && std::getenv("GK_INFO"))
+        std::cout<<"rollback pairs="<<w.counts().pairs-before.pairs<<" bytes="<<w.counts().bytes-before.bytes<<" ";
+    stamp("2c");
+    if (std::getenv("GK_INFO"))
+        std::cout<<"f="<<(faces?faces.value->cells.size():0)<<" checked="<<d.compared<<"/"<<d.skipped<<"/"<<d.unresolved<<" ";
+    if (!faces) return {"2c",faces.status,d.stage+" "+faces.detail,e.value->parts.size(),through_emit,w.counts().bytes};
+    uint64_t hash=0;
+    for (auto &part:e.value->parts) {
+        auto &g=part.geometry;
+        for (Point point:{g.start,g.command.end})
+            for (int axis:{0,1}) GKTest::hash(hash,Interval(point[axis]));
+        GKTest::hash(hash,Interval(part.cost.upper));
+        if (part.arc) {
+            auto &arc=std::get<ArcTo>(g.command.controls);
+            for (double x:{arc.rx,arc.ry,arc.degrees}) GKTest::hash(hash,Interval(x));
+        }
+    }
+    for (auto &h:faces.value->sides)
+        for (size_t i:{h.origin,h.next,h.face}) hash=(hash^i)*1099511628211ULL;
+    for (auto z:faces.value->winding) hash=(hash^uint64_t(z))*1099511628211ULL;
+    return {"2c",Status::Ok,"ok",e.value->parts.size(),through_emit,w.counts().bytes,
+            faces.value->cells.size(),hash};
+}
+
+Set packing(int columns,int rows,bool cubic,bool ring=false)
+{
+    Set v;
+    for (int i=0;i<columns*rows;++i) {
+        double x=(i%columns)*100+(i/columns%2)*50,h=50*std::sqrt(3.);
+        int row=i/columns;
+        if (ring && row!=1 && i%columns==0) continue;
+        if (!cubic) {
+            v.push_back(circle(x,row*h,false));
+            continue;
+        }
+        // Four quarter cubics bulge through their neighbours at
+        // 60 degrees. Use six spans and share contact anchor bits.
+        double y=row*h,u=(row+.5)*h,l=(row-.5)*h;
+        Point a[]={{x+50,y},{x+25,u},{x-25,u},{x-50,y},{x-25,l},{x+25,l}};
+        Point d[]={{0,50},{-h/2,25},{-h/2,-25},{0,-50},{h/2,-25},{h/2,25}};
+        double k=4*(2-std::sqrt(3.))/3;
+        Subpath path{a[0],{},true,{}};
+        for (int j=0;j<6;++j) {
+            int n=(j+1)%6;
+            path.commands.push_back({a[n],std::array{a[j]+d[j]*k,a[n]-d[n]*k}});
+        }
+        v.push_back(std::move(path));
+    }
+    return v;
 }
 
 TEST(GKCost, Packed)
 {
     if (!std::getenv("GK_PACKED")) GTEST_SKIP() << "Separate packing measurement";
     for (bool cubic:{false,true}) {
-        Set v;
-        for (int i=0;i<300;++i) {
-            double x=(i%20)*100+(i/20%2)*50,h=50*std::sqrt(3.);
-            int row=i/20;
-            if (!cubic) {
-                v.push_back(circle(x,row*h,false));
-                continue;
-            }
-            // Four quarter cubics bulge through their neighbours at
-            // 60 degrees. Use six spans and share contact anchor bits.
-            double y=row*h,u=(row+.5)*h,l=(row-.5)*h;
-            Point a[]={{x+50,y},{x+25,u},{x-25,u},{x-50,y},{x-25,l},{x+25,l}};
-            Point d[]={{0,50},{-h/2,25},{-h/2,-25},{0,-50},{h/2,-25},{h/2,25}};
-            double k=4*(2-std::sqrt(3.))/3;
-            Subpath path{a[0],{},true,{}};
-            for (int j=0;j<6;++j) {
-                int n=(j+1)%6;
-                path.commands.push_back({a[n],std::array{a[j]+d[j]*k,a[n]-d[n]*k}});
-            }
-            v.push_back(std::move(path));
-        }
+        auto v=packing(20,15,cubic);
         auto start=Clock::now();
         auto z=assess({{{std::move(v),{},FillRule::NonZero,false,0}}});
         std::cout<<"packed "<<(cubic?"cubic":"arc")<<" "<<z.stage<<" "<<z.edges<<" "<<z.reason
                  <<" through_emit="<<z.through_emit<<" seconds="<<elapsed(start)<<" bytes="<<z.bytes<<std::endl;
-        EXPECT_STREQ(z.stage,"map");
-        if (cubic) EXPECT_EQ(z.status,Status::Ok) << z.reason;
+        // 831 contacts join 300 closed cycles in one component.
+        EXPECT_EQ(z.faces,833);
+        std::cout<<"packing digest "<<std::hex<<z.digest<<std::dec<<std::endl;
+        EXPECT_STREQ(z.stage,"2c");
+        EXPECT_EQ(z.status,Status::Ok) << z.reason;
         EXPECT_NE(z.status,Status::InvalidInput);
+    }
+}
+
+TEST(GKAvailability, ShallowCrossingAndGaps)
+{
+    constexpr double eps=0x1p-24;
+    for (double gap:{-10.,-1.,.1,1.,10.}) {
+        double d=100+eps*gap;
+        InputSet in{{{{circle(0,0,false),circle(.6*d,.8*d,false)}, {},FillRule::NonZero,false,0}}};
+        auto z=assess(in,eps,gap);
+        std::cout<<"gap "<<gap<<" "<<z.stage<<" "<<z.edges<<" "<<z.reason<<std::endl;
+        EXPECT_EQ(z.status,Status::Ok) << z.reason;
+        if (gap>0) EXPECT_EQ(z.edges,gap<1?10:8);
+        EXPECT_EQ(z.faces,gap<0?4:3);
     }
 }
 
@@ -135,8 +213,9 @@ TEST(GKAvailability, Census)
 {
     int total=0,ok=0;
     uint64_t hash=0;
-    auto run=[&](char const *name,Set paths) {
+    auto run=[&](char const *name,Set paths,bool extra=false) {
         for (int mode=0;mode<3;++mode) {
+            if (mode==1 && extra) continue;
             auto copy=paths;
             if (mode==1) round_points(copy);
             auto m=mode==2?Geom::Affine(1.75,.125,.25,.625,900,-350):Geom::Affine{};
@@ -157,6 +236,10 @@ TEST(GKAvailability, Census)
                     std::cout<<"trial "<<factor<<" "<<trial.stage<<" "<<trial.edges<<" "<<trial.reason<<std::endl;
                 }
             }
+            if (std::string_view(name)=="inner" || std::string_view(name)=="touch")
+                EXPECT_EQ(z.faces,3);
+            if (std::string_view(name).starts_with("ring-")) EXPECT_EQ(z.faces,14);
+            hash=(hash^z.digest)*1099511628211ULL;
             GKTest::hash(hash,Interval(double(z.edges)));
             for (unsigned char c:z.reason) hash=(hash^c)*1099511628211ULL;
         }
@@ -202,7 +285,20 @@ TEST(GKAvailability, Census)
     run("eight",{{{-50,-30},{{{50,30},std::array{Point(-20,-30),Point(20,30)}},
                    {{50,-30}},{{-50,30},std::array{Point(20,-30),Point(-20,30)}}},true,{}}});
     run("retrace",{F::polygon({{0,0},{80,0},{20,0},{80,0},{80,50},{0,50}})});
-    EXPECT_EQ(total,48);
+    for (bool cubic:{false,true}) {
+        Set square,row;
+        for (int i=0;i<9;++i) {
+            row.push_back(circle(i*100,0,cubic));
+            square.push_back(circle(i%3*100,i/3*100,cubic));
+        }
+        run(cubic?"row-cubic":"row-arc",row,true);
+        run(cubic?"square-cubic":"square-arc",square,true);
+        run(cubic?"packed-cubic":"packed-arc",packing(4,3,cubic),true);
+        run(cubic?"ring-cubic":"ring-arc",packing(3,3,cubic,true),true);
+        run(cubic?"join-cubic":"join-arc",{round_rect(0,0),circle(150,48,cubic)},true);
+        run(cubic?"side-cubic":"side-arc",{round_rect(0,0),circle(150,30,cubic)},true);
+    }
+    EXPECT_EQ(total,72);
     std::cout<<"census total "<<ok<<"/"<<total<<" digest "<<std::hex<<hash<<std::dec<<std::endl;
 }
 }

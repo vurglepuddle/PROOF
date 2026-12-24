@@ -30,8 +30,8 @@ TEST(GKContracts, EmptyAndUnavailable)
         EXPECT_FALSE(out.diagnostics.stage.empty());
         EXPECT_NE(out.result.detail.find(out.diagnostics.stage),std::string::npos);
     };
-    check(build_arrangement(std::make_shared<InputSet const>(s),{},{},c));
-    check(view({},w));
+    EXPECT_EQ(build_arrangement({},{},{},c).result.status,Status::InvalidInput);
+    EXPECT_EQ(view({},w).result.status,Status::InvalidInput);
     check(boolean(s,BoolOp::Union,{},{},c));
     check(pathfinder({},PathfinderOp::Unite,{},{},{},c));
     check(outline_stroke(s,{},{},{},c));

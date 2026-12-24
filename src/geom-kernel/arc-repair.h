@@ -13,6 +13,7 @@ struct ArcPart {
     ArcReadback readback;
 };
 struct ArcParts { std::array<ArcPart,4> parts; unsigned count; bool reused; };
+void bias_arc(Emitted &,ArcReadback &,int direction,double eps,Work &);
 ArcParts repair_arc(DecodedArc const &,Range,IPoint,IPoint,Point,Point,
                     ArcTo const *reuse,double eps,Work &);
 }

@@ -20,6 +20,9 @@ struct Contacts {
     std::vector<size_t> joint,cross,near;
     std::vector<Stretch> stretches;
 };
+// Optional shared-anchor and overlapping-domain extension of the convex gap test.
+// Use the same immutable input that produced p. Run before closure.
+Result<bool> source_seams(InputSet const &,Pieces const &,Contacts &,Work &);
 Result<Contacts> contacts(Pieces const &,Cover const &,Work &);
 }
 #endif

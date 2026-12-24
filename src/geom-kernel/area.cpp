@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "area.h"
+#include "face-detail.h"
 #include "api.h"
 #include "arc-decode.h"
 #include <cmath>
@@ -26,6 +27,18 @@ Area polynomial(IPoint const *p, unsigned n)
     }
     return checked(sum);
 }
+}
+
+Interval Detail::integral(Segment const &s,IPoint origin,Work &w)
+{
+    step<Cost::Interval>(w);
+    if (auto &e=s.arc) {
+        return (cross(e->c-origin,s.controls[s.degree]-s.controls[0])+
+                cross(e->u,e->v)*(e->theta_b-e->theta_a))*Interval(.5);
+    }
+    IPoint p[4];
+    for (unsigned j=0;j<=s.degree;++j) p[j]=s.controls[j]-origin;
+    return take(polynomial(p,s.degree));
 }
 
 Result<Interval> area_term(Primitive const &s, Geom::Affine const &m, IPoint origin, double eps, Work &w)

@@ -226,6 +226,20 @@ Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r
         out.links[1]=isolate(g,{x,X.hi},s,false);
         out.decision=Gap::Decision::TwoRoots;
     } else if (minimum.lo>=-p.eps/2 && minimum.hi<=p.eps/2) {
+        // The minimum enclosure above decides the contact. For arcs,
+        // refine the placement as well. A small vertical residual alone
+        // can leave the source tangents on opposite sides of the minimum.
+        // Stay inside the same common domain and recheck the actual link.
+        if (p.segments[a.segment].arc && p.segments[b.segment].arc) {
+            for (unsigned j=0;j<3;++j) {
+                take(w.charge(Cost::Root));
+                auto h=g.slope(Interval(x));
+                if (abs(h).hi<0x1p-46) break;
+                double next=x-s*mid(h)/mid(curvature);
+                if (next==x || !(X.lo<next && next<X.hi)) break;
+                x=next;
+            }
+        }
         out.links[0]=g.link(Interval(x),p.eps/2);
         out.decision=Gap::Decision::Touch;
     }

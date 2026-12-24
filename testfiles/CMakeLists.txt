@@ -187,7 +187,7 @@ add_unit_test(test_geom-kernel TEST_SOURCE "geom-kernel-test.cpp"
             "geom-kernel/pieces-test.cpp" "geom-kernel/pair-cover-test.cpp"
             "geom-kernel/stretches-test.cpp" "geom-kernel/cover-test.cpp"
             "geom-kernel/events-test.cpp" "geom-kernel/bundles-test.cpp"
-            "geom-kernel/census-test.cpp" "geom-kernel/emit-test.cpp"
+            "geom-kernel/arrangement-test.cpp" "geom-kernel/census-test.cpp" "geom-kernel/emit-test.cpp"
             "geom-kernel/disks-test.cpp"
     EXTRA_LIBS proof_gk)
 target_compile_options(test_geom-kernel PRIVATE -ffp-contract=off -fno-fast-math)

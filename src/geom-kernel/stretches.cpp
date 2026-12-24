@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "stretches.h"
 #include "checked.h"
+#include "pair-detail.h"
 #include <algorithm>
 #include <numeric>
 #include <tuple>
@@ -68,6 +69,146 @@ void classify(Pieces const &p,Stretch &s,Work &w)
         }
     }
 }
+}
+
+namespace {
+// A shared bitwise anchor under the same affine gives g=0 exactly.
+// Test each one-sided derivative independently. Nearly circular arcs
+// need not be exact quarters after translation in binary64.
+void seam(InputSet const &in,Pieces const &p,Stretch &s,Traversal a,Traversal b,bool end,Work &w)
+{
+    double x=end?a.to:a.from,y=end?b.to:b.from;
+    if (x!=double(end) || (y!=0 && y!=1)) return;
+    auto &u=p.segments[a.segment],&v=p.segments[b.segment];
+    auto i=end?u.next:u.previous,j=y?v.next:v.previous;
+    if (!i || !j) return;
+    if (!u.arc || !v.arc || !p.segments[*i].arc || !p.segments[*j].arc) return;
+    auto anchor=[&](Segment const &z,bool last) {
+        auto &r=z.source;
+        auto &path=in.operands[r.operand].paths[r.path];
+        size_t t=r.segment+last;
+        return t?path.commands[t-1].end:path.start;
+    };
+    if (anchor(u,end)!=anchor(v,y!=0)) return;
+    for (unsigned l=0;l<6;++l)
+        if (in.operands[u.source.operand].to_kernel[l]!=in.operands[v.source.operand].to_kernel[l]) return;
+    auto &far=end?s.entry:s.exit;
+    if (!far.side || far.a.segment!=a.segment || far.b.segment!=b.segment) return;
+    auto axis=far.axis;
+    auto length=take(norm(vector_box(axis)));
+    if (!length.positive()) return;
+    IPoint d{take(divide(Interval(axis[0]),length)),take(divide(Interval(axis[1]),length))};
+    // Two convex halves. With X measured outwards from the join,
+    // g(X) >= m X^2/2 - H X. Check both outer signs and the minimum
+    // (-H^2/(2m)) on each half, even if g' jumps at the join.
+    auto outer=[&](Traversal r,Traversal probe) {
+        auto t=hull(r.domain(),probe.domain());
+        return Range{r.segment,t.lo,t.hi};
+    };
+    auto across=[](size_t seg,bool last){return Range{seg,last?.875:0,last?1:.125};};
+    Gap g;
+    g.minimum=Interval(0);
+    double slope=0;
+    g.side=far.side; g.axis=axis;
+    g.curvature_lower=std::numeric_limits<double>::infinity();
+    Interval lo,hi;
+    for (bool other:{false,true}) {
+        auto l=other?across(*i,!end):outer(a,far.a);
+        auto r=other?across(*j,!y):outer(b,far.b);
+        auto m=take(restrict_piece(p,l,w)),n=take(restrict_piece(p,r,w));
+        IPoint f=m.first,h=n.first;
+        auto dx=dot(d,f),dy=dot(d,h);
+        if (!projects(m.directions,axis,Projection::HalfLength) ||
+            !projects(n.directions,b.from<b.to?axis:-axis,Projection::HalfLength)) return;
+        if (!dx.positive() || !(b.from<b.to?dy:-dy).positive()) return;
+        auto second=[](Piece const &q,Interval speed) {
+            return take(divide(q.curvature_numerator,speed*square(speed)));
+        };
+        auto diff=(second(n,dy)-second(m,dx))*Interval(g.side);
+        if (!diff.positive()) return;
+        g.curvature_lower=std::min(g.curvature_lower,diff.lo);
+        bool last=end==other;
+        auto derivative=[&](size_t id,bool at_end) {
+            auto &e=*p.segments[id].arc;
+            auto sc=take(det_sincos(at_end?e.theta_b:e.theta_a));
+            return e.v*sc.cos-e.u*sc.sin;
+        };
+        auto fa=derivative(l.segment,!last),fb=derivative(r.segment,last!=(b.from<b.to));
+        auto divisor=dot(d,fa)*dot(d,fb);
+        if (divisor.contains(0)) return;
+        auto outward=take(divide(cross(fa,fb),divisor))*Interval(last?g.side:-g.side);
+        if (outward.negative()) return; // a proved second crossing on this half
+        slope=std::max(slope,abs(outward).hi);
+        auto pa=dot(endpoint(m,last),d),pb=dot(endpoint(n,last==(b.from<b.to)),d);
+        if (last) hi=min(pa,pb);
+        else lo=max(pa,pb);
+    }
+    auto l=take(evaluate(p,a.segment,x,w)),r=take(evaluate(p,b.segment,y,w));
+    auto eta=take(norm(l-r)).hi;
+    if (eta>p.eps/2) return;
+    auto at=dot(l,d);
+    if (!(lo.hi<at.lo && at.hi<hi.lo)) return;
+    auto m=Interval(g.curvature_lower);
+    auto H=Interval(slope);
+    for (auto distance:{at-lo,hi-at}) if ((m*distance).lo<=(H*Interval(2)).hi) return;
+    g.minimum=Interval(-take(divide(square(H),m*Interval(2))).hi,0);
+    if (g.minimum.lo < -p.eps/4) return;
+    for (auto q:{a,b}) {
+        auto outer_x=dot(take(evaluate(p,q.segment,end?q.from:q.to,w)),d);
+        if (outer_x.lo<lo.hi || outer_x.hi>hi.lo) return;
+    }
+    g.domain=Interval(lo.hi,hi.lo);
+    g.links[0]={x,y,eta,dot(l,d)};
+    g.decision=Gap::Decision::Touch;
+    s.gap=g;
+    s.contact=Contact::Touch;
+}
+}
+
+Result<bool> source_seams(InputSet const &in,Pieces const &p,Contacts &c,Work &w)
+{
+    return checked([&] {
+        // Some cover leaves overlap in parameter. Keep their separate
+        // correspondences (in particular for revocation). We may prove
+        // order on a larger common graph domain, never infer a new tube.
+        auto &v=c.stretches;
+        for (size_t i=0,j;i<v.size();i=j) {
+            poll(w);
+            auto a=v[i].map->a,b=v[i].map->b;
+            bool back=b.from>b.to;
+            bool ok=true,long_band=false;
+            for (j=i;j<v.size();++j) {
+                poll(w);
+                auto &s=v[j];
+                auto x=s.map->a,y=s.map->b;
+                if (x.segment!=a.segment || y.segment!=b.segment || (y.from>y.to)!=back) break;
+                long_band |= !s.short_pair;
+                ok &= !s.ambiguous && s.contact!=Contact::TwoRoots && s.contact!=Contact::Crossing;
+                a.from=std::min(x.from,a.from); a.to=std::max(x.to,a.to);
+                b.from=back?std::max(y.from,b.from):std::min(y.from,b.from);
+                b.to=back?std::min(y.to,b.to):std::max(y.to,b.to);
+            }
+            if (!ok || !long_band || !p.segments[a.segment].arc || !p.segments[b.segment].arc) continue;
+            Stretch proof=v[i];
+            if (j!=i+1) {
+                Correspondence domain{};
+                domain.a=a; domain.b=b;
+                proof.entry=take(probe_fork(p,domain,false,w));
+                proof.exit=take(probe_fork(p,domain,true,w));
+                proof.gap={};
+                if (proof.entry.side && proof.entry.side==proof.exit.side)
+                    proof.gap=take(convex_gap(p,domain,proof.entry,proof.exit,w));
+            } else if (proof.contact!=Contact::Bundle) continue;
+            if (!proof.entry.side && proof.exit.side) seam(in,p,proof,a,b,false,w);
+            else if (proof.entry.side && !proof.exit.side) seam(in,p,proof,a,b,true,w);
+            if (proof.gap.decision!=Gap::Decision::Touch) continue;
+            for (size_t h=i;h<j;++h) {
+                v[h].contact=Contact::Touch;
+                v[h].gap=proof.gap;
+            }
+        }
+        return true;
+    });
 }
 
 Result<Contacts> contacts(Pieces const &p,Cover const &c,Work &w)

@@ -27,7 +27,8 @@ Check command(Command const &c, Geom::Affine const &m)
 
 bool valid_source(SourceRef const &r, InputSet const &s)
 {
-    if (r.operand>=s.operands.size() || !(0<=r.t0 && r.t0<=r.t1 && r.t1<=1)) return false;
+    if (!(r.progress0>=0 && r.progress0<r.progress1 && r.progress1<=1) ||
+        r.operand>=s.operands.size() || !(0<=r.t0 && r.t0<=r.t1 && r.t1<=1)) return false;
     auto const &op=s.operands[r.operand];
     if (r.tag!=op.tag || r.path>=op.paths.size()) return false;
     auto count=op.paths[r.path].commands.size();
@@ -173,9 +174,6 @@ Check validate_shape(Shape const &s, InputSet const &inputs, Work &work)
     return Check::success(true);
 }
 
-Outcome<View> view(Map const &, Work &w) { return pending<View>("view",w); }
-Outcome<Map> build_arrangement(std::shared_ptr<InputSet const>, Tolerances const &, Limits l, CancelToken const &c)
-{ Work w(l,c); return pending<Map>("build_arrangement",w); }
 Outcome<PathfinderResult> pathfinder(Map const &, PathfinderOp, PathfinderOptions const &, Tolerances const &, Limits l, CancelToken const &c)
 { Work w(l,c); return pending<PathfinderResult>("pathfinder",w); }
 Outcome<Shape> boolean(InputSet const &, BoolOp, Tolerances const &, Limits l, CancelToken const &c)

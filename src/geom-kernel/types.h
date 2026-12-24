@@ -91,6 +91,9 @@ struct SourceRef {
     SourceKind kind = SourceKind::Original;
     std::optional<size_t> dash{};
     std::shared_ptr<Correspondence const> map{};
+    // Restrict canonical progress BEFORE applying the oriented witness.
+    // A vertex query may use equal bounds, an edge never does.
+    double progress0=0,progress1=1;
 };
 
 // Every primitive lives once in a shared immutable store. Traversal changes

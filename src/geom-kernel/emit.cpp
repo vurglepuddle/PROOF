@@ -107,13 +107,14 @@ struct Builder {
         if (!x.x.finite() || !x.y.finite()) fail(Status::Unsupported,"nonfinite emitted geometry");
         out.magnitude=std::max({out.magnitude,abs(x.x).hi,abs(x.y).hi});
     }
-    void store(Emitted part) {
+    void check(Emitted &part) {
         auto &cost=part.cost;
         cost.spread=b.edges[part.edge].spread;
         if (!(cost.spread<=2*p.eps)) fail(Status::Unsupported,"bundle spread exceeds weld");
         if (!(cost.arithmetic<=p.eps/16)) fail(Status::Unsupported,"repair arithmetic exceeds epsilon/16");
         if (!(cost.decoded<=p.eps/16))
             throw Failure{Status::Unsupported,std::format("stored discrepancy bound {} exceeds epsilon/16",cost.decoded)};
+        cost.upper=0;
         for (double value:{cost.spread,cost.move,cost.arithmetic,cost.decoded})
             if (value!=0) cost.upper=cost.upper==0?value:up(cost.upper+value);
         if (!(cost.upper<=down(5*p.eps))) fail(Status::Unsupported,"movement exceeds 5 epsilon");
@@ -134,6 +135,9 @@ struct Builder {
         }
         if (out.magnitude>0x1p20 || take(numeric_floor(out.magnitude))>p.eps)
             fail(Status::Unsupported,"recheck emitted magnitude floor");
+    }
+    void store(Emitted part) {
+        check(part);
         append(out.parts,std::move(part),w);
     }
     void add(size_t edge,Member const &member) {
@@ -160,7 +164,108 @@ struct Builder {
             store({part.geometry,edge,part.progress,part.cost,split.reused,index});
         }
     }
-    Emission build() {
+    Point *handle(size_t h) {
+        auto &cmd=out.parts[h/2].geometry.command;
+        if (auto q=std::get_if<std::array<Point,2>>(&cmd.controls)) return &(*q)[h%2];
+        return std::get_if<Point>(&cmd.controls);
+    }
+    IPoint tangent(size_t h) {
+        auto &g=out.parts[h/2];
+        if (!g.arc) {
+            auto &c=g.geometry;
+            Point a=h%2?c.command.end:c.start;
+            auto next=handle(h);
+            return vector_box(next?*next:h%2?c.start:c.command.end)-vector_box(a);
+        }
+        auto &e=out.arcs[*g.arc].svg;
+        auto sc=take(det_sincos(h%2?e.theta_b:e.theta_a));
+        return (e.v*sc.cos-e.u*sc.sin)*(h%2?e.theta_a-e.theta_b:e.theta_b-e.theta_a);
+    }
+    void order(Contacts const &contacts) {
+        if (v.events.conditional.empty()) return;
+        constexpr size_t none=size_t(-1);
+        take(w.reserve(v.vertex.size(),2*sizeof(size_t)));
+        take(w.reserve(out.parts.size(),2*sizeof(int)));
+        std::vector<size_t> strand(2*v.vertex.size(),none);
+        std::vector<int> bias(2*out.parts.size());
+        for (size_t i=0;i<b.edges.size();++i) {
+            poll(w);
+            auto &edge=b.edges[i];
+            if (edge.end-edge.begin!=1) continue;
+            auto &m=b.members[edge.begin];
+            strand[2*m.first]=2*out.begin[i];
+            strand[2*m.last+1]=2*out.begin[i+1]-1;
+        }
+        for (auto const &drop:v.dropped) strand[2*drop.last+1]=strand[2*drop.first+1];
+        for (auto i=v.dropped.rbegin();i!=v.dropped.rend();++i) strand[2*i->first]=strand[2*i->last];
+        // Only the proved convex-gap side can request a change. Along
+        // increasing abscissa B is later iff side>0. Looking back
+        // reverses that order. Never infer the side from rounded bits.
+        auto pairs=[&](auto visit) {
+            for (auto &l:v.events.links) {
+                poll(w);
+                if (l.kind!=LinkKind::T) continue;
+                auto &s=contacts.stretches[l.evidence];
+                auto &g=s.gap;
+                if (g.decision!=Gap::Decision::Touch || !g.side || !(g.curvature_lower>0))
+                    fail(Status::InvalidInput,"missing touch proof");
+                for (bool back:{false,true}) {
+                    size_t a=strand[2*l.a+back],z=strand[2*l.b+(back!=(s.map->b.from>s.map->b.to))];
+                    if (a==none || z==none) continue;
+                    Point axis=back?-g.axis:g.axis;
+                    if (back!=(g.side<0)) std::swap(a,z);
+                    visit(a,z,vector_box(axis),g);
+                }
+            }
+        };
+        pairs([&](size_t a,size_t z,IPoint d,Gap const &g) {
+            auto u=tangent(a),y=tangent(z);
+            if (cross(u,y).positive() || g.minimum.negative()) return;
+            if (!dot(u,d).positive() || !dot(y,d).positive()) return;
+            for (auto id:{a,z}) {
+                int direction=id==z?1:-1;
+                auto &part=out.parts[id/2];
+                if (part.arc) {
+                    auto &arc=std::get<ArcTo>(part.geometry.command.controls);
+                    direction*=arc.sweep!=(id%2!=0)?1:-1;
+                } else if (!handle(id)) continue;
+                auto &q=bias[part.arc?2*(id/2):id];
+                if (q && q!=direction) fail(Status::Unsupported,"conflicting source touch orders");
+                q=direction;
+            }
+        });
+        auto changed=[&](size_t i) { return bias[2*i] || bias[2*i+1]; };
+        for (size_t i=0;i<out.parts.size();++i) {
+            poll(w);
+            if (!changed(i)) continue;
+            auto &part=out.parts[i];
+            if (part.arc) bias_arc(part,out.arcs[*part.arc],bias[2*i],p.eps,w);
+            else {
+                // Bernstein convexity bounds the curve by the full control
+                // motion. Charge both changes if a quadratic gets two
+                // requests, then verify both orders on its single handle.
+                for (size_t j:{2*i,2*i+1}) if (bias[j]) {
+                    auto &control=*handle(j);
+                    auto old=control;
+                    auto h=old-(j%2?part.geometry.command.end:part.geometry.start);
+                    control+=Point(-h[1],h[0])*(bias[j]*0x1p-42);
+                    auto delta=take(norm(vector_box(control)-vector_box(old)));
+                    part.cost.arithmetic=up(part.cost.arithmetic+delta.hi);
+                }
+                part.reused=false;
+            }
+            check(part);
+            ++out.biased;
+        }
+        if (out.biased) pairs([&](size_t a,size_t z,IPoint d,Gap const &) {
+            if (!changed(a/2) && !changed(z/2)) return;
+            auto u=tangent(a),y=tangent(z);
+            if (!dot(u,d).positive() || !dot(y,d).positive() || !cross(u,y).positive())
+                located(p,v.events.cuts[b.members[b.edges[out.parts[a/2].edge].begin].first],
+                        Failure{Status::Unsupported,"repaired source touch order"});
+        });
+    }
+    Emission build(Contacts const *contacts) {
         take(numeric_environment());
         out.magnitude=p.magnitude;
         take(w.reserve(b.edges.size()+1,sizeof(size_t)));
@@ -188,14 +293,15 @@ struct Builder {
         }
         out.begin.push_back(out.parts.size());
         poll(w);
+        if (contacts) order(*contacts);
         return std::move(out);
     }
 };
 }
 
-Result<Emission> emit(InputSet const &in,Pieces const &p,Vertices const &v,Bundles const &b,Work &w)
+Result<Emission> emit(InputSet const &in,Pieces const &p,Vertices const &v,Bundles const &b,Work &w,Contacts const *contacts)
 {
-    return checked([&] { return Builder{in,p,v,b,w}.build(); });
+    return checked([&] { return Builder{in,p,v,b,w}.build(contacts); });
 }
 
 Result<IPoint> emitted_arc_point(Emission const &out,EdgeUse use,double t,Work &w)
