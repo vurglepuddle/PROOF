@@ -53,6 +53,7 @@
 #include "object/sp-pattern.h"
 #include "object/sp-rect.h"
 #include "object/sp-root.h"
+#include "object/even-stroke.h"
 #include "object/sp-shape.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
@@ -1557,6 +1558,19 @@ WrittenRecords Writer::write()
 
 WrittenRecords write_records(SPDocument *document, RecordsVersion version, ExportReport *report)
 {
+    // The private type writer does not yet move the stretch into character
+    // scale. Check before any shortcuts for clips, patterns or live type.
+    WrittenRecords blocked;
+    auto check = [&](auto &&self, SPObject const &node) -> void {
+        if (node.getAttribute(EVEN_STROKE) && shows_even_stroke(node)) {
+            auto name = node.getId() ? node.getId() : "(unnamed)";
+            blocked.refused.emplace_back(std::string(name) +
+                ": even strokes on stretched or skewed objects. Convert to paths first.");
+        }
+        for (auto const &child : node.children) self(self, child);
+    };
+    check(check, *document->getRoot());
+    if (!blocked.refused.empty()) return blocked;
     return Writer(document, version, report).write();
 }
 

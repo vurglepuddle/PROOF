@@ -89,6 +89,7 @@
 #include "object/sp-image.h"
 #include "psd-fixture.h"
 #include "object/sp-item.h"
+#include "object/stroke-measure.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-perceptual.h"
 #include "object/sp-mesh-gradient.h"
@@ -4251,6 +4252,31 @@ TEST_F(AiNativeImportTest, TypePaintedByNameIsBlackForAGradientAndPatternedForAP
     ASSERT_TRUE(plain);
     EXPECT_TRUE(std::none_of(plain->notes.begin(), plain->notes.end(),
                              [](std::string const &n) { return n.find("painted with a gradient") != std::string::npos; }));
+}
+
+// Current import contract. Replace this expectation when native type
+// represents the pen separately from horizontal character scale.
+TEST_F(AiNativeImportTest, CharacterScaleCurrentlyStretchesThePen)
+{
+    auto font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    auto data = text_document("(Hi\\r)", 3, font,
+                              "/1 40 /6 5 /7 1 /57 true /63 4 /54 << /0 << /0 0 /1 [1 0] >> >>");
+    auto imported = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"), text_setup(data)));
+    ASSERT_TRUE(imported);
+    auto doc = imported->document.get();
+    doc->ensureUpToDate();
+    auto texts = elements(doc->getReprRoot(), "svg:text");
+    ASSERT_EQ(texts.size(), 1u);
+    auto text = cast<SPItem>(doc->getObjectByRepr(texts[0]));
+    ASSERT_TRUE(text);
+    EXPECT_FALSE(text->getAttribute("proof:even-stroke"));
+    int count = 0;
+    Inkscape::measure_strokes(*text, [&](SPItem &, Inkscape::PrintedStroke const &pen) {
+        ++count;
+        EXPECT_NEAR(pen.major / pen.minor, 5, .0001);
+    });
+    EXPECT_GT(count, 0);
 }
 
 TEST_F(AiNativeImportTest, TypeInAnInkIsTheInkItsArtStyleNames)

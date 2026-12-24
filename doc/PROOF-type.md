@@ -1,5 +1,25 @@
 # PROOF type controls
 
+## Stretching letters with a stroke
+
+Stretch the letters and the stroke stays even around them. This also works
+if you add the stroke after stretching. With **Scale stroke width** off,
+a 10 mm stroke stays 10 mm. With it on, making the text four times as wide
+and leaving its height alone makes the stroke 20 mm all the way round.
+Moving or turning type leaves the pen alone.
+
+Keep an Inkscape SVG for editing. It stores the stretch and the instruction
+`proof:even-stroke="true"` on the text. You can still change the words,
+font and size. Plain SVG turns the stroked text into paths on the copy.
+Native Illustrator saving refuses an even stroke on stretched type for now.
+Use **Stroke to Path** on a copy if you need shapes instead.
+
+In PDF, PROOF keeps the fill as text and strokes the letter shapes with
+the same pen as on the page. You can select the words if they have a fill.
+**Letters with only a stroke have no searchable text in the PDF.** PROOF
+does not add an invisible copy. If you choose LaTeX, these stroked letters
+stay in the graphic as paths.
+
 Area imports retain paragraph margins as `proof:paragraph-indents`: first-line,
 start and end lengths in the text's local coordinates. Positioned lines already
 include these margins; native AI output uses them when Illustrator flows the

@@ -94,6 +94,9 @@ protected:
 
     bool style_vector_effect_stroke : 1;
     bool style_stroke_extensions_hairline : 1;
+    bool _even_pen = false;
+    bool _legacy_dash = false;
+    bool _legacy_offset = false;
     SPWindRule style_clip_rule;
 
     friend class DrawingGlyphs;

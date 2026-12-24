@@ -50,6 +50,12 @@ public:
 
 private:
     struct Node {
+        struct Pen {
+            SPItem *item;
+            double width, offset;
+            std::vector<double> dashes;
+        };
+        std::vector<Pen> spans;
         SPItem *item;
         Geom::Affine target, embed, post, remaining;
         StrokeTransform preview;
@@ -59,6 +65,8 @@ private:
         bool bake = false;
         bool convert = false;
         bool group = false;
+        bool retained = false;
+        bool even = false;
     };
     void plan(SPItem &, Geom::Affine target, Geom::Affine old_parent,
               Geom::Affine new_parent, Geom::Affine preview_parent);
@@ -71,7 +79,10 @@ private:
     std::vector<Node> _nodes;
     bool _valid = true;
     bool _stretch = false;
+    bool _reshape = false;
     bool _rigid = false;
+    bool _preserve = false;
+    bool _referenced = false;
     double _factor = 1;
 };
 

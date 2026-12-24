@@ -30,6 +30,7 @@
 #include "document.h"
 #include "style.h"
 #include "sp-marker.h"
+#include "even-stroke.h"
 #include "marker-transform-preview.h"
 #include "sp-root.h"
 #include "sp-path.h"
@@ -319,6 +320,20 @@ std::vector<std::tuple<SPMarkerLoc, SPMarker *, Geom::Affine>> SPShape::get_mark
             add_marker(marker_type, m, false);
         }
     }
+    // For strokeWidth, orientation must follow the transformed tangent
+    // (including mid-marker bisectors). User-space markers keep their CTM.
+    if (!preview_curve && !markers.empty() && Inkscape::uses_even_stroke(style)) {
+        auto pen = Inkscape::pen_space(*this);
+        if (!pen.isIdentity()) {
+            auto curve = pathv * pen;
+            auto round = get_markers(&curve, width);
+            for (size_t i = 0; i < markers.size(); ++i) {
+                if (std::get<1>(markers[i])->markerUnits == SP_MARKER_UNITS_STROKEWIDTH) {
+                    std::get<2>(markers[i]) = std::get<2>(round[i]) * pen.inverse();
+                }
+            }
+        }
+    }
     return markers;
 }
 
@@ -419,6 +434,7 @@ void SPShape::setMarkerTransformPreview(unsigned key, std::optional<Inkscape::St
     unsigned counter[SP_MARKER_LOC_QTY] = {};
     for (auto const &[loc, marker, affine] : get_markers(&curve, width)) {
         auto pos = counter[loc]++;
+        if (marker->markerUnits == SP_MARKER_UNITS_USERSPACEONUSE) continue;
         sp_marker_set_transform_preview(*marker, drawing_item->key() + ITEM_KEY_MARKERS + loc,
                                         affine * stroke->transform * transform.inverse(), pos);
     }

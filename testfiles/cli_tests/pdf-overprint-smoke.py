@@ -350,6 +350,21 @@ def main():
                          cyan.convert('L').crop((570, 5, 630, 75)).getdata())
             check('overprint ink on type', sum(f == 102 and c == 204 for f, c in pixels) > 50, '60 Foil, 20 C')
 
+        retained = text_document(
+            f'<text id="type" {family} {edge} x="3" y="62" proof:overprint="fill stroke" '
+            'transform="scale(5,1)" proof:even-stroke="true">H</text>'
+            '<text id="foil" x="65" y="62" proof:overprint="stroke" fill="none" stroke="url(#foils)" '
+            'style="font-family:Arial;font-size:64px;stroke-width:3" transform="scale(5,1)" '
+            'proof:even-stroke="true">H</text>', swatch)
+        _, log, expect = render('retained', retained)
+        expect('overprinting yellow fill and black stroke', 0, 260, over, (20, 60, 0, 100))
+        check('round pen diagnostics', 'Uneven:' not in log and 'left off' not in log, log[-160:])
+        with Image.open(out / 'retained(Foil).tif') as foil, Image.open(out / 'retained(Cyan).tif') as cyan:
+            pixels = zip(foil.convert('L').crop((320, 5, 620, 75)).getdata(),
+                         cyan.convert('L').crop((320, 5, 620, 75)).getdata())
+            check('overprint ink on stretched type', sum(f == 102 and c == 204 for f, c in pixels) > 50,
+                  '60 Foil, 20 C')
+
         for source in (editable, pdf_paths):
             saved = out / ('editable-' + source.stem + '.svg')
             run(saved.stem, args.inkscape, source, f'--export-filename={saved}')

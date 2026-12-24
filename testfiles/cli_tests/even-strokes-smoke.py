@@ -139,13 +139,14 @@ def main():
             (profile / (kind + '.log')).write_text(log, encoding='utf-8')
             if kind == 'ai' and mode in ('move', 'preserve'):
                 assert not target.exists() and 'stretched or skewed' in log, log[-500:]
-                assert 'inside' in log and 'frame' in log and 'Uneven:' in log, log[-500:]
+                assert 'inside' in log and 'frame' in log, log[-500:]
+                assert ('Uneven:' in log) == (mode == 'move'), log[-500:]
                 print('PASS', mode, kind, 'named private refusal')
                 continue
             assert not result.returncode and target.exists(), log[-500:]
             w = 10 * 72 / 25.4
-            uneven = mode in ('move', 'preserve')
-            if mode == 'on':
+            uneven = mode == 'move'
+            if mode in ('on', 'preserve'):
                 w *= math.sqrt(5)
             expected = (5*w, w) if uneven else (w, w)
             measured = widths(target)

@@ -101,6 +101,9 @@ std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module,
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
+    // Output::save has already converted stroked LaTeX runs on its copy.
+    bool const latex = mod->get_param_optiongroup_is("textToPath", "LaTeX");
+    auto converted = latex ? std::move(mod->export_report) : ExportReport{};
     mod->export_report = {};
 #ifdef PROOF_CAPYPDF_PDF17
     capypdf::proof::DocumentProperties opt;
@@ -146,6 +149,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     opt.set_creator(creator.c_str());
 
     auto pdf = PdfBuilder::Document(filename, opt);
+    pdf.report = std::move(converted);
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
     report_ink_conflicts(pdf.report, *doc);
@@ -159,7 +163,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes, &pdf.report);
     pdf.prepare_overprint(*doc, std::string_view(mod->get_id()) == "org.inkscape.output.ai.native");
     pdf.add_output_intent(*doc);
-    if (mod->get_param_optiongroup_is("textToPath", "LaTeX")) {
+    if (latex) {
         pdf.set_text_enabled(false);
         if (!latex_render_document_text_to_file(doc, filename, true)) {
             throw Inkscape::Extension::Output::save_failed();

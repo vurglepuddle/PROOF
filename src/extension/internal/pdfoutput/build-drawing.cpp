@@ -17,6 +17,7 @@
 #include "build-patterns.h"
 #include "build-text.h"
 #include "object/sp-anchor.h"
+#include "object/even-stroke.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
@@ -181,6 +182,10 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
         ? _doc.paint_memory().get_changes(item->style)
         : _doc.paint_memory().get_ifset(item->style);
 
+    bool const per_span = (is<SPText>(item) || is<SPFlowtext>(item)) && shows_even_stroke(*item);
+    // Set dashes inside the span's q/Q. Otherwise an explicitly solid
+    // span inherits the text's dash array, which CapyPDF cannot clear.
+    if (per_span) style_map.erase(SPAttr::STROKE_DASHARRAY);
     auto style_scope = _doc.paint_memory().remember(style_map);
     auto rasterize = should_rasterize(*item);
 
@@ -223,7 +228,9 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     }
 
     // These styles are never cascaded because of the complexity in PDF transparency groups.
-    if (!rasterize && !is<SPGroup>(item) && !_soft_mask) {
+    // Split type sets opacity and masks separately in each span. Starting
+    // it with the root's CA would leak a half stroke into an opaque span.
+    if (!rasterize && !is<SPGroup>(item) && !_soft_mask && !per_span) {
         if (auto gsid = _doc.get_shape_graphics_state(item->style)) {
             _ctx.cmd_gs(*gsid);
         }
@@ -239,9 +246,9 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     } else if (auto use = cast<SPUse>(item)) {
         paint_item_clone(use, context_style);
     } else if (auto text = cast<SPText>(item)) {
-        paint_text_layout(text->layout, context_style);
+        paint_text_layout(text->layout, context_style, *text);
     } else if (auto flowtext = cast<SPFlowtext>(item)) {
-        paint_text_layout(flowtext->layout, context_style);
+        paint_text_layout(flowtext->layout, context_style, *flowtext);
     } else if (auto image = cast<SPImage>(item)) {
         paint_raster(image);
     } else if (auto group = cast<SPGroup>(item)) { // SPSymbol, SPRoot, SPMarker
@@ -401,7 +408,16 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
     };
 
     bool evenodd = style->fill_rule.computed == SP_WIND_RULE_EVENODD;
+    auto pen = uses_even_stroke(style) ? pen_space(*shape) : Geom::identity();
     for (auto layer : get_paint_layers(style, context_style)) {
+        bool round = !pen.isIdentity() && layer != PAINT_MARKERS;
+        if (round) {
+            save_state();
+            transform(pen.inverse());
+            // PDF defaults to 10, SVG to 4. The implicit limit matters
+            // at sharp corners, particularly on outlined letters.
+            if (layer == PAINT_STROKE) _ctx.cmd_M(style->stroke_miterlimit.value);
+        }
         switch (layer) {
             case PAINT_FILLSTROKE:
                 if (set_shape(shape)) {
@@ -450,6 +466,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
         }
+        if (round) restore_state();
     }
 }
 

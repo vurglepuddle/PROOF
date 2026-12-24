@@ -6,11 +6,14 @@
 
 #include "box-frame.h"
 #include "document.h"
+#include "even-stroke.h"
 #include "display/drawing-shape.h"
 #include "object-set.h"
 #include "preferences.h"
 #include "sp-clippath.h"
 #include "sp-ellipse.h"
+#include "sp-flowtext.h"
+#include "sp-flowregion.h"
 #include "sp-gradient.h"
 #include "sp-pattern.h"
 #include "sp-item-group.h"
@@ -21,6 +24,7 @@
 #include "sp-rect.h"
 #include "sp-spiral.h"
 #include "sp-star.h"
+#include "sp-text.h"
 #include "sp-textpath.h"
 #include "sp-use.h"
 #include "style.h"
@@ -83,6 +87,36 @@ bool basic(SPItem &item)
 {
     return is<SPPath>(&item) || is<SPLine>(&item) || is<SPRect>(&item) ||
            is<SPGenericEllipse>(&item) || is<SPStar>(&item) || is<SPSpiral>(&item);
+}
+
+bool type(SPItem const &item)
+{
+    return is<SPText>(&item) || is<SPFlowtext>(&item);
+}
+
+// Repeated rotations of an anisotropic frame must preserve orthogonality
+// and the ratio of its axes. The regular SVG formatter rounds each entry
+// independently and can turn the final uniform frame into a slight shear.
+std::string retained_matrix(Geom::Affine const &m)
+{
+    if (m.isIdentity()) return {};
+    std::string out = "matrix(";
+    char buf[G_ASCII_DTOSTR_BUF_SIZE];
+    for (int i = 0; i < 6; ++i) {
+        if (i) out += ' ';
+        out += g_ascii_dtostr(buf, sizeof(buf), m[i]);
+    }
+    return out + ')';
+}
+
+// A use of an ancestor also displays this leaf. Do not introduce a new
+// occurrence-dependent pen there until clones can carry their own factor.
+bool referenced(SPItem const &item)
+{
+    for (SPObject const *p = &item; p; p = p->parent) {
+        if (p->cloned || p->hrefcount) return true;
+    }
+    return false;
 }
 
 // A sheared rectangle or stretched live star cannot express these points
@@ -211,20 +245,29 @@ StrokePlan::StrokePlan(SPItem &root, Geom::Affine target, TransformReason why)
     }
     _delta = before.inverse() * target;
     auto edit = world.inverse() * _delta * world;
-    _stretch = why != TransformReason::Move && (!similarity(edit) || std::abs(edit.descrim() - 1) > 1e-10);
+    _reshape = why != TransformReason::Move && !similarity(edit);
+    _stretch = _reshape || (why != TransformReason::Move && std::abs(edit.descrim() - 1) > 1e-10);
     auto prefs = Preferences::get();
-    if (prefs->getBool("/options/preservetransform/value", false)) return;
+    _preserve = prefs->getBool("/options/preservetransform/value", false);
+    // Ordinary edits still go through the old optimizer, including text
+    // positions and font sizes. A retained pen needs its frame preserved.
+    if (!_reshape && !has_even_stroke(&root) &&
+        (_preserve || root.unoptimized() || root.style->getFilter() ||
+         (!basic(root) && !is<SPGroup>(&root)))) return;
+    _referenced = referenced(root);
+    if (linked_shape(root) || (type(root) && _referenced)) return;
+    if (_preserve && _referenced) return;
     // The ordinary optimizer is fine for an unstroked shape with a unit
     // frame. For a pen, even embedding an old uniform scale on a move
     // would change its stored width. Keep that frame and its style intact.
-    if (!_stretch && root.style->stroke.isNone() && !is<SPGroup>(&root) &&
+    if (!_stretch && root.style->stroke.isNone() && !is<SPGroup>(&root) && !type(root) &&
         similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10 &&
         why != TransformReason::ReplaceMatrix) return;
     // A direct edit of a referenced shape must still use the original
     // shape's own optimizer and clone compensation. Never change its type.
-    if (linked_shape(root) || root.unoptimized() || root.style->getFilter() ||
-        (!basic(root) && !is<SPGroup>(&root))) return;
-    _rigid = !_stretch && why != TransformReason::ReplaceMatrix && basic(root) &&
+    if (!is<SPShape>(&root) && !type(root) && !is<SPGroup>(&root)) return;
+    _rigid = !_stretch && !_preserve && why != TransformReason::ReplaceMatrix && basic(root) &&
+             !root.unoptimized() && !root.style->getFilter() &&
              similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10;
     if (_stretch && prefs->getBool("/options/transform/stroke", true)) _factor = edit.descrim();
     if (is<SPGroup>(&root)) keep_links(root);
@@ -264,7 +307,11 @@ bool StrokePlan::keep_links(SPItem &item)
 void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent,
                       Geom::Affine new_parent, Geom::Affine preview_parent)
 {
-    if (_fixed.contains(&item)) return;
+    // A path text or frame consumer must keep its frame, but its own
+    // stroke can be compensated. Its referenced source is never touched.
+    bool fixed = _fixed.contains(&item);
+    if (fixed && (!_stretch || _referenced || item.hrefcount || !(type(item) ||
+        (is<SPShape>(&item) && item.getAttribute("inkscape:path-effect"))))) return;
     auto before = (&item == &_root ? sp_item_transform_repr(&item) : item.transform) * old_parent;
     auto during = item.transform * preview_parent;
     auto style = item.style;
@@ -272,14 +319,15 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
     node.item = &item;
     node.target = target;
     node.remaining = target;
-    bool eligible = _stretch && regular(before) && regular(target) && !item.unoptimized() &&
-                    !style->getFilter();
-    node.group = eligible && is<SPGroup>(&item) && item.getRepr()->name() == std::string_view("svg:g");
+    bool stretch = _stretch && regular(before) && regular(target);
+    bool eligible = stretch && !_preserve && !item.unoptimized() && !style->getFilter();
+    node.group = (eligible || (stretch && _reshape)) && is<SPGroup>(&item) &&
+                 item.getRepr()->name() == std::string_view("svg:g");
     bool push = false;
     if (node.group) {
         // A clipped group's old frame keeps the region and the definition
         // unchanged. Its children can still bake in document coordinates.
-        if (!_frames.contains(&item) && !item.getClipObject() && !item.getMaskObject()) {
+        if (eligible && !_frames.contains(&item) && !item.getClipObject() && !item.getMaskObject()) {
             push = true;
             node.remaining = Geom::identity();
         }
@@ -304,11 +352,39 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
     }
     auto after = node.remaining * new_parent;
     auto expansion = regular(after) ? _factor * before.descrim() / after.descrim() : 1.;
+    node.retained = stretch && (_reshape || has_even_stroke(&item)) &&
+                    !_referenced && !node.bake && (type(item) || is<SPShape>(&item));
     if (node.group || !_stretch || std::abs(expansion - 1) <= 1e-10 ||
-        style->stroke_extensions.hairline || style->vector_effect.stroke) expansion = 1;
+        (!type(item) && (style->stroke_extensions.hairline || style->vector_effect.stroke))) expansion = 1;
+    if (node.retained) {
+        node.even = !similarity(after);
+        // Read all spans before changing any inherited style. Use absolute
+        // local lengths so subsequent font edits cannot change the pen.
+        auto record = [&](auto &&visit, SPItem &part) -> void {
+            auto s = part.style;
+            if (!s->stroke.isNone() && !s->stroke_extensions.hairline && !s->vector_effect.stroke) {
+                auto &pen = node.spans.emplace_back();
+                pen.item = &part;
+                pen.width = s->stroke_width.computed * expansion;
+                pen.offset = s->stroke_dashoffset.computed * expansion;
+                for (auto const &d : s->stroke_dasharray.values) pen.dashes.push_back(d.computed * expansion);
+            }
+            if (!type(item)) return;
+            for (auto &child : part.children) {
+                auto run = cast<SPItem>(&child);
+                if (run && !is<SPShape>(run) && !is<SPUse>(run) && !is<SPFlowregion>(run) &&
+                    !is<SPFlowregionExclude>(run)) visit(visit, *run);
+            }
+        };
+        record(record, item);
+    }
     auto &p = node.preview;
     p.transform = node.remaining * new_parent * preview_parent.inverse();
+    if (node.even) p.transform = pen_space(after).inverse() * p.transform;
     p.expansion = p.width_expansion = p.dash_expansion = p.offset_expansion = expansion;
+    // Decorations inherit the pen of the element declaring them. When
+    // that is outside this text its local width has not changed.
+    if (stroke_style(*style).own_decoration) p.decoration_expansion = expansion;
     node.width = style->stroke_width.computed * expansion;
     node.offset = style->stroke_dashoffset.computed * expansion;
     for (auto const &v : style->stroke_dasharray.values) node.dashes.push_back(v.computed * expansion);
@@ -401,24 +477,33 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
         }
         // updateRepr would serialize all the CSS, including rounded widths.
         _root.set_item_transform(_target);
-        _root.getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(_target));
+        _root.getRepr()->setAttributeOrRemoveIfEmpty("transform", has_even_stroke(&_root)
+                                                   ? retained_matrix(_target) : sp_svg_transform_write(_target));
         _root._transformed_signal.emit(&_delta, &_root);
         return &_root;
     }
     prepare_transform_paints(_root, _delta, &_fixed);
     for (auto &node : _nodes) {
         auto item = node.item;
-        if (node.group && _frames.contains(item)) {
+        if ((node.group && (_reshape || _frames.contains(item))) || node.retained) {
             // SPGroup::updateRepr also serializes every descendant, including
             // the protected source. Only the outer frame actually moved.
-            if (item == &_root) {
+            if (item == &_root || node.remaining != item->transform) {
                 item->set_item_transform(node.remaining);
-                item->getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(node.remaining));
+                item->getRepr()->setAttributeOrRemoveIfEmpty("transform", node.retained
+                                             ? retained_matrix(node.remaining) : sp_svg_transform_write(node.remaining));
+            }
+            if (node.retained) {
+                item->setAttribute(EVEN_STROKE, node.even ? "true" : nullptr);
+                for (auto const &pen : node.spans) {
+                    set_pen(*pen.item, pen.width, pen.offset, pen.dashes);
+                }
             }
             continue;
         }
         if (node.convert) node.item = item = as_path(*item, selection);
         if (node.bake) {
+            if (item->getAttribute(EVEN_STROKE)) item->removeAttribute(EVEN_STROKE);
             auto baked = node.target * node.remaining.inverse();
             auto clip = item->getClipObject();
             auto mask = item->getMaskObject();

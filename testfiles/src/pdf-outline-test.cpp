@@ -10,6 +10,7 @@
 #include "object/sp-shape.h"
 #include "object/sp-text.h"
 #include "preferences.h"
+#include "selection.h"
 #include "style.h"
 #include "xml/repr.h"
 
@@ -39,6 +40,61 @@ protected:
             "xmlns:xlink='http://www.w3.org/1999/xlink' width='200' height='200'>" + body + "</svg>");
     }
 };
+
+TEST_F(PdfOutlineTest, TypeOpacityAndEffectsAreAppliedOnce)
+{
+    for (auto method : {"object", "stroke", "pdf letters", "pdf strokes"}) {
+        for (bool mixed : {false, true}) for (bool flagged : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << method << " mixed " << mixed << " flagged " << flagged);
+            std::string body = "<defs><filter id='fx'><feOffset dx='1'/></filter></defs>"
+                               "<g id='group' opacity='.5'><text x='5' y='100' id='words' "
+                               "style='font-size:38px;opacity:.5;mix-blend-mode:multiply;filter:url(#fx);"
+                               "fill:#123456;stroke:#000;stroke-width:2;fill-opacity:.6;stroke-opacity:.4' ";
+            if (flagged) body += "transform='scale(2,1)' proof:even-stroke='true'";
+            body += ">A";
+            if (mixed) body += "<tspan style='opacity:.3;stroke-opacity:.2;fill-opacity:.8'>B</tspan>C";
+            auto doc = document(body + "</text></g>");
+            doc->ensureUpToDate();
+            auto which = std::string_view(method);
+            bool outlined = which == "stroke" || which == "pdf strokes";
+            if (which.starts_with("pdf")) {
+                outline_for_export(doc.get(), !outlined, outlined);
+            } else {
+                Selection set(doc.get());
+                set.set(doc->getObjectById("words"));
+                if (outlined) set.strokesToPaths(false, true);
+                else set.toCurves(true);
+            }
+            doc->ensureUpToDate();
+            auto g = doc->getObjectById("group");
+            ASSERT_TRUE(g);
+            std::vector<double> alphas;
+            int filters = 0, blends = 0;
+            auto collect = [&](auto &&self, SPObject &node, double alpha) -> void {
+                auto style = node.style;
+                if (!style) return;
+                alpha *= style->opacity.as_double();
+                if (style->getFilter()) ++filters;
+                if (style->mix_blend_mode.value == SP_CSS_BLEND_MULTIPLY) ++blends;
+                if (is<SPShape>(&node)) {
+                    if (!style->fill.isNone()) alphas.push_back(alpha * style->fill_opacity.as_double());
+                    if (!style->stroke.isNone()) alphas.push_back(alpha * style->stroke_opacity.as_double());
+                }
+                for (auto &child : node.children) self(self, child, alpha);
+            };
+            collect(collect, *g, 1);
+            EXPECT_EQ(filters, 1);
+            EXPECT_EQ(blends, 1);
+            std::vector<double> expected = mixed ? std::vector<double>{.015, .06, .1, .1, .15, .15}
+                                                : std::vector<double>{.1, .15};
+            std::sort(alphas.begin(), alphas.end());
+            ASSERT_EQ(alphas.size(), expected.size()) << sp_repr_save_buf(doc->getReprDoc());
+            for (unsigned i = 0; i < expected.size(); ++i) {
+                EXPECT_NEAR(alphas[i], expected[i], .00001) << sp_repr_save_buf(doc->getReprDoc());
+            }
+        }
+    }
+}
 
 TEST_F(PdfOutlineTest, CuttingNamesUseWholeWordsAndCamelCase)
 {

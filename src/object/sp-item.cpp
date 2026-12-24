@@ -14,6 +14,7 @@
  */
 
 #include "sp-item.h"
+#include "even-stroke.h"
 
 #include <algorithm>
 #include <glibmm/i18n.h>
@@ -1658,6 +1659,9 @@ Geom::Affine SPItem::set_transform(Geom::Affine const &transform, Inkscape::Stro
 
 bool SPItem::canEmbedTransform(Geom::Affine const &affine)
 {
+    // Regrouping and pasting can change the local frame without changing
+    // the page frame. Only the stroke planner may absorb a retained pen.
+    if (Inkscape::has_even_stroke(this)) return false;
     return (is<SPText>(this) && firstChild() && is<SPTextPath>(firstChild())) ||
            (!Inkscape::Preferences::get()->getBool("/options/preservetransform/value", false) &&
             !getClipObject() && !getMaskObject() &&

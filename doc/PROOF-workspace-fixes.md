@@ -172,24 +172,20 @@ whatever is under the pointer". On Windows GDK reports a released Alt as
 already up, so the Selection tool sets or clears a modifier key's bit rather
 than toggling it. `test_select-duplicate`.
 
-## Transform previews show the stroke release leaves (2026-10-28)
+## Even strokes while stretching (2026-12-24)
 
-The owner, stretching a rectangle by a side handle: the stroke on the
-stretched sides went thick while held, and "does snap into actual thickness
-when you let go". The drag changes the object's transform in memory and the
-renderer stroked in that whole transform; release then takes the scale into the
-shape and compensates the width (or scales it evenly, with Scale stroke width
-on). The renderer now keeps a stroke transform apart from the geometry's. Each
-object's `set_transform()` has a read-only preview mode that reports, from the
-same arithmetic as release, what release would leave in the transform
-attribute and how it would change the width, dashes and markers; strokes, dash
-patterns, markers and text decorations are drawn in that basis while the drag is
-held. Nothing is written to the document during the drag and no undo step is
-added; release, Escape and right-click clear the preview. The owner chose "Quick
-fix now, full fix next": the preview matches today's release for every object,
-so a group, a clone or type stretched unevenly shows a stretched stroke, held and
-released, until the follow-up makes their released strokes even, as Illustrator
-does. Not covered by its controls: hatch strokes, arbitrary marker artwork,
-filters combined with masks; a gradient stroke's colours can differ from release
-by a few percent (its outline matches). `test_transform-stroke`. Implemented by
-Codex, reviewed by Claude, tried by the owner on a trial build.
+The drag preview uses the same stroke plan as the finished edit. It writes
+nothing to the document. Escape cancels it. Releasing makes one undo step.
+
+An ordinary group stays together. Its shapes take the stretch into their
+points where they can. Type stays editable. When a shape needs its transform
+for an effect, or **Preserve transforms** is on, PROOF records how to draw
+the even stroke in the working SVG. See [type and PDF](PROOF-type.md).
+
+**Scale stroke width** off keeps the page width. On, the pen scales by the
+square root of the change in area. The Stroke panel shows the page width,
+or **Mixed** for different widths. **Uneven** gives the widest and narrowest
+measurements when the pen still stretches. Look for that on clones, linked
+art, inside markers and patterns, and older artwork. PDF export also names
+uneven strokes. Opening, moving or turning old artwork leaves its pen alone.
+Hairlines and non-scaling strokes keep their own rules.

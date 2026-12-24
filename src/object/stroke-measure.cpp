@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "stroke-measure.h"
+#include "even-stroke.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,9 @@
 #include <set>
 
 #include "sp-marker.h"
+#include "sp-flowtext.h"
+#include "sp-flowregion.h"
+#include "sp-text.h"
 #include "sp-mask.h"
 #include "sp-pattern.h"
 #include "sp-root.h"
@@ -19,6 +23,64 @@
 #include "style.h"
 
 namespace Inkscape {
+bool has_even_stroke(SPObject const *object)
+{
+    for (auto o = object; o; o = o->parent) {
+        if (is<SPShape>(o) || is<SPText>(o) || is<SPFlowtext>(o)) {
+            auto value = o->getAttribute(EVEN_STROKE);
+            return value && std::string_view(value) == "true";
+        }
+        if (is<SPGroup>(o)) break;
+    }
+    return false;
+}
+
+bool uses_even_stroke(SPStyle const *style)
+{
+    return style && !style->stroke.isNone() && style->stroke_width.computed > 0 && style->stroke_opacity.value &&
+           !style->stroke_extensions.hairline && !style->vector_effect.stroke &&
+           has_even_stroke(style->object);
+}
+
+// A stretch can precede the first stroke. Such a leaf needs the editing
+// instruction, but no outline or private-record refusal on export.
+bool shows_even_stroke(SPObject const &object)
+{
+    if (!has_even_stroke(&object)) return false;
+    auto visible = [&](auto &&self, SPObject const &node) -> bool {
+        auto s = node.style;
+        if (!s || !s->opacity.value || s->display.computed == SP_CSS_DISPLAY_NONE ||
+            is<SPFlowregion>(&node) || is<SPFlowregionExclude>(&node)) return false;
+        bool ink = !s->stroke.isNone() && s->stroke_width.computed > 0 && s->stroke_opacity.value &&
+                   !s->vector_effect.stroke && !s->stroke_extensions.hairline;
+        if (is<SPShape>(&node)) return ink;
+        for (auto const &child : node.children) {
+            if (is<SPString>(&child) ? ink : self(self, child)) return true;
+        }
+        return false;
+    };
+    return visible(visible, object);
+}
+
+Geom::Affine pen_space(Geom::Affine const &m)
+{
+    auto d = m.descrim();
+    if (!std::isfinite(d) || m.isSingular(1e-15) || m.withoutTranslation().preservesAngles(1e-12)) {
+        return Geom::identity();
+    }
+    // Keep the handedness and rotation of the first axis. Besides making a
+    // pure turn a no-op this also keeps absolute marker angles meaningful.
+    auto x = Geom::unit_vector(Geom::Point(m[0], m[1]));
+    auto sign = m.det() < 0 ? -1. : 1.;
+    auto basis = Geom::Affine(x.x(), x.y(), -sign * x.y(), sign * x.x(), 0, 0);
+    return m.withoutTranslation() * basis.inverse() * Geom::Scale(1 / d);
+}
+
+Geom::Affine pen_space(SPItem const &item)
+{
+    return has_even_stroke(&item) ? pen_space(item.i2doc_affine()) : Geom::identity();
+}
+
 bool PrintedStroke::uneven() const
 {
     return major - minor > 1e-6 * major;
@@ -48,7 +110,7 @@ struct Walker {
 
     void walk(SPItem &item, Geom::Affine world, SPItem *owner, bool resource)
     {
-        if (item.isHidden()) return;
+        if (item.isHidden() || is<SPFlowregion>(&item) || is<SPFlowregionExclude>(&item)) return;
         auto &named = owner ? *owner : item;
         auto style = item.style;
         auto shape = cast<SPShape>(&item);
@@ -65,6 +127,9 @@ struct Walker {
             auto b = std::hypot(world[0] - world[3], world[1] + world[2]);
             if (style->vector_effect.stroke) {
                 visit(named, {width, width, resource});
+            } else if (has_even_stroke(&item)) {
+                auto page_width = width * world.descrim();
+                visit(named, {page_width, page_width, resource});
             } else {
                 visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource});
             }

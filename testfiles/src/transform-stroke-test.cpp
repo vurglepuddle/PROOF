@@ -18,6 +18,7 @@
 #include "display/drawing-surface.h"
 #include "document.h"
 #include "document-undo.h"
+#include "desktop-style.h"
 #include "enums.h"
 #include "inkscape.h"
 #include "object/object-set.h"
@@ -28,6 +29,7 @@
 #include "object/sp-root.h"
 #include "object/stroke-measure.h"
 #include "object/stroke-plan.h"
+#include "object/even-stroke.h"
 #include "path/path-outline.h"
 #include "preferences.h"
 #include "selection.h"
@@ -140,7 +142,7 @@ protected:
             "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
             "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape' "
             "xmlns:sodipodi='http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd' "
-            "width='640' height='420'><g transform='" + parent_transform +
+            "xmlns:proof='urn:x-proof:document:1' width='640' height='420'><g transform='" + parent_transform +
             "' style='fill:none;stroke:#000;stroke-width:6;stroke-linejoin:round;" + style + "'>" + body + "</g></svg>");
     }
 
@@ -237,7 +239,8 @@ protected:
         EXPECT_TRUE(selection.includes(item));
         if (also) also->setTransformPreview(display.key, std::nullopt);
         if (!also) {
-            for (int i = 0; i < 6; ++i) EXPECT_NEAR(preview.transform[i], item->transform[i], 1e-5);
+            auto frame = pen_space(*item).inverse() * item->transform;
+            for (int i = 0; i < 6; ++i) EXPECT_NEAR(preview.transform[i], frame[i], 1e-5);
             if (item->style->stroke_width.inherit) {
                 // adjust_stroke can change computed without writing an inherited width.
                 auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
@@ -360,6 +363,8 @@ TEST_F(TransformStrokeTest, MarkersMatchRelease)
         "<path d='M 0,0 4,2 0,4 Z' fill='#000' stroke='none'/></marker></defs>"
         "<path id='item' d='M 30,30 L 90,80' marker-start='url(#arrow)' marker-end='url(#arrow)'/>";
     for (auto scale : {false, true}) for (auto const &affine : transforms) compare(markers, affine, scale);
+    Preferences::get()->setBool("/options/preservetransform/value", true);
+    for (auto scale : {false, true}) compare(markers, transforms[1], scale);
 }
 
 TEST_F(TransformStrokeTest, GradientStrokeGeometryMatchesRelease)
@@ -751,6 +756,11 @@ TEST_F(TransformStrokeTest, LinkedArtworkMatchesHandMatrix)
                         ASSERT_GT(item->_total_hrefcount, item->hrefcount);
                         auto reference = hand->getObjectById("item");
                         reference->setAttribute("transform", sp_svg_transform_write(m));
+                        // The frame itself is protected. Only the text using
+                        // that frame gets a round pen in the stretched case.
+                        if (scene.name.starts_with("type-") && !m.preservesAngles()) {
+                            hand->getObjectById("a")->getNext()->setAttribute(EVEN_STROKE, "true");
+                        }
                         hand->ensureUpToDate();
                         Display display(*doc), expected(*hand);
                         display.pixels();
@@ -1083,6 +1093,260 @@ TEST_F(TransformStrokeTest, UnnamedShapeAndMetadataSurviveConversion)
         EXPECT_STREQ(result->getAttribute("class"), "proof-test");
         EXPECT_STREQ(result->getAttribute("data-extra"), "keep");
         EXPECT_STREQ(result->getAttribute("sodipodi:custom"), "also keep");
+    }
+}
+
+TEST_F(TransformStrokeTest, LaterStrokeAndPanelWidth)
+{
+    for (auto body : {"<text id='t' x='20' y='80'>Pen</text>",
+                      "<rect id='t' width='100' height='80'/>",
+                      "<rect id='t' width='100' height='80' filter='url(#blur)'/>"}) {
+        for (bool preserve : {false, true}) {
+            SCOPED_TRACE(body);
+            Preferences::get()->setBool("/options/preservetransform/value", preserve);
+            auto doc = load(std::string("<defs><filter id='blur'><feGaussianBlur stdDeviation='2'/></filter></defs>") +
+                            body, "stroke:none");
+            doc->ensureUpToDate();
+            auto item = cast<SPItem>(doc->getObjectById("t"));
+            transform_item(*item, Geom::Scale(5, 1), TransformReason::ReplaceMatrix);
+            doc->ensureUpToDate();
+            EXPECT_EQ(has_even_stroke(item), !item->i2doc_affine().preservesAngles());
+            EXPECT_FALSE(shows_even_stroke(*item));
+            auto css = sp_repr_css_attr_new();
+            sp_repr_css_set_property(css, "stroke", "#000000");
+            sp_repr_css_set_property_double(css, "stroke-width", 960. / 25.4);
+            sp_desktop_apply_css_recursive(item, css, true);
+            sp_repr_css_attr_unref(css);
+            doc->ensureUpToDate();
+            EXPECT_EQ(shows_even_stroke(*item), has_even_stroke(item));
+            int count = 0;
+            measure_strokes(*item, [&](SPItem &, PrintedStroke const &pen) {
+                EXPECT_FALSE(pen.uneven());
+                EXPECT_NEAR(pen.major, 960. / 25.4, .00001);
+                ++count;
+            });
+            EXPECT_EQ(count, 1);
+        }
+    }
+    auto doc = load("<text id='t' proof:even-stroke='true' stroke='none'>A<tspan id='s' stroke='red'>B</tspan></text>");
+    doc->ensureUpToDate();
+    EXPECT_TRUE(shows_even_stroke(*doc->getObjectById("t")));
+    doc->getObjectById("s")->setAttribute("stroke-opacity", "0");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(shows_even_stroke(*doc->getObjectById("t")));
+}
+
+TEST_F(TransformStrokeTest, RetainedPenSurvivesLayerCopyAndUngroup)
+{
+    for (bool scale : {false, true}) {
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load("<g id='layer' transform='scale(3,2)' inkscape:groupmode='layer'/>"
+                        "<g id='g' transform='scale(2,1)'><text id='t' x='15' y='80' font-size='42' "
+                        "style='stroke-width:4;stroke:#000' proof:even-stroke='true'>Pen</text></g>");
+        doc->ensureUpToDate();
+        Selection selection(doc.get());
+        selection.set(doc->getObjectById("g"));
+        auto check = [&] {
+            doc->ensureUpToDate();
+            auto t = selection.singleItem();
+            ASSERT_TRUE(t);
+            EXPECT_TRUE(shows_even_stroke(*t));
+            EXPECT_NEAR(t->i2doc_affine()[0], 2, .00001);
+            EXPECT_NEAR(t->i2doc_affine()[3], 1, .00001);
+            EXPECT_NEAR(t->style->stroke_width.computed, 4, .00001);
+        };
+        selection.ungroup(true);
+        check();
+        selection.duplicate(true);
+        check();
+        // toLayer exercises sp_selection_copy_impl and sp_selection_paste_impl.
+        selection.toLayer(doc->getObjectById("layer"));
+        check();
+        selection.group();
+        selection.ungroup(true);
+        check();
+    }
+}
+
+TEST_F(TransformStrokeTest, PickAndUnionRetainedPath)
+{
+    auto doc = load("<path id='a' d='M20 40 H100 V100 H20Z' transform='scale(4,1)' "
+                    "proof:even-stroke='true' style='fill:none;stroke-width:10;stroke:black'/>"
+                    "<path id='b' d='M300 50H440V80H300Z'/>");
+    doc->ensureUpToDate();
+    Display display(*doc);
+    display.pixels();
+    auto a = cast<SPItem>(doc->getObjectById("a"));
+    auto view = a->get_arenaitem(display.key);
+    ASSERT_TRUE(view);
+    for (auto pt : {Geom::Point(72, 60), Geom::Point(160, 32)}) EXPECT_TRUE(view->pick(pt, 0, {}));
+    for (auto pt : {Geom::Point(68, 60), Geom::Point(160, 28)}) EXPECT_FALSE(view->pick(pt, 0, {}));
+    Selection selection(doc.get());
+    selection.setList(std::vector<SPItem *>{a, cast<SPItem>(doc->getObjectById("b"))});
+    selection.pathUnion(true, true);
+    doc->ensureUpToDate();
+    auto result = selection.singleItem();
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(shows_even_stroke(*result));
+    measure_strokes(*result, [&](SPItem &, PrintedStroke const &pen) {
+        EXPECT_NEAR(pen.major, 20, .00001);
+        EXPECT_FALSE(pen.uneven());
+    });
+}
+
+TEST_F(TransformStrokeTest, TextPointerMove)
+{
+    std::string body = "<g id='item'>";
+    for (int i = 0; i < 200; ++i) {
+        body += "<text proof:even-stroke='true' font-size='16' stroke-width='.6' transform='translate(" +
+                std::to_string(60 * (i % 10)) + " " + std::to_string(18 * (i / 10 + 1)) +
+                ") scale(2 1)'>Ab</text>";
+    }
+    auto doc = load(body + "</g>");
+    doc->ensureUpToDate();
+    Display display(*doc);
+    display.pixels();
+    auto group = cast<SPItem>(doc->getObjectById("item"));
+    Selection selection(doc.get());
+    selection.set(group);
+    ReprChanges watch(*doc->getReprRoot());
+    auto original = group->i2dt_affine();
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (int i = 1; i <= 10; ++i) {
+        auto edit = Geom::Scale(1 + i * .005, 1);
+        group->set_i2d_affine(original * edit);
+        selection.setTransformPreview(edit, display.key);
+        doc->ensureUpToDate();
+        display.pixels();
+    }
+    auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+    std::cout << "200 texts including pixels: " << elapsed.count() / 10. << " us/move\n";
+    EXPECT_EQ(watch.count, 0u);
+}
+
+TEST_F(TransformStrokeTest, TextFramesPreviewAndReopen)
+{
+    std::string const cases[] = {
+        "<text id='t' x='30' y='60'>ABC</text>",
+        "<text id='t' x='30' y='60' style='inline-size:120px'>ABC</text>",
+        "<defs><rect id='frame' x='30' y='30' width='135' height='85'/></defs>"
+        "<text id='t' style='shape-inside:url(#frame);white-space:pre'>ABC</text>",
+        "<defs><path id='line' d='M30 60 Q100 30 160 60'/></defs>"
+        "<text id='t'><textPath xlink:href='#line'>ABC</textPath></text>",
+        "<flowRoot id='t'><flowRegion><rect x='30' y='30' width='150' height='100'/></flowRegion>"
+        "<flowPara>ABC</flowPara></flowRoot>",
+        "<text id='t' x='30' y='60' textLength='70' lengthAdjust='spacingAndGlyphs'>ABC</text>",
+        "<text id='t' x='30' y='60' style='text-decoration:underline'>A"
+        "<tspan stroke-width='3' stroke-dasharray='5,3' stroke-dashoffset='1'>BC</tspan></text>",
+        "<text id='t' x='108' y='60' direction='rtl'>&#x5d0;&#x5d1;</text>",
+        "<text id='t' x='50' y='30' style='writing-mode:vertical-rl'>ABC</text>"
+    };
+    for (auto const &body : cases) for (auto const &edit : edits) for (bool scale : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << body << edit << scale);
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load("<g id='item'><g>" + body + "</g></g>", "font-size:30px;font-family:Arial", "rotate(8)");
+        doc->ensureUpToDate();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        Display display(*doc);
+        auto initial = display.pixels();
+        Selection selection(doc.get());
+        selection.set(item);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        ReprChanges watch(*doc->getReprRoot());
+        item->set_i2d_affine(item->i2dt_affine() * edit);
+        selection.setTransformPreview(edit, display.key);
+        doc->ensureUpToDate();
+        auto preview = display.pixels();
+        EXPECT_EQ(watch.count, 0u);
+        item->setTransformPreview(display.key, std::nullopt);
+        selection.applyAffine(edit, false);
+        doc->ensureUpToDate();
+        auto result = display.pixels();
+        { SCOPED_TRACE("Preview"); check_pixels(preview, result); }
+        auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        reopened->ensureUpToDate();
+        auto saved = cast<SPItem>(reopened->getObjectById("t"));
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(has_even_stroke(saved), !edit.preservesAngles(1e-10));
+        Display copy(*reopened);
+        { SCOPED_TRACE("Reload"); check_pixels(result, copy.pixels()); }
+        int runs = 0;
+        measure_strokes(*saved, [&](SPItem &, PrintedStroke pen) {
+            EXPECT_FALSE(pen.uneven());
+            EXPECT_NEAR(pen.major, (++runs == 1 ? 6 : 3) * (scale ? edit.descrim() : 1.), .0001);
+        });
+        EXPECT_GT(runs, 0);
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Stretch type"), "");
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        { SCOPED_TRACE("Undo"); check_pixels(initial, display.pixels()); }
+    }
+}
+
+TEST_F(TransformStrokeTest, TextWidthAndEditing)
+{
+    for (bool scale : {false, true}) {
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load("<text id='item' x='20' y='40' style='stroke-width:6;stroke-dasharray:7,3'>ABC</text>");
+        doc->ensureUpToDate();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        Selection selection(doc.get());
+        selection.set(item);
+        auto change = [&](Geom::Affine edit) {
+            selection.applyAffine(edit);
+            doc->ensureUpToDate();
+        };
+        for (int i = 0; i < 50; ++i) {
+            change(Geom::Scale(5, 1));
+            ASSERT_TRUE(has_even_stroke(item));
+            change(Geom::Scale(.2, 1));
+            ASSERT_FALSE(has_even_stroke(item));
+            EXPECT_NEAR(item->style->stroke_width.computed * item->i2doc_affine().descrim(), 6, 1e-6);
+        }
+        change(Geom::Scale(5, 1));
+        auto css = std::string(item->getAttribute("style"));
+        for (int i = 0; i < 236; ++i) {
+            if (i < 200) selection.moveRelative(.25, -.1);
+            else change(Geom::Rotate::from_degrees(10));
+            ASSERT_EQ(item->getAttribute("style"), css);
+            ASSERT_STREQ(item->getAttribute(EVEN_STROKE), "true");
+        }
+        item->firstChild()->getRepr()->setContent("Changed");
+        item->setAttribute("font-size", "20");
+        item->setAttribute("font-family", "Arial");
+        doc->ensureUpToDate();
+        measure_strokes(*item, [&](SPItem &, PrintedStroke pen) {
+            EXPECT_FALSE(pen.uneven());
+            EXPECT_NEAR(pen.major, 6 * (scale ? std::sqrt(5.) : 1.), .00001);
+        });
+        change(Geom::Scale(1, 5));
+        EXPECT_FALSE(has_even_stroke(item));
+        EXPECT_NEAR(item->style->stroke_width.computed * item->i2doc_affine().descrim(), scale ? 30 : 6, .00001);
+    }
+}
+
+TEST_F(TransformStrokeTest, TextComparedWithIndependentPaths)
+{
+    for (bool scale : {false, true}) {
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto render = [&](bool paths, bool outline) {
+            auto doc = load("<text id='t' x='15' y='110' font-size='90' font-family='Arial'>HI</text>");
+            doc->ensureUpToDate();
+            Selection selection(doc.get());
+            selection.set(doc->getObjectById("t"));
+            if (paths) selection.toCurves(true);
+            doc->ensureUpToDate();
+            selection.applyAffine(Geom::Scale(5, 1));
+            doc->ensureUpToDate();
+            if (outline) selection.strokesToPaths(false, true);
+            doc->ensureUpToDate();
+            Display display(*doc);
+            return display.pixels();
+        };
+        auto judge = render(true, false);
+        same(judge, render(false, false));
+        same(judge, render(false, true));
     }
 }
 

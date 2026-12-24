@@ -25,6 +25,7 @@
 #include "style.h"
 
 #include "sp-item.h"
+#include "sp-item-group.h"
 #include "sp-defs.h"
 #include "sp-text.h"
 #include "sp-use.h"
@@ -253,7 +254,13 @@ void SPClipPath::removeTransformsRecursively(SPObject const *root)
 Geom::PathVector SPClipPath::getPathVector(Geom::Affine const &transform) const
 {
     Geom::PathVector ret;
-    auto add_curve = [&ret](SPObject const *obj, Geom::Affine const &tr) {
+    auto add_curve = [&ret](auto &self, SPObject const *obj, Geom::Affine const &tr) -> void {
+        // The canvas accepts nested groups in a clip. Traverse the same
+        // geometry here, without ever applying a stroke's pen transform.
+        if (auto group = cast<SPGroup>(obj)) {
+            for (auto const &part : group->children) self(self, &part, group->transform * tr);
+            return;
+        }
         if (auto shape = cast<SPShape>(obj)) {
             if (!shape->curve()) {
                 return;
@@ -269,10 +276,10 @@ Geom::PathVector SPClipPath::getPathVector(Geom::Affine const &transform) const
     for (auto &child : children) {
         if (auto use = cast<SPUse>(&child)) {
             if (auto orig = use->get_original()) {
-                add_curve(orig, use->transform * transform);
+                add_curve(add_curve, orig, use->transform * transform);
             }
         } else {
-            add_curve(&child, transform);
+            add_curve(add_curve, &child, transform);
         }
     }
     return ret;

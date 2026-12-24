@@ -17,6 +17,7 @@
 #include <2geom/svg-path-parser.h>
 
 #include "style.h"
+#include "object/even-stroke.h"
 
 #include "drawing.h"
 #include "drawing-context.h"
@@ -82,6 +83,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
 
     auto vector_effect_stroke = false;
     auto stroke_extensions_hairline = false;
+    auto even = uses_even_stroke(style);
     auto clip_rule = SP_WIND_RULE_EVENODD;
     auto fill_rule = SP_WIND_RULE_EVENODD;
     auto opacity = SP_SCALE24_MAX;
@@ -97,6 +99,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
         _nrstyle.set(std::move(nrstyle));
         style_vector_effect_stroke = vector_effect_stroke;
         style_stroke_extensions_hairline = stroke_extensions_hairline;
+        _even_pen = even;
         style_clip_rule = clip_rule;
         style_fill_rule = fill_rule;
         style_opacity = opacity;
@@ -114,6 +117,10 @@ void DrawingShape::setChildrenStyle(SPStyle const *context_style)
 
 unsigned DrawingShape::_updateItem(Geom::IntRect const &area, UpdateContext const &ctx, unsigned flags, unsigned reset)
 {
+    // The path and its paint server are set up under the original CTM.
+    // Stroke after changing only the pen. A drag supplies its own pen.
+    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim());
+
     // update markers
     for (auto &c : _children) {
         c.update(area, ctx, flags, reset);
