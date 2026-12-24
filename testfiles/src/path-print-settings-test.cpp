@@ -5,6 +5,7 @@
 #include "object/sp-item-group.h"
 #include "object/sp-path.h"
 #include "object/sp-use.h"
+#include "object/stroke-measure.h"
 #include "style.h"
 #include "ui/tools/booleans-builder.h"
 #include <functional>
@@ -86,6 +87,46 @@ TEST_F(PrintSettingsTest, EveryPathCommandKeepsThem)
     open(two);
     commit(false); // Fracture
     EXPECT_EQ(leaves(), Strings(3, all));
+}
+
+TEST_F(PrintSettingsTest, StrokesStayAsWideAsTheyWereShown)
+{
+    std::string const style = "' style='fill:red;stroke:#000;stroke-width:3'/>";
+    std::string const shapes = "<path id='a' d='M10 10H60V60H10Z" + style + "<path id='b' d='M40 20H110V40H40Z" + style;
+    std::string const twice = "' transform='scale(2)' style='fill:red;stroke:#000;stroke-width:3'/>";
+    std::vector<std::pair<char const *, std::pair<std::string, std::vector<std::string>>>> const scenes = {
+        {"own matrix", {"<path id='a' d='M10 10H60V60H10Z" + twice + "<path id='b' d='M40 20H110V40H40Z" + twice, {"a", "b"}}},
+        {"parts of a scaled group", {"<g transform='scale(2)'>" + shapes + "</g>", {"a", "b"}}},
+        {"scaled group", {"<g id='g' transform='scale(2)'>" + shapes + "</g>", {"g"}}},
+        {"stretched clones", {"<defs><path id='o' d='M10 10H60V60H10Z" + style + "</defs>"
+            "<use id='a' xlink:href='#o' transform='matrix(2 0 0 1 0 0)' proof:even-stroke='true' proof:stroke-scale='" +
+            std::to_string(std::sqrt(2)) + "'/><use id='b' xlink:href='#o' transform='matrix(1 0 0 1 40 5)' "
+            "proof:even-stroke='true' proof:stroke-scale='2'/>", {"a", "b"}}}};
+    for (auto const &[scene, art] : scenes) {
+        for (auto const &[name, run] : std::vector<std::pair<char const *, std::function<void()>>>{
+                 {"none", [] {}},
+                 {"union", [&] { sel->pathUnion(true); }}, {"difference", [&] { sel->pathDiff(true); }},
+                 {"intersection", [&] { sel->pathIntersect(true); }}, {"exclusion", [&] { sel->pathSymDiff(true); }},
+                 {"division", [&] { sel->pathCut(true); }}, {"cut", [&] { sel->pathSlice(true); }},
+                 {"combine", [&] { sel->combine(true); }},
+                 {"combine and break apart", [&] { sel->combine(true); sel->breakApart(true); }},
+                 {"object to path", [&] { sel->toCurves(true); }},
+                 {"fracture", [&] { commit(false); }}, {"flatten", [&] { commit(true); }}}) {
+            SCOPED_TRACE(std::string(scene) + ": " + name);
+            open(art.first, art.second);
+            run();
+            doc->ensureUpToDate();
+            unsigned seen = 0;
+            for (auto item : sel->items()) {
+                measure_strokes(*item, [&](SPItem &, PrintedStroke const &pen) {
+                    ++seen;
+                    EXPECT_NEAR(pen.major, 6, 1e-4);
+                    EXPECT_NEAR(pen.minor, 6, 1e-4);
+                });
+            }
+            EXPECT_GT(seen, 0u);
+        }
+    }
 }
 
 TEST_F(PrintSettingsTest, LiveShapesBecomePaths)
