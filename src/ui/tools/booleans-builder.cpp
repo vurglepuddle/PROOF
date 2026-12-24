@@ -248,7 +248,7 @@ std::vector<SPObject *> BooleanBuilder::shape_commit(bool all, bool replace)
             continue;
         auto root = subitem->get_root();
         auto item = subitem->get_item();
-        auto style = subitem->getStyle();
+        auto style = item ? paint_owner(*item)->style : subitem->getStyle();
         // For the rare occasion the user generates from a hole (no item)
         if (!root) {
             root = *items.begin();

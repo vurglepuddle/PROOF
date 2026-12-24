@@ -867,6 +867,16 @@ SPObject *Inkscape::paint_owner(SPItem const &item)
     return run;
 }
 
+void Inkscape::copy_type_style(Inkscape::XML::Node *path, SPItem const &type)
+{
+    auto run = paint_owner(type);
+    if (run == &type) return;
+    SPStyle combined(type.document);
+    combined.readFromObject(run);
+    for (auto o = run->parent; o != type.parent; o = o->parent) combined.merge(o->style);
+    path->setAttributeOrRemoveIfEmpty("style", combined.write());
+}
+
 void Inkscape::copy_print_settings(Inkscape::XML::Node *path, SPItem const &item)
 {
     if (has_even_stroke(&item)) path->setAttribute(EVEN_STROKE, "true");

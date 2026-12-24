@@ -34,6 +34,8 @@ void copy_object_properties(XML::Node *dest, XML::Node const *src);
 // PROOF: whose paint one path made of this object takes. Type has its paint on its
 // runs, and a path can take one: the first.
 SPObject *paint_owner(SPItem const &item);
+/// Give a path the paint of type. Its ink is often on its runs, not on the text object.
+void copy_type_style(XML::Node *path, SPItem const &type);
 // PROOF: what a new path needs, besides the style, to print as the object did:
 // its overprint and its even stroke.
 void copy_print_settings(XML::Node *path, SPItem const &item);
