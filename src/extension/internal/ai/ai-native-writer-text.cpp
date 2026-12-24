@@ -524,7 +524,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (!shape || !shape->curve()) {
             why.insert("type on a path that isn't there");
         } else {
-            auto pv = pathv_to_linear_and_cubic_beziers(*shape->curve() * shape->transform);
+            auto pv = pathv_to_linear_and_cubic_beziers(*shape->curve() * shape->transform, QUARTER_ARCS);
             if (on_path->side == SP_TEXT_PATH_SIDE_RIGHT) pv.reverse();
             if (pv.size() != 1 || pv[0].empty() || pv[0].length() < 0.01) {
                 why.insert("type on a path of several pieces, or none");
@@ -602,7 +602,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     }
     if (area) {
         if (skewed) why.insert("area type stretched or skewed");
-        auto const pv = pathv_to_linear_and_cubic_beziers(*frame);
+        auto const pv = pathv_to_linear_and_cubic_beziers(*frame, QUARTER_ARCS);
         auto const bounds = pv.size() == 1 ? pv.boundsExact() : Geom::OptRect();
         if (!bounds || bounds->width() * horizontal < 0.01 || bounds->height() * s < 0.01) {
             why.insert("area type in a frame that isn't one outline");

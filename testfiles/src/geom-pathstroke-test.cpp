@@ -96,6 +96,53 @@ TEST_F(GeomPathstrokeTest, BoundedHausdorffDistance)
     }
 }
 
+/// PROOF: arcs become cubics with exact ends, evenly divided and as true as promised.
+TEST_F(GeomPathstrokeTest, ArcsAsCubics)
+{
+    auto const off = [](Geom::Path const &path, Geom::EllipticalArc const &arc) {
+        double worst = 0;
+        auto const back = arc.inverseUnitCircleTransform();
+        for (auto const &curve : path) {
+            for (int i = 0; i <= 64; ++i) worst = std::max(worst, std::abs((curve.pointAt(i / 64.) * back).length() - 1));
+        }
+        return worst;
+    };
+    struct { char const *d; double turns; } const cases[] = {
+        {"M -50,0 A 50,50 0 1 1 50,0", 2},          // half a circle
+        {"M 20.866142,566.92913 A 529.13386,529.13387 0 1 1 1079.1339,566.92913", 2}, // rounded in the file
+        {"M -5000,0 A 5000,5000 0 1 0 5000,0", 2},  // the other way round, large
+        {"M 0,-3 A 3,3 0 0 1 3,0", 1},              // a rounded corner
+        {"M 0,-0.03 A 0.09,0.03 30 0 1 0.02,0.01", 0},
+        {"M 10,0 A 40,7 -20 1 0 12,3", 0},          // nearly all of an ellipse
+        {"M 0,0 A 1,1 0 0 1 100,0", 2},             // radii too small, so they grow
+    };
+    for (auto const &c : cases) {
+        auto const pathv = sp_svg_read_pathv(c.d);
+        auto const &arc = dynamic_cast<Geom::EllipticalArc const &>(pathv[0][0]);
+        auto const quarters = arc_to_cubics(arc);
+        auto const eighths = arc_to_cubics(arc, M_PI / 4);
+        if (c.turns) EXPECT_EQ(quarters.size(), c.turns) << c.d;
+        EXPECT_LE(off(quarters, arc), 2.75e-4) << c.d;
+        EXPECT_LE(off(eighths, arc), 4.35e-6) << c.d;
+        for (auto const &path : {quarters, eighths}) {
+            EXPECT_EQ(path.initialPoint(), arc.initialPoint()) << c.d;
+            EXPECT_EQ(path.finalPoint(), arc.finalPoint()) << c.d;
+            EXPECT_TRUE(Geom::are_near(path.pointAt(path.size() / 2.), arc.pointAt(0.5),
+                                       1e-3 * std::max(arc.ray(Geom::X), arc.ray(Geom::Y)))) << c.d;
+        }
+    }
+    // A tolerance divides further, in even pieces; without one a large circle keeps its quarters.
+    auto const big = sp_svg_read_pathv("M -5000,0 A 5000,5000 0 1 1 5000,0 A 5000,5000 0 1 1 -5000,0 Z");
+    EXPECT_EQ(pathv_to_linear_and_cubic_beziers(big, QUARTER_ARCS)[0].size(), 4);
+    auto const fine = pathv_to_linear_and_cubic_beziers(big)[0];
+    EXPECT_GT(fine.size(), 4);
+    EXPECT_LE(off(fine, dynamic_cast<Geom::EllipticalArc const &>(big[0][0])) * 5000, 0.1);
+    // No radius: a line.
+    Geom::EllipticalArc const flat({0, 0}, 0, 5, 0, false, true, {10, 0});
+    ASSERT_EQ(arc_to_cubics(flat).size(), 1);
+    EXPECT_TRUE(arc_to_cubics(flat)[0].isLineSegment());
+}
+
 TEST_F(GeomPathstrokeTest, CheckSimpleRect)
 {
     auto const rect = Geom::Rect::from_xywh(2, 3, 5, 8);

@@ -119,6 +119,16 @@ Stroked letters had the opposite fault: the box around a text allowed half a str
 point of a V or a W could be cut off at the edge of that box. The box now allows for the corners.
 `testfiles/cli_tests/pdf-miter-limit-smoke.py`.
 
+## Round circles (2026-12-24)
+
+A PDF has no circles, only Bézier curves. PROOF now draws each circle, ellipse and rounded corner in pieces of at most an
+eighth of a turn. That is true to 0.0005% of the radius at any unit or scale: 0.6 µm on a circle 280 mm wide. Before, the
+tolerance was a tenth of the drawing's own unit. A circle made of two half arcs in an enlarged drawing printed up to 1.8 mm
+out of round, and an ordinary one was off by 14 µm for every 50 mm of radius.
+
+`.ai` files get four points per circle, as Illustrator draws its own (up to 0.027% of the radius), and large circles no longer get
+seven uneven ones. The same goes for circles turned into paths, except that very large ones are divided further.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer
