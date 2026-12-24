@@ -418,6 +418,41 @@ TEST_F(UniteTest, SingleTextRunAndDirectClone)
     EXPECT_FALSE(doc->getObjectById("a"));
 }
 
+TEST_F(UniteTest, OverprintOfClonesAndType)
+{
+    auto overprint = [&](std::string const &body) {
+        open(body);
+        auto r = unite_paths(*sel);
+        EXPECT_TRUE(r.changed) << r.message;
+        std::string out;
+        for (auto p : pieces()) {
+            for (auto key : {"proof:overprint", "proof:overprint-mode"})
+                out += std::string(p->getAttribute(key) ? p->getAttribute(key) : "-") + " ";
+            EXPECT_FALSE(p->getAttribute("proof:overprint-fill"));
+        }
+        return out;
+    };
+    std::string const source = "<rect id='a' width='40' height='40' fill='red' ";
+    EXPECT_EQ(overprint(source + "/><use id='b' xlink:href='#a' x='20' proof:overprint='fill' proof:overprint-mode='1'/>"), "fill 1 ");
+    EXPECT_EQ(overprint(source + "/><use id='b' xlink:href='#a' x='90' proof:overprint-fill='true'/>"), "fill - fill - ");
+    EXPECT_EQ(overprint(source + "proof:overprint='fill'/><use id='b' xlink:href='#a' x='20' proof:overprint='none'/>"), "- - ");
+    EXPECT_EQ(overprint(source + "/><text id='b' x='5' y='30' style='font-size:30px;fill:#00f'>"
+                                 "<tspan sodipodi:role='line' proof:overprint='fill'>I</tspan></text>"), "fill - ");
+    // Our .ai files have the ink of type on its run.
+    for (std::string clone : {"", "<use id='c' xlink:href='#b' x='3'/>"}) {
+        open(source + "/><text id='b' x='5' y='30' transform='translate(4 0)' style='font-size:30px;opacity:0.5'>"
+                      "<tspan style='fill:device-cmyk(0 1 1 0)'>I</tspan></text>" + clone,
+             {"a", clone.empty() ? "b" : "c"});
+        ASSERT_TRUE(unite_paths(*sel).changed);
+        auto p = pieces().back();
+        EXPECT_NE(std::string(p->getAttribute("style")).find("fill:device-cmyk(0 1 1 0)"), std::string::npos) << p->getAttribute("style");
+        EXPECT_NEAR(double(p->style->opacity.value)/SP_SCALE24_MAX, .5, 1e-6);
+        if (clone.empty()) EXPECT_STREQ(p->getAttribute("transform"), "translate(4 0)");
+    }
+    // Things behind the front don't pass theirs on.
+    EXPECT_EQ(overprint(source + "proof:overprint='fill'/>" + front), "- - ");
+}
+
 TEST_F(UniteTest, NamedFallbacks)
 {
     auto check = [&](std::string const &why, std::chrono::milliseconds deadline = 4000ms) {

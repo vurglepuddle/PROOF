@@ -856,14 +856,19 @@ void Inkscape::copy_object_properties( //
     ink_copy_generic_children(dest, src);
 }
 
+SPObject *Inkscape::paint_owner(SPItem const &item)
+{
+    auto owner = const_cast<SPItem *>(&item);
+    if (!is<SPText>(owner) && !is<SPFlowtext>(owner)) return owner;
+    SPObject *run = owner;
+    for (auto o = owner->firstChild(); o; o = is<SPString>(o) ? nullptr : o->firstChild()) run = o->parent;
+    return run;
+}
+
 void Inkscape::copy_print_settings(Inkscape::XML::Node *path, SPItem const &item)
 {
     if (has_even_stroke(&item)) path->setAttribute(EVEN_STROKE, "true");
-    // Type has its settings on its runs. One path can take one, the first.
-    SPObject const *owner = &item;
-    if (is<SPText>(&item) || is<SPFlowtext>(&item)) {
-        for (auto o = item.firstChild(); o; o = is<SPString>(o) ? nullptr : o->firstChild()) owner = o->parent;
-    }
+    auto owner = paint_owner(item);
     auto flags = Ink::PaintResolver::instance_overprint(*owner);
     if (flags.unknown.empty()) {
         Ink::write_overprint(*path, flags);

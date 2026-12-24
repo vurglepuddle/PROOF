@@ -2,6 +2,7 @@
 #include "path-unite.h"
 #include "unite-geometry.h"
 #include "path-util.h"
+#include "path-chemistry.h"
 #include "desktop.h"
 #include "document.h"
 #include "document-undo.h"
@@ -262,7 +263,8 @@ XML::Node *replacement(Snapshot const &s)
             "d", "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "points",
             "href", "xlink:href", "inkscape:path-effect", "inkscape:original-d", "inkscape:live-corners",
             "inkscape:rounded", "inkscape:randomized", "inkscape:flatsided", "inkscape:connector-type",
-            "inkscape:connection-start", "inkscape:connection-end", "inkscape:tiled-clone-of"
+            "inkscape:connection-start", "inkscape:connection-end", "inkscape:tiled-clone-of",
+            "proof:overprint-fill", "proof:overprint-stroke" // a clone's. Resolved below.
         };
         if (k.starts_with("sodipodi:") || std::ranges::find(geometry, k) != std::end(geometry)) continue;
         path->setAttribute(key, attr.value);
@@ -271,18 +273,23 @@ XML::Node *replacement(Snapshot const &s)
         auto transform = is<SPUse>(s.front) ? cast<SPUse>(s.front)->get_root_transform() : s.front->transform;
         transform *= i2anc_affine(s.front->parent, s.place->parent);
         path->setAttributeOrRemoveIfEmpty("transform", transform.isIdentity() ? "" : matrix(transform));
+    }
+    auto run = paint_owner(*s.paint);
+    if (s.front != s.place || run != s.front) {
+        // The groups around it go. Keep what it took from them, as Ungroup does.
+        SPStyle combined(s.front->document);
+        combined.readFromObject(run);
         if (s.front == s.paint) {
-            // The groups around it go. Keep what it took from them, as Ungroup does.
-            SPStyle combined(s.front->document);
-            combined.readFromObject(s.front);
-            for (auto o = s.front->parent; o != s.place->parent; o = o->parent) combined.merge(o->style);
+            for (auto o = run->parent; o != s.place->parent; o = o->parent) combined.merge(o->style);
             path->setAttributeOrRemoveIfEmpty("style", combined.write());
         } else {
-            // Mirror SPUse::unlink on a temporary style. Never unlink a
-            // live instance just to find out whether Union will work.
-            SPStyle combined(s.front->document);
-            combined.readFromObject(s.paint);
-            for (auto o = s.paint->parent; o && is<SPUse>(o); o = o->parent) combined.merge(o->style);
+            // As when a clone is made independent, but on a temporary style:
+            // finding out whether Union will work must not change the clone.
+            bool inside = run != s.paint;
+            for (auto o = run->parent; o && (inside || is<SPUse>(o)); o = o->parent) {
+                combined.merge(o->style);
+                if (o == s.paint) inside = false;
+            }
             path->setAttribute("style", combined.write(SP_STYLE_FLAG_ALWAYS));
             for (auto const &attr : s.paint->getRepr()->attributeList()) {
                 auto key = g_quark_to_string(attr.key);
@@ -290,6 +297,8 @@ XML::Node *replacement(Snapshot const &s)
             }
         }
     }
+    // Also what a clone sets for itself, and what type keeps on its run.
+    copy_print_settings(path, *s.paint);
     for (auto child = old->firstChild(); child; child = child->next()) {
         std::string_view key(child->name());
         if (key != "svg:title" && key != "svg:desc" && key != "svg:metadata") continue;
