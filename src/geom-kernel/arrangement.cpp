@@ -242,8 +242,10 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
     }
     // A cut of the product grid can put both ends of a surviving
     // sliver in one class. Try one different partition, from scratch,
-    // before denying the command. Keep all old knots and split each
-    // initial range at 3/8 (halving repeats the original bisections).
+    // before denying the command. Split at 3/8 (halving repeats
+    // the original bisections). For a collapsed short arc replace
+    // the angle hints, which can be arbitrarily close to an anchor
+    // after decimal input. Never remove a source command boundary.
     if (topology.status==Status::Unsupported && w.site.constant) {
         revoked |= d.stage.starts_with("revoked ");
         ++d.repartitions;
@@ -252,9 +254,15 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
         auto &p=a->p;
         auto old=std::move(p.initial);
         p.initial.clear();
+        bool arc_retry=d.stage.ends_with("emission");
         for (auto &piece:old) {
             poll(w);
             auto r=piece.range;
+            auto &arc=p.segments[r.segment].arc;
+            if (arc_retry && arc && abs(arc->theta_b-arc->theta_a).hi<2) {
+                if (r.a!=0) continue;
+                r.b=1;
+            }
             double t=std::lerp(r.a,r.b,.375);
             if (piece.point || !(r.a<t && t<r.b)) append(p.initial,piece,w);
             else {
@@ -262,6 +270,17 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
                 append(p.initial,take(restrict_piece(p,{r.segment,r.a,t,r.depth+1},w)),w);
                 append(p.initial,take(restrict_piece(p,{r.segment,t,r.b,r.depth+1},w)),w);
             }
+        }
+        if (arc_retry) {
+            // Neither direction nor separation transfers. Rebuild all
+            // proofs below and recheck the numeric floor on the new hulls.
+            for (auto &q:p.initial) {
+                poll(w);
+                auto box=q.bounds.box;
+                p.magnitude=std::max({p.magnitude,abs(box.x).hi,abs(box.y).hi});
+            }
+            if (p.magnitude>0x1p20 || take(admit(t,{p.magnitude,d.sigma})).eps!=p.eps)
+                fail(Status::Unsupported,"arc repartition exceeds coordinate budget");
         }
         d.stage="cover";
         a->cover=take(pair_cover(p,w));
@@ -271,6 +290,20 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
         if (revoked) disable();
         else take(source_seams(*in,p,a->contacts,w));
         topology=make();
+    }
+    if (!topology && topology.status==Status::Unsupported) {
+        // Preserve the failing site's source key before this attempt dies.
+        // The editor must not have to parse a translated diagnostic.
+        auto &site=w.site;
+        if (site.source<a->p.segments.size()) {
+            append(d.involved,a->p.segments[site.source].source,w);
+        } else if (site.vertex<a->vertices.nodes.size()) {
+            auto k=a->vertices.nodes[site.vertex].representative;
+            append(d.involved,a->p.segments[a->vertices.events.cuts[k].at.segment].source,w);
+        } else if (site.part<a->e.parts.size()) {
+            auto edge=a->e.parts[site.part].edge;
+            append(d.involved,a->bundles.members[a->bundles.edges[edge].begin].source,w);
+        }
     }
     a->t=take(std::move(topology));
     d.stage="view";

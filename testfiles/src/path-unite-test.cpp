@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "doc-per-case-test.h"
+#include "geom-kernel/judge-sets.h"
+#include "geom-kernel/serialization.h"
+#include "document-undo.h"
+#include "object/object-set.h"
+#include "object/sp-item-group.h"
+#include "object/sp-path.h"
+#include "object/sp-use.h"
+#include "path/path-unite.h"
+#include "preferences.h"
+#include "style.h"
+#include "svg/svg.h"
+#include "util/numeric/precision.h"
+#include "ui/tool/live-corners.h"
+#include "xml/repr.h"
+#include <2geom/curves.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <map>
+
+namespace {
+using namespace Inkscape;
+using namespace std::chrono_literals;
+
+std::unique_ptr<SPDocument> make_doc(std::string const &body)
+{
+    auto xml = R"(<svg width="5200" height="5200" xmlns="http://www.w3.org/2000/svg"
+        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+        xmlns:proof="urn:x-proof:document:1" xmlns:xlink="http://www.w3.org/1999/xlink"
+        xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">)" + body + "</svg>";
+    auto d = SPDocument::createNewDocFromMem(xml);
+    d->ensureUpToDate();
+    return d;
+}
+
+std::string const back = "<rect id='a' width='40' height='40' fill='red'/>";
+std::string const front = "<rect id='b' x='20' width='40' height='40' fill='blue'/>";
+
+struct UniteTest : DocPerCaseTest {
+    std::unique_ptr<SPDocument> doc;
+    std::unique_ptr<ObjectSet> sel;
+    void open(std::string body, std::vector<std::string> ids = {"b", "a"})
+    {
+        sel.reset();
+        doc = make_doc(body);
+        sel = std::make_unique<ObjectSet>(doc.get());
+        for (auto &id : ids) {
+            auto o = doc->getObjectById(id);
+            ASSERT_TRUE(o) << id;
+            sel->add(o);
+        }
+    }
+    SPPath *result(std::string id = "b", bool legacy = false) {
+        auto report = unite_paths(*sel);
+        EXPECT_TRUE(report.changed) << report.message << report.detail;
+        EXPECT_EQ(report.legacy, legacy) << report.message << report.detail;
+        EXPECT_EQ(sel->size(), 1);
+        EXPECT_EQ(doc->getObjectById(id), sel->single());
+        return cast<SPPath>(sel->single());
+    }
+    // One path, or the paths of the group that shapes apart become.
+    std::vector<SPPath *> pieces() {
+        std::vector<SPPath *> out;
+        auto item = sel->single();
+        if (auto path = cast<SPPath>(item)) return {path};
+        if (!is<SPGroup>(item)) return out;
+        EXPECT_STREQ(item->getRepr()->name(), "svg:g");
+        for (auto &child : item->children) {
+            auto path = cast<SPPath>(&child);
+            EXPECT_TRUE(path) << child.getId();
+            if (path) out.push_back(path);
+        }
+        EXPECT_GT(out.size(), 1);
+        return out;
+    }
+    std::vector<SPPath *> apart(std::string id = "b", bool legacy = false) {
+        auto report = unite_paths(*sel);
+        EXPECT_TRUE(report.changed) << report.message << report.detail;
+        EXPECT_EQ(report.legacy, legacy) << report.message << report.detail;
+        EXPECT_EQ(sel->size(), 1);
+        EXPECT_TRUE(is<SPGroup>(sel->single()));
+        auto out = pieces();
+        // The front shape's own piece stays in front, with its name.
+        if (!out.empty()) EXPECT_EQ(out.back(), doc->getObjectById(id));
+        return out;
+    }
+};
+
+TEST_F(UniteTest, FrontStyleStackReferencesUndo)
+{
+    open(R"(<g inkscape:groupmode='layer' id='low' transform='translate(4 5)'>
+            <path id='a' d='M0 0H40V40H0Z' style='fill:red;stroke:purple;opacity:0.3'/></g>
+            <g inkscape:groupmode='layer' id='hi' transform='translate(10 5)'>
+            <rect id='middle' width='20' height='40'/>
+            <rect id='b' inkscape:label='My sign' width='40' height='40' transform='translate(14 0)'
+             proof:overprint='fill' proof:even-stroke='true' proof:ink='Custom'
+             style='fill:#123456;stroke:#334455;stroke-width:3;opacity:0.7;mix-blend-mode:multiply'/>
+            <use id='ref' xlink:href='#b' x='100'/>
+            <text id='text'><textPath id='on' xlink:href='#b'>Hello</textPath></text></g>)");
+    auto style = std::string(doc->getObjectById("b")->getAttribute("style"));
+    auto p = result();
+    ASSERT_TRUE(p);
+    EXPECT_STREQ(p->label(), "My sign");
+    EXPECT_STREQ(p->getAttribute("style"), style.c_str());
+    EXPECT_STREQ(p->getAttribute("transform"), "translate(14 0)");
+    EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+    EXPECT_STREQ(p->getAttribute("proof:even-stroke"), "true");
+    EXPECT_STREQ(p->getAttribute("proof:ink"), "Custom");
+    EXPECT_EQ(p->parent, doc->getObjectById("hi"));
+    EXPECT_EQ(doc->getObjectById("middle")->getNext(), p);
+    EXPECT_EQ(p->getNext(), doc->getObjectById("ref"));
+    doc->ensureUpToDate();
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 60, 1e-8);
+    auto ref = cast<SPUse>(doc->getObjectById("ref"));
+    ASSERT_TRUE(ref);
+    EXPECT_EQ(ref->trueOriginal(), p);
+    EXPECT_STREQ(doc->getObjectById("on")->getAttribute("xlink:href"), "#b");
+    auto data = std::string(p->getAttribute("d"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("a"));
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("b")));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_FALSE(doc->getObjectById("a"));
+    EXPECT_STREQ(doc->getObjectById("b")->getAttribute("d"), data.c_str());
+}
+
+TEST_F(UniteTest, ContactAndContainment)
+{
+    for (auto [x, y, count] : {std::tuple{40,0,1}, {40,40,2}, {70,0,2}, {0,0,1}, {10,10,1}}) {
+        open(back + "<rect id='b' x='" + std::to_string(x) + "' y='" + std::to_string(y)
+             + "' width='40' height='40' fill='none' stroke='green'/>");
+        auto paths = count > 1 ? apart() : std::vector{result()};
+        ASSERT_EQ(paths.size(), count);
+        for (auto p : paths) {
+            ASSERT_TRUE(p);
+            ASSERT_EQ(p->curve()->size(), 1);
+            if (x != 10) EXPECT_EQ((*p->curve())[0].size(), 4);
+            EXPECT_TRUE(p->style->fill.isNone());
+            EXPECT_FALSE(p->style->stroke.isNone());
+        }
+    }
+    open("<rect id='a' x='10' y='10' width='4' height='4' fill='none'/>" + front);
+    EXPECT_EQ(apart().size(), 2);
+    open(back + "<rect id='b' x='10' y='10' width='4' height='4' fill='blue'/>");
+    ASSERT_TRUE(result());
+    EXPECT_EQ(cast<SPPath>(sel->single())->curve()->operator[](0).size(), 4);
+    open("<rect id='a' width='40' height='40' fill='none'/>"
+         "<rect id='b' x='30' width='30' height='40' fill='none' stroke='black'/>");
+    auto p = result();
+    ASSERT_TRUE(p);
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 60, 1e-8);
+}
+
+TEST_F(UniteTest, ShapesApartBecomeAGroup)
+{
+    open("<g inkscape:groupmode='layer' id='low'><rect id='a' width='40' height='40' fill='red'/></g>"
+         "<g inkscape:groupmode='layer' id='hi' transform='translate(10 5)'><rect id='under' width='9' height='9'/>"
+         "<rect id='b' inkscape:label='My sign' inkscape:export-filename='sign.png' width='40' height='40'"
+         " transform='translate(60 0)' proof:overprint='fill' class='ink' style='fill:#123456;opacity:0.7'>"
+         "<title>Sign</title></rect><use id='ref' xlink:href='#b' x='100'/></g>"
+         "<rect id='c' x='200' width='40' height='40'/><rect id='bridge' x='30' y='10' width='60' height='20'/>");
+    auto two = apart();
+    ASSERT_EQ(two.size(), 2);
+    auto group = sel->single();
+    EXPECT_EQ(group->parent, doc->getObjectById("hi"));
+    EXPECT_EQ(doc->getObjectById("under")->getNext(), group);
+    EXPECT_EQ(group->getNext(), doc->getObjectById("ref"));
+    EXPECT_FALSE(group->label());
+    EXPECT_FALSE(doc->getObjectById("a"));
+    for (auto p : two) {
+        for (auto key : {"style", "transform", "class", "proof:overprint"})
+            EXPECT_STREQ(p->getAttribute(key), two[1]->getAttribute(key)) << key;
+        EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+    }
+    EXPECT_STREQ(two[1]->label(), "My sign");
+    EXPECT_FALSE(two[0]->label());
+    EXPECT_FALSE(two[0]->getAttribute("inkscape:export-filename"));
+    EXPECT_FALSE(two[0]->title());
+    ASSERT_TRUE(two[0]->getId());
+    EXPECT_STRNE(two[0]->getId(), "b");
+    EXPECT_EQ(cast<SPUse>(doc->getObjectById("ref"))->trueOriginal(), two[1]);
+    doc->ensureUpToDate();
+    EXPECT_NEAR(two[0]->documentGeometricBounds()->left(), 0, 1e-8);
+    EXPECT_NEAR(two[1]->documentGeometricBounds()->left(), 70, 1e-8);
+
+    // Again on what it left: the same shapes, and no group in a group.
+    auto box = *sel->singleItem()->documentGeometricBounds();
+    two = apart();
+    ASSERT_EQ(two.size(), 2);
+    EXPECT_EQ(sel->single()->parent, doc->getObjectById("hi"));
+    EXPECT_STREQ(two[1]->label(), "My sign");
+    EXPECT_STREQ(two[1]->getAttribute("proof:overprint"), "fill");
+    EXPECT_NEAR(double(two[0]->style->opacity.value)/SP_SCALE24_MAX, .7, 1e-6);
+    EXPECT_LT(std::string_view(two[1]->getAttribute("style")).size(), 60) << two[1]->getAttribute("style");
+    doc->ensureUpToDate();
+    EXPECT_EQ(*sel->singleItem()->documentGeometricBounds(), box);
+    EXPECT_EQ(cast<SPUse>(doc->getObjectById("ref"))->trueOriginal(), two[1]);
+
+    // Another shape apart, then the one that joins the first two.
+    sel->add(doc->getObjectById("c"));
+    EXPECT_EQ(apart("c").size(), 3);
+    sel->add(doc->getObjectById("bridge"));
+    EXPECT_EQ(apart("bridge").size(), 2);
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(DocumentUndo::undo(doc.get())) << i;
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("c") && doc->getObjectById("bridge"));
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("b")));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_TRUE(is<SPPath>(doc->getObjectById("b")));
+    EXPECT_FALSE(doc->getObjectById("a"));
+}
+
+TEST_F(UniteTest, PiecesKeepTheirHoles)
+{
+    // A ring, a shape inside its hole that it doesn't touch, and one outside.
+    std::string const ring = "<path id='a' fill-rule='evenodd' d='M0 0H80V80H0Z M10 10H60V60H10Z'/>";
+    open(ring + "<rect id='c' x='100' width='20' height='20'/><rect id='b' x='30' y='30' width='9' height='9'/>",
+         {"a","b","c"});
+    auto check = [&](std::vector<SPPath *> const &paths) {
+        ASSERT_EQ(paths.size(), 3);
+        std::vector<size_t> contours;
+        double area = 0;
+        doc->ensureUpToDate();
+        for (auto p : paths) {
+            contours.push_back(p->curve()->size());
+            for (auto &q : *p->curve()) {
+                Geom::Point centre;
+                double a = 0;
+                Geom::centroid(q.toPwSb(), centre, a);
+                area += a;
+            }
+        }
+        std::ranges::sort(contours);
+        EXPECT_EQ(contours, (std::vector<size_t>{1,1,2}));
+        EXPECT_NEAR(std::abs(area), 80*80-50*50+20*20+9*9, 1e-6);
+        EXPECT_NEAR(paths.back()->documentGeometricBounds()->width(), 9, 1e-8);
+    };
+    check(apart());
+    // The older method separates them the same way.
+    open("<defs><clipPath id='e'><rect width='200' height='200'/></clipPath></defs>" + ring +
+         "<rect id='c' x='100' width='20' height='20' clip-path='url(#e)'/>"
+         "<rect id='b' x='30' y='30' width='9' height='9'/>", {"a","b","c"});
+    check(apart("b", true));
+    // One compound path comes apart as well.
+    open("<path id='b' d='M0 0H9V9H0Z M20 0H29V9H20Z M40 0H49V9H40Z' sodipodi:nodetypes='cccccssssscczcc'/>", {"b"});
+    auto three = apart();
+    ASSERT_EQ(three.size(), 3);
+    std::vector<std::string> nodes;
+    for (auto p : three) nodes.emplace_back(p->getAttribute("sodipodi:nodetypes"));
+    std::ranges::sort(nodes);
+    EXPECT_EQ(nodes[0], "ccccc");
+    EXPECT_EQ(nodes[2], "sssss");
+    EXPECT_EQ(nodes[1].size(), 5);
+}
+
+TEST_F(UniteTest, NodeMarksStayWithTheirNodes)
+{
+    auto marks = [&](SPPath *p) { return std::string(p && p->getAttribute("sodipodi:nodetypes") ?
+                                                     p->getAttribute("sodipodi:nodetypes") : "none"); };
+    // Closed by a line. An unfilled open line contributes no area or marks.
+    open("<path id='b' fill='none' stroke='red' d='M0 0H9V9H0Z M50 50H60V70 M20 0H29V9H20Z' "
+         "sodipodi:nodetypes='cccccaaaszazs'/>", {"b"});
+    auto two = apart();
+    ASSERT_EQ(two.size(), 2);
+    std::vector<std::string> found{marks(two[0]), marks(two[1])};
+    std::ranges::sort(found);
+    EXPECT_EQ(found[0], "ccccc");
+    // The kernel may start at another node, or go round the other way.
+    auto turn = found[1].substr(0, 4);
+    EXPECT_EQ(std::ranges::count(turn, 's'), 1) << turn;
+    EXPECT_EQ(std::ranges::count(turn, 'z'), 2) << turn;
+    EXPECT_EQ(turn[(turn.find('s') + 2) % 4], 'a') << turn;
+    EXPECT_EQ(found[1].back(), turn[0]);
+    // Its smooth start survives, next to the line that closes it.
+    std::string const leaf = "M10 0C20 0 30 10 30 20V40H-10V20C-10 10 0 0 10 0Z";
+    open("<rect id='a' x='-20' y='30' width='60' height='20'/><path id='b' d='" + leaf + "' sodipodi:nodetypes='sscccs'/>");
+    // Its three curve joints: one is a corner on request, though it looks smooth.
+    auto p = result();
+    EXPECT_EQ(std::ranges::count(marks(p), 's'), 2 + (marks(p)[0] == 's')) << marks(p);
+    // "b" leaves the choice to the editor. Our .ai files say it.
+    open("<rect id='a' x='-20' y='30' width='60' height='20'/><path id='b' d='" + leaf + "' sodipodi:nodetypes='zbbcbz'/>");
+    p = result();
+    EXPECT_EQ(std::ranges::count(marks(p), 's'), 2 + (marks(p)[0] == 's')) << marks(p);
+    EXPECT_EQ(std::ranges::count(marks(p), 'z'), 1 + (marks(p)[0] == 'z')) << marks(p);
+    // Only one of them has marks. The other's joints are guessed, not made corners.
+    open("<path id='a' d='" + leaf + "'/><path id='b' d='M20 30H50V50H20Z' sodipodi:nodetypes='ccccc'/>");
+    p = result();
+    EXPECT_EQ(std::ranges::count(marks(p), 's'), 3 + (marks(p)[0] == 's')) << marks(p);
+    EXPECT_EQ(marks(p).size(), (*p->curve())[0].size() + 1);
+    // The node tool counts more nodes than an arc has ends.
+    open("<circle id='a' r='20'/><path id='b' d='M10 -5H50V5H10Z' sodipodi:nodetypes='ccccc'/>");
+    EXPECT_EQ(marks(result()), "none");
+    open(back + front);
+    EXPECT_EQ(marks(result()), "none");
+}
+
+TEST_F(UniteTest, HoleAndOpen)
+{
+    open("<path id='a' fill-rule='evenodd' d='M0 0H80V80H0Z M10 10H20V20H10Z'/>"
+         "<path id='b' d='M70 0 L100 30 L70 60'/>");
+    auto p = result();
+    ASSERT_TRUE(p);
+    EXPECT_EQ(p->curve()->size(), 2);
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 100, 1e-8);
+    open(back + "<path id='b' d='M100 50L130 70' fill='none' stroke='black'/>");
+    p = result();
+    ASSERT_TRUE(p);
+    EXPECT_TRUE(p->style->fill.isNone());
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 40, 1e-8);
+}
+
+TEST_F(UniteTest, ArcsAndLiveGeometry)
+{
+    open("<circle id='a' cx='60' cy='60' r='50'/><circle id='b' cx='120' cy='60' r='50'/>");
+    auto p = result();
+    ASSERT_TRUE(p);
+    ASSERT_EQ(p->curve()->size(), 1);
+    EXPECT_EQ((*p->curve())[0].size(), 8) << p->getAttribute("d");
+    for (auto &c : (*p->curve())[0]) EXPECT_TRUE(dynamic_cast<Geom::EllipticalArc const *>(&c));
+    // Equal page points can have different local coordinates.
+    open("<circle id='a' r='50'/><circle id='b' r='50' transform='translate(100 0)'/>");
+    EXPECT_EQ(apart().size(), 2);
+    open(back + "<rect id='b' x='30' rx='6' width='50' height='40'/>");
+    p = result();
+    ASSERT_TRUE(p);
+    EXPECT_GT((*p->curve())[0].size(), 4);
+    auto corners = UI::LiveCorners::Model::fromPath(sp_svg_read_pathv("M30 0H80V40H30Z"));
+    corners.corners = {{0, 1, 6}};
+    open(back + "<path id='b' inkscape:live-corners='" + corners.write() + "' d='" +
+         sp_svg_write_path(corners.render()) + "'/>");
+    p = result();
+    ASSERT_TRUE(p);
+    EXPECT_FALSE(p->getAttribute("inkscape:live-corners"));
+    EXPECT_GT((*p->curve())[0].size(), 4);
+    open(back + "<path id='b' sodipodi:type='star' sodipodi:sides='5' sodipodi:cx='55' sodipodi:cy='20' "
+                "sodipodi:r1='21' sodipodi:r2='10' sodipodi:arg1='0' sodipodi:arg2='0.62831853'/>");
+    p = result();
+    ASSERT_TRUE(p);
+    EXPECT_FALSE(p->getAttribute("sodipodi:type"));
+    EXPECT_GT((*p->curve())[0].size(), 6);
+}
+
+TEST_F(UniteTest, EffectUsesVisibleOutline)
+{
+    open("<defs><inkscape:path-effect id='pe' effect='bool_op' operation='diff' operand-path='#cut' "
+         "lpeversion='1' hide-linked='true'/></defs><path id='cut' d='M50 10H60V20H50Z'/>" + back +
+         "<path id='b' inkscape:path-effect='#pe' inkscape:original-d='M30 0H80V40H30Z' d='M30 0H80V40H30Z'/>");
+    auto item = cast<SPPath>(doc->getObjectById("b"));
+    ASSERT_TRUE(item && item->hasPathEffect());
+    item->update_patheffect(true);
+    ASSERT_EQ(item->curve()->size(), 2);
+    auto p = result();
+    ASSERT_TRUE(p);
+    EXPECT_EQ(p->curve()->size(), 2);
+    EXPECT_FALSE(p->getAttribute("inkscape:path-effect"));
+    EXPECT_FALSE(p->getAttribute("inkscape:original-d"));
+}
+
+TEST_F(UniteTest, NestedGroupAndPaint)
+{
+    open(back + "<g id='b' fill='blue' transform='translate(20 0)'><g transform='scale(2)'>"
+                "<rect width='5' height='5'/><rect id='leaf' width='20' height='20'/></g></g>");
+    auto p = result("leaf");
+    ASSERT_TRUE(p);
+    EXPECT_FALSE(doc->getObjectById("b"));
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 60, 1e-8);
+    EXPECT_EQ(p->i2doc_affine(), Geom::Affine(2,0,0,2,20,0));
+    EXPECT_FALSE(p->style->fill.isNone());
+    for (auto kind : {"linearGradient", "pattern"}) {
+        for (auto units : {"userSpaceOnUse", "objectBoundingBox"}) {
+            auto attr = std::string(kind) == "pattern" ? "patternUnits" : "gradientUnits";
+            auto def = std::string("<defs><") + kind + " id='paint' width='1' height='1' " + attr + "='" + units + "'/></defs>";
+            open(def + back + "<rect id='b' transform='translate(20)' width='40' height='40' fill='url(#paint)'/>");
+            p = result();
+            ASSERT_TRUE(p);
+            EXPECT_STREQ(p->getAttribute("fill"), "url(#paint)");
+            EXPECT_STREQ(doc->getObjectById("paint")->getAttribute(attr), units);
+            EXPECT_STREQ(p->getAttribute("transform"), "translate(20)");
+        }
+    }
+}
+
+TEST_F(UniteTest, SingleTextRunAndDirectClone)
+{
+    open("<rect id='a' width='3' height='5'/><text id='b' x='25' y='20' style='font-size:20px;fill:green'>Ink</text>");
+    EXPECT_EQ(apart().size(), 4);
+    // Out of a plain group, without a transform to no effect.
+    open(back + "<g id='g'><rect id='b' x='20' width='40' height='40' fill='blue'/></g>", {"a","g"});
+    ASSERT_TRUE(result());
+    EXPECT_FALSE(sel->single()->getAttribute("transform"));
+    EXPECT_STREQ(sel->single()->getAttribute("style"), "fill:blue");
+    // Process and spot inks come through as they were, however often it runs.
+    std::string const inks = "fill:device-cmyk(0.1 0.2 0.3 0.4);stroke:url(#ink);stroke-width:2";
+    open("<defs><linearGradient id='ink' inkscape:swatch='solid' proof:ink='Signal' "
+         "proof:ink-alternate='device-cmyk(0 1 1 0)'><stop style='stop-color:device-cmyk(0 1 1 0)'/></linearGradient></defs>" +
+         back + "<g id='g'><rect id='b' x='90' width='40' height='40' proof:overprint='both' style='" + inks + "'/></g>", {"a","g"});
+    for (int i = 0; i < 3; ++i) {
+        for (auto p : apart()) {
+            EXPECT_EQ(p->getAttribute("style"), inks) << i;
+            EXPECT_STREQ(p->getAttribute("proof:overprint"), "both");
+        }
+    }
+    open(back + "<use id='b' xlink:href='#a' x='20' opacity='.5'/>");
+    auto p = result();
+    ASSERT_TRUE(p);
+    EXPECT_NEAR(p->documentGeometricBounds()->width(), 60, 1e-8);
+    EXPECT_NEAR(double(p->style->opacity.value)/SP_SCALE24_MAX, .5, 1e-6);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(is<SPUse>(doc->getObjectById("b")));
+    open(back + "<use id='c' xlink:href='#a' x='20'/>" + front, {"b","a","c"});
+    ASSERT_TRUE(result());
+    EXPECT_FALSE(doc->getObjectById("c"));
+    EXPECT_FALSE(doc->getObjectById("a"));
+}
+
+TEST_F(UniteTest, NamedFallbacks)
+{
+    auto check = [&](std::string const &why, std::chrono::milliseconds deadline = 4000ms) {
+        auto r = unite_paths(*sel, deadline);
+        ASSERT_TRUE(r.changed) << r.message << r.detail;
+        EXPECT_TRUE(r.legacy);
+        EXPECT_NE(r.message.find("older method"), std::string::npos);
+        EXPECT_NE(r.message.find(why), std::string::npos) << r.message;
+        ASSERT_FALSE(pieces().empty());
+        EXPECT_EQ(doc->getObjectById("b"), pieces().back());
+    };
+    open(back + front);
+    check("four seconds", 0ms);
+    open(back + "<text id='b' x='25' y='20' style='font-size:20px;fill:green'><tspan>Ink</tspan></text>");
+    check("is type");
+    open("<defs><rect id='source' width='40' height='40' fill='blue'/><use id='original' xlink:href='#source'/></defs>" + back +
+         "<use id='b' xlink:href='#original' x='20'/>");
+    check("clone");
+    open(back + "<g id='g' opacity='.4'>" + front + "</g>", {"a","g"});
+    check("group opacity");
+    EXPECT_EQ(sel->single()->parent, doc->getObjectById("g"));
+    open(back + "<g id='g' style='mix-blend-mode:multiply'>" + front + "</g>", {"a","g"});
+    check("group blend mode");
+    open(back + "<g id='g' style='isolation:isolate'>" + front + "</g>", {"a","g"});
+    check("isolates");
+    for (auto [element, attr] : {std::pair{"clipPath","clip-path"}, {"mask","mask"}, {"filter","filter"}}) {
+        auto body = std::string("<defs><") + element + " id='e'><rect width='200' height='200'/></" + element + "></defs>";
+        open(body + back + "<rect id='b' inkscape:label='Badge' width='90' height='70' " + attr + "='url(#e)'/>");
+        check("Badge");
+        EXPECT_STREQ(sel->single()->getAttribute(attr), "url(#e)");
+    }
+    open("<rect id='a' width='40' height='40' transform='translate(1100000,0)'/>" + front);
+    check("outside the range");
+    open(back + "<rect id='b' width='10' height='10' transform='scale(0.0000001,1)'/>");
+    check("uneven stretch");
+}
+
+TEST_F(UniteTest, RefusalPreservesDocumentSelectionAndHistory)
+{
+    for (auto bad : {"<g id='b'><rect width='20' height='20'/><image width='20' height='20'/></g>",
+                     "<use id='b' xlink:href='#missing'/>",
+                     "<rect id='b' width='4' height='4' transform='scale(0)'/>"}) {
+        open(back + bad);
+        auto before = sp_repr_save_buf(doc->getReprDoc());
+        auto selected = sel->items_vector();
+        auto r = unite_paths(*sel);
+        EXPECT_FALSE(r.changed);
+        EXPECT_FALSE(r.message.empty());
+        EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_EQ(selected, sel->items_vector());
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
+TEST_F(UniteTest, RefuseBeforeUnlinkingOrRemovingAnEffect)
+{
+    open("<defs><inkscape:path-effect id='pe' effect='bool_op' operation='diff' operand-path='#cut' "
+         "lpeversion='1' hide-linked='true'/></defs><path id='cut' d='M50 10H60V20H50Z'/>"
+         "<path id='a' inkscape:path-effect='#pe' inkscape:original-d='M30 0H80V40H30Z' d='M30 0H80V40H30Z'/>"
+         "<use id='u' xlink:href='#a' x='20'/><image id='b' width='5' height='5'/>", {"a","u","b"});
+    doc->getObjectById("a")->setAttribute("inkscape:label", "Before");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Prior change"), "");
+    auto before = sp_repr_save_buf(doc->getReprDoc());
+    auto selected = sel->items_vector();
+    auto r = unite_paths(*sel);
+    EXPECT_FALSE(r.changed);
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_EQ(selected, sel->items_vector());
+    EXPECT_TRUE(is<SPUse>(doc->getObjectById("u")));
+    EXPECT_TRUE(cast<SPPath>(doc->getObjectById("a"))->hasPathEffect());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_FALSE(doc->getObjectById("a")->label());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(UniteTest, LegacyCallersStillTakeBackStyle)
+{
+    open(back + front);
+    sel->pathUnion(true, true);
+    auto p = cast<SPPath>(sel->single());
+    ASSERT_TRUE(p);
+    EXPECT_STREQ(p->getAttribute("d"), "M 0 0 L 0 40 L 20 40 L 40 40 L 60 40 L 60 0 L 40 0 L 20 0 L 0 0 z ");
+}
+
+std::string row(int n, int kind, int trial)
+{
+    auto number = [](double x) { return sp_svg_number_write_de(x, Util::get_default_numeric_precision(), -8); };
+    double angle = kind >= 2 ? (17 + 3.1 * trial) * M_PI / 180 : 0;
+    double u = std::cos(angle), v = std::sin(angle), side = 37.123456789;
+    std::string body;
+    for (int i = 0; i < n; ++i) {
+        double x = i * side, y = kind == 3 ? x : 0.;
+        auto a = Geom::Affine(u, v, -v, u, 4351.397819 + trial * 10.137803 + x*u-y*v, 3200.237192 + x*v+y*u);
+        auto element = kind == 1 ? "<circle r='" + number(side/2) + "'" :
+                                   "<rect width='" + number(side) + "' height='" + number(side) + "'";
+        body += element + " id='p" + std::to_string(i) + "' transform='" + sp_svg_transform_write(a) + "'/>";
+    }
+    return body;
+}
+
+TEST_F(UniteTest, FilePrecisionDoesNotCloseAnIntentionalGap)
+{
+    open(back + "<rect id='b' width='40' height='40' transform='translate(40.00001 0)'/>");
+    EXPECT_EQ(apart().size(), 2);
+    open("<rect id='a' width='10' height='10'/><rect id='b' width='10' height='10' x='10.00001'/>"
+         "<rect id='c' width='10' height='10' transform='translate(4201.6789 15)'/>", {"a","b","c"});
+    EXPECT_EQ(apart("c").size(), 3);
+}
+
+TEST_F(UniteTest, ShortSpellingWouldDestroyTheHole)
+{
+    auto prefs = Preferences::get();
+    auto saved = Util::get_default_numeric_precision();
+    prefs->setInt("/options/svgoutput/numericprecision", 8);
+    open("<path id='a' d='M1000 0H1100V100H1000Z M1020 10V90H1020.00002V10Z'/>"
+         "<rect id='b' x='1090' y='20' width='60' height='60'/>");
+    auto r = unite_paths(*sel, 4s, false);
+    prefs->setInt("/options/svgoutput/numericprecision", saved);
+    ASSERT_TRUE(r.changed);
+    ASSERT_FALSE(r.legacy) << r.detail;
+    auto p = cast<SPPath>(sel->single());
+    ASSERT_TRUE(p);
+    ASSERT_EQ(p->curve()->size(), 2);
+    auto data = std::string(p->getAttribute("d"));
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    ASSERT_TRUE(reopened->getObjectById("b"));
+    EXPECT_EQ(data, reopened->getObjectById("b")->getAttribute("d"));
+}
+
+TEST_F(UniteTest, Snapped)
+{
+    auto mode = std::getenv("GK_SNAPS");
+    bool automatic = !mode || std::string_view(mode) == "auto";
+    auto prefs = Preferences::get();
+    auto saved = Util::get_default_numeric_precision();
+    for (int digits : {8, 10}) {
+        prefs->setInt("/options/svgoutput/numericprecision", digits);
+        for (int kind : {0,1,2,3}) for (int n : {2, 6}) {
+            int clean = 0, fallback = 0;
+            double weld = 0;
+            for (int trial = 0; trial < 12; ++trial) {
+                std::vector<std::string> ids;
+                for (int i = 0; i < n; ++i) ids.push_back("p" + std::to_string(i));
+                open(row(n, kind, trial), ids);
+                auto r = unite_paths(*sel, 4s, automatic);
+                fallback += r.legacy;
+                weld = std::max(weld, r.epsilon);
+                ASSERT_TRUE(r.changed) << r.message;
+                Geom::PathVector pv;
+                for (auto p : pieces()) for (auto &path : *p->curve()) pv.push_back(path);
+                auto count = pv.size();
+                bool ok = count == 1;
+                if (kind == 1 || kind == 3) {
+                    std::map<Geom::Point, int> vertices;
+                    for (auto &path : pv) for (auto &c : path) ++vertices[c.initialPoint()];
+                    ok = count == n && std::ranges::count_if(vertices, [](auto v) { return v.second > 1; }) == n-1;
+                }
+                clean += ok;
+                if (!ok || r.legacy) std::cout << "miss " << kind << " n=" << n << " trial=" << trial << " paths=" << count << " " << r.detail << "\n";
+            }
+            if (automatic) {
+                EXPECT_EQ(fallback, 0);
+                EXPECT_EQ(clean, 12) << kind << " count " << n << " digits " << digits;
+            }
+            std::cout << "snap " << digits << " kind=" << kind << " n=" << n << " clean=" << clean
+                      << " older=" << fallback << " eps=" << weld << "\n";
+        }
+    }
+    prefs->setInt("/options/svgoutput/numericprecision", saved);
+}
+
+TEST_F(UniteTest, RoundedJudgeDrawings)
+{
+    auto env = std::getenv("UNITE_SEEDS");
+    // Ordinary suite includes both arc regressions. These are small
+    // independent batches when running the wider availability study.
+    int first = 6031, last = 6121;
+    if (env) {
+        ASSERT_EQ(std::sscanf(env, "%d,%d", &first, &last), 2);
+    }
+    // Keep K9's comparison and the reference grid unchanged. This checks
+    // availability on the same families after an eight-digit SVG round trip.
+    bool floor = std::getenv("GK_FLOOR");
+    for (int seed = first; seed <= last; ++seed) {
+        if (!env && seed != first && seed != last) continue;
+        auto input = GKTest::Judge::drawing(seed, (seed/10 + seed%10)%9);
+        std::ostringstream body;
+        body.precision(8);
+        for (int j : {0,1}) {
+            auto &o = input.operands[j];
+            body << "<path id='" << (j ? "b" : "a") << "' fill-rule='"
+                 << (o.rule == Proof::GK::FillRule::EvenOdd ? "evenodd" : "nonzero") << "' transform='matrix(";
+            for (int k = 0; k < 6; ++k) body << o.to_kernel[k] << ' ';
+            body << ")' d='";
+            auto put = [&](auto p) { body << p[0] << ' ' << p[1] << ' '; };
+            for (auto &p : o.paths) {
+                body << 'M';
+                put(p.start);
+                for (auto &c : p.commands) {
+                    if (auto b = std::get_if<std::array<Geom::Point,2>>(&c.controls)) {
+                        body << 'C';
+                        for (auto h : *b) put(h);
+                    } else if (auto a = std::get_if<Proof::GK::ArcTo>(&c.controls)) {
+                        body << 'A' << a->rx << ' ' << a->ry << ' ' << a->degrees << ' '
+                             << a->large_arc << ' ' << a->sweep << ' ';
+                    } else {
+                        body << 'L';
+                    }
+                    put(c.end);
+                }
+                body << 'Z';
+            }
+            body << "'/>";
+        }
+        open(body.str());
+        auto r = unite_paths(*sel, 4s, !floor);
+        if (!floor && seed >= 6000 && seed < 6300) EXPECT_FALSE(r.legacy) << seed << " " << r.detail;
+        EXPECT_TRUE(r.changed) << seed << " " << r.message;
+        std::cout << "judge-menu " << seed << " " << (r.changed ? r.legacy ? "older" : "exact" : "refuse")
+                  << " eps=" << r.epsilon << " " << r.detail << "\n";
+    }
+}
+
+TEST_F(UniteTest, CheckWhatWasWritten)
+{
+    using namespace Proof::GK;
+    auto paths = std::vector{GKTest::Fixtures::rectangle(0,0,10,10), GKTest::Fixtures::rectangle(11,0,10,10)};
+    for (auto &p : paths) p.commands.push_back({p.start});
+    CancelToken token;
+    Work w({}, token);
+    auto written = paths;
+    EXPECT_TRUE(check_written(paths, written, 1e-6, 1e-4, w));
+    // Test topology separately from the displacement limit.
+    written[1].commands[0].end[0] = 9;
+    EXPECT_FALSE(check_written(paths, written, 1e-6, 50, w));
+    written = paths;
+    for (auto &c : written[1].commands) c.end = c.end*.25 + Geom::Point(0, 1);
+    written[1].start = written[1].start*.25 + Geom::Point(0, 1);
+    EXPECT_FALSE(check_written(paths, written, 1e-6, 50, w));
+    written = paths;
+    written[0].commands[1].end[1] += .001;
+    EXPECT_FALSE(check_written(paths, written, 1e-6, 1e-4, w));
+    token.cancel();
+    EXPECT_FALSE(check_written(paths, paths, 1e-6, 1e-4, w));
+}
+
+TEST_F(UniteTest, Timing)
+{
+    if (!std::getenv("GK_UNITE_TIME")) GTEST_SKIP();
+    // Compare the actual old command (including undo) on copies of
+    // the smoke's six inputs. Exclude file loading and process startup.
+    if (auto folder = std::getenv("GK_UNITE_SHEET")) {
+        for (auto name : {"Squares", "Circles", "Touch", "Hole", "Cubics", "Round"}) {
+            std::ifstream file(std::string(folder) + "/" + name + "Union-source.svg");
+            ASSERT_TRUE(file) << name;
+            std::ostringstream stream;
+            stream << file.rdbuf();
+            auto svg = stream.str();
+            auto begin = svg.find("<defs>");
+            ASSERT_LT(begin, svg.size());
+            auto body = svg.substr(begin, svg.find("</svg>")-begin);
+            for (bool legacy : {true,false}) {
+                std::vector<double> times;
+                for (int n = 0; n < 9; ++n) {
+                    open(body);
+                    auto start = std::chrono::steady_clock::now();
+                    if (legacy) sel->pathUnion(false,true);
+                    else {
+                        auto report = unite_paths(*sel);
+                        ASSERT_TRUE(report.changed && !report.legacy) << name << report.detail;
+                    }
+                    times.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+                    ASSERT_FALSE(pieces().empty());
+                }
+                std::ranges::sort(times);
+                std::cout << "sheet " << name << (legacy ? " older " : " exact ") << times[4] << " ms\n";
+            }
+        }
+    }
+    for (int n : {2,20,100,300}) {
+        std::string body;
+        std::vector<std::string> ids;
+        for (int i = 0; i < n; ++i) {
+            ids.push_back("p" + std::to_string(i));
+            body += "<circle id='" + ids.back() + "' r='28' cx='" + std::to_string(45*(i%20)+30) +
+                    "' cy='" + std::to_string(45*(i/20)+30) + "'/>";
+        }
+        open(body, ids);
+        auto start = std::chrono::steady_clock::now();
+        auto r = unite_paths(*sel);
+        auto total = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        EXPECT_TRUE(r.changed);
+        EXPECT_FALSE(r.legacy) << r.detail;
+        std::cout << "unite " << n << " snapshot=" << r.snapshot_ms << " map=" << r.map_ms
+                  << " extract=" << r.extract_ms << " verify=" << r.verify_ms << " publish=" << r.commit_ms
+                  << " total=" << total << "\n";
+    }
+}
+}

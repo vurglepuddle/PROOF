@@ -355,6 +355,8 @@ target_link_libraries(inkscape_base
     PUBLIC
         ${INKSCAPE_LIBS}
         2Geom::2geom
+    PRIVATE
+        proof_gk
 )
 
 # Link inkscape and inkview against inkscape_base

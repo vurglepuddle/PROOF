@@ -24,6 +24,7 @@
 #include "selection.h"            // Selection
 #include "selection-chemistry.h"  // SelectionHelper
 #include "path/path-offset.h"
+#include "path/path-unite.h"
 #include "ui/icon-names.h"
 #include "ui/tools/booleans-builder.h"
 
@@ -31,9 +32,7 @@ void
 object_path_union(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathUnion();
+    Inkscape::unite_paths(*selection);
 }
 
 void

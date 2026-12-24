@@ -8,6 +8,10 @@ set(path_SRC
     splinefit/splinerefigure.c
     path-object-set.cpp   # Needs preferences
     path-offset.cpp       # Needs preferences
+    path-unite.cpp
+    path-unite.h
+    unite-geometry.cpp
+    unite-geometry.h
     path-simplify.cpp
     path-outline.cpp
     path-util.cpp

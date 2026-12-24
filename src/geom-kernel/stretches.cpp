@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "dd.h"
 #include "stretches.h"
 #include "checked.h"
 #include "pair-detail.h"
@@ -140,9 +141,20 @@ void seam(InputSet const &in,Pieces const &p,Stretch &s,Traversal a,Traversal b,
         size_t t=r.segment+last;
         return t?path.commands[t-1].end:path.start;
     };
-    if (anchor(u,end)!=anchor(v,y!=0)) return;
-    for (unsigned l=0;l<6;++l)
-        if (in.operands[u.source.operand].to_kernel[l]!=in.operands[v.source.operand].to_kernel[l]) return;
+    auto &ma=in.operands[u.source.operand].to_kernel;
+    auto &mb=in.operands[v.source.operand].to_kernel;
+    auto aa=anchor(u,end),ab=anchor(v,y!=0);
+    if (aa!=ab || ma!=mb) {
+        // Two instances of the same circle often have different local
+        // anchors. For a pure translation prove the page point exactly.
+        // Equal rounded coordinates alone could conceal a real crossing.
+        for (auto &m:{ma,mb})
+            if (m[0]!=1 || m[1]!=0 || m[2]!=0 || m[3]!=1) return;
+        for (unsigned k:{0,1}) {
+            auto lhs=two_sum(aa[k],ma[k+4]),rhs=two_sum(ab[k],mb[k+4]);
+            if (!lhs || !rhs || lhs.value->hi!=rhs.value->hi || lhs.value->lo!=rhs.value->lo) return;
+        }
+    }
     auto &far=end?s.entry:s.exit;
     if (!far.side || far.a.segment!=a.segment || far.b.segment!=b.segment) return;
     auto axis=far.axis;

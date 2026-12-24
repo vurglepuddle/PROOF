@@ -150,6 +150,14 @@ double anchored(DecodedArc const &intent,DecodedArc const &actual,Point start,Po
 struct Anchor { I theta; IPoint original; Point stored; double error; };
 }
 
+double written_arc_error(DecodedArc const &intent, DecodedArc const &svg, Point a, Point b, ArcTo const &r)
+{
+    // Unlike an emission repair, the written arc may have moved BOTH ends.
+    auto start = take(norm(intent.c + frame(intent).radial - vector_box(a)));
+    auto error = std::max(discrepancy(intent, svg, a), discrepancy(intent, cached(a, b, r), a));
+    return (start + Interval(error)).hi;
+}
+
 void bias_arc(Emitted &part,ArcReadback &old,int direction,double eps,Work &w)
 {
     step<Cost::Interval>(w);
@@ -206,7 +214,12 @@ ArcParts repair_arc(DecodedArc const &e,Range range,IPoint a,IPoint b,Point star
                 right.stored=centre(point);
                 right.error=distance(point,vector_box(right.stored));
             }
-            if (left.stored==right.stored) refuse("collapsed arc part");
+            if (left.stored==right.stored) {
+                // D2 would flag a line here. An SVG arc with these ends
+                // vanishes even before D2. Allow the same one repartition.
+                w.site.constant=true;
+                refuse("collapsed arc part");
+            }
             DecodedArc intent=e;
             intent.theta_a=left.theta;
             intent.theta_b=right.theta;

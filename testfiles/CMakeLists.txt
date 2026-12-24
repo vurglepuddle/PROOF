@@ -67,6 +67,7 @@ set(TEST_SOURCES
     async_funclog-test
     async_progress-test
     boolop-attr-test
+    path-unite-test
     spot-ink-test
     ink-model-test
     export-window-test
