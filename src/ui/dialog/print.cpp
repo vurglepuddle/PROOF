@@ -224,7 +224,7 @@ void Print::draw_page(const Glib::RefPtr<Gtk::PrintContext>& context, int page_n
 
         ctx.setTextToPath(false);
         ctx.setFilterToBitmap(true);
-        ctx.setBitmapResolution(72);
+        ctx.setBitmapResolution(300);
 
         auto cr = context->get_cairo_context();
         auto surface = cr->get_target();

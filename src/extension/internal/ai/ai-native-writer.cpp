@@ -667,6 +667,7 @@ bool Writer::open_clip(SPItem const *item)
     if (!clip) return false;
     std::vector<SPShape const *> shapes;
     for (auto const &child : clip->children) {
+        if (auto item = cast<SPItem>(&child); item && item->isHidden()) continue;
         if (auto s = cast<SPShape>(&child)) {
             shapes.push_back(s);
         } else if (is<SPItem>(&child)) {

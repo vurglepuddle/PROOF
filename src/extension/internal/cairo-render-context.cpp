@@ -90,21 +90,6 @@
 //#define TEST(_args) _args
 #define TEST(_args)
 
-// FIXME: expose these from sp-clippath/mask.cpp
-/*struct SPClipPathView {
-    SPClipPathView *next;
-    unsigned int key;
-    Inkscape::DrawingItem *arenaitem;
-    Geom::OptRect bbox;
-};
-
-struct SPMaskView {
-    SPMaskView *next;
-    unsigned int key;
-    Inkscape::DrawingItem *arenaitem;
-    Geom::OptRect bbox;
-};*/
-
 namespace Inkscape {
 namespace Extension {
 namespace Internal {
@@ -157,7 +142,6 @@ CairoRenderContext &CairoRenderContext::operator=(CairoRenderContext &&other)
     _renderer = other._renderer;
     _width = other._width;
     _height = other._height;
-    _dpi = other._dpi;
     _pdf_level = other._pdf_level;
     _ps_level = other._ps_level;
     _bitmapresolution = other._bitmapresolution;
@@ -169,14 +153,10 @@ CairoRenderContext &CairoRenderContext::operator=(CairoRenderContext &&other)
     _is_filtertobitmap = other._is_filtertobitmap;
     _is_pdf = other._is_pdf;
     _is_ps = other._is_ps;
-    _clip_rule = other._clip_rule;
-    _clip_winding_failed = other._clip_winding_failed;
     _vector_based_target = other._vector_based_target;
     _omittext_state = other._omittext_state;
     _target = other._target;
     _target_format = other._target_format;
-    _render_mode = other._render_mode;
-    _clip_mode = other._clip_mode;
 
     // Steal resources of the moved-from context
     _stream = other._stream;
@@ -243,6 +223,7 @@ void CairoRenderContext::setStateForItem(SPItem const *item)
     auto &state = _state_stack.back();
     state.clip_path = item->getClipObject();
     state.mask = item->getMaskObject();
+    state.item_box = state.clip_path || state.mask ? item->geometricBounds() : Geom::OptRect{};
     state.item_transform = item->transform;
 
     // If parent_has_userspace is true the parent state's transform
@@ -411,32 +392,6 @@ bool CairoRenderContext::saveAsPng(const char *file_name)
     return cairo_surface_write_to_png(_surface, file_name) == CAIRO_STATUS_SUCCESS;
 }
 
-void CairoRenderContext::setRenderMode(CairoRenderMode mode)
-{
-    switch (mode) {
-        case RENDER_MODE_NORMAL:
-        case RENDER_MODE_CLIP:
-            _render_mode = mode;
-            break;
-        default:
-            _render_mode = RENDER_MODE_NORMAL;
-            break;
-    }
-}
-
-void CairoRenderContext::setClipMode(CairoClipMode mode)
-{
-    switch (mode) {
-        case CLIP_MODE_PATH: // Clip is rendered as a path for vector output
-        case CLIP_MODE_MASK: // Clip is rendered as a bitmap for raster output.
-            _clip_mode = mode;
-            break;
-        default:
-            _clip_mode = CLIP_MODE_PATH;
-            break;
-    }
-}
-
 void CairoRenderContext::pushLayer()
 {
     g_assert( _is_valid );
@@ -467,170 +422,103 @@ void CairoRenderContext::popLayer(cairo_operator_t composite)
      are defined relative to the objects they are attached to.
      Notes:
      1. An SVG object may have both a clip path and a mask!
-     2. An SVG clip path can be composed of an object with a clip path. This is not handled properly.
-     3. An SVG clipped or masked object may be first drawn off the page and then translated onto
-        the page (document). This is also not handled properly.
-     4. The code converts all SVG masks to bitmaps. This shouldn't be necessary.
-     5. Cairo expects a mask to use only the alpha channel. SVG masks combine the RGB luminance with
+     2. An SVG masked object may be first drawn off the page and then translated onto
+        the page (document). This is not handled properly.
+     3. The code converts all SVG masks to bitmaps. This shouldn't be necessary.
+     4. Cairo expects a mask to use only the alpha channel. SVG masks combine the RGB luminance with
         alpha. This is handled here by doing a pixel by pixel conversion.
     */
 
     const SPClipPath *clip_path = getCurrentState()->clip_path;
     const SPMask *mask = getCurrentState()->mask;
-    if (clip_path || mask) {
+    if (mask) {
+        TRACE(("  Applying mask\n"));
+        // create rendering context for mask
+        CairoRenderContext mask_ctx = _renderer->createContext();
 
-        cairo_surface_t *clip_mask = nullptr;
+        // The page is measured in points, 72 to the inch. The mask takes the resolution that effects are
+        // drawn at, as far as it fits in 400 MB.
+        auto const scale = std::min(std::max(_bitmapresolution / 72.0, 1.0), std::max(std::sqrt(1e8 / (_width * _height)), 1.0));
+        mask_ctx.setBitmapResolution(_bitmapresolution);
+        if (!mask_ctx.setupSurface(_width * scale, _height * scale)) {
+            TRACE(("mask: setupSurface failed\n"));
+            return;
+        }
+        TRACE(("mask surface: %f x %f times %f\n", _width, _height, scale));
 
-        // Apply any clip path first (before masking)
-        if (clip_path) {
-            TRACE(("  Applying clip\n"));
-            if (_render_mode == RENDER_MODE_CLIP)
-                mask = nullptr;    // disable mask when performing nested clipping
+        // Mask should start black, but it is created white.
+        cairo_set_source_rgba(mask_ctx._cr, 0.0, 0.0, 0.0, 1.0);
+        cairo_paint(mask_ctx._cr);
 
-            if (_vector_based_target) {
-                setClipMode(CLIP_MODE_PATH); // Vector
-                if (!mask) {
-                    cairo_pop_group_to_source(_cr);
-                    _renderer->applyClipPath(this, clip_path); // Uses cairo_clip()
-                    if (opacity == 1.0)
-                        cairo_paint(_cr);
-                    else
-                        cairo_paint_with_alpha(_cr, opacity);
-                }
-            } else {
+        // copy the correct CTM to mask context
+        auto state = getCurrentState();
+        mask_ctx.setTransform((state->parent_has_userspace ? state->item_transform * getParentState()->transform
+                                                           : state->transform) * Geom::Scale(scale));
 
-                // setup a new rendering context
-                auto clip_ctx = _renderer->createContext();
-                clip_ctx.setImageTarget(CAIRO_FORMAT_A8);
-                clip_ctx.setClipMode(CLIP_MODE_MASK);  // Raster
-                // This code ties the clipping to the document coordinates. It doesn't allow
-                // for a clipped object initially drawn off the page and then translated onto
-                // the page.
-                if (!clip_ctx.setupSurface(_width, _height)) {
-                    TRACE(("clip: setupSurface failed\n"));
-                    return;
-                }
+        // render mask contents to mask_ctx
+        _renderer->applyMask(&mask_ctx, mask, state->item_box);
 
-                // clear buffer
-                cairo_save(clip_ctx._cr);
-                cairo_set_operator(clip_ctx._cr, CAIRO_OPERATOR_CLEAR);
-                cairo_paint(clip_ctx._cr);
-                cairo_restore(clip_ctx._cr);
+        TEST(mask_ctx->saveAsPng("mask.png"));
 
-                // If a mask won't be applied set opacity too. (The clip is represented by a solid Cairo mask.)
-                cairo_set_source_rgba(clip_ctx._cr, 1.0, 1.0, 1.0, mask ? 1.0 : opacity);
+        cairo_surface_t *mask_image = mask_ctx.getSurface();
+        int width = cairo_image_surface_get_width(mask_image);
+        int height = cairo_image_surface_get_height(mask_image);
+        int stride = cairo_image_surface_get_stride(mask_image);
+        unsigned char *pixels = cairo_image_surface_get_data(mask_image);
 
-                // It must be copied before pushState and stored after.
-                auto item_transform = getItemTransform();
-                // apply the clip path
-                clip_ctx.pushState();
-                clip_ctx.setItemTransform(item_transform);
-                _renderer->applyClipPath(&clip_ctx, clip_path);
-                clip_ctx.popState();
-
-                clip_mask = clip_ctx.getSurface();
-                TEST(clip_ctx->saveAsPng("clip_mask.png"));
-
-                if (!mask) {
-                    cairo_pop_group_to_source(_cr);
-                    if (composite != CAIRO_OPERATOR_CLEAR){
-                        cairo_set_operator(_cr, composite);
-                    }
-                    cairo_mask_surface(_cr, clip_mask, 0, 0);
-                }
+        // In SVG, the rgb channels as well as the alpha channel is used in masking.
+        // In Cairo, only the alpha channel is used thus requiring this conversion.
+        // SVG specifies that RGB be converted to alpha using luminance-to-alpha.
+        // Notes: This calculation assumes linear RGB values. VERIFY COLOR SPACE!
+        // The incoming pixel values already include alpha, fill-opacity, etc.,
+        // however, opacity must still be applied.
+        TRACE(("premul w/ %f\n", opacity));
+        const float coeff_r = 0.2125 / 255.0;
+        const float coeff_g = 0.7154 / 255.0;
+        const float coeff_b = 0.0721 / 255.0;
+        for (int row = 0 ; row < height; row++) {
+            unsigned char *row_data = pixels + (row * stride);
+            for (int i = 0 ; i < width; i++) {
+                guint32 *pixel = reinterpret_cast<guint32 *>(row_data) + i;
+                float lum_alpha = (((*pixel & 0x00ff0000) >> 16) * coeff_r +
+                                   ((*pixel & 0x0000ff00) >>  8) * coeff_g +
+                                   ((*pixel & 0x000000ff)      ) * coeff_b );
+                // lum_alpha can be slightly greater than 1 due to rounding errors...
+                // but this should be OK since it doesn't matter what the lower
+                // six hexadecimal numbers of *pixel are.
+                *pixel = (guint32)(0xff000000 * lum_alpha * opacity);
             }
         }
 
-        // Apply any mask second
-        if (mask) {
-            TRACE(("  Applying mask\n"));
-            // create rendering context for mask
-            CairoRenderContext mask_ctx = _renderer->createContext();
-
-            if (!mask_ctx.setupSurface(_width, _height)) {
-                TRACE(("mask: setupSurface failed\n"));
-                return;
-            }
-            TRACE(("mask surface: %f x %f at %i dpi\n", _width, _height, _dpi));
-
-            // Mask should start black, but it is created white.
-            cairo_set_source_rgba(mask_ctx._cr, 0.0, 0.0, 0.0, 1.0);
-            cairo_rectangle(mask_ctx._cr, 0, 0, _width, _height);
-            cairo_fill(mask_ctx._cr);
-            setRenderMode(RENDER_MODE_NORMAL);
-
-            // copy the correct CTM to mask context
-            auto state = getCurrentState();
-            mask_ctx.setTransform(state->parent_has_userspace ? state->item_transform * getParentState()->transform
-                                                              : state->transform);
-
-            // render mask contents to mask_ctx
-            _renderer->applyMask(&mask_ctx, mask);
-
-            TEST(mask_ctx->saveAsPng("mask.png"));
-
-            // composite with clip mask
-            if (clip_path && _clip_mode == CLIP_MODE_MASK) {
-                cairo_mask_surface(mask_ctx._cr, clip_mask, 0, 0);
-            }
-
-            cairo_surface_t *mask_image = mask_ctx.getSurface();
-            int width = cairo_image_surface_get_width(mask_image);
-            int height = cairo_image_surface_get_height(mask_image);
-            int stride = cairo_image_surface_get_stride(mask_image);
-            unsigned char *pixels = cairo_image_surface_get_data(mask_image);
-
-            // In SVG, the rgb channels as well as the alpha channel is used in masking.
-            // In Cairo, only the alpha channel is used thus requiring this conversion.
-            // SVG specifies that RGB be converted to alpha using luminance-to-alpha.
-            // Notes: This calculation assumes linear RGB values. VERIFY COLOR SPACE!
-            // The incoming pixel values already include alpha, fill-opacity, etc.,
-            // however, opacity must still be applied.
-            TRACE(("premul w/ %f\n", opacity));
-            const float coeff_r = 0.2125 / 255.0;
-            const float coeff_g = 0.7154 / 255.0;
-            const float coeff_b = 0.0721 / 255.0;
-            for (int row = 0 ; row < height; row++) {
-                unsigned char *row_data = pixels + (row * stride);
-                for (int i = 0 ; i < width; i++) {
-                    guint32 *pixel = reinterpret_cast<guint32 *>(row_data) + i;
-                    float lum_alpha = (((*pixel & 0x00ff0000) >> 16) * coeff_r +
-                                       ((*pixel & 0x0000ff00) >>  8) * coeff_g +
-                                       ((*pixel & 0x000000ff)      ) * coeff_b );
-                    // lum_alpha can be slightly greater than 1 due to rounding errors...
-                    // but this should be OK since it doesn't matter what the lower
-                    // six hexadecimal numbers of *pixel are.
-                    *pixel = (guint32)(0xff000000 * lum_alpha * opacity);
-                }
-            }
-
-            cairo_pop_group_to_source(_cr);
-            if (composite != CAIRO_OPERATOR_CLEAR){
-                cairo_set_operator(_cr, composite);
-            }
-            if (_clip_mode == CLIP_MODE_PATH) {
-                // we have to do the clipping after cairo_pop_group_to_source
-                _renderer->applyClipPath(this, clip_path);
-            }
-
-            {
-                // Transformations are applied when rendering the mask, so
-                // do not apply them again when applying the mask.
-                cairo_matrix_t old_transform;
-                cairo_get_matrix(_cr, &old_transform);
-                cairo_identity_matrix(_cr);
-
-                // apply the mask onto the layer
-                cairo_mask_surface(_cr, mask_image, 0, 0);
-                cairo_set_matrix(_cr, &old_transform);
-            }
-        }
-    } else {
-        // No clip path or mask
         cairo_pop_group_to_source(_cr);
         if (composite != CAIRO_OPERATOR_CLEAR){
             cairo_set_operator(_cr, composite);
         }
+        // we have to do the clipping after cairo_pop_group_to_source
+        _renderer->applyClipPath(this, clip_path);
+
+        {
+            // Transformations are applied when rendering the mask, so
+            // do not apply them again when applying the mask.
+            cairo_matrix_t old_transform;
+            cairo_get_matrix(_cr, &old_transform);
+            cairo_identity_matrix(_cr);
+
+            // apply the mask onto the layer
+            auto pattern = cairo_pattern_create_for_surface(mask_image);
+            cairo_matrix_t fit;
+            cairo_matrix_init_scale(&fit, scale, scale);
+            cairo_pattern_set_matrix(pattern, &fit);
+            cairo_mask(_cr, pattern);
+            cairo_pattern_destroy(pattern);
+            cairo_set_matrix(_cr, &old_transform);
+        }
+    } else {
+        cairo_pop_group_to_source(_cr);
+        if (composite != CAIRO_OPERATOR_CLEAR){
+            cairo_set_operator(_cr, composite);
+        }
+        _renderer->applyClipPath(this, clip_path);
         if (opacity == 1.0)
             cairo_paint(_cr);
         else
@@ -668,19 +556,16 @@ void CairoRenderContext::destEnd(){
 }
 
 
+/// What is drawn next shows only inside this path, and inside those added before it.
 void
-CairoRenderContext::addClipPath(Geom::PathVector const &pv, SPIEnum<SPWindRule> const *fill_rule)
+CairoRenderContext::addClipPath(Geom::PathVector const &pv, bool evenodd)
 {
     g_assert( _is_valid );
 
-    // here it should be checked whether the current clip winding changed
-    // so we could switch back to masked clipping
-    if (fill_rule->value == SP_WIND_RULE_EVENODD) {
-        cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_EVEN_ODD);
-    } else {
-        cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
-    }
-    addPathVector(pv);
+    setPathVector(pv);
+    cairo_set_fill_rule(_cr, evenodd ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
+    cairo_clip(_cr);
+    cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
 }
 
 void
@@ -1451,7 +1336,7 @@ void CairoRenderContext::_prepareRenderGraphic()
     // Only PDFLaTeX supports importing a single page of a graphics file,
     // so only PDF backend gets interleaved text/graphics
     if (_is_omittext && _omittext_state == OmitTextPageState::NEW_PAGE_ON_GRAPHIC
-        && _target == CAIRO_SURFACE_TYPE_PDF && _render_mode != RENDER_MODE_CLIP)
+        && _target == CAIRO_SURFACE_TYPE_PDF)
     {
         // better set this immediately (not sure if masks applied during "popLayer" could call
         // this function, too, triggering the same code again in error
@@ -1510,25 +1395,6 @@ bool CairoRenderContext::renderPathVector(Geom::PathVector const &pathv,
     g_assert( _is_valid );
 
     _prepareRenderGraphic();
-
-    if (_render_mode == RENDER_MODE_CLIP) {
-        if (_clip_mode == CLIP_MODE_PATH) {
-            addClipPath(pathv, &style->fill_rule);
-        } else {
-            setPathVector(pathv);
-            if (style->fill_rule.computed == SP_WIND_RULE_EVENODD) {
-                cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_EVEN_ODD);
-            } else {
-                cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
-            }
-            if (style->mix_blend_mode.set && style->mix_blend_mode.value) {
-                cairo_set_operator(_cr, ink_css_blend_to_cairo_operator(style->mix_blend_mode.value));
-            }
-            cairo_fill(_cr);
-            TEST(cairo_surface_write_to_png (_surface, "pathmask.png"));
-        }
-        return true;
-    }
 
     bool no_fill =
         style->fill.isNone()           ||
@@ -1619,10 +1485,6 @@ bool CairoRenderContext::renderImage(Inkscape::Pixbuf const *pb,
                                      Geom::Affine const &image_transform, SPStyle const *style)
 {
     g_assert( _is_valid );
-
-    if (_render_mode == RENDER_MODE_CLIP) {
-        return true;
-    }
 
     _prepareRenderGraphic();
 
@@ -1767,22 +1629,6 @@ CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_ma
     cairo_matrix_t matrix;
     ink_matrix_to_cairo(matrix, font_matrix);
     cairo_set_font_matrix(_cr, &matrix);
-
-    if (_render_mode == RENDER_MODE_CLIP) {
-        if (_clip_mode == CLIP_MODE_MASK) {
-            if (style->fill_rule.computed == SP_WIND_RULE_EVENODD) {
-                cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_EVEN_ODD);
-            } else {
-                cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
-            }
-            _showGlyphs(_cr, font, glyphtext, FALSE);
-        } else {
-            // just add the glyph paths to the current context
-            _showGlyphs(_cr, font, glyphtext, TRUE);
-        }
-        cairo_restore(_cr);
-        return false;
-    }
 
     if (style->mix_blend_mode.set && style->mix_blend_mode.value) {
         cairo_set_operator(_cr, ink_css_blend_to_cairo_operator(style->mix_blend_mode.value));

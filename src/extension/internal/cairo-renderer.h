@@ -43,7 +43,7 @@ public:
     CairoRenderContext createContext();
 
     void applyClipPath(CairoRenderContext *ctx, SPClipPath const *cp);
-    void applyMask(CairoRenderContext *ctx, SPMask const *mask);
+    void applyMask(CairoRenderContext *ctx, SPMask const *mask, Geom::OptRect const &box);
 
     /** Initializes the CairoRenderContext according to the specified
     SPDocument. A set*Target function can only be called on the context

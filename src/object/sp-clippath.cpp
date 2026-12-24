@@ -27,11 +27,15 @@
 #include "sp-item.h"
 #include "sp-item-group.h"
 #include "sp-defs.h"
-#include "sp-text.h"
+#include "sp-shape.h"
+#include "sp-symbol.h"
 #include "sp-use.h"
+#include "text-editing.h"
 
 #include "display/drawing-item.h"
 #include "display/drawing-group.h"
+#include "libnrtype/Layout-TNG.h"
+#include "path/path-boolop.h"
 
 SPClipPath::SPClipPath()
 {
@@ -247,61 +251,135 @@ void SPClipPath::removeTransformsRecursively(SPObject const *root)
     }
 }
 
-/**
- * This gets a compiled path vector from all the objects. Sub-groups are not allowed
- * in clipping path objects (SVG spec) so we assume we are non-recursive.
- */
-Geom::PathVector SPClipPath::getPathVector(Geom::Affine const &transform) const
-{
-    Geom::PathVector ret;
-    auto add_curve = [&ret](auto &self, SPObject const *obj, Geom::Affine const &tr) -> void {
-        // The canvas accepts nested groups in a clip. Traverse the same
-        // geometry here, without ever applying a stroke's pen transform.
-        if (auto group = cast<SPGroup>(obj)) {
-            for (auto const &part : group->children) self(self, &part, group->transform * tr);
-            return;
-        }
-        if (auto shape = cast<SPShape>(obj)) {
-            if (!shape->curve()) {
-                return;
-            }
-            for (auto &path : *shape->curve()) {
-                if (!path.empty()) {
-                    ret.push_back(path * (shape->transform * tr));
-                }
-            }
-        }
-    };
+namespace {
 
-    for (auto &child : children) {
-        if (auto use = cast<SPUse>(&child)) {
-            if (auto orig = use->get_original()) {
-                add_curve(add_curve, orig, use->transform * transform);
-            }
-        } else {
-            add_curve(add_curve, &child, transform);
-        }
+using Part = SPClipPath::Part;
+
+FillRule rule(Part const &part)
+{
+    return part.evenodd ? fill_oddEven : fill_nonZero;
+}
+
+/// Everything within all of the parts, as one outline.
+Part common(std::vector<Part> const &parts)
+{
+    auto result = parts.front();
+    for (std::size_t i = 1; i < parts.size() && !result.path.empty(); ++i) {
+        result = {sp_pathvector_boolop(result.path, parts[i].path, bool_op_inters, rule(result), rule(parts[i]))};
     }
-    return ret;
+    return result;
+}
+
+/// Everything within either of two shapes that may overlap.
+Part joined(Part a, Part b)
+{
+    auto const box = *a.path.boundsExact() | *b.path.boundsExact();
+    Part result{sp_pathvector_boolop(a.path, b.path, bool_op_union, rule(a), rule(b))};
+    auto const got = result.path.boundsExact();
+    auto const slack = 1e-3 * box.maxExtent();
+    if (got && Geom::are_near(got->min(), box.min(), slack) && Geom::are_near(got->max(), box.max(), slack)) return result;
+    // A part of it got lost. Both in one path can leave a hole, but keeps the rest of the artwork.
+    if (a.evenodd) flatten(a.path, fill_oddEven);
+    if (b.evenodd) flatten(b.path, fill_oddEven);
+    a.path.insert(a.path.end(), b.path.begin(), b.path.end());
+    return {std::move(a.path)};
 }
 
 /**
- * This gets a text object, if the clip path is made up of a single sp-text.
+ * Everything within any of the shapes. They can't simply be put in one path: where two of them overlap,
+ * outlines that run in opposite directions, or the even-odd rule, would leave a hole.
  */
-SPText const *SPClipPath::getTextObject() const
+Part together(std::vector<Part> shapes)
 {
-    SPText const *ret = nullptr;
-    for (auto &child : children) {
-        if (auto text = cast<SPText>(&child)) {
-            if (ret) { // One text object only.
-                return nullptr;
+    std::vector<Part> apart;
+    for (auto &shape : shapes) {
+        for (std::size_t i = 0; i < apart.size();) {
+            auto const mine = shape.path.boundsFast(), other = apart[i].path.boundsFast();
+            if (!mine || !other || !mine->intersects(*other)) {
+                ++i;
+                continue;
             }
-            ret = text;
-        } else if (is<SPShape>(&child)) {
-            return nullptr; // Failure, has a path shape.
+            shape = joined(std::move(shape), std::move(apart[i]));
+            apart.erase(apart.begin() + i);
+            i = 0; // It has grown and can reach one that it didn't.
+        }
+        apart.push_back(std::move(shape));
+    }
+    Part result;
+    for (auto &shape : apart) {
+        if (shape.evenodd) flatten(shape.path, fill_oddEven);
+        result.path.insert(result.path.end(), shape.path.begin(), shape.path.end());
+    }
+    return result;
+}
+
+/**
+ * Collect the shapes in a clip, each with the clips of its own that it has to pass. As on the canvas:
+ * groups, clones and symbols count with all they hold, hidden objects and pictures don't count, and
+ * strokes make no difference.
+ */
+void collect(SPItem const &item, Geom::Affine const &tr, std::vector<Part> limits, std::vector<std::vector<Part>> &shapes)
+{
+    if (item.isHidden()) return;
+    if (auto clip = item.getClipObject()) {
+        for (auto &part : clip->getParts(item.geometricBounds(), tr)) limits.push_back(std::move(part));
+    }
+    if (auto group = cast<SPGroup>(&item)) {
+        auto symbol = cast<SPSymbol>(group);
+        auto const inner = symbol ? symbol->c2p * tr : tr;
+        for (auto const &child : group->children) {
+            if (auto part = cast<SPItem>(&child)) collect(*part, part->transform * inner, limits, shapes);
+        }
+    } else if (auto use = cast<SPUse>(&item)) {
+        if (use->child) {
+            collect(*use->child, use->child->transform * Geom::Translate(use->x.computed, use->y.computed) * tr,
+                    std::move(limits), shapes);
+        }
+    } else {
+        Part part;
+        part.evenodd = item.style->clip_rule.computed == SP_WIND_RULE_EVENODD;
+        if (auto shape = cast<SPShape>(&item)) {
+            if (shape->curve()) part.path = *shape->curve() * tr;
+        } else if (auto layout = te_get_layout(&item)) {
+            part.path = layout->convertToCurves() * tr;
+            if (tr.isIdentity()) part.text = &item;
+        }
+        if (!part.path.empty()) {
+            limits.insert(limits.begin(), std::move(part));
+            shapes.push_back(std::move(limits));
         }
     }
-    return ret;
+}
+
+} // namespace
+
+std::vector<SPClipPath::Part> SPClipPath::getParts(Geom::OptRect const &bbox, Geom::Affine const &transform) const
+{
+    auto tr = transform;
+    if (clipPathUnits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && bbox) {
+        tr = Geom::Scale(bbox->dimensions()) * Geom::Translate(bbox->min()) * tr;
+    }
+
+    std::vector<std::vector<Part>> shapes;
+    for (auto const &child : children) {
+        if (auto item = cast<SPItem>(&child)) collect(*item, item->transform * tr, {}, shapes);
+    }
+
+    if (shapes.empty()) return {Part{}};
+    if (shapes.size() == 1) return std::move(shapes.front());
+
+    std::vector<Part> all;
+    for (auto const &shape : shapes) {
+        if (auto part = common(shape); !part.path.empty()) all.push_back(std::move(part));
+    }
+    return {together(std::move(all))};
+}
+
+Geom::PathVector SPClipPath::getPathVector(Geom::OptRect const &bbox, Geom::Affine const &transform) const
+{
+    auto result = common(getParts(bbox, transform));
+    if (result.evenodd) flatten(result.path, fill_oddEven);
+    return std::move(result.path);
 }
 
 // Create a mask element (using passed elements), add it to <defs>
