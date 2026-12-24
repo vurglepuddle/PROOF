@@ -11,8 +11,26 @@ Moving or turning type leaves the pen alone.
 Keep an Inkscape SVG for editing. It stores the stretch and the instruction
 `proof:even-stroke="true"` on the text. You can still change the words,
 font and size. Plain SVG turns the stroked text into paths on the copy.
-Native Illustrator saving refuses an even stroke on stretched type for now.
-Use **Stroke to Path** on a copy if you need shapes instead.
+
+In a modern Illustrator copy, letters stretched along their own axes stay
+editable. You can turn or mirror them afterwards. Illustrator shows the
+height in the type size and the relative width in **Horizontal Scale**.
+For example, 60 pt letters stretched to three times their height become
+180 pt at 33⅓% horizontal scale. A 4 pt stroke still reads 4 pt with
+**Scale stroke width** off.
+
+If you turn the letters first and then stretch them across the page, you
+can introduce a skew. Illustrator would skew the stroke as well. PROOF
+warns you and saves the affected letters as paths with an editable stroke
+in the Illustrator copy. The original text stays live. To keep the words
+editable there too, stretch first and then turn. If PROOF cannot keep the
+appearance it stops the save and tells you why.
+
+For stretched area type PROOF checks the letters against the saved frame.
+Stretched type on a path needs a single straight horizontal segment in
+the text's own coordinates. On a curve Illustrator stretches each letter
+along a different direction. Use **Object to Path** on a copy for shapes,
+or keep the Inkscape SVG and send a PDF.
 
 In PDF, PROOF keeps the fill as text and strokes the letter shapes with
 the same pen as on the page. You can select the words if they have a fill.

@@ -21,6 +21,18 @@
 #include <2geom/transforms.h>
 
 namespace Inkscape::Extension::Internal::AiNative {
+
+bool horizontal_baseline(Geom::Path const &path)
+{
+    if (path.closed() || path.size() != 1 || path.initialPoint().y() != path.finalPoint().y()) return false;
+    auto const &segment = path[0];
+    if (auto c = dynamic_cast<Geom::CubicBezier const *>(&segment)) {
+        // Illustrator stores a straight segment with these two handles.
+        return (*c)[1] == (*c)[0] && (*c)[2] == (*c)[3];
+    }
+    return segment.isLineSegment();
+}
+
 namespace {
 // A document of some hundred pages has several hundred stories and a few hundred thousand
 // values in each of its two text documents.
@@ -1121,7 +1133,15 @@ PointText story(Value const &s, Value const &frames, Value const &defaults,
             throw Bad("text has different character scales within one story, not supported yet");
     }
     if (on_path) {
-        if (hscale != 1 || vscale != 1) throw Bad("scaled characters on a path aren't supported yet");
+        if (hscale != 1 || vscale != 1) {
+            if (!horizontal_baseline(out.path->outline.front()))
+                throw Bad("scaled characters on a path need a straight horizontal baseline");
+            // Brackets are distances on the recorded path. Put the path
+            // inside the same inverse scale as the other frame geometry.
+            out.path->outline *= Geom::Scale(1 / hscale, 1 / vscale);
+            out.path->start /= hscale;
+            out.path->end /= hscale;
+        }
         for (auto const &r : runs) {
             if (r.style.baseline_shift != 0 || r.style.position || r.style.underline || r.style.strikethrough)
                 throw Bad("shifted or decorated path type isn't supported yet");

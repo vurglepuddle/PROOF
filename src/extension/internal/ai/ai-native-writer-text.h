@@ -18,11 +18,16 @@ class SPText;
 
 namespace Inkscape::Extension::Internal::AiNative {
 
+/// A common character scale can carry a stretch along the letters' axes.
+/// It cannot carry shear. Compare directions independently of units.
+bool skewed_text_frame(Geom::Affine const &frame);
+
 /// What adding a text object's story gave.
 struct WrittenStory
 {
     std::size_t story = 0;            ///< Its index among the typed stories.
     bool empty = false;               ///< Nothing is typed in it: there is nothing to write.
+    bool scaled = false;              ///< A stretch was factored into character scale.
     std::vector<std::string> refused; ///< Why it can't be written; then nothing was added.
     /// Area type's frame, or the path type is set on, in the text's own coordinates. The text
     /// object carries it too, as its `/Art` path.
@@ -51,7 +56,8 @@ struct WrittenStory
  * Illustrator names one), tracking, baseline shift, kerning on or
  * off, standard and contextual ligatures, all caps, small caps, superscript and subscript,
  * underline and strikethrough (the last four and baseline shift not on a path). The frame's
- * matrix places it; a uniform scale goes into the sizes. Bounded horizontal Arabic/Hebrew,
+ * matrix places it. Height goes into the sizes, relative width into character scale.
+ * Bounded horizontal Arabic/Hebrew,
  * uniform paragraph direction and LTR typed-order overrides are supported, with the Latin or
  * Middle Eastern composer kept independently. Imported LTR left-tab rulers are supported.
  * Vertical type, bidi path type, nested overrides, bidi tracking/trailing spaces/tabs, mixed

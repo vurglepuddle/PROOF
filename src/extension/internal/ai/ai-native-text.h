@@ -128,6 +128,10 @@ struct PathText
     bool automatic_spacing = false; ///< Explicit /11 /6 false: Illustrator's automatic Rainbow spacing.
 };
 
+/// On this baseline stretching the whole story and stretching each letter
+/// along its tangent give the same places and shapes.
+bool horizontal_baseline(Geom::Path const &path);
+
 /**
  * A story as Illustrator laid it out: point, area, or ordinary path type in one frame.
  * Area type retains recorded line breaks; path type stays attached to its full path.

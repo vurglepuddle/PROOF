@@ -311,7 +311,8 @@ def main():
     refusal = subprocess.run([args.inkscape, saved, '--export-extension=org.inkscape.output.ai.native',
                               '--export-filename=' + str(target)], env=env, capture_output=True, timeout=40)
     assert target.read_bytes() == b'previous' and b'words' in refusal.stderr, refusal.stderr[-800:]
-    print('PASS named private refusal')
+    assert b'stroke caps or joins' in refusal.stderr, refusal.stderr[-800:]
+    print('PASS named private refusal for round joins')
     painted = out / 'painted.svg'
     painted.write_text(saved.read_text(encoding='utf-8').replace('fill="none"', 'fill="#ffffff"'), encoding='utf-8')
     searchable = out / 'painted.pdf'

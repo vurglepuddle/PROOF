@@ -73,7 +73,7 @@ qualified Latin-composer LTR typed-order override remains editable. See
 | Masks | Linked, non-inverted greyscale vector opacity masks; Clip on/off, fills/strokes, linear/radial gradients and nested masks; Normal/Multiply blending |
 | Transparency | Object/group opacity, sixteen blend modes, isolated blending, knockout records, overprint and supported stroke styles |
 | Pictures | Supported embedded pictures and local PNG/JPEG/classic TIFF/PSD links; original process channels retained where supported |
-| Type | Point type as Illustrator's own stories: each line a paragraph about one anchor, with its leading; runs of installed fonts (or a missing font's own name), sizes, process or spot-ink fill and stroke ([type in spot inks](#type-in-spot-inks-2026-10-24)), tracking, baseline shift, kerning on/off, standard/contextual ligatures, all caps, small caps, superscript, subscript, underline, strikethrough; any frame matrix. [Point type written](#point-type-written-2026-10-23). Area type in its frame (an import's, or the one shape Inkscape flows type into): paragraphs joined where the frame wrapped them, typed line breaks, alignment, hyphenation, the first-baseline rule, what the frame doesn't show; turned frames. [Area type written](#area-type-written-2026-10-23). Ordinary type on one open or closed path, including wrapped intervals. [Path type written](#path-type-written-2026-10-23). Tabs on an import's left-aligned rulers; centred and right-aligned lines aligned as Illustrator aligns them, with the spaces at their ends and without their last tracking. [Tabs and line alignment written](#tabs-and-line-alignment-written-2026-10-23) |
+| Type | Point type as Illustrator's own stories: each line a paragraph about one anchor, with its leading; runs of installed fonts (or a missing font's own name), sizes, process or spot-ink fill and stroke ([type in spot inks](#type-in-spot-inks-2026-10-24)), tracking, baseline shift, kerning on/off, standard/contextual ligatures, all caps, small caps, superscript, subscript, underline, strikethrough; turns, mirrors and [stretches along the letters’ own axes](#stretched-letters-and-their-strokes). [Point type written](#point-type-written-2026-10-23). Area type in its frame (an import's, or the one shape Inkscape flows type into): paragraphs joined where the frame wrapped them, typed line breaks, alignment, hyphenation, the first-baseline rule, what the frame doesn't show; turned and stretched frames. [Area type written](#area-type-written-2026-10-23). Ordinary type on one open or closed path, including wrapped intervals. [Path type written](#path-type-written-2026-10-23). Tabs on an import's left-aligned rulers; centred and right-aligned lines aligned as Illustrator aligns them, with the spaces at their ends and without their last tracking. [Tabs and line alignment written](#tabs-and-line-alignment-written-2026-10-23) |
 
 Supported does not mean arbitrary combinations of these forms. Important
 explicit refusals include:
@@ -85,7 +85,7 @@ explicit refusals include:
   centred or right-aligned lines Illustrator would align apart, justified type Inkscape flows into a shape or that
   reads from the right, auto-wrapped type (`inline-size`), type
   flowed into several shapes, around others or with padding, or past its shape's
-  end, stretched or skewed area type, characters moved or turned one by one,
+  end, skewed live area type, characters moved or turned one by one,
   gradients or patterns on type, translucent character paint,
   unknown axis settings, fonts that aren't installed under the style's own name, and the
   remaining OpenType and decoration settings (the writer names each); type in
@@ -232,6 +232,33 @@ in this machine's 29.2.1. The normal styles written are 30.6's, from a 30.6
 file; 30.6 itself hasn't opened PROOF's type yet.)
 [Records and keys](PROOF-ai-native-records.md#point-type-written-2026-10-23).
 
+### Stretched letters and their strokes
+
+Illustrator applies character scale to the letters. Only the frame matrix
+acts on the stroke. When PROOF opens a story with a common character scale,
+it keeps each run's weight separate from that scale. A turned or mirrored
+frame with equal, perpendicular axes gives an even pen. A skew alone still
+gives a skewed pen. When the frame already distorts the stroke and the
+characters have different horizontal and vertical scales, PROOF keeps the
+geometric mean of the two widths and names the approximation in the import
+notes. The usual check against the PDF page still applies.
+
+When saving live type, PROOF puts height into the size and relative width
+into Illustrator's Horizontal Scale. It keeps the turn or reflection in
+the frame and the page weight on each run. The same stretch applies to
+the frame, tab stops and paragraph margins. For point type without a
+stroke, a size or scale outside the supported range can stay in the
+matrix as before. A skew with an even stroke
+needs letter outlines instead. The copy keeps the stroke editable and
+the export report names the text. A visibly uneven stroke on stretched
+live type needs conversion before saving. The PDF page still follows
+[PROOF's type rules](PROOF-type.md#stretching-letters-with-a-stroke).
+
+Illustrator 29.2.1 opened ten saved controls with the size, scale, turn, stroke weight and number of
+lines PROOF meant, and its own PDFs of them match PROOF's pages (2026-12-24). In the other direction,
+twelve stretched stories made in Illustrator open as they look there. A skewed one among them opens but
+can't be saved as live type again: the save names it and gives the reason.
+
 <a id="area-type-written-2026-10-23"></a>
 ### Area type written (2026-10-23)
 
@@ -265,7 +292,9 @@ one too. Refused by name: auto-wrapped type (`inline-size`; Illustrator has no
 frame that grows yet in what PROOF writes), several shapes, `shape-subtract`,
 `shape-padding`, type that overflows its shape (the layout keeps nothing of
 it), justified paragraphs Inkscape flows into a shape, and a frame that is
-stretched, skewed or not one outline. An import's justified paragraphs are written
+skewed or not one outline. Stretched frames are checked by reopening their
+records in memory and comparing the visible glyph outlines in points. An
+import's justified paragraphs are written
 with their alignment since 2026-10-24, in a rectangular frame
 ([records](PROOF-ai-native-records.md#justified-area-type-2026-10-24)).
 
@@ -320,7 +349,11 @@ Illustrator's editable path type. It retains imported brackets or derives them
 from SVG's start offset/alignment, reverses the path for `side="right"`, and
 allows a closed path's interval to run past its start once. The reader, glyph
 bounds and cursor follow those wrapped intervals too. Unsupported shifts,
-decorations, character placement, multi-path or stretched forms refuse by name.
+decorations, character placement and multi-path forms refuse by name.
+With character scale, the supported path is a single straight horizontal
+segment in the story's own coordinates. Its brackets move with the line.
+For other paths the reader uses the PDF page and the writer refuses a
+live stretched story.
 
 Illustrator 29.2.1 retains all eight synthetic control stories and their exact
 brackets on re-save. PROOF's master, native write and Illustrator return agree

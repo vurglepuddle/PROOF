@@ -90,6 +90,8 @@
 #include "psd-fixture.h"
 #include "object/sp-item.h"
 #include "object/stroke-measure.h"
+#include "object/stroke-plan.h"
+#include "preferences.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-perceptual.h"
 #include "object/sp-mesh-gradient.h"
@@ -1716,7 +1718,19 @@ TEST_F(AiNativeImportTest, PathTypeRefusesUnverifiedOptionsAndCharacterSettings)
         ASSERT_EQ(invalid->stories.size(), 1u);
         EXPECT_FALSE(invalid->stories[0]) << options;
     }
-    for (auto style : {"/6 1.5", "/7 1.5", "/9 6", "/16 1", "/15 1", "/13 1"}) {
+    for (auto style : {"/6 1.5", "/7 1.5"}) {
+        auto valid = read(style, {});
+        ASSERT_TRUE(valid->stories.at(0)) << valid->errors[0];
+        auto const &story = *valid->stories[0];
+        auto const &path = story.path->outline.front();
+        EXPECT_NEAR(path.length() * story.to_art.expansionX(), 200, .001);
+        auto tilted = path_text_document("(ABCD\\r)", 5, "ArialMT", style);
+        tilted.replace(tilted.find("8391.5 8191.5"), 13, "8391.5 8291.5");
+        auto invalid = AN::read_text_document(text_setup(tilted), Geom::Point(100, 50));
+        ASSERT_FALSE(invalid->stories.at(0));
+        EXPECT_NE(invalid->errors[0].find("straight horizontal baseline"), std::string::npos);
+    }
+    for (auto style : {"/9 6", "/16 1", "/15 1", "/13 1"}) {
         auto invalid = read(style, {});
         ASSERT_EQ(invalid->stories.size(), 1u);
         EXPECT_FALSE(invalid->stories[0]) << style;
@@ -4254,9 +4268,7 @@ TEST_F(AiNativeImportTest, TypePaintedByNameIsBlackForAGradientAndPatternedForAP
                              [](std::string const &n) { return n.find("painted with a gradient") != std::string::npos; }));
 }
 
-// Current import contract. Replace this expectation when native type
-// represents the pen separately from horizontal character scale.
-TEST_F(AiNativeImportTest, CharacterScaleCurrentlyStretchesThePen)
+TEST_F(AiNativeImportTest, CharacterScaleDoesNotStretchThePen)
 {
     auto font = available_text_font();
     if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
@@ -4270,13 +4282,65 @@ TEST_F(AiNativeImportTest, CharacterScaleCurrentlyStretchesThePen)
     ASSERT_EQ(texts.size(), 1u);
     auto text = cast<SPItem>(doc->getObjectByRepr(texts[0]));
     ASSERT_TRUE(text);
-    EXPECT_FALSE(text->getAttribute("proof:even-stroke"));
+    EXPECT_STREQ(text->getAttribute("proof:even-stroke"), "true");
     int count = 0;
     Inkscape::measure_strokes(*text, [&](SPItem &, Inkscape::PrintedStroke const &pen) {
         ++count;
-        EXPECT_NEAR(pen.major / pen.minor, 5, .0001);
+        EXPECT_NEAR(pen.major * .75, 4, .0001);
+        EXPECT_NEAR(pen.minor * .75, 4, .0001);
     });
     EXPECT_GT(count, 0);
+}
+
+TEST_F(AiNativeImportTest, FramesAndCharacterScalesActSeparatelyOnType)
+{
+    auto font = available_text_font();
+    if (font.empty()) GTEST_SKIP();
+    struct Case {
+        char const *axes;
+        char const *features;
+        double major, minor;
+        bool even, approximate;
+    };
+    for (auto test : std::vector<Case>{
+        {"1 0 0 1", "/6 3", 4, 4, true, false},
+        {"1 0 0 1", "/6 .33333", 4, 4, true, false},
+        {"1 0 0 1", "/7 3", 4, 4, true, false},
+        {"1 0 0 1", "/6 2 /7 2", 4, 4, false, false},
+        {"-.8660254 .5 .5 .8660254", "/6 3", 4, 4, true, false},
+        {"-1 0 0 1", "", 4, 4, false, false},
+        {".9819805 -.1889822 .8660254 .5", "", 5.3005, 1.9761, false, false},
+        {".9819805 -.1889822 .8660254 .5", "/6 1.527525", 5.3005, 1.9761, false, true}
+    }) {
+        SCOPED_TRACE(std::string(test.axes) + " " + test.features);
+        for (bool area : {false, true}) {
+            auto const style = std::string(test.features) + " /57 true /63 4 /54 << /0 << /0 0 /1 [1 0] >> >>";
+            auto data = area ? area_text_document("(Hi\\r)", 3, {{0, 12, 3}}, font, style)
+                             : text_document("(Hi\\r)", 3, font, style);
+            data.replace(data.find("1 0 0 1 -90"), 7, test.axes);
+            auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"), text_setup(data)));
+            ASSERT_TRUE(b);
+            auto *doc = b->document.get();
+            doc->ensureUpToDate();
+            auto *text = cast<SPItem>(doc->getObjectByRepr(elements(doc->getReprRoot(), "svg:text").at(0)));
+            ASSERT_TRUE(text);
+            EXPECT_EQ(bool(text->getAttribute("proof:even-stroke")), test.even);
+            EXPECT_EQ(std::count_if(b->notes.begin(), b->notes.end(), [](auto const &n) {
+                return n.find("Text story 1:") != std::string::npos && n.find("average width") != std::string::npos;
+            }), test.approximate ? 1 : 0);
+            unsigned count = 0;
+            measure_strokes(*text, [&](SPItem &, PrintedStroke const &pen) {
+                ++count;
+                if (test.approximate) {
+                    EXPECT_NEAR(pen.major * pen.minor * .75 * .75, test.major * test.minor, .002);
+                } else {
+                    EXPECT_NEAR(pen.major * .75, test.major, .0002);
+                    EXPECT_NEAR(pen.minor * .75, test.minor, .0002);
+                }
+            });
+            EXPECT_EQ(count, 1u);
+        }
+    }
 }
 
 TEST_F(AiNativeImportTest, TypeInAnInkIsTheInkItsArtStyleNames)
@@ -9365,6 +9429,221 @@ void expect_drawn_alike(SPDocument *a, XML::Node *x, SPDocument *b, XML::Node *y
     }
 }
 
+TEST_F(AiNativeImportTest, StretchedTypeWritesAUnitFrameAndThePagePen)
+{
+    auto prefs = Preferences::get();
+    auto const old = prefs->getBool("/options/transform/stroke", true);
+    auto restore = scope_exit([&] { prefs->setBool("/options/transform/stroke", old); });
+    for (bool scale : {false, true}) {
+        prefs->setBool("/options/transform/stroke", scale);
+        for (auto const &axes : {Geom::Scale(3, 1), Geom::Scale(1, 3), Geom::Scale(-3, 1), Geom::Scale(-1, 1)}) {
+            for (double angle : {0., -30.}) {
+                auto doc = svg_document("<text id='t' x='15' y='60' font-family='Arial' font-size='60' "
+                                        "stroke='black' stroke-width='4'>HO</text>",
+                                        "width='600pt' height='300pt' viewBox='0 0 600 300'");
+                auto change = axes * Geom::Rotate::from_degrees(angle);
+                SCOPED_TRACE(change);
+                doc->ensureUpToDate();
+                transform_item(*cast<SPItem>(doc->getObjectById("t")), change, TransformReason::Edit);
+                auto a = AN::write_records(doc.get());
+                ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+                auto b = make(a.records);
+                ASSERT_TRUE(b);
+                auto again = AN::write_records(b->document.get());
+                ASSERT_TRUE(again.refused.empty()) << again.refused.front();
+                auto t = elements(b->document->getReprRoot(), "svg:text").at(0);
+                expect_drawn_alike(doc.get(), doc->getObjectById("t")->getRepr(), b->document.get(), t, .01);
+                for (auto const *data : {&a, &again}) {
+                    auto read = AN::read_text_document(data->records, {});
+                    ASSERT_TRUE(read->stories.at(0));
+                    auto const &story = *read->stories.at(0);
+                    auto const &run = story.lines.at(0).runs.at(0).style;
+                    EXPECT_NEAR(run.size, 60 * change.expansionY(), .0001);
+                    EXPECT_NEAR(run.horizontal_scale, change.expansionX() / change.expansionY(), .00001);
+                    EXPECT_EQ(run.vertical_scale, 1);
+                    EXPECT_NEAR(run.stroke_width, 4 * (scale ? change.descrim() : 1), .0001);
+                    auto frame = Geom::Scale(1 / run.horizontal_scale, 1) * story.to_art;
+                    EXPECT_NEAR(frame.expansionX(), 1, .00001);
+                    EXPECT_NEAR(frame.expansionY(), 1, .00001);
+                    EXPECT_EQ(frame.det() > 0, change.det() < 0);
+                }
+            }
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, StretchedTypeFrameAndBaselineMoveWithTheLetters)
+{
+    auto prefs = Preferences::get();
+    auto const old = prefs->getBool("/options/transform/stroke", true);
+    auto restore = scope_exit([&] { prefs->setBool("/options/transform/stroke", old); });
+    for (bool scale : {false, true}) {
+        prefs->setBool("/options/transform/stroke", scale);
+        for (bool area : {false, true}) {
+            auto doc = svg_document(std::string(
+                "<defs><rect id='box' width='180' height='220'/><path id='p' d='M0 80H180'/></defs>"
+                "<text id='t' font-family='Arial' xml:space='preserve' stroke='black' ") +
+                (area ? "style='shape-inside:url(#box);white-space:pre' font-size='30' stroke-width='2'>Wide area type" :
+                        "font-size='40' stroke-width='3'><textPath href='#p' startOffset='10'>HO</textPath>") +
+                "</text>", "width='600pt' height='300pt' viewBox='0 0 600 300'");
+            doc->ensureUpToDate();
+            auto original = cast<SPItem>(doc->getObjectById("t"));
+            transform_item(*original, Geom::Affine(3, 0, 0, 1, 10, 5), TransformReason::Edit);
+            auto a = AN::write_records(doc.get());
+            ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+            auto b = make(a.records);
+            ASSERT_TRUE(b);
+            auto t = elements(b->document->getReprRoot(), "svg:text").at(0);
+            expect_drawn_alike(doc.get(), original->getRepr(), b->document.get(), t, .01);
+            auto again = AN::write_records(b->document.get());
+            ASSERT_TRUE(again.refused.empty()) << again.refused.front();
+            for (auto data : {&a, &again}) {
+                auto read = AN::read_text_document(data->records, {});
+                ASSERT_TRUE(read->stories.at(0));
+                auto const &story = *read->stories[0];
+                auto const &run = story.lines.at(0).runs.at(0).style;
+                EXPECT_NEAR(run.size, area ? 30 : 40, .0001);
+                EXPECT_NEAR(run.horizontal_scale, 3, .00001);
+                EXPECT_NEAR(run.stroke_width, (area ? 2 : 3) * (scale ? std::sqrt(3.) : 1.), .0001);
+                if (area) {
+                    ASSERT_TRUE(story.frame.boundsExact());
+                    EXPECT_NEAR(story.frame.boundsExact()->width() * story.to_art.expansionX(), 540, .0001);
+                } else {
+                    ASSERT_TRUE(story.path);
+                    EXPECT_NEAR(story.path->start * story.to_art.expansionX(), 30, .00001);
+                    EXPECT_NEAR(story.path->end * story.to_art.expansionX(), 540, .00001);
+                }
+            }
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, StretchedTypeKeepsSpansTabsAndLineAnchors)
+{
+    for (auto const *body : {
+        "<tspan x='10' y='30' proof:tab-origin='10' proof:tab-interval='40' proof:tab-stops='25'>A\tB\tC</tspan>",
+        "<tspan x='140' y='30' text-anchor='end'>Right</tspan><tspan x='140' y='65' text-anchor='end'>AV</tspan>",
+        "<tspan x='70' y='30' text-anchor='middle'>ABC</tspan><tspan x='70' y='65' text-anchor='middle'>DE</tspan>",
+        "<tspan x='10' y='30' style='letter-spacing:2px'>HO</tspan>"
+        "<tspan id='spot' proof:overprint='stroke' font-size='14' baseline-shift='3'>AV</tspan>",
+        "<tspan x='140' y='30'>אבגד</tspan>"
+    }) {
+        SCOPED_TRACE(body);
+        auto const rtl = std::string(body).find("אבגד") != std::string::npos;
+        auto doc = svg_document(std::string("<text id='t' xml:space='preserve' font-family='Arial' font-size='20' "
+                                             "transform='scale(3 1.5)' stroke='black' stroke-width='2' proof:even-stroke='true' ") +
+                                (rtl ? "direction='rtl'" : "") + ">" + body + "</text>");
+        if (auto *spot = doc->getObjectById("spot")) {
+            auto ink = SpotInk::ensure(doc.get(), {"Orange", Colors::Color(Type::CMYK, {0, 0.6, 1, 0}), 1.0});
+            spot->setAttribute("style", "stroke:url(#" + ink + ");stroke-width:1px");
+        }
+        auto a = AN::write_records(doc.get());
+        ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+        auto b = make(a.records);
+        ASSERT_TRUE(b);
+        auto t = elements(b->document->getReprRoot(), "svg:text").at(0);
+        expect_drawn_alike(doc.get(), doc->getObjectById("t")->getRepr(), b->document.get(), t, .02);
+        auto again = AN::write_records(b->document.get());
+        ASSERT_TRUE(again.refused.empty()) << again.refused.front();
+        if (doc->getObjectById("spot")) {
+            for (auto const *data : {&a, &again}) {
+                auto read = AN::read_text_document(data->records, {});
+                auto const &runs = read->stories.at(0)->lines.at(0).runs;
+                ASSERT_EQ(runs.size(), 2u);
+                auto const &r = runs[1].style;
+                EXPECT_NEAR(r.size, 15.75, .0001);
+                EXPECT_NEAR(r.baseline_shift, 3.375, .0001);
+                EXPECT_NEAR(r.stroke_width, .75 * std::sqrt(4.5), .0001);
+                EXPECT_NEAR(runs[0].style.stroke_width, 2 * r.stroke_width, .0001);
+                EXPECT_NEAR(runs[0].style.tracking, 100, .0001);
+                EXPECT_TRUE(r.stroke_ink);
+                EXPECT_TRUE(r.overprint_stroke);
+                EXPECT_FALSE(r.overprint_fill);
+            }
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, StretchedTypeWithoutPaintedPensAndManualShifts)
+{
+    for (int scale : {3, 120}) {
+        auto doc = svg_document("<text id='t' transform='scale(" + std::to_string(scale) +
+                                " 1)' y='40' font-family='Arial' font-size='20'>HO</text>");
+        auto a = AN::write_records(doc.get());
+        ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+        auto read = AN::read_text_document(a.records, {});
+        ASSERT_TRUE(read->stories.at(0)) << read->errors[0];
+        auto const &style = read->stories.at(0)->lines.at(0).runs.at(0).style;
+        EXPECT_NEAR(style.horizontal_scale, scale == 3 ? 3 : 1, .00001);
+        auto b = make(a.records);
+        ASSERT_TRUE(b);
+        auto *t = elements(b->document->getReprRoot(), "svg:text").at(0);
+        EXPECT_EQ(bool(t->attribute("proof:even-stroke")), scale == 3);
+        expect_drawn_alike(doc.get(), doc->getObjectById("t")->getRepr(), b->document.get(), t, .01);
+    }
+    for (auto [attributes, reason] : std::vector<std::pair<std::string, std::string>>{
+             {"stroke='black'", "uneven stroke"},
+             {"dx='0 -1'", "characters moved"},
+             {"stroke='black' proof:even-stroke='true' stroke-dasharray='4 2'", "dashed strokes"}}) {
+        auto doc = svg_document("<text id='t' transform='scale(3 1)' y='30' font-family='Arial' " +
+                                attributes + ">AV</text>");
+        auto w = AN::write_records(doc.get());
+        EXPECT_TRUE(w.records.empty());
+        EXPECT_TRUE(std::any_of(w.refused.begin(), w.refused.end(), [&](auto &s) {
+            return s.find(reason) != std::string::npos;
+        })) << reason;
+    }
+}
+
+TEST_F(AiNativeImportTest, SkewedStretchedTypeKeepsItsNameOrderAndPagePenAsPaths)
+{
+    auto prefs = Preferences::get();
+    auto const old = prefs->getBool("/options/transform/stroke", true);
+    auto restore = scope_exit([&] { prefs->setBool("/options/transform/stroke", old); });
+    for (bool scale : {false, true}) {
+        prefs->setBool("/options/transform/stroke", scale);
+        for (bool area : {false, true}) {
+            auto doc = svg_document(std::string("<defs><rect id='box' width='180' height='180'/></defs>"
+                "<rect inkscape:label='under' width='10' height='10'/>"
+                "<text id='t' inkscape:label='middle' font-family='Arial' transform='rotate(-30)' ") +
+                (area ? "style='shape-inside:url(#box)' font-size='30' stroke-width='2' " :
+                        "x='30' y='80' font-size='60' stroke-width='4' ") +
+                "stroke='black'>HO</text><rect inkscape:label='above' width='10' height='10'/>",
+                "width='600pt' height='300pt' viewBox='0 0 600 300'");
+            doc->ensureUpToDate();
+            auto *original = cast<SPItem>(doc->getObjectById("t"));
+            transform_item(*original, original->transform * Geom::Scale(3, 1), TransformReason::Edit);
+            Extension::ExportReport report;
+            auto a = AN::write_records(doc.get(), AN::RecordsVersion::Modern, &report);
+            ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+            EXPECT_EQ(elements(doc->getReprRoot(), "svg:text").size(), 1u);
+            ASSERT_EQ(report.findings.size(), 1u);
+            EXPECT_EQ(report.findings[0].object, "middle");
+            EXPECT_FALSE(report.has_errors());
+            EXPECT_LT(a.records.find("(under)"), a.records.find("(middle)"));
+            EXPECT_LT(a.records.find("(middle)"), a.records.find("(above)"));
+            EXPECT_NE(a.records.find("(above)"), std::string::npos);
+            auto b = make(a.records);
+            ASSERT_TRUE(b);
+            b->document->ensureUpToDate();
+            EXPECT_TRUE(elements(b->document->getReprRoot(), "svg:text").empty());
+            unsigned count = 0;
+            for (auto node : elements(b->document->getReprRoot(), "svg:path")) {
+                auto *path = cast<SPItem>(b->document->getObjectByRepr(node));
+                measure_strokes(*path, [&](SPItem &, PrintedStroke const &pen) {
+                    ++count;
+                    auto width = (area ? 2 : 4) * (scale ? std::sqrt(3.) : 1.);
+                    EXPECT_NEAR(pen.major * .75, width, .0001);
+                    EXPECT_NEAR(pen.minor * .75, width, .0001);
+                });
+            }
+            EXPECT_EQ(count, 1u);
+            auto again = AN::write_records(b->document.get());
+            ASSERT_TRUE(again.refused.empty()) << again.refused.front();
+        }
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)
 {
     auto const font = available_text_font();
@@ -9705,8 +9984,8 @@ TEST_F(AiNativeImportTest, TypeOutsideTheWrittenSubsetIsRefusedByName)
          "type on a path underlined or struck through"},
         {R"(<defs><path id="p" d="M10 50 L190 50"/></defs><text><textPath href="#p">H<tspan x="40">i</tspan></textPath></text>)",
          "characters on a path placed by x or y"},
-        {R"x(<defs><path id="p" d="M10 50 L190 50"/></defs><text transform="scale(2 1)"><textPath href="#p">Hi</textPath></text>)x",
-         "type on a path stretched or skewed"},
+        {R"x(<defs><path id="p" d="M10 50 L190 60"/></defs><text id="t" transform="scale(2 1)"><textPath href="#p">Hi</textPath></text>)x",
+         "t: type on a path stretched or skewed (only a straight horizontal baseline can take character scale)"},
         {R"(<defs><path id="p" d="M10 50 L90 50 M110 50 L190 50"/></defs><text><textPath href="#p">Hi</textPath></text>)",
          "type on a path of several pieces, or none"},
         {R"(<text><textPath href="#nothing">Hi</textPath></text>)", "type on a path that isn't there"},
