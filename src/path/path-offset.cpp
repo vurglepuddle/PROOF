@@ -200,9 +200,13 @@ void sp_selected_path_create_offset_object(SPDesktop *desktop, int expand, bool 
 
         if (!updating) {
             Inkscape::copy_object_properties(repr, item->getRepr());
+            Inkscape::copy_paint_attributes(repr, item->getRepr());
+            Inkscape::copy_print_settings(repr, *item);
         } else {
             gchar const *style = item->getRepr()->attribute("style");
             repr->setAttribute("style", style);
+            Inkscape::copy_paint_attributes(repr, item->getRepr());
+            Inkscape::copy_print_settings(repr, *item);
         }
 
         repr->setAttribute("sodipodi:type", "inkscape:offset");
@@ -415,6 +419,8 @@ sp_selected_path_do_offset(Inkscape::Selection * selection, bool expand, double 
             repr = xml_doc->createElement("svg:path");
 
             Inkscape::copy_object_properties(repr, item->getRepr());
+            Inkscape::copy_paint_attributes(repr, item->getRepr());
+            Inkscape::copy_print_settings(repr, *item);
         }
 
         item->deleteObject(false);

@@ -99,6 +99,12 @@ char const *text_attribute(SPObject const &owner, char const *key)
 
 } // namespace
 
+void write_overprint(XML::Node &node, Overprint const &o)
+{
+    node.setAttribute("proof:overprint", o.fill && o.stroke ? "fill stroke" : o.fill ? "fill" : o.stroke ? "stroke" : nullptr);
+    node.setAttribute("proof:overprint-mode", !o.mode ? nullptr : *o.mode ? "1" : "0");
+}
+
 Overprint PaintResolver::overprint(SPObject const &owner)
 {
     Overprint result;
