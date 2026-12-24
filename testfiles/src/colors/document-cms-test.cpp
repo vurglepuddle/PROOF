@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include "colors/cms/profile.h"
+#include "colors/cms/system.h"
 #include "colors/color.h"
 #include "colors/document-colors.h"
 #include "colors/manager.h"
@@ -194,6 +196,39 @@ TEST_F(ColorDocumentCMSObjsTest, checkProfileName)
         EXPECT_FALSE(exists);
         EXPECT_EQ(name, "Swapped-Red-and-Green-auto");
     }
+}
+
+TEST_F(ColorDocumentCMSObjsTest, sameDescriptionIsNotTheSameProfile)
+{
+    auto make = [](double gamma) {
+        cmsCIExyYTRIPLE const primaries{{0.64, 0.33, 1}, {0.30, 0.60, 1}, {0.15, 0.06, 1}};
+        cmsCIExyY white;
+        cmsWhitePointFromTemp(&white, 6504);
+        auto curve = cmsBuildGamma(nullptr, gamma);
+        cmsToneCurve *const curves[] = {curve, curve, curve};
+        auto handle = cmsCreateRGBProfile(&white, &primaries, curves);
+        cmsFreeToneCurve(curve);
+        return CMS::Profile::create_from_copy(handle);
+    };
+    auto &tr = doc->getDocumentCMS();
+    auto const first = make(1.8);
+    auto const second = make(2.4);
+    ASSERT_EQ(first->getName(true), second->getName(true));
+    auto attach = [&](auto const &profile, RenderingIntent intent = RenderingIntent::PERCEPTUAL) {
+        return tr.attachProfileToDoc(*profile, ColorProfileStorage::HREF_DATA, intent);
+    };
+    auto const a = attach(first);
+    auto const b = attach(second);
+    EXPECT_NE(a, b);
+    EXPECT_TRUE(*tr.getSpace(a)->getProfile() == *first);
+    EXPECT_TRUE(*tr.getSpace(b)->getProfile() == *second);
+    // Each is found again, also with another intent.
+    EXPECT_EQ(attach(first), a);
+    EXPECT_EQ(attach(second), b);
+    auto const c = attach(second, RenderingIntent::SATURATION);
+    EXPECT_EQ(attach(second, RenderingIntent::SATURATION), c);
+    EXPECT_TRUE(*tr.getSpace(c)->getProfile() == *second);
+    EXPECT_EQ(tr.getSpace(c)->getIntent(), RenderingIntent::SATURATION);
 }
 
 TEST_F(ColorDocumentCMSObjsTest, createColorProfile)

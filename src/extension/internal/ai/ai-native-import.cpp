@@ -5,6 +5,7 @@
 #include "ai-native-import.h"
 #include "ai-native-fonts.h"
 #include "ai-native-text.h"
+#include "object/even-stroke.h"
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -39,6 +40,7 @@
 #include <2geom/transforms.h>
 
 #include "box-frame.h"
+#include "display/retained-samples.h"
 #include "colors/cms/profile.h"
 #include "colors/color.h"
 #include "colors/document-cms.h"
@@ -402,82 +404,6 @@ std::optional<std::string> png(std::vector<std::uint8_t> const &pixels, int w, i
     return out;
 }
 
-/// A grey (`channels` 1, black at 0) or CMYK (4) TIFF (Deflate) of 8-bit samples, with
-/// unassociated alpha when given.
-std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
-                                        std::string_view alpha)
-{
-    std::uint64_t const pixels = std::uint64_t(w) * h;
-    if ((channels != 1 && channels != 4) || colour.size() < pixels * channels) return {};
-    bool const with_alpha = alpha.size() >= pixels;
-    std::uint16_t const spp = channels + (with_alpha ? 1 : 0);
-    std::string raw;
-    if (with_alpha) {
-        raw.resize(pixels * spp);
-        for (std::uint64_t i = 0; i < pixels; ++i) {
-            std::copy_n(colour.data() + i * channels, channels, raw.data() + i * spp);
-            raw[i * spp + channels] = alpha[i];
-        }
-    } else {
-        raw.assign(colour.substr(0, pixels * channels));
-    }
-    uLongf len = compressBound(raw.size());
-    std::string z(len, '\0');
-    if (compress2(reinterpret_cast<Bytef *>(z.data()), &len, reinterpret_cast<Bytef const *>(raw.data()), raw.size(),
-                  3) != Z_OK) {
-        return {};
-    }
-    z.resize(len);
-
-    struct Entry
-    {
-        std::uint16_t tag, type;
-        std::uint32_t count, value;
-    };
-    constexpr std::uint16_t SHORT = 3, LONG = 4;
-    bool const cmyk = channels == 4;
-    std::vector<Entry> e = {{256, LONG, 1, w},        {257, LONG, 1, h},
-                            {258, SHORT, spp, 0},     {259, SHORT, 1, 8}, // Adobe Deflate
-                            {262, SHORT, 1, cmyk ? 5u : 1u}, {273, LONG, 1, 0}, // separated, or black at 0
-                            {277, SHORT, 1, spp},     {278, LONG, 1, h},
-                            {279, LONG, 1, std::uint32_t(z.size())}, {284, SHORT, 1, 1}};
-    if (cmyk) e.push_back({332, SHORT, 1, 1});                            // InkSet: CMYK
-    if (with_alpha) e.push_back({338, SHORT, 1, 2});                      // unassociated alpha
-    std::uint32_t const ifd = 8;
-    std::uint32_t const bits = ifd + 2 + 12 * std::uint32_t(e.size()) + 4;
-    std::uint32_t const strip = bits + (spp > 2 ? 2 * spp : 0);
-    // Up to two shorts fit in the entry itself (TIFF 6.0, section 2).
-    e[2].value = spp > 2 ? bits : spp == 1 ? 8u : 8u | (8u << 16);
-    e[5].value = strip;
-
-    std::string out = "II";
-    auto put16 = [&](std::uint16_t v) {
-        out.push_back(char(v & 0xff));
-        out.push_back(char(v >> 8));
-    };
-    auto put32 = [&](std::uint32_t v) {
-        for (int i = 0; i < 4; ++i) out.push_back(char((v >> (8 * i)) & 0xff));
-    };
-    put16(42);
-    put32(ifd);
-    put16(std::uint16_t(e.size()));
-    for (auto const &x : e) {
-        put16(x.tag);
-        put16(x.type);
-        put32(x.count);
-        if (x.type == SHORT && x.count == 1) {
-            put16(std::uint16_t(x.value));
-            put16(0);
-        } else {
-            put32(x.value);
-        }
-    }
-    put32(0);
-    if (spp > 2) for (int i = 0; i < spp; ++i) put16(8);
-    out += z;
-    return out;
-}
-
 /// Interior points u (0-1) where u^n is sampled so that the blend between them stays within
 /// half a percent of the curve.
 void curve_samples(double n, double u0, double u1, int depth, std::vector<double> &out)
@@ -560,6 +486,7 @@ public:
     std::size_t unordered_text = 0;
     /// Text objects painted with a gradient, which is black on type.
     std::size_t gradient_text = 0;
+    std::vector<std::string> approximate_pens;
     std::size_t unused_gradient_end_stops = 0;
     std::size_t glyphs_missing_text = 0; ///< Text objects with characters their font lacks.
     std::size_t path_text = 0; ///< Parameter brackets expanded to editable path distances.
@@ -653,7 +580,7 @@ private:
     struct Encoded
     {
         int image = -1; ///< The first image that had these samples.
-        std::string screen, samples;
+        std::string screen, samples, samples_for;
     };
     std::unordered_multimap<std::size_t, Encoded> _encoded; ///< By a digest of the samples.
     std::map<std::string, int> _counters;
@@ -731,6 +658,7 @@ void Builder::run()
         auto const error = link_error;
         auto const foreign = foreign_error;
         auto const auto_paths = automatic_path_text.size();
+        auto const old_pens = approximate_pens.size();
         auto const justified = justified_lines.size();
         auto const counts = std::tuple(hidden_text, empty_text, overflowing_text, optical_kerning, knockouts,
                                        hidden_links_missing, substituted_text, glyphs_missing_text, unordered_text,
@@ -738,6 +666,7 @@ void Builder::run()
                                        foreign_objects, hidden_foreign, unused_gradient_end_stops);
         auto const id = pattern_tile(int(i));
         automatic_path_text.resize(auto_paths); // These definitions are not painted with.
+        approximate_pens.resize(old_pens);
         justified_lines.resize(justified);
         bool const placed = images_left_out == images && link_error == error && foreign_error == foreign;
         images_left_out = images;
@@ -863,7 +792,13 @@ XML::Node *Builder::text(Node const &n)
     // So are small capitals, and superscript and subscript.
     bool features = false, optical = false, instances = false, capitals = false, small_capitals = false, stand_in = false;
     bool positions = false, gradients = false;
+    bool stroked = false;
+    double sx = 1, sy = 1;
     for (auto const &line : story.lines) for (auto const &run : line.runs) {
+        // The reader requires one pair of character scales for the story.
+        sx = run.style.horizontal_scale;
+        sy = run.style.vertical_scale;
+        stroked |= run.style.stroke && run.style.stroke_width > 0 && run.style.stroke_opacity > 0;
         positions = positions || run.style.position;
         gradients = gradients || run.style.gradient;
         features = features || run.style.kerning == 0 || !run.style.ligatures || !run.style.contextual;
@@ -872,6 +807,18 @@ XML::Node *Builder::text(Node const &n)
         capitals = capitals || run.style.all_caps;
         small_capitals = small_capitals || run.style.small_caps;
         stand_in = stand_in || _text_fonts.at(run.style.font)->missing;
+    }
+    // Illustrator's frame acts on the pen, character scale does not.
+    // Our layout folds both into to_art. Remove just the character factor
+    // from each width, including those set by spans.
+    double const character_factor = std::sqrt(sx * sy);
+    if (sx != sy) {
+        auto const frame = Geom::Scale(1 / sx, 1 / sy) * story.to_art.withoutTranslation();
+        if ((Geom::Scale(1 / frame.descrim()) * frame).preservesAngles(1e-6)) {
+            e->setAttribute(EVEN_STROKE, "true");
+        } else if (stroked) {
+            approximate_pens.push_back(n.name.empty() ? "Text story " + std::to_string(*n.story + 1) : n.name);
+        }
     }
     if (optical) ++optical_kerning;
     if (gradients) ++gradient_text;
@@ -937,7 +884,7 @@ XML::Node *Builder::text(Node const &n)
             // The type's own size: a superscript or subscript is drawn smaller by the layout.
             "font-size:" + num(s.size) + ";", "fill:" + color(s.fill, s.fill_pattern, s.fill_ink) + ";",
             "fill-opacity:" + num(s.fill_opacity) + ";", "stroke:" + color(s.stroke, s.stroke_pattern, s.stroke_ink) + ";",
-            "stroke-opacity:" + num(s.stroke_opacity) + ";", "stroke-width:" + num(s.stroke_width) + ";",
+            "stroke-opacity:" + num(s.stroke_opacity) + ";", "stroke-width:" + num(s.stroke_width / character_factor) + ";",
             "letter-spacing:" + num(s.set_size() * s.tracking / 1000.0) + ";", ligatures, kerning,
             capitals ? std::string("text-transform:") + (s.all_caps ? "uppercase" : "none") + ";" : std::string(),
             small_capitals ? std::string("font-variant-caps:") + (s.small_caps ? "small-caps" : "normal") + ";" : std::string(),
@@ -1035,20 +982,26 @@ XML::Node *Builder::text(Node const &n)
             // A shift is taken from the baseline of what holds the span, and added to that
             // one's own: only the span the characters are in carries it. A superscript's or
             // subscript's own place is no part of it.
-            if (run.style.baseline_shift != 0) style += "baseline-shift:" + num(run.style.baseline_shift) + ";";
+            if (run.style.baseline_shift != 0) style += "baseline-shift:" + num(run.style.baseline_shift / sy) + ";";
             // So are the lines drawn under and through a run: they are the span's own.
             if (run.style.underline || run.style.strikethrough) {
                 style += std::string("text-decoration-line:") + (run.style.underline ? "underline" : "") +
                          (run.style.underline && run.style.strikethrough ? " " : "") +
                          (run.style.strikethrough ? "line-through" : "") + ";";
             }
-            if (style.empty() && !automatic) {
+            bool const fill_over = run.style.overprint_fill;
+            bool const stroke_over = run.style.overprint_stroke;
+            if (style.empty() && !automatic && !fill_over && !stroke_over) {
                 plain += contents;
                 continue;
             }
             write_plain();
             auto piece = create("svg:tspan");
-            piece->setAttribute("style", style);
+            if (!style.empty()) piece->setAttribute("style", style);
+            if (fill_over || stroke_over) {
+                piece->setAttribute("proof:overprint", fill_over && stroke_over ? "fill stroke" :
+                                                       fill_over ? "fill" : "stroke");
+            }
             if (automatic) piece->setAttribute(AUTOMATIC_HYPHEN_ATTRIBUTE, "true");
             if (font_differs) own.name(piece);
             append(piece, _xml->createTextNode(contents.c_str())); append(span, piece);
@@ -2122,6 +2075,7 @@ XML::Node *Builder::image(Node const &n)
             // the black plate alone, and Illustrator keeps it grey.
             if (auto tiff = samples_tiff(img.width, img.height, eight, img.channels, img.alpha)) {
                 made.samples = "data:image/tiff;base64," + base64(*tiff);
+                made.samples_for = RetainedSamples::fingerprint(*data);
             }
         }
         encoded = &_encoded.emplace(digest, std::move(made))->second;
@@ -2134,7 +2088,10 @@ XML::Node *Builder::image(Node const &n)
     e->setAttribute("preserveAspectRatio", "none");
     e->setAttribute("transform", sp_svg_transform_write(m));
     e->setAttribute("xlink:href", encoded->screen);
-    if (!encoded->samples.empty()) e->setAttribute("proof:samples", encoded->samples);
+    if (!encoded->samples.empty()) {
+        e->setAttribute("proof:samples", encoded->samples);
+        e->setAttribute("proof:samples-for", encoded->samples_for);
+    }
     std::string style;
     common(e, n, style);
     if (!style.empty()) e->setAttribute("style", style);
@@ -2603,6 +2560,10 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
     if (b.overflowing_text) {
         notes.push_back(count(b.overflowing_text, "text frame holds", "text frames hold") +
                         " more text than fits; what doesn't show is kept with the frame as plain text");
+    }
+    for (auto const &name : b.approximate_pens) {
+        notes.push_back(name + ": the frame and letters are both stretched. The stroke keeps its average width, "
+                        "but its thick and thin sides may differ from Illustrator.");
     }
     if (b.gradient_text) {
         notes.push_back(count(b.gradient_text, "text object is", "text objects are") +

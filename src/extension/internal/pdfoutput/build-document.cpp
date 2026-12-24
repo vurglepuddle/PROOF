@@ -11,6 +11,10 @@
  */
 
 #include "build-document.h"
+#include "display/raster-pixels.h"
+#ifdef PROOF_CAPYPDF_RAW_PROFILE
+#include "3rdparty/capypdf-version.h"
+#endif
 
 #include <cstdio>
 #include <format>
@@ -19,12 +23,14 @@
 #include "build-drawing.h"
 #include "build-page.h"
 #include "build-text.h"
+#include "colors/cms/profile.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
 #ifdef WITH_POPPLER
 #include "extension/internal/pdfinput/placed-page.h"
 #endif
 #include "object/sp-anchor.h"
+#include "object/even-stroke.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
@@ -53,23 +59,6 @@ std::string get_id(SPObject const *obj)
     g_error("Object doesn't have any sort of id.");
 }
 
-std::string get_document_id(SPDocument const *doc)
-{
-    if (!doc) {
-        return "";
-    }
-    // Filename based documents
-    if (auto fn = doc->getDocumentFilename()) {
-        return fn;
-    }
-    // Memory based documents (a translated string that includes a unique number)
-    if (auto name = doc->getDocumentName()) {
-        return name;
-    }
-    g_warning("Couldn't get document_id for PDF output, there may be cache errors.");
-    return "unkown"; // Failure, not empty string
-}
-
 void Document::set_label(uint32_t page, std::string const &label)
 {
     _gen.add_page_labeling(page, {}, label, {});
@@ -86,18 +75,52 @@ std::optional<CapyPDF_TransparencyGroupId> Document::add_group(ItemContext &grou
     if (!group_ctx.is_valid()) {
         return {};
     }
-    auto const cache_key = group_ctx.cache_key();
-
-    if (auto const it = _item_cache.find(cache_key); it != _item_cache.end()) {
-        return it->second;
-    }
-
+    // The page root is painted once without the item's transform. It must
+    // never alias a form used for a placed item.
     group_ctx.paint();
+    return _gen.add_transparency_group(group_ctx._ctx);
+}
 
-    auto const item_id = _gen.add_transparency_group(group_ctx._ctx);
-    _item_cache[cache_key] = item_id;
+// A form's BBox is a hard clip. Layout::bounds allows half a pen for
+// text, but a sharp corner of a V or an A can reach much farther. Enclose
+// the pen in form coordinates, also in every containing form. This is
+// a conservative clip allowance, not a new visual size for the editor.
+static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom::Affine frame)
+{
+    if (auto item = cast<SPItem>(&object); item && (is<SPText>(item) || is<SPFlowtext>(item))) {
+        double reach = 0;
+        auto scan = [&](auto &&self, SPObject const &node) -> void {
+            if (auto s = node.style; s && !s->stroke.isNone() && s->stroke_opacity.value &&
+                                     !s->vector_effect.stroke && !s->stroke_extensions.hairline) {
+                double const limit = std::max(std::sqrt(2.), double(s->stroke_miterlimit.value));
+                reach = std::max(reach, .5 * s->stroke_width.computed * limit);
+            }
+            for (auto const &child : node.children) self(self, child);
+        };
+        scan(scan, object);
+        if (reach == 0) return;
+        if (auto letters = item->geometricBounds(frame)) {
+            auto const m = pen_space(*item).inverse() * frame;
+            letters->expandBy(reach * std::hypot(m[0], m[2]), reach * std::hypot(m[1], m[3]));
+            box.unionWith(*letters);
+        }
+        return;
+    }
+    if (auto use = cast<SPUse>(&object)) {
+        frame = Geom::Translate(use->x.computed, use->y.computed) * frame;
+    }
+    for (auto const &child : object.children) {
+        if (auto leaf = cast<SPItem>(&child); leaf && !leaf->isHidden()) {
+            include_text_joins(box, *leaf, leaf->transform * frame);
+        }
+    }
+}
 
-    return item_id;
+Geom::OptRect form_bounds(SPItem const *item)
+{
+    auto box = item->visualBounds(Geom::identity(), true, false, true);
+    if (box) include_text_joins(box, *item, Geom::identity());
+    return box;
 }
 
 /**
@@ -114,29 +137,10 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
         return {};
     }
 
-    // Items are cached so they can be reused
-    ItemCacheKey cache_key = {get_document_id(item->document), get_id(item), "", ""};
+    // Clones share XML IDs, but have their own shadow items, inherited
+    // paint and overprint decisions. Context also matters for markers.
+    ItemCacheKey cache_key{item->document->serial(), item, context_style, is_soft_mask};
     auto tr = item->transform;
-
-    // Complex caching key modification for when marker styles changes because of context styles
-    if (context_style) {
-        bool fill_used = false, stroke_used = false;
-        get_context_use_recursive(item, fill_used, stroke_used);
-        if (fill_used) {
-            std::optional<double> opacity;
-            if (is_soft_mask) {
-                opacity = context_style->fill_opacity.as_double();
-            }
-            cache_key = {std::get<0>(cache_key), std::get<1>(cache_key), paint_to_cache_key(context_style->fill, opacity), std::get<3>(cache_key)};
-        }
-        if (stroke_used) {
-            std::optional<double> opacity;
-            if (is_soft_mask) {
-                opacity = context_style->stroke_opacity.as_double();
-            }
-            cache_key = {std::get<0>(cache_key), std::get<1>(cache_key), std::get<2>(cache_key), paint_to_cache_key(context_style->stroke, opacity)};
-        }
-    }
     if (auto marker = cast<SPMarker>(item)) {
         tr = marker->c2p * tr;
     }
@@ -146,7 +150,7 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
     }
 
     // Groups require pre-defined clipping regions which must not be transformed
-    auto bbox = item->visualBounds(Geom::identity(), true, false, true);
+    auto bbox = form_bounds(item);
     if (!bbox || bbox->width() == 0 || bbox->height() == 0) {
         return {};
     }
@@ -176,13 +180,15 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     // Note: This would normally run through item_to_transparency_group, but SPMask isn't an SPItem
 
     // Items are cached so they can be reused
-    std::string cache_key = get_id(mask);
+    auto cache_key = std::make_tuple(mask->document->serial(), mask,
+        std::array{transform[0], transform[1], transform[2], transform[3], transform[4], transform[5]});
 
     if (auto const it = _mask_cache.find(cache_key); it != _mask_cache.end()) {
         return it->second;
     }
 
     auto bbox = mask->visualBounds(transform);
+    if (bbox) include_text_joins(bbox, *mask, transform);
     if (!bbox) {
         return {};
     }
@@ -224,7 +230,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::style_to_transparency_mask(
     // gradient's other users have different transforms and must not contribute to this mask.
     auto const *item = cast<SPItem>(style->object);
     if (!item || !style_has_gradient_transparency(style)) return {};
-    auto const bbox = item->visualBounds(Geom::identity(), true, false, true);
+    auto const bbox = form_bounds(item);
     if (!bbox) return {};
     auto gradient_mask = PdfBuilder::GroupContext(*this, *bbox, true);
     auto const style_map = _paint_memory.get_ifset(style);
@@ -296,9 +302,10 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         tiff = read_psd(data);
     } else if (looks_like_tiff(data)) {
         tiff = read_tiff(data);
-        // Others keep CapyPDF's own reading, and with it their profile. The import's grey
-        // samples have none, and would otherwise go to print as the RGB the screen sees.
-        if (!samples && tiff && tiff->model != RasterPixels::Model::CMYK && tiff->alpha.empty()) return {};
+        // Opaque RGB keeps CapyPDF's reading and profile. Use our reader for tagged gray
+        // too: CapyPDF rejects some gray TIFFs that omit tags with standard defaults.
+        if (!samples && tiff && tiff->model != RasterPixels::Model::CMYK && tiff->alpha.empty() &&
+            (tiff->model != RasterPixels::Model::Gray || tiff->profile.empty())) return {};
     }
     if (!tiff) return {};
     // PDF's samples of 16 bits are big-endian.
@@ -313,7 +320,23 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
     };
     big_endian(tiff->colour);
     big_endian(tiff->alpha);
-    auto builder = capypdf::RasterImageBuilder();
+    class ProfiledBuilder : public capypdf::RasterImageBuilder {
+    public:
+        void set_profile(std::string_view bytes) {
+#ifdef PROOF_CAPYPDF_RAW_PROFILE
+            capypdf::proof::set_raster_profile(*this, bytes);
+#else
+            throw std::runtime_error("This PDF backend cannot attach a raw picture profile.");
+#endif
+        }
+    };
+    auto builder = ProfiledBuilder();
+    if (!samples && tiff->model != RasterPixels::Model::CMYK && !tiff->profile.empty()) {
+        if (raster_profile_channels(tiff->profile) != tiff->channels()) {
+            throw std::runtime_error("The picture's embedded profile does not match its samples.");
+        }
+        builder.set_profile(tiff->profile);
+    }
     builder.set_size(tiff->width, tiff->height);
     builder.set_colorspace(tiff->model == RasterPixels::Model::CMYK  ? CAPY_IMAGE_CS_CMYK
                            : tiff->model == RasterPixels::Model::RGB ? CAPY_IMAGE_CS_RGB
@@ -325,7 +348,9 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         builder.set_alpha_data(reinterpret_cast<char const *>(tiff->alpha.data()), tiff->alpha.size());
     }
     auto image = builder.build();
-    return _gen.add_image(image, props);
+    auto id = _gen.add_image(image, props);
+    if (tiff->model == RasterPixels::Model::CMYK) remember_picture(id, tiff->profile);
+    return id;
 }
 
 std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> Document::placed_page(std::string const &filename, int index)
@@ -376,6 +401,54 @@ void Document::write()
     }
 }
 
+void Document::remember_picture(CapyPDF_ImageId image, std::string_view profile)
+{
+    if (Ink::press_numbers(_press, {reinterpret_cast<unsigned char const *>(profile.data()), profile.size()})) return;
+    auto known = _picture_profiles.find(profile);
+    if (known == _picture_profiles.end()) {
+        auto [it, inserted] = _picture_profiles.try_emplace(std::string(profile));
+        std::string name;
+        try {
+            if (auto icc = Colors::CMS::Profile::create_from_data(it->first)) name = icc->getName();
+        } catch (Colors::CMS::CmsProfileError const &) {
+            // An unreadable description must not lose the ink amounts or the warning.
+        }
+        if (name.empty()) name = _("unnamed press");
+        it->second = Glib::ustring::compose(
+            _("CMYK ink amounts kept. These pictures were made for %1 (picture profile %2)."),
+            name, _picture_profiles.size()).raw();
+        known = it;
+    }
+    _picture_warnings.emplace(image.id, known->second);
+}
+
+void Document::report_picture(CapyPDF_ImageId image)
+{
+    // Even on a cache hit the placement has its own name.
+    if (auto it = _picture_warnings.find(image.id); it != _picture_warnings.end()) {
+        report.add(current_object, it->second, Severity::Warning, true);
+    }
+}
+
+CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::ImagePdfProperties &props)
+{
+#ifdef PROOF_CAPYPDF_RAW_PROFILE
+    struct Picture : capypdf::RasterImage {
+        using capypdf::RasterImage::operator CapyPDF_RasterImage *;
+    };
+    Picture picture{std::move(image)};
+    auto data = capypdf::proof::cmyk_picture_profile(picture, false);
+    if (data.empty()) return _gen.add_image(picture, props);
+    std::string profile(data);
+    capypdf::proof::cmyk_picture_profile(picture, true);
+    auto id = _gen.add_image(picture, props);
+    remember_picture(id, profile);
+    return id;
+#else
+    return _gen.add_image(image, props);
+#endif
+}
+
 std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, capypdf::ImagePdfProperties &props)
 {
     if (auto const it = _raster_cache.find(filename); it != _raster_cache.end()) {
@@ -394,7 +467,7 @@ std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, 
         }
     }
     auto image = _gen.load_image(filename.c_str());
-    auto raster_id = _gen.add_image(image, props);
+    auto raster_id = add_picture(std::move(image), props);
     _raster_cache[filename] = raster_id;
     return raster_id;
 }

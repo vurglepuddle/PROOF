@@ -17,8 +17,10 @@
 #include "build-patterns.h"
 #include "build-text.h"
 #include "object/sp-anchor.h"
+#include "object/even-stroke.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
+#include "object/sp-gradient.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-marker.h"
@@ -31,6 +33,7 @@
 #include "object/sp-use.h"
 #include "object/uri.h"
 #include "style.h"
+#include "util/scope_exit.h"
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
 
@@ -136,11 +139,38 @@ GroupContext::GroupContext(Document &doc, Geom::OptRect const &clip, bool soft_m
 /**
  * Paint the given object into the given context, making groups if needed.
  */
+void DrawContext::export_item(SPItem const *item, std::function<void()> const &paint)
+{
+    auto const previous = _doc.current_object;
+    _doc.current_object = get_id(item);
+    auto restore_object = scope_exit([&] { _doc.current_object = previous; });
+    auto const depth = _save_depth, ocgs = _open_ocgs;
+    try { paint(); return; }
+    catch (std::exception const &e) { _doc.report.error(_doc.current_object, std::string(_("Object export failed: ")) + e.what()); }
+    catch (...) { _doc.report.error(_doc.current_object, _("Object export failed: unknown exception.")); }
+    // Discard an unfinished path and close only this object's states/marked content.
+    _ctx.cmd_n();
+    while (_open_ocgs > ocgs) end_ocg();
+    while (_save_depth > depth) restore_state();
+}
+
 void DrawContext::paint_item(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style)
+{
+    export_item(item, [&] { paint_item_impl(item, tr, context_style); });
+}
+
+void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style)
 {
     // Directly painted shapes, images and text must honour visibility just as
     // item_to_transparency_group does. Hidden native objects remain editable.
     if (item->isHidden()) return;
+    // Mask, marker and pattern definitions can enter outside the page tree.
+    if (is<SPShape>(item) && !_doc._path_inks.contains(item) && (item->cloned || item->getAttribute("proof:overprint"))) {
+        auto flags = Ink::PaintResolver::instance_overprint(*item);
+        if (flags.fill || flags.stroke || !flags.unknown.empty()) {
+            _doc.report.add(get_id(item), _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);
+        }
+    }
     // Special exception, return without drawing anything when using LaTeX
     if (!_doc.get_text_enabled() && (is<SPText>(item) || is<SPFlowtext>(item))) {
         return;
@@ -152,13 +182,18 @@ void DrawContext::paint_item(SPItem const *item, Geom::Affine const &tr, SPStyle
         ? _doc.paint_memory().get_changes(item->style)
         : _doc.paint_memory().get_ifset(item->style);
 
+    bool const per_span = (is<SPText>(item) || is<SPFlowtext>(item)) && shows_even_stroke(*item);
+    // Set dashes inside the span's q/Q. Otherwise an explicitly solid
+    // span inherits the text's dash array, which CapyPDF cannot clear.
+    if (per_span) style_map.erase(SPAttr::STROKE_DASHARRAY);
     auto style_scope = _doc.paint_memory().remember(style_map);
     auto rasterize = should_rasterize(*item);
 
     bool isolate = tr != Geom::identity() || !style_map.empty() || true; // has_pattern || has_opacity etc etc
     if (isolate) {
         // Isolate everything in the item
-        _ctx.cmd_q();
+        save_state();
+        if (export_test_failure("object", _doc.current_object)) throw std::runtime_error("injected object export failure");
 
         if (!rasterize) {
             transform(tr);
@@ -193,7 +228,9 @@ void DrawContext::paint_item(SPItem const *item, Geom::Affine const &tr, SPStyle
     }
 
     // These styles are never cascaded because of the complexity in PDF transparency groups.
-    if (!rasterize && !is<SPGroup>(item) && !_soft_mask) {
+    // Split type sets opacity and masks separately in each span. Starting
+    // it with the root's CA would leak a half stroke into an opaque span.
+    if (!rasterize && !is<SPGroup>(item) && !_soft_mask && !per_span) {
         if (auto gsid = _doc.get_shape_graphics_state(item->style)) {
             _ctx.cmd_gs(*gsid);
         }
@@ -209,9 +246,9 @@ void DrawContext::paint_item(SPItem const *item, Geom::Affine const &tr, SPStyle
     } else if (auto use = cast<SPUse>(item)) {
         paint_item_clone(use, context_style);
     } else if (auto text = cast<SPText>(item)) {
-        paint_text_layout(text->layout, context_style);
+        paint_text_layout(text->layout, context_style, *text);
     } else if (auto flowtext = cast<SPFlowtext>(item)) {
-        paint_text_layout(flowtext->layout, context_style);
+        paint_text_layout(flowtext->layout, context_style, *flowtext);
     } else if (auto image = cast<SPImage>(item)) {
         paint_raster(image);
     } else if (auto group = cast<SPGroup>(item)) { // SPSymbol, SPRoot, SPMarker
@@ -232,10 +269,10 @@ void DrawContext::paint_item(SPItem const *item, Geom::Affine const &tr, SPStyle
             end_ocg();
         }
     } else {
-        g_warning("Unknown object: %s", get_id(item).c_str());
+        _doc.report.error(get_id(item), _("Unsupported object in PDF export."));
     }
     if (isolate) {
-        _ctx.cmd_Q();
+        restore_state();
     }
 }
 
@@ -244,42 +281,46 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
     // Render children in the group
     for (auto &obj : group->children) {
         if (auto child_item = cast<SPItem>(&obj)) {
-            // Calculate a soft mask
-            // const cast because mask references are not created and tracked properly.
-            std::optional<CapyPDF_TransparencyGroupId> mask_id;
-            auto mask = child_item->getMaskObject();
-            // If the item needs to be rasterized, that process will handle masking for us, no need to do it ourselves
-            if (mask && !should_rasterize(*child_item)) {
-                mask_id = _doc.mask_to_transparency_group(mask, child_item->transform);
-            }
-
-            // Find out if this object is a source for a clone
-            std::vector<SPObject *> links;
-            child_item->getLinkedRecursive(links, SPObject::LinkedObjectNature::DEPENDENT);
-
-            // Try not creating groups for *every* shape if they don't need them.
-            if (!is<SPGroup>(child_item) && !mask_id && links.empty() && !style_needs_group(child_item->style)) {
-                // Paint the child-shape directly
-                paint_item(child_item, child_item->transform, context_style);
-
-            } else if (is<SPGroup>(child_item) && !is<SPAnchor>(child_item) && !is<SPSymbol>(child_item) &&
-                       !is<SPMarker>(child_item) && !mask_id && links.empty() && !is_isolated(child_item) &&
-                       !style_needs_group(child_item->style) &&
-                       !(cast<SPGroup>(child_item)->isLayer() && _open_ocgs > 0)) {
-                // PROOF: a group with nothing of its own to apply (a layer, a plain or clipped group)
-                // is drawn where it is, as Illustrator's pages draw one. A non-isolated transparency
-                // group of its own is the same in PDF, but Poppler's Cairo backend, which PROOF's
-                // check of an .ai against its page and its PDF import draw with, starts every group
-                // from nothing: a Multiply in it came out flat over the colours under it. A layer in
-                // a layer keeps a group of its own: its marked content may not nest in the other's.
-                if (!child_item->isHidden()) {
-                    paint_item(child_item, child_item->transform, context_style);
+            export_item(child_item, [&] {
+                // Calculate a soft mask
+                // const cast because mask references are not created and tracked properly.
+                std::optional<CapyPDF_TransparencyGroupId> mask_id;
+                auto mask = child_item->getMaskObject();
+                // If the item needs to be rasterized, that process will handle masking for us, no need to do it ourselves
+                if (mask && !should_rasterize(*child_item)) {
+                    mask_id = _doc.mask_to_transparency_group(mask, child_item->transform);
                 }
-            } else if (auto item_id = _doc.item_to_transparency_group(child_item, context_style)) {
-                // Each reused transparency group has to re-specify it's transform and opacity settings
-                // since PDF applies properties from the outside of the group being drawn.
-                paint_group(*item_id, child_item->style, Geom::identity(), mask_id);
-            }
+
+                // Find out if this object is a source for a clone
+                std::vector<SPObject *> links;
+                child_item->getLinkedRecursive(links, SPObject::LinkedObjectNature::DEPENDENT);
+
+                // Try not creating groups for *every* shape if they don't need them.
+                // An isolated form around a flat swatch or clone would lose its backdrop.
+                if (_doc._direct.contains(child_item) ||
+                    (!is<SPGroup>(child_item) && !mask_id && links.empty() && !style_needs_group(child_item->style))) {
+                    // Paint the child-shape directly
+                    paint_item(child_item, child_item->transform, context_style);
+
+                } else if (is<SPGroup>(child_item) && !is<SPAnchor>(child_item) && !is<SPSymbol>(child_item) &&
+                           !is<SPMarker>(child_item) && !mask_id && links.empty() && !is_isolated(child_item) &&
+                           !style_needs_group(child_item->style) &&
+                           !(cast<SPGroup>(child_item)->isLayer() && _open_ocgs > 0)) {
+                    // PROOF: a group with nothing of its own to apply (a layer, a plain or clipped group)
+                    // is drawn where it is, as Illustrator's pages draw one. A non-isolated transparency
+                    // group of its own is the same in PDF, but Poppler's Cairo backend, which PROOF's
+                    // check of an .ai against its page and its PDF import draw with, starts every group
+                    // from nothing: a Multiply in it came out flat over the colours under it. A layer in
+                    // a layer keeps a group of its own: its marked content may not nest in the other's.
+                    if (!child_item->isHidden()) {
+                        paint_item(child_item, child_item->transform, context_style);
+                    }
+                } else if (auto item_id = _doc.item_to_transparency_group(child_item, context_style)) {
+                    // Each reused transparency group has to re-specify it's transform and opacity settings
+                    // since PDF applies properties from the outside of the group being drawn.
+                    paint_group(*item_id, child_item->style, Geom::identity(), mask_id);
+                }
+            });
         }
     }
 }
@@ -294,7 +335,9 @@ void DrawContext::paint_item_clone(SPUse const *use, SPStyle const *context_styl
     for (auto &child_obj : use->children) {
         if (auto child_item = cast<SPItem>(&child_obj)) {
             // Consume the SPUse object as the context style
-            if (auto item_id = _doc.item_to_transparency_group(child_item, use->style)) {
+            if (_doc._direct.contains(child_item)) {
+                paint_item(child_item, child_item->transform * Geom::Translate(use->x.computed, use->y.computed), use->style);
+            } else if (auto item_id = _doc.item_to_transparency_group(child_item, use->style)) {
                 paint_group(*item_id, child_item->style, Geom::Translate(use->x.computed, use->y.computed));
             } else {
                 g_warning("Couldn't paint clone: '%s'", get_id(use).c_str());
@@ -312,7 +355,7 @@ void DrawContext::paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle cons
     auto gsid = _doc.get_group_graphics_state(style, soft_mask);
 
     if (gsid || tr != Geom::identity()) {
-        _ctx.cmd_q();
+        save_state();
     }
 
     transform(tr);
@@ -323,7 +366,7 @@ void DrawContext::paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle cons
     _ctx.cmd_Do(child_id);
 
     if (gsid || tr != Geom::identity()) {
-        _ctx.cmd_Q();
+        restore_state();
     }
 }
 
@@ -335,9 +378,48 @@ void DrawContext::paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle cons
 void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style)
 {
     auto const style = shape->style;
+    auto const found = _doc._path_inks.find(shape);
+    auto const *ink = !_soft_mask && found != _doc._path_inks.end() ? &found->second : nullptr;
+    bool active = false;
+    auto operation = [&](bool stroke) {
+        if (_soft_mask) return;
+        auto const *paint = ink ? (stroke ? &ink->stroke : &ink->fill) : nullptr;
+        active = paint && paint->has_value();
+        if (active && (*paint)->source == Ink::SourceSpace::Separation) {
+            // get_paint can fall back to the preview when a tint transform fails.
+            auto swatch = cast<SPGradient>(stroke ? style->getStrokePaintServer() : style->getFillPaintServer());
+            auto name = swatch->getAttribute("proof:ink");
+            auto plate = _doc._plates.find(name);
+            if (plate == _doc._plates.end() || !plate->second.second) {
+                active = false;
+                _doc.report.add(get_id(shape), _("The ink could not be separated. Its preview colour was used without overprint."), Severity::Warning);
+            }
+        }
+        if (active && (*paint)->source == Ink::SourceSpace::DeviceCMYK) {
+            // The style reader can have assigned an ICC space since the declaration.
+            // Emit the original device numbers, without a colour conversion.
+            auto const &c = (*paint)->process;
+            capypdf::Color colour;
+            colour.set_cmyk(c[0], c[1], c[2], c[3]);
+            if (stroke) _ctx.set_stroke(colour);
+            else _ctx.set_nonstroke(colour);
+        }
+        _ctx.cmd_gs(_doc.overprint_state(active, ink ? ink->mode : 1));
+    };
 
     bool evenodd = style->fill_rule.computed == SP_WIND_RULE_EVENODD;
+    auto pen = uses_even_stroke(style) ? pen_space(*shape) : Geom::identity();
     for (auto layer : get_paint_layers(style, context_style)) {
+        bool round = !pen.isIdentity() && layer != PAINT_MARKERS;
+        if (round) {
+            save_state();
+            transform(pen.inverse());
+        }
+        // A miter limit nobody set is 4 in SVG and 10 in PDF. Left out, sharp
+        // corners print as long points where the canvas cuts them off.
+        if (!style->stroke_miterlimit.set && (layer == PAINT_STROKE || layer == PAINT_FILLSTROKE)) {
+            _ctx.cmd_M(style->stroke_miterlimit.value);
+        }
         switch (layer) {
             case PAINT_FILLSTROKE:
                 if (set_shape(shape)) {
@@ -355,6 +437,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_FILL:
+                operation(false);
                 // Fill only without stroke, either because it's only fill, or not in order
                 set_shape(shape);
 
@@ -365,6 +448,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_STROKE:
+                operation(true);
                 // Stroke only without fill, either because it's only stroke, or not in order
                 if (set_shape(shape)) {
                     _ctx.cmd_s();
@@ -373,6 +457,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
             case PAINT_MARKERS:
+                if (active) _ctx.cmd_gs(_doc.overprint_state(false, 1));
                 // Markers can still be visible if no_stroke is true
                 for (auto [loc, marker, tr] : shape->get_markers()) {
                     // Isolate each marker render
@@ -383,6 +468,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
                 }
                 break;
         }
+        if (round) restore_state();
     }
 }
 
@@ -426,18 +512,13 @@ void DrawContext::end_ocg()
 }
 
 ItemContext::ItemContext(Document &doc, SPItem const *item)
-    : GroupContext(doc, item ? item->visualBounds(Geom::identity(), true, false, true) : Geom::OptRect(), false)
+    : GroupContext(doc, item ? form_bounds(item) : Geom::OptRect(), false)
     , _item{item}
 {}
 
 bool ItemContext::is_valid() const
 {
     return !_item->isHidden();
-}
-
-ItemCacheKey ItemContext::cache_key() const
-{
-    return {get_document_id(_item->document), get_id(_item), "", ""};
 }
 
 void ItemContext::paint()

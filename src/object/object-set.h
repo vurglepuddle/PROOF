@@ -26,6 +26,7 @@
 #include <boost/multi_index/random_access_index.hpp>
 
 #include <sigc++/connection.h>
+#include <sigc++/scoped_connection.h>
 
 #include "sp-object.h"
 #include "sp-item.h"
@@ -102,6 +103,9 @@ public:
      * @param nosignal true if no signals should be sent
      */
     bool add(SPObject *object, bool nosignal = false);
+
+    // Keep both selection order and first/last item when a primitive changes type.
+    void addReplacement(SPItem *item, size_t index);
 
     /**
      * Add an XML node's SPObject to the set of selected objects.
@@ -520,6 +524,7 @@ protected:
     SPDocument *_document = nullptr;
     std::list<SPBox3D *> _3dboxes;
     std::unordered_map<SPObject*, sigc::connection> _releaseConnections;
+    sigc::scoped_connection _restore_shapes;
 
 private:
     void _pathBoolOp(BooleanOp bop, char const *icon_name, Inkscape::Util::Internal::ContextString description, bool skip_undo, bool silent);

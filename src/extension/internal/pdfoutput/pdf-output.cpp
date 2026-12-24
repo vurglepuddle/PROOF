@@ -23,6 +23,9 @@
 #include "build-page.h"
 #include "export-outlines.h"
 #include "colors/document-colors.h"
+#include "colors/cms/profile.h"
+#include "colors/spaces/cms.h"
+#include "extension/ink-conflicts.h"
 #include "colors/spaces/enum.h"
 #include "document.h"
 #include "extension/db.h"
@@ -32,12 +35,47 @@
 #include "inkscape-version.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/stroke-measure.h"
 #include "page-manager.h"
 #include "preferences.h"
+#include "util/scope_exit.h"
 #include "rdf.h"
 #include "ui/dialog/export-pdf-dialog.h"
 
 namespace Inkscape::Extension::Internal {
+
+void report_uneven_strokes(SPDocument &doc, ExportReport &report)
+{
+    measure_strokes(*doc.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+        if (!pen.uneven()) return;
+        auto name = owner.getId() ? owner.getId() : owner.defaultLabel();
+        auto prefix = pen.resource ? _("Stroke in a marker, pattern or mask. ") : _("Stroke. ");
+        report.add(name, prefix + pen.description(), Severity::Warning);
+    });
+}
+
+void PdfBuilder::DocumentGenerator::set_press_intent(Ink::ProfileRef const &bytes, std::string_view description)
+{
+#ifdef PROOF_CAPYPDF_PDF17
+    auto id = add_icc_profile(reinterpret_cast<char const *>(bytes->data()), bytes->size(), 4);
+    capypdf::proof::set_press_intent(*this, id, description);
+#else
+    throw std::runtime_error("The PDF backend cannot write the press profile.");
+#endif
+}
+
+void PdfBuilder::Document::add_output_intent(SPDocument &doc)
+{
+    if (Colors::DocumentColors::mode(&doc) != Colors::Space::Type::CMYK) return;
+    auto space = Colors::DocumentColors::assignedSpace(&doc);
+    if (!space || !_press || space->getProfile()->getProfileClass() != cmsSigOutputClass) {
+        report.add("(document)", _("No press is specified. Assign a CMYK print profile to include it in the PDF."),
+                   Severity::Warning);
+        return;
+    }
+    auto label = space->getProfile()->getName();
+    _gen.set_press_intent(_press, label.empty() ? "Custom" : label);
+}
 
 bool PdfOutput::supports_pdf17()
 {
@@ -63,6 +101,10 @@ std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module,
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
+    // Output::save has already converted stroked LaTeX runs on its copy.
+    bool const latex = mod->get_param_optiongroup_is("textToPath", "LaTeX");
+    auto converted = latex ? std::move(mod->export_report) : ExportReport{};
+    mod->export_report = {};
 #ifdef PROOF_CAPYPDF_PDF17
     capypdf::proof::DocumentProperties opt;
 #else
@@ -106,19 +148,22 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         Glib::ustring::compose("Inkscape %1 (https://inkscape.org)", Inkscape::version_string_without_revision);
     opt.set_creator(creator.c_str());
 
-    // TODO: This API currently doesn't work well for us
-    // opt.set_colorspace(CAPY_DEVICE_CS_CMYK);
-    // opt.set_device_profile(DEVICE_COLORSPACE, icc_profile);
-
     auto pdf = PdfBuilder::Document(filename, opt);
+    pdf.report = std::move(converted);
+    pdf.missing_link_action = mod->missing_link_action;
+    auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
+    report_ink_conflicts(pdf.report, *doc);
+    report_uneven_strokes(*doc, pdf.report);
     pdf.set_pdf17(mod->get_param_optiongroup_is("PDFversion", "PDF-1.7"));
     if (mod->get_param_bool("blurToBitmap")) {
         pdf.set_filter_resolution(mod->get_param_int("resolution"));
     }
     bool const strokes = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
                          mod->get_param_bool("strokesToPath");
-    PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes);
-    if (mod->get_param_optiongroup_is("textToPath", "LaTeX")) {
+    PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes, &pdf.report);
+    pdf.prepare_overprint(*doc, std::string_view(mod->get_id()) == "org.inkscape.output.ai.native");
+    pdf.add_output_intent(*doc);
+    if (latex) {
         pdf.set_text_enabled(false);
         if (!latex_render_document_text_to_file(doc, filename, true)) {
             throw Inkscape::Extension::Output::save_failed();
@@ -170,6 +215,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     }
     try {
         pdf.write();
+        pdf.report.written = true;
     } catch (PdfBuilder::PlacedPagesFailed const &ex) {
         // PROOF: a PDF without the pages placed in it isn't kept: it would print without them.
         g_warning("Couldn't put the placed pages into the PDF: %s", ex.what());

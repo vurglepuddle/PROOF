@@ -11,6 +11,8 @@
  */
 
 #include "ai-native-writer.h"
+#include "ai-native-import.h"
+#include "ai-native-text.h"
 #include "ai-native-writer-gradient.h"
 #include "ai-native-writer-ink.h"
 #include "ai-native-writer-mesh.h"
@@ -40,7 +42,9 @@
 #include "colors/document-colors.h"
 #include "colors/spaces/base.h"
 #include "document.h"
+#include "colors/ink/paint-resolver.h"
 #include "helper/geom.h"
+#include "libnrtype/Layout-TNG.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
@@ -52,11 +56,14 @@
 #include "object/sp-pattern.h"
 #include "object/sp-rect.h"
 #include "object/sp-root.h"
+#include "object/even-stroke.h"
 #include "object/sp-shape.h"
+#include "object/sp-string.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
 #include "page-manager.h"
 #include "spot-ink.h"
+#include "extension/ink-conflicts.h"
 #include "style.h"
 
 namespace Inkscape::Extension::Internal::AiNative {
@@ -169,8 +176,8 @@ std::string object_name(SPItem const *it)
 class Writer
 {
 public:
-    Writer(SPDocument *doc, RecordsVersion version)
-        : _doc(doc), _legacy(version == RecordsVersion::Illustrator7), _texts(doc)
+    Writer(SPDocument *doc, RecordsVersion version, ExportReport *report)
+        : _doc(doc), _report(report), _legacy(version == RecordsVersion::Illustrator7), _texts(doc)
     {
         // Type takes an ink by an art style holding the line a path filled with it has.
         _texts.ink_operator = [this](SPIPaint const &p) { return paint(p, nullptr, true, Geom::identity()); };
@@ -183,6 +190,8 @@ private:
     void item(SPItem const *item);
     void contents(SPObject const *parent);
     void shape(SPShape const *shape, bool clipped);
+    void painted_path(SPObject const *owner, Geom::PathVector const &path, Geom::Affine const &affine, bool clipped);
+    void outlined_type(SPText const *text, bool clipped, std::string const &own, std::function<void()> const &attach);
     void mesh_shape(SPShape const *shape, SPMeshGradient const *mesh, bool clipped, std::function<void()> const &attach);
     void text_object(SPText const *text, bool clipped, bool masked, std::string const &own,
                      std::function<void()> const &attach);
@@ -206,6 +215,7 @@ private:
     void refuse(std::string what) { _refused.insert(std::move(what)); }
 
     SPDocument *_doc;
+    ExportReport *_report;
     bool const _legacy;
     Geom::Affine _to_art;
     /// The art origin on the y-down canvas where Illustrator applies a gradient's Bg matrix.
@@ -214,6 +224,8 @@ private:
     /// documents place their stories.
     Geom::Point _ruler;
     TextStories _texts;
+    std::map<unsigned, SPText const *> _scaled_frames;
+    std::string check_frames(std::string_view text_records) const;
     std::ostringstream _body;
     std::set<std::string> _refused;
     std::map<std::string, InkDefinition> _spots;
@@ -706,16 +718,27 @@ bool Writer::open_clip(SPItem const *item)
 /// shape's transparency (Writer::item); the shape itself has only its paint's.
 void Writer::shape(SPShape const *s, bool clipped)
 {
-    auto const *style = s->style;
     if (!s->curve() || s->curve()->empty()) return;
     if (s->hasMarkers()) refuse("markers");
-    auto const affine = s->i2doc_affine() * _to_art;
+    painted_path(s, *s->curve(), s->i2doc_affine() * _to_art, clipped);
+}
+
+// An ordinary shape, or a run of outlined glyphs. A run's geometry
+// already includes its glyph transforms. Its pen is round in art space.
+void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, Geom::Affine const &affine, bool clipped)
+{
+    auto const *s = cast<SPShape>(owner);
+    auto const *style = owner->style;
     auto const is_gradient = [](SPIPaint const &p) {
         auto const g = cast<SPGradient>(p.isPaintserver() && p.href ? p.href->getObject() : nullptr);
         return g && !g->isSolid();
     };
     bool const fill_gradient = is_gradient(style->fill);
     bool const stroke_gradient = style->stroke_width.computed > 0 && is_gradient(style->stroke);
+    if (!s && (fill_gradient || stroke_gradient)) {
+        refuse("gradients on skewed type with an even stroke");
+        return;
+    }
     // Where Illustrator places a gradient in a pattern's space isn't qualified.
     if (_in_pattern && (fill_gradient || stroke_gradient)) {
         refuse("gradients in patterns");
@@ -763,7 +786,8 @@ void Writer::shape(SPShape const *s, bool clipped)
 
     if (stroke) {
         if (style->vector_effect.stroke) refuse("non-scaling strokes");
-        if (!affine.withoutTranslation().preservesAngles(1e-6)) refuse("strokes on stretched or skewed objects");
+        if (s && !affine.withoutTranslation().preservesAngles(1e-6)) refuse("strokes on stretched or skewed objects");
+        if (!s && !uses_even_stroke(style)) refuse("special strokes on skewed type");
         for (auto const layer : style->paint_order.layer) {
             if (layer == SP_CSS_PAINT_ORDER_FILL) break;
             if (layer == SP_CSS_PAINT_ORDER_STROKE && fill) {
@@ -774,10 +798,11 @@ void Writer::shape(SPShape const *s, bool clipped)
     }
     if (!_refused.empty()) return;
 
-    auto const overprint = s->getAttribute("proof:overprint") ? std::string(s->getAttribute("proof:overprint")) : "";
-    state(_fill_over, overprint.find("fill") != std::string::npos ? "1 O" : "0 O");
+    auto const overprint = Inkscape::Ink::PaintResolver::instance_overprint(*owner);
+    if (!s && !overprint.unknown.empty()) refuse("invalid overprint on type");
+    state(_fill_over, overprint.fill ? "1 O" : "0 O");
     if (fill) state(_fill, *fill);
-    state(_stroke_over, overprint.find("stroke") != std::string::npos ? "1 R" : "0 R");
+    state(_stroke_over, overprint.stroke ? "1 R" : "0 R");
     if (stroke) {
         state(_stroke, *stroke);
         double const scale = std::sqrt(std::abs(affine.det()));
@@ -806,8 +831,8 @@ void Writer::shape(SPShape const *s, bool clipped)
     // take it, and the compound path has its paths'.
     if (!_legacy) state(_transparency, own);
 
-    auto const pv = pathv_to_linear_and_cubic_beziers(*s->curve() * affine);
-    auto const types = path_types(s, pv, affine);
+    auto const pv = pathv_to_linear_and_cubic_beziers(path * affine);
+    auto const types = s ? path_types(s, pv, affine) : std::vector<std::string>(pv.size());
     auto op = [&](Geom::Path const &p) {
         char c = fill && stroke ? 'b' : fill ? 'f' : stroke ? 's' : 'n';
         return p.closed() ? c : static_cast<char>(g_ascii_toupper(c));
@@ -861,8 +886,7 @@ void Writer::mesh_shape(SPShape const *s, SPMeshGradient const *mesh, bool clipp
     }
     if (s->hasMarkers()) refuse("markers");
     if (style->stroke_width.computed > 0 && !style->stroke.isNone()) refuse("strokes on mesh-filled objects");
-    auto const overprint = s->getAttribute("proof:overprint");
-    if (overprint && std::string_view(overprint).find("fill") != std::string_view::npos) {
+    if (Inkscape::Ink::PaintResolver::instance_overprint(*s).fill) {
         refuse("overprint on mesh gradients");
     }
     auto const affine = s->i2doc_affine() * _to_art;
@@ -907,11 +931,70 @@ void Writer::mesh_shape(SPShape const *s, SPMeshGradient const *mesh, bool clipp
     }
 }
 
-/**
- * A text object as Illustrator writes one: `/AI11Text` naming its story in the text documents
- * (ai-native-writer-text.h), its dictionary (`attach`) unless its clipping group has it, then the
- * ending a plug-in's object has.
- */
+void Writer::outlined_type(SPText const *text, bool clipped, std::string const &own, std::function<void()> const &attach)
+{
+    // Write from the layout without replacing anything in the working
+    // document. Keep the original object dictionary and transparency.
+    auto const name = text->label() ? text->label() : text->getId() ? text->getId() : "Unnamed text";
+    auto const &layout = text->layout;
+    auto const fail = [&] {
+        refuse(std::string(name) + ": cannot outline this skewed text safely. Stretch along the letters' own axes to keep it live");
+    };
+    if (layout.inputTruncated() || text->getAttribute(TEXT_OVERFLOW_ATTRIBUTE) || text->isHidden()) {
+        return fail();
+    }
+    auto const affine = text->i2doc_affine() * _to_art;
+    if (!std::isfinite(affine.det()) || std::abs(affine.det()) < 1e-12) return fail();
+    if (!clipped) _body << "u\n";
+    SPObject const *run = nullptr;
+    Geom::PathVector paths;
+    bool any = false;
+    auto flush = [&] {
+        if (paths.empty()) return;
+        painted_path(run, paths, affine, true);
+        any = true;
+        paths.clear();
+    };
+    for (auto it = layout.begin(); it != layout.end();) {
+        auto next = it;
+        next.nextGlyph();
+        if (next == it) return fail();
+        SPObject *owner = nullptr;
+        layout.getSourceOfCharacter(it, &owner);
+        if (is<SPString>(owner)) owner = owner->parent;
+        std::vector<std::pair<std::string, Geom::Affine>> snippets;
+        auto curves = layout.convertToSVG(it, next, snippets);
+        if (!snippets.empty()) return fail();
+        it = next;
+        if (!owner || !owner->style) return fail();
+        if (owner != run) {
+            flush();
+            run = owner;
+            for (auto o = owner; o; o = o->parent) {
+                auto const &d = o->style->text_decoration_line;
+                if (d.underline || d.line_through || d.overline || d.blink) return fail();
+                if (o == text) break;
+                if (o->style->opacity.value != SP_SCALE24_MAX || o->style->getFilter() ||
+                    o->style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) return fail();
+            }
+        }
+        for (auto &curve : curves) paths.push_back(std::move(curve));
+    }
+    flush();
+    if (!any) return fail();
+    if (!clipped) {
+        _body << "U\n";
+        attach();
+        end_group(own);
+    }
+    if (_report && _refused.empty()) {
+        _report->add(name, _("Skewed text was converted to paths in the Illustrator copy to keep its stroke even. "
+                             "Stretch along the letters' own axes to keep it editable."), Severity::Warning);
+    }
+}
+
+// /AI11Text names its story, then the dictionary (unless the clipping
+// group has it) and the ending of a plug-in object.
 void Writer::text_object(SPText const *text, bool clipped, bool masked, std::string const &own,
                          std::function<void()> const &attach)
 {
@@ -931,9 +1014,15 @@ void Writer::text_object(SPText const *text, bool clipped, bool masked, std::str
         refuse("opacity masks on type");
         return;
     }
-    auto const written = _texts.add(text, text->i2doc_affine() * _to_art * Geom::Affine(1, 0, 0, -1, _ruler.x(), _ruler.y()));
-    for (auto const &why : written.refused) refuse(why);
+    auto const affine = text->i2doc_affine() * _to_art;
+    if (shows_even_stroke(*text) && skewed_text_frame(affine)) return outlined_type(text, clipped, own, attach);
+    auto const written = _texts.add(text, affine * Geom::Affine(1, 0, 0, -1, _ruler.x(), _ruler.y()));
+    for (auto const &why : written.refused) {
+        if (written.scaled && text->getId()) refuse(std::string(text->getId()) + ": " + why);
+        else refuse(why);
+    }
     if (!written.refused.empty() || written.empty) return;
+    if (written.scaled && written.frame) _scaled_frames.emplace(written.story, text);
     state(_transparency, clipped ? std::string(OPAQUE) : own);
     _body << "/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n" << written.story << " /StoryIndex ,\n";
     if (written.frame) {
@@ -1199,6 +1288,8 @@ void Writer::item(SPItem const *it)
     // What it is called: the name of what it is written for (that wrapper, a clone), else its own.
     auto name = std::exchange(_next_name, {});
     if (name.empty()) name = object_name(it);
+    if (name.empty() && is<SPText>(it) && shows_even_stroke(*it) &&
+        skewed_text_frame(it->i2doc_affine() * _to_art) && it->getId()) name = it->getId();
     if (!mask_owner && it->getMaskObject()) mask_owner = it;
     if (mask_owner == it && !_legacy && !_in_pattern) {
         if (auto const *only = mask_wrapped(it, name)) {
@@ -1266,7 +1357,7 @@ void Writer::item(SPItem const *it)
     } else if (auto image = cast<SPImage>(it); image && _in_pattern) {
         refuse("pictures in patterns");
     } else if (image) {
-        auto const written = write_picture(image, image->i2doc_affine() * _to_art, _legacy);
+        auto const written = write_picture(image, image->i2doc_affine() * _to_art, _legacy, _report);
         for (auto const &why : written.refused) refuse(why);
         if (!_legacy && !written.records.empty()) state(_transparency, clipped ? std::string(OPAQUE) : own);
         // A picture cropped to its viewport is in a clipping group, whose mask comes before its
@@ -1382,6 +1473,74 @@ void Writer::layer(SPGroup const *group)
     _body << "LB\n%AI5_EndLayer--\n";
 }
 
+// Compare the glyphs used by the page with a fresh layout of the actual
+// rounded records. Stream one glyph at a time, skipping spaces and line
+// separators, which may differ between flowed and explicitly placed text.
+static bool same_letters(SPText const &original, Geom::Affine const &to_art, SPText const &again)
+{
+    auto next = [](auto const &layout, auto &it) {
+        while (it != layout.end()) {
+            auto from = it;
+            it.nextGlyph();
+            if (it == from) break;
+            auto paths = layout.convertToCurves(from, it);
+            if (!paths.empty()) return paths;
+        }
+        return Geom::PathVector{};
+    };
+    auto i = original.layout.begin();
+    auto j = again.layout.begin();
+    auto const a = original.i2doc_affine() * to_art;
+    auto const b = again.i2doc_affine() * Geom::Scale(PX_TO_PT, -PX_TO_PT);
+    for (;;) {
+        auto x = next(original.layout, i);
+        auto y = next(again.layout, j);
+        if (x.size() != y.size()) return false;
+        if (x.empty()) return i == original.layout.end() && j == again.layout.end();
+        x *= a;
+        y *= b;
+        for (std::size_t k = 0; k < x.size(); ++k) {
+            if (!Geom::are_near(x[k], y[k], .01)) return false; // points
+        }
+    }
+}
+
+std::string Writer::check_frames(std::string_view text_records) const
+{
+    // Rebuild only these stories. No picture, file lookup or second
+    // import of the document's other artwork belongs in this check.
+    Document probe;
+    probe.to_doc = Geom::Scale(1, -1);
+    probe.texts = read_text_document(text_records, {});
+    auto &layer = probe.layers.emplace_back();
+    layer.kind = Node::Kind::Layer;
+    for (auto const &[index, text] : _scaled_frames) {
+        auto &node = layer.children.emplace_back();
+        node.kind = Node::Kind::Text;
+        node.story = index;
+    }
+    std::string error;
+    auto built = build(probe, error);
+    if (!built) return "cannot verify the stretched text layout: " + error;
+    built->document->ensureUpToDate();
+    auto it = _scaled_frames.begin();
+    for (auto const &group : built->document->getRoot()->children) {
+        if (!is<SPGroup>(&group)) continue;
+        for (auto const &child : group.children) {
+            auto again = cast<SPText>(&child);
+            if (!again) continue;
+            if (it == _scaled_frames.end()) return "unexpected extra text in the stretched frame";
+            auto original = it->second;
+            if (!same_letters(*original, _to_art, *again)) {
+                return std::string(original->getId() ? original->getId() : "Text") +
+                       ": letters change position when the stretched frame is reopened";
+            }
+            ++it;
+        }
+    }
+    return it == _scaled_frames.end() ? "" : "a stretched text frame did not reopen";
+}
+
 WrittenRecords Writer::write()
 {
     // Shapes such as rectangles have their path only once the document is up to date.
@@ -1439,6 +1598,11 @@ WrittenRecords Writer::write()
 
     WrittenRecords out;
     if (!_refused.empty()) {
+        if (_report && _refused.contains("one ink name with two definitions")) {
+            // Keep the existing refusal (and any other reasons) intact. Naming
+            // the carriers here must not trigger the early has_errors() exit.
+            report_ink_conflicts(*_report, *_doc);
+        }
         out.refused.assign(_refused.begin(), _refused.end());
         return out;
     }
@@ -1537,8 +1701,16 @@ WrittenRecords Writer::write()
     // After the gradients, as Illustrator writes them.
     for (auto const &pattern : _patterns) head << pattern.records;
     // The art styles type in an ink names, then the text documents last, as Illustrator writes them.
-    head << _texts.art_styles();
-    if (!_texts.empty()) head << _texts.section(_ruler);
+    if (!_texts.empty()) {
+        auto text_records = _texts.art_styles() + _texts.section(_ruler);
+        if (!_scaled_frames.empty()) {
+            if (auto reason = check_frames(text_records); !reason.empty()) {
+                out.refused.push_back(std::move(reason));
+                return out;
+            }
+        }
+        head << text_records;
+    }
     head << "%%EndSetup\n";
 
     out.records = head.str() + _body.str() +
@@ -1548,9 +1720,23 @@ WrittenRecords Writer::write()
 
 } // namespace
 
-WrittenRecords write_records(SPDocument *document, RecordsVersion version)
+WrittenRecords write_records(SPDocument *document, RecordsVersion version, ExportReport *report)
 {
-    return Writer(document, version).write();
+    // Modern stories handle their pens below. Keep the guard for shapes,
+    // legacy output and the shortcuts for clips and patterns.
+    WrittenRecords blocked;
+    auto check = [&](auto &&self, SPObject const &node) -> void {
+        if (node.getAttribute(EVEN_STROKE) && shows_even_stroke(node) &&
+            !(version == RecordsVersion::Modern && is<SPText>(&node))) {
+            auto name = node.getId() ? node.getId() : "(unnamed)";
+            blocked.refused.emplace_back(std::string(name) +
+                ": even strokes on stretched or skewed objects. Convert to paths first.");
+        }
+        for (auto const &child : node.children) self(self, child);
+    };
+    check(check, *document->getRoot());
+    if (!blocked.refused.empty()) return blocked;
+    return Writer(document, version, report).write();
 }
 
 } // namespace Inkscape::Extension::Internal::AiNative

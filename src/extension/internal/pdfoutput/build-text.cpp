@@ -19,6 +19,10 @@
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/font-instance.h"
 #include "style.h"
+#include "object/sp-gradient.h"
+#include "object/sp-string.h"
+#include "object/even-stroke.h"
+#include "object/sp-item.h"
 #include "style-text.h"
 #include "util-string/string-convert.h"
 
@@ -62,6 +66,7 @@ bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPSt
             last_font = key;
         }
     } else {
+        _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
         return false;
     }
     if (style->letter_spacing.set && style->letter_spacing.computed != last_letter_spacing) {
@@ -128,6 +133,51 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
             _tx.cmd_gs(gsid);
         }
     }
+}
+
+// Even an ordinary operation explicitly selects both flags off. A text
+// object can be drawn inside a form whose caller controls the initial gs.
+void TextContext::set_operation(SPObject const *source, SPStyle const *style, SPStyle const *context_style,
+                                bool stroke, bool scoped, bool path)
+{
+    if (_soft_mask) return;
+    auto found = _doc._text_inks.find(source);
+    auto ink = found == _doc._text_inks.end() ? nullptr : &found->second;
+    auto mode = ink ? ink->mode : 1;
+    auto flags = [&](bool active) {
+        auto state = _doc.overprint_state(active, mode);
+        if (path) _ctx.cmd_gs(state);
+        else _tx.cmd_gs(state);
+    };
+    if (!scoped) {
+        flags(false);
+        return;
+    }
+    auto chosen = ink ? (stroke ? &ink->stroke : &ink->fill) : nullptr;
+    bool active = chosen && chosen->has_value();
+    auto select = [&](capypdf::Color &colour) {
+        if (path) _ctx.set_stroke(colour);
+        else if (stroke) _tx.set_stroke(colour);
+        else _tx.set_nonstroke(colour);
+    };
+    if (active && (*chosen)->source == Ink::SourceSpace::DeviceCMYK) {
+        auto const &c = (*chosen)->process;
+        capypdf::Color colour;
+        colour.set_cmyk(c[0], c[1], c[2], c[3]);
+        select(colour);
+    } else {
+        SPIPaint const &p = stroke ? static_cast<SPIPaint const &>(style->stroke) : style->fill;
+        if (auto colour = _doc.get_paint(p, context_style, {})) select(*colour);
+        if (active && (*chosen)->source == Ink::SourceSpace::Separation) {
+            auto swatch = cast<SPGradient>(p.href->getObject());
+            auto plate = _doc._plates.find(swatch->getAttribute("proof:ink"));
+            if (plate == _doc._plates.end() || !plate->second.second) {
+                active = false;
+                _doc.report.add(ink->label, _("The ink could not be separated. Its preview colour was used without overprint."), Severity::Warning);
+            }
+        }
+    }
+    flags(active);
 }
 
 void TextContext::set_text_mode(CapyPDF_Text_Mode mode)
@@ -235,12 +285,11 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
     auto &input_stream = layout.input_stream();
     for (Layout::Span const &span : layout.spans()) {
         auto text_source = static_cast<Layout::InputStreamTextSource const *>(input_stream[span.in_input_stream_item]);
-        if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden ||
-            !span.font) {
+        if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden) {
             continue;
         }
-        if (!tx.set_text_style(span.font, text_source->style)) {
-            std::cerr << "Can't clip to text, no font available\n";
+        if (!span.font || !tx.set_text_style(span.font, text_source->style)) {
+            _doc.report.error(_doc.current_object, _("Could not load font for text clipping."));
             continue;
         }
         tx.render_text(layout, span);
@@ -248,7 +297,7 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
     try {
         tx.finalize();
     } catch (std::exception const &err) {
-        std::cerr << "Can't output text block:" << err.what() << "\n";
+        _doc.report.error(_doc.current_object, std::string(_("Text export failed: ")) + err.what());
     }
 }
 
@@ -257,7 +306,7 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
  *
  * @arg layout - The Inkscape Text::Layout (libnrtype) to add to the PDF.
  */
-void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *context_style)
+void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *context_style, SPItem const &item)
 {
     using Inkscape::Text::Layout;
 
@@ -265,56 +314,135 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         return;
     }
 
+    // A stretched Tm with Tr 1 gives different pens in Ghostscript and
+    // Poppler. Keep real text only for fills. Stroke the font curves as
+    // one compound path per run so overlaps receive the alpha just once.
+    bool const split = shows_even_stroke(item);
+    auto pen = split ? pen_space(item) : Geom::identity();
+    auto box = split ? item.geometricBounds() : Geom::OptRect{};
     auto tx = TextContext(_doc, _ctx, _soft_mask);
 
     // Copy the paint style memory as the entire text block has a continuous style which does
     // inherit from what was set just before this call, but may also modify styles in a linear fashion.
     StyleMemory text_paint_memory = _doc.paint_memory();
 
-    auto &input_stream = layout.input_stream();
-    for (Layout::Span const &span : layout.spans()) {
-        auto text_source = static_cast<Layout::InputStreamTextSource const *>(input_stream[span.in_input_stream_item]);
+    auto const &input = layout.input_stream();
+    auto const &spans = layout.spans();
+    // A gs can change between two otherwise identical spans. Do not inherit
+    // the preceding operation's flags, or its forced device coordinates.
+    bool const scoped = !_soft_mask && std::any_of(input.begin(), input.end(), [&](auto entry) {
+        auto match = _doc._text_inks.find(entry->source);
+        return match != _doc._text_inks.end() && (match->second.fill || match->second.stroke);
+    });
+    auto paint = [&](Layout::Span const &span, int pass) {
+        auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item]);
+        if (!src || span.line(&layout).hidden) return;
 
-        if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden ||
-            !span.font) {
-            // Hidden spans correspond to text overlfow.
-            continue;
+        auto style = src->style;
+        auto layers = get_paint_layers(style, context_style);
+        if (pass >= 0) {
+            auto const &order = style->paint_order.get_layers();
+            bool const reverse = std::ranges::find(order, SP_CSS_PAINT_ORDER_STROKE) <
+                                 std::ranges::find(order, SP_CSS_PAINT_ORDER_FILL);
+            auto wanted = (pass == 1) != reverse ? PAINT_STROKE : PAINT_FILL;
+            if (std::find(layers.begin(), layers.end(), wanted) == layers.end()) return;
+            layers = {wanted};
         }
-
-        // This non-scoped memory means the PDF lacks style scope within the Text Block.
-        auto style = text_source->style;
-        auto style_map = text_paint_memory.get_changes_and_remember(style);
-        tx.set_paint_style(style_map, style, context_style);
-
-        if (!tx.set_text_style(span.font, style)) {
-            std::cerr << "Can't export text, no font available\n";
-            continue;
+        auto style_map = split ? _doc.paint_memory().get_changes(style)
+                               : text_paint_memory.get_changes_and_remember(style);
+        if (split) {
+            style_map.erase(SPAttr::STROKE_DASHARRAY);
+            style_map.erase(SPAttr::STROKE_MITERLIMIT);
         }
-
-        for (auto layer : get_paint_layers(style, context_style)) {
-            switch (layer) {
-                case PAINT_FILLSTROKE:
-                    tx.set_text_mode(CAPY_TEXT_FILL_STROKE);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_FILL:
-                    tx.set_text_mode(CAPY_TEXT_FILL);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_STROKE:
-                    tx.set_text_mode(CAPY_TEXT_STROKE);
-                    tx.render_text(layout, span);
-                    break;
-                case PAINT_MARKERS:
-                    break; // NOT ALLOWED
+        if (scoped) {
+            // set_operation selects the actual colour, including the reset
+            // from a direct CMYK operation to ordinary colour management.
+            style_map.erase(SPAttr::FILL);
+            style_map.erase(SPAttr::STROKE);
+        }
+        if (!split) tx.set_paint_style(style_map, style, context_style);
+        if (!span.font || (!split && !tx.set_text_style(span.font, style))) {
+            _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
+            return;
+        }
+        if (src->source && !_doc._text_inks.contains(src->source)) {
+            auto carrier = is<SPString>(src->source) ? src->source->parent : src->source;
+            auto flags = Ink::PaintResolver::instance_overprint(*carrier);
+            if (flags.fill || flags.stroke) {
+                _doc.report.add(_doc.current_object + " “" + Glib::ustring(src->text_begin, src->text_end).raw() + "”",
+                                _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);
             }
         }
+        for (auto layer : layers) {
+            if (layer == PAINT_MARKERS) continue;
+            bool const stroke = layer == PAINT_STROKE;
+            if (split) {
+                save_state();
+                set_paint_style(style_map, style, context_style, box);
+                if (!_soft_mask) {
+                    if (auto gs = _doc.get_shape_graphics_state(style)) _ctx.cmd_gs(*gs);
+                }
+                if (stroke) {
+                    tx.set_operation(src->source, style, context_style, true, scoped, true);
+                    auto dashes = style->stroke_dasharray.get_computed();
+                    if (!dashes.empty()) _ctx.cmd_d(dashes.data(), dashes.size(), style->stroke_dashoffset.computed);
+                    _ctx.cmd_M(style->stroke_miterlimit.value);
+                    auto frame = style->vector_effect.stroke || style->stroke_extensions.hairline
+                               ? Geom::identity() : pen;
+                    Geom::PathVector letters;
+                    for (auto const &glyph : layout.glyphs()) {
+                        if (glyph.hidden || &glyph.span(&layout) != &span) continue;
+                        auto chars = glyph.characters(&layout);
+                        if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
+                        if (auto path = span.font->PathVector(glyph.glyph)) {
+                            for (auto const &part : *path * (glyph.transform(layout) * frame)) {
+                                if (!part.empty()) letters.push_back(part);
+                            }
+                        } else {
+                            _doc.report.error(_doc.current_object, _("Could not get a letter outline for the even stroke."));
+                        }
+                    }
+                    // A run of only spaces has nothing to stroke.
+                    if (!letters.empty()) {
+                        if (!frame.isIdentity()) transform(frame.inverse());
+                        set_shape_pathvector(letters);
+                        _ctx.cmd_S();
+                    }
+                } else {
+                    TextContext fill(_doc, _ctx, _soft_mask);
+                    if (fill.set_text_style(span.font, style)) {
+                        fill.set_operation(src->source, style, context_style, false, scoped);
+                        fill.render_text(layout, span);
+                        fill.finalize();
+                    }
+                }
+                restore_state();
+                continue;
+            }
+            tx.set_operation(src->source, style, context_style, stroke, scoped);
+            tx.set_text_mode(stroke ? CAPY_TEXT_STROKE : CAPY_TEXT_FILL);
+            tx.render_text(layout, span);
+        }
+    };
+
+    // Measured Illustrator order within a line. Keep unflagged layouts on
+    // their original path. An explicit stroke-first reverses the two passes.
+    for (std::size_t first = 0; first < spans.size();) {
+        auto end = first + 1;
+        while (end < spans.size() && &spans[end].line(&layout) == &spans[first].line(&layout)) ++end;
+        for (auto i = first; i < end; ++i) paint(spans[i], scoped ? 0 : -1);
+        if (scoped) {
+            for (auto i = first; i < end; ++i) paint(spans[i], 1);
+        }
+        first = end;
     }
 
-    try {
-        tx.finalize();
-    } catch (std::exception const &err) {
-        std::cerr << "Can't output text block:" << err.what() << "\n";
+    if (!split) {
+        try {
+            tx.finalize();
+        } catch (std::exception const &err) {
+            _doc.report.error(_doc.current_object, std::string(_("Text export failed: ")) + err.what());
+        }
     }
 }
 

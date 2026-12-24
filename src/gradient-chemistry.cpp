@@ -494,8 +494,10 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
         // calculate the bbox of the item
         item->document->ensureUpToDate();
         Geom::Affine bbox2user;
-        Geom::OptRect bbox = item->visualBounds(); // we need "true" bbox without item_i2d_affine
-        if ( bbox ) {
+        // DrawingItem uses the geometric box. Including the pen here would
+        // move both ends of the gradient when the drag is committed.
+        auto bbox = item->geometricBounds();
+        if (bbox && bbox->width() > 0 && bbox->height() > 0) {
             bbox2user = Geom::Affine(bbox->dimensions()[Geom::X], 0,
                                    0, bbox->dimensions()[Geom::Y],
                                    bbox->min()[Geom::X], bbox->min()[Geom::Y]);
@@ -527,13 +529,12 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
         skew[4] = 0;
         skew[5] = 0;
 
-        // apply skew to the gradient
-        gr->gradientTransform = skew;
-        gr->setAttributeOrRemoveIfEmpty("gradientTransform", sp_svg_transform_write(gr->gradientTransform));
-
         // Matrix to convert points to userspace coords; postmultiply by inverse of skew so
         // as to cancel it out when it's applied to the gradient during rendering
         Geom::Affine point_convert = bbox2user * skew.inverse();
+        // Keep any previous rotation, shift or stretch in the new basis.
+        gr->gradientTransform = point_convert.inverse() * gr->gradientTransform * bbox2user;
+        gr->setAttributeOrRemoveIfEmpty("gradientTransform", sp_svg_transform_write(gr->gradientTransform));
 
         if (is<SPLinearGradient>(gr)) {
             auto lg = cast<SPLinearGradient>(gr);
@@ -559,6 +560,7 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
             Geom::Point c_b = Geom::Point(rg->cx.computed, rg->cy.computed);
             Geom::Point f_b = Geom::Point(rg->fx.computed, rg->fy.computed);
             double r_b = rg->r.computed;
+            double fr_b = rg->fr.computed;
 
             // converted points in userspace coords
             Geom::Point c_u = c_b * point_convert;
@@ -570,6 +572,7 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
             repr->setAttributeSvgDouble("fx", f_u[Geom::X]);
             repr->setAttributeSvgDouble("fy", f_u[Geom::Y]);
             repr->setAttributeSvgDouble("r", r_u);
+            if (fr_b != 0) repr->setAttributeSvgDouble("fr", fr_b * point_convert.descrim());
 
             // set the gradientUnits
             repr->setAttribute("gradientUnits", "userSpaceOnUse");

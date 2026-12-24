@@ -11,15 +11,24 @@
  */
 
 #include "bad-uri-exception.h"
+#include <set>
+#include "colors/color.h"
+#include "colors/document-colors.h"
+#include "colors/spaces/base.h"
 #include "build-drawing.h"
 #include "build-page.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-item.h"
 #include "display/tiff-pixels.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
 #include "object/sp-image.h"
+#include "object/sp-gradient.h"
+#include "object/sp-mask.h"
+#include "object/sp-pattern.h"
+#include "object/sp-use.h"
 #include "object/sp-root.h"
 #include "object/uri.h"
 #include "page-manager.h"
@@ -27,6 +36,7 @@
 #include "svg/svg.h"
 #include "util/units.h"
 #include "util/uri.h"
+#include "util/scope_exit.h"
 #include "xml/href-attribute-helper.h"
 #include "xml/repr.h"
 
@@ -55,9 +65,20 @@ static CapyPDF_Image_Interpolation get_interpolation(SPImageRendering rendering)
  */
 void DrawContext::paint_raster(SPImage const *image)
 {
+    if (image->linkMissing() && !export_test_failure("picture", get_id(image))) {
+        _doc.report.missing_link(get_id(image), image->linkedFile(), _doc.missing_link_action);
+        // The existing PDF route omits absent links, including those with a canvas preview.
+        // Ignoring a link must never hide an independently stale retained-samples error.
+        if (image->getRepr()->attribute("proof:samples")) {
+            auto const kept = RetainedSamples::read(image->getRepr()->attribute("proof:samples"),
+                image->getRepr()->attribute("proof:samples-for"), {}, 0, 0);
+            _doc.report.error(get_id(image), kept.reason());
+        }
+        return;
+    }
     auto image_box = image->bbox(Geom::identity(), SPItem::GEOMETRIC_BBOX);
     if (!image_box) {
-        g_warning("Couldn't get the size of image, ignoring in PDF output.");
+        _doc.report.error(get_id(image), _("Could not determine picture size."));
         return;
     }
 
@@ -66,18 +87,29 @@ void DrawContext::paint_raster(SPImage const *image)
     // TODO: props.set_conversion_intent(...)
 
     // If pixbuf is requested AFTER getURI it will sometimes return zero. This is a bug.
+    if (!image->pixbuf) {
+        _doc.report.error(get_id(image), _("Could not read picture."));
+        return;
+    }
     auto img_width = image->pixbuf->width();
     auto img_height = image->pixbuf->height();
 
     auto href = Inkscape::getHrefAttribute(*image->getRepr()).second;
     auto [base64, base64_type] = extract_uri_data(href);
+    std::string picture_error = _("Could not read picture.");
     std::optional<CapyPDF_ImageId> raster_id;
     std::unique_ptr<SPDocument> svg;
     std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> placed;
 
     gsize decoded_len = 0;
     const char *decoded = nullptr;
+    auto free_decoded = scope_exit([&] { g_free(const_cast<char *>(decoded)); });
 
+    if (export_test_failure("picture", get_id(image))) {
+        try { _doc.get_image("PROOF-test-unreadable-picture", props); }
+        catch (std::exception const &) { _doc.report.error(get_id(image), _("Could not read picture.")); }
+        return;
+    }
     if (base64_type == Base64Data::NONE) {
         // We don't use Inkscape::URI for base64 because if it's memory limits
         try {
@@ -91,12 +123,24 @@ void DrawContext::paint_raster(SPImage const *image)
             } else {
                 // This is cached against the doc cache as the same filename might
                 // be loaded multiple times in the same document.
-                raster_id = _doc.get_image(uri.toNativeFilename(), props);
+                if (image->getRepr()->attribute("proof:samples")) {
+                    // One snapshot supplies both the identity check and the fallback PDF image.
+                    gchar *bytes = nullptr;
+                    if (!g_file_get_contents(uri.toNativeFilename().c_str(), &bytes, &decoded_len, nullptr)) {
+                        throw std::runtime_error("Could not read picture bytes.");
+                    }
+                    decoded = bytes;
+                    base64_type = Base64Data::RASTER;
+                } else {
+                    raster_id = _doc.get_image(uri.toNativeFilename(), props);
+                }
             }
         } catch (Inkscape::BadURIException const &e) {
-            g_warning("Couldn't read image: %s", e.what());
+            picture_error = std::string(_("Could not read picture: ")) + e.what();
+            _doc.report.error(get_id(image), picture_error);
         } catch (std::exception const &e) {
-            g_warning("Could not add image file to PDF: %s", e.what());
+            picture_error = std::string(_("Could not export picture: ")) + e.what();
+            _doc.report.error(get_id(image), picture_error);
         }
     } else {
         decoded = (char *)g_base64_decode(base64, &decoded_len);
@@ -104,22 +148,19 @@ void DrawContext::paint_raster(SPImage const *image)
 
     // PROOF: an Illustrator picture of CMYK or grey keeps its samples apart from the RGB it
     // shows with (proof:samples, a TIFF); they go to print, while the picture is still theirs.
-    if (auto const *samples = image->getRepr()->attribute("proof:samples")) {
-        auto [samples_base64, samples_type] = extract_uri_data(samples);
-        if (samples_type == Base64Data::RASTER) {
-            gsize len = 0;
-            auto *bytes = reinterpret_cast<char *>(g_base64_decode(samples_base64, &len));
-            std::string_view const tiff(bytes, len);
-            if (auto pixels = read_tiff(tiff); pixels && int(pixels->width) == img_width &&
-                                               int(pixels->height) == img_height) {
-                try {
-                    raster_id = _doc.add_own_pixels(tiff, props, true);
-                } catch (std::exception const &e) {
-                    g_warning("Could not add image samples to PDF: %s", e.what());
-                }
-            }
-            g_free(bytes);
+    auto const kept = RetainedSamples::read(image->getRepr()->attribute("proof:samples"),
+        image->getRepr()->attribute("proof:samples-for"),
+        decoded ? std::string_view(decoded, decoded_len) : std::string_view{}, img_width, img_height);
+    if (kept.state == RetainedSamples::State::Valid) {
+        try {
+            auto const id = _doc.add_own_pixels(kept.tiff, props, true);
+            if (id) raster_id = id;
+            else _doc.report.error(get_id(image), _("Retained samples are unreadable."));
+        } catch (std::exception const &) {
+            _doc.report.error(get_id(image), _("Retained samples are unreadable."));
         }
+    } else if (kept.state != RetainedSamples::State::Absent) {
+        _doc.report.error(get_id(image), kept.reason());
     }
 
     if (decoded && base64_type == Base64Data::RASTER && !raster_id) {
@@ -128,10 +169,11 @@ void DrawContext::paint_raster(SPImage const *image)
             if (!raster_id) {
                 // Note this memory image is not cached.
                 auto image = _doc._gen.load_image_from_memory(decoded, decoded_len);
-                raster_id = _doc._gen.add_image(image, props);
+                raster_id = _doc.add_picture(std::move(image), props);
             }
         } catch (std::exception &e) {
-            g_warning("Could not add image file to PDF: %s", e.what());
+            picture_error = std::string(_("Could not export picture: ")) + e.what();
+            _doc.report.error(get_id(image), picture_error);
         }
     }
 
@@ -157,7 +199,7 @@ void DrawContext::paint_raster(SPImage const *image)
             Geom::Affine(outside_box->width(), 0, 0, outside_box->height(), outside_box->left(), outside_box->bottom());
 
         if (auto drawing_id = _doc.item_to_transparency_group(svg->getRoot())) {
-            _ctx.cmd_q();
+            save_state();
             // Clip to the outside box, because svg's can run over their defined edges.
             set_clip_rectangle(outside_box);
 
@@ -165,9 +207,9 @@ void DrawContext::paint_raster(SPImage const *image)
             transform(inside.inverse() * outside);
 
             _ctx.cmd_Do(*drawing_id);
-            _ctx.cmd_Q();
+            restore_state();
         } else {
-            g_warning("Unable to paint embedded SVG image into PDF.");
+            _doc.report.error(get_id(image), _("Could not export embedded SVG picture."));
         }
     } else if (placed) {
         // The page's crop box (PDF units, y up) onto where the picture goes, as a picture's
@@ -175,12 +217,13 @@ void DrawContext::paint_raster(SPImage const *image)
         auto const &[group, crop] = *placed;
         auto const paint_box = image->get_paintbox(crop.width(), crop.height(), image_box);
         double const sx = paint_box->width() / crop.width(), sy = paint_box->height() / crop.height();
-        _ctx.cmd_q();
+        save_state();
         set_clip_rectangle(image_box);
         transform(Geom::Affine(sx, 0, 0, -sy, paint_box->left() - crop.left() * sx, paint_box->bottom() + crop.top() * sy));
         _ctx.cmd_Do(group);
-        _ctx.cmd_Q();
+        restore_state();
     } else if (raster_id) {
+        _doc.report_picture(*raster_id);
         // Format the width and height into a transformation matrix, the image is a unit square painted
         // from the bottom upwards so must be scaled out and flipped. A slice's paint box
         // can be larger than its viewport: clip before applying the pixel transform, as
@@ -189,16 +232,15 @@ void DrawContext::paint_raster(SPImage const *image)
         auto outside =
             Geom::Affine(paint_box->width(), 0, 0, -paint_box->height(), paint_box->left(), paint_box->bottom());
 
-        _ctx.cmd_q();
+        save_state();
         set_clip_rectangle(image_box);
         transform(outside);
         _ctx.cmd_Do(*raster_id);
-        _ctx.cmd_Q();
+        restore_state();
     } else {
-        g_warning("No image loaded for image tag.");
+        _doc.report.error(get_id(image), picture_error);
     }
 
-    g_free(const_cast<char *>(decoded));
 }
 
 /**
@@ -212,6 +254,36 @@ void DrawContext::paint_raster(SPImage const *image)
 void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &tr, double resolution, bool antialias)
 {
     auto doc = item->document;
+    // Filter rasterization bypasses get_paint(). Audit its paint graph before Cairo converts it.
+    if (Colors::DocumentColors::mode(doc) == Colors::Space::Type::CMYK) {
+        _doc.report.add(get_id(item), _("This effect was rendered as an RGB picture. CMYK ink amounts may change."),
+                        Severity::Warning);
+    }
+    std::set<SPObject const *> seen;
+    auto note = [&](auto const &self, SPObject const *object) -> void {
+        if (!object || !seen.insert(object).second) return;
+        if (auto *gradient = cast<SPGradient>(object)) {
+            _doc.note_gradient(gradient, {}, true);
+            return;
+        }
+        auto const previous = _doc.current_object;
+        auto restore = scope_exit([&] { _doc.current_object = previous; });
+        if (auto *painted = cast<SPItem>(object)) {
+            if (painted->isHidden()) return;
+            _doc.current_object = get_id(painted);
+            SPIPaint const *paints[] = {&painted->style->fill, &painted->style->stroke};
+            for (auto const *paint : paints) {
+                if (paint->isColor() && paint->getColor().getSpace()->getType() == Colors::Space::Type::LAB) {
+                    _doc.report.add(_doc.current_object, _("Lab colour was converted to RGB."), Severity::Warning);
+                } else if (paint->isPaintserver() && paint->href) self(self, paint->href->getObject());
+            }
+            self(self, painted->getMaskObject());
+        }
+        if (auto *use = cast<SPUse>(object)) self(self, use->child);
+        if (auto *pattern = cast<SPPattern>(object)) self(self, pattern->ref.getObject());
+        for (auto const &child : object->children) self(self, &child);
+    };
+    note(note, item);
 
     std::vector<SPItem const *> items = {item};
     auto const bbox = item->visualBounds(item->i2doc_affine(), true, false, true);
@@ -220,6 +292,7 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
 
     auto pb = std::unique_ptr<Pixbuf>{sp_generate_internal_bitmap(doc, *bbox, resolution, items, false, nullptr, 1, aa)};
     if (!pb || pb->height() <= 0) {
+        _doc.report.error(get_id(item), _("Could not render object to a picture."));
         return;
     }
 
@@ -265,10 +338,10 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
     auto props = capypdf::ImagePdfProperties();
 
     auto image_id = _doc.generator().add_image(image, props);
-    _ctx.cmd_q();
+    save_state();
     transform(boxtr * tr);
     _ctx.cmd_Do(image_id);
-    _ctx.cmd_Q();
+    restore_state();
 }
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

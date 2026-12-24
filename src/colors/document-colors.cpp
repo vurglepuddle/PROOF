@@ -15,6 +15,7 @@
 #include "utils.h"
 #include "document.h"
 #include "object/color-profile.h"
+#include "object/sp-image.h"
 #include "object/sp-root.h"
 #include "preferences.h"
 #include "style.h"
@@ -131,7 +132,8 @@ void refresh(SPDocument *document) {
     if (!document || !document->getRoot()) return;
     visit(document->getRoot(), [](SPObject *object) {
         if (object->style) object->style->readFromObject(object);
-        object->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+        object->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG |
+                                     (is<SPImage>(object) ? SP_IMAGE_HREF_MODIFIED_FLAG : 0));
     });
 }
 
@@ -228,17 +230,20 @@ Space::Type inferMode(SPDocument *document) {
     return cmyk ? Space::Type::CMYK : Space::Type::RGB;
 }
 
-bool adopt(SPDocument *document, Space::Type target_mode) {
+bool adopt(SPDocument *document, Space::Type target_mode, std::shared_ptr<CMS::Profile> const &own) {
     if (!document || !document->getRoot() || document->getReprRoot()->attribute(MODE)) return false;
     auto &cms = document->getDocumentCMS();
+    bool const named = own && compatible(*own, target_mode);
     std::string name;
     for (auto cp : cms.getObjects()) {
         auto space = cms.getSpace(cp->getName());
-        if (space && space->hasValidCmsProfile() && space->getComponentType() == target_mode) {
+        if (space && space->hasValidCmsProfile() && space->getComponentType() == target_mode &&
+            (!named || *space->getProfile() == *own)) {
             name = space->getName();
             break;
         }
     }
+    if (name.empty() && named) name = cms.attachProfileToDoc(*own, ColorProfileStorage::HREF_DATA, workingIntent());
     if (name.empty()) {
         if (auto profile = workingProfile(target_mode)) {
             name = cms.attachProfileToDoc(*profile, ColorProfileStorage::HREF_DATA, workingIntent());

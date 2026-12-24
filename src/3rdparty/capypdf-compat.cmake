@@ -62,6 +62,11 @@ proof_capypdf_overlay(document.cpp
     "return PdfVersion::v20;\n}\n\nbool DocumentProperties::use_rdf_metadata()"
     "return pdf_version.value_or(PdfVersion::v20);\n}\n\nbool DocumentProperties::use_rdf_metadata()")
 
+# PDF's nonstroking overprint key is /op. /op2 is ignored by PDF consumers.
+proof_capypdf_overlay(document.cpp
+    [==[fmt.add_token_pair("/op2", *state.op ? "true" : "false");]==]
+    [==[fmt.add_token_pair("/op", *state.op ? "true" : "false");]==])
+
 # Unicode file names on Windows. Names arrive as UTF-8, as GLib gives them; the
 # narrow C runtime and the -A Windows calls read them in the ANSI code page, so
 # a file or folder named in Cyrillic, Hebrew, Chinese, with emoji or with an
@@ -347,3 +352,226 @@ proof_capypdf_overlay(drawcontext.cpp
 proof_capypdf_overlay(pdfwriter.cpp
     [==[        std::format_to(bi, "{} ", (int32_t)(double(horiadvance) * 1000 / face->units_per_EM));]==]
     [==[        std::format_to(bi, "{:.3f} ", double(horiadvance) * 1000 / face->units_per_EM);]==])
+
+# Separation names are UTF-8 byte strings, escaped by bytes2pdfstringliteral.
+foreach(name document.hpp document.cpp generator.hpp)
+    foreach(operation create_separation create_icc_separation)
+        proof_capypdf_overlay(${name}
+            "${operation}(const asciistring &name,"
+            "${operation}(const u8string &name,")
+    endforeach()
+endforeach()
+proof_capypdf_overlay(capi.cpp
+    "auto name = validate_ascii(separation_name, strsize);"
+    "auto name = validate_utf8(separation_name, strsize);")
+# Escape all PDF name delimiters, as well as every non-ASCII UTF-8 byte.
+proof_capypdf_overlay(utils.cpp
+    "c == '#' || c == '(' || c == ')' || c == ' ' || c == '/'"
+    "c == '#' || c == '(' || c == ')' || c == ' ' || c == '/' || c == '<' || c == '>' || c == '[' || c == ']' || c == '%'")
+
+# The C API already creates Lab spaces and sets Lab colours. Text must serialize them too.
+foreach(pair "sarg;CS;SCN" "nsarg;cs;scn")
+    list(GET pair 0 arg)
+    list(GET pair 1 select)
+    list(GET pair 2 paint)
+    if(arg STREQUAL "sarg")
+        set(kind "stroke")
+    else()
+        set(kind "nonstroke")
+    endif()
+    proof_capypdf_overlay(drawcontext.cpp
+        "            } else {\n                printf(\"Given text ${kind} colorspace not supported yet.\\n\");"
+        "            } else if(auto lab = std::get_if<LabColor>(&${arg}.c)) {\n                CHECK_INDEXNESS(lab->id.id, doc->document_objects);\n                used_colorspaces.insert(lab->id.id);\n                cmds.append(std::format(\"/CSpace{} ${select}\\n{:f} {:f} {:f} ${paint}\\n\", lab->id.id, lab->l, lab->a, lab->b));\n            } else {\n                printf(\"Given text ${kind} colorspace not supported yet.\\n\");")
+endforeach()
+
+# DeflatePDFObject supplies the final compressed length; a shading must not supply its own.
+proof_capypdf_overlay(document.cpp
+    [==[rvoe<int32_t> PdfDocument::serialize_shading(const ShadingType4 &shade) {
+    const int shadingtype = 4;
+    ERC(serialized, serialize_shade4(shade));
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);
+    fmt.add_token_pair("/ColorSpace", colorspace_names.at((int)shade.colorspace));
+    fmt.add_token_pair("/BitsPerCoordinate", 32);
+    fmt.add_token_pair("/BitsPerComponent", 16);
+    fmt.add_token_pair("/BitsPerFlag", 8);
+    fmt.add_token_pair("/Length", serialized.length());]==]
+    [==[rvoe<int32_t> PdfDocument::serialize_shading(const ShadingType4 &shade) {
+    const int shadingtype = 4;
+    ERC(serialized, serialize_shade4(shade));
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);
+    fmt.add_token_pair("/ColorSpace", colorspace_names.at((int)shade.colorspace));
+    fmt.add_token_pair("/BitsPerCoordinate", 32);
+    fmt.add_token_pair("/BitsPerComponent", 16);
+    fmt.add_token_pair("/BitsPerFlag", 8);]==])
+proof_capypdf_overlay(document.cpp
+    [==[rvoe<int32_t> PdfDocument::serialize_shading(const ShadingType6 &shade) {
+    const int shadingtype = 6;
+    ERC(serialized, serialize_shade6(shade));
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);
+    fmt.add_token_pair("/ColorSpace", colorspace_names.at((int)shade.colorspace));
+    fmt.add_token_pair("/BitsPerCoordinate", 32);
+    fmt.add_token_pair("/BitsPerComponent", 16);
+    fmt.add_token_pair("/BitsPerFlag", 8);
+    fmt.add_token_pair("/Length", serialized.length());]==]
+    [==[rvoe<int32_t> PdfDocument::serialize_shading(const ShadingType6 &shade) {
+    const int shadingtype = 6;
+    ERC(serialized, serialize_shade6(shade));
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);
+    fmt.add_token_pair("/ColorSpace", colorspace_names.at((int)shade.colorspace));
+    fmt.add_token_pair("/BitsPerCoordinate", 32);
+    fmt.add_token_pair("/BitsPerComponent", 16);
+    fmt.add_token_pair("/BitsPerFlag", 8);]==])
+
+# The raw builder has no ICC setter. Keep this bridge beside its private C API definition.
+proof_capypdf_overlay(capi.cpp
+    [==[struct RasterImageBuilder : public _capyPDF_RasterImageBuilder {
+    RawPixelImage i;
+};]==]
+    [==[struct RasterImageBuilder : public _capyPDF_RasterImageBuilder {
+    RawPixelImage i;
+};
+namespace capypdf::proof {
+void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view profile) {
+    auto &image = static_cast<::RasterImageBuilder *>(builder)->i;
+    auto const *bytes = reinterpret_cast<std::byte const *>(profile.data());
+    image.icc_profile.assign(bytes, bytes + profile.size());
+}
+}]==])
+
+# A tagged PNG palette is RGB, even when it has only two entries. Do not reduce it to
+# untagged monochrome (or discard its transparency); expand its already unpacked indices.
+proof_capypdf_overlay(imagefileops.cpp
+    [==[        if(palette_size == 2) {]==]
+    [==[        if(!image.icc_profile.empty()) {
+            image.md.cs = CAPY_IMAGE_CS_RGB;
+            image.md.pixel_depth = 8;
+            if(trns_rc == PNG_INFO_tRNS) image.md.alpha_depth = 8;
+            auto rows = png_get_rows(png_ptr, info_ptr);
+            for(uint32_t y = 0; y < image.md.h; ++y) {
+                for(uint32_t x = 0; x < image.md.w; ++x) {
+                    auto index = rows[y][x];
+                    if(index >= pspan.size()) RETERR(UnsupportedFormat);
+                    auto color = pspan[index];
+                    image.pixels.insert(image.pixels.end(),
+                        {std::byte(color.red), std::byte(color.green), std::byte(color.blue)});
+                    if(trns_rc == PNG_INFO_tRNS)
+                        image.alpha.push_back(std::byte(index < num_trans ? trans[index] : 255));
+                }
+            }
+            return RasterImage(std::move(image));
+        }
+        if(palette_size == 2) {]==])
+
+# Preserve the compressed codestream. Only Adobe CMYK and YCCK are inverted.
+proof_capypdf_overlay(imagefileops.cpp
+    [==[        im.decode = std::vector<double>{1, 0, 1, 0, 1, 0, 1, 0};
+        break;
+    case JCS_YCCK:]==]
+    [==[        if(cinfo.saw_Adobe_marker)
+            im.decode = std::vector<double>{1, 0, 1, 0, 1, 0, 1, 0};
+        break;
+    case JCS_YCCK:]==])
+proof_capypdf_overlay(capi.cpp
+    [==[struct _capyPDF_RasterImage {
+    RasterImage ri;
+};]==]
+    [==[struct _capyPDF_RasterImage {
+    RasterImage ri;
+};
+namespace capypdf::proof {
+std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear) {
+    auto *jpg = std::get_if<jpg_image>(&image->ri);
+    auto *raw = std::get_if<RawPixelImage>(&image->ri);
+    if((jpg && jpg->cs != CAPY_DEVICE_CS_CMYK) || (raw && raw->md.cs != CAPY_IMAGE_CS_CMYK)) return {};
+    auto &bytes = jpg ? jpg->icc_profile : raw->icc_profile;
+    if(clear) bytes.clear();
+    if(bytes.empty()) return {};
+    return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+}
+}]==])
+
+# Shadings still encode four CMYK components. Allow an ICC reference for those
+# components, scoped to the actual shading rather than the next generator call.
+proof_capypdf_overlay(capi.cpp
+    [==[struct _capyPDF_Shading {
+    PdfShading sh;
+};]==]
+    [==[struct _capyPDF_Shading {
+    PdfShading sh;
+    std::optional<CapyPDF_IccColorSpaceId> profile{};
+};
+namespace capypdf::proof {
+void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile) {
+    shading->profile = profile;
+}
+}]==])
+proof_capypdf_overlay(capi.cpp "g->add_shading(shade->sh)" "g->add_shading(shade->sh, shade->profile)")
+set(icc_arg "std::optional<CapyPDF_IccColorSpaceId> profile")
+proof_capypdf_overlay(generator.hpp
+    "add_shading(const PdfShading &shade) { return pdoc.add_shading(shade); }"
+    "add_shading(const PdfShading &shade, ${icc_arg}) { return pdoc.add_shading(shade, profile); }")
+proof_capypdf_overlay(document.hpp "add_shading(PdfShading sh);" "add_shading(PdfShading sh, ${icc_arg});")
+proof_capypdf_overlay(document.cpp "add_shading(PdfShading sh) {" "add_shading(PdfShading sh, ${icc_arg}) {")
+proof_capypdf_overlay(document.cpp "serialize_shading(sh));" "serialize_shading(sh, profile));")
+foreach(type PdfShading ShadingType2 ShadingType3 ShadingType6)
+    foreach(file document.hpp document.cpp)
+        proof_capypdf_overlay(${file} "serialize_shading(const ${type} &shade)"
+                                    "serialize_shading(const ${type} &shade, ${icc_arg})")
+    endforeach()
+endforeach()
+foreach(n 2 3 6)
+    proof_capypdf_overlay(document.cpp "serialize_shading(*sh${n});" "serialize_shading(*sh${n}, profile);")
+    set(prefix "    const int shadingtype = ${n};")
+    if(n EQUAL 6)
+        string(APPEND prefix "\n    ERC(serialized, serialize_shade6(shade));")
+    endif()
+    string(APPEND prefix [==[
+
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);]==])
+    proof_capypdf_overlay(document.cpp
+        "${prefix}\n    fmt.add_token_pair(\"/ColorSpace\", colorspace_names.at((int)shade.colorspace));"
+        "${prefix}\n    fmt.add_token(\"/ColorSpace\");\n    if(profile) fmt.add_object_ref(get(*profile).object_num);\n    else fmt.add_token(colorspace_names.at((int)shade.colorspace));")
+endforeach()
+
+# An ordinary print intent is catalog metadata. Do not change the generator's
+# colour converter, device profiles, PDF version or conformance subtype.
+proof_capypdf_overlay(generator.hpp
+    [==[        return pdoc.add_icc_profile(bytes, num_channels);
+    }]==]
+    [==[        return pdoc.add_icc_profile(bytes, num_channels);
+    }
+    void set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description) {
+        pdoc.set_press_intent(id, description);
+    }]==])
+proof_capypdf_overlay(document.hpp
+    "    rvoe<CapyPDF_IccColorSpaceId> load_icc_file(const char *fname);"
+    [==[    rvoe<CapyPDF_IccColorSpaceId> load_icc_file(const char *fname);
+    void set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description);]==])
+proof_capypdf_overlay(document.cpp
+    "void PdfDocument::create_output_intent() {"
+    [==[void PdfDocument::set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description) {
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/Type", "/OutputIntent");
+    fmt.add_token_pair("/S", "/GTS_PDFX");
+    // The document stores no registry key. A profile description is not one.
+    fmt.add_token_pair("/OutputConditionIdentifier", "(Custom)");
+    fmt.add_token_pair("/OutputCondition", utf8_to_pdfutf16be(description));
+    fmt.add_token_pair("/Info", utf8_to_pdfutf16be(description));
+    fmt.add_token("/DestOutputProfile");
+    fmt.add_object_ref(get(id).stream_num);
+    fmt.end_dict();
+    output_intent_object = add_object(FullPDFObject{fmt.steal(), {}});
+}
+
+void PdfDocument::create_output_intent() {]==])

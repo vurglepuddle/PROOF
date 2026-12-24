@@ -127,6 +127,7 @@ public:
 
     // Path adding
     bool shouldMergePath(bool is_fill, const std::string &path);
+    int _last_path_mode = 0; // Remember the first operation without tagging ordinary paths.
     bool mergePath(GfxState *state, bool is_fill, const std::string &path, bool even_odd = false);
     void addPath(GfxState *state, bool fill, bool stroke, bool even_odd=false);
     void addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr);
@@ -190,7 +191,10 @@ public:
     void beginMarkedContent(const char *name = nullptr, const char *group = nullptr);
     void endMarkedContent();
 
-    void addColorProfile(unsigned char *profBuf, int length);
+    // The profile the PDF names for all its untagged colours of that kind.
+    void setColorProfile(std::shared_ptr<Colors::CMS::Profile> profile) { _icc_profile = std::move(profile); }
+    // Whether a picture with CMYK or ink channels went through. Its pixels arrive as RGB.
+    bool sawCmykPicture() const { return _cmyk_picture; }
 
     void setEmbedImages(bool embed_images) { _embed_images = embed_images; }
     void setConvertColors(bool convert_colors) { _convert_colors = convert_colors; }
@@ -313,6 +317,9 @@ private:
     std::map<std::string, std::pair<std::string, bool>> _ocgs;
 
     std::shared_ptr<Colors::CMS::Profile> _icc_profile;
+    std::map<std::pair<int, int>, std::shared_ptr<Colors::CMS::Profile>> _object_profiles;
+    std::shared_ptr<Colors::CMS::Profile> _objectProfile(GfxICCBasedColorSpace &space);
+    bool _cmyk_picture = false;
 
     ClipHistoryEntry *_clip_history; // clip path stack
     Inkscape::XML::Node *_clip_text = nullptr;

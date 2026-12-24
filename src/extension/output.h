@@ -15,6 +15,7 @@
 #define INKSCAPE_EXTENSION_OUTPUT_H__
 
 #include "extension.h"
+#include "export-report.h"
 class SPDocument;
 
 namespace Inkscape {
@@ -31,6 +32,10 @@ class Output : public Extension {
     bool   exported = false;     /**< Is the extension available in the export dialog */
 
 public:
+    MissingLinkAction missing_link_action = MissingLinkAction::RequirePresent;
+    bool needs_picture_bytes() const;
+    ExportReport export_report; ///< Findings from the most recent save, including a refused save.
+
     class save_failed {};        /**< Generic failure for an undescribed reason */
     class save_cancelled {};     /**< Saving was cancelled */
     class no_extension_found {}; /**< Failed because we couldn't find an extension to match the filename */
@@ -49,9 +54,10 @@ public:
     bool prefs() override;
     bool prefs(bool settings);
 
+    // CLI policy defaults to Ignore; GUI save/export callers pass their explicit dialog decision.
     void         save (SPDocument *doc,
                        gchar const *filename,
-                       bool detachbase = false);
+                       bool detachbase = false, MissingLinkAction links = MissingLinkAction::Ignore);
     void         export_raster (const SPDocument *doc,
                                 std::string png_filename,
                                 gchar const *filename,

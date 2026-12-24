@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "window.h"
+#include "desktop.h"
+#include "document.h"
+#include "extension/extension.h"
+#include "inkscape-window.h"
+#include "object/sp-root.h"
+#include "preferences.h"
+#include "selection.h"
+#include "util/units.h"
+#include "ui/dialog-run.h"
+
+#include <glibmm/convert.h>
+#include <glibmm/main.h>
+#include <glib/gstdio.h>
+#include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/filedialog.h>
+#include <gtkmm/messagedialog.h>
+#include <gtkmm/textview.h>
+#include <giomm/appinfo.h>
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+namespace {
+void field(Gtk::Box &box, char const *name, Gtk::Widget &control)
+{
+    auto label = Gtk::make_managed<Gtk::Label>(name);
+    label->set_xalign(0);
+    label->set_size_request(64, -1);
+    label->set_mnemonic_widget(control);
+    accessible(control, name);
+    box.append(*label);
+    box.append(control);
+}
+
+auto &windows()
+{
+    static std::map<SPDesktop *, std::shared_ptr<ExportWindow>> instances;
+    return instances;
+}
+}
+
+void show_export_window(SPDesktop &desktop)
+{
+    auto &window = windows()[&desktop];
+    if (!window || !window->get_visible()) {
+        window = std::make_shared<ExportWindow>(*desktop.getDocument(), &desktop);
+        window->signal_hide().connect([key = &desktop, weak = window->weak_from_this()] {
+            // The originating signal can still be executing when the document closes.
+            Glib::signal_idle().connect_once([key, weak] {
+                auto it = windows().find(key);
+                if (it != windows().end() && it->second == weak.lock() && !it->second->get_visible()) {
+                    windows().erase(it);
+                }
+            });
+        });
+    }
+    window->present();
+}
+
+ExportWindow::ExportWindow(SPDocument &doc, SPDesktop *desktop)
+    : _doc(&doc)
+    , _desktop(desktop)
+    , _preferences(desktop != nullptr)
+{
+    auto prefs = Preferences::get();
+    set_title(Glib::ustring::compose(_("Export — %1"), doc.getDocumentName() ? doc.getDocumentName() : _("Untitled")));
+    set_hide_on_close(true);
+    if (_desktop) set_transient_for(*_desktop->getInkscapeWindow());
+    set_default_size(prefs->getInt("/dialogs/export-window/width", 1180),
+                     prefs->getInt("/dialogs/export-window/height", 1000));
+    set_size_request(720, 540);
+    set_theme(*this, prefs->getBool("/theme/darkTheme", false));
+    set_child(_root);
+    _root.append(_outer);
+    _outer.set_child(_halves);
+    _outer.set_policy(Gtk::PolicyType::EXTERNAL, Gtk::PolicyType::AUTOMATIC);
+    _outer.set_vexpand(true);
+    _halves.append(_left);
+    _halves.append(_right);
+    _left.set_hexpand(true);
+    _left.set_margin(20);
+    _right.set_hexpand(false);
+    _right.set_size_request(490, 690);
+    _right.add_css_class("controls");
+    _right.set_margin(0);
+    build_left();
+    build_right();
+    build_footer();
+    restore();
+    connect_document();
+    _updating = false;
+    mode(_mode);
+    property_default_width().signal_changed().connect(sigc::mem_fun(*this, &ExportWindow::resize));
+    auto keys = Gtk::EventControllerKey::create();
+    keys->set_propagation_phase(Gtk::PropagationPhase::BUBBLE);
+    keys->signal_key_pressed().connect(sigc::mem_fun(*this, &ExportWindow::key), false);
+    add_controller(keys);
+    auto shortcut = Gtk::EventControllerKey::create();
+    shortcut->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    shortcut->signal_key_pressed().connect([this](guint val, guint code, Gdk::ModifierType mods) {
+        if (val != GDK_KEY_Return && val != GDK_KEY_KP_Enter) return false;
+        return key(val, code, mods);
+    }, false);
+    add_controller(shortcut);
+    signal_map().connect([this] {
+        resize();
+        set_theme(*this, has_css_class("dark"));
+        if (_preferences) restore_position(*this);
+    });
+    signal_close_request().connect([this] {
+        if (!_busy) return false;
+        cancel();
+        return true;
+    }, false);
+    signal_hide().connect([this] {
+        if (_run) _run->cancel();
+        if (_preferences) remember();
+        _closed = true;
+    });
+}
+
+ExportWindow::~ExportWindow()
+{
+    _advance.disconnect();
+    _grid.focus_note = {};
+    _files.focus_note = {};
+    release_document();
+}
+
+void ExportWindow::resize()
+{
+    int width, height;
+    get_default_size(width, height);
+    // Leave enough room for all five translated choices before stacking.
+    int minimum, natural, a, b;
+    _left.measure(Gtk::Orientation::HORIZONTAL, -1, minimum, natural, a, b);
+    bool narrow = width < std::max(900, minimum + 510);
+    if (narrow != _narrow) {
+        _narrow = narrow;
+        _halves.set_orientation(narrow ? Gtk::Orientation::VERTICAL : Gtk::Orientation::HORIZONTAL);
+        _grid.set_vexpand(!narrow);
+        _grid.set_min_content_height(narrow ? 456 : -1);
+        _empty.set_size_request(-1, narrow ? 456 : -1);
+        _empty.set_vexpand(!narrow);
+    }
+}
+
+void ExportWindow::build_left()
+{
+    _left.append(_tabs);
+    for (auto [choice, title] : std::initializer_list<std::pair<Mode, char const *>>{
+            {Mode::Pages, _("Artboards")}, {Mode::Selection, _("Selection")}, {Mode::Layers, _("Layers")},
+            {Mode::Document, _("Whole drawing")}, {Mode::Custom, _("Custom area")}}) {
+        auto button = Gtk::make_managed<Gtk::ToggleButton>(title);
+        button->add_css_class("tab");
+        if (!_choices.empty()) button->set_group(*_choices.begin()->second);
+        _choices[choice] = button;
+        _tabs.append(*button);
+        button->signal_toggled().connect([this, choice, button] {
+            if (!_updating && button->get_active()) mode(choice);
+        });
+    }
+    _left.append(_tools);
+    _tools.append(_all);
+    _tools.append(_none);
+    _tools.append(_count);
+    _all.signal_clicked().connect([this] {
+        _tiles.all(true);
+        _grid.ticks();
+        update_plan();
+    });
+    _none.signal_clicked().connect([this] {
+        _tiles.all(false);
+        _grid.ticks();
+        update_plan();
+    });
+    _left.append(_options);
+    _options.append(_each);
+    _options.append(_only);
+    _options.append(_selected_only);
+    _selected_only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
+    _each.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
+    _only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
+    _left.append(_custom);
+    unsigned i = 0;
+    for (auto text : {"X", "Y", "W", "H"}) {
+        auto &spin = _coords[i++];
+        spin.set_width_chars(5);
+        spin.set_max_width_chars(6);
+        spin.set_digits(2);
+        spin.set_range(i > 2 ? .01 : -1.e7, 1.e7);
+        spin.set_increments(1, 10);
+        spin.set_enable_undo();
+        _custom.append(*Gtk::make_managed<Gtk::Label>(text));
+        _custom.append(spin);
+        accessible(spin, i == 3 ? _("Width") : i == 4 ? _("Height") : text);
+        spin.signal_value_changed().connect(sigc::mem_fun(*this, &ExportWindow::update_custom));
+    }
+    for (auto unit : {"px", "pt", "mm", "cm", "in", "pc"}) _units.append(unit);
+    _units.set_active(0);
+    _custom.append(_units);
+    accessible(_units, _("Custom area units"));
+    _units.signal_changed().connect([this] {
+        auto unit = _units.get_active_text().raw();
+        _updating = true;
+        for (auto &spin : _coords) spin.set_value(Util::Quantity::convert(spin.get_value(), _unit, unit));
+        _updating = false;
+        _unit = unit;
+        update_custom();
+    });
+    _left.append(_grid);
+    _left.append(_empty);
+    _empty.set_vexpand(true);
+    _grid.tick = [this](unsigned pos, bool range) {
+        _tiles.toggle(pos, range);
+        _grid.ticks();
+        update_plan();
+    };
+    _grid.focus_note = [this](auto name) {
+        if (!_busy) _status.set_text(name.empty() ? _message : name);
+    };
+}
+
+void ExportWindow::build_right()
+{
+    auto append = [&](Gtk::Widget &child) {
+        child.set_margin_start(20);
+        child.set_margin_end(20);
+        _right.append(child);
+    };
+    for (auto label : {&_sizes, &_save}) {
+        label->add_css_class("heading");
+        label->set_xalign(0);
+    }
+    _sizes.set_margin_top(20);
+    append(_sizes);
+    append(_formats);
+    _formats.changed = [this] {
+        if (!_updating) _edited = true;
+        update_plan();
+    };
+    append(_background);
+    auto label = Gtk::make_managed<Gtk::Label>(_("Background behind the art"));
+    label->set_hexpand(true);
+    label->set_xalign(0);
+    _background.append(*label);
+    for (auto text : {_("Transparent"), _("White"), _("Black"), _("A colour")}) _colour.append(text);
+    accessible(_colour, _("Background behind the art"));
+    _background.append(_colour);
+    _background.append(_picker);
+    _picker.set_visible(false);
+    _colour.set_active(0);
+    _colour.signal_changed().connect([this] {
+        _picker.set_visible(_colour.get_active_row_number() == 3);
+        update_plan();
+    });
+    _picker.connectChanged([this](auto const &) { update_plan(); });
+    _save.set_margin_top(10);
+    append(_save);
+    append(_folder_line);
+    field(_folder_line, _("Folder"), _folder);
+    _folder_line.append(_browse);
+    _browse.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::browse));
+    append(_name_line);
+    field(_name_line, _("Name"), _name);
+    _name_line.append(_create);
+    _create.signal_clicked().connect([this] {
+        if (g_mkdir_with_parents(Glib::filename_from_utf8(directory()).c_str(), 0755) == 0) update_plan();
+        else status(_("Could not create the folder. Check its name and permissions."));
+    });
+    for (auto entry : {&_name, &_folder}) {
+        entry->set_hexpand(true);
+        entry->set_enable_undo();
+        entry->set_width_chars(6);
+        entry->signal_changed().connect([this] {
+            if (!_updating) _edited = true;
+            update_plan();
+        });
+    }
+    _folder.signal_changed().connect([this] {
+        _folder.set_tooltip_text(_folder.get_text());
+        if (!_folder.has_focus()) _folder.set_position(-1);
+    });
+    append(_files);
+    _files.focus_note = _grid.focus_note;
+    _files.set_margin_bottom(20);
+}
+
+void ExportWindow::build_footer()
+{
+    _root.append(_footer);
+    _footer.add_css_class("export-footer");
+    _feedback.set_valign(Gtk::Align::CENTER);
+    for (auto button : {&_show_details, &_retry, &_open}) button->set_valign(Gtk::Align::CENTER);
+    _feedback.set_margin_start(20);
+    _feedback.set_hexpand(true);
+    truncate(_status);
+    _feedback.append(_status);
+    _feedback.append(_progress);
+    _progress.set_visible(false);
+    _footer.append(_feedback);
+    _footer.append(_show_details);
+    _footer.append(_retry);
+    _footer.append(_open);
+    _footer.append(_after);
+    _footer.append(_export);
+    _show_details.set_visible(false);
+    _retry.set_visible(false);
+    _open.set_visible(false);
+    _export.add_css_class("primary");
+    _export.set_margin_top(14);
+    _export.set_margin_bottom(14);
+    _export.set_margin_end(20);
+    _show_details.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::details));
+    _retry.signal_clicked().connect([this] { start(true); });
+    _open.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::open_folder));
+    _export.signal_clicked().connect([this] {
+        if (_busy) cancel();
+        else start(false);
+    });
+}
+
+bool ExportWindow::key(guint keyval, guint, Gdk::ModifierType mods)
+{
+    if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Right) {
+        if (auto button = get_focus(); button && button->get_parent() == &_tabs) {
+            auto next = keyval == GDK_KEY_Left ? button->get_prev_sibling() : button->get_next_sibling();
+            if (auto toggle = dynamic_cast<Gtk::ToggleButton *>(next)) {
+                toggle->grab_focus();
+                toggle->set_active(true);
+            }
+            return true;
+        }
+    }
+    if (keyval == GDK_KEY_Escape) {
+        if (_busy) cancel();
+        else close();
+        return true;
+    }
+    if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && bool(mods & Gdk::ModifierType::CONTROL_MASK)) {
+        if (!_busy && _export.get_sensitive()) start(false);
+        return true;
+    }
+    return false;
+}
+
+void ExportWindow::status(std::string const &text)
+{
+    _message = text;
+    _status.set_text(text);
+    _status.set_tooltip_text(text);
+}
+
+void ExportWindow::browse()
+{
+    auto dialog = Gtk::FileDialog::create();
+    dialog->set_title(_("Choose export folder"));
+    if (!directory().empty()) dialog->set_initial_folder(Gio::File::create_for_path(Glib::filename_from_utf8(directory())));
+    dialog->select_folder(*this, [weak = weak_from_this(), dialog](auto const &result) {
+        auto window = weak.lock();
+        if (!window || window->_closed) return;
+        try {
+            if (auto file = dialog->select_folder_finish(result)) {
+                window->_folder.set_text(Glib::filename_to_utf8(file->get_path()));
+            }
+        } catch (Glib::Error const &) {
+            // Cancelling the system picker leaves the field alone.
+        }
+    });
+}
+
+void ExportWindow::open_folder()
+{
+    try {
+        Gio::AppInfo::launch_default_for_uri(Glib::filename_to_uri(Glib::filename_from_utf8(_destination)));
+    } catch (Glib::Error const &error) {
+        status(error.what());
+    }
+}
+
+bool ExportWindow::confirm(std::string const &title, std::string const &message, std::string const &accept)
+{
+    Gtk::MessageDialog dialog(*this, title, false, Gtk::MessageType::QUESTION, Gtk::ButtonsType::NONE);
+    dialog.set_secondary_text(message);
+    dialog.add_button(_("Cancel"), Gtk::ResponseType::CANCEL);
+    dialog.add_button(accept, Gtk::ResponseType::ACCEPT);
+    dialog.set_default_response(Gtk::ResponseType::CANCEL);
+    return UI::dialog_run(dialog) == Gtk::ResponseType::ACCEPT;
+}
+
+void ExportWindow::details()
+{
+    auto keep = shared_from_this();
+    Gtk::Dialog dialog(_("Export details"), *this, true);
+    dialog.set_default_size(700, 450);
+    Gtk::ScrolledWindow scroll;
+    Gtk::TextView text;
+    text.set_editable(false);
+    text.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+    text.get_buffer()->set_text(_details);
+    scroll.set_child(text);
+    scroll.set_vexpand(true);
+    dialog.get_content_area()->append(scroll);
+    dialog.add_button(_("Close"), Gtk::ResponseType::CLOSE);
+    UI::dialog_run(dialog);
+}
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning

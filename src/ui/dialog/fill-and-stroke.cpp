@@ -33,6 +33,7 @@
 #include "pattern-manipulation.h"
 #include "preferences.h"
 #include "style.h"
+#include "text-editing.h"
 #include "ui/icon-loader.h"
 #include "ui/icon-names.h"
 #include "ui/pack.h"
@@ -41,6 +42,7 @@
 #include "ui/widget/recolor-art-manager.h"
 #include "ui/widget/stroke-style.h"
 #include "ui/widget/selection-paint.h"
+#include <gtkmm/cssprovider.h>
 
 
 namespace Inkscape::UI::Dialog {
@@ -71,6 +73,8 @@ FillAndStroke::FillAndStroke()
 
     _layoutPageFill();
     _layoutPageStrokePaint();
+    _addOverprint(false);
+    _addOverprint(true);
     _layoutPageStrokeStyle();
     _layoutPageAdvanced();
 
@@ -93,6 +97,85 @@ FillAndStroke::~FillAndStroke()
     }
     strokeStyleWdgt->setDesktop(nullptr);
     _subject.setDesktop(nullptr);
+}
+
+PrintSelection FillAndStroke::_printSelection()
+{
+    if (!getDesktop()) return {};
+    PrintSelection selection{getDesktop()->getSelection()->items_vector(), {}};
+    auto tool = dynamic_cast<Tools::TextTool *>(getDesktop()->getTool());
+    if (tool && selection.items.size() == 1 && tool->textItem() == selection.items.front() &&
+        tool->text_sel_start != tool->text_sel_end) {
+        auto layout = te_get_layout(tool->textItem());
+        selection.range.emplace(layout->iteratorToCharIndex(tool->text_sel_start),
+                                layout->iteratorToCharIndex(tool->text_sel_end));
+    }
+    return selection;
+}
+
+void FillAndStroke::_addOverprint(bool stroke)
+{
+    auto &table = (stroke ? _page_stroke_paint : _page_fill)->table();
+    auto button = Gtk::make_managed<Gtk::CheckButton>(stroke ? _("Overprint stroke") : _("Overprint fill"));
+    auto note = Gtk::make_managed<Gtk::Label>();
+    _overprint[stroke] = button;
+    _warnings[stroke] = note;
+    static auto const print_style = [] {
+        auto css = Gtk::CssProvider::create();
+        css->load_from_string(R"css(
+            .proof-overprint, .proof-overprint-note { font-size: 16px; }
+            .proof-overprint check {
+                min-width: 20px; min-height: 20px;
+                border: 2px solid currentColor; border-radius: 0;
+                color: inherit; background: transparent; box-shadow: none;
+            }
+            .proof-overprint check:checked, .proof-overprint check:indeterminate {
+                color: black; background: #00ffff; border-color: #006666;
+            }
+            .proof-overprint:focus-visible {
+                outline: 2px solid currentColor; outline-offset: -1px;
+            }
+            .proof-overprint-note { font-weight: 600; }
+        )css");
+        gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css->gobj()),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+        return css;
+    }();
+    button->add_css_class("proof-overprint");
+    note->add_css_class("proof-overprint-note");
+    button->set_sensitive(false);
+    button->set_margin_top(6);
+    button->set_size_request(-1, 32);
+    note->set_wrap(true);
+    note->set_xalign(0);
+    note->set_max_width_chars(36);
+    note->set_visible(false);
+    table.attach(*button, 0, 1);
+    table.attach(*note, 0, 2);
+    _paint_connections.push_back(button->signal_toggled().connect([this, stroke, button] {
+        if (_ignore_updates) return;
+        _ignore_updates = true;
+        set_overprint(_printSelection(), stroke, button->get_inconsistent() || button->get_active());
+        _ignore_updates = false;
+        _refreshOverprint();
+    }));
+}
+
+void FillAndStroke::_refreshOverprint()
+{
+    auto selection = _printSelection();
+    bool const previous = _ignore_updates;
+    _ignore_updates = true;
+    for (bool stroke : {false, true}) {
+        auto state = overprint_control(selection, stroke);
+        auto button = _overprint[stroke];
+        button->set_sensitive(state.enabled);
+        button->set_active(state.active && !state.mixed);
+        button->set_inconsistent(state.mixed);
+        _warnings[stroke]->set_text(state.warning);
+        _warnings[stroke]->set_visible(!state.warning.empty());
+    }
+    _ignore_updates = previous;
 }
 
 void FillAndStroke::_setupRecolorBtn() {
@@ -122,6 +205,7 @@ void FillAndStroke::_updateFromSelection()
     auto selection = getDesktop()->getSelection();
     auto items = selection->items();
     bool is_empty = items.empty();
+    _refreshOverprint();
 
     if (_fill_switch)       _fill_switch->set_sensitive(!is_empty);
     if (_stroke_switch)     _stroke_switch->set_sensitive(!is_empty);
@@ -284,6 +368,9 @@ void FillAndStroke::desktopReplaced()
     _subject.setDesktop(getDesktop());
     // A gradient or mesh point picked by a tool: the dialog shows (and sets) its colour; once the
     // tool is done (it announces this midway through its own work on its points).
+    _cursor_moved = getDesktop() ? getDesktop()->connect_text_cursor_moved([this](auto) {
+        if (!_ignore_updates) _refreshOverprint();
+    }) : sigc::connection{};
     _stop_refresh.disconnect();
     _stop_selected = getDesktop() ? getDesktop()->connect_gradient_stop_selected([this](auto) {
         if (_stop_refresh.connected()) return;
@@ -321,7 +408,7 @@ void FillAndStroke::_onSwitchPage(Gtk::Widget * page, guint pagenum)
         }
     }
 
-    if (page->is_visible()) {
+    if (getDesktop() && page->is_visible()) {
         bool update = false;
         if (npage == 0 && changed_fill) {
             update = true;

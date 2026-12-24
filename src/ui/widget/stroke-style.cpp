@@ -17,6 +17,7 @@
  */
 
 #include "stroke-style.h"
+#include <glibmm/markup.h>
 
 #include <glibmm/i18n.h>
 #include <gtkmm/adjustment.h>
@@ -34,6 +35,7 @@
 #include "object/sp-namedview.h"
 #include "object/sp-text.h"
 #include "selection.h"
+#include "object/stroke-measure.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
 #include "ui/dialog-events.h"
@@ -269,6 +271,13 @@ StrokeStyle::StrokeStyle() :
     widthAdj->signal_value_changed().connect(sigc::mem_fun(*this, &StrokeStyle::setStrokeWidth));
 
     i++;
+
+    _width_note = Gtk::make_managed<Gtk::Label>();
+    _width_note->set_name("printed-stroke");
+    _width_note->set_xalign(0);
+    _width_note->set_wrap(true);
+    _width_note->set_visible(false);
+    table->attach(*_width_note, 0, i++, 5, 1);
 
     /* Dash */
     spw_label(table, _("Dashes"), 0, i, nullptr); //no mnemonic for now
@@ -801,6 +810,7 @@ StrokeStyle::updateLine()
 
     if (!sel || sel->isEmpty()) {
         // Nothing selected, grey-out all controls in the stroke-style dialog
+        _width_note->set_visible(false);
         table->set_sensitive(false);
 
         update = false;
@@ -821,11 +831,33 @@ StrokeStyle::updateLine()
 
     SPIPaint &targPaint = *query.getFillOrStroke(kind == FILL);
 
+    std::optional<PrintedStroke> first;
+    std::optional<PrintedStroke> uneven;
+    bool mixed = false;
+    for (auto item : sel->items()) {
+        measure_strokes(*item, [&](SPItem &, PrintedStroke const &pen) {
+            if (pen.uneven() && !uneven) uneven = pen;
+            if (pen.resource) return;
+            if (!first) first = pen;
+            if (std::abs(first->major - pen.major) > 1e-6 ||
+                std::abs(first->minor - pen.minor) > 1e-6) mixed = true;
+        });
+    }
+    std::string note = mixed ? _("Mixed") : "";
+    if (uneven) {
+        if (mixed) note += " · ";
+        if (uneven->resource) note += _("In artwork: ");
+        note += uneven->description();
+    }
+    _width_note->set_markup("<span size='large' weight='bold'>" + Glib::Markup::escape_text(note) + "</span>");
+    _width_note->set_visible(!note.empty());
+    if (first && !mixed && !first->uneven()) query.stroke_width.computed = first->major;
+
     {
         table->set_sensitive(true);
         widthSpin->set_sensitive(true);
 
-        if (result_sw == QUERY_STYLE_MULTIPLE_AVERAGED) {
+        if (mixed || (first && first->uneven()) || (!first && result_sw == QUERY_STYLE_MULTIPLE_AVERAGED)) {
             unitSelector->setUnit("%");
         } else if (query.stroke_extensions.hairline) {
             unitSelector->set_selected(_hairline_item);

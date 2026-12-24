@@ -1198,10 +1198,17 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
     if (document && document->getReprRoot() == getRepr() && Inkscape::TypeSettings::is_attribute(key)) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
-    if (Inkscape::Text::LeftTabStops::is_attribute(key) || !std::strcmp(key, "proof:line-alignment") ||
+    if (!std::strcmp(key, "proof:even-stroke") ||
+        Inkscape::Text::LeftTabStops::is_attribute(key) || !std::strcmp(key, "proof:line-alignment") ||
         !std::strcmp(key, "proof:path-start") || !std::strcmp(key, "proof:path-end") ||
         !std::strcmp(key, "proof:path-spacing")) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+    }
+    // Selection and Undo must refresh the two print controls, even though
+    // these attributes do not change the normal RGB display.
+    if (!std::strcmp(key, "proof:overprint") || !std::strcmp(key, "proof:overprint-mode") ||
+        !std::strcmp(key, "proof:overprint-fill") || !std::strcmp(key, "proof:overprint-stroke")) {
+        requestModified(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
     // PROOF: redraw the transform box when its angle changes, also on undo and redo.
     if (!std::strcmp(key, Inkscape::BOX_ANGLE_ATTRIBUTE)) {

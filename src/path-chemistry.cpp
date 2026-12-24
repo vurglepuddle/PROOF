@@ -26,12 +26,14 @@
 #include "message-stack.h"
 #include "path-chemistry.h"
 #include "text-editing.h"
+#include "colors/ink/paint-resolver.h"
 
 #include "path/path-curve.h"
 
 #include "object/box3d.h"
 #include "object/object-set.h"
 #include "object/sp-flowtext.h"
+#include "object/even-stroke.h"
 #include "object/sp-path.h"
 #include "object/sp-root.h"
 #include "object/sp-text.h"
@@ -525,7 +527,12 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
     Glib::ustring original_text = sp_te_get_string_multiline(item, layout->begin(), layout->end());
 
     SPObject *prev_parent = nullptr;
-    std::vector<std::pair<Geom::PathVector, SPStyle *>> curves;
+    struct Run {
+        Geom::PathVector path;
+        SPStyle *style;
+        Inkscape::Ink::Overprint flags;
+    };
+    std::vector<Run> curves;
 
     Inkscape::XML::Node *result = xml_doc->createElement("svg:g");
     // temporary add the group to doc, some of the transformation logic expects object to be within document tree
@@ -579,13 +586,16 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
         if (!prev_parent || prev_parent != pos_obj) {
             // Record the style for the dying tspan tree (see sp_style_merge_from_dying_parent in style.cpp)
             auto style = pos_obj->style;
-            for (auto sp = pos_obj->parent; sp && sp != item; sp = sp->parent) {
+            // A direct run already has the text's style. Merging the
+            // surviving ancestors again would square the group's opacity.
+            auto direct = pos_obj == item;
+            for (auto sp = direct ? nullptr : pos_obj->parent; sp && sp != item; sp = sp->parent) {
                 style->merge(sp->style);
             }
-            curves.emplace_back(curve, style);
+            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj)});
         } else {
             for (auto &path : curve) {
-                curves.back().first.push_back(path);
+                curves.back().path.push_back(path);
             }
         }
 
@@ -600,15 +610,23 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 
     auto result_style = std::make_unique<SPStyle>(item->document);
 
-    for (auto &[pathv, style] : curves) {
-        Glib::ustring glyph_style = style->writeIfDiff(item->style);
+    for (auto &[pathv, style, flags] : curves) {
+        Glib::ustring glyph_style = style == item->style ? Glib::ustring{} : style->writeIfDiff(item->style);
         auto new_path = xml_doc->createElement("svg:path");
         new_path->setAttributeOrRemoveIfEmpty("style", glyph_style);
+        if (Inkscape::has_even_stroke(item) && !style->stroke_extensions.hairline && !style->vector_effect.stroke) {
+            new_path->setAttribute(Inkscape::EVEN_STROKE, "true");
+        }
+        if (flags.unknown.empty() && (flags.fill || flags.stroke)) {
+            new_path->setAttribute("proof:overprint", flags.fill && flags.stroke ? "fill stroke" :
+                                                    flags.fill ? "fill" : "stroke");
+        }
+        if (flags.mode) new_path->setAttribute("proof:overprint-mode", *flags.mode ? "1" : "0");
         new_path->setAttribute("d", sp_svg_write_path(pathv));
         if (curves.size() == 1 && !need_group) {
             Inkscape::GC::release(result);
             result = new_path;
-            result_style->merge(style);
+            if (style != item->style) result_style->merge(style);
         } else {
             result->appendChild(new_path);
             Inkscape::GC::release(new_path);
@@ -735,6 +753,9 @@ static void ink_copy_generic_attributes( //
     Inkscape::XML::Node *dest,           //
     Inkscape::XML::Node const *src)
 {
+    if (std::string_view(dest->name()) == "svg:path" && src->attribute(Inkscape::EVEN_STROKE)) {
+        dest->setAttribute(Inkscape::EVEN_STROKE, src->attribute(Inkscape::EVEN_STROKE));
+    }
     static char const *const keys[] = {
         // core
         "id",

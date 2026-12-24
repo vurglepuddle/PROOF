@@ -9,6 +9,7 @@
 #include "ai-native-writer-text.h"
 #include "ai-native-fonts.h"
 #include "ai-native-import.h"
+#include "ai-native-text.h"
 
 #include <algorithm>
 #include <array>
@@ -33,11 +34,13 @@
 #include "document.h"
 #include "helper/geom.h"
 #include "libnrtype/Layout-TNG.h"
+#include "object/even-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/sp-pattern.h"
 #include "object/sp-shape.h"
 #include "object/sp-shape-reference.h"
 #include "object/sp-string.h"
+#include "colors/ink/paint-resolver.h"
 #include "object/sp-text.h"
 #include "object/sp-textpath.h"
 #include "object/sp-tspan.h"
@@ -431,6 +434,11 @@ std::size_t TextStories::font(std::string const &name, bool truetype, std::vecto
     return _font_at[key] = _fonts.size() - 1;
 }
 
+bool skewed_text_frame(Geom::Affine const &m)
+{
+    return std::abs(m[0] * m[2] + m[1] * m[3]) > 1e-6 * m.expansionX() * m.expansionY();
+}
+
 WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
 {
     WrittenStory out;
@@ -533,7 +541,12 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     if (bidi != SP_CSS_UNICODE_BIDI_NORMAL && !unordered) why.insert("type with unsupported reading-order overrides");
     if (on_path && (rtl || unordered)) why.insert("bidirectional type on a path");
     // What the layout doesn't keep of each character: pieces moved, turned or stretched.
+    bool size_outside = false;
     std::function<void(SPObject const *)> look = [&](SPObject const *o) {
+        if (is<SPString>(o) && o->parent && o->parent->style) {
+            double const pt = o->parent->style->font_size.computed * to_canvas.expansionY();
+            if (pt < SMALLEST || pt > LARGEST) size_outside = true;
+        }
         if (on_path && o != text && o != on_path && (o->getAttribute("x") || o->getAttribute("y"))) {
             why.insert("characters on a path placed by x or y");
         }
@@ -553,27 +566,45 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     double const det = to_canvas.det();
     if (!std::isfinite(det) || std::abs(det) < 1e-12) why.insert("type that can't be placed");
     if (!why.empty()) return finish();
-    // A uniform scale goes into the sizes: Illustrator shows type's own size as set. A turn as
-    // Illustrator writes one, to five decimals, is a scale a few millionths from 1: none.
-    double s = std::sqrt(std::abs(det));
-    if (std::abs(s - 1) < 1e-5) s = 1;
-    auto const matrix = Geom::Scale(1 / s) * to_canvas;
-    // Area type's frame is turned and moved, not stretched: Illustrator lays it out in the frame
-    // as it is, at the type's own size.
+    // Illustrator sets the size from the vertical axis and the horizontal
+    // scale from the ratio. Only the remaining frame acts on the pen.
+    // Keep the old point-type matrix for skewed letters without a stroke.
+    double const pen = std::sqrt(std::abs(det));
+    bool const skewed = skewed_text_frame(to_canvas);
+    bool const stretched = !(Geom::Scale(1 / pen) * to_canvas.withoutTranslation()).preservesAngles(1e-6);
+    out.scaled = stretched && !skewed;
+    // Preserve the existing matrix route for unpainted pens when the
+    // equivalent character settings would exceed Illustrator's limits.
+    if (out.scaled && !area && !path && !shows_even_stroke(*text)) {
+        auto const scale = to_canvas.expansionX() / to_canvas.expansionY();
+        if (size_outside || scale < .01 || scale > 100) out.scaled = false;
+    }
+    double s = out.scaled ? to_canvas.expansionY() : pen;
+    // A turn recorded to five decimals can be a few millionths from 1.
+    if (!out.scaled && std::abs(s - 1) < 1e-5) s = 1;
+    double const horizontal = out.scaled ? to_canvas.expansionX() : s;
+    double const ratio = horizontal / s;
+    if (ratio < .01 || ratio > 100) {
+        why.insert("horizontal character scale outside 1% to 10000%");
+        return finish();
+    }
+    auto const matrix = Geom::Scale(1 / horizontal, 1 / s) * to_canvas;
+    // Reopening a rounded turn must not introduce a new stretch, or
+    // move a distant anchor. Keep extra digits on the factored axes.
+    auto parameter = [&](double value) {
+        return out.scaled ? std::format("{:.9f}", value) : real(value);
+    };
+    auto axis = [&](unsigned i) { return parameter(matrix[i]); };
     std::optional<Geom::Path> outline;
-    // So is type on a path.
-    bool const stretched = std::abs(matrix[0] * matrix[0] + matrix[1] * matrix[1] - 1) > 1e-4 ||
-                           std::abs(matrix[2] * matrix[2] + matrix[3] * matrix[3] - 1) > 1e-4 ||
-                           std::abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) > 1e-4;
-    if (path && stretched) {
-        why.insert("type on a path stretched or skewed");
+    if (path && stretched && (skewed || !horizontal_baseline(*path))) {
+        why.insert("type on a path stretched or skewed (only a straight horizontal baseline can take character scale)");
         return finish();
     }
     if (area) {
-        if (stretched) why.insert("area type stretched or skewed");
+        if (skewed) why.insert("area type stretched or skewed");
         auto const pv = pathv_to_linear_and_cubic_beziers(*frame);
         auto const bounds = pv.size() == 1 ? pv.boundsExact() : Geom::OptRect();
-        if (!bounds || bounds->width() * s < 0.01 || bounds->height() * s < 0.01) {
+        if (!bounds || bounds->width() * horizontal < 0.01 || bounds->height() * s < 0.01) {
             why.insert("area type in a frame that isn't one outline");
         } else {
             outline = pv[0];
@@ -852,8 +883,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     auto first = lines.empty() ? Geom::Point() : aligned_at(lines.begin()->second);
     for (auto it = lines.begin(); it != lines.end(); ++it) {
         auto const &line = it->second;
-        if (!area && std::abs(aligned_at(line).x() - first.x()) * s > 1e-3) {
-            bool const set_alike = std::abs(line.anchor.x() - lines.begin()->second.anchor.x()) * s <= 1e-3;
+        if (!area && std::abs(aligned_at(line).x() - first.x()) * horizontal > 1e-3) {
+            bool const set_alike = std::abs(line.anchor.x() - lines.begin()->second.anchor.x()) * horizontal <= 1e-3;
             why.insert(set_alike ? "centred or right-aligned lines that Illustrator would align apart (spaces or tracking at their ends)"
                                  : "lines of type that don't share one anchor");
         }
@@ -993,6 +1024,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         double const size = st->font_size.computed * s;
         if (!(size >= SMALLEST && size <= LARGEST)) own.insert("type sizes Illustrator can't set (under 0.1 or over 1296 pt)");
         f[1] = real(size);
+        // A rounded 1/3 moves the last glyph of a long line on every save.
+        if (out.scaled) f[6] = parameter(ratio);
         // Superscript and subscript keep the type's size; the layout sets them smaller.
         auto const position = st->font_variant_position.computed;
         double share = 1;
@@ -1086,6 +1119,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         f[12] = transform == SP_CSS_TEXT_TRANSFORM_UPPERCASE ? "2" : caps == SP_CSS_FONT_VARIANT_CAPS_SMALL ? "1" : "0";
         // Fill and stroke. Illustrator strokes characters over their fill.
         auto const fill = type_paint(st->fill, st, st->fill_opacity.value / double(SP_SCALE24_MAX), own, by_ink);
+        // Illustrator 29.2.1 stores these character features separately from paint.
+        auto const over = Inkscape::Ink::PaintResolver::instance_overprint(*owner);
+        if (!over.unknown.empty()) own.insert("invalid overprint on type");
+        if (over.fill) f[59] = "true";
+        if (over.stroke) f[60] = "true";
         f[56] = fill ? "true" : "false";
         if (fill) f[53] = *fill;
         std::optional<std::string> stroke;
@@ -1094,8 +1132,12 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         f[57] = stroke ? "true" : "false";
         if (stroke) {
+            if (stretched && (!out.scaled || !uses_even_stroke(st))) {
+                auto prefix = !out.scaled && text->getId() ? std::string(text->getId()) + ": " : "";
+                own.insert(prefix + "uneven stroke on stretched type. Convert the stroke to paths first");
+            }
             f[54] = *stroke;
-            f[63] = real(st->stroke_width.computed * s);
+            f[63] = real(st->stroke_width.computed * (out.scaled ? pen : s));
             f[64] = real(st->stroke_miterlimit.value);
             if (st->stroke_linecap.computed != SP_STROKE_LINECAP_BUTT || st->stroke_linejoin.computed != SP_STROKE_LINEJOIN_MITER) {
                 own.insert("stroke caps or joins on type other than butt and miter");
@@ -1141,10 +1183,10 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         auto const alignment = justification ? justification : rtl && physical_alignment != 2 ? 1u - physical_alignment : physical_alignment;
         bool const hyphenate = area && !flowed && row->line && says(row->line->chars.front().owner, text, HYPHENATE_ATTRIBUTE, "true");
         std::string margins;
-        if (indents) for (unsigned i = 0; i < 3; ++i) margins += std::format(" /{} {}", i + 1, real((*indents)[i] * s));
+        if (indents) for (unsigned i = 0; i < 3; ++i) margins += std::format(" /{} {}", i + 1, real((*indents)[i] * horizontal));
         paragraph_runs += std::format(" << /0 << /0 << /0 {} /5 << /0 {} /33 {} /35 {}{}{}{} >> /6 0 >> >> /1 {} >>", utf16(""), alignment,
                                       rtl ? 1 : 0, world_ready ? 1 : 0,
-                                      hyphenate ? " /9 true" : "", paragraph_tabs ? ruler(*paragraph_tabs, s) : "", margins,
+                                      hyphenate ? " /9 true" : "", paragraph_tabs ? ruler(*paragraph_tabs, horizontal) : "", margins,
                                       paragraph_units);
         paragraph_units = 0;
         paragraph_start.reset();
@@ -1172,7 +1214,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 why.insert("paragraphs of type with two tab rulers");
             } else if (p.line->alignment != 0) {
                 why.insert("tabs in type that isn't left-aligned");
-            } else if (std::abs(tabs.origin - origin.x()) * s > 1e-3) {
+            } else if (std::abs(tabs.origin - origin.x()) * horizontal > 1e-3) {
                 why.insert("tab stops measured from elsewhere than the type's anchor");
             }
             if (!why.empty()) return finish();
@@ -1225,7 +1267,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (p.end != End::Wrap) end_paragraph();
         // The line where PROOF sets it, for PROOF's reader: down from where the layout starts,
         // and where it starts across from there.
-        double const across = p.line && !path ? (p.line->left - origin.x()) * s : 0.0;
+        double const across = p.line && !path ? (p.line->left - origin.x()) * horizontal : 0.0;
         laid += "<< /99 /L";
         if (area || i > 0) laid += " /0 << /0 " + pair(0, (p.y - origin.y()) * s) + " >>";
         std::string const ordered = p.line && p.line->ordered_rtl ? std::format(" /7 << /0 {} >>", units) : "";
@@ -1275,7 +1317,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             auto const *cubic = dynamic_cast<Geom::CubicBezier const *>(&c);
             for (auto const &q : {c.initialPoint(), cubic ? (*cubic)[1] : c.initialPoint(), cubic ? (*cubic)[2] : c.finalPoint(),
                                   c.finalPoint()}) {
-                points += " " + real(q.x() * s) + " " + real(q.y() * s);
+                points += " " + real(q.x() * horizontal) + " " + real(q.y() * s);
             }
         }
         // Where its first baseline goes: by the rule an import's frame had (Illustrator's
@@ -1289,13 +1331,13 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             auto const kind = std::strtoul(rule, &end, 10);
             double const minimum = g_ascii_strtod(end, &stop);
             if (end != rule && kind <= 6 && stop != end && std::isfinite(minimum)) {
-                first_baseline = std::format(" /10 << /0 {} /1 {} >>", kind, real(minimum));
+                first_baseline = std::format(" /10 << /0 {} /1 {} >>", kind, real(minimum * (out.scaled ? s : 1)));
             }
         } else if (flowed && !rows.empty()) {
             first_baseline = std::format(" /10 << /0 0 /1 {} >>", real(std::max(0.0, (rows.front().y - origin.y()) * s)));
         }
         _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 1 /2 [ {} {} {} {} {} {} ] /7 18.0 /8 18.0{} >> >>", points,
-                                      real(matrix[0]), real(matrix[1]), real(matrix[2]), real(matrix[3]), real(matrix[4]),
+                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
                                       real(matrix[5]), first_baseline));
         out.frame = *outline;
     } else if (path) {
@@ -1305,16 +1347,16 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         std::string const options = on_path->getAttribute("proof:path-spacing") ? " /11 << /6 false >>" : "";
         std::string points;
         for (auto const &c : segments) {
-            for (unsigned k = 0; k < 4; ++k) points += " " + real(c[k].x() * s) + " " + real(c[k].y() * s);
+            for (unsigned k = 0; k < 4; ++k) points += " " + real(c[k].x() * horizontal) + " " + real(c[k].y() * s);
         }
         double const last = to > path_length ? segments.size() + bracket(segments, to - path_length) : bracket(segments, to);
         _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 2 /2 [ {} {} {} {} {} {} ] /6 [ {} {} ]{} >> >>", points,
-                                      real(matrix[0]), real(matrix[1]), real(matrix[2]), real(matrix[3]), real(matrix[4]),
-                                      real(matrix[5]), real(bracket(segments, from)), real(last), options));
+                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
+                                      real(matrix[5]), parameter(bracket(segments, from)), parameter(last), options));
         out.frame = *path;
     } else {
-        _frames.push_back(std::format("<< /0 {} /2 << /2 [ {} {} {} {} {} {} ] >> >>", pair(first.x() * s, first.y() * s),
-                                      real(matrix[0]), real(matrix[1]), real(matrix[2]), real(matrix[3]), real(matrix[4]),
+        _frames.push_back(std::format("<< /0 {} /2 << /2 [ {} {} {} {} {} {} ] >> >>", pair(first.x() * horizontal, first.y() * s),
+                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
                                       real(matrix[5])));
     }
     out.story = _stories.size();
@@ -1322,7 +1364,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         "<< /0 << /0 {} /5 << /0 [{} ] >> /6 << /0 [{} ] >> /10 << /0 4 /2 true >> >> "
         "/1 << /0 [ << /0 {} >> ] /2 [ << /99 /PC /5 0 /6 [ << /99 /F /10 {} /0 << /0 {} >> /5 2 "
         "/6 [ << /99 /R /6 [ << /99 /R /5 2 /6 [ {}] >> ] >> ] >> ] >> ] >> >>",
-        utf16(typed), paragraph_runs, style_runs, frame_index, frame_index, pair(origin.x() * s, origin.y() * s), laid));
+        utf16(typed), paragraph_runs, style_runs, frame_index, frame_index, pair(origin.x() * horizontal, origin.y() * s), laid));
     return out;
 }
 

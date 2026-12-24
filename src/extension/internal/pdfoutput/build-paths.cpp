@@ -12,6 +12,7 @@
 
 #include <2geom/sbasis-to-bezier.h>
 #include <object/sp-rect.h>
+#include "object/even-stroke.h"
 
 #include "build-drawing.h"
 
@@ -22,6 +23,10 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 
 bool DrawContext::set_shape(SPShape const *shape)
 {
+    if (uses_even_stroke(shape->style)) {
+        auto pen = pen_space(*shape);
+        if (!pen.isIdentity()) return set_shape_pathvector(*shape->curve() * pen);
+    }
     if (auto rect = cast<SPRect>(shape)) {
         if (!rect->rx && !rect->ry && rect->type == SP_GENERIC_RECT) {
             return set_shape_rectangle(

@@ -17,9 +17,11 @@
 #include <2geom/svg-path-parser.h>
 
 #include "style.h"
+#include "object/even-stroke.h"
 
 #include "drawing.h"
 #include "drawing-context.h"
+#include "drawing-pattern.h"
 #include "drawing-shape.h"
 #include "control/canvas-item-drawing.h"
 
@@ -41,6 +43,31 @@ DrawingShape::DrawingShape(Drawing &drawing)
 {
 }
 
+void DrawingShape::setPaintPreview(Geom::Affine const &delta, bool fill, bool stroke)
+{
+    defer([=, this] {
+        if (!fill && !stroke && !_paint_preview) return;
+        _markForRendering();
+        // The tile cache chooses a resolution from its own CTM. Keeping just
+        // the source fixed would resample the tile during the stretch.
+        if (_fill_pattern) _fill_pattern->setTransformPreview(fill ? std::optional(delta) : std::nullopt);
+        if (_stroke_pattern) _stroke_pattern->setTransformPreview(stroke ? std::optional(delta) : std::nullopt);
+        _paint_preview = fill || stroke ? std::make_unique<PaintPreview>(delta, fill, stroke) : nullptr;
+        _markForUpdate(STATE_ALL, false);
+    });
+}
+
+// Cairo locks a source to the current coordinate system when it is set.
+// Only the source stays in the old frame. Both the path and pen keep moving.
+void DrawingShape::_pinSource(DrawingContext &dc, cairo_pattern_t *source) const
+{
+    cairo_matrix_t previous;
+    cairo_get_matrix(dc.raw(), &previous);
+    dc.transform(_paint_preview->delta);
+    dc.setSource(source);
+    cairo_set_matrix(dc.raw(), &previous);
+}
+
 void DrawingShape::setPath(std::shared_ptr<Geom::PathVector const> curve)
 {
     defer([this, curve = std::move(curve)] () mutable {
@@ -56,6 +83,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
 
     auto vector_effect_stroke = false;
     auto stroke_extensions_hairline = false;
+    auto even = uses_even_stroke(style);
     auto clip_rule = SP_WIND_RULE_EVENODD;
     auto fill_rule = SP_WIND_RULE_EVENODD;
     auto opacity = SP_SCALE24_MAX;
@@ -71,6 +99,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
         _nrstyle.set(std::move(nrstyle));
         style_vector_effect_stroke = vector_effect_stroke;
         style_stroke_extensions_hairline = stroke_extensions_hairline;
+        _even_pen = even;
         style_clip_rule = clip_rule;
         style_fill_rule = fill_rule;
         style_opacity = opacity;
@@ -88,6 +117,10 @@ void DrawingShape::setChildrenStyle(SPStyle const *context_style)
 
 unsigned DrawingShape::_updateItem(Geom::IntRect const &area, UpdateContext const &ctx, unsigned flags, unsigned reset)
 {
+    // The path and its paint server are set up under the original CTM.
+    // Stroke after changing only the pen. A drag supplies its own pen.
+    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim());
+
     // update markers
     for (auto &c : _children) {
         c.update(area, ctx, flags, reset);
@@ -168,6 +201,7 @@ void DrawingShape::_renderFill(DrawingContext &dc, RenderContext &rc, Geom::IntR
     if (has_fill) {
         dc.path(*_curve);
         _nrstyle.applyFill(dc, has_fill);
+        if (_paint_preview && _paint_preview->fill) _pinSource(dc, has_fill.get());
         dc.fillPreserve();
         dc.newPath(); // clear path
     }
@@ -194,6 +228,7 @@ void DrawingShape::_renderStroke(DrawingContext &dc, RenderContext &rc, Geom::In
         }
         _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
                             _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+        if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
         if (_stroke && !style_vector_effect_stroke) {
             cairo_set_matrix(dc.raw(), &matrix);
             dc.transform(_stroke->transform);
@@ -276,6 +311,7 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                 // TODO: remove segments outside of bbox when no dashes present
                 if (has_fill) {
                     _nrstyle.applyFill(dc, has_fill);
+                    if (_paint_preview && _paint_preview->fill) _pinSource(dc, has_fill.get());
                     dc.fillPreserve();
                 }
                 if (style_vector_effect_stroke) {
@@ -285,6 +321,7 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                 if (has_stroke) {
                     _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
                                         _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+                    if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
                     if (_stroke && !style_vector_effect_stroke) {
                         cairo_set_matrix(dc.raw(), &matrix);
                         dc.transform(_stroke->transform);

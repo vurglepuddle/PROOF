@@ -14,6 +14,7 @@
 #define EXTENSION_INTERNAL_PDFOUTPUT_BUILD_DRAWING_H
 
 #include "build-document.h"
+#include <functional>
 
 class SPGroup;
 class SPImage;
@@ -48,7 +49,7 @@ public:
     void paint_shape(SPShape const *shape, SPStyle const *context_style);
     void paint_raster(SPImage const *image);
     void paint_item_to_raster(SPItem const *item, Geom::Affine const &tr, double resolution, bool antialias);
-    void paint_text_layout(Text::Layout const &layout, SPStyle const *context_style);
+    void paint_text_layout(Text::Layout const &layout, SPStyle const *context_style, SPItem const &item);
     void clip_text_layout(Text::Layout const &layout);
 
     void start_ocg(CapyPDF_OptionalContentGroupId ocgid);
@@ -76,6 +77,11 @@ protected:
     Document &_doc;
 
 private:
+    void export_item(SPItem const *item, std::function<void()> const &paint);
+    void paint_item_impl(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style);
+    void save_state() { _ctx.cmd_q(); ++_save_depth; }
+    void restore_state() { _ctx.cmd_Q(); --_save_depth; }
+    int _save_depth = 0;
     void set_shape_path(Geom::Path const &path);
     bool set_shape_rectangle(Geom::Rect const &rect);
 
@@ -101,7 +107,6 @@ public:
     ItemContext(Document &doc, SPItem const *item);
 
     bool is_valid() const;
-    ItemCacheKey cache_key() const;
     void paint();
 
 private:

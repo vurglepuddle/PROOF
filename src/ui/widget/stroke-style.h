@@ -142,6 +142,7 @@ private:
     DashSelector *dashSelector;
     Gtk::Entry* _pattern_entry = nullptr;
     Gtk::Label* _pattern_label = nullptr;
+    Gtk::Label *_width_note = nullptr;
     void update_dash_entry(const std::vector<double> &dash_pattern);
     bool _editing_dash_pattern = false;
 

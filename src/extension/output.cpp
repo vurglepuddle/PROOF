@@ -10,8 +10,19 @@
  */
 
 #include "output.h"
+#include <cstring>
 
 #include "document.h"
+#include "object/sp-image.h"
+#include "object/even-stroke.h"
+#include "object/sp-root.h"
+#include "object/sp-clippath.h"
+#include "object/sp-use.h"
+#include "object/sp-text.h"
+#include "object/sp-flowtext.h"
+#include "path-chemistry.h"
+#include "path/path-outline.h"
+#include "util/scope_exit.h"
 #include "inkscape.h"
 
 #include "io/sys.h"
@@ -24,6 +35,41 @@
 
 namespace Inkscape {
 namespace Extension {
+
+// Only the PROOF SVG dialect can store this editing instruction. Expand
+// the affected leaves on the disposable output copy, before extensions
+// strip namespaces or hand the SVG to another process.
+static void expand_round_pens(SPObject &object, ExportReport &report, bool latex)
+{
+    if (is<SPUse>(&object) || is<SPClipPath>(&object)) return; // Clips use fill geometry alone.
+    if (auto item = cast<SPItem>(&object); item && item->getAttribute(EVEN_STROKE) && shows_even_stroke(*item)) {
+        std::string const name = item->getId() ? item->getId() : _("Unnamed object");
+        if (latex) {
+            // A LaTeX overlay cannot reproduce a stroked glyph. Keep the
+            // letter curves and their real pens in the base graphic.
+            if (!is<SPText>(item) && !is<SPFlowtext>(item)) return;
+            std::vector<SPItem *> selected;
+            std::vector<XML::Node *> converted;
+            sp_item_list_to_curves({item}, selected, converted);
+            if (converted.empty()) report.error(name, _("Could not convert stroked text for LaTeX."));
+            else report.add(name, _("Converted stroked text to paths in the graphic. It cannot be edited in LaTeX."),
+                            Severity::Warning);
+        } else if (item_to_paths(item)) {
+            report.add(name, _("Converted to paths to keep the stroke even. The original object is no longer editable in this copy."),
+                       Severity::Warning);
+        } else {
+            report.error(name, _("Could not convert the even stroke to paths."));
+        }
+        return;
+    }
+    for (auto child : object.childList(false)) expand_round_pens(*child, report, latex);
+}
+
+bool Output::needs_picture_bytes() const
+{
+    return mimetype && (std::strcmp(mimetype, "application/pdf") == 0 ||
+                        std::strcmp(mimetype, "application/illustrator") == 0);
+}
 
 bool Output::prefs()
 {
@@ -227,8 +273,14 @@ Output::get_filetypetooltip(bool translated) const
 	could be changed, and old files will still work properly.
 */
 void
-Output::save(SPDocument *doc, gchar const *filename, bool detachbase)
+Output::save(SPDocument *doc, gchar const *filename, bool detachbase, MissingLinkAction links)
 {
+    export_report = {};
+    if (needs_picture_bytes() && (links == MissingLinkAction::Cancel ||
+        (links == MissingLinkAction::RequirePresent && !sp_images_missing(doc).empty()))) throw save_cancelled();
+    auto const previous = missing_link_action;
+    missing_link_action = links;
+    auto restore = scope_exit([&] { missing_link_action = previous; });
     if (!loaded())
         set_state(Extension::STATE_LOADED);
 
@@ -236,8 +288,42 @@ Output::save(SPDocument *doc, gchar const *filename, bool detachbase)
         imp->setDetachBase(detachbase);
         auto new_doc = doc->copy();
         new_doc->ensureUpToDate();
+        auto const id = std::string_view(get_id());
+        auto const ext = std::string_view(extension ? extension : "");
+        bool expand = !needs_picture_bytes() && !is_raster() &&
+                      id != SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE && id != SP_MODULE_KEY_OUTPUT_SVGZ_INKSCAPE &&
+                      ext != ".ai" && ext != ".ps" && ext != ".eps";
+        bool const latex = (id == SP_MODULE_KEY_PRINT_CAIRO_PS || id == SP_MODULE_KEY_PRINT_CAIRO_EPS ||
+                            id == "org.inkscape.output.pdf.capypdf") && get_param_optiongroup_is("textToPath", "LaTeX");
+        if (expand || latex) {
+            expand_round_pens(*new_doc->getRoot(), export_report, latex);
+            if (export_report.has_errors()) {
+                g_printerr("%s\n", export_report.summary(true).c_str());
+                throw save_failed();
+            }
+            if (!export_report.findings.empty()) new_doc->ensureUpToDate();
+        }
         run_processing_actions(new_doc.get());
-        imp->save(this, new_doc.get(), filename);
+        try {
+            imp->save(this, new_doc.get(), filename);
+        } catch (...) {
+            if (!export_report.findings.empty()) g_printerr("%s\n", export_report.summary(true).c_str());
+            throw;
+        }
+        if (needs_picture_bytes()) {
+            for (auto *image : sp_images_missing(new_doc.get())) {
+                export_report.missing_link(image->getId() ? image->getId() : "(unnamed)", image->linkedFile(), links);
+            }
+            export_report.written = true;
+        }
+        if (!export_report.findings.empty()) {
+            if (expand || (latex && !needs_picture_bytes())) {
+                export_report.written = true;
+                g_printerr("%s\n", export_report.details(true).c_str());
+            } else {
+                g_printerr("%s\n", export_report.summary(true).c_str());
+            }
+        }
     }
 }
 

@@ -197,6 +197,8 @@ void DialogManager::load_transient_state(Glib::KeyFile *file)
     for (int i = 0; i < count; ++i) {
         auto index = std::to_string(i + 1);
         auto dialogs = file->get_string_list(transient_group, "dialogs" + index);
+        std::erase(dialogs, "Export");
+        if (dialogs.empty()) continue;
         auto state = file->get_string(transient_group, "state" + index);
 
         auto keyfile = Glib::KeyFile::create();

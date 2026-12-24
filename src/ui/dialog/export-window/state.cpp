@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "state.h"
+#include "extension/output.h"
+
+#include <glibmm/convert.h>
+#include <glibmm/miscutils.h>
+#include <iomanip>
+#include <numeric>
+#include <sstream>
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+std::string export_directory(std::string const &path, char const *base)
+{
+    if (path.empty()) return {};
+    auto file = Glib::filename_from_utf8(path);
+    if (Glib::path_is_absolute(file)) return Glib::filename_to_utf8(Glib::canonicalize_filename(file));
+    // GLib requires an absolute base, even for an in-memory SVG.
+    auto dir = base && g_path_is_absolute(base) ? std::string(base) : Glib::get_home_dir();
+    return Glib::filename_to_utf8(Glib::canonicalize_filename(file, dir));
+}
+
+Size hinted_size(double dpi, double base_dpi)
+{
+    for (auto scale : {.5, 1., 1.5, 2., 3., 4.}) {
+        if (std::abs(dpi - scale * base_dpi) < 1.e-6) return {SizeKind::Scale, scale};
+    }
+    return {SizeKind::Dpi, dpi};
+}
+
+int move_focus(int pos, int count, int columns, int rows, Move move)
+{
+    if (count <= 0) return -1;
+    switch (move) {
+        case Move::Left: --pos; break;
+        case Move::Right: ++pos; break;
+        case Move::Up: pos -= columns; break;
+        case Move::Down: pos += columns; break;
+        case Move::Home: pos = 0; break;
+        case Move::End: pos = count - 1; break;
+        case Move::PageUp: pos -= columns * rows; break;
+        case Move::PageDown: pos += columns * rows; break;
+    }
+    return std::clamp(pos, 0, count - 1);
+}
+
+void ExportTileModel::replace(Mode mode, std::vector<Tile> tiles)
+{
+    for (auto const &tile : _tiles) _saved[_mode][tile.item.id] = tile.checked;
+    _anchor.reset();
+    _mode = mode;
+    _tiles = std::move(tiles);
+    auto const &previous = _saved[_mode];
+    for (auto &tile : _tiles) {
+        if (auto it = previous.find(tile.item.id); it != previous.end()) tile.checked = it->second;
+    }
+}
+
+void ExportTileModel::toggle(std::size_t position, bool range)
+{
+    if (position >= _tiles.size()) return;
+    auto anchor = range && _anchor ? *_anchor : position;
+    bool on = anchor == position ? !_tiles[position].checked : _tiles[anchor].checked;
+    for (auto i = std::min(anchor, position); i <= std::max(anchor, position); ++i) {
+        _tiles[i].checked = on;
+    }
+    _anchor = anchor;
+}
+
+void ExportTileModel::all(bool on)
+{
+    _anchor.reset();
+    for (auto &tile : _tiles) tile.checked = on;
+}
+
+std::size_t ExportTileModel::count() const
+{
+    return std::count_if(_tiles.begin(), _tiles.end(), [](auto const &tile) { return tile.checked; });
+}
+
+Input ExportTileModel::input(bool each, bool only, std::vector<Candidate> const &selection) const
+{
+    Input input;
+    input.mode = _mode;
+    input.each = each;
+    input.hide = only;
+    if (_mode != Mode::Selection) input.selection = selection;
+    for (auto const &tile : _tiles) {
+        if (!tile.checked) continue;
+        switch (_mode) {
+            case Mode::Pages: input.pages.push_back(tile.item); break;
+            case Mode::Layers: input.layers.push_back(tile.item); break;
+            case Mode::Selection: input.selection.push_back(tile.item); break;
+            case Mode::Document: input.document = tile.item; break;
+            case Mode::Custom: input.custom = tile.item; break;
+        }
+    }
+    return input;
+}
+
+bool ExportThumbnails::needs(Tile const &tile) const
+{
+    auto it = _cache.find(tile.item.id);
+    return it == _cache.end() || it->second.area != tile.item.area;
+}
+
+Surface ExportThumbnails::get(Tile const &tile, Render const &render)
+{
+    if (needs(tile)) _cache[tile.item.id] = {tile.item.area, render(tile)};
+    return _cache.at(tile.item.id).surface;
+}
+
+void ExportThumbnails::invalidate(Geom::Rect const &area)
+{
+    std::erase_if(_cache, [&](auto const &entry) { return area.intersects(entry.second.area); });
+}
+
+Options read_options(Extension::Output &ext)
+{
+    std::list<std::string> parameters;
+    ext.paramListString(parameters);
+    Options options;
+    for (auto const &pair : parameters) {
+        auto cut = pair.find('=');
+        if (cut != std::string::npos && cut > 2) options[pair.substr(2, cut - 2)] = pair.substr(cut + 1);
+    }
+    return options;
+}
+
+void apply_options(Extension::Output &ext, Options const &options)
+{
+    auto old = read_options(ext);
+    for (auto const &[key, value] : options) {
+        if (old[key] == value) continue;
+        try {
+            ext.set_param_any(key.c_str(), value);
+        } catch (Extension::Extension::param_not_exist const &) {
+            // The installed extension no longer exposes this saved setting.
+        }
+    }
+}
+
+// Quoting preserves spaces, equals signs and literal suffixes. The preference
+// value is base64 because option text can include newlines.
+std::string encode_rows(std::vector<Recipe> const &rows)
+{
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::setprecision(17);
+    for (auto const &[row, id, options] : rows) {
+        os << std::quoted(id) << ' ' << int(row.size.kind) << ' ' << row.size.value << ' '
+           << std::quoted(row.format.suffix) << ' ' << row.format.one_pdf << ' ' << options.size() << ' ';
+        for (auto const &[k, v] : options) os << std::quoted(k) << ' ' << std::quoted(v) << ' ';
+    }
+    auto data = os.str();
+    auto encoded = g_base64_encode(reinterpret_cast<guchar const *>(data.data()), data.size());
+    std::string result(encoded);
+    g_free(encoded);
+    return result;
+}
+
+std::vector<Recipe> decode_rows(std::string const &data)
+{
+    if (data.empty()) return {};
+    gsize size = 0;
+    auto bytes = g_base64_decode(data.c_str(), &size);
+    if (!bytes) return {};
+    std::istringstream stream(std::string(reinterpret_cast<char const *>(bytes), size));
+    g_free(bytes);
+    stream.imbue(std::locale::classic());
+    std::vector<Recipe> rows;
+    Recipe recipe;
+    while (stream >> std::quoted(recipe.id)) {
+        int kind;
+        std::size_t count;
+        auto &row = recipe.row;
+        if (!(stream >> kind >> row.size.value >> std::quoted(row.format.suffix) >> row.format.one_pdf >> count) ||
+            kind < 0 || kind > int(SizeKind::Dpi)) return {};
+        row.size.kind = SizeKind(kind);
+        recipe.options.clear();
+        for (std::size_t i = 0; i < count; ++i) {
+            std::string k, v;
+            if (!(stream >> std::quoted(k) >> std::quoted(v))) return {};
+            recipe.options.emplace(k, v);
+        }
+        rows.push_back(recipe);
+    }
+    return rows;
+}
+
+ExportRun::ExportRun(Plan p)
+    : plan(std::move(p))
+    , results(plan.outputs.size(), Result{Outcome::Cancelled, {}, {}})
+    , pending(results.size())
+{
+    std::iota(pending.begin(), pending.end(), 0);
+}
+
+bool ExportRun::next(Write const &write, Progress const &progress)
+{
+    if (!active()) return false;
+    auto const i = pending[position];
+    auto poll = [&](float value) {
+        return !_cancelled && (!progress || progress(value)) && !_cancelled;
+    };
+    try {
+        results[i] = write(plan.outputs[i], poll);
+    } catch (std::exception const &e) {
+        results[i] = {Outcome::Failed, e.what(), {}};
+    } catch (...) {
+        results[i] = {Outcome::Failed, _("Unexpected export error."), {}};
+    }
+    if (results[i].outcome == Outcome::Cancelled) _cancelled = true;
+    ++position;
+    return active();
+}
+
+void ExportRun::retry()
+{
+    pending = summarize(results).failed;
+    position = 0;
+    _cancelled = false;
+    plan.replacements = 0;
+    for (auto i : pending) {
+        auto &file = plan.outputs[i].file;
+        file.conflict = g_file_test(Glib::filename_from_utf8(file.filename).c_str(), G_FILE_TEST_EXISTS);
+        plan.replacements += file.conflict;
+    }
+}
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning

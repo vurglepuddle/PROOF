@@ -21,6 +21,18 @@
 #include <2geom/transforms.h>
 
 namespace Inkscape::Extension::Internal::AiNative {
+
+bool horizontal_baseline(Geom::Path const &path)
+{
+    if (path.closed() || path.size() != 1 || path.initialPoint().y() != path.finalPoint().y()) return false;
+    auto const &segment = path[0];
+    if (auto c = dynamic_cast<Geom::CubicBezier const *>(&segment)) {
+        // Illustrator stores a straight segment with these two handles.
+        return (*c)[1] == (*c)[0] && (*c)[2] == (*c)[3];
+    }
+    return segment.isLineSegment();
+}
+
 namespace {
 // A document of some hundred pages has several hundred stories and a few hundred thousand
 // values in each of its two text documents.
@@ -579,6 +591,8 @@ TextStyle style(Value const &own, Value const &defaults, Setup const &setup,
     };
     if (pick("56").flag()) out.fill = paint("53", out.fill_opacity);
     if (pick("57").flag()) out.stroke = paint("54", out.stroke_opacity);
+    out.overprint_fill = find("59") && pick("59").flag();
+    out.overprint_stroke = find("60") && pick("60").flag();
     out.stroke_width = number("63", 1);
     if (out.stroke_width < 0 || out.stroke_width > 1e6) throw Bad("invalid text stroke width");
     // Features beyond the supported style subset must not be silently normalised.
@@ -1119,7 +1133,15 @@ PointText story(Value const &s, Value const &frames, Value const &defaults,
             throw Bad("text has different character scales within one story, not supported yet");
     }
     if (on_path) {
-        if (hscale != 1 || vscale != 1) throw Bad("scaled characters on a path aren't supported yet");
+        if (hscale != 1 || vscale != 1) {
+            if (!horizontal_baseline(out.path->outline.front()))
+                throw Bad("scaled characters on a path need a straight horizontal baseline");
+            // Brackets are distances on the recorded path. Put the path
+            // inside the same inverse scale as the other frame geometry.
+            out.path->outline *= Geom::Scale(1 / hscale, 1 / vscale);
+            out.path->start /= hscale;
+            out.path->end /= hscale;
+        }
         for (auto const &r : runs) {
             if (r.style.baseline_shift != 0 || r.style.position || r.style.underline || r.style.strikethrough)
                 throw Bad("shifted or decorated path type isn't supported yet");
@@ -1447,6 +1469,7 @@ bool same_drawing(PointText const &a, PointText const &b)
                    a.path->outline * a.to_art != b.path->outline * b.to_art)) return false;
     auto same_style = [](TextStyle const &s, TextStyle const &t) {
         return s.font == t.font && s.design == t.design && s.size == t.size && s.fill == t.fill && s.stroke == t.stroke &&
+               s.overprint_fill == t.overprint_fill && s.overprint_stroke == t.overprint_stroke &&
                s.fill_opacity == t.fill_opacity && s.stroke_opacity == t.stroke_opacity &&
                (!s.stroke || s.stroke_width == t.stroke_width) && s.tracking == t.tracking &&
                s.horizontal_scale == t.horizontal_scale && s.vertical_scale == t.vertical_scale &&

@@ -20,6 +20,7 @@
 #include "inkscape.h"
 #include "object/object-set.h"
 #include "object/sp-item.h"
+#include "object/sp-namedview.h"
 #include "object/sp-root.h"
 #include "object/sp-use.h"
 #include "preferences.h"
@@ -112,6 +113,50 @@ TEST(SelectDuplicateModifiers, DuplicateCombinesWithConfinementAndRespectsOverri
     EXPECT_FALSE(duplicate.active(ALT));
     EXPECT_TRUE(duplicate.active(SUPER | SHIFT));
     EXPECT_FALSE(duplicate.active(SUPER | CTRL));
+}
+
+TEST(SelectDuplicateModifiers, ShiftKeepsToTheNearestOfEightDirections)
+{
+    auto at = [](double degrees, double length) { return Geom::Point::polar(Geom::rad_from_deg(degrees), length); };
+    for (int direction = 0; direction < 360; direction += 45) {
+        for (double off : {0.0, 10.0, -22.4, 22.4}) { // the borders lie at 22.5 degrees
+            auto const move = constrain_selection_move(at(direction + off, 100));
+            auto const along = at(direction, 1);
+            EXPECT_NEAR(Geom::cross(move, along), 0, 1e-9) << direction << " " << off;
+            EXPECT_NEAR(Geom::dot(move, along), 100 * std::cos(Geom::rad_from_deg(off)), 1e-9) << direction << " " << off;
+            EXPECT_TRUE(Geom::are_near(constrain_selection_move(move), move, 1e-12));
+        }
+    }
+    EXPECT_EQ(constrain_selection_move({0, 0}), Geom::Point(0, 0));
+}
+
+TEST(SelectDuplicateModifiers, SnappingKeepsToTheDirection)
+{
+    if (!Application::exists()) Application::create(false);
+    constexpr std::string_view drawing = R"SVG(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" width="400" height="300" viewBox="0 0 400 300">
+        <sodipodi:namedview id="base" showguides="true"><sodipodi:guide id="guide" position="100,0" orientation="1,0"/>
+        </sodipodi:namedview></svg>)SVG";
+    auto guided = SPDocument::createNewDocFromMem(drawing);
+    ASSERT_TRUE(guided);
+    guided->ensureUpToDate();
+    auto view = guided->getNamedView();
+    ASSERT_TRUE(view);
+    auto &snaps = view->snap_manager;
+    snaps.snapprefs.setSnapEnabledGlobally(true);
+    snaps.snapprefs.setTargetMask(SNAPTARGET_GUIDE, 1);
+    // The whole manager needs a window, so ask the guides alone: where does the line along which
+    // the corner moves meet the guide?
+    Geom::Point const corner(50, 50);
+    struct Case { Geom::Point move, meets; };
+    for (auto const &[move, meets] : {Case{{45, 47}, {100, 100}}, Case{{46, -44}, {100, 0}}, Case{{47, 3}, {100, 50}}}) {
+        auto const kept = constrain_selection_move(move);
+        IntermSnapResults found;
+        snaps.guide.constrainedSnap(found, SnapCandidatePoint(corner + kept, SNAPSOURCE_BBOX_CORNER), {},
+                                    Snapper::SnapConstraint(corner, Geom::unit_vector(kept)), nullptr, nullptr);
+        ASSERT_FALSE(found.points.empty());
+        EXPECT_TRUE(Geom::are_near(found.points.front().getPoint(), meets, 1e-9)) << found.points.front().getPoint();
+    }
 }
 
 constexpr std::string_view SVG = R"SVG(<svg xmlns="http://www.w3.org/2000/svg"
@@ -478,16 +523,18 @@ TEST_F(SelectDuplicateTest, DestroyingAnUnfinishedDragRestoresItsOriginals)
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
-TEST_F(SelectDuplicateTest, ConstrainedDropUsesTheSameHorizontalAndVerticalMove)
+TEST_F(SelectDuplicateTest, ConstrainedDropUsesTheSameMove)
 {
-    for (auto delta : {Geom::Point(40, 10), Geom::Point(10, 40)}) {
+    for (auto delta : {Geom::Point(40, 10), Geom::Point(10, 40), Geom::Point(40, -30)}) {
         ObjectSet selection(doc.get());
         auto original = item("source");
         auto const before = *original->desktopGeometricBounds();
         selection.set(original);
         SelectionDrag drag(selection);
         auto const constrained = constrain_selection_move(delta);
-        EXPECT_EQ(constrained, delta.x() > delta.y() ? Geom::Point(40, 0) : Geom::Point(0, 40));
+        EXPECT_EQ(constrained, delta.x() == 10  ? Geom::Point(0, 40)
+                                : delta.y() == 10 ? Geom::Point(40, 0)
+                                                  : Geom::Point(35, -35));
         auto const affine = Geom::Affine(Geom::Translate(constrained));
         original->set_i2d_affine(original->i2dt_affine() * affine);
         drag.setDuplicate(true);

@@ -16,6 +16,7 @@
 #include <iomanip>
 
 #include "style.h"
+#include "object/even-stroke.h"
 
 #include "cairo-utils.h"
 #include "drawing-context.h"
@@ -237,6 +238,10 @@ void DrawingText::setStyle(SPStyle const *style, SPStyle const *context_style)
 
     auto vector_effect_stroke = false;
     auto stroke_extensions_hairline = false;
+    auto even = uses_even_stroke(style);
+    auto const width_attr = style && style->stroke_width.style_src == SPStyleSrc::ATTRIBUTE;
+    auto const dash_attr = width_attr && style->stroke_dasharray.style_src == SPStyleSrc::ATTRIBUTE;
+    auto const offset_attr = width_attr && style->stroke_dashoffset.style_src == SPStyleSrc::ATTRIBUTE;
     auto clip_rule = SP_WIND_RULE_EVENODD;
     if (_style) {
         vector_effect_stroke = _style->vector_effect.stroke;
@@ -248,6 +253,9 @@ void DrawingText::setStyle(SPStyle const *style, SPStyle const *context_style)
         _nrstyle.set(std::move(nrstyle));
         style_vector_effect_stroke = vector_effect_stroke;
         style_stroke_extensions_hairline = stroke_extensions_hairline;
+        _even_pen = even;
+        _legacy_dash = dash_attr;
+        _legacy_offset = offset_attr;
         style_clip_rule = clip_rule;
     });
 }
@@ -263,6 +271,18 @@ void DrawingText::setChildrenStyle(SPStyle const *context_style)
 
 unsigned DrawingText::_updateItem(Geom::IntRect const &area, UpdateContext const &ctx, unsigned flags, unsigned reset)
 {
+    // The path and its paint server are set up under the original CTM.
+    // Stroke after changing only the pen. A drag supplies its own pen.
+    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim());
+    // A legacy scale writes a presentation width first. The XML callback
+    // rereads any later presentation dash attributes at their old values.
+    // Match that release during the drag. A change of pen frame instead
+    // writes all lengths together, including the dash phase.
+    if (_stroke && !_even_pen && Geom::are_near(_stroke->transform, ctx.ctm)) {
+        if (_legacy_dash) _stroke->dash_expansion = 1;
+        if (_legacy_offset) _stroke->offset_expansion = 1;
+    }
+
     _nrstyle.invalidate();
     return DrawingGroup::_updateItem(area, ctx, flags, reset);
 }

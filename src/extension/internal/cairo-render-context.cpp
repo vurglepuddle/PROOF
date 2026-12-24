@@ -39,6 +39,7 @@
 #include "display/drawing.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-paintserver.h"
+#include "object/even-stroke.h"
 
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
@@ -1578,11 +1579,21 @@ bool CairoRenderContext::renderPathVector(Geom::PathVector const &pathv,
 
     if (!no_stroke) {
         _setStrokeStyle(style, pbox);
+        auto even = Inkscape::uses_even_stroke(style);
+        if (even) {
+            cairo_save(_cr);
+            cairo_matrix_t matrix;
+            cairo_get_matrix(_cr, &matrix);
+            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx));
+            cairo_matrix_init_scale(&matrix, d, d);
+            cairo_set_matrix(_cr, &matrix);
+        }
 
         if (no_fill || order == STROKE_OVER_FILL)
             cairo_stroke(_cr);
         else
             cairo_stroke_preserve(_cr);
+        if (even) cairo_restore(_cr);
     }
 
     if (!no_fill && order == FILL_OVER_STROKE) {
@@ -1805,6 +1816,12 @@ CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_ma
         if (!_is_texttopath || !fill_pass)
             _showGlyphs(_cr, font, glyphtext, true);
         _setStrokeStyle(style, Geom::OptRect());
+        if (Inkscape::uses_even_stroke(style)) {
+            cairo_get_matrix(_cr, &matrix);
+            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx));
+            cairo_matrix_init_scale(&matrix, d, d);
+            cairo_set_matrix(_cr, &matrix);
+        }
         cairo_stroke(_cr);
     }
 

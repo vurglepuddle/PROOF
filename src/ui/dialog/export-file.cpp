@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Shared export preparation, originally in Export::exportVector.
+#include "export-file.h"
+
+#include <algorithm>
+#include <cmath>
+#include <climits>
+#include <giomm/file.h>
+#include <glib/gstdio.h>
+#include <glibmm/convert.h>
+#include <glibmm/fileutils.h>
+
+#include "colors/color.h"
+#include "document.h"
+#include "extension/output.h"
+#include "helper/png-write.h"
+#include "object/object-set.h"
+#include "object/sp-page.h"
+#include "object/sp-root.h"
+#include "object/weakptr.h"
+#include "page-manager.h"
+#include "util/scope_exit.h"
+#include "util/units.h"
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+double one_x_dpi(SPDocument const &doc)
+{
+    // AI artboards are in points, even if the ruler caused the importer to
+    // express the physical root width in px (ai-native-import.cpp, unit_of).
+    auto path = doc.getDocumentFilename();
+    if (path && Glib::filename_to_utf8(path).lowercase().raw().ends_with(".ai")) return 72;
+    return doc.getWidth().unit->abbr == "px" ? 96 : 72;
+}
+
+static constexpr std::pair<double, char const *> presets[] = {
+    {1, ""}, {2, "@2x"}, {3, "@3x"}, {4, "@4x"}, {.5, "@0.5x"}, {1.5, "@1.5x"}
+};
+
+std::optional<Row> next_size(std::vector<Row> const &rows, Format format)
+{
+    if (!format.raster) return {};
+    for (auto [scale, suffix] : presets) {
+        if (std::none_of(rows.begin(), rows.end(), [&](auto const &row) {
+            return row.format.raster && row.format.extension == format.extension &&
+                   row.size.kind == SizeKind::Scale && row.size.value == scale;
+        })) {
+            format.suffix = suffix;
+            return Row{format, {SizeKind::Scale, scale}};
+        }
+    }
+    return {};
+}
+
+static std::optional<Pixels> resolve_pixels(Geom::Rect const &area, Size size, double base)
+{
+    if (!(size.value > 0) || !std::isfinite(size.value)) return {};
+    double dpi = 0;
+    switch (size.kind) {
+        case SizeKind::Scale:
+            if (std::none_of(std::begin(presets), std::end(presets),
+                             [&](auto p) { return p.first == size.value; })) return {};
+            dpi = size.value * base;
+            break;
+        case SizeKind::Width:
+        case SizeKind::Height:
+            if (size.value != std::floor(size.value)) return {};
+            dpi = 96 * size.value / (size.kind == SizeKind::Width ? area.width() : area.height());
+            break;
+        case SizeKind::Dpi: dpi = size.value; break;
+    }
+    // PNG pHYs uses unsigned 32-bit pixels per metre.
+    if (!(dpi > 0 && dpi <= UINT32_MAX * .0254)) return {};
+    auto w = std::round(area.width() * dpi / 96);
+    auto h = std::round(area.height() * dpi / 96);
+    // png-write.cpp allocates 64 RGBA rows with unsigned long arithmetic,
+    // which is still 32 bit on 64-bit Windows.
+    if (!(w >= 0 && w <= INT_MAX && w <= ULONG_MAX / (4 * 64) && h >= 0 && h <= INT_MAX)) return {};
+    return Pixels{std::max(1, int(w)), std::max(1, int(h)), dpi};
+}
+
+Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
+                std::string const &folder, std::string const &name)
+{
+    auto chosen = items(input);
+    if (chosen.empty()) {
+        if ((input.mode == Mode::Selection || input.hide) && input.selection.empty()) return {State::NoSelection, {}};
+        return {State::NothingTicked, {}};
+    }
+    if (rows.empty()) return {State::NoFormats, {}};
+    std::vector<Format> formats;
+    for (auto const &row : rows) {
+        auto const &f = row.format;
+        // Validate the suffix inside a filename, not as a standalone stem.
+        // Keep literal spaces, dots and punctuation. Never create a subpath.
+        auto const probe = "file" + f.suffix + f.extension;
+        if (f.extension.size() < 2 || f.extension.front() != '.' || safe_page_filename(probe) != probe)
+            return {State::InvalidName, {}};
+        formats.push_back(f);
+    }
+    auto directory = Glib::filename_from_utf8(folder);
+    Plan plan{g_file_test(directory.c_str(), G_FILE_TEST_IS_DIR) ? State::Ready : State::MissingFolder, {}};
+    auto exists = [](auto const &p) { return g_file_test(Glib::filename_from_utf8(p).c_str(), G_FILE_TEST_EXISTS); };
+    for (auto &file : files(chosen, formats, input.mode, folder, name, exists, true)) {
+        auto const &row = rows[file.format];
+        std::optional<Pixels> pixels;
+        if (row.format.raster) {
+            pixels = resolve_pixels(file.item.area, row.size, base_dpi);
+            if (!pixels) return {State::InvalidSize, {}};
+        }
+        auto count = std::max<std::size_t>(1, file.item.pages.size());
+        plan.replacements += file.conflict;
+        plan.outputs.push_back({std::move(file), row.format.extension, pixels, count});
+    }
+    return plan;
+}
+
+Summary summarize(std::vector<Result> const &results)
+{
+    Summary summary;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        switch (results[i].outcome) {
+            case Outcome::Written: ++summary.written; break;
+            case Outcome::Failed: summary.failed.push_back(i); break;
+            case Outcome::Cancelled: ++summary.cancelled; break;
+        }
+    }
+    return summary;
+}
+
+void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
+                    std::vector<SPPage const *> const &pages)
+{
+    copy_doc->ensureUpToDate();
+
+    std::vector<SPObject *> objects;
+    std::set<SPItem *> seen;
+    std::set<std::string> page_ids;
+    for (auto page : pages) {
+        if (auto id = page->getId()) page_ids.emplace(id);
+        if (selected_ids.empty()) {
+            for (auto hit : page->getOverlappingItems(true, true)) {
+                if (seen.insert(hit).second) objects.push_back(hit);
+            }
+        }
+    }
+
+    // The page query descends into layers. A selected layer's own ID need
+    // not be among its hits. Check its bounds directly in document space.
+    for (auto const &id : selected_ids) {
+        auto *obj = cast<SPItem>(copy_doc->getObjectById(id));
+        if (!obj) throw std::runtime_error(_("An export object is no longer available."));
+        auto const box = obj->documentVisualBounds();
+        if (pages.empty() || (box && std::any_of(pages.begin(), pages.end(), [&](auto page) {
+                return page->getDocumentBleed().intersects(*box);
+            }))) objects.push_back(obj);
+    }
+
+    // Delete any pages not specified, delete all pages if none specified
+    auto &pm = copy_doc->getPageManager();
+
+    // Make weak pointers to pages, since deletePage() can delete more than just the requested page.
+    std::vector<SPWeakPtr<SPPage>> copy_pages;
+    copy_pages.reserve(pm.getPageCount());
+    for (auto *page : pm.getPages()) {
+        copy_pages.emplace_back(page);
+    }
+
+    for (auto &page : copy_pages) {
+        if (page) {
+            auto _id = page->getId();
+            if (_id && page_ids.find(_id) == page_ids.end()) {
+                pm.deletePage(page.get(), false);
+            }
+        }
+    }
+
+    if (!objects.empty()) {
+        copy_doc->getRoot()->cropToObjects(objects);
+        if (pages.empty()) {
+            Inkscape::ObjectSet object_set(copy_doc);
+            for (auto obj : objects) object_set.add(obj, true);
+            object_set.fitCanvas(false, true);
+        }
+    } else if (!pages.empty()) {
+        // cropToObjects({}) is a no-op. Keep an empty page empty.
+        std::vector<SPObject *> outside;
+        copy_doc->getRoot()->getObjectsExcept(outside, {});
+        for (auto obj : outside) obj->deleteObject(false, false);
+    }
+
+    // Remove all unused definitions
+    copy_doc->vacuumDocument();
+}
+
+std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item)
+{
+    // A fresh copy has not resolved the viewBox transform yet. Fitting it
+    // now would translate CSS pixels as if they were SVG user units.
+    copy.ensureUpToDate();
+    // SVG views are in root user coordinates, while the overlap query
+    // works in viewport pixels. Give both the same origin on the copy.
+    if (!item.pages.empty()) {
+        auto box = copy.getViewBox();
+        if (box.left() || box.top()) {
+            copy.setViewBox(Geom::Rect::from_xywh(0, 0, box.width(), box.height()));
+            copy.ensureUpToDate();
+        }
+    }
+    std::vector<SPPage const *> pages;
+    for (auto const &id : item.pages) {
+        auto *p = cast<SPPage>(copy.getObjectById(id));
+        if (!p) throw std::runtime_error(_("An export page is no longer available."));
+        pages.push_back(p);
+    }
+    if (pages.size() == 1 && pages.front()->getDocumentRect() != *copy.preferredBounds()) {
+        // Also cover a single explicit view which is not the viewport.
+        copy.fitToRect(pages.front()->getDocumentRect(), false);
+    } else if (pages.empty()) {
+        auto &pm = copy.getPageManager();
+        // Avoid deletePage's automatic fit to the last remaining artboard.
+        while (pm.hasPages()) pm.getLastPage()->deleteObject();
+        copy.fitToRect(item.area, false);
+        pm.enablePages();
+        pages.push_back(pm.getFirstPage());
+    }
+    return pages;
+}
+
+std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item)
+{
+    auto copy = source.copy();
+    auto pages = export_pages(*copy, item);
+    prepare_vector(copy.get(), item.objects, pages);
+    return copy;
+}
+
+namespace {
+struct Progress {
+    std::function<bool(float)> const &callback;
+    bool cancelled = false;
+
+    static unsigned update(float fraction, void *data)
+    {
+        auto &p = *static_cast<Progress *>(data);
+        if (p.callback && !p.callback(fraction)) p.cancelled = true;
+        return !p.cancelled;
+    }
+};
+
+void render_raster(SPDocument &source, PlannedFile const &output, Extension::Output &ext,
+                   Colors::Color const &background, std::string const &path, Progress &progress)
+{
+    auto const &item = output.file.item;
+    auto const &size = *output.pixels;
+    source.ensureUpToDate();
+    std::vector<SPItem const *> selected;
+    for (auto const &id : item.objects) {
+        auto obj = cast<SPItem>(source.getObjectById(id));
+        if (!obj) throw std::runtime_error(_("An export object is no longer available."));
+        selected.push_back(obj);
+    }
+    std::string png;
+    g_close(Glib::file_open_tmp(png, "ink_ext_"), nullptr);
+    auto cleanup = scope_exit([&] { g_unlink(png.c_str()); });
+    auto phys = ext.get_param_float("png_phys", size.dpi);
+    if (phys < .01) phys = size.dpi;
+    auto depth = ext.get_param_int("png_bitdepth", 99);
+    auto area = item.area;
+    if (!item.pages.empty()) {
+        area *= Geom::Translate(-(source.getViewBox().min() * source.getDocumentScale()));
+    }
+    auto status = sp_export_png_file(&source, Glib::filename_to_utf8(png).c_str(), area,
+        size.width, size.height, phys, phys, background, Progress::update, &progress, true,
+        selected, ext.get_param_bool("png_interlacing", false), (depth & 0xf0) >> 4, 1 << (depth & 15),
+        ext.get_param_int("png_compression", 1), ext.get_param_int("png_antialias", 2));
+    if (progress.cancelled || status == EXPORT_ABORTED) throw Extension::Output::save_cancelled();
+    if (status != EXPORT_OK) throw std::runtime_error(_("The raster image could not be rendered."));
+    ext.export_raster(&source, png, path.c_str(), false);
+}
+} // namespace
+
+Result write_file(SPDocument &source, PlannedFile const &output, Extension::Output &ext,
+                  Colors::Color const &background, Extension::MissingLinkAction links,
+                  bool replace, std::function<bool(float)> const &progress)
+{
+    using Output = Extension::Output;
+    auto const &file = output.file;
+    if (links == Extension::MissingLinkAction::Cancel || (file.conflict && !replace) ||
+        (progress && !progress(0))) return {Outcome::Cancelled, {}, {}};
+    ext.export_report = {};
+    auto fail = [&](std::string reason) {
+        ext.export_report.written = false;
+        return Result{Outcome::Failed, std::move(reason), ext.export_report};
+    };
+    try {
+        if (!ext.get_extension() || output.extension != ext.get_extension() || ext.is_raster() != bool(output.pixels))
+            throw std::runtime_error(_("The output format changed. Review the file list."));
+        auto path = Glib::filename_from_utf8(file.filename);
+        bool overwrite = file.conflict && replace;
+        if (g_file_test(path.c_str(), G_FILE_TEST_IS_DIR))
+            throw std::runtime_error(_("The output name belongs to a folder."));
+        if (!overwrite && g_file_test(path.c_str(), G_FILE_TEST_EXISTS))
+            throw std::runtime_error(_("A new file appeared. Review replacements before exporting."));
+        // Some extensions only log a failed copy. Require a new, nonempty
+        // output before publishing. Stay beside the target for relative links.
+        auto uuid = g_uuid_string_random();
+        auto stage = Glib::build_filename(Glib::path_get_dirname(path), std::string(".proof-") + uuid + output.extension);
+        g_free(uuid);
+        auto cleanup = scope_exit([&] { g_unlink(stage.c_str()); });
+        if (output.pixels) {
+            Progress p{progress};
+            render_raster(source, output, ext, background, stage, p);
+        } else {
+            auto copy = vector_copy(source, file.item);
+            ext.save(copy.get(), stage.c_str(), false, links);
+        }
+        GStatBuf info;
+        if (g_stat(stage.c_str(), &info) != 0 || info.st_size <= 0)
+            throw std::runtime_error(_("The output format did not produce a file."));
+        if (progress && !progress(1)) throw Output::save_cancelled();
+        auto destination = Gio::File::create_for_path(path);
+        auto flags = overwrite ? Gio::File::CopyFlags::OVERWRITE : Gio::File::CopyFlags::NONE;
+        if (!Gio::File::create_for_path(stage)->move(destination, flags)) throw Output::save_failed();
+        ext.export_report.written = true;
+        return {Outcome::Written, {}, ext.export_report};
+    } catch (Output::save_cancelled const &) {
+        ext.export_report.written = false;
+        return {Outcome::Cancelled, {}, {}};
+    } catch (Output::file_read_only const &) {
+        return fail(_("The file is read-only."));
+    } catch (Output::save_failed const &) {
+        return fail(_("The output format could not save this file."));
+    } catch (std::exception const &e) {
+        return fail(e.what());
+    } catch (...) {
+        return fail(_("Unexpected export error."));
+    }
+}
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning

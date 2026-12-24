@@ -69,6 +69,7 @@ struct TextStyle
     std::optional<TextPattern> fill_pattern, stroke_pattern;
     /// The fill or the stroke is an ink, by name. `fill` or `stroke` is then what it looks like.
     std::optional<TextInk> fill_ink, stroke_ink;
+    bool overprint_fill = false, overprint_stroke = false;
     /// Where the characters stand: 0 on the line, 1 superscript, 2 subscript. Illustrator
     /// makes those of the same font, smaller and moved, by what the document says
     /// (TextDocument::type). `size` and `baseline_shift` stay the type's own.
@@ -126,6 +127,10 @@ struct PathText
     std::string source_options;
     bool automatic_spacing = false; ///< Explicit /11 /6 false: Illustrator's automatic Rainbow spacing.
 };
+
+/// On this baseline stretching the whole story and stretching each letter
+/// along its tangent give the same places and shapes.
+bool horizontal_baseline(Geom::Path const &path);
 
 /**
  * A story as Illustrator laid it out: point, area, or ordinary path type in one frame.

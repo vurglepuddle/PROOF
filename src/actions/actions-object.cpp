@@ -18,6 +18,8 @@
 #include "object/sp-star.h"
 #include "preferences.h"
 #include "selection.h"
+#include "object/stroke-plan.h"
+#include "svg/svg.h"
 
 #include "live_effects/effect.h"
 #include "live_effects/lpe-powerclip.h"
@@ -197,10 +199,24 @@ object_set_attribute(const Glib::VariantBase& value, InkscapeApplication *app)
         return;
     }
 
-    // Should this be a selection member function?
-    for (auto obj : selection->objects()) {
-        Inkscape::XML::Node *repr = obj->getRepr();
-        repr->setAttribute(attribute, new_value);
+    if (attribute == "transform") {
+        Geom::Affine matrix;
+        if (!sp_svg_transform_read(new_value.c_str(), &matrix) || matrix.isSingular()) {
+            show_output("Invalid or singular transform.");
+            return;
+        }
+        for (auto item : Inkscape::TransformTargets(*selection)) {
+            if (!item->document) continue;
+            if (Inkscape::linked_shape(*item)) {
+                item->getRepr()->setAttribute(attribute, new_value);
+            } else {
+                Inkscape::transform_item(*item, matrix, Inkscape::TransformReason::ReplaceMatrix, selection);
+            }
+        }
+    } else {
+        for (auto obj : selection->objects()) {
+            obj->getRepr()->setAttribute(attribute, new_value);
+        }
     }
 
     // TODO: Needed to update repr (is this the best way?).

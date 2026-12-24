@@ -109,6 +109,16 @@ both orders of the preference), `test_pdf-export-settings` (9), `pdf-outline-smo
 stroke filled and drawn alike, a "CutContour" layer's and ink's strokes kept, text outlined but on
 a "Die line" layer).
 
+## Sharp corners (2026-12-24)
+
+A corner sharper than the miter limit is cut off, a gentler one runs to a point. SVG's limit is 4 when
+an object doesn't say, PDF's is 10. The PDF used to leave it out, so such an object could print long
+spikes where the canvas shows a flat corner. Now every stroke states the limit the canvas uses.
+
+Stroked letters had the opposite fault: the box around a text allowed half a stroke's width, so the
+point of a V or a W could be cut off at the edge of that box. The box now allows for the corners.
+`testfiles/cli_tests/pdf-miter-limit-smoke.py`.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer

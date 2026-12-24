@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "config.h"
+#include <gtest/gtest.h>
+#include <glibmm/fileutils.h>
+#include <glibmm/convert.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+
+#include "colors/color.h"
+#include "document.h"
+#include "extension/db.h"
+#include "extension/internal/png-output.h"
+#include "extension/internal/svg.h"
+#include "extension/output.h"
+#include "inkscape.h"
+#include "object/sp-page.h"
+#include "object/sp-root.h"
+#include "page-manager.h"
+#include "ui/dialog/export-file.h"
+#include "ui/dialog/export-window/state.h"
+#include "util/preview.h"
+#include "util/units.h"
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
+#include <GlobalParams.h>
+#include <PDFDoc.h>
+#include "extension/internal/pdfinput/poppler-transition-api.h"
+#include "extension/internal/pdfoutput/pdf-output.h"
+#endif
+
+namespace {
+using namespace Inkscape;
+using namespace Inkscape::UI::Dialog::ExportPlanning;
+using namespace std::literals;
+
+class ExportWindow : public ::testing::Test {
+protected:
+    static void SetUpTestSuite()
+    {
+        Application::create(false);
+        if (!Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE)) Extension::Internal::Svg::init();
+        if (!Extension::db.get(SP_MODULE_KEY_RASTER_PNG)) Extension::Internal::PngOutput::init();
+    }
+
+    std::unique_ptr<SPDocument> doc;
+    std::string folder;
+    Row png{{".png", ""}, {}};
+    Row svg{{".svg", "", 96, false}, {}};
+    Row pdf{{".pdf", "", 96, false}, {}};
+
+    void SetUp() override
+    {
+        auto dir = g_dir_make_tmp("proof-export-XXXXXX", nullptr);
+        ASSERT_TRUE(dir);
+        folder = Glib::filename_to_utf8(dir);
+        g_free(dir);
+        doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="100pt" height="60pt" viewBox="0 0 100 60">
+  <defs>
+    <view id="front" viewBox="0 0 100 60"/>
+    <view id="back" viewBox="120 10 70 80"/>
+    <view id="detail" viewBox="-60 100 40 30"/>
+  </defs>
+  <g inkscape:groupmode="layer" transform="translate(3,1)" id="art">
+    <rect id="a" x="7" y="4" width="25" height="30"/>
+    <rect id="b" x="127" y="19" width="35" height="15"/>
+    <rect id="c" x="-53" y="109" width="15" height="10"/>
+  </g>
+  <g inkscape:groupmode="layer" id="extra"><rect id="d" x="135" y="25" width="5" height="5"/></g>
+</svg>)svg"sv);
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        ASSERT_EQ(doc->getPageManager().getPageCount(), 3);
+    }
+
+    static Geom::Rect area(double x, double y, double w, double h)
+    {
+        return Geom::Rect::from_xywh(x, y, w, h) * Geom::Scale(96. / 72);
+    }
+
+    void check(Item const &item, std::string const &expected)
+    {
+        for (auto key : {SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE, SP_MODULE_KEY_OUTPUT_SVG}) {
+            SCOPED_TRACE(item.label + " " + key);
+            auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(key));
+            ASSERT_TRUE(ext);
+            auto path = Glib::build_filename(folder, item.label + key + ".svg");
+            PlannedFile out{{item, 0, path, false}, ".svg", {}, 1};
+            auto result = write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+            ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+            auto file = SPDocument::createNewDocFromMem(Glib::file_get_contents(Glib::filename_from_utf8(path)));
+            ASSERT_TRUE(file);
+            file->ensureUpToDate();
+            auto box = file->getViewBox();
+            EXPECT_NEAR(box.left(), 0, .001);
+            EXPECT_NEAR(box.top(), 0, .001);
+            EXPECT_NEAR(box.width(), item.area.width() * .75, .001);
+            EXPECT_NEAR(box.height(), item.area.height() * .75, .001);
+            EXPECT_NEAR(file->getWidth().value("px"), item.area.width(), .001);
+            EXPECT_NEAR(file->getHeight().value("px"), item.area.height(), .001);
+            auto &pages = file->getPageManager();
+            EXPECT_LE(pages.getPageCount(), 1); // No explicit view means a single root page.
+            if (auto page = pages.getFirstPage()) {
+                EXPECT_NEAR(page->getDocumentRect().left(), 0, .001);
+                EXPECT_NEAR(page->getDocumentRect().top(), 0, .001);
+                EXPECT_NEAR(page->getDocumentRect().width(), item.area.width(), .001);
+                EXPECT_NEAR(page->getDocumentRect().height(), item.area.height(), .001);
+            }
+            for (auto id : {"a", "b", "c", "d"}) {
+                SCOPED_TRACE(id);
+                auto obj = cast<SPItem>(file->getObjectById(id));
+                EXPECT_EQ(bool(obj), expected.find(id) != std::string::npos);
+                if (!obj) continue;
+                auto before = cast<SPItem>(doc->getObjectById(id))->documentVisualBounds();
+                auto after = obj->documentVisualBounds();
+                ASSERT_TRUE(before && after);
+                EXPECT_NEAR(after->left(), before->left() - item.area.left(), .001);
+                EXPECT_NEAR(after->top(), before->top() - item.area.top(), .001);
+                EXPECT_NEAR(after->width(), before->width(), .001);
+                EXPECT_NEAR(after->height(), before->height(), .001);
+            }
+            EXPECT_EQ(doc->getPageManager().getPageCount(), 3);
+        }
+    }
+
+    Input boards() const
+    {
+        Input input;
+        input.mode = Mode::Pages;
+        for (auto page : doc->getPageManager().getPages()) {
+            input.pages.push_back({page->getId(), page->getId(), page->getDocumentRect(), {}});
+        }
+        return input;
+    }
+};
+
+TEST_F(ExportWindow, Artboards)
+{
+    check({"front", area(0, 0, 100, 60), {}, {"front"}, {}}, "a");
+    check({"back", area(120, 10, 70, 80), {}, {"back"}, {}}, "bd");
+    check({"detail", area(-60, 100, 40, 30), {}, {"detail"}, {}}, "c");
+}
+
+TEST_F(ExportWindow, ShiftedViewport)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="100pt" height="60pt" viewBox="300 150 100 60">
+  <defs>
+    <view id="front" viewBox="300 150 100 60"/>
+    <view id="back" viewBox="420 160 70 80"/>
+    <view id="detail" viewBox="240 250 40 30"/>
+  </defs>
+  <rect id="a" x="310" y="155" width="25" height="30"/>
+  <rect id="b" x="430" y="170" width="35" height="15"/>
+</svg>)svg"sv);
+    doc->ensureUpToDate();
+    auto p = plan_files(boards(), {svg}, one_x_dpi(*doc), folder, "art");
+    ASSERT_EQ(p.outputs.size(), 3u);
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE));
+    ASSERT_TRUE(ext);
+    auto result = write_file(*doc, p.outputs[1], *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+    ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+    auto copy = SPDocument::createNewDocFromMem(Glib::file_get_contents(
+        Glib::filename_from_utf8(p.outputs[1].file.filename)));
+    ASSERT_TRUE(copy);
+    copy->ensureUpToDate();
+    auto b = cast<SPItem>(copy->getObjectById("b"));
+    ASSERT_TRUE(b);
+    auto box = b->documentVisualBounds();
+    ASSERT_TRUE(box);
+    EXPECT_NEAR(box->left(), 10 * 96. / 72, .001);
+    EXPECT_NEAR(box->top(), 10 * 96. / 72, .001);
+    EXPECT_NEAR(copy->getWidth().value("px"), 70 * 96. / 72, .001);
+    EXPECT_FALSE(copy->getObjectById("a"));
+    p = plan_files(boards(), {png}, 72, folder, "art");
+    ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    result = write_file(*doc, p.outputs[1], *ext, Colors::Color(0xffffffff), Extension::MissingLinkAction::RequirePresent, false);
+    ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+    auto img = gdk_pixbuf_new_from_file(Glib::filename_from_utf8(p.outputs[1].file.filename).c_str(), nullptr);
+    ASSERT_TRUE(img);
+    auto rgb = gdk_pixbuf_get_pixels(img);
+    EXPECT_EQ(rgb[0], 255);
+    EXPECT_EQ(rgb[12 * gdk_pixbuf_get_rowstride(img) + 12 * gdk_pixbuf_get_n_channels(img)], 0);
+    g_object_unref(img);
+}
+
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
+TEST_F(ExportWindow, CombinedAndSeparatePdf)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(ext);
+    ext->set_gui(false);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    auto split = pdf;
+    split.format.one_pdf = false;
+    auto in = boards();
+    in.pages.erase(in.pages.begin());
+    auto p = plan_files(in, {pdf, split}, 72, folder, "art");
+    ASSERT_EQ(p.outputs.size(), 3u);
+    for (auto const &file : p.outputs) {
+        auto r = write_file(*doc, file, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(r.outcome, Outcome::Written) << r.reason;
+        auto path = Glib::filename_from_utf8(file.file.filename);
+        auto saved = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
+        ASSERT_TRUE(saved && saved->isOk());
+        ASSERT_EQ(saved->getNumPages(), int(file.pages));
+        for (int i = 0; i < saved->getNumPages(); ++i) {
+            bool second = file.file.item.pages[i] == "back";
+            EXPECT_NEAR(saved->getPageMediaWidth(i + 1), second ? 70 : 40, .01);
+            EXPECT_NEAR(saved->getPageMediaHeight(i + 1), second ? 80 : 30, .01);
+        }
+    }
+}
+#endif
+
+TEST_F(ExportWindow, Selection)
+{
+    check({"selection", area(10, 5, 155, 30), {"a", "b"}, {}, {}}, "ab");
+}
+
+TEST_F(ExportWindow, Layers)
+{
+    check({"layer", area(-50, 5, 215, 115), {"art"}, {}, {}}, "abc");
+}
+
+TEST_F(ExportWindow, WholeDrawing)
+{
+    check({"drawing", area(-50, 5, 215, 115), {}, {}, {}}, "abcd");
+}
+
+TEST_F(ExportWindow, Custom)
+{
+    check({"custom", area(125, 15, 50, 25), {}, {}, {}}, "bd");
+    check({"empty", area(300, 300, 40, 25), {}, {}, {}}, "");
+}
+
+TEST_F(ExportWindow, OneXUsesPhysicalUnits)
+{
+    for (auto [width, pixels] : std::initializer_list<std::pair<std::string, int>>{
+            {"1080px", 1080}, {"1080", 1080}, {"1080pt", 1080}, {"25.4mm", 72}, {"1in", 72}}) {
+        auto single = SPDocument::createNewDocFromMem(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='" + width + "' height='" + width + "'/>");
+        single->ensureUpToDate();
+        Input in;
+        in.document.area = *single->preferredBounds();
+        auto result = plan_files(in, {png}, one_x_dpi(*single), folder, "output");
+        ASSERT_EQ(result.outputs.size(), 1u);
+        EXPECT_EQ(result.outputs.front().pixels->width, pixels) << width;
+        EXPECT_EQ(result.outputs.front().pixels->height, pixels);
+        if (width == "1080px") {
+            single->setDocumentFilename("test.AI");
+            EXPECT_EQ(one_x_dpi(*single), 72);
+        }
+    }
+}
+
+TEST_F(ExportWindow, ScalesExactSizesAndNextFree)
+{
+    auto in = boards();
+    std::vector<Row> rows;
+    for (auto scale : {1., 2., 3., 4., .5, 1.5}) {
+        auto row = next_size(rows, png.format);
+        ASSERT_TRUE(row);
+        EXPECT_EQ(row->size.value, scale);
+        if (scale == 2) EXPECT_EQ(row->format.suffix, "@2x");
+        rows.push_back(*row);
+        auto result = plan_files(in, {*row}, one_x_dpi(*doc), folder, "poster");
+        ASSERT_EQ(result.outputs.size(), 3u);
+        EXPECT_EQ(result.outputs[0].pixels->width, 100 * scale);
+        EXPECT_EQ(result.outputs[1].pixels->height, 80 * scale);
+        EXPECT_EQ(result.outputs[2].pixels->dpi, 72 * scale);
+    }
+    EXPECT_FALSE(next_size(rows, png.format));
+    rows.erase(rows.begin() + 2);
+    EXPECT_EQ(next_size(rows, png.format)->format.suffix, "@3x");
+    EXPECT_FALSE(next_size(rows, pdf.format));
+    auto result = plan_files(in, {{png.format, {SizeKind::Width, 200}}, {png.format, {SizeKind::Height, 100}},
+                                  {png.format, {SizeKind::Dpi, 144}}}, 72, folder, "exact");
+    ASSERT_EQ(result.outputs.size(), 9u);
+    EXPECT_EQ(result.outputs[0].pixels->height, 120);
+    EXPECT_EQ(result.outputs[1].pixels->width, 200);
+    EXPECT_EQ(result.outputs[1].pixels->height, 229);
+    EXPECT_EQ(result.outputs[4].pixels->width, 88);
+    EXPECT_EQ(result.outputs[5].pixels->height, 100);
+    EXPECT_EQ(result.outputs[6].pixels->width, 200);
+    EXPECT_EQ(result.outputs[7].pixels->width, 140);
+    EXPECT_EQ(result.outputs[8].pixels->height, 60);
+    Input thin;
+    thin.document = {"", "Thin", Geom::Rect::from_xywh(0, 0, .01, 100), {}};
+    auto narrow = plan_files(thin, {png}, 96, folder, "");
+    ASSERT_EQ(narrow.outputs.size(), 1u);
+    EXPECT_EQ(narrow.outputs[0].pixels->width, 1);
+#ifdef _WIN32
+    thin.document.area = Geom::Rect::from_xywh(0, 0, 16777216, 10);
+    EXPECT_EQ(plan_files(thin, {png}, 96, folder, "").state, State::InvalidSize);
+#endif
+    for (auto invalid : {Size{SizeKind::Scale, 5}, Size{SizeKind::Width, 1.5}, Size{SizeKind::Height, 0},
+                         Size{SizeKind::Dpi, 1.e30}}) {
+        EXPECT_EQ(plan_files(in, {{png.format, invalid}}, 72, folder, "bad").state, State::InvalidSize);
+    }
+}
+
+TEST_F(ExportWindow, NamesAndOriginalSize)
+{
+    auto in = boards();
+    in.pages[0].label = "Cover";
+    in.pages[1].label = "COVER";
+    in.pages[2].label = "Side:1. ";
+    png.format.suffix = "@2x";
+    png.size.value = 2;
+    svg.format.suffix = ".{dpi}";
+    auto split = pdf;
+    split.format.one_pdf = false;
+    auto p = plan_files(in, {png, svg, pdf, split}, 72, folder, "poster");
+    ASSERT_EQ(p.state, State::Ready);
+    ASSERT_EQ(p.outputs.size(), 10u);
+    auto leaf = [&](unsigned i){ return Glib::path_get_basename(p.outputs[i].file.filename); };
+    EXPECT_EQ(leaf(0), "poster-Cover@2x.png");
+    EXPECT_EQ(leaf(1), "poster-COVER@2x-2.png");
+    EXPECT_EQ(leaf(2), "poster-Side_1@2x.png");
+    EXPECT_EQ(leaf(3), "poster-Cover.{dpi}.svg");
+    EXPECT_EQ(leaf(6), "poster.pdf");
+    EXPECT_EQ(p.outputs[6].pages, 3u);
+    EXPECT_EQ(p.outputs[6].file.item.pages, (std::vector<std::string>{"front", "back", "detail"}));
+    EXPECT_EQ(leaf(7), "poster-Cover.pdf");
+    for (unsigned i = 3; i < 10; ++i) {
+        EXPECT_FALSE(p.outputs[i].pixels);
+        if (i != 6) EXPECT_EQ(p.outputs[i].pages, 1u);
+    }
+    in.pages.resize(1);
+    p = plan_files(in, {png, png, png}, 72, folder, "poster");
+    ASSERT_EQ(p.outputs.size(), 3u);
+    EXPECT_EQ(leaf(0), "poster@2x.png");
+    EXPECT_EQ(leaf(1), "poster@2x-2.png");
+    EXPECT_EQ(leaf(2), "poster@2x-3.png");
+    p = plan_files(in, {png}, 72, folder, "");
+    EXPECT_EQ(leaf(0), "Cover@2x.png");
+    png.format.suffix = "N";
+    p = plan_files(in, {png}, 72, folder, "CO");
+    EXPECT_EQ(leaf(0), "_CON.png");
+    png.format.suffix = "/sub";
+    EXPECT_EQ(plan_files(in, {png}, 72, folder, "bad").state, State::InvalidName);
+}
+
+TEST_F(ExportWindow, NothingTickedAndMissingFolder)
+{
+    auto in = boards();
+    auto plan = [&] { return plan_files(in, {svg}, 72, folder, "art"); };
+    EXPECT_EQ(plan_files(in, {}, 72, folder, "art").state, State::NoFormats);
+    in.pages.clear();
+    EXPECT_EQ(plan().state, State::NothingTicked);
+    in.mode = Mode::Layers;
+    EXPECT_EQ(plan().state, State::NothingTicked);
+    in.mode = Mode::Selection;
+    EXPECT_EQ(plan().state, State::NoSelection);
+    in.selection = {{"a", "First", area(10, 5, 25, 30), {}}, {"b", "Second", area(130, 20, 35, 15), {}}};
+    in.hide = true;
+    EXPECT_EQ(plan().outputs.size(), 1u);
+    in.each = true;
+    auto p = plan();
+    ASSERT_EQ(p.outputs.size(), 2u);
+    EXPECT_EQ(p.outputs[0].file.item.objects, (std::vector<std::string>{"a"}));
+    EXPECT_EQ(Glib::path_get_basename(p.outputs[1].file.filename), "art-Second.svg");
+    in.selection[1].label.clear();
+    p = plan();
+    EXPECT_EQ(Glib::path_get_basename(p.outputs[1].file.filename), "art-b.svg");
+    folder = Glib::build_filename(folder, "absent");
+    EXPECT_EQ(plan().state, State::MissingFolder);
+    EXPECT_FALSE(g_file_test(folder.c_str(), G_FILE_TEST_EXISTS));
+}
+
+TEST_F(ExportWindow, CancelAndStaleObjectsLeaveNoFile)
+{
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE));
+    ASSERT_TRUE(ext);
+    auto input = boards();
+    input.hide = true;
+    input.selection.push_back({"gone", "Object", area(0, 0, 20, 20), {}});
+    auto p = plan_files(input, {svg}, 72, folder, "objects");
+    ASSERT_EQ(p.outputs.size(), 3u);
+    auto const &first = p.outputs.front();
+    auto result = write_file(*doc, first, *ext, Colors::Color(0), Extension::MissingLinkAction::Cancel, false);
+    EXPECT_EQ(result.outcome, Outcome::Cancelled);
+    EXPECT_EQ(summarize({result}).cancelled, 1u);
+    result = write_file(*doc, first, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+    EXPECT_EQ(result.outcome, Outcome::Failed);
+    EXPECT_FALSE(result.reason.empty());
+    EXPECT_FALSE(result.report.written);
+    EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(first.file.filename).c_str(), G_FILE_TEST_EXISTS));
+}
+
+TEST_F(ExportWindow, WritesPixelsFailedRetryAndCancel)
+{
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    auto plan = [&] { return plan_files(boards(), {png}, one_x_dpi(*doc), folder, "cards"); };
+    auto p = plan();
+    ASSERT_EQ(p.outputs.size(), 3u);
+    EXPECT_EQ(p.replacements, 0u);
+    auto write = [&](PlannedFile const &file, bool replace, std::function<bool(float)> const &cb = {}) {
+        return write_file(*doc, file, *ext, Colors::Color(0xffffffff), Extension::MissingLinkAction::RequirePresent,
+                          replace, cb);
+    };
+    auto second = Glib::filename_from_utf8(p.outputs[1].file.filename);
+    Glib::file_set_contents(second, "unchanged");
+    // A conflict appeared after planning. Continue with the third file.
+    std::vector<Result> results;
+    for (auto const &file : p.outputs) results.push_back(write(file, true));
+    auto summary = summarize(results);
+    ASSERT_EQ(summary.written, 2u) << results[0].reason;
+    EXPECT_EQ(summary.failed, (std::vector<std::size_t>{1}));
+    EXPECT_FALSE(results[1].reason.empty());
+    EXPECT_EQ(Glib::file_get_contents(second), "unchanged");
+    p = plan();
+    ASSERT_EQ(p.replacements, 3u);
+    EXPECT_EQ(write(p.outputs[1], false).outcome, Outcome::Cancelled);
+    EXPECT_EQ(write(p.outputs[1], true, [](float f) { return f < 1; }).outcome, Outcome::Cancelled);
+    EXPECT_EQ(Glib::file_get_contents(second), "unchanged");
+    results[1] = write(p.outputs[1], true);
+    EXPECT_EQ(summarize(results).written, 3u);
+    for (auto const &file : p.outputs) {
+        auto img = gdk_pixbuf_new_from_file(Glib::filename_from_utf8(file.file.filename).c_str(), nullptr);
+        ASSERT_TRUE(img);
+        EXPECT_EQ(gdk_pixbuf_get_width(img), file.pixels->width);
+        EXPECT_EQ(gdk_pixbuf_get_height(img), file.pixels->height);
+        g_object_unref(img);
+    }
+}
+
+TEST_F(ExportWindow, EmptyBaseTemplateAndOpenedFile)
+{
+    ASSERT_STREQ(doc->getDocumentBase(), "");
+    EXPECT_EQ(export_directory(folder, doc->getDocumentBase()), folder);
+    EXPECT_EQ(export_directory(folder, nullptr), folder);
+    EXPECT_EQ(export_directory("relative", ""), Glib::filename_to_utf8(Glib::build_filename(Glib::get_home_dir(), "relative")));
+    auto source = Glib::build_filename(Glib::filename_from_utf8(folder), "example.svg");
+    Glib::file_set_contents(source, "<svg xmlns='http://www.w3.org/2000/svg'/>");
+    auto fresh = SPDocument::createNewDoc(source.c_str(), true);
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->getDocumentFilename(), nullptr);
+    EXPECT_EQ(Glib::filename_to_utf8(fresh->getDocumentBase()), folder);
+    doc->setDocumentFilename(source.c_str());
+    EXPECT_EQ(Glib::filename_to_utf8(doc->getDocumentBase()), folder);
+    EXPECT_EQ(export_directory(".", doc->getDocumentBase()), folder);
+    for (double base : {72., 96.}) {
+        for (double scale : {.5, 1., 1.5, 2., 3., 4.}) {
+            auto size = hinted_size(base * scale, base);
+            EXPECT_EQ(size.kind, SizeKind::Scale);
+            EXPECT_EQ(size.value, scale);
+        }
+        EXPECT_EQ(hinted_size(300., base).kind, SizeKind::Dpi);
+    }
+}
+
+TEST_F(ExportWindow, FortyBoardsKeepTheirPictures)
+{
+    ExportTileModel ticks;
+    ExportThumbnails cache;
+    std::vector<Tile> pages;
+    for (int i = 0; i < 40; ++i) {
+        auto id = "board" + std::to_string(i);
+        pages.push_back({{id, id, area(i * 120, 0, 100, 60), {}}});
+    }
+    ticks.replace(Mode::Pages, pages);
+    auto drawing = std::make_shared<Drawing>();
+    auto key = SPItem::display_key_new(1);
+    drawing->setRoot(doc->getRoot()->invoke_show(*drawing, key, SP_ITEM_SHOW_DISPLAY));
+    unsigned renders = 0;
+    auto refresh = [&](std::size_t count) {
+        auto plan = plan_files(ticks.input(false, false, {}), {png}, 72, folder, "drawing");
+        EXPECT_EQ(plan.outputs.size(), count);
+        for (auto const &tile : ticks.tiles()) {
+            auto image = cache.get(tile, [&](auto const &board) -> Surface {
+                ++renders;
+                return UI::Preview::render_preview(doc.get(), drawing, 0xffffff00, nullptr, 300, 248, board.item.area);
+            });
+            EXPECT_TRUE(image);
+        }
+    };
+    refresh(40);
+    EXPECT_EQ(renders, 40u);
+    ticks.toggle(1, false);
+    refresh(39);
+    ticks.toggle(8, true);
+    refresh(32);
+    png.format.suffix = "-small";
+    refresh(32);
+    folder = Glib::path_get_dirname(folder);
+    refresh(32);
+    ticks.all(false);
+    refresh(0);
+    ticks.toggle(3, false);
+    ticks.toggle(5, true);
+    refresh(3);
+    ticks.replace(Mode::Selection, {});
+    EXPECT_EQ(plan_files(ticks.input(false, false, {}), {png}, 72, folder, "drawing").state, State::NoSelection);
+    ticks.replace(Mode::Pages, pages);
+    refresh(3);
+    EXPECT_EQ(renders, 40u);
+    cache.invalidate(area(365, 10, 5, 5));
+    refresh(3);
+    EXPECT_EQ(renders, 41u);
+    doc->getRoot()->invoke_hide(key);
+}
+
+TEST_F(ExportWindow, GridFocusOrder)
+{
+    auto move = [](int i, Move m) { return move_focus(i, 40, 3, 2, m); };
+    EXPECT_EQ(move(0, Move::Left), 0);
+    EXPECT_EQ(move(2, Move::Right), 3);
+    EXPECT_EQ(move(5, Move::Down), 8);
+    EXPECT_EQ(move(5, Move::Up), 2);
+    EXPECT_EQ(move(5, Move::PageDown), 11);
+    EXPECT_EQ(move(5, Move::PageUp), 0);
+    EXPECT_EQ(move(2, Move::End), 39);
+    EXPECT_EQ(move(39, Move::Home), 0);
+    EXPECT_EQ(move(38, Move::Down), 39);
+    EXPECT_EQ(move_focus(0, 0, 3, 2, Move::Right), -1);
+}
+
+TEST_F(ExportWindow, RowsRetainIndividualSettings)
+{
+    png.format.suffix = " – new @2x";
+    png.size = {SizeKind::Width, 1200};
+    pdf.format.one_pdf = false;
+    Options options{{"quality", "90"}, {"string", "two words=one\nline"}};
+    auto rows = decode_rows(encode_rows({{png, "raster", options}, {pdf, "paper", {}}}));
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(rows[0].row.format.suffix, png.format.suffix);
+    EXPECT_EQ(rows[0].row.size.kind, SizeKind::Width);
+    EXPECT_EQ(rows[0].row.size.value, 1200);
+    EXPECT_EQ(rows[0].options, options);
+    EXPECT_EQ(rows[1].id, "paper");
+    EXPECT_FALSE(rows[1].row.format.one_pdf);
+    EXPECT_TRUE(rows[1].options.empty());
+    EXPECT_TRUE(decode_rows("unreadable").empty());
+}
+
+TEST_F(ExportWindow, WriterSettingsAreScopedToTheRow)
+{
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    auto original = read_options(*ext);
+    ASSERT_TRUE(original.contains("png_interlacing"));
+    auto changed = original;
+    bool first = ext->get_param_bool("png_interlacing", false);
+    changed["png_interlacing"] = first ? "false" : "true";
+    apply_options(*ext, changed);
+    EXPECT_EQ(ext->get_param_bool("png_interlacing", false), !first);
+    apply_options(*ext, original);
+    EXPECT_EQ(read_options(*ext), original);
+}
+
+TEST_F(ExportWindow, RetryOnlyFailuresAndRecheckDestinations)
+{
+    ExportRun run(plan_files(boards(), {svg}, 72, folder, "drawing"));
+    auto snapshot = doc->copy();
+    doc.reset();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG));
+    ASSERT_TRUE(ext);
+    auto write = [&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        if (run.position == 1) throw std::runtime_error("disk full");
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false, poll);
+    };
+    while (run.active()) run.next(write, {});
+    EXPECT_EQ(summarize(run.results).written, 2u);
+    ASSERT_EQ(run.results[1].reason, "disk full");
+    auto path = Glib::filename_from_utf8(run.plan.outputs[1].file.filename);
+    Glib::file_set_contents(path, "arrived after failure");
+    run.retry();
+    ASSERT_EQ(run.pending, std::vector<std::size_t>{1});
+    EXPECT_EQ(run.plan.replacements, 1u);
+    // Declining replacement leaves the failed row eligible for another try.
+    EXPECT_EQ(Glib::file_get_contents(path), "arrived after failure");
+    run.retry();
+    run.next([&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, true, poll);
+    }, {});
+    EXPECT_NE(Glib::file_get_contents(path), "arrived after failure");
+    EXPECT_EQ(summarize(run.results).written, 3u);
+}
+
+TEST_F(ExportWindow, CloseDuringWrite)
+{
+    ExportRun run(plan_files(boards(), {png}, 72, folder, "drawing"));
+    auto snapshot = doc->copy();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_RASTER_PNG));
+    ASSERT_TRUE(ext);
+    run.next([&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false, poll);
+    }, [&](float) {
+        run.cancel();
+        doc.reset();
+        return true;
+    });
+    EXPECT_FALSE(run.active());
+    EXPECT_TRUE(run.cancelled());
+    EXPECT_EQ(summarize(run.results).cancelled, 3u);
+    for (auto const &out : run.plan.outputs) {
+        EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(out.file.filename).c_str(), G_FILE_TEST_EXISTS));
+    }
+}
+} // namespace

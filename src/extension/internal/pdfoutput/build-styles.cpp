@@ -11,6 +11,10 @@
  */
 
 #include "build-drawing.h"
+#include "overprint.h"
+#include "object/sp-text.h"
+#include "object/sp-flowtext.h"
+#include "object/sp-string.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +27,15 @@
 #include "colors/manager.h"
 #include "colors/spaces/cms.h"
 #include "colors/spaces/cmyk.h"
+#include "colors/spaces/lab.h"
 #include "object/sp-gradient.h"
+#include "object/sp-root.h"
+#include "object/sp-shape.h"
+#include "object/sp-marker.h"
+#include "object/sp-symbol.h"
+#include "object/sp-use.h"
+#include "document.h"
+#include <glibmm/ustring.h>
 #include "libnrtype/font-instance.h"
 #include "object/sp-paint-server.h"
 #include "spot-ink.h"
@@ -43,6 +55,16 @@ public:
     SeparationColor(CapyPDF_SeparationId ink, double tint)
     {
         auto const error = capy_color_set_separation(*this, ink, tint);
+        if (error) throw capypdf::PdfException(capy_error_message(error));
+    }
+};
+
+class LabPaint : public capypdf::Color
+{
+public:
+    LabPaint(CapyPDF_LabColorSpaceId id, double l, double a, double b)
+    {
+        auto const error = capy_color_set_lab(*this, id, l, a, b);
         if (error) throw capypdf::PdfException(capy_error_message(error));
     }
 };
@@ -81,6 +103,15 @@ std::string between_samples(std::vector<std::vector<double>> const &samples, std
 
 } // namespace
 
+CapyPDF_LabColorSpaceId DocumentGenerator::add_lab()
+{
+    CapyPDF_LabColorSpaceId id;
+    // D50, matching LittleCMS's Lab profile; PROOF's stored a/b scale is -128..127.
+    auto const error = capy_generator_add_lab_colorspace(*this, 0.9642, 1.0, 0.8249, -128, 127, -128, 127, &id);
+    if (error) throw capypdf::PdfException(capy_error_message(error));
+    return id;
+}
+
 CapyPDF_SeparationId DocumentGenerator::add_registration_ink(CapyPDF_FunctionId tint_transform,
                                                             CapyPDF_Device_Colorspace alternate)
 {
@@ -107,6 +138,21 @@ std::optional<CapyPDF_SeparationId> DocumentGenerator::add_icc_ink(std::string_v
 #endif
 }
 
+// The generic swatch reader has no document with which to resolve a named ICC space.
+static std::optional<SpotInk::Ink> pdf_ink(SPGradient const &swatch)
+{
+    auto text = swatch.getAttribute("proof:ink-alternate");
+    auto name = swatch.getAttribute("proof:ink");
+    if (name && *name && text && std::string_view(text).find("icc-color(") != std::string_view::npos) {
+        auto alternate = Ink::Detail::original(*swatch.document, text);
+        if (alternate && alternate->getSpace()->getComponentType() == Colors::Space::Type::CMYK) {
+            auto tint = swatch.getAttribute("proof:ink-tint");
+            return SpotInk::Ink{name, *alternate, tint ? Ink::Detail::number(tint).value_or(-1.) : 1.};
+        }
+    }
+    return SpotInk::read(swatch.getRepr());
+}
+
 /**
  * A spot ink's plate, its tint transform taking a tint to the colour the ink shows at it
  * (SpotInk::display_color) as the document prints colour. In a CMYK document that is the
@@ -121,6 +167,15 @@ std::optional<CapyPDF_SeparationId> Document::spot_plate(std::string const &name
                                                          SPDocument *document)
 {
     using Colors::Space::Type;
+    if (name.empty()) {
+        report.error(current_object, _("Spot ink name is empty."));
+        return {};
+    }
+    if (alternate.getSpace() && alternate.getSpace()->getType() == Type::LAB) {
+        report.add(current_object, document && Colors::DocumentColors::mode(document) == Type::CMYK
+            ? _("Lab spot alternate was converted to CMYK.") : _("Lab spot alternate was converted to RGB."), Severity::Warning);
+    }
+    auto const foreign = foreign_cmyk(alternate.getSpace());
     auto const definition = alternate.toString(false);
     if (auto const known = _plates.find(name); known != _plates.end()) {
         // One name, one plate: what PDF names an ink by is its plate.
@@ -131,11 +186,10 @@ std::optional<CapyPDF_SeparationId> Document::spot_plate(std::string const &name
     }
     auto &plate = _plates[name];
     plate.first = definition;
-    bool const ascii = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
-        return static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7f;
-    });
+    bool const valid_name = g_utf8_validate(name.data(), name.size(), nullptr) &&
+        std::all_of(name.begin(), name.end(), [](unsigned char c) { return c >= 0x20 && c != 0x7f; });
     auto const space = alternate.getSpace();
-    if (!ascii || name == "None" || !space) {
+    if (!valid_name || name == "None" || !space) {
         g_warning("Spot ink '%s' can't be named in PDF: it is drawn in its display colour, without a plate.",
                   name.c_str());
         return {};
@@ -149,11 +203,15 @@ std::optional<CapyPDF_SeparationId> Document::spot_plate(std::string const &name
     bool const cmyk = ink_cmyk || target;
     std::vector<std::vector<double>> samples;
     for (int i = 0; i <= 32; ++i) {
-        auto const shown = SpotInk::display_color(alternate, i / 32.0);
         std::optional<Colors::Color> values;
         if (ink_cmyk) {
-            values = shown;
-        } else if (target) {
+            // CMS colours can have any model. Scale CMYK toward zero ink.
+            samples.push_back({alternate[0] * i / 32., alternate[1] * i / 32.,
+                               alternate[2] * i / 32., alternate[3] * i / 32.});
+            continue;
+        }
+        auto const shown = SpotInk::display_color(alternate, i / 32.0);
+        if (target) {
             auto const read = Colors::DocumentColors::interpret(document, shown);
             values = read.getSpace()->getComponentType() == Type::CMYK ? std::optional(read) : read.converted(target);
         } else {
@@ -180,10 +238,9 @@ std::optional<CapyPDF_SeparationId> Document::spot_plate(std::string const &name
     capypdf::Type4Function transform(domain, 2, range.data(), static_cast<int32_t>(range.size()), code.c_str(),
                                      static_cast<int32_t>(code.size()));
     auto const function = _gen.add_function(transform);
-    // In the document's profile when it has one, as its process CMYK is drawn (get_color).
-    auto const cms = cmyk ? std::dynamic_pointer_cast<Colors::Space::CMS>(target) : nullptr;
-    if (auto const icc = cms ? get_icc_profile(cms) : std::nullopt) {
-        if (auto const ink = _gen.add_icc_ink(name, function, *icc)) return plate.second = ink;
+    if (foreign) {
+        if (auto const ink = _gen.add_icc_ink(name, function, *foreign)) return plate.second = ink;
+        throw std::runtime_error("Cannot keep the spot ink's CMYK profile.");
     }
     plate.second = _gen.add_ink(name, function, cmyk ? CAPY_DEVICE_CS_CMYK : CAPY_DEVICE_CS_RGB);
     return plate.second;
@@ -335,49 +392,6 @@ bool style_needs_group(SPStyle const *style)
 }
 
 /**
- * Turn a paint into a string for use in caching keys.
- */
-std::string paint_to_cache_key(SPIPaint const &paint, std::optional<double> opacity)
-{
-    // We don't use SPIPaint::get_value because we need a value from the inherited style.
-    if (paint.isNone()) {
-        return "none";
-    }
-    if (opacity) {
-        return std::to_string(*opacity);
-    } else if (paint.isColor()) {
-        return paint.getColor().toString();
-    }
-    if (paint.isPaintserver()) {
-        return paint.href->getObject()->getId();
-    }
-    return "";
-}
-
-/**
- * Find out if any of the item, or its decendents use context-fill and context-stroke
- */
-void get_context_use_recursive(SPItem const *item, bool &fill, bool &stroke)
-{
-    // Both styles must be checked for both values; four total
-    fill |= item->style->fill.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL;
-    fill |= item->style->stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL;
-    stroke |= item->style->fill.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE;
-    stroke |= item->style->stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE;
-    if (fill && stroke) {
-        return;
-    }
-    for (auto &obj : item->children) {
-        if (auto child_item = cast<SPItem>(&obj)) {
-            get_context_use_recursive(child_item, fill, stroke);
-            if (fill && stroke) {
-                return;
-            }
-        }
-    }
-}
-
-/**
  * Set the style for any graphic from the SVG style
  *
  * @param style - The SPStyle for this SPObject
@@ -448,6 +462,168 @@ std::optional<CapyPDF_GraphicsStateId> Document::get_shape_graphics_state(SPStyl
     return {};
 }
 
+// M1: fill and stroke are separate PDF operations here. Select both flags for
+// each pass, including ordinary paint. These states change no alpha or mask.
+CapyPDF_GraphicsStateId Document::overprint_state(bool on, unsigned mode)
+{
+    auto &id = _overprint_states[on][mode];
+    if (!id) {
+        capypdf::GraphicsState state;
+        state.set_OP(on);
+        state.set_op(on);
+        state.set_OPM(mode);
+        id = _gen.add_graphics_state(state);
+    }
+    return *id;
+}
+
+bool blocks_overprint(SPItem const &item)
+{
+    auto const *style = item.style;
+    auto const knockout = item.getAttribute("proof:knockout");
+    return !style || item.getMaskObject() || item.isFiltered() ||
+           style->opacity.as_double() < 1 || style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+           style->isolation.value == SP_CSS_ISOLATION_ISOLATE ||
+           (knockout && std::string_view(knockout) != "false") || is<SPSymbol>(&item) || is<SPMarker>(&item);
+}
+
+std::variant<Ink::InkColour, Ink::UnknownPaint> qualify_overprint(
+    Ink::PaintResolver &resolver, SPObject const &owner, SPStyle const &style,
+    bool stroke, unsigned mode, bool blocked)
+{
+    using namespace Ink;
+    auto const &context = resolver.context();
+    auto reject = [](char const *why) { return UnknownPaint{why}; };
+    if (blocked || style_has_gradient_transparency(&style)) {
+        return reject(_("Check the group, mask or transparency settings."));
+    }
+    if (!context.colour.cmyk || !context.colour.unknown.empty()) {
+        return reject(_("Use a CMYK document with a valid colour setup."));
+    }
+    auto paint = stroke ? resolver.stroke(style, owner) : resolver.fill(style, owner);
+    if (std::holds_alternative<UnknownPaint>(paint.value)) {
+        return reject(_("Check the colour or ink definition. Use a solid CMYK colour or ink."));
+    }
+    auto colour = std::get_if<InkColour>(&paint.value);
+    if (!colour) return reject(_("Choose a solid CMYK colour or ink."));
+    if (colour->source == SourceSpace::Separation || colour->source == SourceSpace::All) {
+        auto server = stroke ? style.getStrokePaintServer() : style.getFillPaintServer();
+        auto swatch = cast<SPGradient>(server);
+        if (!swatch || !swatch->isSolid()) return reject(_("Choose a solid ink swatch."));
+        auto ink = pdf_ink(*swatch);
+        if (!ink || ink->alternate.getOpacity() != 1) return reject(_("Give the ink an opaque alternate colour."));
+        if (colour->source == SourceSpace::All) {
+            auto const &a = ink->alternate;
+            if (a.getSpace()->getComponentType() != Colors::Space::Type::CMYK ||
+                a[0] != 1 || a[1] != 1 || a[2] != 1 || a[3] != 1) {
+                return reject(_("Use Registration with all four inks at 100%."));
+            }
+        }
+    } else if (colour->source != SourceSpace::DeviceCMYK) {
+        switch (colour->source) {
+            case SourceSpace::IccCMYK: return reject(_("Use the document's CMYK profile or an ink."));
+            case SourceSpace::IccRGB:
+            case SourceSpace::DeviceRGB: return reject(_("Use CMYK or ink instead of RGB."));
+            case SourceSpace::Lab: return reject(_("Use CMYK or ink instead of Lab."));
+            case SourceSpace::IccGray:
+            case SourceSpace::DeviceGray: return reject(_("Use CMYK or ink instead of grey."));
+            default: return reject(_("Choose a solid CMYK colour or ink."));
+        }
+    }
+    auto const device = EffectiveSpace::DeviceCMYK;
+    auto set = painted_colourants(*colour, PaintClass::Flat, true, mode, {device, device}, context.target);
+    if (std::holds_alternative<UnknownPaint>(set)) return reject(_("Check which inks will print on this press."));
+    return *colour;
+}
+
+void Document::prepare_overprint(SPDocument &doc, bool native)
+{
+    using namespace Ink;
+    if (auto space = Colors::DocumentColors::assignedSpace(&doc);
+        space && space->getComponentType() == Colors::Space::Type::CMYK) {
+        _press = _profiles.freeze(space->getProfile());
+    }
+    std::optional<PaintResolver> resolver;
+    auto visit = [&](auto &self, SPItem const *item, bool blocked, SPUse const *owner) -> void {
+        if (item->isHidden()) return;
+        auto const use = cast<SPUse>(item);
+        if (use && !owner) owner = use;
+        auto target = use ? use->child : nullptr;
+        while (auto link = cast<SPUse>(target)) target = link->child;
+        auto carrier = [](SPObject const *o) { return is<SPShape>(o) || is<SPText>(o) || is<SPFlowtext>(o); };
+        blocked = blocked || blocks_overprint(*item) || (use && !carrier(target) && !is<SPGroup>(target));
+
+        auto prepare = [&](SPObject const *paint, SPStyle const *style, bool unavailable,
+                           Text::Layout::InputStreamTextSource const *src) {
+            auto flags = carrier(item) ? PaintResolver::instance_overprint(*paint) : PaintResolver::overprint(*paint);
+            if (!flags.fill && !flags.stroke && flags.unknown.empty() && !flags.mode) return;
+
+            auto id = get_id(owner ? static_cast<SPItem const *>(owner) : item);
+            if (src) id += " “" + Glib::ustring(src->text_begin, src->text_end).raw() + "”";
+            auto warn = [&](std::string reason) { report.add(id, std::move(reason), Severity::Warning); };
+            if (!carrier(item)) {
+                if (flags.fill || flags.stroke || !flags.unknown.empty()) {
+                    warn(_("Only flat paths and text support overprint. This object's overprint was left off in the PDF."));
+                }
+                return;
+            }
+            auto &ink = src ? _text_inks[src->source] : _path_inks[item];
+            ink.label = id;
+            ink.mode = flags.mode.value_or(1);
+            if (!flags.unknown.empty()) {
+                warn(_("Invalid overprint flags or mode. Overprint was left off in the PDF."));
+                return;
+            }
+            if (!flags.fill && !flags.stroke) return;
+            if (!resolver) resolver.emplace(doc);
+            auto resolve = [&](bool stroke) -> std::optional<InkColour> {
+                auto result = qualify_overprint(*resolver, *paint, *style, stroke, ink.mode, unavailable);
+                if (auto why = std::get_if<UnknownPaint>(&result)) {
+                    warn(Glib::ustring::compose(stroke ? _("Stroke overprint was left off in the PDF. %1")
+                                                       : _("Fill overprint was left off in the PDF. %1"), why->reason).raw());
+                    return {};
+                }
+                return std::get<InkColour>(std::move(result));
+            };
+            if (flags.fill) ink.fill = resolve(false);
+            if (flags.stroke) ink.stroke = resolve(true);
+            if (native && !ink.mode) {
+                warn(_("The PDF page uses overprint mode 0. Private Illustrator records keep the flags only."));
+            }
+            if (!ink.fill && !ink.stroke) return;
+            _direct.insert(item);
+            // An isolated wrapper around the instance would lose its backdrop.
+            if (owner) {
+                for (auto parent = item->parent; parent; parent = parent->parent) {
+                    if (auto link = cast<SPUse>(parent)) _direct.insert(link);
+                    if (parent == owner) break;
+                }
+            }
+        };
+        auto layout = is<SPText>(item) ? &cast<SPText>(item)->layout :
+                      is<SPFlowtext>(item) ? &cast<SPFlowtext>(item)->layout : nullptr;
+        if (layout) {
+            for (auto entry : layout->input_stream()) {
+                auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(entry);
+                if (!src || !src->source || !src->style || !src->text_length) continue;
+                auto paint = is<SPString>(src->source) ? src->source->parent : src->source;
+                bool unavailable = blocked;
+                for (auto p = paint; p && p != item; p = p->parent) {
+                    if (auto span = cast<SPItem>(p)) unavailable |= blocks_overprint(*span);
+                }
+                prepare(paint, src->style, unavailable, src);
+            }
+            return;
+        }
+        if (!carrier(target) && !is<SPGroup>(target)) prepare(item, item->style, blocked, nullptr);
+        for (auto const &child : item->children) {
+            if (auto next = cast<SPItem>(&child)) self(self, next, blocked, owner);
+        }
+    };
+    visit(visit, doc.getRoot(), false, nullptr);
+}
+
+
 /**
  * Load a font and cache the results.
  *
@@ -458,6 +634,7 @@ std::optional<CapyPDF_GraphicsStateId> Document::get_shape_graphics_state(SPStyl
 std::optional<std::pair<std::string, CapyPDF_FontId>> Document::get_font(std::shared_ptr<FontInstance> font)
 {
     auto filename = font->GetFilename();
+    if (export_test_failure("font", current_object)) filename = "PROOF-test-unloadable-font";
     auto key = filename;
     auto *hb = pango_font_get_hb_font(font->get_font());
     auto *face = hb ? hb_font_get_face(hb) : nullptr;
@@ -521,13 +698,14 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
     capypdf::Color out;
     if (paint.isPaintserver()) {
         auto swatch = cast<SPGradient>(paint.href ? paint.href->getObject() : nullptr);
+        if (swatch) note_gradient(swatch, opacity);
         if (swatch && swatch->isSolid()) {
             // PROOF: the imported Registration swatch is the reserved ink All. Its
             // canonical CMYK definition prints on every plate, rather than becoming
             // four process inks or an ordinary spot. A mask still needs its preview
             // luminosity; do not introduce an ink into that rendering pass.
-            auto ink = SpotInk::read(swatch->getRepr());
-            if (!ink && swatch->getVector()) ink = SpotInk::read(swatch->getVector()->getRepr());
+            auto ink = pdf_ink(*swatch);
+            if (!ink && swatch->getVector()) ink = pdf_ink(*swatch->getVector());
             if (!opacity && ink && ink->name == "All") {
                 auto const &alternate = ink->alternate;
                 auto const space = alternate.getSpace();
@@ -563,6 +741,13 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
                     return capypdf::Color{SeparationColor(*plate, ink->tint)};
                 }
             }
+            // A plain swatch is flat paint. Its RGB preview loses Lab and press numbers.
+            auto const *vector = swatch->getGradientVector();
+            if (!ink && vector && !vector->stops.empty() && vector->stops[0].color &&
+                (vector->stops[0].color->getSpace()->getType() == Colors::Space::Type::LAB ||
+                 vector->stops[0].color->getSpace()->getComponentType() == Colors::Space::Type::CMYK)) {
+                return get_color(*vector->stops[0].color, opacity);
+            }
             return get_color(swatch->getPreviewAverageColor(), opacity);
         } else if (auto pattern_id = get_pattern(paint.href ? paint.href->getObject() : nullptr, opacity, bbox)) {
             out.set_pattern(*pattern_id);
@@ -586,15 +771,32 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
 
     capypdf::Color out;
     if (opacity) {
+        if (space->getType() == Colors::Space::Type::LAB) report.add(current_object,
+            _("Lab colour was converted to gray for an opacity mask."), Severity::Warning);
         out.set_gray(*opacity * color.getOpacity());
     } else if (auto cmyk = std::dynamic_pointer_cast<Colors::Space::DeviceCMYK>(space)) {
         out.set_cmyk(color[0], color[1], color[2], color[3]);
     } else if (auto cms = std::dynamic_pointer_cast<Colors::Space::CMS>(space)) {
-        if (auto icc_id = get_icc_profile(cms)) {
+        if (auto icc_id = cms->getComponentType() == Colors::Space::Type::CMYK
+                             ? foreign_cmyk(cms) : get_icc_profile(cms)) {
             auto vals = color.getValues();
-            out.set_icc(*icc_id, vals.data(), vals.size());
+            out.set_icc(*icc_id, vals.data(), cms->getComponentCount());
+        } else if (cms->getComponentType() == Colors::Space::Type::CMYK) {
+            out.set_cmyk(color[0], color[1], color[2], color[3]);
         } else {
             g_warning("Couldn't set icc color, icc profile didn't load.");
+        }
+    } else if (space->getType() == Colors::Space::Type::LAB) {
+        auto const l = color[0] * 100, a = color[1] * 255 - 128, b = color[2] * 255 - 128;
+        if (std::isfinite(l) && std::isfinite(a) && std::isfinite(b) && l >= 0 && l <= 100 &&
+            a >= -128 && a <= 127 && b >= -128 && b <= 127) {
+            if (!_lab) _lab = _gen.add_lab();
+            out = LabPaint(*_lab, l, a, b);
+        } else {
+            report.add(current_object, _("Lab colour outside the PDF Lab range was converted to RGB."), Severity::Warning);
+            auto const rgb = color.converted(Colors::Space::Type::RGB);
+            if (!rgb) throw std::runtime_error("Could not convert Lab colour.");
+            out.set_rgb((*rgb)[0], (*rgb)[1], (*rgb)[2]);
         }
     } else if (auto rgb = color.converted(Colors::Space::Type::RGB)) {
         out.set_rgb(rgb->get(0), rgb->get(1), rgb->get(2));
@@ -607,6 +809,13 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
 
 capypdf::Color Document::get_shading_color(Colors::Color const &color, std::optional<double> opacity)
 {
+    if (color.getSpace()->getType() == Colors::Space::Type::LAB) {
+        // E2 will supply a shading colour-space reference. Until then retain the RGB fallback.
+        report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);
+        auto rgb = color.converted(Colors::Space::Type::RGB);
+        if (!rgb) throw std::runtime_error("Could not convert Lab shading colour.");
+        return get_color(*rgb, opacity);
+    }
     // CapyPDF's shading functions accept device components, not ICC color objects.
     // Keep the profile's RGB/CMYK channels in the device space selected below.
     if (!opacity) {
@@ -629,20 +838,32 @@ capypdf::Color Document::get_shading_color(Colors::Color const &color, std::opti
 
 std::optional<CapyPDF_IccColorSpaceId> Document::get_icc_profile(std::shared_ptr<Colors::Space::CMS> const &profile)
 {
-    auto key = profile->getName();
-    if (auto it = _icc_cache.find(key); it != _icc_cache.end()) {
+    auto bytes = _profiles.freeze(profile->getProfile());
+    if (!bytes) throw std::runtime_error("Could not read colour profile.");
+    if (auto it = _icc_cache.find(bytes); it != _icc_cache.end()) {
         return it->second;
     }
-
-    if (auto cms_profile = profile->getProfile()) {
-        auto channels = profile->getComponentCount();
-        auto vec = cms_profile->dumpData();
-        CapyPDF_IccColorSpaceId id =
-            _gen.add_icc_profile(reinterpret_cast<char const *>(vec.data()), vec.size(), channels);
-        _icc_cache[key] = id;
-        return id;
+    std::optional<CapyPDF_IccColorSpaceId> id;
+    if (profile->getComponentType() != Colors::Space::Type::CMYK || !Ink::press_numbers(_press, *bytes)) {
+        // CapyPDF deduplicates different handles with identical bytes.
+        id = _gen.add_icc_profile(reinterpret_cast<char const *>(bytes->data()), bytes->size(),
+                                  profile->getComponentCount());
     }
-    return {};
+    _icc_cache.emplace(bytes, id);
+    return id;
+}
+
+std::optional<CapyPDF_IccColorSpaceId> Document::foreign_cmyk(std::shared_ptr<Colors::Space::AnySpace> const &space)
+{
+    auto cms = std::dynamic_pointer_cast<Colors::Space::CMS>(space);
+    if (!cms || cms->getComponentType() != Colors::Space::Type::CMYK) return {};
+    auto id = get_icc_profile(cms);
+    if (id) {
+        report.add(current_object, Glib::ustring::compose(
+            _("PDF kept a different CMYK profile (%1, profile %2). Its ink amounts may change at print time."),
+            cms->getProfile()->getName(), id->id + 1).raw(), Severity::Warning, true);
+    }
+    return id;
 }
 
 CapyPDF_Device_Colorspace Document::get_default_colorspace() const
@@ -658,8 +879,7 @@ CapyPDF_Device_Colorspace Document::get_colorspace(std::shared_ptr<Colors::Space
     } else if (*space == Colors::Space::Type::RGB) {
         return CAPY_DEVICE_CS_RGB;
     } else if (auto cms = std::dynamic_pointer_cast<Colors::Space::CMS>(space)) {
-        // TODO: Support icc profiles here, which are missing from capypdf atm
-        g_warning("ICC profile color space expressed as device color space!");
+        // Component layout. A foreign CMYK shading carries its profile separately.
         switch (cms->getComponentType()) {
             case Colors::Space::Type::RGB:
                 return CAPY_DEVICE_CS_RGB;
@@ -668,7 +888,6 @@ CapyPDF_Device_Colorspace Document::get_colorspace(std::shared_ptr<Colors::Space
             default:
                 break;
         }
-        // Return IccColorSpaceId here, somehow.
     }
     return CAPY_DEVICE_CS_RGB;
 }

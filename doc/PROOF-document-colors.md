@@ -23,6 +23,16 @@ name in the title bar, for example `poster.svg (CMYK)`.
   `.ai` reopens in it; before, it reopened in the working profile. See
   [PROOF-ai-interchange.md](PROOF-ai-interchange.md), "Gradient strokes, spot
   and ICC-tagged gradients, and the document's profile".
+- **An opened PDF keeps the press it was made for** (since 2026-12-24). A PDF for print can
+  carry the profile of its press as an output intent. A CMYK document opened
+  from it is in that profile, whatever profiles its objects bring, and a PDF
+  exported from it names the same press again. PDF/X's own entry goes first
+  when there are several. A press given only by name isn't guessed. Illustrator
+  ignores output intents. Importing a PDF into an open document never changes
+  that document's press.
+- **Colors in a PDF stay as they are.** The import window's "Convert Colors to
+  sRGB" is now off to begin with. It used to turn CMYK into RGB on opening.
+  Your own last choice is remembered.
 - **100% black shows as its profile makes it**, a dark grey, like every other
   colour: what Illustrator calls displaying all blacks accurately. There is no
   setting that shows it as the screen's black.
@@ -46,10 +56,32 @@ process colors; values may change. The picker retains the profile while
 editing individual channels. A color wheel or RGB hex edit is a color-space
 conversion and does not promise to preserve the other CMYK channels.
 
-**CMYK pictures** keep their numbers the same way (since 2026-10-16): a placed
-CMYK TIFF shows through the document's profile, whatever profile the picture
-carries, and prints its numbers as they are. See
-[PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
+## What goes to the press
+
+In PDF and the PDF page of a native Illustrator file, CMYK in the document's
+own profile prints as the ink amounts you entered (DeviceCMYK). For example,
+100% black goes to the black plate alone. PROOF compares the profile files
+byte for byte. A matching name alone doesn't count.
+
+An assigned CMYK press profile goes into the PDF as its output intent. This
+tells the printer which press conditions the numbers are for. It makes no
+PDF/X claim. If a CMYK document has no usable press profile, export tells you.
+RGB documents get no CMYK output intent.
+
+Paint and gradients in another CMYK profile keep that profile where supported.
+Export names the objects. A printer may convert those colors, and PROOF can't
+promise overprint for them. Use the document's CMYK or an ink for overprint.
+On a clone, the Fill and Stroke switches can override the original separately
+(`proof:overprint-fill` and `proof:overprint-stroke`). An unset switch follows
+the original.
+
+For CMYK **pictures**, PROOF always keeps the ink amounts. Linked and embedded
+JPEG, TIFF and Photoshop pictures show through the document's CMYK profile
+(or the working CMYK profile if none is assigned). Without either, the screen
+uses the same uncalibrated estimate as CMYK paint. Export names the pictures
+made for each different press. Their profiles don't override those numbers
+in the PDF. Tagged RGB and gray pictures still use their own profiles.
+See [PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
 
 For the corporate 5/100/45/22 swatch, choose CMYK and the profile used for the
 print job, then apply. Its four channels remain 5/100/45/22. Match Illustrator's
@@ -76,8 +108,14 @@ The document assignment is stored as `proof:color-mode` and
 as `color-profile` resources; explicit process paints use `icc-color(...)`
 with an RGB fallback. Saving, reopening and undo/redo retain the assignment.
 Documents have independent assignments. Files without a mode are given one
-when opened in a window, as described above. Command-line exports do not do
-this.
+when opened in a window, as described above. On the command line `.ai` and
+PDF files get theirs too; SVG files don't.
+
+Two different profiles can have the same description. The second one gets a
+number, so each object keeps its own (since 2026-12-24).
+
+Pictures in an opened PDF keep their inks. See
+[PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
 
 ## Opening PROOF SVG files elsewhere
 
@@ -121,9 +159,8 @@ Paper-white simulation, overprint simulation and a calibrated monitor/press
 match have not been qualified. The preview assumes the assigned profile
 matches the intended printing conditions.
 
-The PDF-based **Illustrator interchange (.ai)** writer remains RGB and does
-not preserve CMYK separations or spot ink identity. Use the dedicated prepress
-PDF workflow for press output and verify its output settings separately.
+The editable records of a native Illustrator file have their own limits.
+Check export messages and verify separations before printing.
 See [AI interchange](PROOF-ai-interchange.md) for supported interchange scope.
 
 ## Validation
@@ -192,8 +229,8 @@ colours with it. Only profiles made in memory are still encoded by lcms.
 How: `CMS::Profile::dumpData()` (`src/colors/cms/profile.*`); the static
 `dumpData(handle)` is lcms's encoding, still used for checksums. Found by the
 `.ai` writer's spot-ink control, which converts Lab inks through the document's
-profile and writes the result three times. A profile taken from a PDF through
-Poppler (`Profile::create_from_copy`, the PDF import) is still re-encoded.
+profile and writes the result three times. A profile taken from an opened
+PDF keeps its bytes too (since 2026-12-24).
 
 Check: `ColorCmsProfile.dumpDataKeepsTheBytesItCameFrom` (a transform parses
 the profile, then its dump must be the file's bytes, from a file and from

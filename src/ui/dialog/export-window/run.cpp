@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "window.h"
+
+#include "desktop.h"
+#include "document.h"
+#include "document-undo.h"
+#include "extension/output.h"
+#include "object/sp-image.h"
+#include "object/sp-root.h"
+#include "preferences.h"
+#include "ui/dialog/link-missing.h"
+#include "util/scope_exit.h"
+
+#include <glibmm/convert.h>
+#include <glibmm/main.h>
+#include <gtkmm/recentmanager.h>
+
+namespace Inkscape::UI::Dialog::ExportPlanning {
+
+uint32_t ExportWindow::background() const
+{
+    switch (_colour.get_active_row_number()) {
+        case 1: return 0xffffffff;
+        case 2: return 0x000000ff;
+        case 3: return _picker.get_current_color().toRGBA();
+        default: return 0xffffff00;
+    }
+}
+
+std::string ExportWindow::idle_status() const
+{
+    switch (_plan.state) {
+        case ExportPlanning::State::NothingTicked:
+            if (_mode == Mode::Pages) return _("Tick at least one artboard.");
+            if (_mode == Mode::Layers) return _("Tick at least one layer.");
+            return _("Tick at least one item.");
+        case ExportPlanning::State::NoSelection:
+            return _selected.empty() ? _("Select objects in the document.") : _("Tick at least one object.");
+        case ExportPlanning::State::NoFormats: return _("Add a format.");
+        case ExportPlanning::State::MissingFolder: return _("Choose an existing folder or create one.");
+        case ExportPlanning::State::InvalidName: return _("Remove invalid filename characters from the suffix.");
+        case ExportPlanning::State::InvalidSize: return _("Check the exact size. Enter a positive pixel count or DPI.");
+        case ExportPlanning::State::Ready: break;
+    }
+    for (auto const &file : _plan.outputs) {
+        if (file.file.conflict) {
+            return Glib::ustring::compose(ngettext("Replace %1? You will be asked first.",
+                "%2 replacements including %1. You will be asked first.", _plan.replacements),
+                Glib::path_get_basename(file.file.filename), _plan.replacements).raw();
+        }
+    }
+    return _("Ready.");
+}
+
+void ExportWindow::update_plan()
+{
+    if (_updating || !_doc || _busy || _closed) return;
+    bool only = _mode == Mode::Selection ? _only.get_active() : _selected_only.get_active();
+    auto input = _tiles.input(_each.get_active(), only, _selected);
+    std::vector<Row> rows;
+    for (auto const &recipe : _formats.recipes()) rows.push_back(recipe.row);
+    _sizes.set_text(Glib::ustring::compose(_("Sizes and formats (%1)"), rows.size()));
+    _plan = plan_files(input, rows, one_x_dpi(*_doc), directory(), _name.get_text());
+    _count.set_text(Glib::ustring::compose(_("%1 of %2 ticked"), _tiles.count(), _tiles.tiles().size()));
+    _formats.describe(_plan, _mode);
+    _files.refresh(_plan);
+    auto missing = _plan.state == ExportPlanning::State::MissingFolder;
+    _create.set_sensitive(missing && !_folder.get_text().empty());
+    _create.set_opacity(missing ? 1 : 0);
+    _export.set_sensitive(_plan.state == ExportPlanning::State::Ready);
+    auto n = _plan.outputs.size();
+    _export.set_label(Glib::ustring::compose(ngettext("Export %1 file", "Export %1 files", n), n));
+    _show_details.set_visible(false);
+    _retry.set_visible(false);
+    _open.set_visible(false);
+    _after.set_visible(true);
+    status(idle_status());
+}
+
+void ExportWindow::start(bool retry)
+{
+    if (!_doc || _busy || _closed) return;
+    auto keep = shared_from_this();
+    if (retry) {
+        if (!_run || !_snapshot) return;
+        _run->retry();
+    } else {
+        _links = Extension::MissingLinkAction::RequirePresent;
+        if (!sp_images_missing(_doc).empty()) {
+            _links = resolveMissingLinksForSave(_desktop, _doc, true);
+            if (!_doc || _closed || _links == Extension::MissingLinkAction::Cancel) return;
+        }
+        // Relinks and discards must land on the working document first.
+        _refresh.disconnect();
+        refresh_art();
+        if (_plan.state != ExportPlanning::State::Ready) return;
+        _frozen = _formats.recipes();
+        _back = background();
+        _destination = directory();
+        _art_changed = false;
+        _run = std::make_unique<ExportRun>(_plan);
+        _snapshot = _doc->copy();
+        _snapshot->ensureUpToDate();
+    }
+
+    if (_run->plan.replacements) {
+        std::string text;
+        unsigned shown = 0;
+        for (auto i : _run->pending) {
+            auto const &file = _run->plan.outputs[i].file;
+            if (!file.conflict) continue;
+            if (++shown <= 8) text += Glib::path_get_basename(file.filename) + "\n";
+        }
+        if (shown > 8) text += Glib::ustring::compose(_("and %1 more"), shown - 8).raw() + "\n";
+        text += _("Cancel exports nothing.");
+        if (!confirm(_("Replace existing files?"), text, _("Replace")) || !_doc || _closed) return;
+    }
+
+    _busy = true;
+    _halves.set_sensitive(false);
+    _progress.set_fraction(0);
+    _progress.set_visible(true);
+    _retry.set_visible(false);
+    _show_details.set_visible(false);
+    _open.set_visible(false);
+    _after.set_visible(false);
+    _export.set_label(_("Cancel"));
+    _export.grab_focus();
+    _advance = Glib::signal_idle().connect(sigc::mem_fun(*this, &ExportWindow::advance));
+}
+
+bool ExportWindow::advance()
+{
+    auto keep = shared_from_this();
+    // Extensions hold mutable settings and a report. A nested main loop can
+    // dispatch a second document's idle while the first is inside a writer.
+    static bool writing = false;
+    if (_confirming || writing) return true;
+    if (!_doc || _closed) return false;
+    if (!_run->active()) {
+        finish();
+        return false;
+    }
+    auto index = _run->pending[_run->position];
+    auto const &output = _run->plan.outputs[index];
+    auto const &recipe = _frozen[output.file.format];
+    status(Glib::ustring::compose(_("Writing %1 of %2 · %3"), _run->position + 1, _run->pending.size(),
+                                   Glib::path_get_basename(output.file.filename)).raw());
+    auto write = [&](PlannedFile const &file, ExportRun::Progress const &poll) -> Result {
+        auto ext = lookup(recipe.id);
+        if (!ext) return {Outcome::Failed, _("The format is no longer available."), {}};
+        auto original = read_options(*ext);
+        auto restore = scope_exit([&] { apply_options(*ext, original); });
+        apply_options(*ext, recipe.options);
+        return write_file(*_snapshot, file, *ext, Colors::Color(_back), _links, true, poll);
+    };
+    writing = true;
+    auto release = scope_exit([] { writing = false; });
+    _run->next(write, [&](float value) {
+        _progress.set_fraction((_run->position + double(value)) / _run->pending.size());
+        // Pump one event at a time. A close here cancels publication.
+        Glib::MainContext::get_default()->iteration(false);
+        return !_closed && _doc;
+    });
+    if (_closed || !_doc) return false;
+    if (_run->active()) return true;
+    finish();
+    return false;
+}
+
+void ExportWindow::cancel()
+{
+    auto keep = shared_from_this();
+    if (_confirming) return;
+    _confirming = true;
+    auto reset = scope_exit([this] { _confirming = false; });
+    if (_busy && confirm(_("Stop exporting?"), _("Files already written will be kept."), _("Stop export"))) {
+        _run->cancel();
+    }
+}
+
+void ExportWindow::commit_hints()
+{
+    PlannedFile const *first = nullptr;
+    auto record = [](SPObject *target, PlannedFile const &out) {
+        if (!target) return;
+        target->setExportFilename(out.file.filename);
+        if (out.pixels) target->setExportDpi(Geom::Point(out.pixels->dpi, out.pixels->dpi));
+    };
+    for (auto i : _run->pending) {
+        if (_run->results[i].outcome != Outcome::Written) continue;
+        auto const &out = _run->plan.outputs[i];
+        if (!first) first = &out;
+        auto const &id = out.file.item.hint_id;
+        if (!id.empty()) record(_doc->getObjectById(id), out);
+        if (auto recent = Gtk::RecentManager::get_default()) {
+            recent->add_item(Glib::filename_to_uri(Glib::filename_from_utf8(out.file.filename)));
+        }
+    }
+    if (!first) return;
+    auto root = _doc->getRoot();
+    record(root, *first);
+    root->setAttribute("inkscape:export-batch-path", _destination);
+    root->setAttribute("inkscape:export-batch-name", _name.get_text());
+    DocumentUndo::done(_doc, RC_("Undo", "Set Export Options"), "export");
+    _doc->ensureUpToDate();
+}
+
+void ExportWindow::finish()
+{
+    if (!_doc || _closed) return;
+    if (_preferences && !_art_changed) {
+        _updating = true;
+        commit_hints();
+        _updating = false;
+    }
+    _busy = false;
+    if (_art_changed) refresh_art();
+    _halves.set_sensitive(true);
+    _progress.set_visible(false);
+    auto total = summarize(_run->results);
+    if (_preferences && total.written) Preferences::get()->setString("/dialogs/export-window/last-folder", _destination);
+    auto n = _run->results.size();
+    _export.set_label(Glib::ustring::compose(ngettext("Export %1 file", "Export %1 files", n), n));
+    auto message = Glib::ustring::compose(ngettext("%1 file exported", "%1 files exported", total.written), total.written);
+    if (!total.failed.empty()) message = Glib::ustring::compose(_("%1 exported, %2 failed"), total.written, total.failed.size());
+    if (total.cancelled) message += Glib::ustring::compose(_(" · %1 cancelled"), total.cancelled);
+    _details.clear();
+    for (unsigned i = 0; i < n; ++i) {
+        auto const &r = _run->results[i];
+        if (r.reason.empty() && r.report.findings.empty()) continue;
+        auto const &out = _run->plan.outputs[i];
+        _details += out.file.filename + "\n" + r.reason + r.report.details(true) + "\n\n";
+    }
+    if (!_details.empty()) message += _(" · See details");
+    _show_details.set_visible(!_details.empty());
+    _retry.set_visible(!total.failed.empty());
+    _open.set_visible(total.written > 0);
+    _after.set_visible(false);
+    _files.refresh(_run->plan, &_run->results);
+    if (_art_changed) message += _(" · Document changed during export");
+    status(message.raw());
+    if (total.written == n && _after.get_active() && _preferences) open_folder();
+    if (total.failed.empty()) _snapshot.reset();
+}
+
+} // namespace Inkscape::UI::Dialog::ExportPlanning

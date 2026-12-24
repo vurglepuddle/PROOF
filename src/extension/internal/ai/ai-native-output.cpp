@@ -169,7 +169,28 @@ bool add_private_data(std::string const &path, std::string const &records, std::
 
     // The document's profile, once, for every page to name.
     Ref icc{-1, 0};
-    if (channels) {
+    // The PDF page already owns the press bytes. Verify them before reusing
+    // the stream for each page's CSDocument in the incremental update.
+    if (channels == 4) {
+        auto intents = xref->getCatalog().dictLookup("OutputIntents");
+        if (intents.isArray() && intents.arrayGetLength() == 1) {
+            auto intent = intents.arrayGet(0);
+            if (intent.isDict()) {
+                auto const &dest = intent.dictLookupNF("DestOutputProfile");
+                if (dest.isRef()) {
+                    auto stream = xref->fetch(dest.getRef());
+                    std::string bytes;
+                    if (stream.isStream()) stream.getStream()->fillString(bytes);
+                    if (bytes != profile) {
+                        error = "the PDF page and the Illustrator records have different press profiles";
+                        return false;
+                    }
+                    icc = dest.getRef();
+                }
+            }
+        }
+    }
+    if (channels && icc.num < 0) {
         uLongf length = compressBound(profile.size());
         std::string packed_profile(length, '\0');
         if (compress2(reinterpret_cast<Bytef *>(packed_profile.data()), &length,
@@ -278,18 +299,28 @@ bool AiNativeOutput::check(Inkscape::Extension::Extension *)
 
 void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
-    auto const written = AiNative::write_records(doc);
+    mod->export_report = {};
+    auto const written = AiNative::write_records(doc, AiNative::RecordsVersion::Modern, &mod->export_report);
+    // A private-record refusal happens before the PDF-page writer can name
+    // the affected objects. Report the same pen measurements here too.
+    if (!written.refused.empty() || mod->export_report.has_errors()) {
+        report_uneven_strokes(*doc, mod->export_report);
+    }
+    if (mod->export_report.has_errors()) throw std::runtime_error(mod->export_report.summary());
     if (!written.refused.empty()) {
         std::vector<std::string> names;
         for (auto const &r : written.refused) {
+            mod->export_report.error("(document)", r);
             if (std::find(names.begin(), names.end(), r) == names.end()) names.push_back(r);
         }
         std::string list;
         for (auto const &n : names) list += (list.empty() ? "" : ", ") + n;
+        auto const hint = std::any_of(names.begin(), names.end(), [](auto const &n) { return n.starts_with("missing"); })
+            ? _(" Relink or Discard the missing picture in the Missing Links window, then try again.") : "";
         throw std::runtime_error(Glib::ustring::compose(_("PROOF can't write these into an Illustrator file yet: %1. "
                                                           "Nothing was saved; save as SVG or PDF to keep them."),
                                                         list)
-                                     .raw());
+                                     .raw() + hint);
     }
     auto *pdf = dynamic_cast<Inkscape::Extension::Output *>(Inkscape::Extension::db.get(PDF_OUTPUT));
     if (!pdf) throw std::runtime_error(_("PROOF's PDF export, which writes the .ai file's page, isn't available."));
@@ -307,7 +338,14 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     // Use this format's fixed options, independent of earlier PDF/LaTeX exports.
     auto page_doc = doc->copy();
     page_doc->ensureUpToDate();
+    auto private_findings = std::move(mod->export_report.findings);
     PdfOutput().save(mod, page_doc.get(), part.c_str());
+    for (auto &f : private_findings) mod->export_report.add(std::move(f.object), std::move(f.reason), f.severity);
+    mod->export_report.written = false; // The .ai destination has not been replaced yet.
+    if (mod->export_report.has_errors()) {
+        throw std::runtime_error(std::string(_("The .ai file was not saved because its PDF page is incomplete. "
+                                             "The existing file was left unchanged.")) + mod->export_report.details());
+    }
     // The document's own profile, when it has one: in Illustrator's files every page names it.
     std::string profile;
     if (auto const space = Colors::DocumentColors::assignedSpace(doc)) {
@@ -318,11 +356,13 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     }
     std::string error;
     if (!AiNative::add_private_data(part, written.records, error, profile)) {
+        mod->export_report.error("(document)", error);
         throw std::runtime_error(Glib::ustring::compose(_("The .ai file couldn't be written: %1."), error).raw());
     }
     if (g_rename(part.c_str(), filename) != 0) {
         throw std::runtime_error(_("The .ai file couldn't be put in place of the old one."));
     }
+    mod->export_report.written = true;
 }
 
 #include "../clear-n_.h"

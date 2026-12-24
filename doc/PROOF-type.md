@@ -1,5 +1,43 @@
 # PROOF type controls
 
+## Stretching letters with a stroke
+
+Stretch the letters and the stroke stays even around them. This also works
+if you add the stroke after stretching. With **Scale stroke width** off,
+a 10 mm stroke stays 10 mm. With it on, making the text four times as wide
+and leaving its height alone makes the stroke 20 mm all the way round.
+Moving or turning type leaves the pen alone.
+
+Keep an Inkscape SVG for editing. It stores the stretch and the instruction
+`proof:even-stroke="true"` on the text. You can still change the words,
+font and size. Plain SVG turns the stroked text into paths on the copy.
+
+In a modern Illustrator copy, letters stretched along their own axes stay
+editable. You can turn or mirror them afterwards. Illustrator shows the
+height in the type size and the relative width in **Horizontal Scale**.
+For example, 60 pt letters stretched to three times their height become
+180 pt at 33⅓% horizontal scale. A 4 pt stroke still reads 4 pt with
+**Scale stroke width** off.
+
+If you turn the letters first and then stretch them across the page, you
+can introduce a skew. Illustrator would skew the stroke as well. PROOF
+warns you and saves the affected letters as paths with an editable stroke
+in the Illustrator copy. The original text stays live. To keep the words
+editable there too, stretch first and then turn. If PROOF cannot keep the
+appearance it stops the save and tells you why.
+
+For stretched area type PROOF checks the letters against the saved frame.
+Stretched type on a path needs a single straight horizontal segment in
+the text's own coordinates. On a curve Illustrator stretches each letter
+along a different direction. Use **Object to Path** on a copy for shapes,
+or keep the Inkscape SVG and send a PDF.
+
+In PDF, PROOF keeps the fill as text and strokes the letter shapes with
+the same pen as on the page. You can select the words if they have a fill.
+**Letters with only a stroke have no searchable text in the PDF.** PROOF
+does not add an invisible copy. If you choose LaTeX, these stroked letters
+stay in the graphic as paths.
+
 Area imports retain paragraph margins as `proof:paragraph-indents`: first-line,
 start and end lengths in the text's local coordinates. Positioned lines already
 include these margins; native AI output uses them when Illustrator flows the

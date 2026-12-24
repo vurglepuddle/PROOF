@@ -136,7 +136,6 @@ public:
     void setApproximationPrecision(double colorDelta, int maxDepth);
     void loadOptionalContentLayers(Dict *resources);
     void loadPatternColorProfiles(Dict *resources);
-    void loadColorProfile();
     void loadColorSpaceProfile(GfxColorSpace *space, Object *obj);
     std::unique_ptr<GfxPattern> lookupPattern(Object *obj, GfxState *state);
 

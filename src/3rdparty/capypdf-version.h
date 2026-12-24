@@ -10,6 +10,11 @@ namespace capypdf::proof {
 // Select the engine's PDF 1.7 mode for a document containing compatible features.
 // Ordinary documents otherwise keep PDF 2.0; conformance modes cannot be overridden.
 bool set_pdf17(CapyPDF_DocumentProperties *properties);
+// Attach original ICC bytes to a raw builder; PdfDocument deduplicates by profile content.
+void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view profile);
+std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear);
+void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile);
+void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description);
 
 class DocumentProperties : public capypdf::DocumentProperties
 {
@@ -17,7 +22,7 @@ public:
     bool set_pdf17() { return proof::set_pdf17(_d.get()); }
 };
 
-// A Separation for the ink `name` (ASCII), its alternate the ICC-based space `icc` and its tint
+// A Separation for the ink `name` (UTF-8), its alternate the ICC-based space `icc` and its tint
 // transform the calculator function `tint_transform`. The C API has device alternates only.
 // Throws capypdf::PdfException as the C++ wrapper does.
 CapyPDF_SeparationId add_icc_separation(CapyPDF_Generator *generator, std::string_view name, CapyPDF_IccColorSpaceId icc,

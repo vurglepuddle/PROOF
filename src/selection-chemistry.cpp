@@ -41,6 +41,7 @@
 #include "display/control/canvas-item-drawing.h"
 #include "path/path-curve.h"
 #include "display/drawing.h"
+#include "display/drawing-item.h"
 #include "document-undo.h"
 #include "file.h"
 #include "filter-chemistry.h"
@@ -62,6 +63,7 @@
 #include "object/sp-image.h"
 #include "object/sp-item-transform.h"
 #include "object/sp-item.h"
+#include "object/stroke-plan.h"
 #include "object/sp-line.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-marker.h"
@@ -1616,9 +1618,18 @@ void ObjectSet::clearLastAffine()
 
 void ObjectSet::setTransformPreview(Geom::Affine const &affine, unsigned key)
 {
+    auto prefs = Preferences::get();
+    bool gradients = !prefs->getBool("/options/transform/gradient", true);
+    bool patterns = !prefs->getBool("/options/transform/pattern", true);
     for (auto item : items()) {
+        if (item->parent && includesAncestor(item->parent)) continue;
         auto sibling = getSiblingState(item);
         if (sibling == SiblingState::SIBLING_TEXT_PATH || sibling == SiblingState::SIBLING_TEXT_SHAPE_INSIDE) continue;
+        StrokePlan plan(*item, item->transform, TransformReason::Edit);
+        if (plan.active()) {
+            plan.preview(key);
+            continue;
+        }
         auto stroke = item->getStrokeTransform(item->transform);
         if (stroke.width_expansion == 1.0 && stroke.dash_expansion == 1.0 &&
             stroke.offset_expansion == 1.0 && stroke.decoration_expansion == 1.0 &&
@@ -1628,23 +1639,46 @@ void ObjectSet::setTransformPreview(Geom::Affine const &affine, unsigned key)
         } else {
             item->setTransformPreview(key, stroke);
         }
+        if (gradients || patterns) preview_fixed_paints(*item, key, gradients, patterns);
     }
-    // applyAffine rebuilds a selected clone from its original's embedded geometry.
-    // Its stroke therefore uses the original's residual basis and the conjugated clone affine.
-    for (auto item : items()) {
-        auto use = cast<SPUse>(item);
-        if (!use || !use->child) continue;
-        auto original = use->get_original();
-        if (!original || !includes(original)) continue;
-        auto parent = cast<SPItem>(item->parent);
-        if (!parent || item->transform.isSingular()) continue;
-        auto p2dt = parent->i2dt_affine();
-        auto delta = p2dt * affine * p2dt.inverse();
-        if (delta.isSingular()) continue;
-        auto final = delta.inverse() * sp_item_transform_repr(item) * delta;
-        auto stroke = original->getStrokeTransform(original->transform);
-        stroke.transform = stroke.transform * final * item->transform.inverse();
-        use->child->setTransformPreview(key, stroke);
+
+    // The shadow will see the source edit only when XML is committed. Show
+    // that edit now, including the separate x/y translation of the use.
+    for (auto original : items()) {
+        if (original->parent && includesAncestor(original->parent)) continue;
+        for (auto ref : original->hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (!use || use->cloned || !use->child || use->transform.isSingular()) continue;
+            auto view = use->child->get_arenaitem(key);
+            if (!view) continue;
+            auto final = sp_item_transform_repr(use);
+            if (includes(use)) {
+                auto parent = cast<SPItem>(use->parent);
+                if (!parent) continue;
+                auto p2dt = parent->i2dt_affine();
+                auto delta = p2dt * affine * p2dt.inverse();
+                if (delta.isSingular()) continue;
+                final = delta.inverse() * final * delta;
+            } else if (affine.isTranslation()) {
+                auto mode = prefs->getInt("/options/clonecompensation/value", SP_CLONE_COMPENSATION_PARALLEL);
+                if (mode != SP_CLONE_COMPENSATION_NONE) {
+                    auto delta = sp_item_transform_repr(original).inverse() * original->transform;
+                    auto frame = use->get_parent_transform();
+                    final *= frame.inverse() * delta.inverse() * frame;
+                    if (mode == SP_CLONE_COMPENSATION_PARALLEL) final *= delta;
+                }
+            }
+            auto correction = use->get_xy_offset() * final * use->get_parent_transform().inverse();
+            view->setTransformPreview(original->transform * correction);
+            StrokePlan plan(*original, original->transform, TransformReason::Edit);
+            if (plan.active() && is<SPGroup>(original)) {
+                plan.preview_copy(*use->child, key);
+            } else {
+                auto stroke = original->getStrokeTransform(original->transform);
+                stroke.transform *= correction;
+                use->child->setTransformPreview(key, stroke);
+            }
+        }
     }
 }
 
@@ -1663,7 +1697,7 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool set_i2d, bool compe
 
     _last_affine = affine;
 
-    auto items_copy = items();
+    TransformTargets items_copy(*this);
     std::deque<SPItem *> ordered_items;
     for (auto item : items_copy) {
         auto clonelpe = cast<SPLPEItem>(item);
@@ -1674,6 +1708,7 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool set_i2d, bool compe
         }
     }
     for (auto item : ordered_items) {
+        if (!item->document) continue;
         if (is<SPRoot>(item) ) {
             // An SVG element cannot have a transform. We could change 'x' and 'y' in response
             // to a translation... but leave that for another day.
@@ -1807,15 +1842,18 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool set_i2d, bool compe
             if (set_i2d) {
                 item->set_i2d_affine(item->i2dt_affine() * (Geom::Affine)affine);
             }
-            item->doWriteTransform(item->transform, nullptr, compensate);
+            if (compensate) {
+                item = transform_item(*item, item->transform, TransformReason::Edit, this);
+            } else {
+                item->doWriteTransform(item->transform, nullptr, false);
+            }
         }
 
         if (adjust_transf_center) { // The transformation center should not be touched in case of pasting or importing, which is allowed by this if clause
             // if we're moving the actual object, not just updating the repr, we can transform the
             // center by the same matrix (only necessary for non-translations)
             if (set_i2d && item->isCenterSet() && !(affine.isTranslation() || affine.isIdentity())) {
-                item->setCenter(old_center * affine);
-                item->updateRepr();
+                commit_transform_center(*item, old_center * affine);
             }
         }
     }

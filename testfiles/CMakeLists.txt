@@ -68,6 +68,9 @@ set(TEST_SOURCES
     async_progress-test
     boolop-attr-test
     spot-ink-test
+    ink-model-test
+    export-window-test
+    export-window-show-test
     ai-native-reader-test
     ai-native-import-test
     ai-native-writer-gradient-test

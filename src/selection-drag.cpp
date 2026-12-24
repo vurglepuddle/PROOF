@@ -14,12 +14,14 @@ namespace Inkscape {
 
 Geom::Point constrain_selection_move(Geom::Point delta)
 {
-    if (std::abs(delta[Geom::X]) > std::abs(delta[Geom::Y])) {
-        delta[Geom::Y] = 0;
-    } else {
-        delta[Geom::X] = 0;
-    }
-    return delta;
+    double const x = std::abs(delta[Geom::X]);
+    double const y = std::abs(delta[Geom::Y]);
+    double const border = std::sqrt(2.0) - 1.0; // tan 22.5 degrees
+    if (y < border * x) return {delta[Geom::X], 0};
+    if (x < border * y) return {0, delta[Geom::Y]};
+    // The nearest point on the diagonal.
+    double const along = (x + y) / 2;
+    return {std::copysign(along, delta[Geom::X]), std::copysign(along, delta[Geom::Y])};
 }
 
 SelectionDrag::SelectionDrag(ObjectSet &selection, unsigned display_key)

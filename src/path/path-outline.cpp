@@ -34,6 +34,7 @@
 #include "object/sp-marker.h"
 #include "object/sp-shape.h"
 #include "object/sp-text.h"
+#include "object/even-stroke.h"
 #include "object/sp-flowtext.h"
 
 #include "path-chemistry.h"
@@ -135,13 +136,16 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     Geom::Affine const transform(item->transform);
     double const scale = transform.descrim();
 
+    auto pen = Inkscape::uses_even_stroke(style) ? Inkscape::pen_space(*item) : Geom::identity();
+    if (!pen.isIdentity()) pathv *= pen;
     origin->LoadPathVector(pathv);
     offset->SetBackData(false);
 
     if (!style->stroke_dasharray.values.empty() && style->stroke_dasharray.is_valid()) {
         // We have dashes!
         origin->ConvertWithBackData(0.005); // Approximate by polyline
-        origin->DashPolyline(style->stroke_dasharray.get_computed(), style->stroke_dashoffset.computed, scale, 0);
+        origin->DashPolyline(style->stroke_dasharray.get_computed(), style->stroke_dashoffset.computed,
+                             pen.isIdentity() ? scale : 1., 0);
         auto bounds = Geom::bounds_fast(pathv);
         if (bounds) {
             double size = Geom::L2(bounds->dimensions());
@@ -169,6 +173,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
         stroke = origin->MakePathVector(); // Note origin was replaced above by stroke!
     }
 
+    if (!pen.isIdentity()) stroke *= pen.inverse();
     delete origin;
     delete offset;
 
@@ -394,6 +399,13 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
     gchar const *f_val   = sp_repr_css_property(ncss, "fill", nullptr);
     gchar const *opacity = sp_repr_css_property(ncss, "opacity", nullptr);  // Also for markers
     gchar const *filter  = sp_repr_css_property(ncss, "filter", nullptr);   // Also for markers
+    // The blend belongs to the whole painted object. Applying it to
+    // both children blends the stroke with the already blended fill.
+    auto const blend = std::string(sp_repr_css_property(ncss, "mix-blend-mode", "normal"));
+    if (blend != "normal") {
+        sp_repr_css_set_property(ncss, "mix-blend-mode", nullptr);
+        sp_repr_css_set_property(ncsf, "mix-blend-mode", nullptr);
+    }
 
     sp_repr_css_set_property(ncss, "stroke", "none");
     sp_repr_css_set_property(ncss, "stroke-width", nullptr);
@@ -600,6 +612,7 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
     SPCSSAttr *r_style = sp_repr_css_attr_new();
     sp_repr_css_set_property(r_style, "opacity", opacity);
     sp_repr_css_set_property(r_style, "filter", filter);
+    if (blend != "normal") sp_repr_css_set_property(r_style, "mix-blend-mode", blend.c_str());
     sp_repr_css_change(out, r_style, "style");
 
     sp_repr_css_attr_unref(r_style);
@@ -610,6 +623,11 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
         Inkscape::GC::release(g_repr);
     }
     out->setAttribute("transform", item->getRepr()->attribute("transform"));
+    if (Inkscape::has_even_stroke(item)) {
+        for (auto attr : {"clip-path", "mask"}) {
+            if (auto value = item->getAttribute(attr)) out->setAttribute(attr, value);
+        }
+    }
 
     // We're replacing item, delete it.
     item->deleteObject(false);

@@ -5,6 +5,11 @@ set(colors_SRC
 	cms/system.cpp   # Needs preferences
 	document-cms.cpp # Links to sp-object tree
 	document-colors.cpp
+	ink/ink-table.cpp
+	ink/paint-resolver.cpp
+	ink/ink-table.h
+	ink/ink-source.h
+	ink/paint-resolver.h
 	dragndrop.cpp    # Uses xml-color
 	color-set.cpp    # Uses unnlinkable sigc+
 	xml-color.cpp    # sp-document and document-cms
