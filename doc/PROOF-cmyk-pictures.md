@@ -29,7 +29,11 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | PDF | Its numbers unchanged, as `DeviceCMYK` under the document's output profile, at their own depth (8 or 16 bits), Flate-compressed (lossless). Not tagged with the picture's own profile, which a RIP would convert from |
 | Transparency | Straight in the image's SMask. Photoshop keeps CMYK transparency premultiplied (`ExtraSamples` 1): the inks are divided back out, so a soft edge keeps its full ink and fades by its mask |
 | `.ai` import | A linked CMYK TIFF whose own profile differs from the document's is named in the notes: "1 linked CMYK picture carries a profile other than the document's (name: profile); its numbers are kept, and shown through the document's profile" |
+| Pictures of an opened PDF (since 2026-12-24) | The same: CMYK and grey samples stay beside the RGB on screen and go to print, whatever profile the picture carried. Before, they printed as RGB, a grey picture on all four plates. Not kept: more than 8 bits a channel, pictures in a spot ink, and everything when "Convert Colors to sRGB" is on or "Embed Images" is off |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
+
+A picture cut out by a **colour key** in a PDF now opens as the PDF means it. Before 2026-12-24 the wrong
+pixels were transparent, often all of them.
 
 ## What it was before (measured 2026-10-16)
 

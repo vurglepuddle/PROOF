@@ -17,6 +17,7 @@
 #ifndef SEEN_INKSCAPE_DISPLAY_TIFF_PIXELS_H
 #define SEEN_INKSCAPE_DISPLAY_TIFF_PIXELS_H
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,6 +42,11 @@ std::string tiff_embedded_profile(std::string_view data, std::uint16_t *orientat
 /// The pixels of the TIFF in `data`, or nothing when it is no TIFF or one of a kind not read
 /// here (then `error` says why, when given).
 std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error = nullptr);
+
+/// A grey (`channels` 1, black at 0) or CMYK (4) TIFF (Deflate) of 8-bit samples, with
+/// unassociated alpha when given: what a picture shown as RGB keeps for print (proof:samples).
+std::optional<std::string> samples_tiff(std::uint32_t width, std::uint32_t height, std::string_view colour,
+                                        int channels, std::string_view alpha = {});
 
 } // namespace Inkscape
 

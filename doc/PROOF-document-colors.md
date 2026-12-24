@@ -114,8 +114,8 @@ PDF files get theirs too; SVG files don't.
 Two different profiles can have the same description. The second one gets a
 number, so each object keeps its own (since 2026-12-24).
 
-A limit when opening a PDF: its pictures arrive as RGB pixels, also CMYK ones.
-Such a document is still in CMYK mode.
+Pictures in an opened PDF keep their inks. See
+[PROOF-cmyk-pictures.md](PROOF-cmyk-pictures.md).
 
 ## Opening PROOF SVG files elsewhere
 

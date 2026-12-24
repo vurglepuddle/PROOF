@@ -12,6 +12,8 @@
 #include <cstring>
 #include <limits>
 #include <tiffio.h>
+#include <vector>
+#include <zlib.h>
 
 namespace Inkscape {
 namespace {
@@ -275,6 +277,80 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
     } else {
         split<std::uint16_t>(all, spp, colours, alpha_at, out.premultiplied, out);
     }
+    return out;
+}
+
+std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
+                                        std::string_view alpha)
+{
+    std::uint64_t const pixels = std::uint64_t(w) * h;
+    if ((channels != 1 && channels != 4) || colour.size() < pixels * channels) return {};
+    bool const with_alpha = alpha.size() >= pixels;
+    std::uint16_t const spp = channels + (with_alpha ? 1 : 0);
+    std::string raw;
+    if (with_alpha) {
+        raw.resize(pixels * spp);
+        for (std::uint64_t i = 0; i < pixels; ++i) {
+            std::copy_n(colour.data() + i * channels, channels, raw.data() + i * spp);
+            raw[i * spp + channels] = alpha[i];
+        }
+    } else {
+        raw.assign(colour.substr(0, pixels * channels));
+    }
+    uLongf len = compressBound(raw.size());
+    std::string z(len, '\0');
+    if (compress2(reinterpret_cast<Bytef *>(z.data()), &len, reinterpret_cast<Bytef const *>(raw.data()), raw.size(),
+                  3) != Z_OK) {
+        return {};
+    }
+    z.resize(len);
+
+    struct Entry
+    {
+        std::uint16_t tag, type;
+        std::uint32_t count, value;
+    };
+    constexpr std::uint16_t SHORT = 3, LONG = 4;
+    bool const cmyk = channels == 4;
+    std::vector<Entry> e = {{256, LONG, 1, w},        {257, LONG, 1, h},
+                            {258, SHORT, spp, 0},     {259, SHORT, 1, 8}, // Adobe Deflate
+                            {262, SHORT, 1, cmyk ? 5u : 1u}, {273, LONG, 1, 0}, // separated, or black at 0
+                            {277, SHORT, 1, spp},     {278, LONG, 1, h},
+                            {279, LONG, 1, std::uint32_t(z.size())}, {284, SHORT, 1, 1}};
+    if (cmyk) e.push_back({332, SHORT, 1, 1});                            // InkSet: CMYK
+    if (with_alpha) e.push_back({338, SHORT, 1, 2});                      // unassociated alpha
+    std::uint32_t const ifd = 8;
+    std::uint32_t const bits = ifd + 2 + 12 * std::uint32_t(e.size()) + 4;
+    std::uint32_t const strip = bits + (spp > 2 ? 2 * spp : 0);
+    // Up to two shorts fit in the entry itself (TIFF 6.0, section 2).
+    e[2].value = spp > 2 ? bits : spp == 1 ? 8u : 8u | (8u << 16);
+    e[5].value = strip;
+
+    std::string out = "II";
+    auto put16 = [&](std::uint16_t v) {
+        out.push_back(char(v & 0xff));
+        out.push_back(char(v >> 8));
+    };
+    auto put32 = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.push_back(char((v >> (8 * i)) & 0xff));
+    };
+    put16(42);
+    put32(ifd);
+    put16(std::uint16_t(e.size()));
+    for (auto const &x : e) {
+        put16(x.tag);
+        put16(x.type);
+        put32(x.count);
+        if (x.type == SHORT && x.count == 1) {
+            put16(std::uint16_t(x.value));
+            put16(0);
+        } else {
+            put32(x.value);
+        }
+    }
+    put32(0);
+    if (spp > 2) for (int i = 0; i < spp; ++i) put16(8);
+    out += z;
     return out;
 }
 

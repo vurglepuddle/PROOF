@@ -52,6 +52,8 @@
 #include "spot-ink.h"
 #include "display/cairo-utils.h"
 #include "display/nr-filter-utils.h"
+#include "display/retained-samples.h"
+#include "display/tiff-pixels.h"
 #include "object/color-profile.h"
 #include "object/sp-defs.h"
 #include "object/sp-namedview.h"
@@ -2242,6 +2244,43 @@ void png_write_vector(png_structp png_ptr, png_bytep data, png_size_t length)
     }
 }
 
+/// PROOF: how many channels a picture's own samples have when they are inks (4) or grey (1).
+static int own_channels(GfxImageColorMap *map)
+{
+    auto *space = map->getColorSpace();
+    if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
+    switch (space->getMode()) {
+        case csDeviceCMYK:
+            return 4;
+        case csDeviceGray:
+        case csCalGray:
+            return 1;
+        case csICCBased:
+            return space->getNComps() == 4 ? 4 : space->getNComps() == 1 ? 1 : 0;
+        default:
+            return 0;
+    }
+}
+
+/// Those samples for one row, through the picture's Decode array and its palette.
+static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, int width, int channels, std::string &out)
+{
+    auto *space = map->getColorSpace();
+    auto *indexed = space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space) : nullptr;
+    int const step = map->getNumPixelComps();
+    for (int x = 0; x < width; ++x, row += step) {
+        GfxColor color;
+        map->getColor(row, &color);
+        if (indexed) {
+            // Every space with these channels runs from 0 to 1, so a palette byte is the sample.
+            auto const entry = std::clamp(int(std::lround(colToDbl(color.c[0]))), 0, indexed->getIndexHigh());
+            out.append(reinterpret_cast<char const *>(indexed->getLookup()) + entry * channels, channels);
+            continue;
+        }
+        for (int c = 0; c < channels; ++c) out.push_back(char(colToByte(color.c[c])));
+    }
+}
+
 /**
  * \brief Creates an <image> element containing the given ImageStream as a PNG
  *
@@ -2258,6 +2297,16 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         _cmyk_picture = _cmyk_picture || mode == csDeviceCMYK || mode == csSeparation || mode == csDeviceN ||
                         (mode == csICCBased && space->getNComps() == 4);
     }
+
+    // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
+    // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
+    std::string own, own_alpha;
+    int const key_shift = color_map && color_map->getBits() > 8 ? color_map->getBits() - 8 : 0;
+    int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
+                                 _mask_groups.empty()
+                             ? own_channels(color_map)
+                             : 0;
+    if (channels) own.reserve(std::size_t(width) * height * channels);
 
     // Create PNG write struct
     png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
@@ -2400,23 +2449,28 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         // Convert RGB values
         unsigned int *buffer = new unsigned int[width];
         if (mask_colors) {
+            std::vector<bool> keyed(width);
             for ( int y = 0 ; y < height ; y++ ) {
                 unsigned char *row = image_stream->getLine();
-                color_map->getRGBLine(row, buffer, width);
+                if (channels) keep_own_samples(color_map, row, width, channels, own);
 
-                unsigned int *dest = buffer;
-                for ( int x = 0 ; x < width ; x++ ) {
-                    // Check each color component against the mask
-                    for ( int i = 0; i < color_map->getNumPixelComps() ; i++) {
-                        if ( row[i] < mask_colors[2*i] * 255 ||
-                             row[i] > mask_colors[2*i + 1] * 255 ) {
-                            *dest = *dest | 0xff000000;
-                            break;
-                        }
+                // PROOF: a pixel is left out when every component lies in the key's range
+                // (ISO 32000, 8.9.6.4). The range is of the samples as the file has them, 16 bits
+                // cut to 8, so look before getRGBLine() puts the row through the Decode array.
+                int const step = color_map->getNumPixelComps();
+                for (int x = 0; x < width; ++x) {
+                    bool in_range = true;
+                    for (int i = 0; i < step && in_range; ++i) {
+                        in_range = row[x * step + i] >= (mask_colors[2 * i] >> key_shift) &&
+                                   row[x * step + i] <= (mask_colors[2 * i + 1] >> key_shift);
                     }
-                    // Advance to the next pixel
-                    row += color_map->getNumPixelComps();
-                    dest++;
+                    keyed[x] = in_range;
+                }
+                color_map->getRGBLine(row, buffer, width);
+                for (int x = 0; x < width; ++x) {
+                    // The PNG is written with its alpha inverted.
+                    if (keyed[x]) buffer[x] |= 0xff000000;
+                    if (channels) own_alpha.push_back(keyed[x] ? '\0' : '\xff');
                 }
                 // Write it to the PNG
                 png_write_row(png_ptr, (png_bytep)buffer);
@@ -2424,6 +2478,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         } else {
             for ( int i = 0 ; i < height ; i++ ) {
                 unsigned char *row = image_stream->getLine();
+                if (channels) keep_own_samples(color_map, row, width, channels, own);
                 memset((void*)buffer, 0xff, sizeof(int) * width);
                 color_map->getRGBLine(row, buffer, width);
                 png_write_row(png_ptr, (png_bytep)buffer);
@@ -2467,6 +2522,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         auto png_data = std::string("data:image/png;base64,") + base64String;
         g_free(base64String);
         image_node->setAttributeOrRemoveIfEmpty("xlink:href", png_data);
+        if (auto tiff = channels ? samples_tiff(width, height, own, channels, own_alpha) : std::nullopt) {
+            base64String = g_base64_encode(reinterpret_cast<guchar const *>(tiff->data()), tiff->size());
+            image_node->setAttribute("proof:samples", std::string("data:image/tiff;base64,") + base64String);
+            g_free(base64String);
+            image_node->setAttribute("proof:samples-for", RetainedSamples::fingerprint(
+                {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()}));
+        }
     } else {
         fclose(fp);
         image_node->setAttribute("xlink:href", file_name);
