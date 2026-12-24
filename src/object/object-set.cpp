@@ -17,6 +17,8 @@
 
 #include "box3d.h"
 #include "persp3d.h"
+#include "sp-shape.h"
+#include "sp-path.h"
 #include "preferences.h"
 
 #include "desktop.h"
@@ -54,6 +56,18 @@ bool ObjectSet::add(SPObject *object, bool nosignal)
     return true;
 }
 
+void ObjectSet::addReplacement(SPItem *item, size_t index)
+{
+    if (includes(item)) return;
+    _add(item);
+    auto &order = objects();
+    if (index < order.size() - 1) {
+        _container.relocate(_container.project<0>(order.begin() + index), std::prev(_container.end()));
+        order.relocate(order.begin() + index, std::prev(order.end()));
+    }
+    _emitChanged();
+}
+
 void ObjectSet::add(XML::Node *repr)
 {
     if (document() && repr) {
@@ -68,6 +82,33 @@ bool ObjectSet::remove(SPObject* object) {
 
     // object is the top of subtree
     if (includes(object)) {
+        // Undo/redo removes the old representation before restoring its partner.
+        // Follow same-id shape <-> path replacements only, never a true deletion.
+        auto doc = object->document;
+        if (doc && doc->isSeeking() && is<SPShape>(object) && !_restore_shapes.connected()) {
+            struct Entry {
+                std::string id;
+                bool path;
+                size_t index;
+            };
+            std::vector<Entry> shapes;
+            size_t index = 0;
+            for (auto obj : objects()) {
+                if (is<SPShape>(obj) && obj->getId()) {
+                    shapes.push_back({obj->getId(), is<SPPath>(obj), index});
+                }
+                ++index;
+            }
+            _restore_shapes = doc->connectReconstructionFinish([this, doc, shapes = std::move(shapes)] {
+                if (document() == doc) {
+                    for (auto const &entry : shapes) {
+                        auto item = cast<SPShape>(doc->getObjectById(entry.id.c_str()));
+                        if (item && is<SPPath>(item) != entry.path) addReplacement(item, entry.index);
+                    }
+                }
+                _restore_shapes.disconnect();
+            });
+        }
         _remove(object);
         _emitChanged();
         return true;

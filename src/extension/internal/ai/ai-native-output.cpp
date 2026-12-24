@@ -301,6 +301,11 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
 {
     mod->export_report = {};
     auto const written = AiNative::write_records(doc, AiNative::RecordsVersion::Modern, &mod->export_report);
+    // A private-record refusal happens before the PDF-page writer can name
+    // the affected objects. Report the same pen measurements here too.
+    if (!written.refused.empty() || mod->export_report.has_errors()) {
+        report_uneven_strokes(*doc, mod->export_report);
+    }
     if (mod->export_report.has_errors()) throw std::runtime_error(mod->export_report.summary());
     if (!written.refused.empty()) {
         std::vector<std::string> names;

@@ -14,6 +14,7 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include "object/stroke-plan.h"
 #include "clipboard.h"
 
 #include <boost/bimap.hpp>
@@ -167,6 +168,9 @@ std::string get_tmp_filename(char const *suffix)
     return Glib::build_filename(Glib::get_user_cache_dir(), suffix);
 }
 
+Geom::Scale paste_scale(SPDesktop *desktop, Geom::Point dimensions, Geom::Rect const &obj_rect,
+                        bool apply_x, bool apply_y);
+
 /**
  * Default implementation of the clipboard manager.
  */
@@ -218,7 +222,6 @@ private:
     void _createInternalClipboard();
     void _discardInternalClipboard();
     Inkscape::XML::Node *_createClipNode();
-    Geom::Scale _getScale(SPDesktop *desktop, Geom::Point const &min, Geom::Point const &max, Geom::Rect const &obj_rect, bool apply_x, bool apply_y);
     Glib::ustring _getBestTarget(SPDesktop *desktop = nullptr);
     void _registerSerializers();
     void _setClipboardTargets();
@@ -881,24 +884,13 @@ bool ClipboardManagerImpl::pasteSize(ObjectSet *set, bool separately, bool apply
     max = clipnode->getAttributePoint((visual_bbox ? "max" : "geom-max"), max);
 
     if (separately) {
-        // resize each object in the selection
-        auto itemlist = set->items();
-        for (auto item : itemlist) {
-            if (item) {
-                Geom::OptRect obj_size = item->desktopPreferredBounds();
-                if ( obj_size ) {
-                    item->scale_rel(_getScale(set->desktop(), min, max, *obj_size, apply_x, apply_y));
-                }
-            } else {
-                g_assert_not_reached();
-            }
-        }
+        paste_size_separately(*set, max - min, apply_x, apply_y);
     } else {
         // resize the selection as a whole
         Geom::OptRect sel_size = set->preferredBounds();
         if (sel_size) {
             set->scaleRelative(sel_size->midpoint(),
-                                         _getScale(set->desktop(), min, max, *sel_size, apply_x, apply_y));
+                               paste_scale(set->desktop(), max - min, *sel_size, apply_x, apply_y));
         }
     }
 
@@ -1935,16 +1927,17 @@ void ClipboardManagerImpl::_discardInternalClipboard()
 /**
  * Get the scale to resize an item, based on the command and desktop state.
  */
-Geom::Scale ClipboardManagerImpl::_getScale(SPDesktop *desktop, Geom::Point const &min, Geom::Point const &max, Geom::Rect const &obj_rect, bool apply_x, bool apply_y)
+Geom::Scale paste_scale(SPDesktop *desktop, Geom::Point dimensions, Geom::Rect const &obj_rect,
+                        bool apply_x, bool apply_y)
 {
     double scale_x = 1.0;
     double scale_y = 1.0;
 
     if (apply_x) {
-        scale_x = (max[Geom::X] - min[Geom::X]) / obj_rect[Geom::X].extent();
+        scale_x = dimensions[Geom::X] / obj_rect[Geom::X].extent();
     }
     if (apply_y) {
-        scale_y = (max[Geom::Y] - min[Geom::Y]) / obj_rect[Geom::Y].extent();
+        scale_y = dimensions[Geom::Y] / obj_rect[Geom::Y].extent();
     }
     // If the "lock aspect ratio" button is pressed and we paste only a single coordinate,
     // resize the second one by the same ratio too
@@ -2095,6 +2088,20 @@ void ClipboardManagerImpl::_userWarn(SPDesktop *desktop, char const *msg)
 }
 
 } // namespace
+
+void paste_size_separately(ObjectSet &selection, Geom::Point dimensions, bool apply_x, bool apply_y)
+{
+    for (auto item : TransformTargets(selection)) {
+        if (!item->document) continue;
+        auto size = item->desktopPreferredBounds();
+        auto bounds = item->desktopVisualBounds();
+        if (!size || !bounds) continue;
+        auto scale = paste_scale(selection.desktop(), dimensions, *size, apply_x, apply_y);
+        auto shift = Geom::Translate(bounds->midpoint());
+        item->set_i2d_affine(item->i2dt_affine() * shift.inverse() * scale * shift);
+        transform_item(*item, item->transform, TransformReason::Edit, &selection);
+    }
+}
 
 ClipboardManager *ClipboardManager::get()
 {

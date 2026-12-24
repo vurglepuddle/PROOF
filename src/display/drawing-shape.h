@@ -28,6 +28,7 @@ public:
     int tag() const override { return tag_of<decltype(*this)>; }
 
     void setPath(std::shared_ptr<Geom::PathVector const> curve);
+    void setPaintPreview(Geom::Affine const &delta = {}, bool fill = false, bool stroke = false);
     void setStyle(SPStyle const *style, SPStyle const *context_style = nullptr) override;
     void setChildrenStyle(SPStyle const *context_style) override;
 
@@ -52,6 +53,13 @@ protected:
 
     std::shared_ptr<Geom::PathVector const> _curve;
     NRStyle _nrstyle;
+
+    struct PaintPreview {
+        Geom::Affine delta;
+        bool fill, stroke;
+    };
+    std::unique_ptr<PaintPreview> _paint_preview;
+    void _pinSource(DrawingContext &dc, cairo_pattern_t *source) const;
 
     DrawingItem *_last_pick;
     unsigned _repick_after;

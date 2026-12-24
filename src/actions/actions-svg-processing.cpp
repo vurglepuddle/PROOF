@@ -28,6 +28,8 @@
 #include "object/sp-defs.h"
 #include "object/sp-image.h"
 #include "object/sp-root.h"
+#include "object/sp-spiral.h"
+#include "object/sp-star.h"
 #include "object/sp-text.h"
 #include "path-chemistry.h"
 #include "path/path-outline.h"
@@ -40,10 +42,19 @@
  * Removes all sodipodi and inkscape elements and attributes from an xml tree.
  * used to make plain svg output.
  */
-void prune_inkscape_from_node(Inkscape::XML::Node *repr)
+static void prune_inkscape_from_node(SPDocument &doc, Inkscape::XML::Node *repr)
 {
     if (repr) {
         if ( repr->type() == Inkscape::XML::NodeType::ELEMENT_NODE ) {
+            // A linked source can retain an old SVG fallback through an edit
+            // of its parent. Freeze its live curve on the plain SVG copy
+            // before removing the parameters that define the shape.
+            if (repr->attribute("sodipodi:type")) {
+                auto shape = cast<SPShape>(doc.getObjectByRepr(repr));
+                if ((is<SPStar>(shape) || is<SPSpiral>(shape)) && shape->curve()) {
+                    repr->setAttribute("d", sp_svg_write_path(*shape->curve()));
+                }
+            }
             std::vector<gchar const*> attrsRemoved;
             for ( const auto & it : repr->attributeList()) {
                 const gchar* attrName = g_quark_to_string(it.key);
@@ -64,7 +75,7 @@ void prune_inkscape_from_node(Inkscape::XML::Node *repr)
             if((strncmp("inkscape:", child->name(), 9) == 0) || strncmp("sodipodi:", child->name(), 9) == 0) {
                 nodesRemoved.push_back(child);
             } else {
-                prune_inkscape_from_node(child);
+                prune_inkscape_from_node(doc, child);
             }
         }
         for (auto & it : nodesRemoved) {
@@ -745,7 +756,10 @@ void add_actions_processing(SPDocument* doc)
     group->add_action("set-inkscape-version",         [doc]() {
         doc->getRoot()->updateDocVersion();
     });
-    group->add_action("prune-inkscape-namespaces",    [doc]() { prune_inkscape_from_node(doc->getReprRoot()); });
+    group->add_action("prune-inkscape-namespaces",    [doc]() {
+        doc->ensureUpToDate();
+        prune_inkscape_from_node(*doc, doc->getReprRoot());
+    });
     group->add_action("prune-proprietary-namespaces", [doc]() { prune_proprietary_from_node(doc->getReprRoot()); });
     group->add_action("reverse-auto-start-markers",   [doc]() {
         // Do marker start for efficiency reasons

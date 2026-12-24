@@ -20,6 +20,7 @@
 
 #include "drawing.h"
 #include "drawing-context.h"
+#include "drawing-pattern.h"
 #include "drawing-shape.h"
 #include "control/canvas-item-drawing.h"
 
@@ -39,6 +40,31 @@ DrawingShape::DrawingShape(Drawing &drawing)
     , _last_pick(nullptr)
     , _repick_after(0)
 {
+}
+
+void DrawingShape::setPaintPreview(Geom::Affine const &delta, bool fill, bool stroke)
+{
+    defer([=, this] {
+        if (!fill && !stroke && !_paint_preview) return;
+        _markForRendering();
+        // The tile cache chooses a resolution from its own CTM. Keeping just
+        // the source fixed would resample the tile during the stretch.
+        if (_fill_pattern) _fill_pattern->setTransformPreview(fill ? std::optional(delta) : std::nullopt);
+        if (_stroke_pattern) _stroke_pattern->setTransformPreview(stroke ? std::optional(delta) : std::nullopt);
+        _paint_preview = fill || stroke ? std::make_unique<PaintPreview>(delta, fill, stroke) : nullptr;
+        _markForUpdate(STATE_ALL, false);
+    });
+}
+
+// Cairo locks a source to the current coordinate system when it is set.
+// Only the source stays in the old frame. Both the path and pen keep moving.
+void DrawingShape::_pinSource(DrawingContext &dc, cairo_pattern_t *source) const
+{
+    cairo_matrix_t previous;
+    cairo_get_matrix(dc.raw(), &previous);
+    dc.transform(_paint_preview->delta);
+    dc.setSource(source);
+    cairo_set_matrix(dc.raw(), &previous);
 }
 
 void DrawingShape::setPath(std::shared_ptr<Geom::PathVector const> curve)
@@ -168,6 +194,7 @@ void DrawingShape::_renderFill(DrawingContext &dc, RenderContext &rc, Geom::IntR
     if (has_fill) {
         dc.path(*_curve);
         _nrstyle.applyFill(dc, has_fill);
+        if (_paint_preview && _paint_preview->fill) _pinSource(dc, has_fill.get());
         dc.fillPreserve();
         dc.newPath(); // clear path
     }
@@ -194,6 +221,7 @@ void DrawingShape::_renderStroke(DrawingContext &dc, RenderContext &rc, Geom::In
         }
         _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
                             _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+        if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
         if (_stroke && !style_vector_effect_stroke) {
             cairo_set_matrix(dc.raw(), &matrix);
             dc.transform(_stroke->transform);
@@ -276,6 +304,7 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                 // TODO: remove segments outside of bbox when no dashes present
                 if (has_fill) {
                     _nrstyle.applyFill(dc, has_fill);
+                    if (_paint_preview && _paint_preview->fill) _pinSource(dc, has_fill.get());
                     dc.fillPreserve();
                 }
                 if (style_vector_effect_stroke) {
@@ -285,6 +314,7 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                 if (has_stroke) {
                     _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
                                         _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+                    if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
                     if (_stroke && !style_vector_effect_stroke) {
                         cairo_set_matrix(dc.raw(), &matrix);
                         dc.transform(_stroke->transform);

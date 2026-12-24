@@ -10,11 +10,23 @@
 #include "box-frame.h"
 #include "desktop.h"
 #include "preferences.h"
+#include "object/stroke-plan.h"
 #include "selection.h"
 #include "object/algorithms/bboxsort.h"
 #include "object/sp-item-transform.h"
 
 using namespace Inkscape;
+
+static void skew_one(SPItem &item, double x, double y, ObjectSet *selection)
+{
+    auto center = item.getCenter();
+    auto skew = Geom::Translate(-center) * Geom::Affine(1, y, x, 1, 0, 0) * Geom::Translate(center);
+    item.set_i2d_affine(item.i2dt_affine() * skew);
+    auto result = transform_item(item, item.transform, TransformReason::Edit, selection);
+    if (result->isCenterSet()) {
+        commit_transform_center(*result, center);
+    }
+}
 
 void transform_move(Inkscape::Selection* selection,
                     double x, double y,
@@ -96,8 +108,8 @@ void transform_scale(Inkscape::Selection* selection,
     if (!selection || selection->isEmpty()) return;
 
     if (apply_separately) {
-        auto tmp = selection->items();
-        for (auto item : tmp) {
+        for (auto item : TransformTargets(*selection)) {
+            if (!item->document) continue;
             Geom::OptRect bbox_pref = item->desktopPreferredBounds();
             Geom::OptRect bbox_geom = item->desktopGeometricBounds();
             if (bbox_pref && bbox_geom) {
@@ -117,7 +129,7 @@ void transform_scale(Inkscape::Selection* selection,
 
                 Geom::Affine scaler = get_scale_transform_for_variable_stroke(*bbox_pref, *bbox_geom, transform_stroke, preserve, x0, y0, x1, y1);
                 item->set_i2d_affine(item->i2dt_affine() * scaler);
-                item->doWriteTransform(item->transform);
+                transform_item(*item, item->transform, Inkscape::TransformReason::Edit, selection);
             }
         }
     } else {
@@ -152,18 +164,17 @@ void transform_rotate(Inkscape::Selection* selection,
     auto const type = Preferences::get()->getInt("/tools/bounding_box") == 0
                         ? SPItem::VISUAL_BBOX : SPItem::GEOMETRIC_BBOX;
     if (apply_separately) {
-        auto tmp = selection->items();
-        for (auto item : tmp) {
+        for (auto item : TransformTargets(*selection)) {
+            if (!item->document) continue;
             if (auto const center = box_rotation_center({item}, type)) {
                 // Keep SPItem::rotate_rel's per-item transform handling, using the turned box pivot.
                 bool const explicit_center = item->isCenterSet();
                 auto const affine = Geom::Translate(-*center) * Geom::Rotate::from_degrees(angle_degrees)
                                   * Geom::Translate(*center);
                 item->set_i2d_affine(item->i2dt_affine() * affine);
-                item->doWriteTransform(item->transform);
+                item = transform_item(*item, item->transform, Inkscape::TransformReason::Edit, selection);
                 if (explicit_center) {
-                    item->setCenter(*center);
-                    item->updateRepr();
+                    commit_transform_center(*item, *center);
                 }
             }
         }
@@ -190,9 +201,9 @@ void transform_skew(Inkscape::Selection* selection,
             return;
         }
         if (apply_separately) {
-            auto items = selection->items();
-            for (auto item : items) {
-                item->skew_rel(0.01 * hx, 0.01 * hy);
+            for (auto item : TransformTargets(*selection)) {
+                if (!item->document) continue;
+                skew_one(*item, 0.01 * hx, 0.01 * hy, selection);
             }
         } else {
             std::optional<Geom::Point> center = selection->center();
@@ -213,9 +224,9 @@ void transform_skew(Inkscape::Selection* selection,
         double skewX = tan(angleX);
         double skewY = tan(angleY);
         if (apply_separately) {
-            auto items = selection->items();
-            for (auto item : items) {
-                item->skew_rel(skewX, skewY);
+            for (auto item : TransformTargets(*selection)) {
+                if (!item->document) continue;
+                skew_one(*item, skewX, skewY, selection);
             }
         } else {
             std::optional<Geom::Point> center = selection->center();
@@ -227,8 +238,8 @@ void transform_skew(Inkscape::Selection* selection,
         double x = hx;
         double y = hy * yaxisdir;
         if (apply_separately) {
-            auto items = selection->items();
-            for (auto item : items) {
+            for (auto item : TransformTargets(*selection)) {
+                if (!item->document) continue;
                 Geom::OptRect bbox = item->desktopPreferredBounds();
                 if (!bbox) continue;
                 double height = bbox->height();
@@ -237,7 +248,7 @@ void transform_skew(Inkscape::Selection* selection,
                     selection->desktop()->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Transform matrix is singular, <b>not used</b>."));
                     return;
                 }
-                item->skew_rel(x / height, y / width);
+                skew_one(*item, x / height, y / width, selection);
             }
         } else {
             std::optional<Geom::Point> center = selection->center();
@@ -267,10 +278,9 @@ void transform_apply_matrix(Inkscape::Selection* selection,
     }
 
     if (replace_matrix) {
-        auto tmp = selection->items();
-        for (auto item : tmp) {
-            item->set_item_transform(affine);
-            item->updateRepr();
+        for (auto item : TransformTargets(*selection)) {
+            if (!item->document) continue;
+            transform_item(*item, affine, Inkscape::TransformReason::ReplaceMatrix, selection);
         }
     } else {
         // post-multiply each object's transform

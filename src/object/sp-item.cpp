@@ -20,11 +20,13 @@
 
 #include "attributes.h"
 #include "box-frame.h"
+#include "stroke-plan.h"
 #include "colors/manager.h"
 #include "conditions.h"
 #include "conn-avoid-ref.h"
 #include "desktop.h"
 #include "display/drawing-item.h"
+#include "display/drawing-shape.h"
 #include "display/nr-filter.h"
 #include "document.h"
 #include "enums.h"
@@ -845,6 +847,28 @@ void SPItem::modified(unsigned int /*flags*/)
 #endif
 }
 
+static void write_transform_center(SPItem const &item, Inkscape::XML::Node *repr)
+{
+    if (item.transform_center_x != 0) {
+        repr->setAttributeSvgDouble("inkscape:transform-center-x", item.transform_center_x);
+    } else {
+        repr->removeAttribute("inkscape:transform-center-x");
+    }
+    if (item.transform_center_y != 0) {
+        repr->setAttributeSvgDouble("inkscape:transform-center-y", -item.document->yaxisdir() * item.transform_center_y);
+    } else {
+        repr->removeAttribute("inkscape:transform-center-y");
+    }
+}
+
+void Inkscape::commit_transform_center(SPItem &item, Geom::Point const &center)
+{
+    // The transform is already committed. Updating the entire object again
+    // here would round the pen and rewrite styles throughout a group.
+    item.setCenter(center);
+    write_transform_center(item, item.getRepr());
+}
+
 Inkscape::XML::Node* SPItem::write(Inkscape::XML::Document *xml_doc, Inkscape::XML::Node *repr, guint flags) {
     SPItem *item = this;
     SPItem* object = item;
@@ -877,16 +901,7 @@ Inkscape::XML::Node* SPItem::write(Inkscape::XML::Document *xml_doc, Inkscape::X
 
     if (flags & SP_OBJECT_WRITE_EXT) {
         repr->setAttribute("sodipodi:insensitive", ( item->sensitive ? nullptr : "true" ));
-        if (item->transform_center_x != 0)
-            repr->setAttributeSvgDouble("inkscape:transform-center-x", item->transform_center_x);
-        else
-            repr->removeAttribute("inkscape:transform-center-x");
-        if (item->transform_center_y != 0) {
-            auto y = item->transform_center_y;
-            y *= -document->yaxisdir();
-            repr->setAttributeSvgDouble("inkscape:transform-center-y", y);
-        } else
-            repr->removeAttribute("inkscape:transform-center-y");
+        write_transform_center(*item, repr);
     }
 
     if (getClipObject()) {
@@ -1556,8 +1571,10 @@ void SPItem::freeze_stroke_width_recursive(bool freeze)
  * Recursively adjust rx and ry of rects.
  */
 static void
-sp_item_adjust_rects_recursive(SPItem *item, Geom::Affine advertized_transform)
+sp_item_adjust_rects_recursive(SPItem *item, Geom::Affine advertized_transform,
+                               std::unordered_set<SPItem *> const *fixed)
 {
+    if ((fixed && fixed->contains(item)) || is<SPUse>(item)) return;
     auto rect = cast<SPRect>(item);
     if (rect) {
         rect->compensateRxRy(advertized_transform);
@@ -1566,29 +1583,31 @@ sp_item_adjust_rects_recursive(SPItem *item, Geom::Affine advertized_transform)
     for(auto& o: item->children) {
         auto itm = cast<SPItem>(&o);
         if (itm) {
-            sp_item_adjust_rects_recursive(itm, advertized_transform);
+            sp_item_adjust_rects_recursive(itm, advertized_transform, fixed);
         }
     }
 }
 
-void SPItem::adjust_paint_recursive(Geom::Affine advertized_transform, Geom::Affine t_ancestors, PaintServerType type)
+static void adjust_paints(SPItem *owner, Geom::Affine advertized_transform, Geom::Affine t_ancestors,
+                          SPItem::PaintServerType type, std::unordered_set<SPItem *> const *fixed)
 {
+    if (fixed && fixed->contains(owner)) return;
 // _Before_ full pattern/gradient transform: t_paint * t_item * t_ancestors
 // _After_ full pattern/gradient transform: t_paint_new * t_item * t_ancestors * advertised_transform
 // By equating these two expressions we get t_paint_new = t_paint * paint_delta, where:
-    Geom::Affine t_item = sp_item_transform_repr (this);
+    Geom::Affine t_item = sp_item_transform_repr(owner);
     Geom::Affine paint_delta = t_item * t_ancestors * advertized_transform * t_ancestors.inverse() * t_item.inverse();
 
 // Within text, we do not fork gradients, and so must not recurse to avoid double compensation;
 // also we do not recurse into clones, because a clone's child is the ghost of its original -
 // we must not touch it
-    if (!(cast<SPText>(this) || cast<SPUse>(this))) {
-        for (auto& o: children) {
+    if (!(cast<SPText>(owner) || cast<SPUse>(owner))) {
+        for (auto& o: owner->children) {
             auto item = cast<SPItem>(&o);
             if (item) {
                 // At the level of the transformed item, t_ancestors is identity;
                 // below it, it is the accumulated chain of transforms from this level to the top level
-                item->adjust_paint_recursive(advertized_transform, t_item * t_ancestors, type);
+                adjust_paints(item, advertized_transform, t_item * t_ancestors, type, fixed);
             }
         }
     }
@@ -1599,18 +1618,23 @@ void SPItem::adjust_paint_recursive(Geom::Affine advertized_transform, Geom::Aff
 // before ancestors themselves are adjusted, probably differently (bug 1286535)
 
     switch (type) {
-        case PATTERN: {
-            adjust_pattern(paint_delta);
+        case SPItem::PATTERN: {
+            owner->adjust_pattern(paint_delta);
             break;
         }
-        case HATCH: {
-            adjust_hatch(paint_delta);
+        case SPItem::HATCH: {
+            owner->adjust_hatch(paint_delta);
             break;
         }
         default: {
-            adjust_gradient(paint_delta);
+            owner->adjust_gradient(paint_delta);
         }
     }
+}
+
+void SPItem::adjust_paint_recursive(Geom::Affine delta, Geom::Affine ancestors, PaintServerType type)
+{
+    adjust_paints(this, delta, ancestors, type, nullptr);
 }
 
 bool SPItem::collidesWith(Geom::PathVector const &shape) const
@@ -1642,6 +1666,8 @@ bool SPItem::canEmbedTransform(Geom::Affine const &affine)
 
 Inkscape::StrokeTransform SPItem::getStrokeTransform(Geom::Affine const &affine)
 {
+    Inkscape::StrokePlan plan(*this, affine, Inkscape::TransformReason::Edit);
+    if (plan.active()) return plan.root_preview();
     Inkscape::StrokeTransform result{affine};
     if (canEmbedTransform(affine)) {
         result.transform = set_transform(affine, &result);
@@ -1662,6 +1688,9 @@ namespace {
 
 void preview_markers(SPItem &item, unsigned key, std::optional<Inkscape::StrokeTransform> const &stroke)
 {
+    if (!stroke) {
+        if (auto shape = cast<Inkscape::DrawingShape>(item.get_arenaitem(key))) shape->setPaintPreview();
+    }
     if (auto shape = cast<SPShape>(&item); shape && shape->hasMarkers()) {
         shape->setMarkerTransformPreview(key, stroke);
     }
@@ -1683,6 +1712,16 @@ void preview_markers(SPItem &item, unsigned key, std::optional<Inkscape::StrokeT
 
 void SPItem::setTransformPreview(unsigned key, std::optional<Inkscape::StrokeTransform> const &stroke)
 {
+    if (!stroke && !cloned) {
+        for (auto ref : hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (!use || use->cloned || !use->child) continue;
+            if (auto view = use->child->get_arenaitem(key)) {
+                view->setTransformPreview(std::nullopt);
+                use->child->setTransformPreview(key, std::nullopt);
+            }
+        }
+    }
     if (auto drawing_item = get_arenaitem(key)) {
         drawing_item->setStrokeTransform(stroke);
         preview_markers(*this, key, stroke);
@@ -1722,6 +1761,24 @@ bool SPItem::unoptimized() {
     return false;
 }
 
+void Inkscape::prepare_transform_paints(SPItem &item, Geom::Affine const &delta,
+                                        std::unordered_set<SPItem *> const *fixed)
+{
+    auto prefs = Preferences::get();
+    if (!prefs->getBool("/options/transform/rectcorners", true)) {
+        sp_item_adjust_rects_recursive(&item, delta, fixed);
+    }
+    if (!prefs->getBool("/options/transform/pattern", true)) {
+        adjust_paints(&item, delta.inverse(), {}, SPItem::PATTERN, fixed);
+    }
+    if (!prefs->getBool("/options/transform/hatch", true)) {
+        adjust_paints(&item, delta.inverse(), {}, SPItem::HATCH, fixed);
+    }
+    // Freeze bounding-box gradients while the geometry still has its old bounds.
+    auto move = prefs->getBool("/options/transform/gradient", true);
+    adjust_paints(&item, move ? Geom::identity() : delta.inverse(), {}, SPItem::GRADIENT, fixed);
+}
+
 void SPItem::doWriteTransform(Geom::Affine const &transform, Geom::Affine const *adv, bool compensate)
 {
     // Transform delta between the transform currently in the repr and the new transform.
@@ -1753,28 +1810,7 @@ void SPItem::doWriteTransform(Geom::Affine const &transform, Geom::Affine const 
             }
         }
 
-        // recursively compensate rx/ry of a rect if requested
-        if (!prefs->getBool("/options/transform/rectcorners", true)) {
-            sp_item_adjust_rects_recursive(this, relative_transform);
-        }
-
-        // recursively compensate pattern fill if it's not to be transformed
-        if (!prefs->getBool("/options/transform/pattern", true)) {
-            adjust_paint_recursive(relative_transform.inverse(), Geom::identity(), PATTERN);
-        }
-        if (!prefs->getBool("/options/transform/hatch", true)) {
-            adjust_paint_recursive(relative_transform.inverse(), Geom::identity(), HATCH);
-        }
-
-        /// \todo FIXME: add the same else branch as for gradients below, to convert patterns to userSpaceOnUse as well
-        /// recursively compensate gradient fill if it's not to be transformed
-        if (!prefs->getBool("/options/transform/gradient", true)) {
-            adjust_paint_recursive(relative_transform.inverse(), Geom::identity(), GRADIENT);
-        } else {
-            // this converts the gradient/pattern fill/stroke, if any, to userSpaceOnUse; we need to do
-            // it here _before_ the new transform is set, so as to use the pre-transform bbox
-            adjust_paint_recursive(Geom::identity(), Geom::identity(), GRADIENT);
-        }
+        Inkscape::prepare_transform_paints(*this, relative_transform);
 
     } // endif(compensate)
 
@@ -2012,7 +2048,9 @@ void SPItem::move_rel( Geom::Translate const &tr)
 {
     set_i2d_affine(i2dt_affine() * tr);
 
-    doWriteTransform(transform);
+    // Alignment and distribution retain the same item across both axes.
+    // A translation can never replace it, even in a poorly conditioned frame.
+    Inkscape::transform_item(*this, transform, Inkscape::TransformReason::Move);
 }
 
 /*

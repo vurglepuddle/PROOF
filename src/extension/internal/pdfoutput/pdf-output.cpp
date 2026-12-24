@@ -35,6 +35,7 @@
 #include "inkscape-version.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/stroke-measure.h"
 #include "page-manager.h"
 #include "preferences.h"
 #include "util/scope_exit.h"
@@ -42,6 +43,16 @@
 #include "ui/dialog/export-pdf-dialog.h"
 
 namespace Inkscape::Extension::Internal {
+
+void report_uneven_strokes(SPDocument &doc, ExportReport &report)
+{
+    measure_strokes(*doc.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+        if (!pen.uneven()) return;
+        auto name = owner.getId() ? owner.getId() : owner.defaultLabel();
+        auto prefix = pen.resource ? _("Stroke in a marker, pattern or mask. ") : _("Stroke. ");
+        report.add(name, prefix + pen.description(), Severity::Warning);
+    });
+}
 
 void PdfBuilder::DocumentGenerator::set_press_intent(Ink::ProfileRef const &bytes, std::string_view description)
 {
@@ -138,6 +149,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
     report_ink_conflicts(pdf.report, *doc);
+    report_uneven_strokes(*doc, pdf.report);
     pdf.set_pdf17(mod->get_param_optiongroup_is("PDFversion", "PDF-1.7"));
     if (mod->get_param_bool("blurToBitmap")) {
         pdf.set_filter_resolution(mod->get_param_int("resolution"));

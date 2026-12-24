@@ -25,6 +25,7 @@
 #include <2geom/transforms.h>
 
 #include "seltrans.h"
+#include "object/stroke-plan.h"
 
 #include "box-frame.h"
 #include "desktop-style.h"
@@ -301,6 +302,7 @@ void Inkscape::SelTrans::grab(Geom::Point const &p, gdouble x, gdouble y, bool s
 
     auto items= _desktop->getSelection()->items();
     for (auto item : items) {
+        if (item->parent && selection->includesAncestor(item->parent)) continue;
         SPItem *it = static_cast<SPItem*>(sp_object_ref(item, nullptr));
         _items.push_back(it);
         _objects_const.push_back(it);
@@ -528,8 +530,11 @@ void Inkscape::SelTrans::ungrab(bool cancel)
     Inkscape::Selection *selection = _desktop->getSelection();
     _updateVolatileState();
 
+    // Keep the grabbed objects alive through release. A path conversion
+    // records a successor even if the old node had no id.
+    TransformTargets grabbed(_items);
     for (auto & _item : _items) {
-        _item->setTransformPreview(_desktop->dkey, std::nullopt);
+        if (_item->document) _item->setTransformPreview(_desktop->dkey, std::nullopt);
         sp_object_unref(_item, nullptr);
     }
 
@@ -560,7 +565,10 @@ void Inkscape::SelTrans::ungrab(bool cancel)
         if (!_current_relative_affine.isIdentity()) { // we can have a identity affine
             // when trying to stretch a perfectly vertical line in horizontal direction, which will not be allowed by the handles;
 
-            selection->applyAffine(_current_relative_affine, (_show == SHOW_OUTLINE) ? true : false);
+            selection->applyAffine(_current_relative_affine, _show == SHOW_OUTLINE);
+            for (size_t i = 0; i < _items.size(); ++i) {
+                _items[i] = grabbed.current(i);
+            }
             if (_center) {
                 *_center *= _current_relative_affine;
                 _center_is_set = true;
@@ -572,14 +580,13 @@ void Inkscape::SelTrans::ungrab(bool cancel)
             if (_show != SHOW_OUTLINE && !_current_relative_affine.isTranslation()) {
                 for (unsigned i = 0; i < _items_centers.size(); i++) {
                     SPItem *currentItem = _items[i];
-                    if (currentItem->isCenterSet()) { // only if it's already set
-                        currentItem->setCenter (_items_centers[i] * _current_relative_affine);
-                        currentItem->updateRepr();
+                    if (currentItem && currentItem->isCenterSet()) { // only if it's already set
+                        commit_transform_center(*currentItem, _items_centers[i] * _current_relative_affine);
                     }
                 }
             }
             for (unsigned i = 0; i < _items_centers.size(); i++) {
-                auto currentItem = cast<SPLPEItem>(_items[i]);
+                auto currentItem = cast<SPLPEItem>(grabbed.current(i));
                 if (currentItem) {
                     sp_lpe_item_update_patheffect(currentItem, true, true);
                 }
@@ -731,9 +738,6 @@ void Inkscape::SelTrans::stamp(bool clone)
             } else {
                 new_affine = original_item->transform;
             }
-            if (original_item && copy_item && !clone) {
-                original_item->setTmpSuccessor(copy_item);
-            }
             auto newLPEObj = cast<SPLPEItem>(copy_item);
             if (newLPEObj) {
                 // disable LPE bool on dowrite to prevent move of selection original satellite
@@ -748,10 +752,13 @@ void Inkscape::SelTrans::stamp(bool clone)
                 (!newLPEObj->hasPathEffectOfType(Inkscape::LivePathEffect::CLONE_ORIGINAL) &&
                  !newLPEObj->hasPathEffectOfType(Inkscape::LivePathEffect::BEND_PATH))) 
             {
-                copy_item->doWriteTransform(new_affine);
+                copy_item = transform_item(*copy_item, new_affine, TransformReason::Stamp);
                 if ( copy_item->isCenterSet() && _center ) {
                     copy_item->setCenter(*_center * _current_relative_affine);
                 }
+            }
+            if (original_item && copy_item && !clone) {
+                original_item->setTmpSuccessor(copy_item);
             }
             Inkscape::GC::release(copy_repr);
             copies.push_back(copy_item);

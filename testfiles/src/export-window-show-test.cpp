@@ -301,8 +301,8 @@ public:
         window.set_child(panel);
         window.set_default_size(390, 650);
         window.present();
-        auto save = [&](bool stroke, char const *name, char const *id) {
-            panel._notebook.set_current_page(stroke ? 1 : 0);
+        auto save = [&](bool stroke, char const *name, char const *id, bool width = false) {
+            panel._notebook.set_current_page(width ? 2 : stroke ? 1 : 0);
             if (id) desktop.getSelection()->set(desktop.getDocument()->getObjectById(id));
             else desktop.getSelection()->clear();
             auto context = Glib::MainContext::get_default();
@@ -315,22 +315,38 @@ public:
             int h = gtk_widget_get_height(root);
             auto check = panel._overprint[stroke];
             auto note = panel._warnings[stroke];
-            EXPECT_TRUE(check->get_mapped());
-            EXPECT_EQ(check->get_active(), std::string_view(name) == "normal" || std::string_view(name) == "warning");
-            EXPECT_EQ(check->get_inconsistent(), std::string_view(name) == "mixed");
-            EXPECT_EQ(check->get_sensitive(), std::string_view(name) != "disabled");
-            EXPECT_EQ(note->get_mapped(), std::string_view(name) == "warning");
-            if (note->get_mapped()) {
-                auto layout = gtk_label_get_layout(note->gobj());
-                ASSERT_TRUE(layout);
-                EXPECT_FALSE(pango_layout_is_ellipsized(layout));
-            }
-            for (auto child : {GTK_WIDGET(check->gobj()), GTK_WIDGET(note->gobj())}) {
-                if (!gtk_widget_get_mapped(child)) continue;
-                graphene_rect_t box;
-                ASSERT_TRUE(gtk_widget_compute_bounds(child, root, &box));
-                EXPECT_LE(box.origin.x + box.size.width, w);
-                EXPECT_LE(box.origin.y + box.size.height, h);
+            if (width) {
+                auto find = [](auto &self, GtkWidget *w) -> GtkWidget * {
+                    if (!strcmp(gtk_widget_get_name(w), "printed-stroke")) return w;
+                    for (auto c = gtk_widget_get_first_child(w); c; c = gtk_widget_get_next_sibling(c)) {
+                        if (auto hit = self(self, c)) return hit;
+                    }
+                    return nullptr;
+                };
+                auto label = find(find, root);
+                ASSERT_TRUE(label);
+                ASSERT_TRUE(gtk_widget_get_mapped(label));
+                auto text = gtk_label_get_text(GTK_LABEL(label));
+                EXPECT_TRUE(strstr(text, std::string_view(name) == "uneven" ? "Uneven:" : "Mixed")) << text;
+                EXPECT_FALSE(pango_layout_is_ellipsized(gtk_label_get_layout(GTK_LABEL(label))));
+            } else {
+                EXPECT_TRUE(check->get_mapped());
+                EXPECT_EQ(check->get_active(), std::string_view(name) == "normal" || std::string_view(name) == "warning");
+                EXPECT_EQ(check->get_inconsistent(), std::string_view(name) == "mixed");
+                EXPECT_EQ(check->get_sensitive(), std::string_view(name) != "disabled");
+                EXPECT_EQ(note->get_mapped(), std::string_view(name) == "warning");
+                if (note->get_mapped()) {
+                    auto layout = gtk_label_get_layout(note->gobj());
+                    ASSERT_TRUE(layout);
+                    EXPECT_FALSE(pango_layout_is_ellipsized(layout));
+                }
+                for (auto child : {GTK_WIDGET(check->gobj()), GTK_WIDGET(note->gobj())}) {
+                    if (!gtk_widget_get_mapped(child)) continue;
+                    graphene_rect_t box;
+                    ASSERT_TRUE(gtk_widget_compute_bounds(child, root, &box));
+                    EXPECT_LE(box.origin.x + box.size.width, w);
+                    EXPECT_LE(box.origin.y + box.size.height, h);
+                }
             }
             auto paintable = gtk_widget_paintable_new(root);
             auto shot = gtk_snapshot_new();
@@ -353,6 +369,8 @@ public:
             save(stroke, "disabled", nullptr);
             save(stroke, "warning", "rgb");
         }
+        save(true, "uneven", "wide", true);
+        save(true, "widths", "widths", true);
         window.unset_child();
         window.close();
     }
@@ -371,6 +389,11 @@ TEST(PaintTabPictures, OverprintBothThemes)
           <rect width="12" height="12"/>
         </g>
         <rect id="rgb" fill="red" stroke="red" width="10" height="10" proof:overprint="fill stroke"/>
+        <rect id="wide" width="30" height="50" transform="scale(5,1)" stroke="black" stroke-width="10mm"/>
+        <g id="widths" stroke="black">
+          <rect width="30" height="50" stroke-width="2mm"/>
+          <rect width="20" height="40" stroke-width="1mm"/>
+        </g>
       </svg>)svg"));
     ASSERT_TRUE(doc);
     doc->ensureUpToDate();

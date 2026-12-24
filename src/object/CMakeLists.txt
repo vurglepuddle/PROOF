@@ -38,6 +38,8 @@ target_sources(inkscape_base PRIVATE
   sp-item-group.cpp
   sp-item-transform.cpp
   sp-item.cpp
+  stroke-plan.cpp
+  stroke-measure.cpp
   sp-line.cpp
   sp-linear-gradient.cpp
   sp-lpe-item.cpp
@@ -126,6 +128,8 @@ target_sources(inkscape_base PRIVATE
   sp-item-group.h
   sp-item-transform.h
   sp-item.h
+  stroke-plan.h
+  stroke-measure.h
   sp-line.h
   sp-linear-gradient.h
   sp-lpe-item.h

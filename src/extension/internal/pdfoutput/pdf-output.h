@@ -14,8 +14,11 @@
 #define EXTENSION_INTERNAL_PDFOUTPUT_H
 
 #include "extension/implementation/implementation.h"
+#include "extension/export-report.h"
 
 namespace Inkscape::Extension::Internal {
+
+void report_uneven_strokes(SPDocument &, ExportReport &);
 
 class PdfOutput : public Inkscape::Extension::Implementation::Implementation
 {
