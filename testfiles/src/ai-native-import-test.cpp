@@ -6394,7 +6394,7 @@ void expect_writer_geometry(SPDocument *source, XML::Node *original, SPDocument 
     auto const *b = dynamic_cast<SPShape *>(imported->getObjectByRepr(result));
     ASSERT_TRUE(a && b && a->curve() && b->curve());
     Geom::Affine const to_art = Geom::Scale(0.75, -0.75);
-    auto const was = pathv_to_linear_and_cubic_beziers(*a->curve() * a->i2doc_affine() * to_art) * to_art.inverse();
+    auto const was = pathv_to_linear_and_cubic_beziers(*a->curve() * a->i2doc_affine() * to_art, QUARTER_ARCS) * to_art.inverse();
     auto const now = pathv_to_linear_and_cubic_beziers(*b->curve() * b->i2doc_affine());
     ASSERT_EQ(was.size(), now.size());
     for (std::size_t p = 0; p < was.size(); ++p) {
@@ -6573,45 +6573,46 @@ TEST_F(AiNativeImportTest, WrittenRecordsKeepPrimitiveSmoothJoinsWithoutMovingTh
 
 TEST_F(AiNativeImportTest, WrittenRecordsMapArcEndpointTypesAfterSubdivisionChanges)
 {
-    auto doc = svg_document(
-        R"(<path id="arc" d="M10 30 A20 20 0 0 1 50 30 L70 30 M10 60 C10 50 30 50 30 60 C30 70 50 70 50 60"/>)");
-    ASSERT_TRUE(doc);
-    doc->ensureUpToDate();
-    auto *shape = dynamic_cast<SPShape *>(doc->getObjectById("arc"));
-    ASSERT_TRUE(shape && shape->curve());
-    auto const local = pathv_to_linear_and_cubic_beziers(*shape->curve());
-    ASSERT_EQ(local.size(), 2u);
-    // The SBasis approximation subdivides only when its absolute tail error
-    // exceeds 0.1. A moderate enlargement can still use the same two cubics;
-    // choose a bounded enlargement that actually crosses that threshold.
-    Geom::PathVector art;
-    for (int scale : {64, 256, 1024, 4096}) {
-        shape->setAttribute("transform", "scale(" + std::to_string(scale) + ")");
+    // A file gets quarter turns, as Illustrator draws them. PROOF's own points, which the node types
+    // count, divide a large arc further. The second arc is large in the drawing and small on the page.
+    struct { char const *d; char const *transform; bool fewer; } const cases[] = {
+        {"M10 30 A20 20 0 0 1 50 30 L70 30 M10 60 C10 50 30 50 30 60 C30 70 50 70 50 60", "scale(256)", false},
+        {"M100 3000 A2000 2000 0 0 1 4100 3000 L7000 3000 M100 6000 C100 5000 3000 5000 3000 6000 C3000 7000 5000 7000 5000 6000",
+         "scale(0.01)", true},
+    };
+    for (auto const &c : cases) {
+        auto doc = svg_document(std::string(R"(<path id="arc" transform=")") + c.transform + R"(" d=")" + c.d + R"("/>)");
+        ASSERT_TRUE(doc);
         doc->ensureUpToDate();
-        art = pathv_to_linear_and_cubic_beziers(*shape->curve() * shape->i2doc_affine() * Geom::Scale(0.75, -0.75));
-        if (art.size() == local.size() && art[0].size() > local[0].size()) break;
-    }
-    ASSERT_EQ(art.size(), 2u);
-    ASSERT_GT(art[0].size(), local[0].size());
-    std::string types(local[0].size() + 1, 's');
-    types.front() = 'c';
-    types[types.size() - 2] = 'c'; // authored corner at the arc/line boundary
-    types += "csc";
-    shape->setAttribute("sodipodi:nodetypes", types);
-    for (auto const version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
-        auto const written = AN::write_records(doc.get(), version);
-        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
-        auto b = make(written.records);
-        ASSERT_TRUE(b);
-        auto const paths = elements(b->document->getReprRoot(), "svg:path");
-        ASSERT_EQ(paths.size(), 1u);
-        auto const result = attr(paths[0], "sodipodi:nodetypes");
-        std::string expected(art[0].size() + 1, 's');
-        expected.front() = 'c';
-        expected[expected.size() - 2] = 'c';
-        expected += "csc";
-        EXPECT_EQ(result, expected);
-        expect_writer_geometry(doc.get(), shape->getRepr(), b->document.get(), paths[0]);
+        auto *shape = dynamic_cast<SPShape *>(doc->getObjectById("arc"));
+        ASSERT_TRUE(shape && shape->curve());
+        auto const local = pathv_to_linear_and_cubic_beziers(*shape->curve());
+        auto const art = pathv_to_linear_and_cubic_beziers(*shape->curve() * shape->i2doc_affine() * Geom::Scale(0.75, -0.75),
+                                                           QUARTER_ARCS);
+        ASSERT_EQ(local.size(), 2u);
+        ASSERT_EQ(art.size(), 2u);
+        EXPECT_EQ(art[0].size(), 3u); // two quarters and the line
+        EXPECT_EQ(art[0].size() < local[0].size(), c.fewer);
+        std::string types(local[0].size() + 1, 's');
+        types.front() = 'c';
+        types[types.size() - 2] = 'c'; // authored corner at the arc/line boundary
+        types += "csc";
+        shape->setAttribute("sodipodi:nodetypes", types);
+        for (auto const version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+            auto const written = AN::write_records(doc.get(), version);
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            auto b = make(written.records);
+            ASSERT_TRUE(b);
+            auto const paths = elements(b->document->getReprRoot(), "svg:path");
+            ASSERT_EQ(paths.size(), 1u);
+            auto const result = attr(paths[0], "sodipodi:nodetypes");
+            std::string expected(art[0].size() + 1, 's');
+            expected.front() = 'c';
+            expected[expected.size() - 2] = 'c';
+            expected += "csc";
+            EXPECT_EQ(result, expected) << c.transform;
+            expect_writer_geometry(doc.get(), shape->getRepr(), b->document.get(), paths[0]);
+        }
     }
 }
 

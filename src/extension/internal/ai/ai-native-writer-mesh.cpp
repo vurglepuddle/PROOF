@@ -276,7 +276,7 @@ WrittenMesh write_mesh(SPShape const *shape, SPMeshGradient const *mesh, Geom::A
     for (std::size_t b = rows; b-- > 0;) add(at(0, b), 3);
     outline.close(true);
     // Omit the clip only when the complete boundaries agree.
-    auto const pv = pathv_to_linear_and_cubic_beziers(*shape->curve() * item_to_art);
+    auto const pv = pathv_to_linear_and_cubic_beziers(*shape->curve() * item_to_art, QUARTER_ARCS);
     out.outlined = pv.size() == 1 && same_outline(pv[0], outline);
 
     // Illustrator smooths colour across the lines of a multi-patch grid; SVG/Cairo blends

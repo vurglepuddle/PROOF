@@ -12,6 +12,7 @@
 
 #include <2geom/sbasis-to-bezier.h>
 #include <object/sp-rect.h>
+#include "helper/geom.h"
 #include "object/even-stroke.h"
 
 #include "build-drawing.h"
@@ -98,7 +99,9 @@ void DrawContext::set_shape_path(Geom::Path const &path)
                     break;
             }
         } else if (auto const arc = dynamic_cast<Geom::EllipticalArc const *>(&iter)) {
-            set_shape_path(Geom::cubicbezierpath_from_sbasis(arc->toSBasis(), 0.1));
+            // The page scale isn't known here: a clone or a shared group can be drawn at any size. An
+            // eighth of a turn is true to 0.0005% of the radius, 0.6 µm on a circle 280 mm wide.
+            set_shape_path(arc_to_cubics(*arc, M_PI / 4));
         }
     }
 }

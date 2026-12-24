@@ -15,6 +15,8 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <cmath>
+#include <limits>
 #include <vector>
 #include <2geom/forward.h>
 #include <2geom/rect.h>
@@ -39,7 +41,15 @@ size_t count_pathvector_curves(Geom::PathVector const &pathv);
 size_t count_path_curves(Geom::Path const &path);
 
 bool pointInTriangle(Geom::Point const &p, Geom::Point const &p1, Geom::Point const &p2, Geom::Point const &p3);
-Geom::PathVector pathv_to_linear_and_cubic_beziers( Geom::PathVector const &pathv );
+/// PROOF: the arc as cubic Béziers with its exact ends, no piece longer than max_turn (radians, up to
+/// a quarter turn) nor further than tolerance from the arc. A quarter turn is off by at most 0.028% of
+/// the longer radius, half of that turn by 0.0005%, whatever the units or a later scale.
+Geom::Path arc_to_cubics(Geom::EllipticalArc const &arc, double max_turn = M_PI / 2,
+                         double tolerance = Geom::infinity());
+
+/// Tolerance for arcs that become as few curves as Illustrator draws them with: quarter turns.
+inline constexpr double QUARTER_ARCS = std::numeric_limits<double>::infinity();
+Geom::PathVector pathv_to_linear_and_cubic_beziers( Geom::PathVector const &pathv, double arc_tolerance = 0.1 );
 Geom::PathVector pathv_to_linear( Geom::PathVector const &pathv, double maxdisp );
 Geom::PathVector pathv_to_cubicbezier( Geom::PathVector const &pathv, bool nolines);
 bool pathv_similar(Geom::PathVector const &apv, Geom::PathVector const &bpv, double precission = 0.001);

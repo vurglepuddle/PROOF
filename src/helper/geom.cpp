@@ -583,12 +583,47 @@ bool pathv_fully_contains(Geom::PathVector const &a, Geom::PathVector const &b, 
     return true;
 }
 
+Geom::Path arc_to_cubics(Geom::EllipticalArc const &arc, double max_turn, double tolerance)
+{
+    Geom::Path out(arc.initialPoint());
+    auto const sweep = arc.sweepAngle();
+    if (arc.isChord() || !std::isfinite(sweep) || sweep == 0) {
+        out.appendNew<Geom::LineSegment>(arc.finalPoint());
+        return out;
+    }
+
+    // The usual Bézier for a piece of the unit circle lies outside it by up to this much
+    // (M. Goldapp, Approximation of circular arcs by cubic polynomials, 1991).
+    auto const error = [](double turn) {
+        auto const s = std::sin(turn / 4), c = std::cos(turn / 4);
+        return 2. / 27 * std::pow(s, 6) / (c * c);
+    };
+    auto const radius = std::max(std::abs(arc.ray(X)), std::abs(arc.ray(Y)));
+    auto const turn = std::abs(sweep);
+    // Half a circle whose radius was rounded in the file can sweep 180.01 degrees. That is no reason
+    // for one more piece: a thousandth more of a turn adds under 1% to the error.
+    int pieces = std::max(1, int(std::ceil(turn / std::min(max_turn, M_PI / 2) - 1e-3)));
+    while (error(turn / pieces) * radius > tolerance && pieces < 1000) ++pieces;
+
+    auto const to_arc = arc.unitCircleTransform();
+    auto const start = arc.initialAngle().radians();
+    auto const step = sweep / pieces, handle = 4. / 3 * std::tan(step / 4);
+    for (int i = 0; i < pieces; ++i) {
+        auto const from = start + i * step, to = start + (i + 1) * step;
+        Geom::Point const a{std::cos(from), std::sin(from)}, b{std::cos(to), std::sin(to)};
+        auto const p1 = Geom::Point{a.x() - handle * a.y(), a.y() + handle * a.x()} * to_arc;
+        auto const p2 = Geom::Point{b.x() + handle * b.y(), b.y() - handle * b.x()} * to_arc;
+        out.appendNew<Geom::CubicBezier>(p1, p2, i + 1 == pieces ? arc.finalPoint() : b * to_arc);
+    }
+    return out;
+}
+
 /*
  * Converts all segments in all paths to Geom::LineSegment or Geom::HLineSegment or
  * Geom::VLineSegment or Geom::CubicBezier.
  */
 Geom::PathVector
-pathv_to_linear_and_cubic_beziers( Geom::PathVector const &pathv )
+pathv_to_linear_and_cubic_beziers( Geom::PathVector const &pathv, double arc_tolerance )
 {
     Geom::PathVector output;
 
@@ -606,6 +641,8 @@ pathv_to_linear_and_cubic_beziers( Geom::PathVector const &pathv )
                 if (curve && curve->order() == 3) {
                     Geom::CubicBezier b((*curve)[0], (*curve)[1], (*curve)[2], (*curve)[3]);
                     output.back().append(b);
+                } else if (auto arc = dynamic_cast<Geom::EllipticalArc const *>(&*cit)) {
+                    output.back().append(arc_to_cubics(*arc, M_PI / 2, arc_tolerance));
                 } else {
                     // convert all other curve types to cubicbeziers
                     try {

@@ -609,7 +609,7 @@ std::vector<std::string> Writer::path_types(SPShape const *shape, Geom::PathVect
             piece.append(curve);
             Geom::PathVector const one{piece};
             auto const old_count = pathv_to_linear_and_cubic_beziers(one)[0].size();
-            auto const new_count = pathv_to_linear_and_cubic_beziers(one * affine)[0].size();
+            auto const new_count = pathv_to_linear_and_cubic_beziers(one * affine, QUARTER_ARCS)[0].size();
             if (old_count == new_count) {
                 for (std::size_t j = 0; j < new_count && from + j < authored.size() && to + j < types[i].size(); ++j) {
                     types[i][to + j] = authored[from + j];
@@ -679,7 +679,7 @@ bool Writer::open_clip(SPItem const *item)
         return false;
     }
     auto const affine = shapes[0]->transform * item->i2doc_affine() * _to_art;
-    auto pv = pathv_to_linear_and_cubic_beziers(*shapes[0]->curve() * affine);
+    auto pv = pathv_to_linear_and_cubic_beziers(*shapes[0]->curve() * affine, QUARTER_ARCS);
     if (pv.empty()) {
         refuse("empty clipping paths");
         return false;
@@ -831,7 +831,7 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
     // take it, and the compound path has its paths'.
     if (!_legacy) state(_transparency, own);
 
-    auto const pv = pathv_to_linear_and_cubic_beziers(path * affine);
+    auto const pv = pathv_to_linear_and_cubic_beziers(path * affine, QUARTER_ARCS);
     auto const types = s ? path_types(s, pv, affine) : std::vector<std::string>(pv.size());
     auto op = [&](Geom::Path const &p) {
         char c = fill && stroke ? 'b' : fill ? 'f' : stroke ? 's' : 'n';
@@ -900,7 +900,7 @@ void Writer::mesh_shape(SPShape const *s, SPMeshGradient const *mesh, bool clipp
     bool const wrap = clip || multiple;
     if (clip) {
         // The region the shape fills, by its fill rule, clips the mesh.
-        auto pv = pathv_to_linear_and_cubic_beziers(*s->curve() * affine);
+        auto pv = pathv_to_linear_and_cubic_beziers(*s->curve() * affine, QUARTER_ARCS);
         auto const types = path_types(s, pv, affine);
         _body << "q\n";
         state(_rule, style->fill_rule.computed == SP_WIND_RULE_EVENODD ? "1 XR" : "0 XR");
