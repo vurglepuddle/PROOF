@@ -1393,7 +1393,8 @@ SPObject *SPDocument::getObjectByHref(char const *href) const
 
 static void _getObjectsByClassRecursive(Glib::ustring const &klass, SPObject *parent, std::vector<SPObject*> &objects)
 {
-    if (!parent) return;
+    // What a clone shows comes and goes with it, and can't be selected or edited.
+    if (!parent || parent->cloned) return;
 
     if (auto const temp = parent->getAttribute("class")) {
         std::istringstream classes(temp);
@@ -1430,7 +1431,7 @@ static void _getObjectsByElementRecursive(Glib::ustring const &element,
                                           std::vector<SPObject*> &objects,
                                           bool custom)
 {
-    if (!parent) return;
+    if (!parent || parent->cloned) return;
 
     Glib::ustring prefixed = custom ? "inkscape:" : "svg:";
     prefixed += element;
@@ -1456,7 +1457,7 @@ static void _getObjectsBySelectorRecursive(SPObject *parent,
                                            CRSelEng *sel_eng, CRSimpleSel *simple_sel,
                                            std::vector<SPObject*> &objects)
 {
-    if (parent) {
+    if (parent && !parent->cloned) {
         gboolean result = false;
         cr_sel_eng_matches_node(sel_eng, simple_sel, parent->getRepr(), &result);
         if (result) {

@@ -706,3 +706,26 @@ TEST_F(ObjectSetTest, toMarker) {
     EXPECT_FLOAT_EQ(markerrect2->width.value, 8);
     EXPECT_FLOAT_EQ(markerrect2->height.value, 9);
 }
+
+// What a clone shows goes away with it. Selecting it with the clone left the next
+// command an object that no longer existed.
+TEST_F(ObjectSetTest, LookupsLeaveOutWhatClonesShow)
+{
+    auto doc = SPDocument::createNewDocFromMem(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='200' height='200'>"
+        "<rect id='o' class='kind' width='20' height='20'/><use id='u' class='kind' xlink:href='#o' x='30'/>"
+        "<use id='v' class='kind' xlink:href='#u' y='30'/></svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    EXPECT_EQ(doc->getObjectsByElement("use").size(), 2u);
+    EXPECT_EQ(doc->getObjectsByElement("rect").size(), 1u);
+    EXPECT_EQ(doc->getObjectsByClass("kind").size(), 3u);
+    EXPECT_EQ(doc->getObjectsBySelector(".kind").size(), 3u);
+
+    ObjectSet clones(doc.get());
+    for (auto object : doc->getObjectsByElement("use")) clones.add(object);
+    clones.unlink(true, true);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(is<SPUse>(doc->getObjectById("u")));
+    EXPECT_TRUE(doc->getObjectById("v"));
+}
