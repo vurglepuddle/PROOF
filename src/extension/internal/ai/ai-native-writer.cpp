@@ -786,8 +786,14 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
 
     if (stroke) {
         if (style->vector_effect.stroke) refuse("non-scaling strokes");
-        if (s && !affine.withoutTranslation().preservesAngles(1e-6)) refuse("strokes on stretched or skewed objects");
-        if (!s && !uses_even_stroke(style)) refuse("special strokes on skewed type");
+        // An even pen is the same in Illustrator's own space, where the path is written.
+        bool const even = uses_even_stroke(style);
+        if (s && !even && !affine.withoutTranslation().preservesAngles(1e-6)) {
+            refuse("strokes on stretched or skewed objects");
+        }
+        // How Illustrator scales the strokes of a stretched tile isn't qualified.
+        if (even && _in_pattern) refuse("even strokes on stretched objects in patterns");
+        if (!s && !even) refuse("special strokes on skewed type");
         for (auto const layer : style->paint_order.layer) {
             if (layer == SP_CSS_PAINT_ORDER_FILL) break;
             if (layer == SP_CSS_PAINT_ORDER_STROKE && fill) {
@@ -805,7 +811,7 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
     state(_stroke_over, overprint.stroke ? "1 R" : "0 R");
     if (stroke) {
         state(_stroke, *stroke);
-        double const scale = std::sqrt(std::abs(affine.det()));
+        double const scale = std::sqrt(std::abs(affine.det())) * stroke_scale(owner);
         // As for coordinates: a width or dash that isn't a number would be written "inf"/"nan".
         bool numbers = std::isfinite(style->stroke_width.computed * scale) &&
                        std::isfinite(style->stroke_dashoffset.computed * scale);
@@ -1722,20 +1728,6 @@ WrittenRecords Writer::write()
 
 WrittenRecords write_records(SPDocument *document, RecordsVersion version, ExportReport *report)
 {
-    // Modern stories handle their pens below. Keep the guard for shapes,
-    // legacy output and the shortcuts for clips and patterns.
-    WrittenRecords blocked;
-    auto check = [&](auto &&self, SPObject const &node) -> void {
-        if (node.getAttribute(EVEN_STROKE) && shows_even_stroke(node) &&
-            !(version == RecordsVersion::Modern && is<SPText>(&node))) {
-            auto name = node.getId() ? node.getId() : "(unnamed)";
-            blocked.refused.emplace_back(std::string(name) +
-                ": even strokes on stretched or skewed objects. Convert to paths first.");
-        }
-        for (auto const &child : node.children) self(self, child);
-    };
-    check(check, *document->getRoot());
-    if (!blocked.refused.empty()) return blocked;
     return Writer(document, version, report).write();
 }
 

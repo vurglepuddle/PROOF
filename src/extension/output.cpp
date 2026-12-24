@@ -10,6 +10,7 @@
  */
 
 #include "output.h"
+#include <algorithm>
 #include <cstring>
 
 #include "document.h"
@@ -35,6 +36,45 @@
 
 namespace Inkscape {
 namespace Extension {
+
+static bool shows_round_pen(SPObject const &object, bool latex)
+{
+    if (is<SPText>(&object) || is<SPFlowtext>(&object)) return shows_even_stroke(object);
+    if (is<SPShape>(&object)) return !latex && shows_even_stroke(object);
+    return std::ranges::any_of(object.children, [=](auto const &child) { return shows_round_pen(child, latex); });
+}
+
+// A clone that needs more than its original drawn in another place: a scale of its own, or an
+// even pen in a frame that would stretch the original's outline.
+static bool needs_own_copy(SPUse const &use, bool latex)
+{
+    if (!use.child || !shows_round_pen(use, latex)) return false;
+    if (has_even_stroke(&use)) return true;
+    auto original = use.get_original();
+    auto parent = original ? cast<SPItem>(original->parent) : nullptr;
+    auto const from = parent ? parent->i2doc_affine() : Geom::identity();
+    auto const to = use.get_xy_offset() * use.i2doc_affine();
+    return from.isSingular() || !(from.inverse() * to).withoutTranslation().preservesAngles(1e-6);
+}
+
+static void unlink_round_pens(SPObject &object, ExportReport &report, bool latex)
+{
+    if (is<SPClipPath>(&object)) return;
+    if (auto use = cast<SPUse>(&object)) {
+        if (!needs_own_copy(*use, latex)) return;
+        std::string const name = use->getId() ? use->getId() : _("Unnamed object");
+        auto copy = use->unlink();
+        if (!copy) {
+            report.error(name, _("Could not unlink this clone to keep its stroke even."));
+            return;
+        }
+        report.add(name, _("Unlinked this clone to keep its stroke even. It no longer follows its original in this copy."),
+                   Severity::Warning);
+        unlink_round_pens(*copy, report, latex); // It can hold more clones.
+        return;
+    }
+    for (auto child : object.childList(false)) unlink_round_pens(*child, report, latex);
+}
 
 // Only the PROOF SVG dialect can store this editing instruction. Expand
 // the affected leaves on the disposable output copy, before extensions
@@ -296,6 +336,8 @@ Output::save(SPDocument *doc, gchar const *filename, bool detachbase, MissingLin
         bool const latex = (id == SP_MODULE_KEY_PRINT_CAIRO_PS || id == SP_MODULE_KEY_PRINT_CAIRO_EPS ||
                             id == "org.inkscape.output.pdf.capypdf") && get_param_optiongroup_is("textToPath", "LaTeX");
         if (expand || latex) {
+            unlink_round_pens(*new_doc->getRoot(), export_report, latex);
+            if (!export_report.findings.empty()) new_doc->ensureUpToDate();
             expand_round_pens(*new_doc->getRoot(), export_report, latex);
             if (export_report.has_errors()) {
                 g_printerr("%s\n", export_report.summary(true).c_str());

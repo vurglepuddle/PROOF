@@ -49,6 +49,8 @@
 #include "object/sp-tref.h"
 #include "object/sp-tspan.h"
 #include "object/sp-use.h"
+#include "object/stroke-measure.h"
+#include "object/stroke-plan.h"
 #include "style.h"
 
 #include "svg/css-ostringstream.h"
@@ -300,6 +302,13 @@ sp_desktop_set_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *cs
             }
         }
         sp_repr_css_attr_unref(css_no_text);
+        // A width asked for by itself, not one that came along with a pasted style.
+        if (auto width = sp_repr_css_property(css, "stroke-width", nullptr); width && set->document() &&
+            !sp_repr_css_property(css, "stroke", nullptr)) {
+            SPStyle typed(set->document());
+            typed.mergeString((std::string("stroke-width:") + width).c_str());
+            Inkscape::match_clone_widths(set->items_vector(), typed.stroke_width.computed);
+        }
     }
 }
 
@@ -399,9 +408,11 @@ stroke_average_width (const std::vector<SPItem*> &objects)
         Geom::Affine i2dt = item->i2dt_affine();
 
         double width = item->style->stroke_width.computed * i2dt.descrim();
+        auto const shown = is<SPUse>(item) ? Inkscape::shown_stroke_width(*item) : std::nullopt;
+        if (shown) width = *shown;
 
         // Width becomes NaN when scaling a diagonal line to a horizontal line (lp:825840)
-        if (item->style->stroke.isNone() || std::isnan(width)) {
+        if ((!shown && item->style->stroke.isNone()) || std::isnan(width)) {
             ++n_notstroked;   // do not count nonstroked objects
             continue;
         } else {
@@ -662,7 +673,8 @@ objects_query_strokewidth (const std::vector<SPItem*> &objects, SPStyle *style_r
             continue;
         }
 
-        noneSet &= style->stroke.isNone();
+        auto const shown = is<SPUse>(item) ? Inkscape::shown_stroke_width(*item) : std::nullopt;
+        noneSet &= !shown && style->stroke.isNone();
 
         if (style->stroke_extensions.hairline) {
             // Can't average a bool. It's true if there's any hairlines in the selection.
@@ -675,7 +687,7 @@ objects_query_strokewidth (const std::vector<SPItem*> &objects, SPStyle *style_r
         prev_hairline = style->stroke_extensions.hairline;
 
         Geom::Affine i2d = item->i2dt_affine();
-        double sw = style->stroke_width.computed * i2d.descrim();
+        double sw = shown.value_or(style->stroke_width.computed * i2d.descrim());
 
         if (!std::isnan(sw)) {
             if (prev_sw != -1 && fabs(sw - prev_sw) > 1e-3)

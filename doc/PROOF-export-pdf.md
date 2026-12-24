@@ -129,6 +129,13 @@ out of round, and an ordinary one was off by 14 µm for every 50 mm of radius.
 `.ai` files get four points per circle, as Illustrator draws its own (up to 0.027% of the radius), and large circles no longer get
 seven uneven ones. The same goes for circles turned into paths, except that very large ones are divided further.
 
+## Symbols and placed clones (2026-12-24)
+
+A symbol with a viewBox is fitted to the size it is shown at. The canvas did that and the PDF didn't: a symbol shown at
+twice its size printed at half of it, in the wrong place. An `.ai` file had the same fault in its own records, and there a
+clone also lost the x and y that place it. Clones made in PROOF are placed by a transform and were right; the fault was
+in symbols and in clones from other programs. `testfiles/cli_tests/clone-place-smoke.py`.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer

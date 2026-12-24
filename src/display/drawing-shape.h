@@ -48,6 +48,7 @@ protected:
     bool style_vector_effect_stroke : 1;
     bool style_stroke_extensions_hairline : 1;
     bool _even_pen = false;
+    double _pen_scale = 1; ///< Of the clones it is shown through.
     SPWindRule style_clip_rule;
     SPWindRule style_fill_rule;
     unsigned style_opacity : 24;

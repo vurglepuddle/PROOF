@@ -23,16 +23,50 @@
 #include "style.h"
 
 namespace Inkscape {
+namespace {
+bool flagged(SPObject const &object)
+{
+    auto value = object.getAttribute(EVEN_STROKE);
+    return value && std::string_view(value) == "true";
+}
+
+// The clones an object is shown through, from the inside out, itself included.
+template <typename Visit> void each_clone(SPObject const *object, Visit &&visit)
+{
+    for (auto o = object; o; o = o->parent) {
+        if (is<SPUse>(o)) visit(*o);
+        if (!o->cloned && (is<SPUse>(o) || is<SPGroup>(o))) return;
+    }
+}
+} // namespace
+
 bool has_even_stroke(SPObject const *object)
 {
     for (auto o = object; o; o = o->parent) {
         if (is<SPShape>(o) || is<SPText>(o) || is<SPFlowtext>(o)) {
-            auto value = o->getAttribute(EVEN_STROKE);
-            return value && std::string_view(value) == "true";
+            if (flagged(*o)) return true;
+            break;
         }
-        if (is<SPGroup>(o)) break;
+        if (is<SPGroup>(o) || is<SPUse>(o)) break;
     }
-    return false;
+    bool clone = false;
+    each_clone(object, [&](SPObject const &use) { clone |= flagged(use); });
+    return clone;
+}
+
+double clone_stroke_scale(SPObject const &clone)
+{
+    auto value = flagged(clone) ? clone.getAttribute(STROKE_SCALE) : nullptr;
+    if (!value) return 1;
+    auto const scale = g_ascii_strtod(value, nullptr);
+    return std::isfinite(scale) && scale > 0 ? scale : 1;
+}
+
+double stroke_scale(SPObject const *object)
+{
+    double scale = 1;
+    each_clone(object, [&](SPObject const &use) { scale *= clone_stroke_scale(use); });
+    return scale;
 }
 
 bool uses_even_stroke(SPStyle const *style)
@@ -78,7 +112,10 @@ Geom::Affine pen_space(Geom::Affine const &m)
 
 Geom::Affine pen_space(SPItem const &item)
 {
-    return has_even_stroke(&item) ? pen_space(item.i2doc_affine()) : Geom::identity();
+    if (!has_even_stroke(&item)) return Geom::identity();
+    auto const pen = pen_space(item.i2doc_affine());
+    auto const scale = stroke_scale(&item);
+    return scale == 1 ? pen : pen * Geom::Scale(1 / scale);
 }
 
 bool PrintedStroke::uneven() const
@@ -128,7 +165,7 @@ struct Walker {
             if (style->vector_effect.stroke) {
                 visit(named, {width, width, resource});
             } else if (has_even_stroke(&item)) {
-                auto page_width = width * world.descrim();
+                auto page_width = width * world.descrim() * stroke_scale(&item);
                 visit(named, {page_width, page_width, resource});
             } else {
                 visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource});
@@ -175,5 +212,15 @@ struct Walker {
 void measure_strokes(SPItem &root, StrokeVisitor const &visit)
 {
     Walker{visit, {}}.walk(root, is<SPRoot>(&root) ? Geom::identity() : root.i2doc_affine(), nullptr, false);
+}
+
+std::optional<double> shown_stroke_width(SPItem &item)
+{
+    std::optional<double> width;
+    measure_strokes(item, [&](SPItem &, PrintedStroke const &pen) {
+        // Of an uneven pen, the width its area would have if it were even.
+        if (!width && !pen.resource) width = std::sqrt(pen.major * pen.minor);
+    });
+    return width;
 }
 } // namespace Inkscape

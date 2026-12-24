@@ -239,6 +239,7 @@ void DrawingText::setStyle(SPStyle const *style, SPStyle const *context_style)
     auto vector_effect_stroke = false;
     auto stroke_extensions_hairline = false;
     auto even = uses_even_stroke(style);
+    auto const pen_scale = even ? stroke_scale(style->object) : 1.0;
     auto const width_attr = style && style->stroke_width.style_src == SPStyleSrc::ATTRIBUTE;
     auto const dash_attr = width_attr && style->stroke_dasharray.style_src == SPStyleSrc::ATTRIBUTE;
     auto const offset_attr = width_attr && style->stroke_dashoffset.style_src == SPStyleSrc::ATTRIBUTE;
@@ -254,6 +255,7 @@ void DrawingText::setStyle(SPStyle const *style, SPStyle const *context_style)
         style_vector_effect_stroke = vector_effect_stroke;
         style_stroke_extensions_hairline = stroke_extensions_hairline;
         _even_pen = even;
+        _pen_scale = pen_scale;
         _legacy_dash = dash_attr;
         _legacy_offset = offset_attr;
         style_clip_rule = clip_rule;
@@ -273,7 +275,7 @@ unsigned DrawingText::_updateItem(Geom::IntRect const &area, UpdateContext const
 {
     // The path and its paint server are set up under the original CTM.
     // Stroke after changing only the pen. A drag supplies its own pen.
-    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim());
+    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim() * _pen_scale);
     // A legacy scale writes a presentation width first. The XML callback
     // rereads any later presentation dash attributes at their old values.
     // Match that release during the drag. A change of pen frame instead

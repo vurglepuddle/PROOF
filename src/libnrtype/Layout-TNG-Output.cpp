@@ -16,6 +16,7 @@
 #include "display/drawing-text.h"
 #include "print.h"
 #include "extension/print.h"
+#include "object/even-stroke.h"
 #include "livarot/Path.h"
 #include "font-instance.h"
 #include "extension/internal/cairo-render-context.h"
@@ -375,7 +376,7 @@ Geom::OptRect Layout::bounds(Geom::Affine const &transform, bool with_stroke, in
                     Span const &span = _spans[_characters[glyph.in_character].in_span];
                     auto text_source = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]);
                     if (!text_source->style->stroke.isNone()) {
-                        double scale = transform.descrim();
+                        double scale = transform.descrim() * Inkscape::stroke_scale(text_source->style->object);
                         glyph_box.expandBy(0.5 * text_source->style->stroke_width.computed * scale);
                     }
                 }

@@ -94,8 +94,10 @@ def check_stars(program, out, env):
             subprocess.run([program, grouped, '--actions=' + command], env=env,
                            capture_output=True, check=True, timeout=40)
             svg = ElementTree.parse(plain)
-            assert len(svg.find(".//*[@id='s2']").get('d')) > 40
-            assert svg.find(".//*[@id='u']").get('{http://www.w3.org/1999/xlink}href') == '#s2'
+            # Another program would stretch their strokes, so both hold a fill and an outline.
+            for name in ('s2', 'u'):
+                parts = svg.findall(f".//*[@id='{name}']/*")
+                assert len(parts) == 2 and all(len(part.get('d')) > 40 for part in parts), name
             print('PASS linked star in plain SVG')
 
 
@@ -137,10 +139,10 @@ def main():
             result = subprocess.run(cmd, env=env, capture_output=True, timeout=40)
             log = (result.stdout + result.stderr).decode('utf-8', 'replace')
             (profile / (kind + '.log')).write_text(log, encoding='utf-8')
-            if kind == 'ai' and mode in ('move', 'preserve'):
+            if kind == 'ai' and mode == 'move':
                 assert not target.exists() and 'stretched or skewed' in log, log[-500:]
                 assert 'inside' in log and 'frame' in log, log[-500:]
-                assert ('Uneven:' in log) == (mode == 'move'), log[-500:]
+                assert 'Uneven:' in log, log[-500:]
                 print('PASS', mode, kind, 'named private refusal')
                 continue
             assert not result.returncode and target.exists(), log[-500:]

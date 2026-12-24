@@ -33,6 +33,9 @@
 #include "live_effects/effect.h"
 #include "object/sp-namedview.h"
 #include "object/sp-stop.h"
+#include "object/sp-use.h"
+#include "object/stroke-measure.h"
+#include "object/stroke-plan.h"
 #include "svg/css-ostringstream.h"
 #include "ui/builder-utils.h"
 #include "ui/util.h"
@@ -232,6 +235,7 @@ void set_stroke_width(SPItem* item, double width_typed, bool hairline, const Uni
     }
     // item->style->stroke_dasharray.values = ;
     set_item_style(item, css.get());
+    if (!hairline) match_clone_widths({item}, width);
 }
 
 void set_item_marker(SPItem* item, int location, const char* attr, const std::string& uri) {
@@ -977,6 +981,7 @@ void PaintAttribute::update_stroke(SPItem* item) {
         auto unit = _unit_selector.getUnit();
         auto i2dt = item->i2dt_affine();
         double width = style->stroke_width.computed * i2dt.descrim();
+        if (is<SPUse>(item)) width = shown_stroke_width(*item).value_or(width);
         if (!std::isnan(width)) {
             width = Quantity::convert(width, "px", unit);
             _stroke_width.set_value(width);

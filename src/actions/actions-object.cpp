@@ -207,11 +207,7 @@ object_set_attribute(const Glib::VariantBase& value, InkscapeApplication *app)
         }
         for (auto item : Inkscape::TransformTargets(*selection)) {
             if (!item->document) continue;
-            if (Inkscape::linked_shape(*item)) {
-                item->getRepr()->setAttribute(attribute, new_value);
-            } else {
-                Inkscape::transform_item(*item, matrix, Inkscape::TransformReason::ReplaceMatrix, selection);
-            }
+            Inkscape::transform_item(*item, matrix, Inkscape::TransformReason::ReplaceMatrix, selection);
         }
     } else {
         for (auto obj : selection->objects()) {

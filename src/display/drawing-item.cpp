@@ -513,6 +513,7 @@ void DrawingItem::update(Geom::IntRect const &area, UpdateContext const &ctx, un
     bool const forcecache = _filter && filters;
 
     // Set reset flags according to propagation status
+    bool const redrawn_above = reset & STATE_TOTAL_INV;
     reset |= _propagate_state;
     _propagate_state = 0;
 
@@ -727,8 +728,9 @@ void DrawingItem::update(Geom::IntRect const &area, UpdateContext const &ctx, un
         if (_stroke_pattern) {
             _stroke_pattern->update(area, child_ctx, flags, reset);
         }
-        if (!totally_invalidated) {
-            if (!is<DrawingGroup>(this) || (_filter && filters) || totally_invalidate) {
+        // A preview set on this item itself spares its children the work, but not this item.
+        if (!redrawn_above) {
+            if (!is<DrawingGroup>(this) || (_filter && filters) || totally_invalidate || totally_invalidated) {
                 _markForRendering();
             }
         }

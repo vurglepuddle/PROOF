@@ -95,6 +95,7 @@ protected:
     bool style_vector_effect_stroke : 1;
     bool style_stroke_extensions_hairline : 1;
     bool _even_pen = false;
+    double _pen_scale = 1; ///< Of the clones it is shown through.
     bool _legacy_dash = false;
     bool _legacy_offset = false;
     SPWindRule style_clip_rule;
