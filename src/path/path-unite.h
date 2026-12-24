@@ -8,9 +8,9 @@ namespace Inkscape {
 class ObjectSet;
 
 // Union, Difference (what is in front is cut out of the shape at the back), Intersection (what
-// all the shapes share) and Exclusion (what an odd number of them covers). Menu and app.path-*
-// only. ObjectSet::pathUnion, pathDiff, pathIntersect and pathSymDiff remain the tools' API.
-enum class PathCommand { Unite, MinusFront, Intersect, Exclude };
+// all the shapes share), Exclusion (what an odd number of them covers) and Minus Back (what is
+// behind is cut out of the shape in front). Menu and app.path-* only. ObjectSet::pathUnion, pathDiff, pathIntersect and pathSymDiff remain the tools' API.
+enum class PathCommand { Unite, MinusFront, Intersect, Exclude, MinusBack };
 struct UniteReport {
     bool changed = false, legacy = false;
     std::string message, detail;

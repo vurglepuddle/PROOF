@@ -43,6 +43,13 @@ select_path_difference(InkscapeApplication *app)
 }
 
 void
+select_path_minus_back(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::MinusBack);
+}
+
+void
 select_path_intersection(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
@@ -241,6 +248,7 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_path =
     // clang-format offs
     {"app.path-union",               N_("Union"),                    SECTION, N_("Create union of selected paths")},
     {"app.path-difference",          N_("Difference"),               SECTION, N_("Cut every selected shape in front out of the one at the back")},
+    {"app.path-minus-back",          N_("Minus Back"),               SECTION, N_("Cut every selected shape behind out of the one in front")},
     {"app.path-intersection",        N_("Intersection"),             SECTION, N_("Keep only the area that all selected shapes share")},
     {"app.path-exclusion",           N_("Exclusion"),                SECTION, N_("Create exclusive OR of selected paths (those parts that belong to only one path)")},
     {"app.path-division",            N_("Division"),                 SECTION, N_("Cut the bottom path into pieces")},
@@ -274,6 +282,7 @@ void add_actions_path(InkscapeApplication *app)
     // clang-format off
     gapp->add_action(               "path-union",              sigc::bind(sigc::ptr_fun(&object_path_union),         app));
     gapp->add_action(               "path-difference",         sigc::bind(sigc::ptr_fun(&select_path_difference),    app));
+    gapp->add_action(               "path-minus-back",         sigc::bind(sigc::ptr_fun(&select_path_minus_back),    app));
     gapp->add_action(               "path-intersection",       sigc::bind(sigc::ptr_fun(&select_path_intersection),  app));
     gapp->add_action(               "path-exclusion",          sigc::bind(sigc::ptr_fun(&select_path_exclusion),     app));
     gapp->add_action(               "path-division",           sigc::bind(sigc::ptr_fun(&select_path_division),      app));

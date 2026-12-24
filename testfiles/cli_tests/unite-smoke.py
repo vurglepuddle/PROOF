@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Synthetic CLI Union, Difference, Intersection and Exclusion, retained paint, PDF and editable native round trips."""
+"""Synthetic CLI Union, Difference, Minus Back, Intersection and Exclusion, retained paint, PDF and editable native round trips."""
 import argparse
 import math
 import os
@@ -214,6 +214,7 @@ def pdf_geometry(page):
 COMMANDS = {
     "union": ("path-union", "b", lambda a, b: union_all([a, b])),
     "difference": ("path-difference", "a", lambda a, b: a.difference(b)),
+    "minus-back": ("path-minus-back", "b", lambda a, b: b.difference(a)),
     "intersection": ("path-intersection", "b", lambda a, b: a.intersection(b)),
     "exclusion": ("path-exclusion", "b", lambda a, b: a.symmetric_difference(b)),
 }

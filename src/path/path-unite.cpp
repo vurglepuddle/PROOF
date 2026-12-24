@@ -170,7 +170,28 @@ struct Snapshot {
     SPItem *owner = nullptr; // Its paint, place and name are the result's.
     SPItem *place = nullptr;
     SPItem *paint = nullptr;
+    SPItem *front = nullptr; // The last shape, known before the walk.
     std::string warning;
+
+    void look_ahead()
+    {
+        front = roots.back();
+        while (auto group = cast<SPGroup>(front)) {
+            SPItem *last = nullptr;
+            for (auto child = group->firstChild(); child; child = child->getNext()) {
+                if (auto item = cast<SPItem>(child)) last = item;
+            }
+            if (!last) break;
+            front = last;
+        }
+    }
+
+    // Its area only takes away from another shape.
+    bool cuts(SPItem *item) const
+    {
+        if (plan.command == PathCommand::MinusFront) return owner; // The shape at the back comes first.
+        return plan.command == PathCommand::MinusBack && item != front && !item->isAncestorOf(front);
+    }
 
     void visit(SPItem *item, SPItem *parent_slot)
     {
@@ -182,8 +203,7 @@ struct Snapshot {
             if (warning.empty()) warning = because(name(item), why);
             plan.older(plan.leaves.size(), std::move(why));
         };
-        // The shape at the back comes first. All that follows is cut out of it.
-        bool const cutter = plan.command == PathCommand::MinusFront && owner;
+        bool const cutter = cuts(item);
         auto effect = appearance(item, cutter);
         fallback(effect);
         if (auto g = cast<SPGroup>(item)) {
@@ -442,6 +462,8 @@ void publish(Snapshot const &s, ObjectSet &selection)
         DocumentUndo::done(doc, RC_("Undo", "Intersection"), INKSCAPE_ICON("path-intersection"));
     } else if (s.plan.command == PathCommand::Exclude) {
         DocumentUndo::done(doc, RC_("Undo", "Exclusion"), INKSCAPE_ICON("path-exclusion"));
+    } else if (s.plan.command == PathCommand::MinusBack) {
+        DocumentUndo::done(doc, RC_("Undo", "Minus Back"), INKSCAPE_ICON("path-difference"));
     } else {
         DocumentUndo::done(doc, RC_("Undo", "Union"), INKSCAPE_ICON("path-union"));
     }
@@ -451,7 +473,8 @@ char const *title(PathCommand command)
 {
     return command == PathCommand::MinusFront ? _("Difference") :
            command == PathCommand::Intersect ? _("Intersection") :
-           command == PathCommand::Exclude ? _("Exclusion") : _("Union");
+           command == PathCommand::Exclude ? _("Exclusion") :
+           command == PathCommand::MinusBack ? _("Minus Back") : _("Union");
 }
 
 // Without area there is nothing to cut out of, or to share.
@@ -463,6 +486,8 @@ void check_areas(Snapshot const &s)
     if (leaves.size() < 2) throw Refusal{_("Select at least two shapes.")};
     if (s.plan.command == PathCommand::MinusFront) {
         if (bare(leaves.front())) throw Refusal{because(leaves.front().name, _("is at the back and encloses no area"))};
+    } else if (s.plan.command == PathCommand::MinusBack) {
+        if (bare(leaves.back())) throw Refusal{because(leaves.back().name, _("is in front and encloses no area"))};
     } else if (s.plan.command == PathCommand::Intersect) {
         auto found = std::ranges::find_if(leaves, bare);
         if (found != leaves.end()) throw Refusal{because(found->name, _("encloses no area"))};
@@ -482,6 +507,7 @@ UniteReport combine_paths(ObjectSet &selection, PathCommand command, std::chrono
         s.roots = selection.items_vector();
         if (s.roots.empty()) throw Refusal{_("Select at least one path.")};
         std::ranges::sort(s.roots, sp_object_compare_position_bool);
+        s.look_ahead();
         for (auto root : s.roots) s.visit(root, root);
         check_areas(s);
         report.snapshot_ms = ms(start);
@@ -505,8 +531,8 @@ UniteReport combine_paths(ObjectSet &selection, PathCommand command, std::chrono
             report.message = Glib::ustring::compose(
                 _("%1 used the older method, which can shift curves slightly: %2."), title(command), s.warning).raw();
         }
-        if (s.plan.empty && command == PathCommand::MinusFront) {
-            throw Refusal{because(s.plan.leaves.front().name, _("is covered completely, so nothing would be left."))};
+        if (s.plan.empty && (command == PathCommand::MinusFront || command == PathCommand::MinusBack)) {
+            throw Refusal{because(s.plan.leaves.at(s.plan.owner()).name, _("is covered completely, so nothing would be left."))};
         }
         if (s.plan.empty && command == PathCommand::Intersect) {
             throw Refusal{_("There is no area that all the shapes share.")};

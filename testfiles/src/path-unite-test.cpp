@@ -706,6 +706,78 @@ TEST_F(CommandTest, DifferenceWithTypeAndClones)
     EXPECT_TRUE(covers({30, 10}));
 }
 
+TEST_F(CommandTest, MinusBackCutsTheFrontShape)
+{
+    command = PathCommand::MinusBack;
+    // The mirror of Difference: the front one's paint and place, less all behind it.
+    open(R"(<g inkscape:groupmode='layer' id='low'><rect id='a' width='60' height='40' fill='red'/>
+            <rect id='c' x='90' width='20' height='90' style='opacity:.2;fill:lime'/><rect id='between' width='20' height='40'/></g>
+            <g inkscape:groupmode='layer' id='hi' transform='translate(4 5)'><rect id='under' width='9' height='9'/>
+            <rect id='b' inkscape:label='My sign' x='36' width='60' height='90' transform='translate(2 0)' proof:overprint='fill'
+             style='fill:#123456;stroke:#334455;stroke-width:3;opacity:0.7'/><rect id='above' width='5' height='5'/></g>)", {"b", "a", "c"});
+    auto style = std::string(doc->getObjectById("b")->getAttribute("style"));
+    auto p = made("b").back();
+    ASSERT_TRUE(p);
+    EXPECT_STREQ(p->label(), "My sign");
+    EXPECT_STREQ(p->getAttribute("style"), style.c_str());
+    EXPECT_STREQ(p->getAttribute("transform"), "translate(2 0)");
+    EXPECT_STREQ(p->getAttribute("proof:overprint"), "fill");
+    EXPECT_EQ(doc->getObjectById("under")->getNext(), p);
+    EXPECT_EQ(p->getNext(), doc->getObjectById("above"));
+    EXPECT_TRUE(doc->getObjectById("between"));
+    EXPECT_FALSE(doc->getObjectById("a") || doc->getObjectById("c"));
+    EXPECT_FALSE(covers({50, 20}));
+    EXPECT_FALSE(covers({95, 50}));
+    EXPECT_TRUE(covers({70, 20}));
+    EXPECT_TRUE(covers({50, 60}));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("c"));
+    EXPECT_FALSE(is<SPPath>(doc->getObjectById("b")));
+}
+
+TEST_F(CommandTest, MinusBackEdges)
+{
+    command = PathCommand::MinusBack;
+    // Apart or side by side: the front one stays as it was and the back one goes.
+    for (auto at : {"x='70'", "x='40'", "x='40' y='40'"}) {
+        open(back + "<rect id='b' width='40' height='40' fill='blue' " + at + "/>");
+        auto p = made("b").back();
+        EXPECT_EQ((*p->curve())[0].size(), 4) << at;
+        EXPECT_FALSE(doc->getObjectById("a"));
+    }
+    // Cut in two: a group, and the larger part keeps the name.
+    open("<rect id='a' x='10' y='-5' width='4' height='60'/><rect id='b' width='40' height='40' fill='blue'/>");
+    auto two = made("b", 2);
+    EXPECT_NEAR(two[1]->documentGeometricBounds()->width(), 26, 1e-6);
+    open("<rect id='a' x='-1' y='-1' width='50' height='50'/><rect id='b' width='40' height='40'/>");
+    refuses("covered completely");
+    // A line behind takes nothing away. In front there is nothing to cut.
+    open("<path id='a' d='M-5 20H60' fill='none' stroke='black'/><rect id='b' width='40' height='40' fill='blue'/>");
+    EXPECT_EQ((*made("b").back()->curve())[0].size(), 4);
+    EXPECT_FALSE(doc->getObjectById("a"));
+    open(back + "<path id='b' d='M-5 20H60' fill='none' stroke='black'/>");
+    refuses("in front and encloses no area");
+    open(back, {"a"});
+    refuses("at least two");
+    // Groups are taken apart. The shape furthest in front is cut, also by others of its own group.
+    std::string const group = "<g id='g' style='fill:lime'><rect id='in' width='40' height='40'/><g><rect id='b' x='20' y='20' width='40' height='40'/></g></g>";
+    open("<rect id='a' x='50' width='30' height='90'/>" + group, {"a", "g"});
+    auto p = made("b").back();
+    EXPECT_FALSE(doc->getObjectById("g") || doc->getObjectById("in"));
+    EXPECT_FALSE(covers({30, 30}));
+    EXPECT_FALSE(covers({55, 50}));
+    EXPECT_TRUE(covers({30, 50}));
+    EXPECT_NE(std::string(p->getAttribute("style")).find("fill:lime"), std::string::npos);
+    // What only cuts can look any way it likes. The shape that is cut can't.
+    for (bool behind : {true, false}) {
+        auto one = std::string("<g id='g' style='opacity:.4'>") + (behind ? back : front) + "</g>";
+        open(behind ? one + front : back + one, behind ? std::vector<std::string>{"g", "b"} : std::vector<std::string>{"a", "g"});
+        made("b", 1, !behind);
+        EXPECT_FALSE(covers({30, 20}));
+        EXPECT_TRUE(covers({50, 20}));
+    }
+}
+
 TEST_F(CommandTest, IntersectionIsWhatAllShare)
 {
     command = PathCommand::Intersect;
@@ -776,7 +848,7 @@ TEST_F(CommandTest, OlderMethodGivesTheSameShapes)
 {
     std::string const body = "<circle id='a' cx='50' cy='50' r='40' fill='red'/><rect id='c' x='40' y='-5' width='20' height='120'/>"
                              "<rect id='b' x='30' y='30' width='80' height='15' fill='blue'/>";
-    for (auto which : {PathCommand::MinusFront, PathCommand::Intersect, PathCommand::Exclude}) {
+    for (auto which : {PathCommand::MinusFront, PathCommand::Intersect, PathCommand::Exclude, PathCommand::MinusBack}) {
         command = which;
         std::vector<bool> seen[2];
         for (int old : {0, 1}) {
@@ -784,7 +856,8 @@ TEST_F(CommandTest, OlderMethodGivesTheSameShapes)
             auto r = run(old ? 0ms : 4000ms);
             ASSERT_TRUE(r.changed) << r.message;
             EXPECT_EQ(r.legacy, old) << r.message << r.detail;
-            auto name = which == PathCommand::Intersect ? "Intersection" : which == PathCommand::Exclude ? "Exclusion" : "Difference";
+            auto name = which == PathCommand::Intersect ? "Intersection" : which == PathCommand::Exclude ? "Exclusion" :
+                        which == PathCommand::MinusBack ? "Minus Back" : "Difference";
             if (old) EXPECT_NE(r.message.find(std::string(name) + " used"), std::string::npos) << r.message;
             EXPECT_EQ(pieces().back(), doc->getObjectById(which == PathCommand::MinusFront ? "a" : "b"));
             for (double y = 2.5; y < 110; y += 5) for (double x = 2.5; x < 120; x += 5) seen[old].push_back(covers({x, y}));
@@ -793,7 +866,8 @@ TEST_F(CommandTest, OlderMethodGivesTheSameShapes)
         EXPECT_NE(std::ranges::count(seen[0], true), 0);
         // With nothing left, the older method makes no changes either.
         open("<rect id='a' x='40' width='30' height='30'/><rect id='b' x='40' width='30' height='30'/><rect id='c' x='90' width='5' height='5'/>",
-             which == PathCommand::Exclude ? std::vector<std::string>{"a", "b"} : std::vector<std::string>{"a", "b", "c"});
+             which == PathCommand::Exclude || which == PathCommand::MinusBack ? std::vector<std::string>{"a", "b"} :
+                                                                                std::vector<std::string>{"a", "b", "c"});
         auto r = run(0ms);
         EXPECT_FALSE(r.changed);
         EXPECT_TRUE(doc->getObjectById("a") && doc->getObjectById("b") && doc->getObjectById("c"));

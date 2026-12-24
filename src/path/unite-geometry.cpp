@@ -382,7 +382,8 @@ bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const
     if (!map.result) return reject(map.diagnostics);
     start = Clock::now();
     constexpr GK::PathfinderOp ops[] = {GK::PathfinderOp::Unite, GK::PathfinderOp::MinusFront,
-                                        GK::PathfinderOp::Intersect, GK::PathfinderOp::Exclude};
+                                        GK::PathfinderOp::Intersect, GK::PathfinderOp::Exclude,
+                                        GK::PathfinderOp::MinusBack};
     auto const op = ops[size_t(plan.command)];
     auto answer = GK::pathfinder(*map.result.value, op, {}, t, {}, token);
     report.extract_ms += ms(start);
@@ -559,6 +560,14 @@ bool older(Plan &plan)
         } else if (plan.command == PathCommand::Intersect) {
             tmp->Booleen(b.get(), a.get(), bool_op_inters);
             a.swap(tmp);
+        } else if (plan.command == PathCommand::MinusBack && &op == &ops.back()) {
+            // Without an edge the shape in front has no area, whatever is behind it.
+            if (b->numberOfEdges() && a->numberOfEdges()) {
+                tmp->Booleen(b.get(), a.get(), bool_op_diff);
+                a.swap(tmp);
+            } else {
+                a.swap(b);
+            }
         } else if (!b->numberOfEdges()) {
             continue;
         } else if (plan.command == PathCommand::MinusFront) {
