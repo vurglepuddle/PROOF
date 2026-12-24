@@ -255,6 +255,27 @@ TEST(GKCost, Layouts)
                                  <<" bytes="<<w.counts().bytes<<" pairs="<<w.counts().pairs
                                  <<" ok="<<bool(map)<<" "<<map.detail<<std::endl;
                         ASSERT_TRUE(map) << map.detail;
+                        size_t both=0,incident=0,unmoved=0,anchors=0;
+                        for (auto &root:map.value->proof.index.pending) {
+                            auto i=root.first.segment,j=root.second.segment;
+                            auto &x=emitted.value->parts[i],&y=emitted.value->parts[j];
+                            auto &s=map.value->disks.strands;
+                            bool meet=false;
+                            for (auto h:{2*i,2*i+1}) for (auto k:{2*j,2*j+1})
+                                meet |= s[h].vertex==s[k].vertex;
+                            both+=x.reused && y.reused;
+                            incident+=meet;
+                            unmoved+=x.cost.move==0 && y.cost.move==0;
+                            anchors+=meet && x.reused && y.reused;
+                        }
+                        std::cout<<"strict proposal spacing="<<step<<" pending="<<map.value->proof.index.pending.size()
+                                 <<" unchanged="<<both<<" incident="<<incident<<" unmoved="<<unmoved
+                                 <<" shared_anchors="<<anchors<<std::endl;
+                        if (std::getenv("GK_REPLAY_LINES")) {
+                            auto replay=strict_pairs(map.value->exterior,w,true);
+                            ASSERT_TRUE(replay)<<replay.detail;
+                            EXPECT_EQ(replay.value->index.pending.size(),map.value->proof.index.pending.size());
+                        }
                         Diagnostics d;
                         start=Clock::now();
                         auto topo=certify(inputs,*p.value,*plan.value,*runs.value,*vtx.value,*groups.value,*emitted.value,*map.value,d,w);

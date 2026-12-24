@@ -227,7 +227,7 @@ bool curve(Selection const &q,Output &o,Chain hs)
 }
 }
 
-Output simplify(Selection const &q,bool attempt)
+Output simplify(Selection const &q,bool attempt,std::span<unsigned char const> blocked)
 {
     auto &a=q.a;
     auto &w=q.w;
@@ -253,10 +253,13 @@ Output simplify(Selection const &q,bool attempt)
                 ++i;
             }
             auto &part=a.e.parts[h/2];
-            if (chain.size()>1 || (attempt && !line(a,h) && !part.reused &&
-                part.progress.from==0 && part.progress.to==1)) {
+            if ((blocked.empty() || !blocked[h/2]) && (chain.size()>1 || (attempt && !line(a,h) && !part.reused &&
+                part.progress.from==0 && part.progress.to==1))) {
                 try {
-                    if (line(a,h)?straight(q,o,chain):curve(q,o,chain)) continue;
+                    if (line(a,h)?straight(q,o,chain):curve(q,o,chain)) {
+                        append(o.proposals,o.edges.size()-1,w);
+                        continue;
+                    }
                 } catch (Failure const &f) {
                     if (f.status!=Status::Unsupported && f.status!=Status::NumericalFailure) throw;
                 }

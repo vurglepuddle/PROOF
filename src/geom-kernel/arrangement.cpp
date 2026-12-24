@@ -219,7 +219,60 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
     d.stage="contacts";
     a->contacts=take(contacts(a->p,a->cover,w));
     take(source_seams(*in,a->p,a->contacts,w));
-    a->t=take(construct(*in,a->p,a->cover,a->contacts,a->vertices,a->bundles,a->e,a->strict,d,w));
+    auto make=[&]{return construct(*in,a->p,a->cover,a->contacts,a->vertices,a->bundles,a->e,a->strict,d,w);};
+    auto topology=make();
+    bool revoked=d.stage.starts_with("revoked ");
+    auto disable=[&] {
+        for (auto &s:a->contacts.stretches) {
+            poll(w);
+            s.gap={};
+            s.contact=Contact::Bundle;
+        }
+    };
+    if (revoked && !topology) disable();
+    if (topology.status==Status::Unsupported &&
+        (d.stage.ends_with("vertices") || d.stage.ends_with("strict map") ||
+         d.stage.ends_with("emission") || d.stage.ends_with("bundles")) &&
+        take(regroup(a->p,a->cover,a->contacts,w))) {
+        if (revoked) disable();
+        ++d.repartitions;
+        d.predicate=d.stage+": "+topology.detail;
+        a->vertices={}; a->bundles={}; a->e={}; a->strict={};
+        topology=make();
+    }
+    // A cut of the product grid can put both ends of a surviving
+    // sliver in one class. Try one different partition, from scratch,
+    // before denying the command. Keep all old knots and split each
+    // initial range at 3/8 (halving repeats the original bisections).
+    if (topology.status==Status::Unsupported && w.site.constant) {
+        revoked |= d.stage.starts_with("revoked ");
+        ++d.repartitions;
+        d.predicate=d.stage+": "+topology.detail;
+        a->vertices={}; a->bundles={}; a->e={}; a->strict={};
+        auto &p=a->p;
+        auto old=std::move(p.initial);
+        p.initial.clear();
+        for (auto &piece:old) {
+            poll(w);
+            auto r=piece.range;
+            double t=std::lerp(r.a,r.b,.375);
+            if (piece.point || !(r.a<t && t<r.b)) append(p.initial,piece,w);
+            else {
+                take(w.depth(r.depth+1));
+                append(p.initial,take(restrict_piece(p,{r.segment,r.a,t,r.depth+1},w)),w);
+                append(p.initial,take(restrict_piece(p,{r.segment,t,r.b,r.depth+1},w)),w);
+            }
+        }
+        d.stage="cover";
+        a->cover=take(pair_cover(p,w));
+        d.stage="contacts";
+        a->contacts=take(contacts(p,a->cover,w));
+        take(regroup(p,a->cover,a->contacts,w));
+        if (revoked) disable();
+        else take(source_seams(*in,p,a->contacts,w));
+        topology=make();
+    }
+    a->t=take(std::move(topology));
     d.stage="view";
     a->expose(w);
     take(w.poll());

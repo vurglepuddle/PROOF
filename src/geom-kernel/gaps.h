@@ -15,7 +15,7 @@ struct Fork {
 };
 struct GapLink { double t,u,residual; Interval root; };
 struct Gap {
-    enum class Decision { Bundle, Distinct, TwoRoots, Touch } decision=Decision::Bundle;
+    enum class Decision { Bundle, Distinct, TwoRoots, Touch, OneRoot } decision=Decision::Bundle;
     Point axis{};
     int side=0;
     Interval domain,minimum;

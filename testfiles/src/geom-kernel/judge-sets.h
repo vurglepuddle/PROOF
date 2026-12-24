@@ -32,12 +32,12 @@ inline Subpath rounded(double x,double y,double w,double h,double r)
                      {{x+r,y+h}},{{x,y+h-r},g},{{x,y+r}},{{x+r,y},g}},true,{}};
 }
 
-inline InputSet drawing(int seed,int variant)
+inline InputSet drawing(int seed,int variant,bool piles=false)
 {
     std::mt19937_64 rng(0x6ca42500u+seed);
     auto random=[&](unsigned n){return unsigned(rng()%n);};
     auto unit=[&]{return random(1024)/1024.;};
-    int i=seed/10,kind=seed%10;
+    int i=piles?seed-3000:seed/10,kind=piles?0:seed%10;
     InputSet in;
     in.operands.resize(2);
     auto &a=in.operands[0],&b=in.operands[1];

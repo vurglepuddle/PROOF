@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "pair-detail.h"
+#include "disks.h"
 #include "checked.h"
 #include <algorithm>
 #include <format>
@@ -106,8 +107,26 @@ static Piece part(Pieces const &p,Range r,Work &w)
     return take(restrict_piece(p,r,w));
 }
 
+// Only the strict map supplies exits, from the same immutable bits
+// and the same collars. For unit rays u,v meeting a disk of radius r,
+// D2 gives gap g <= r |u-v|. Every kept point on either straight ray
+// has radius > r/4 (the inner bracket even exceeds .35 r). Hence
+// |xu-yv|^2 = (x-y)^2 + xy |u-v|^2 >= g^2/16. This is strict Apart,
+// never a Joint between primitives. Any movement rebuilds D2 first.
+static bool separated_rays(Pieces const &p,PendingPair root,std::span<Strand const> exits)
+{
+    size_t i=root.first.segment,j=root.second.segment;
+    if (i==j || p.segments[i].degree!=1 || p.segments[i].arc ||
+        p.segments[j].degree!=1 || p.segments[j].arc) return false;
+    for (auto a:{2*i,2*i+1}) for (auto b:{2*j,2*j+1}) {
+        if (exits[a].vertex!=exits[b].vertex) continue;
+        return down(box_gap(exits[a].exit,exits[b].exit)*.25)>0;
+    }
+    return false;
+}
+
 void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double stop,LeafTest test,Work &w,
-          Cover *cover,bool replay,size_t *strict_separated)
+          Cover *cover,bool replay,size_t *strict_separated,std::span<unsigned char> rejected,std::span<Strand const> exits)
 {
     struct Pending {
         Piece fixed;
@@ -142,6 +161,11 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
     for (auto root:plan.pending) {
         if (!cover) { w.site.part=root.first.segment; w.site.other=root.second.segment; }
         --remaining;
+        if (strict_separated && !exits.empty() && separated_rays(p,root,exits)) {
+            step<Cost::Pair>(w);
+            ++*strict_separated;
+            continue;
+        }
         auto a=part(p,root.first,w),b=part(p,root.second,w);
         bool line=false;
         auto process=[&] {
@@ -208,7 +232,17 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
         };
         for (;;) {
             auto n=todo.size();
-            process();
+            try {
+                process();
+            } catch (Failure const &f) {
+                if (rejected.empty() || (f.status!=Status::Unsupported && f.status!=Status::NumericalFailure))
+                    throw;
+                // Further subdivisions of this root implicate the same
+                // two primitives. Visit all other roots independently.
+                rejected[root.first.segment]=rejected[root.second.segment]=1;
+                todo.clear();
+                break;
+            }
             if (todo.size()>n) continue;
             if (todo.empty()) break;
             auto &z=todo.back();

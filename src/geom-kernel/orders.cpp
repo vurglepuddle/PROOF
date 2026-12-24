@@ -165,7 +165,7 @@ struct Replay {
         auto n=take(norm(u));
         axis={take(divide(u.x,n)),take(divide(u.y,n))};
         bool reverse=z.map->b.from>z.map->b.to;
-        size_t roots=z.contact==Contact::Touch?1:z.contact==Contact::TwoRoots?2:0;
+        size_t roots=z.contact==Contact::Touch || g.decision==Gap::Decision::OneRoot?1:z.contact==Contact::TwoRoots?2:0;
         if (links.size()!=roots) reject("wrong root count");
         trace(a,roots?links[0]->a:before(z.map->a),false);
         trace(b,roots?links[0]->b:before(z.map->b),reverse);
@@ -189,7 +189,9 @@ struct Replay {
             if (px.lo<=x.lo || px.hi>=x.hi ||
                 (i && projection(s.v.vertex[links[0]->a]).hi>=px.lo)) reject("root order");
             for (bool back:{false,true}) {
-                int side=g.side*((roots==1?back:i==0)?-1:1);
+                // At a single crossing the graph order swaps across
+                // the root, cancelling the reverse viewing direction.
+                int side=g.decision==Gap::Decision::OneRoot?g.side:g.side*((roots==1?back:i==0)?-1:1);
                 local(strand(l->a,back),strand(l->b,back!=reverse),side,back);
             }
         }

@@ -201,8 +201,9 @@ void timing(std::string const &name,InputSet in)
     auto &d=r.diagnostics;
     auto seconds=[](auto duration){return std::chrono::duration<double>(duration).count();};
     std::cout<<"command "<<name<<" map="<<seconds(built-start)<<" extract="<<seconds(end-built)
-             <<" total="<<seconds(end-start)<<" bytes="<<map.diagnostics.work.bytes+d.work.bytes
+             <<" edges="<<r.result.value->shapes.front().geometry->size()<<" total="<<seconds(end-start)<<" bytes="<<map.diagnostics.work.bytes+d.work.bytes
              <<" skip_edges="<<d.unprobed_edges<<" compared="<<d.compared<<" splices="<<d.splices
+             <<" cleanup="<<d.cleanup_intervals<<"/"<<d.first_check<<" rounds="<<d.cleanup_rounds<<" blocked="<<d.blocked
              <<" fresh="<<d.revalidated<<" predicate="<<d.predicate
              <<" digest "<<std::hex<<digest(*r.result.value)<<std::dec<<std::endl;
 }
@@ -220,11 +221,42 @@ uint64_t commands(std::string const &name,InputSet const &in,bool expect)
     for (int i=0;i<10;++i) {
         SCOPED_TRACE(names[i]);
         if (!map.result) { picture(name,i,nullptr); continue; }
+        auto start=std::chrono::steady_clock::now();
         auto r=pathfinder(*map.result.value,Op(i),o,{},{},c);
+        auto time=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
         EXPECT_TRUE(r.result)<<r.diagnostics.stage<<" "<<r.result.detail;
+        EXPECT_LE(r.diagnostics.cleanup_intervals,2*r.diagnostics.first_check);
+        EXPECT_LE(r.diagnostics.cleanup_rounds,3u);
+        if (r.result && i==0 && (name=="packed-arc-stretch" || name=="ring-arc-stretch")) {
+            // Exercise genuine repeated D6 conflicts, including a trial
+            // with only the original publication's exact allowance.
+            EXPECT_GT(r.diagnostics.blocked,0u);
+            EXPECT_GT(r.diagnostics.splices,0u);
+            Diagnostics d=(**map.result.value).evidence;
+            Work w({},c);
+            auto replay=Detail::checked([&] {return Detail::extract(*map.result.value,Op(i),o,d,w,true);});
+            EXPECT_TRUE(bool(replay))<<replay.detail;
+            if (replay) EXPECT_EQ(digest(*replay.value),digest(*r.result.value));
+            EXPECT_EQ(d.blocked,r.diagnostics.blocked);
+            auto keep=o;
+            keep.simplify=false;
+            auto plain=pathfinder(*map.result.value,Op(i),keep,{},{},c);
+            EXPECT_TRUE(bool(plain.result));
+            auto &used=plain.diagnostics.work;
+            for (Limits l:{Limits{.intervals=used.intervals},Limits{.bytes=used.bytes},
+                           Limits{.output_bytes=used.output_bytes},Limits{.edges=used.edges},
+                           Limits{.intervals=used.intervals+r.diagnostics.first_check}}) {
+                auto tight=pathfinder(*map.result.value,Op(i),o,{},l,c);
+                EXPECT_TRUE(bool(tight.result))<<tight.result.detail;
+                if (tight.result && plain.result)
+                    EXPECT_EQ(digest(*tight.result.value),digest(*plain.result.value));
+                EXPECT_LE(tight.diagnostics.work.intervals,l.intervals);
+                EXPECT_LE(tight.diagnostics.cleanup_intervals,2*tight.diagnostics.first_check);
+            }
+        }
         if (i==0 && std::getenv("GK_INFO") && r.result && !r.result.value->shapes.empty())
             std::cout<<"unite "<<name<<" edges="<<r.result.value->shapes.front().geometry->size()
-                     <<" splices="<<r.diagnostics.splices<<" "<<r.diagnostics.predicate<<std::endl;
+                     <<" seconds="<<time<<" splices="<<r.diagnostics.splices<<" cleanup="<<r.diagnostics.cleanup_intervals<<"/"<<r.diagnostics.first_check<<" rounds="<<r.diagnostics.cleanup_rounds<<" blocked="<<r.diagnostics.blocked<<" "<<r.diagnostics.predicate<<std::endl;
         picture(name,i,r.result?&*r.result.value:nullptr);
         if (!r.result) continue;
         auto &v=*r.result.value;

@@ -126,6 +126,27 @@ double discrepancy(DecodedArc const &intent,DecodedArc const &actual,Point start
     return error.hi;
 }
 
+// The intent goes exactly through both stored endpoints (the repair
+// maps the chord to that chord). Bound the error of linear interpolation
+// of the DIFFERENCE by sup |difference''| / 8 on [0,1]. For positive
+// phase spans a,b, the second derivatives use the same rotated frames
+// as above, scaled by -a^2 and -b^2. Change frame at common phase, then
+// change phase by at most |a-b|. Include both analytic cache limits even
+// when pointAt substitutes the stored bits at an endpoint.
+double anchored(DecodedArc const &intent,DecodedArc const &actual,Point start,Point end)
+{
+    if (turn(intent)!=turn(actual)) refuse("arc readback direction");
+    auto a=frame(intent),b=frame(actual);
+    auto l=take(norm((actual.c+b.radial)-vector_box(start)));
+    auto r=take(norm((actual.c+polar(actual,actual.theta_b))-vector_box(end)));
+    auto x=square(a.angle),y=square(b.angle);
+    auto u=take(norm(a.radial*x-b.radial*y)),v=take(norm(a.tangent*x-b.tangent*y));
+    auto phase=y*abs(a.angle-b.angle)*(take(norm(b.radial))+take(norm(b.tangent)));
+    auto cost=max(l,r)+(take(norm({u,v}))+phase)*I(.125);
+    if (!cost.finite()) refuse("nonfinite endpoint discrepancy");
+    return cost.hi;
+}
+
 struct Anchor { I theta; IPoint original; Point stored; double error; };
 }
 
@@ -163,41 +184,51 @@ ArcParts repair_arc(DecodedArc const &e,Range range,IPoint a,IPoint b,Point star
     unsigned n=1;
     while (abs(sweep).hi/n>limit.lo && n<4) n*=2;
     if (abs(sweep).hi/n>limit.lo) refuse("uncertified arc split");
-    out.count=n;
-    out.reused=reuse && n==1;
+
     auto p=vector_box(start),q=vector_box(end);
     double v=std::max(distance(a,p),distance(b,q));
     if (!(v<=2*eps)) refuse("arc endpoint move exceeds weld");
     auto scale=e.circular?take(divide(I(2),take(sqrt(I(3))))):I(1);
-    Anchor left{initial,a,start,0};
-    for (unsigned j=1;j<=n;++j) {
-        step<Cost::Interval>(w);
-        double f=double(j)/n;
-        Anchor right{final,b,end,0};
-        if (j<n) {
-            right.theta=initial*I(1-f)+final*I(f);
-            right.original=e.c+polar(e,right.theta);
-            auto point=right.original+(p-a)*I(1-f)+(q-b)*I(f);
-            right.stored=centre(point);
-            right.error=distance(point,vector_box(right.stored));
+    // If even the endpoint comparison fails, try shorter chords.
+    // Always recompute from the original source on the same ledger.
+    for (;;n*=2) {
+        out.count=n;
+        out.reused=reuse && n==1;
+        Anchor left{initial,a,start,0};
+        for (unsigned j=1;j<=n;++j) {
+            step<Cost::Interval>(w);
+            double f=double(j)/n;
+            Anchor right{final,b,end,0};
+            if (j<n) {
+                right.theta=initial*I(1-f)+final*I(f);
+                right.original=e.c+polar(e,right.theta);
+                auto point=right.original+(p-a)*I(1-f)+(q-b)*I(f);
+                right.stored=centre(point);
+                right.error=distance(point,vector_box(right.stored));
+            }
+            if (left.stored==right.stored) refuse("collapsed arc part");
+            DecodedArc intent=e;
+            intent.theta_a=left.theta;
+            intent.theta_b=right.theta;
+            if (!out.reused)
+                intent=moved(intent,left.original,right.original,vector_box(left.stored),vector_box(right.stored));
+            ArcTo r=out.reused?*reuse:propose(intent);
+            auto svg=take(decode_arc({left.stored,right.stored,r.rx,r.ry,r.degrees,r.large_arc,r.sweep,{}},eps));
+            auto cache=cached(left.stored,right.stored,r);
+            Movement cost{};
+            cost.move=v==0?0:(scale*I(v)).hi;
+            double err=std::max(left.error,right.error);
+            cost.arithmetic=err==0?0:(scale*I(err)).hi;
+            cost.decoded=std::max(discrepancy(intent,svg,left.stored),discrepancy(intent,cache,left.stored));
+            if (cost.decoded>eps/16) {
+                cost.decoded=std::min(cost.decoded,std::max(anchored(intent,svg,left.stored,right.stored),
+                                                           anchored(intent,cache,left.stored,right.stored)));
+                if (cost.decoded>eps/16 && !out.reused && n<4) break;
+            }
+            out.parts[j-1]={{left.stored,{right.stored,r}},{double(j-1)/n,f},cost,{svg,cache}};
+            left=right;
+            if (j==n) return out;
         }
-        if (left.stored==right.stored) refuse("collapsed arc part");
-        DecodedArc intent=e;
-        intent.theta_a=left.theta;
-        intent.theta_b=right.theta;
-        if (!out.reused)
-            intent=moved(intent,left.original,right.original,vector_box(left.stored),vector_box(right.stored));
-        ArcTo r=out.reused?*reuse:propose(intent);
-        auto svg=take(decode_arc({left.stored,right.stored,r.rx,r.ry,r.degrees,r.large_arc,r.sweep,{}},eps));
-        auto cache=cached(left.stored,right.stored,r);
-        Movement cost{};
-        cost.move=v==0?0:(scale*I(v)).hi;
-        double err=std::max(left.error,right.error);
-        cost.arithmetic=err==0?0:(scale*I(err)).hi;
-        cost.decoded=std::max(discrepancy(intent,svg,left.stored),discrepancy(intent,cache,left.stored));
-        out.parts[j-1]={{left.stored,{right.stored,r}},{double(j-1)/n,f},cost,{svg,cache}};
-        left=right;
     }
-    return out;
 }
 } // namespace Proof::GK::Detail

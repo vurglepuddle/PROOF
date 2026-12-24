@@ -14,7 +14,8 @@ struct Prefix {
     Interval sector;
     IPoint collar;
 };
-void certify_disks(StrictMap &,Emission const &,Work &);
+Result<StrictCover> strict_exterior(StrictMap const &,Work &,std::span<unsigned char> rejected);
+void certify_disks(StrictMap &,Emission const &,Work &,StrictFaults *);
 void rotate(Disks &,Disk &,std::span<Prefix>,Emission const &,Work &);
 [[noreturn]] void disk_failure(Disk const &,char const *predicate);
 }

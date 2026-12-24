@@ -181,6 +181,15 @@ Set packing(int columns,int rows,bool cubic,bool ring=false)
 TEST(GKCost, Packed)
 {
     if (!std::getenv("GK_PACKED")) GTEST_SKIP() << "Separate packing measurement";
+    if (std::getenv("GK_STRETCH")) {
+        for (int n:{4,8,12,20}) {
+            InputSet in;
+            for (auto &p:packing(n,n*3/4,false))
+                in.operands.push_back({{std::move(p)},Geom::Affine(1.75,.125,.25,.625,900,-350),FillRule::NonZero,false,0});
+            GKTest::timing("stretch-"+std::to_string(in.operands.size()),in);
+        }
+        return;
+    }
     for (bool cubic:{false,true}) {
         auto v=packing(20,15,cubic);
         if (std::getenv("GK_COMMAND_TIME")) {
@@ -229,6 +238,11 @@ TEST(GKAvailability, Census)
             auto start=Clock::now();
             auto z=assess(in);
             auto seconds=elapsed(start);
+            if (mode==2 && std::string_view(name)=="petals" && z.status!=Status::Ok) {
+                EXPECT_NE(z.reason.find("with operand 0, path 0, command 1"),std::string::npos);
+                EXPECT_NE(z.reason.find("at operand 0, path 10, command 1"),std::string::npos);
+                EXPECT_NE(z.reason.find("page ("),std::string::npos);
+            }
             InputSet operands;
             for (auto &s:in.operands[0].paths) operands.operands.push_back({{s},m,FillRule::NonZero,false,0});
             auto tag=std::string(name)+"-"+std::array{"base","round","stretch"}[mode];

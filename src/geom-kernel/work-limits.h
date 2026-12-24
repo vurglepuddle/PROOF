@@ -63,7 +63,7 @@ public:
             return true;
         };
         if constexpr (kind==Cost::Pair) return debit(used.pairs,limits.pairs);
-        if constexpr (kind==Cost::Interval) return debit(used.intervals,limits.intervals);
+        if constexpr (kind==Cost::Interval) return debit(used.intervals,interval_end);
         if constexpr (kind==Cost::Candidate) return debit(used.candidates,limits.candidates);
         return false;
     }
@@ -73,17 +73,29 @@ public:
     Result<bool> queue(uint64_t pending);
     Counts const &counts() const { return used; }
     Limits const limits;
+    // A nested speculative check may borrow less than the remaining
+    // allowance. It still consumes the caller's single ledger.
+    struct Window {
+        Work &w;
+        uint64_t start=w.used.intervals, end=w.interval_end;
+        uint64_t spent() const { return w.used.intervals-start; }
+        void repeat_once() const {
+            if (spent()<end-w.used.intervals) w.interval_end=w.used.intervals+spent();
+        }
+        ~Window() { w.interval_end=end; }
+    };
     // Index evidence on the failing attempt only. Never infer dependency
     // by parsing the diagnostic text. Reset before constructing an attempt.
     struct Site {
         size_t source=SIZE_MAX,part=SIZE_MAX,other=SIZE_MAX;
         size_t vertex=SIZE_MAX,neighbour=SIZE_MAX;
-        bool order=false;
+        bool order=false,constant=false;
     } site;
 
 private:
     CancelToken const &token;
     Counts used;
+    uint64_t interval_end=limits.intervals;
 };
 } // namespace Proof::GK
 #endif

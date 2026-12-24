@@ -210,7 +210,7 @@ bool exits(Pieces const &p,Disk const &d,Disks &out,std::span<Prefix> row,Work &
     return true;
 }
 
-void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row,double stop,Work &w)
+void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row,double stop,Work &w,StrictFaults *bad)
 {
     auto &out=map.disks;
     auto &d=out.nodes[id];
@@ -279,11 +279,28 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
         if (!out.parts.empty()) query(out.parts,0,d,[&](size_t i) {
             auto &a=out.strands[2*i],&b=out.strands[2*i+1];
             Range r{i,a.vertex==id?a.outside:0,b.vertex==id?b.outside:1};
-            if (r.a>=r.b) disk_failure(d,"D2 overlapping prefixes");
+            if (r.a>=r.b) {
+                if (!bad) disk_failure(d,"D2 overlapping prefixes");
+                bad->parts[i]=bad->vertices[id]=1;
+                return;
+            }
+            // Incidence was checked on these exact stored bits. D2
+            // already proved the outside endpoint beyond the disk.
+            // On a straight ray its distance increases strictly all
+            // the way to the other end. No second restriction needed.
+            auto &part=p.segments[i];
+            if ((a.vertex==id || b.vertex==id) && !part.arc && part.degree==1) return;
             try {
                 outside(p,r,d,stop,w);
             } catch (Failure &f) {
                 if (f.status==Status::Unsupported || f.status==Status::NumericalFailure) {
+                    // This part violates D1. The D2 collars are
+                    // independent, so finish every other part query
+                    // and retain the full set of intruders for delta.
+                    if (bad) {
+                        bad->parts[i]=bad->vertices[id]=1;
+                        return;
+                    }
                     w.site.part=i;
                     f.detail+=std::format(" in D1 part {}, range [{}, {}]",i,r.a,r.b);
                 }
@@ -299,7 +316,14 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
             rotate(out,d,row,e,w);
             return;
         } catch (Failure const &f) {
-            if (f.status!=Status::Unsupported || more++>=3) throw;
+            if (f.status!=Status::Unsupported || more++>=3) {
+                if (!bad || (f.status!=Status::Unsupported && f.status!=Status::NumericalFailure)) throw;
+                // D1 and D2 passed. The collar is still usable to find
+                // other faults, but this map cannot be published.
+                bad->vertices[id]=1;
+                out.proofs.resize(saved);
+                return;
+            }
             retry_rotation=true;
             out.proofs.resize(saved);
         }
@@ -307,7 +331,7 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
 }
 }
 
-void certify_disks(StrictMap &map,Emission const &e,Work &w)
+void certify_disks(StrictMap &map,Emission const &e,Work &w,StrictFaults *bad)
 {
     auto &out=map.disks;
     auto &p=map.exterior;
@@ -326,13 +350,20 @@ void certify_disks(StrictMap &map,Emission const &e,Work &w)
     leaves.clear();
     auto stop=take(numeric_floor(p.magnitude))/512;
     std::vector<Prefix> row;
-    for (size_t i=0;i<m;++i) {
+    for (size_t k=0;k<m;++k) {
+        auto i=bad && bad->backwards?m-1-k:k;
         auto &d=out.nodes[i];
+        w.site={};
         try {
-            certify(map,e,i,row,stop,w);
+            certify(map,e,i,row,stop,w,bad);
         } catch (Failure &f) {
             w.site.vertex=i;
             if (f.status==Status::Unsupported || f.status==Status::NumericalFailure) {
+                if (bad) {
+                    bad->vertices[i]=2; // no usable collar
+                    if (w.site.part<n) bad->parts[w.site.part]=1;
+                    continue;
+                }
                 if (f.detail.find("at page")==std::string::npos)
                     f.detail+=std::format(" during disk proof at page ({}, {}), radius {}",
                                           d.centre[0],d.centre[1],d.radius);
@@ -351,16 +382,18 @@ void certify_disks(StrictMap &map,Emission const &e,Work &w)
         auto c=vector_box(d.centre);
         leaves.push_back({{c.x+padding,c.y+padding},i});
     }
-    if (!m) return;
+    if (leaves.empty()) return;
     build(out.neighbours,leaves,w);
     for (size_t i=0;i<m;++i) {
         auto &d=out.nodes[i];
+        if (bad && bad->vertices[i]==2) continue;
         query(out.neighbours,0,d,[&](size_t j) {
             if (j<=i) return;
             auto &q=out.nodes[j];
             if (!(take(norm(vector_box(q.centre)-vector_box(d.centre))).lo>up(d.radius+q.radius))) {
                 w.site.vertex=i; w.site.neighbour=j;
-                disk_failure(d,"D5 closed disks meet");
+                if (!bad) disk_failure(d,"D5 closed disks meet");
+                bad->vertices[i]=bad->vertices[j]=1;
             }
         },w);
     }

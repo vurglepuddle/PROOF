@@ -12,6 +12,12 @@ struct StrictMap {
     Disks disks;
     StrictCover proof;
 };
-Result<StrictMap> strict_map(Emission const &,Vertices const &,Bundles const &,double eps,Work &);
+// Optional collection for a proposed simplification only. A marked
+// part or vertex always rejects the whole pass. No partial proof escapes.
+struct StrictFaults {
+    std::vector<unsigned char> parts,vertices;
+    bool backwards=false;
+};
+Result<StrictMap> strict_map(Emission const &,Vertices const &,Bundles const &,double eps,Work &,StrictFaults * =nullptr);
 }
 #endif

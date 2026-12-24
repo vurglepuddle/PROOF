@@ -40,7 +40,7 @@ Segment source(Emission const &e,Emitted const &part,SourceRef ref)
     return s;
 }
 
-void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const &b,Work &w)
+void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const &b,Work &w,StrictFaults *bad)
 {
     auto &p=out.exterior;
     auto &d=out.disks;
@@ -48,6 +48,11 @@ void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const 
     if (e.begin.size()!=b.edges.size()+1 || e.begin.front() || e.begin.back()!=n || n<b.edges.size())
         fail(Status::InvalidInput,"strict edge range");
     size_t count=v.nodes.size()+(n-b.edges.size());
+    if (bad) {
+        take(w.reserve(count+n,sizeof(unsigned char)));
+        bad->vertices.assign(count,0);
+        bad->parts.assign(n,0);
+    }
     take(w.reserve(count,sizeof(Disk)));
     take(w.reserve(n,sizeof(Segment)+2*(sizeof(Strand)+sizeof(size_t))));
     d.nodes.reserve(count);
@@ -80,7 +85,11 @@ void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const 
             if (!identical(d.nodes[a].centre,part.geometry.start)) disk_failure(d.nodes[a],"incidence start bits");
             if (!identical(d.nodes[z].centre,part.geometry.command.end)) disk_failure(d.nodes[z],"incidence end bits");
             p.segments.push_back(source(e,part,member.source));
-            if (p.segments.back().point) disk_failure(d.nodes[a],"D2 constant part");
+            if (p.segments.back().point) {
+                w.site.constant=true;
+                if (!bad) disk_failure(d.nodes[a],"D2 constant part");
+                bad->parts[i]=1;
+            }
             for (auto id:{a,z}) {
                 d.strands.push_back({id,0,0,{},{},{}});
                 ++d.nodes[id].last;
@@ -102,7 +111,7 @@ void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const 
 }
 }
 
-Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &b,double eps,Work &w)
+Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &b,double eps,Work &w,StrictFaults *bad)
 {
     return checked([&] {
         take(numeric_environment());
@@ -114,15 +123,21 @@ Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &
             fail(Status::InvalidInput,"strict epsilon");
         p.eps=eps;
         p.magnitude=e.magnitude;
-        incidence(result,e,v,b,w);
+        incidence(result,e,v,b,w,bad);
+        if (w.site.constant) fail(Status::Unsupported,"constant parts");
         w.site={};
-        certify_disks(result,e,w);
+        certify_disks(result,e,w,bad);
         take(w.reserve(p.segments.size(),sizeof(Piece)));
         p.initial.reserve(p.segments.size());
         for (size_t i=0;i<p.segments.size();++i) {
             w.site.part=i;
             auto &s=result.disks.strands[2*i],&t=result.disks.strands[2*i+1];
-            if (!(s.outside<t.outside)) disk_failure(result.disks.nodes[s.vertex],"D2 overlapping prefixes");
+            if (bad && (bad->vertices[s.vertex]==2 || bad->vertices[t.vertex]==2)) continue;
+            if (!(s.outside<t.outside)) {
+                if (!bad) disk_failure(result.disks.nodes[s.vertex],"D2 overlapping prefixes");
+                bad->parts[i]=1;
+                continue;
+            }
             Range r{i,s.inside,t.inside};
             auto &arc=p.segments[i].arc;
             if (arc && abs(arc->theta_b-arc->theta_a).hi>=2) {
@@ -132,7 +147,8 @@ Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &
         // Only adjacent restrictions of the very same continuous
         // primitive can now use a Joint. Segment::next is always empty.
         w.site={};
-        result.proof=take(strict_pairs(p,w,true));
+        result.proof=take(strict_exterior(result,w,bad?std::span(bad->parts):std::span<unsigned char>{}));
+        if (bad) for (auto x:bad->vertices) if (x) fail(Status::Unsupported,"failed disks");
         w.site={};
         return result;
     });

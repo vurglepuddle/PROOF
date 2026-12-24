@@ -23,6 +23,8 @@ struct Contacts {
 // Optional shared-anchor and overlapping-domain extension of the convex gap test.
 // Use the same immutable input that produced p. Run before closure.
 Result<bool> source_seams(InputSet const &,Pieces const &,Contacts &,Work &);
+// Alternative partition of the same cover, before event insertion.
+Result<bool> regroup(Pieces const &,Cover const &,Contacts &,Work &);
 Result<Contacts> contacts(Pieces const &,Cover const &,Work &);
 }
 #endif

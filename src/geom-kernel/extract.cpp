@@ -306,7 +306,7 @@ void publish(Selection &q,Output const &o,PathfinderResult &out)
 }
 }
 
-PathfinderResult extract(Map const &a,Op op,PathfinderOptions const &o,Diagnostics &d,Work &w)
+PathfinderResult extract(Map const &a,Op op,PathfinderOptions const &o,Diagnostics &d,Work &w,bool backwards)
 {
     if (o.arcs_as_cubics && !a->e.arcs.empty()) fail(Status::Unsupported,"arc conversion needs sink certificate");
     PathfinderResult out;
@@ -321,27 +321,69 @@ PathfinderResult extract(Map const &a,Op op,PathfinderOptions const &o,Diagnosti
         parents(q,out,op<=Op::Exclude);
         if (op!=Op::Intersect) out.multi_component=false;
     }
-    d.stage="simplify";
-    bool attempt=o.simplify && op!=Op::Outline;
-    auto z=simplify(q,attempt);
-    if (z.splices || z.changed) {
-        try {
-            d.stage="delta";
-            if (z.error && up(d.perturbation+z.error)>5*a->p.eps)
-                fail(Status::Unsupported,"no simplification budget");
-            delta(q,z,d);
-        } catch (Failure const &f) {
-            if (f.status!=Status::Unsupported && f.status!=Status::NumericalFailure) throw;
-            d.predicate="retained subdivisions: "+f.detail;
-            z=simplify(q,false);
-        }
-    }
-    d.splices=z.splices;
-    d.simplification=z.error;
-    if (z.error) d.perturbation=up(d.perturbation+z.error);
-    if (d.perturbation>5*a->p.eps) fail(Status::Unsupported,"accumulated simplification");
+    // Pay for a complete, validated plain publication first. Even a
+    // limit reached on the last debit of a replacement cannot lose it.
     d.stage="output";
-    publish(q,z,out);
+    publish(q,simplify(q,false),out);
+    if (o.simplify && op!=Op::Outline && !out.shapes.empty()) {
+        Work::Window budget{w};
+        try {
+            auto blocked=storage<unsigned char>(a->e.parts.size(),w);
+            for (unsigned pass=1;pass<=3;++pass) {
+                d.cleanup_rounds=pass;
+                auto z=simplify(q,true,blocked);
+                if (z.proposals.empty()) break;
+                if (z.error && up(d.perturbation+z.error)>5*a->p.eps) break;
+                auto n=d.blocked;
+                bool ok=delta(q,z,d,blocked,backwards);
+                if (pass==1 && !ok) {
+                    d.first_check=budget.spent();
+                    budget.repeat_once();
+                }
+                if (!ok) {
+                    if (n==d.blocked) break;
+                    continue;
+                }
+                PathfinderResult proposal;
+                proposal.provenance=a;
+                proposal.grouped=out.grouped;
+                proposal.multi_component=out.multi_component;
+                for (auto &shape:out.shapes) {
+                    Shape x;
+                    x.paint_owner=shape.paint_owner;
+                    take(w.reserve(shape.covering.size(),sizeof(size_t)));
+                    x.covering=shape.covering;
+                    for (auto &contour:shape.contours) {
+                        Contour y;
+                        y.kind=contour.kind;
+                        y.parent=contour.parent;
+                        append(x.contours,std::move(y),w);
+                    }
+                    append(proposal.shapes,std::move(x),w);
+                }
+                // A successful check includes validation of its output
+                // and source spans. Even an exact splice with no strict
+                // work may need intervals for reversed source maps.
+                publish(q,z,proposal);
+                if (d.blocked) d.predicate="kept subdivisions at failed checks";
+                out=std::move(proposal);
+                d.splices=z.splices;
+                d.simplification=z.error;
+                if (z.error) d.perturbation=up(d.perturbation+z.error);
+                break;
+            }
+        } catch (Failure &f) {
+            if (f.status==Status::Cancelled) throw;
+            d.predicate=std::move(f.detail);
+        } catch (std::bad_alloc const &) {
+            // Retain the fully paid plain result.
+        } catch (std::length_error const &) {
+            // Likewise for container limits.
+        }
+        w.site={};
+        d.cleanup_intervals=budget.spent();
+        if (d.cleanup_rounds==1) d.first_check=d.cleanup_intervals;
+    }
     take(w.poll());
     return out;
 }

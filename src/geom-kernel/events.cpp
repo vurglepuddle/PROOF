@@ -93,7 +93,7 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
         if (conditional && !restore) {
             append(e.conditional,i,w);
             bool touch=s.contact==Contact::Touch;
-            for (int j=0;j<(touch?1:s.contact==Contact::TwoRoots?2:0);++j) {
+            for (int j=0;j<(touch || s.gap.decision==Gap::Decision::OneRoot?1:s.contact==Contact::TwoRoots?2:0);++j) {
                 auto g=s.gap.links[j];
                 link(touch?LinkKind::T:LinkKind::R,{a.segment,g.t},{b.segment,g.u},i,p.eps/(touch?2:16));
             }

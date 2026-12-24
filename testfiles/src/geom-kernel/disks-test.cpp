@@ -55,6 +55,31 @@ struct Scene {
     }
 };
 
+TEST(GKDisks, AllIntrudersAndCrossing)
+{
+    // Two parallel lines go through the origin disk without hitting
+    // the ray. The last two parts cross far from any disk.
+    Scene s;
+    s.add({0,0},{{4,0}});
+    double u=eps/256;
+    s.add({-2*u,-2},{{-2*u,2}});
+    s.add({-u,-1},{{-u,1}});
+    s.add({9,-2},{{9,2}});
+    s.add({8,0},{{10,0}});
+    for (bool backwards:{false,true}) {
+        Work w({},s.token);
+        StrictFaults bad;
+        bad.backwards=backwards;
+        auto proof=strict_map(s.e,s.v,s.b,eps,w,&bad);
+        ASSERT_FALSE(proof);
+        ASSERT_EQ(bad.parts.size(),5u);
+        ASSERT_FALSE(bad.vertices.empty());
+        EXPECT_TRUE(bad.vertices[0]);
+        EXPECT_FALSE(bad.parts[0]);
+        for (auto i:{1,2,3,4}) EXPECT_TRUE(bad.parts[i])<<i;
+    }
+}
+
 TEST(GKDisks, OppositeAndWrappedCluster)
 {
     Scene s;

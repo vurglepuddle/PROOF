@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "strict-pair.h"
+#include "disk-detail.h"
 #include "pair-detail.h"
 #include "checked.h"
 #include <bit>
@@ -132,14 +133,28 @@ bool separate(Pieces const &p,Piece const &a,Piece const &b,Terminal &r,Work &w)
 }
 }
 
-Result<StrictCover> strict_pairs(Pieces const &p,Work &w,bool compact)
+static Result<StrictCover> pairs(Pieces const &p,Work &w,bool compact,std::span<unsigned char> rejected,
+                                 std::span<Strand const> exits)
 {
     return checked([&] {
+        if (!rejected.empty() && rejected.size()!=p.segments.size()) fail(Status::InvalidInput,"pair mask size");
         StrictCover result{take(strict_index(p,w)),{}};
         // 8 times 2^-52 M2 = floor/512. No user epsilon enters a strict test.
         tile(p,result.index,result.leaves,take(numeric_floor(p.magnitude))/512,
-             separate,w,nullptr,false,compact?&result.separated:nullptr);
+             separate,w,nullptr,false,compact?&result.separated:nullptr,rejected,exits);
+        for (auto b:rejected) if (b) fail(Status::Unsupported,"failed strict pairs");
         return result;
     });
+}
+Result<StrictCover> strict_pairs(Pieces const &p,Work &w,bool compact)
+{
+    return pairs(p,w,compact,{},{});
+}
+
+Result<StrictCover> Detail::strict_exterior(StrictMap const &m,Work &w,std::span<unsigned char> rejected)
+{
+    // Diagnosis can continue after a failed disk. Never borrow those exits.
+    if (!rejected.empty()) return pairs(m.exterior,w,true,rejected,{});
+    return pairs(m.exterior,w,true,{},m.disks.strands);
 }
 } // namespace Proof::GK

@@ -26,12 +26,13 @@ struct Output {
     std::vector<Portion> portions;
     std::vector<size_t> ends; // original outgoing sides, one at each output end
     std::vector<Emitted> edges;
+    std::vector<size_t> proposals; // output ids, shared by both uses
     std::vector<ArcReadback> arcs;
     double error=0;
     size_t splices=0;
     bool changed=false;
 };
-Output simplify(Selection const &,bool);
-void delta(Selection const &,Output const &,Diagnostics &);
+Output simplify(Selection const &,bool,std::span<unsigned char const> blocked={});
+bool delta(Selection const &,Output const &,Diagnostics &,std::span<unsigned char> blocked={},bool backwards=false);
 }
 #endif

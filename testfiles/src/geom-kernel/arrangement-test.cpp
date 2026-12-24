@@ -244,4 +244,39 @@ TEST(GKFaces, CancellationAndProbeLimit)
     c.cancel();
     EXPECT_EQ(build_arrangement(in,{},{},c).result.status,Status::Cancelled);
 }
+
+TEST(GKMap, ShallowBarCut)
+{
+    // Seed 675 reduced to the two open commands at the bar.
+    Subpath a{{6.64453125,0},{{{1.3549454544463231,.98442549578280414}}},false};
+    Subpath b{{4,.52753906250000004},{{{-2,.52753906250000004}}},false};
+    InputSet in{{cut(a),cut(b)}};
+    CancelToken c;
+    Work w({},c);
+    auto p=make_pieces(in,0x1p-24,w);
+    ASSERT_TRUE(p);
+    auto cover=pair_cover(*p.value,w);
+    ASSERT_TRUE(cover);
+    auto bands=contacts(*p.value,*cover.value,w);
+    ASSERT_TRUE(bands);
+    auto strict=[&] {
+        Vertices v;
+        Bundles b;
+        Emission e;
+        StrictMap m;
+        Diagnostics d;
+        return construct(in,*p.value,*cover.value,*bands.value,v,b,e,m,d,w);
+    };
+    auto original=strict();
+    EXPECT_EQ(original.status,Status::Unsupported);
+    EXPECT_TRUE(original.detail.starts_with("D2 constant part"))<<original.detail;
+    auto joined=regroup(*p.value,*cover.value,*bands.value,w);
+    ASSERT_TRUE(joined && *joined.value);
+    auto regrouped=strict();
+    EXPECT_TRUE(regrouped)<<regrouped.detail;
+    Check check({cut(a),cut(b)},1);
+    ASSERT_TRUE(check.a);
+    EXPECT_EQ(check.v.primitives.size(),4u);
+    EXPECT_LE(check.d.perturbation,5*check.d.used_eps);
+}
 }

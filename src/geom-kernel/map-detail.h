@@ -27,7 +27,7 @@ public:
 };
 namespace Detail {
 Map build(std::shared_ptr<InputSet const>,Tolerances const &,Diagnostics &,Work &);
-PathfinderResult extract(Map const &,PathfinderOp,PathfinderOptions const &,Diagnostics &,Work &);
+PathfinderResult extract(Map const &,PathfinderOp,PathfinderOptions const &,Diagnostics &,Work &,bool backwards=false);
 }
 }
 #endif

@@ -4,11 +4,13 @@
 TEST(GKJudge, SharedSides) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
 TEST(GKJudge, Controls) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
 TEST(GKJudge, Sample) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
+TEST(GKJudge, Findings) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
 TEST(GKJudge, Seeds) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
 #else
 #include <clipper2/clipper.engine.h>
 #include "judge-sets.h"
 #include <algorithm>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -443,14 +445,9 @@ Paths split_at_t(Paths const &p,Index const &index)
 // the external engine to re-union the result being tested. The faces
 // share traces. Equal but co-directed segments remain visible. Connect
 // arbitrary Euler walks, then use the same fan resolution as elsewhere.
-Paths cancel(Paths const &faces)
+Paths walks(std::vector<Edge> e)
 {
     auto less=[](P a,P b){return a.x!=b.x?a.x<b.x:a.y<b.y;};
-    std::vector<Edge> e;
-    for (auto &r:faces) if (r.size()>1) {
-        P a=r.back();
-        for (auto b:r) {if (a!=b) e.push_back({a,b}); a=b;}
-    }
     auto key=[&](Edge x) {
         if (less(x.b,x.a)) std::swap(x.a,x.b);
         return std::array{x.a.x,x.a.y,x.b.x,x.b.y};
@@ -483,6 +480,16 @@ Paths cancel(Paths const &faces)
         }
     }
     return result;
+}
+
+Paths cancel(Paths const &faces)
+{
+    std::vector<Edge> e;
+    for (auto &r:faces) if (r.size()>1) {
+        P a=r.back();
+        for (auto b:r) {if (a!=b) e.push_back({a,b}); a=b;}
+    }
+    return walks(std::move(e));
 }
 
 constexpr PathfinderOp ops[]={PathfinderOp::Unite,PathfinderOp::Intersect,PathfinderOp::MinusFront,
@@ -603,6 +610,12 @@ Report compare(Trial &trial,Grid grid,std::string const &file)
         Index left(ref),right(res);
         auto l=f==g?ref:split_at_t(ref,left),r=f==g?res:split_at_t(res,right);
         auto nc=necks(l,width),nd=necks(r,width);
+        if (f==g && (nc || nd)) {
+            // Equal raw counts can each miss a different point contact
+            // (3173). A neck repair on just one side exposes the other.
+            l=split_at_t(ref,left); r=split_at_t(res,right);
+            nc=necks(l,width); nd=necks(r,width);
+        }
         if (nc || nd) check.neck+=std::string(names[j])+":"+std::to_string(nc)+"/"+std::to_string(nd)+",";
         if (f!=g || nc || nd) {
             // Do not glue long parallel sides into a retrace. A
@@ -693,11 +706,117 @@ Lines oracle(InputSet const &in,Grid grid,std::array<Real,5> &areas)
     return truth;
 }
 
-std::string second_judge(Trial const &trial)
+// Independent straight-sided reference. The generator supplies binary64
+// dyadics under one orientation-preserving map. Scale to integers exactly,
+// order the rational intersections on each edge, then classify the two
+// infinitesimal sides of each open atom with exact signed ray crossings.
+// Only the final area sum and conversion to the comparison grid use reals.
+Lines polygon_oracle(InputSet const &in,Grid grid,std::array<Real,5> &areas)
+{
+    using Int=boost::multiprecision::cpp_int;
+    struct Q {
+        Int x,y;
+        Q operator-(Q const &p) const {return {x-p.x,y-p.y};}
+        Q operator*(Int const &n) const {return {x*n,y*n};}
+    };
+    auto cross=[](Q const &a,Q const &b)->Int{return a.x*b.y-a.y*b.x;};
+    struct Frac {
+        Int n,d;
+        bool operator<(Frac const &b) const {return n*b.d<d*b.n;}
+        bool operator==(Frac const &b) const {return n*b.d==d*b.n;}
+    };
+    struct Line {Q a,b,v; int operand;};
+    std::vector<Line> lines;
+    auto &m=in.operands[0].to_kernel;
+    auto scale=[](double x) {
+        Int a(ldexp(x,80));
+        if (ldexp(a.convert_to<double>(),-80)!=x) throw std::runtime_error("reference coordinate");
+        return a;
+    };
+    auto q=[&](Point x){return Q{scale(x[0]),scale(x[1])};};
+    for (int j=0;j<2;++j) {
+        auto &o=in.operands[j];
+        for (int i=0;i<6;++i) EXPECT_EQ(m[i],o.to_kernel[i]);
+        for (auto &p:o.paths) {
+            auto a=q(p.start);
+            auto add=[&](Q b) {
+                if (a.x!=b.x || a.y!=b.y) lines.push_back({a,b,b-a,j});
+                a=b;
+            };
+            for (auto &c:p.commands) {EXPECT_EQ(c.controls.index(),0u);add(q(c.end));}
+            add(q(p.start));
+        }
+    }
+    auto sign=[](Int const &v,Int const &tie) {return v==0?tie.sign():v.sign();};
+    auto mask=[&](Line const &l,Frac t,int side) {
+        Q n{-side*l.v.y,side*l.v.x},pt=l.a*t.d-l.v*(-t.n);
+        int wind[2]{};
+        for (auto &e:lines) {
+            // y comparison first. Perturb by an infinitesimal normal only
+            // on equality. The test point is never an endpoint.
+            int a=sign(pt.y-e.a.y*t.d,n.y),b=sign(pt.y-e.b.y*t.d,n.y);
+            if ((a<0)==(b<0)) continue;
+            int c=sign(cross(e.v,pt-e.a*t.d),cross(e.v,n));
+            if (a>=0 && c>0) ++wind[e.operand];
+            if (a<0 && c<0) --wind[e.operand];
+        }
+        auto filled=[&](int j){return in.operands[j].rule==FillRule::EvenOdd?wind[j]%2!=0:wind[j]!=0;};
+        bool a=filled(0),b=filled(1);
+        return 17*(a||b)+2*(a&&b)+4*(a&&!b)+8*(a!=b);
+    };
+    Lines truth;
+    Real determinant=Real(m[0])*m[3]-Real(m[1])*m[2];
+    EXPECT_GT(determinant,0);
+    auto snap=[&](V p){return grid.snap({m[0]*p.x+m[2]*p.y+m[4],m[1]*p.x+m[3]*p.y+m[5]});};
+    for (auto &l:lines) {
+        std::vector<Frac> cuts{{0,1},{1,1}};
+        std::vector<std::pair<Frac,Frac>> seen;
+        for (auto &e:lines) {
+            auto d=cross(l.v,e.v),r=cross(e.a-l.a,l.v);
+            if (d!=0) {
+                auto t=cross(e.a-l.a,e.v);
+                if (d<0) {d=-d;t=-t;r=-r;}
+                if (0<=r && r<=d && 0<t && t<d) cuts.push_back({t,d});
+            } else if (r==0) {
+                auto at=[&](Q p) {
+                    Frac t=l.v.x==0?Frac{p.y-l.a.y,l.v.y}:Frac{p.x-l.a.x,l.v.x};
+                    if (t.d<0) {t.n=-t.n;t.d=-t.d;}
+                    if (0<t.n && t.n<t.d) cuts.push_back(t);
+                    return t;
+                };
+                auto a=at(e.a),b=at(e.b);
+                if (b<a) std::swap(a,b);
+                if (&e<&l) seen.emplace_back(a,b);
+            }
+        }
+        std::sort(cuts.begin(),cuts.end());
+        cuts.erase(std::unique(cuts.begin(),cuts.end()),cuts.end());
+        auto point=[&](Frac const &t) {
+            Q p=l.a*t.d-l.v*(-t.n);
+            auto f=0x1p-80L/t.d.convert_to<Real>();
+            return V{p.x.convert_to<Real>()*f,p.y.convert_to<Real>()*f};
+        };
+        for (size_t i=1;i<cuts.size();++i) {
+            auto &a=cuts[i-1],&b=cuts[i];
+            Frac t{a.n+b.n,a.d+b.d}; // strict interior by mediant
+            if (std::any_of(seen.begin(),seen.end(),[&](auto &v){return v.first<t && t<v.second;})) continue;
+            int left=mask(l,t,1),right=mask(l,t,-1);
+            auto u=point(a),v=point(b);
+            auto x=snap(u),y=snap(v);
+            for (int j=0;j<5;++j) if ((left^right)&(1<<j)) {
+                if (x!=y) truth[j].push_back((left&(1<<j))?Edge{x,y}:Edge{y,x});
+                areas[j]+=determinant*(u.x*v.y-u.y*v.x)*((left&(1<<j))?.5L:-.5L);
+            }
+        }
+    }
+    return truth;
+}
+
+std::string second_judge(Trial const &trial,bool polygon=false)
 {
     Grid grid;
     std::array<Real,5> expected{};
-    auto sides=oracle(trial.in,grid,expected);
+    auto sides=polygon?polygon_oracle(trial.in,grid,expected):oracle(trial.in,grid,expected);
     Paths inputs[2];
     for (int i=0;i<2;++i) {
         auto &o=trial.in.operands[i];
@@ -716,11 +835,18 @@ std::string second_judge(Trial const &trial)
         Index actual(result);
         Real width=(2.e-6L+trial.move[j])/grid.unit+sqrtl(2.L);
         std::ostringstream msg;
-        EXPECT_TRUE(truth.includes(actual,width,grid,msg))<<msg.str();
-        EXPECT_TRUE(actual.includes(truth,width,grid,msg))<<msg.str();
-        if (j==4) continue;
+        EXPECT_TRUE(truth.includes(actual,width,grid,msg))<<names[j]<<msg.str();
+        EXPECT_TRUE(actual.includes(truth,width,grid,msg))<<names[j]<<msg.str();
         using C=cl::ClipType;
-        Index ref(clip(inputs[0],inputs[1],std::array{C::Union,C::Intersection,C::Difference,C::Xor}[j]));
+        auto ref_result=[&]() {
+            auto &a=inputs[0],&b=inputs[1];
+            if (j!=4) return clip(a,b,std::array{C::Union,C::Intersection,C::Difference,C::Xor}[j]);
+            auto p=clip(a,b,C::Difference),q=clip(b,a,C::Difference),r=clip(a,b,C::Intersection);
+            p.insert(p.end(),q.begin(),q.end()); p.insert(p.end(),r.begin(),r.end());
+            return clip(p,{},C::Union);
+        };
+        auto external=ref_result();
+        Index ref(external);
         if (!truth.includes(ref,width,grid,msg) || !ref.includes(truth,width,grid,msg))
             failed+=std::string(names[j])+",";
     }
@@ -818,11 +944,84 @@ TEST(GKJudge, Controls)
     }
 }
 
-void judge(int seed,int variant)
+// Minimal path subsets from the fresh sweep (indices after swapping operands).
+struct Regression { int seed; char const *op; std::vector<int> keep; };
+std::vector<Regression> const findings{
+    {3173,"I",{0,2,3,7,13,16}}, // T and a subgrid neck, both sides normalize to five
+    {2550,"U",{5,8,21}},
+    {3057,"U",{14,17}},
+    {3311,"A-B",{4,21,23}},
+    {1115,"U",{1,9,16}},
+    {1185,"U",{1,9,16}},
+    {1395,"U",{1,9,16}},
+    {1434,"U",{4,10,16}},
+    {1504,"U",{1,8,10}},
+    {1510,"U",{13,15,23,28}},
+    {1605,"I",{3,9,16}},
+    {1714,"U",{1,9,16}},
+    {1745,"U",{1,9,16}},
+    {1994,"U",{1,9,16}},
+    {2030,"U",{3,9}},
+    {2064,"U",{4,12,16}},
+    {2554,"U",{1,9,16}},
+    {2694,"I",{5,11,16}},
+    {2795,"U",{1,9,16}},
+    {2834,"U",{1,9,16}},
+    {2865,"U",{5,12,16}},
+    {3101,"X",{8,10,16,18}},
+    {3135,"A-B",{2,8,14}},
+    {3175,"A-B",{2,3,12,18,19}},
+    {3191,"D",{0,14,16,28}},
+    {3224,"U",{3,12}},
+    {3386,"D",{4,6,11,34}},
+    {3427,"U",{10,13,17,21,24}},
+    {3455,"U",{6,14}},
+};
+
+InputSet subset(Regression const &r)
+{
+    int s=r.seed;
+    auto t=drawing(s,s>=3000?(s-3000)%9:(s/10+s%10)%9,s>=3000);
+    int i=0;
+    for (auto &o:t.operands)
+        std::erase_if(o.paths,[&](auto const &){return !std::binary_search(r.keep.begin(),r.keep.end(),i++);});
+    return t;
+}
+TEST(GKJudge, Findings)
+{
+    for (auto &r:findings) {
+        SCOPED_TRACE(r.seed);
+        for(bool reduced:{false,true}) {
+            int s=r.seed;
+            Trial z{};
+            z.in=reduced?subset(r):drawing(s,s>=3000?(s-3000)%9:(s/10+s%10)%9,s>=3000);
+            auto reason=z.solve();
+            ASSERT_TRUE(reason.empty())<<reason;
+            std::string f;
+            if(auto dir=std::getenv("GK_JUDGE_PICTURES"))
+                f=std::string(dir)+"/"+(reduced?"mini-":"full-")+std::to_string(r.seed)+".svg";
+            auto a=compare(z,{},f);
+            auto bad=second_judge(z,s>=3000 || s%10==0);
+            if (s==3173) {
+                EXPECT_TRUE(a.problem.empty())<<a.problem;
+                std::array<Real,5> areas{};
+                auto truth=polygon_oracle(z.in,{},areas);
+                auto correct=Counts{reduced?5:13,0};
+                EXPECT_EQ(count(walks(truth[1]),0),correct);
+                EXPECT_NE(a.metrics.str().find(reduced?"5,0/5,0;":"13,0/13,0;"),std::string::npos);
+                continue;
+            }
+            EXPECT_TRUE(a.problem.starts_with(std::string(r.op)+" "))<<a.problem;
+            EXPECT_NE(bad.find(std::string(r.op)+","),std::string::npos)<<a.problem;
+        }
+    }
+}
+
+void judge(int seed,int variant,bool piles=false)
 {
     auto start=std::chrono::steady_clock::now();
     Trial trial{};
-    trial.in=drawing(seed,variant);
+    trial.in=drawing(seed,variant,piles);
     auto name=std::to_string(seed)+"-"+variants[variant];
     std::string file;
     if (auto dir=std::getenv("GK_JUDGE_PICTURES")) {
@@ -860,7 +1059,7 @@ void judge(int seed,int variant)
     }
     // Even a lucky alignment cannot settle a prescribed subgrid
     // gap. Record the changed answer at a second phase explicitly.
-    if (box=="agree" && seed%10==9) {
+    if (box=="agree" && !piles && seed%10==9) {
         for (Real phase:{.25L,-.25L,.48L,-.48L}) {
             auto other=compare(trial,{0x1p-20L,phase},{});
             if (!other.problem.empty()) {
@@ -871,13 +1070,14 @@ void judge(int seed,int variant)
         }
     }
     if (box=="unsure" && seed==345) reason+=" cell-reference fault="+second_judge(trial);
-    if (box=="disagree" && known(seed)) {
-        auto bad=second_judge(trial);
+    bool retained=seed!=3173 && std::any_of(findings.begin(),findings.end(),[&](auto &r){ return r.seed==seed; });
+    if (box=="disagree") {
+        auto bad=second_judge(trial,piles || seed%10==0);
         EXPECT_NE(bad.find(first.problem.substr(0,first.problem.find(' '))+","),std::string::npos);
-        reason+=" cell-reference fault="+bad;
+        reason+=" external boundary differs from independent answer="+bad;
     }
     std::ostringstream line;
-    line<<"judge "<<seed<<" "<<kinds[seed%10]<<" "<<variants[variant]<<" "<<box
+    line<<"judge "<<seed<<" "<<kinds[piles?0:seed%10]<<" "<<variants[variant]<<" "<<box
         <<" paths="<<trial.in.operands[0].paths.size()+trial.in.operands[1].paths.size()
         <<" digest="<<std::hex<<trial.hash<<std::dec<<" bytes="<<trial.bytes
         <<" seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
@@ -891,21 +1091,33 @@ void judge(int seed,int variant)
     line<<" neck="<<first.neck<<" drops="<<trial.drops.str()<<" reason="<<reason;
     std::cout<<line.str()<<std::endl;
     if (known(seed)) EXPECT_EQ(box,"disagree")<<line.str();
-    else EXPECT_NE(box,"disagree")<<line.str();
+    else if (!retained) EXPECT_NE(box,"disagree")<<line.str();
 }
 void run(int seed) {judge(seed,(seed/10+seed%10)%9);}
 TEST(GKJudge, Sample)
 {
     for (int i:{0,11,22,33,44,55,66,77,88,99}) run(i);
+    // No skipped operation is a pass on the former refusal controls.
+    for (int seed:{120,190,370,675,861,952,973,1671,1893,2463,2513,2743,2951}) {
+        SCOPED_TRACE(seed);
+        Trial z{};
+        z.in=drawing(seed,(seed/10+seed%10)%9);
+        auto why=z.solve();
+        EXPECT_TRUE(why.empty())<<why;
+    }
 }
 TEST(GKJudge, Seeds)
 {
-    auto env=std::getenv("GK_SEEDS");
+    auto piles=std::getenv("GK_PILES");
+    auto env=piles?piles:std::getenv("GK_SEEDS");
     if (!env) GTEST_SKIP()<<"Set GK_SEEDS=first,last (inclusive)";
     int a=-1,b=-1;
     ASSERT_EQ(std::sscanf(env,"%d,%d",&a,&b),2);
-    ASSERT_TRUE(0<=a && a<=b && b<1000);
-    for (int i=a;i<=b;++i) run(i);
+    ASSERT_TRUE(a<=b && a>=(piles?3000:0)); // any other seeds are fresh drawings
+    for (int i=a;i<=b;++i) {
+        if (piles) judge(i,(i-3000)%9,true);
+        else run(i);
+    }
 }
 }
 }

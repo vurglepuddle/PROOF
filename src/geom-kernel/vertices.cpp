@@ -71,8 +71,10 @@ struct Classes {
                 g[a].diameter=std::max(g[a].diameter,apart(i,j));
                 if (g[a].diameter>2*p.eps) {
                     auto d=take(norm(cut(i).box-cut(j).box));
+                    auto &s=p.segments[cut(i).at.segment].source;
                     located(w,p,cut(j),{Status::Unsupported,std::format(
-                        "degenerate cluster (distance [{}, {}] eps)",down(d.lo/p.eps),up(d.hi/p.eps))});
+                        "degenerate cluster (distance [{}, {}] eps) — too many edges meet too closely to separate safely, "
+                        "with operand {}, path {}, command {}",down(d.lo/p.eps),up(d.hi/p.eps),s.operand,s.path,s.segment)});
                 }
             }
         }

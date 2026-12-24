@@ -29,6 +29,9 @@ struct Diagnostics {
     double conversion = 0, dash = 0, writing = 0, remaining = 0; // page micrometres
     uint32_t doublings = 0, retries = 0, refits = 0;
     double simplification = 0;
+    // Optional anchor removal only. Always <= twice its first pass.
+    uint64_t cleanup_intervals=0, first_check=0, blocked=0;
+    unsigned cleanup_rounds=0, repartitions=0;
     uint64_t unprobed_edges = 0, splices = 0, revalidated = 0;
     uint64_t compared = 0, skipped = 0, unresolved = 0;
     Counts work;

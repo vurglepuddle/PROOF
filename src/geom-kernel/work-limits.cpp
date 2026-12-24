@@ -26,7 +26,7 @@ Result<bool> Work::charge(Cost kind, uint64_t n)
         case Cost::Pair:      return add(used.pairs, limits.pairs, "pair tests");
         case Cost::Edge:      return add(used.edges, limits.edges, "edges");
         case Cost::Candidate: return add(used.candidates, limits.candidates, "candidate visits");
-        case Cost::Interval:  return add(used.intervals, limits.intervals, "interval iterations");
+        case Cost::Interval:  return add(used.intervals, interval_end, "interval iterations");
         case Cost::Root:      return add(used.roots, limits.roots, "root work");
         case Cost::Cut:       return add(used.cuts, limits.cuts, "propagated cuts");
         case Cost::Map:       return add(used.maps, limits.maps, "maps");

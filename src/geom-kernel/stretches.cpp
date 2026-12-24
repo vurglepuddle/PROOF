@@ -72,6 +72,57 @@ void classify(Pieces const &p,Stretch &s,Work &w)
 }
 
 namespace {
+// Special case of the ordered graph proof for an interior, shallow
+// line crossing. Keep the complete Near tiling (no Cross exit and
+// no change to kappa). Unlike arbitrary curves the difference of
+// two straight graphs is affine. A strictly signed determinant and
+// one enclosed interior zero prove the only root and both orders on
+// their common domain. Revoke to the original bands on failed replay.
+bool straight_root(Pieces const &p,Traversal a,Traversal b,Gap &g,Work &w)
+{
+    auto &s=p.segments[a.segment],&t=p.segments[b.segment];
+    if (s.arc || t.arc || s.degree!=1 || t.degree!=1) return false;
+    auto l=s.controls[0],r=s.controls[1],u=t.controls[0],v=t.controls[1];
+    bool reverse=b.to<b.from;
+    if (reverse) std::swap(u,v);
+    auto x=r-l,y=v-u;
+    auto det=cross(x,y);
+    if (!det.finite() || det.contains(0)) return false;
+    auto ta=divide(cross(u-l,y),det),tb=divide(cross(u-l,x),det);
+    if (!ta || !tb) return false;
+    auto ta0=*ta.value,tb0=reverse?Interval(1)-*tb.value:*tb.value;
+    if (!(a.from<ta0.lo && ta0.hi<a.to && b.domain().lo<tb0.lo && tb0.hi<b.domain().hi))
+        return false;
+    // An axis-aligned projection has exact unit length. Demand
+    // coverage *beyond* both matched ranges from both segments.
+    for (int i=0;i<2;++i) {
+        Point d{i?0.:1.,i?1.:0.};
+        if (dot(x,vector_box(d)).negative()) d=-d;
+        auto axis=vector_box(d);
+        if (!dot(x,axis).positive() || !dot(y,axis).positive()) continue;
+        auto lo=std::max(dot(l,axis).hi,dot(u,axis).hi);
+        auto hi=std::min(dot(r,axis).lo,dot(v,axis).lo);
+        Interval span=Interval::empty();
+        for (auto &m:{a,b}) for (auto z:{m.from,m.to})
+            span=hull(span,dot(take(evaluate(p,m.segment,z,w)),axis));
+        if (!(lo<span.lo && span.hi<hi)) continue;
+        double m=std::midpoint(ta0.lo,ta0.hi),n=std::midpoint(tb0.lo,tb0.hi);
+        auto q=take(evaluate(p,a.segment,m,w)),z=take(evaluate(p,b.segment,n,w));
+        auto residual=take(norm(q-z)).hi;
+        auto root=dot(l+x*ta0,axis);
+        if (!(root.lo>span.lo && root.hi<span.hi && root.width()<=p.eps/16 && residual<=p.eps/16 &&
+              (take(norm(x))*Interval(ta0.width())).hi<=p.eps/16 &&
+              (take(norm(y))*Interval(tb0.width())).hi<=p.eps/16)) continue;
+        g.decision=Gap::Decision::OneRoot;
+        g.axis=d;
+        g.domain=Interval(std::midpoint(lo,span.lo),std::midpoint(hi,span.hi));
+        g.side=det.positive()?1:-1;
+        g.links[0]={m,n,residual,root};
+        return true;
+    }
+    return false;
+}
+
 // A shared bitwise anchor under the same affine gives g=0 exactly.
 // Test each one-sided derivative independently. Nearly circular arcs
 // need not be exact quarters after translation in binary64.
@@ -188,6 +239,14 @@ Result<bool> source_seams(InputSet const &in,Pieces const &p,Contacts &c,Work &w
                 b.from=back?std::max(y.from,b.from):std::min(y.from,b.from);
                 b.to=back?std::min(y.to,b.to):std::max(y.to,b.to);
             }
+            Gap linear;
+            if (long_band && straight_root(p,a,b,linear,w)) {
+                for (size_t h=i;h<j;++h) {
+                    v[h].contact=Contact::Crossing;
+                    v[h].gap=linear;
+                }
+                continue;
+            }
             if (!ok || !long_band || !p.segments[a.segment].arc || !p.segments[b.segment].arc) continue;
             Stretch proof=v[i];
             if (j!=i+1) {
@@ -208,6 +267,87 @@ Result<bool> source_seams(InputSet const &in,Pieces const &p,Contacts &c,Work &w
             }
         }
         return true;
+    });
+}
+
+// Overlapping matches can impose several incompatible parameter
+// pairings near a shallow crossing. Replace a whole connected run
+// only after re-proving the locator on EVERY inherited product.
+// A common half-length cone covers both full parameter hulls. The
+// new matched ranges contain all old ones. For each old box at
+// least one start and one end are still covered (or exceeded).
+// Thus t,u in that box cannot both precede or both follow the new
+// match. If either is inside, use its new partner. If on opposite
+// tails use the intervening end. Projection costs at most eps/2
+// plus the new tube, hence <= 3 eps in length, just as in §2.2.
+// Keep the leaf indices for replay. No weld follows from this proof.
+Result<bool> regroup(Pieces const &p,Cover const &cover,Contacts &c,Work &w)
+{
+    return checked([&] {
+        auto &v=c.stretches;
+        auto group=[&](size_t first,size_t end)->std::optional<Stretch> {
+            auto begin=v[first].begin,stop=v[end-1].end;
+            auto &t=cover.leaves[c.near[begin]];
+            auto m=std::get<Match>(t.witness);
+            auto box=t.box;
+            auto grow=[](Range &a,Range b) {
+                a.a=std::min(a.a,b.a); a.b=std::max(a.b,b.b);
+            };
+            for (size_t j=begin;j<stop;++j) {
+                step<Cost::Candidate>(w);
+                auto &l=cover.leaves[c.near[j]];
+                auto &z=std::get<Match>(l.witness);
+                if (z.reverse!=m.reverse || z.ambiguous || m.a.segment!=z.a.segment ||
+                    m.b.segment!=z.b.segment)
+                    return {};
+                grow(m.a,z.a); grow(m.b,z.b);
+                grow(box.first,l.box.first); grow(box.second,l.box.second);
+            }
+            auto match=spanning_match(p,box.first,box.second,m.a,m.b,m.reverse,w);
+            if (!match) return {};
+            Stretch s{};
+            s.begin=begin; s.end=stop;
+            s.map=take(correspondence(*match,w));
+            classify(p,s,w);
+            return s;
+        };
+        size_t n=0;
+        for (size_t i=0,j;i<v.size();i=j) {
+            poll(w);
+            auto &s=v[i];
+            auto a=s.map->a,b=s.map->b;
+            bool reverse=b.to<b.from;
+            auto x=a.domain();
+            auto gap=[&](Interval h,Traversal q) {
+                auto r=q.domain();
+                auto distance=[&](double l,double r) {
+                    return take(norm(take(evaluate(p,q.segment,l,w))-take(evaluate(p,q.segment,r,w)))).lo;
+                };
+                if (r.lo>h.hi) return distance(h.hi,r.lo);
+                if (r.hi<h.lo) return distance(r.hi,h.lo);
+                return 0.;
+            };
+            j=i+1;
+            if (a.segment!=b.segment && s.gap.decision==Gap::Decision::Bundle && !s.ambiguous)
+                for (;j<v.size();++j) {
+                    poll(w);
+                    auto &q=v[j];
+                    auto &m=*q.map;
+                    if (q.gap.decision!=Gap::Decision::Bundle || q.ambiguous ||
+                        m.a.segment!=a.segment || m.b.segment!=b.segment ||
+                        (m.b.to<m.b.from)!=reverse) break;
+                    if (gap(x,m.a)>p.eps/8) break;
+                    x=hull(x,m.a.domain());
+                }
+            if (j>i+1) if (auto r=group(i,j)) {
+                v[n++]=std::move(*r);
+                continue;
+            }
+            for (size_t h=i;h<j;++h,++n) if (n!=h) v[n]=std::move(v[h]);
+        }
+        bool changed=n!=v.size();
+        v.resize(n);
+        return changed;
     });
 }
 

@@ -390,6 +390,41 @@ bool terminal(Pieces const &p,Piece const &a,Piece const &b,Terminal &r,Work &w)
 }
 }
 
+std::optional<Match> Detail::spanning_match(Pieces const &p,Range box_a,Range box_b,Range a,Range b,
+                                           bool rev,Work &w)
+{
+    // Reprove the half-length projection over both full box hulls.
+    // The two paired ranges need a fresh uniform tube on one traversal.
+    auto x=restrict_piece(p,box_a,w),y=restrict_piece(p,box_b,w);
+    for (auto status:{x.status,y.status}) if (status!=Status::Ok && status!=Status::Unsupported)
+        throw Failure{status,"contact envelope restriction"};
+    if (!x || !y) return {};
+    auto d=common_axis(*x.value,*y.value,rev,Projection::HalfLength);
+    if (!d) return {};
+    auto u=take(restrict_piece(p,a,w)),v=take(restrict_piece(p,b,w));
+    auto &ea=p.segments[a.segment].arc,&eb=p.segments[b.segment].arc;
+    if (ea && eb) {
+        auto tau=arc_tube(frame(*ea,a,false),frame(*eb,b,rev),ea->circular && eb->circular,p.eps);
+        if (tau<=p.eps) return Match{a,b,rev,false,Pairing::Angle,*d,tau};
+    } else if (!ea && !eb) {
+        auto tau=paired_controls(u.bounds,v.bounds,rev);
+        if (tau<=p.eps) return Match{a,b,rev,false,Pairing::Affine,*d,tau};
+    }
+    // In particular for mixed arc/polynomial pairs: the linear
+    // interpolant of the difference stays inside the endpoint ball.
+    // Bound its remainder by sup |difference''| / 8 in normalized
+    // progress. Squaring the parameter rates also covers reversal.
+    auto acc=u.second*square(Interval(a.b)-Interval(a.a))
+            -v.second*square(Interval(b.b)-Interval(b.a));
+    auto end=std::max(take(norm(endpoint(u,false)-endpoint(v,rev))).hi,
+                      take(norm(endpoint(u,true)-endpoint(v,!rev))).hi);
+    auto error=Interval(end)+take(norm(acc))*Interval(.125);
+    if (error.hi<=p.eps) return Match{a,b,rev,false,Pairing::Affine,*d,error.hi};
+    auto tube=projection_tube(u,v,rev,*d);
+    if (tube && *tube<=p.eps) return Match{a,b,rev,false,Pairing::Projection,*d,*tube};
+    return {};
+}
+
 Result<Cover> pair_cover(Pieces const &p,Work &w,bool replay)
 {
     return checked([&] {
