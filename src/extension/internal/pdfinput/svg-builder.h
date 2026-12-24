@@ -127,6 +127,7 @@ public:
 
     // Path adding
     bool shouldMergePath(bool is_fill, const std::string &path);
+    int _last_path_mode = 0; // Remember the first operation without tagging ordinary paths.
     bool mergePath(GfxState *state, bool is_fill, const std::string &path, bool even_odd = false);
     void addPath(GfxState *state, bool fill, bool stroke, bool even_odd=false);
     void addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr);

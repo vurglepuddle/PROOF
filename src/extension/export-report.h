@@ -25,9 +25,10 @@ struct ExportReport {
     std::vector<Finding> findings;
     bool written = false;
 
-    void add(std::string object, std::string reason, Severity severity)
+    void add(std::string object, std::string reason, Severity severity, bool group_in_log = false)
     {
         auto &group = _groups[{severity, reason}];
+        group.group_in_log |= group_in_log;
         if (!group.objects.insert(object).second) return;
         if (group.first.size() < 3) group.first.push_back(object);
         findings.push_back({std::move(object), std::move(reason), severity});
@@ -46,8 +47,15 @@ struct ExportReport {
         std::string text;
         for (auto const &f : findings) {
             std::string who = f.object;
-            if (!full) {
-                auto const &group = _groups.at({f.severity, f.reason});
+            auto const &group = _groups.at({f.severity, f.reason});
+            if (full && group.group_in_log) {
+                // Resource warnings are once per resource, even in the log.
+                // Keep the full object list and the individual findings.
+                if (who != group.first.front()) continue;
+                for (auto const &other : group.objects) {
+                    if (other != f.object) who += ", " + other;
+                }
+            } else if (!full) {
                 auto const count = group.objects.size();
                 if (who != group.first.front()) continue;
                 if (count > 1) {
@@ -70,6 +78,7 @@ struct ExportReport {
     }
 private:
     struct Group {
+        bool group_in_log = false;
         std::set<std::string> objects;
         std::vector<std::string> first;
     };

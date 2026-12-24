@@ -12,6 +12,9 @@ namespace capypdf::proof {
 bool set_pdf17(CapyPDF_DocumentProperties *properties);
 // Attach original ICC bytes to a raw builder; PdfDocument deduplicates by profile content.
 void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view profile);
+std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear);
+void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile);
+void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description);
 
 class DocumentProperties : public capypdf::DocumentProperties
 {

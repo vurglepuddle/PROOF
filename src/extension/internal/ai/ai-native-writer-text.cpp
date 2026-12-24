@@ -1088,7 +1088,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // Fill and stroke. Illustrator strokes characters over their fill.
         auto const fill = type_paint(st->fill, st, st->fill_opacity.value / double(SP_SCALE24_MAX), own, by_ink);
         // Illustrator 29.2.1 stores these character features separately from paint.
-        auto const over = Inkscape::Ink::PaintResolver::overprint(*owner);
+        auto const over = Inkscape::Ink::PaintResolver::instance_overprint(*owner);
         if (!over.unknown.empty()) own.insert("invalid overprint on type");
         if (over.fill) f[59] = "true";
         if (over.stroke) f[60] = "true";

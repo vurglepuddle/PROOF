@@ -90,6 +90,41 @@ MULTIPLY = 'style="mix-blend-mode:multiply"'
 
 def scenes():
     """(id, what it tests, definitions, drawing, points). A point is (x, y, inks, tolerance[, text box])."""
+    press = (Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc').as_uri()
+    tagged = '#000000 icc-color(Press, 0, 0, 0, 1)'
+    yield ('P01', 'assigned press, black type and overprinted yellow',
+           f'<color-profile name="Press" xlink:href="{press}"/>',
+           rect(0, 0, 360, 216, cmyk(20, 60, 0, 0)) + rect(10, 10, 70, 80, tagged)
+           + rect(100, 10, 70, 80, Y) + rect(200, 10, 90, 80, '#ffff00 icc-color(Press, 0, 0, 1, 0)', OVER)
+           + text(15, 180, 64, 'HHH', tagged) + text(185, 180, 64, 'HHH', tagged, OVER),
+           [(340, 50, dict(Cyan=20, Magenta=60), .5), (40, 50, dict(Black=100), .5),
+            (130, 50, dict(Yellow=100), .5), (240, 50, dict(Cyan=20, Magenta=60, Yellow=100), .5),
+            (60, 158, dict(Black=100), .5, (15, 135, 155, 179)),
+            (210, 158, dict(Cyan=20, Magenta=60, Black=100), .5, (185, 135, 325, 179))])
+    data = io.BytesIO()
+    Image.new('CMYK', (12, 12), (0, 0, 0, 255)).save(data, 'TIFF')
+    link = 'data:image/tiff;base64,' + base64.b64encode(data.getvalue()).decode()
+    tile = '<pattern id="tile" patternUnits="userSpaceOnUse" width="20" height="20">'
+    ramp = f'<linearGradient id="black"><stop stop-color="{K}"/><stop offset=".6" stop-color="{K}"/>'
+    yield ('P02', 'press K100 as flat, gradient, stroke, type, picture and pattern',
+           f'<color-profile name="Press" xlink:href="{press}"/>' + tile + rect(0, 0, 20, 20, K) + '</pattern>'
+           + ramp + f'<stop offset="1" stop-color="{Y}"/></linearGradient>',
+           rect(10, 10, 95, 80, K) + rect(120, 10, 95, 80, 'url(#black)')
+           + rect(240, 20, 90, 60, 'none', f'stroke="{K}" stroke-width="12"')
+           + text(14, 175, 56, 'HH', K)
+           + f'<image x="120" y="110" width="80" height="80" xlink:href="{link}"/>'
+           + rect(240, 110, 90, 80, 'url(#tile)'),
+           [(x, y, dict(Black=100), .5) for x, y in [(50, 50), (130, 50), (240, 50), (160, 150), (270, 150)]]
+           + [(30, 150, dict(Black=100), .5, (15, 135, 100, 175))])
+    yield ('P03', 'press K100 behind a mask, isolated and at half opacity',
+           f'<color-profile name="Press" xlink:href="{press}"/>'
+           '<mask id="window" maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="216">'
+           + rect(0, 0, 120, 216, WHITE) + rect(65, 60, 35, 90, K) + '</mask>',
+           rect(10, 20, 100, 170, tagged, 'mask="url(#window)"')
+           + '<g style="isolation:isolate">' + rect(130, 20, 100, 170, tagged) + '</g>'
+           + rect(250, 20, 100, 170, tagged, 'fill-opacity=".5"'),
+           [(35, 100, dict(Black=100), .5), (80, 100, {}, .5),
+            (180, 100, dict(Black=100), .5), (300, 100, dict(Black=50), .5)])
     yield ('D01', 'a spot alone', '', rect(36, 36, 180, 144, ink('Gold')),
            [(100, 108, dict(Gold=100), 2), (300, 108, {}, 2)])
     yield ('D04', 'a spot at 50% opacity over cyan', '',
@@ -248,7 +283,10 @@ def main():
             return log
 
         svg, target = folder / 'page.svg', folder / ('page.' + kind)
-        svg.write_text(document(defs, body), encoding='utf-8')
+        source = document(defs, body)
+        if number in ('P01', 'P02', 'P03'):
+            source = source.replace('proof:color-mode="CMYK"', 'proof:color-mode="CMYK" proof:color-profile="Press"')
+        svg.write_text(source, encoding='utf-8')
         extra = ['--export-extension=org.inkscape.output.ai.native'] if kind == 'ai' else []
         log = run(args.inkscape.resolve(), svg, f'--export-filename={target}', *extra)
         run(args.gs.resolve(), '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep', '-r96',

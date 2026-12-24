@@ -2,6 +2,7 @@
 #ifndef INKSCAPE_COLORS_INK_TABLE_H
 #define INKSCAPE_COLORS_INK_TABLE_H
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,13 @@ inline constexpr InkId Cyan = 0, Magenta = 1, Yellow = 2, Black = 3, FirstSpot =
 
 // An ICC file, never an lcms handle or a reference to a mutable document space.
 using ProfileRef = std::shared_ptr<std::vector<unsigned char> const>;
+
+// CMYK only. Equal names, ICC header IDs and lcms re-encodings are not
+// evidence that two profile files describe the same press.
+inline bool press_numbers(ProfileRef const &assigned, std::span<unsigned char const> profile)
+{
+    return profile.empty() || (assigned && std::ranges::equal(*assigned, profile));
+}
 enum class SourceSpace {
     DeviceGray, DeviceRGB, DeviceCMYK, IccGray, IccRGB, IccCMYK, Lab,
     Separation, DeviceN, All, None

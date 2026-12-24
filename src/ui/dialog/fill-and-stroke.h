@@ -82,6 +82,7 @@ private:
     void _addOverprint(bool stroke);
     PrintSelection _printSelection();
     void _refreshOverprint();
+    friend class PaintTabPictures;
     Gtk::CheckButton *_overprint[2]{};
     Gtk::Label *_warnings[2]{};
     sigc::scoped_connection _cursor_moved;

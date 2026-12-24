@@ -164,8 +164,8 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     // item_to_transparency_group does. Hidden native objects remain editable.
     if (item->isHidden()) return;
     // Mask, marker and pattern definitions can enter outside the page tree.
-    if (is<SPShape>(item) && !_doc._path_inks.contains(item) && item->getAttribute("proof:overprint")) {
-        auto flags = Ink::PaintResolver::overprint(*item);
+    if (is<SPShape>(item) && !_doc._path_inks.contains(item) && (item->cloned || item->getAttribute("proof:overprint"))) {
+        auto flags = Ink::PaintResolver::instance_overprint(*item);
         if (flags.fill || flags.stroke || !flags.unknown.empty()) {
             _doc.report.add(get_id(item), _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);
         }

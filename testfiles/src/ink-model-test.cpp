@@ -8,6 +8,7 @@
 #include "document.h"
 #include "document-undo.h"
 #include "object/sp-text.h"
+#include "object/sp-use.h"
 #include "ui/dialog/overprint-controls.h"
 #include "text-editing.h"
 #include "object/sp-object.h"
@@ -326,7 +327,11 @@ TEST_F(InkModelTest, AssignedProfileDoesNotEraseSourceOrTag)
     EXPECT_EQ(flat.source, SourceSpace::DeviceCMYK);
     EXPECT_EQ(flat.process[0], .2);
     auto const &tagged = std::get<InkColour>(child.stroke.value);
-    EXPECT_EQ(tagged.source, SourceSpace::IccCMYK);
+    EXPECT_EQ(tagged.source, SourceSpace::DeviceCMYK);
+    auto other = *tagged.profile;
+    EXPECT_TRUE(press_numbers(s->context.colour.assigned, other));
+    other.back() ^= 1;
+    EXPECT_FALSE(press_numbers(s->context.colour.assigned, other));
     EXPECT_EQ(tagged.profile, s->context.colour.assigned);
     EXPECT_EQ(tagged.process, flat.process);
     auto const &rgb = std::get<InkColour>(item(*s, "rgb").fill.value);
@@ -388,7 +393,7 @@ TEST_F(InkModelTest, MixedPaintOneUndoAndWhite)
     PrintSelection both{{get("a"), get("b")}, {}};
     EXPECT_TRUE(overprint_control(both, false).mixed);
     EXPECT_FALSE(overprint_control(both, true).enabled);
-    EXPECT_FALSE(overprint_control({{get("group")}, {}}, false).enabled);
+    EXPECT_TRUE(overprint_control({{get("group")}, {}}, false).enabled);
     ASSERT_TRUE(set_overprint(both, false, true));
     auto state = overprint_control(both, false);
     EXPECT_TRUE(state.active && !state.mixed);
@@ -401,8 +406,67 @@ TEST_F(InkModelTest, MixedPaintOneUndoAndWhite)
     auto warning = overprint_control(both, false).warning;
     EXPECT_EQ(warning.find("disappear"), std::string::npos);
     EXPECT_NE(warning.find("mode 0"), std::string::npos);
-    EXPECT_NE(overprint_control({{get("rgb")}, {}}, false).warning.find("direct device"), std::string::npos);
+    EXPECT_NE(overprint_control({{get("rgb")}, {}}, false).warning.find("RGB"), std::string::npos);
     EXPECT_NE(overprint_control({{get("faded")}, {}}, false).warning.find("group"), std::string::npos);
+}
+
+TEST_F(InkModelTest, NestedGroupAndCloneEditsAreLocalAndUndoTogether)
+{
+    load(R"svg(<g id="source" fill="device-cmyk(1 0 0 0)" stroke="device-cmyk(0 1 0 0)">
+        <rect id="first" width="4" height="4" proof:overprint="stroke"/>
+        <rect id="second" width="4" height="4"/></g>
+        <g id="group"><g><rect id="own" width="4" height="4" fill="device-cmyk(0 1 0 0)" proof:overprint="fill"/>
+        <use id="copy" xlink:href="#source"/><use id="single" xlink:href="#second"/></g>
+        <image width="2" height="2"/></g>)svg");
+    doc->getReprRoot()->setAttribute("proof:color-mode", "CMYK");
+    doc->ensureUpToDate();
+    DocumentUndo::done(doc.get(), RC_("Undo", "Set up"), "");
+    auto select = [&](char const *id) { return PrintSelection{{cast<SPItem>(doc->getObjectById(id))}, {}}; };
+    auto group = select("group");
+    ASSERT_TRUE(overprint_control(group, false).mixed);
+    ASSERT_TRUE(set_overprint(group, false, true));
+    EXPECT_FALSE(overprint_control(group, false).mixed);
+    EXPECT_TRUE(overprint_control(select("copy"), true).mixed);
+    EXPECT_TRUE(overprint_control(select("single"), false).active);
+    EXPECT_FALSE(overprint_control(select("source"), false).active);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(overprint_control(group, false).mixed);
+    EXPECT_FALSE(overprint_control(select("copy"), false).active);
+    EXPECT_FALSE(overprint_control(select("single"), false).active);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_TRUE(overprint_control(select("copy"), false).active);
+    ASSERT_TRUE(set_overprint(group, true, true));
+    EXPECT_FALSE(overprint_control(group, true).mixed);
+    EXPECT_TRUE(overprint_control(select("source"), true).mixed);
+}
+
+TEST_F(InkModelTest, CloneTickRespectsIndividualPaintAndMode)
+{
+    load(R"svg(<g id="source" fill="device-cmyk(1 0 0 0)" stroke="device-cmyk(0 1 0 0)">
+        <rect width="4" height="4" proof:overprint-mode="0"/>
+        <rect width="4" height="4" proof:overprint="stroke" proof:overprint-mode="0"/>
+        <rect width="4" height="4" fill="none"/></g>
+        <use id="copy" xlink:href="#source"/>)svg");
+    auto copy = cast<SPUse>(doc->getObjectById("copy"));
+    ASSERT_TRUE(set_overprint({{copy}, {}}, false, true));
+    std::vector<Overprint> flags;
+    for (auto const &child : copy->child->children) flags.push_back(PaintResolver::instance_overprint(child));
+    ASSERT_EQ(flags.size(), 3u);
+    EXPECT_TRUE(flags[0].fill);
+    EXPECT_EQ(flags[0].mode.value_or(1), 1u);
+    EXPECT_TRUE(flags[1].fill && flags[1].stroke);
+    EXPECT_EQ(flags[1].mode, 0u);
+    EXPECT_FALSE(flags[2].fill);
+}
+
+TEST_F(InkModelTest, FirstTickAfterAnOrdinaryImportUsesModeOne)
+{
+    load(R"svg(<rect id="ordinary" fill="device-cmyk(0 0 0 0)" proof:overprint-mode="0"/>)svg");
+    auto item = cast<SPItem>(doc->getObjectById("ordinary"));
+    ASSERT_TRUE(set_overprint({{item}, {}}, false, true));
+    EXPECT_EQ(PaintResolver::overprint(*item).mode.value_or(1), 1u);
+    ASSERT_TRUE(set_overprint({{item}, {}}, false, false));
+    EXPECT_FALSE(PaintResolver::overprint(*item).mode);
 }
 
 TEST_F(InkModelTest, SelectedCharactersKeepOtherFlagAndSurviveUndo)

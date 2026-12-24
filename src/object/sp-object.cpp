@@ -1205,7 +1205,8 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
     }
     // Selection and Undo must refresh the two print controls, even though
     // these attributes do not change the normal RGB display.
-    if (!std::strcmp(key, "proof:overprint") || !std::strcmp(key, "proof:overprint-mode")) {
+    if (!std::strcmp(key, "proof:overprint") || !std::strcmp(key, "proof:overprint-mode") ||
+        !std::strcmp(key, "proof:overprint-fill") || !std::strcmp(key, "proof:overprint-stroke")) {
         requestModified(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
     // PROOF: redraw the transform box when its angle changes, also on undo and redo.

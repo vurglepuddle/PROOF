@@ -42,6 +42,7 @@
 #include "ui/widget/recolor-art-manager.h"
 #include "ui/widget/stroke-style.h"
 #include "ui/widget/selection-paint.h"
+#include <gtkmm/cssprovider.h>
 
 
 namespace Inkscape::UI::Dialog {
@@ -119,6 +120,29 @@ void FillAndStroke::_addOverprint(bool stroke)
     auto note = Gtk::make_managed<Gtk::Label>();
     _overprint[stroke] = button;
     _warnings[stroke] = note;
+    static auto const print_style = [] {
+        auto css = Gtk::CssProvider::create();
+        css->load_from_string(R"css(
+            .proof-overprint, .proof-overprint-note { font-size: 16px; }
+            .proof-overprint check {
+                min-width: 20px; min-height: 20px;
+                border: 2px solid currentColor; border-radius: 0;
+                color: inherit; background: transparent; box-shadow: none;
+            }
+            .proof-overprint check:checked, .proof-overprint check:indeterminate {
+                color: black; background: #00ffff; border-color: #006666;
+            }
+            .proof-overprint:focus-visible {
+                outline: 2px solid currentColor; outline-offset: -1px;
+            }
+            .proof-overprint-note { font-weight: 600; }
+        )css");
+        gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css->gobj()),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+        return css;
+    }();
+    button->add_css_class("proof-overprint");
+    note->add_css_class("proof-overprint-note");
     button->set_sensitive(false);
     button->set_margin_top(6);
     button->set_size_request(-1, 32);
@@ -139,7 +163,7 @@ void FillAndStroke::_addOverprint(bool stroke)
 
 void FillAndStroke::_refreshOverprint()
 {
-    auto const selection = _printSelection();
+    auto selection = _printSelection();
     bool const previous = _ignore_updates;
     _ignore_updates = true;
     for (bool stroke : {false, true}) {
@@ -384,7 +408,7 @@ void FillAndStroke::_onSwitchPage(Gtk::Widget * page, guint pagenum)
         }
     }
 
-    if (page->is_visible()) {
+    if (getDesktop() && page->is_visible()) {
         bool update = false;
         if (npage == 0 && changed_fill) {
             update = true;

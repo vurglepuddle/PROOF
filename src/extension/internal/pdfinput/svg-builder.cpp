@@ -833,7 +833,8 @@ static void set_overprint(Inkscape::XML::Node *node, GfxState *state, bool fill,
 {
     bool const f = fill && state->getFillOverprint();
     bool const s = stroke && state->getStrokeOverprint();
-    if (f || s) node->setAttribute("proof:overprint", f && s ? "fill stroke" : f ? "fill" : "stroke");
+    if (!f && !s) return;
+    node->setAttribute("proof:overprint", f && s ? "fill stroke" : f ? "fill" : "stroke");
     // PDF defaults to mode zero. A missing mode in a PROOF object means one.
     node->setAttribute("proof:overprint-mode", state->getOverprintMode() ? "1" : "0");
 }
@@ -848,9 +849,10 @@ bool SvgBuilder::mergePath(GfxState *state, bool is_fill, const std::string &pat
 {
     if (shouldMergePath(is_fill, path)) {
         auto prev = _container->lastChild();
-        auto mode = prev->attribute("proof:overprint-mode");
-        if (!mode || *mode != (state->getOverprintMode() ? '1' : '0')) return false;
-        if (is_fill ? state->getFillOverprint() : state->getStrokeOverprint()) {
+        bool const over = is_fill ? state->getFillOverprint() : state->getStrokeOverprint();
+        if ((over || prev->attribute("proof:overprint")) && _last_path_mode != state->getOverprintMode()) return false;
+        if (over) {
+            prev->setAttribute("proof:overprint-mode", state->getOverprintMode() ? "1" : "0");
             prev->setAttribute("proof:overprint", prev->attribute("proof:overprint") ? "fill stroke" :
                                                  is_fill ? "fill" : "stroke");
         }
@@ -891,6 +893,7 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
     Inkscape::XML::Node *path = _addToContainer("svg:path");
     path->setAttribute("d", pathtext);
     set_overprint(path, state, fill, stroke);
+    _last_path_mode = state->getOverprintMode();
     g_free(pathtext);
 
     // Set style

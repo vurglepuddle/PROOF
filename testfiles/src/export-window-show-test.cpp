@@ -2,7 +2,13 @@
 #include "config.h"
 #include <gtest/gtest.h>
 #include "ui/dialog/export-window/window.h"
+#include "ui/dialog/fill-and-stroke.h"
+#include "object/sp-item.h"
 #include "document.h"
+#include "desktop.h"
+#include "selection.h"
+#include "io/resource.h"
+#include "util/scope_exit.h"
 #include "extension/init.h"
 #include "extension/output.h"
 #include "inkscape.h"
@@ -12,6 +18,23 @@
 #include <glibmm/main.h>
 #include <gtkmm/init.h>
 #include <gtkmm/adjustment.h>
+
+namespace Inkscape::UI::Dialog {
+
+static void setup_pictures()
+{
+    static bool const ready = [] {
+        if (!Application::exists()) Application::create(false);
+        gtk_init();
+        Gtk::init_gtkmm_internals();
+        UI::Widget::register_all();
+        Extension::init();
+        return true;
+    }();
+    (void)ready;
+}
+
+} // namespace Inkscape::UI::Dialog
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
@@ -215,11 +238,7 @@ public:
 TEST(ExportWindowPictures, BothThemesAndWidths)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP() << "Set PROOF_SHOW_WINDOWS=1 to take pictures";
-    if (!Application::exists()) Application::create(false);
-    gtk_init();
-    Gtk::init_gtkmm_internals();
-    UI::Widget::register_all();
-    Extension::init();
+    setup_pictures();
     auto temp = g_dir_make_tmp("proof-export-pictures-XXXXXX", nullptr);
     ASSERT_TRUE(temp);
     std::string folder(temp);
@@ -261,3 +280,108 @@ TEST(ExportWindowPictures, BothThemesAndWidths)
 }
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning
+
+namespace Inkscape::UI::Dialog {
+
+// Drive the real selection and notebook without sending any input.
+class PaintTabPictures {
+public:
+    void capture(std::string const &folder, bool dark, SPDesktop &desktop)
+    {
+        g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita",
+#if GTK_CHECK_VERSION(4, 20, 0)
+                     "gtk-interface-color-scheme", dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT, nullptr);
+#else
+                     "gtk-application-prefer-dark-theme", dark, nullptr);
+#endif
+        Gtk::Window window;
+        FillAndStroke panel;
+        panel.setDesktop(&desktop);
+        window.set_title("Fill and Stroke");
+        window.set_child(panel);
+        window.set_default_size(390, 650);
+        window.present();
+        auto save = [&](bool stroke, char const *name, char const *id) {
+            panel._notebook.set_current_page(stroke ? 1 : 0);
+            if (id) desktop.getSelection()->set(desktop.getDocument()->getObjectById(id));
+            else desktop.getSelection()->clear();
+            auto context = Glib::MainContext::get_default();
+            for (int i = 0; i < 30; ++i) {
+                for (int n = 0; n < 30 && context->iteration(false); ++n) {}
+                g_usleep(7000);
+            }
+            auto root = GTK_WIDGET(window.gobj());
+            int w = gtk_widget_get_width(root);
+            int h = gtk_widget_get_height(root);
+            auto check = panel._overprint[stroke];
+            auto note = panel._warnings[stroke];
+            EXPECT_TRUE(check->get_mapped());
+            EXPECT_EQ(check->get_active(), std::string_view(name) == "normal" || std::string_view(name) == "warning");
+            EXPECT_EQ(check->get_inconsistent(), std::string_view(name) == "mixed");
+            EXPECT_EQ(check->get_sensitive(), std::string_view(name) != "disabled");
+            EXPECT_EQ(note->get_mapped(), std::string_view(name) == "warning");
+            if (note->get_mapped()) {
+                auto layout = gtk_label_get_layout(note->gobj());
+                ASSERT_TRUE(layout);
+                EXPECT_FALSE(pango_layout_is_ellipsized(layout));
+            }
+            for (auto child : {GTK_WIDGET(check->gobj()), GTK_WIDGET(note->gobj())}) {
+                if (!gtk_widget_get_mapped(child)) continue;
+                graphene_rect_t box;
+                ASSERT_TRUE(gtk_widget_compute_bounds(child, root, &box));
+                EXPECT_LE(box.origin.x + box.size.width, w);
+                EXPECT_LE(box.origin.y + box.size.height, h);
+            }
+            auto paintable = gtk_widget_paintable_new(root);
+            auto shot = gtk_snapshot_new();
+            gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(shot), w, h);
+            g_object_unref(paintable);
+            auto node = gtk_snapshot_free_to_node(shot);
+            ASSERT_TRUE(node);
+            graphene_rect_t bounds;
+            graphene_rect_init(&bounds, 0, 0, w, h);
+            auto texture = gsk_renderer_render_texture(gtk_native_get_renderer(GTK_NATIVE(root)), node, &bounds);
+            gsk_render_node_unref(node);
+            auto prefix = std::string(dark ? "dark-" : "light-") + (stroke ? "stroke-" : "fill-");
+            auto path = Glib::build_filename(folder, prefix + name + ".png");
+            EXPECT_TRUE(gdk_texture_save_to_png(texture, path.c_str()));
+            g_object_unref(texture);
+        };
+        for (bool stroke : {false, true}) {
+            save(stroke, "normal", "on");
+            save(stroke, "mixed", "pair");
+            save(stroke, "disabled", nullptr);
+            save(stroke, "warning", "rgb");
+        }
+        window.unset_child();
+        window.close();
+    }
+};
+
+TEST(PaintTabPictures, OverprintBothThemes)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+        <g id="pair" fill="device-cmyk(0 0 0 1)" stroke="device-cmyk(0 1 0 0)">
+          <rect id="on" width="10" height="10" proof:overprint="fill stroke"/>
+          <rect width="12" height="12"/>
+        </g>
+        <rect id="rgb" fill="red" stroke="red" width="10" height="10" proof:overprint="fill stroke"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto temp = g_dir_make_tmp("proof-paint-pictures-XXXXXX", nullptr);
+    ASSERT_TRUE(temp);
+    g_print("Paint pictures in %s\n", temp);
+    for (bool dark : {false, true}) PaintTabPictures().capture(temp, dark, desktop);
+    g_free(temp);
+}
+
+} // namespace Inkscape::UI::Dialog

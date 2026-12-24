@@ -118,6 +118,7 @@ public:
     Paint fill(SPStyle const &, SPObject const &);
     Paint stroke(SPStyle const &, SPObject const &);
     static Overprint overprint(SPObject const &owner);
+    static Overprint instance_overprint(SPObject const &owner);
 private:
     struct State;
     std::unique_ptr<State> _state;

@@ -59,6 +59,7 @@ void ExportWindow::update_plan()
     auto input = _tiles.input(_each.get_active(), only, _selected);
     std::vector<Row> rows;
     for (auto const &recipe : _formats.recipes()) rows.push_back(recipe.row);
+    _sizes.set_text(Glib::ustring::compose(_("Sizes and formats (%1)"), rows.size()));
     _plan = plan_files(input, rows, one_x_dpi(*_doc), directory(), _name.get_text());
     _count.set_text(Glib::ustring::compose(_("%1 of %2 ticked"), _tiles.count(), _tiles.tiles().size()));
     _formats.describe(_plan, _mode);

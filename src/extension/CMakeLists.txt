@@ -198,8 +198,9 @@ if(WITH_CAPYPDF)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/internal/pdfoutput/build-document.cpp"
             TARGET_DIRECTORY inkscape_base APPEND PROPERTY
             COMPILE_DEFINITIONS PROOF_CAPYPDF_RAW_PROFILE)
-        # A spot ink's plate with the document's ICC CMYK as its alternate (capypdf-compat.cmake).
+        # ICC alternates and shading dictionaries for foreign CMYK (capypdf-compat.cmake).
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/internal/pdfoutput/build-styles.cpp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/internal/pdfoutput/build-patterns.cpp"
             TARGET_DIRECTORY inkscape_base APPEND PROPERTY
             COMPILE_DEFINITIONS PROOF_CAPYPDF_ICC_SEPARATION)
     endif()

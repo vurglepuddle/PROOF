@@ -6,10 +6,12 @@
 #endif
 
 #include <algorithm>
+#include <set>
 #include <glibmm/i18n.h>
 #include "document-undo.h"
 #include "extension/internal/pdfoutput/overprint.h"
 #include "object/sp-flowtext.h"
+#include "object/sp-item-group.h"
 #include "object/sp-shape.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
@@ -40,35 +42,26 @@ std::vector<Target> targets(PrintSelection const &selection, bool stroke)
         auto style = owner->style;
         if (!style || (stroke ? style->stroke.isNone() : style->fill.isNone())) return false;
         if (stroke && style->stroke_width.computed <= 0 && !style->stroke_extensions.hairline) return false;
-        auto flags = PaintResolver::overprint(*owner);
-        if (is<SPUse>(item)) {
-            for (auto use = cast<SPUse>(owner->parent); use; use = cast<SPUse>(use->parent)) {
-                auto copy = PaintResolver::overprint(*use);
-                if (use->getAttribute("proof:overprint")) {
-                    flags.fill = copy.fill;
-                    flags.stroke = copy.stroke;
-                }
-                if (copy.mode) flags.mode = copy.mode;
-            }
-        }
+        auto flags = PaintResolver::instance_overprint(*owner);
         out.push_back({item, owner, flags});
         return true;
     };
-    for (auto item : selection.items) {
+    std::set<SPItem *> seen;
+    auto visit = [&](auto const &self, SPItem *item, SPUse *copy) -> void {
+        if (!item || !seen.insert(item).second) return;
+        auto dest = copy ? copy : item;
         if (is<SPShape>(item)) {
-            add(item, item);
-        } else if (is<SPUse>(item)) {
-            auto child = item;
-            while (auto use = cast<SPUse>(child)) child = use->child;
-            if (!is<SPShape>(child)) return {};
-            add(item, child);
+            add(dest, item);
+        } else if (auto use = cast<SPUse>(item)) {
+            // A shadow child shares XML with the source. Only edit the outer use.
+            self(self, use->child, copy ? copy : use);
         } else if (is<SPText>(item) || is<SPFlowtext>(item)) {
             if (!selection.range) {
                 auto collect = [&](auto &self, SPObject *parent) -> void {
                     bool added = false;
                     for (auto &child : parent->children) {
                         if (is<SPString>(&child)) {
-                            if (!added) add(item, parent);
+                            if (!added) add(dest, parent);
                             added = true;
                         } else {
                             self(self, &child);
@@ -76,7 +69,7 @@ std::vector<Target> targets(PrintSelection const &selection, bool stroke)
                     }
                 };
                 collect(collect, item);
-                continue;
+                return;
             }
             auto const layout = te_get_layout(item);
             auto [first, last] = *selection.range;
@@ -101,19 +94,24 @@ std::vector<Target> targets(PrintSelection const &selection, bool stroke)
                 }
                 if (eligible) ++out.back().length;
             }
-        } else {
-            return {}; // no group-level overprint in the PDF model
+        } else if (is<SPGroup>(item)) {
+            for (auto &child : item->children) {
+                if (auto next = cast<SPItem>(&child)) self(self, next, copy);
+            }
         }
-    }
+    };
+    for (auto item : selection.items) visit(visit, item, nullptr);
     return out;
 }
 
-void apply(Target const &target, char const *pair)
+void apply(Target const &target, char const *pair, bool reset_mode)
 {
     auto str = target.part;
     if (!str || (!str->getPrev() && !str->getNext() && target.length == str->string.size())) {
         auto dest = is<SPUse>(target.item) ? target.item : target.owner;
         dest->getRepr()->setAttribute("proof:overprint", pair);
+        if (reset_mode) dest->getRepr()->setAttribute("proof:overprint-mode", "1");
+        if (!target.flags.fill && !target.flags.stroke) dest->getRepr()->removeAttribute("proof:overprint-mode");
         return;
     }
 
@@ -131,6 +129,7 @@ void apply(Target const &target, char const *pair)
     }
     auto span = xml->createElement(is<SPFlowtext>(target.item) ? "svg:flowSpan" : "svg:tspan");
     span->setAttribute("proof:overprint", pair);
+    if (reset_mode) span->setAttribute("proof:overprint-mode", "1");
     // SPString has already collapsed the source. Do not collapse it a
     // second time now that the selected spaces are at a span's edges.
     auto word = value.substr(target.start, target.length);
@@ -157,19 +156,14 @@ PrintControl overprint_control(PrintSelection const &selection, bool stroke)
 #endif
     bool white = false;
     bool private_mode = false;
-    bool private_copy = false;
     for (auto const &t : targets(selection, stroke)) {
         bool on = stroke ? t.flags.stroke : t.flags.fill;
         if (state.enabled && on != state.active) state.mixed = true;
         state.enabled = true;
         state.active |= on;
-        if (!t.flags.unknown.empty()) state.warning = _("Invalid overprint flags or mode. Overprint was left off in the PDF.");
+        if (!t.flags.unknown.empty()) state.warning = _("Won't overprint. Reset the overprint setting.");
         if (!on) continue;
         private_mode |= t.flags.mode == 0u;
-        if (is<SPUse>(t.item)) {
-            auto source = PaintResolver::overprint(*t.owner);
-            private_copy |= source.fill != t.flags.fill || source.stroke != t.flags.stroke;
-        }
 #ifdef WITH_CAPYPDF
         if (!resolver) resolver.emplace(*t.item->document);
         bool blocked = false;
@@ -179,7 +173,7 @@ PrintControl overprint_control(PrintSelection const &selection, bool stroke)
         auto mode = t.flags.mode.value_or(1);
         auto paint = PDF::qualify_overprint(*resolver, *t.owner, *t.owner->style, stroke, mode, blocked);
         if (auto why = std::get_if<Ink::UnknownPaint>(&paint)) {
-            if (state.warning.empty()) state.warning = std::string(_("PDF will leave overprint off. ")) + why->reason;
+            if (state.warning.empty()) state.warning = std::string(_("Won't overprint. ")) + why->reason;
         } else {
             auto &colour = std::get<Ink::InkColour>(paint);
             white |= mode == 1 && colour.source == Ink::SourceSpace::DeviceCMYK &&
@@ -194,20 +188,29 @@ PrintControl overprint_control(PrintSelection const &selection, bool stroke)
         state.warning += message;
     };
     if (white) note(_("Overprinting process white will disappear."));
-    if (private_mode) note(_("Private Illustrator records keep the flags only, without mode 0."));
-    if (private_copy) note(_("Private Illustrator records keep the original's overprint flags."));
+    if (private_mode) note(_("Illustrator cannot keep mode 0. Check the PDF plates."));
     return state;
 }
 
 bool set_overprint(PrintSelection const &selection, bool stroke, bool active)
 {
     bool changed = false;
+    std::set<SPUse *> copies;
     for (auto &t : targets(selection, stroke)) {
         auto &flag = stroke ? t.flags.stroke : t.flags.fill;
         if (flag == active && t.flags.unknown.empty()) continue;
+        bool const reset_mode = !t.flags.fill && !t.flags.stroke && t.flags.mode == 0u;
+        if (auto copy = cast<SPUse>(t.item)) {
+            if (!copies.insert(copy).second) continue;
+            copy->getRepr()->setAttribute(stroke ? "proof:overprint-stroke" : "proof:overprint-fill",
+                                          active ? "true" : "false");
+            if (reset_mode) copy->getRepr()->setAttribute("proof:overprint-mode", "1");
+            changed = true;
+            continue;
+        }
         flag = active;
         apply(t, t.flags.fill ? (t.flags.stroke ? "fill stroke" : "fill") :
-                               (t.flags.stroke ? "stroke" : "none"));
+                               (t.flags.stroke ? "stroke" : "none"), reset_mode);
         changed = true;
     }
     if (!changed) return false;

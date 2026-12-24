@@ -469,3 +469,101 @@ proof_capypdf_overlay(imagefileops.cpp
             return RasterImage(std::move(image));
         }
         if(palette_size == 2) {]==])
+
+# Preserve the compressed codestream. A press JPEG loses only the PDF ICC override.
+proof_capypdf_overlay(capi.cpp
+    [==[struct _capyPDF_RasterImage {
+    RasterImage ri;
+};]==]
+    [==[struct _capyPDF_RasterImage {
+    RasterImage ri;
+};
+namespace capypdf::proof {
+std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear) {
+    auto *jpg = std::get_if<jpg_image>(&image->ri);
+    auto *raw = std::get_if<RawPixelImage>(&image->ri);
+    if((jpg && jpg->cs != CAPY_DEVICE_CS_CMYK) || (raw && raw->md.cs != CAPY_IMAGE_CS_CMYK)) return {};
+    auto &bytes = jpg ? jpg->icc_profile : raw->icc_profile;
+    if(clear) bytes.clear();
+    if(bytes.empty()) return {};
+    return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+}
+}]==])
+
+# Shadings still encode four CMYK components. Allow an ICC reference for those
+# components, scoped to the actual shading rather than the next generator call.
+proof_capypdf_overlay(capi.cpp
+    [==[struct _capyPDF_Shading {
+    PdfShading sh;
+};]==]
+    [==[struct _capyPDF_Shading {
+    PdfShading sh;
+    std::optional<CapyPDF_IccColorSpaceId> profile{};
+};
+namespace capypdf::proof {
+void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile) {
+    shading->profile = profile;
+}
+}]==])
+proof_capypdf_overlay(capi.cpp "g->add_shading(shade->sh)" "g->add_shading(shade->sh, shade->profile)")
+set(icc_arg "std::optional<CapyPDF_IccColorSpaceId> profile")
+proof_capypdf_overlay(generator.hpp
+    "add_shading(const PdfShading &shade) { return pdoc.add_shading(shade); }"
+    "add_shading(const PdfShading &shade, ${icc_arg}) { return pdoc.add_shading(shade, profile); }")
+proof_capypdf_overlay(document.hpp "add_shading(PdfShading sh);" "add_shading(PdfShading sh, ${icc_arg});")
+proof_capypdf_overlay(document.cpp "add_shading(PdfShading sh) {" "add_shading(PdfShading sh, ${icc_arg}) {")
+proof_capypdf_overlay(document.cpp "serialize_shading(sh));" "serialize_shading(sh, profile));")
+foreach(type PdfShading ShadingType2 ShadingType3 ShadingType6)
+    foreach(file document.hpp document.cpp)
+        proof_capypdf_overlay(${file} "serialize_shading(const ${type} &shade)"
+                                    "serialize_shading(const ${type} &shade, ${icc_arg})")
+    endforeach()
+endforeach()
+foreach(n 2 3 6)
+    proof_capypdf_overlay(document.cpp "serialize_shading(*sh${n});" "serialize_shading(*sh${n}, profile);")
+    set(prefix "    const int shadingtype = ${n};")
+    if(n EQUAL 6)
+        string(APPEND prefix "\n    ERC(serialized, serialize_shade6(shade));")
+    endif()
+    string(APPEND prefix [==[
+
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/ShadingType", shadingtype);]==])
+    proof_capypdf_overlay(document.cpp
+        "${prefix}\n    fmt.add_token_pair(\"/ColorSpace\", colorspace_names.at((int)shade.colorspace));"
+        "${prefix}\n    fmt.add_token(\"/ColorSpace\");\n    if(profile) fmt.add_object_ref(get(*profile).object_num);\n    else fmt.add_token(colorspace_names.at((int)shade.colorspace));")
+endforeach()
+
+# An ordinary print intent is catalog metadata. Do not change the generator's
+# colour converter, device profiles, PDF version or conformance subtype.
+proof_capypdf_overlay(generator.hpp
+    [==[        return pdoc.add_icc_profile(bytes, num_channels);
+    }]==]
+    [==[        return pdoc.add_icc_profile(bytes, num_channels);
+    }
+    void set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description) {
+        pdoc.set_press_intent(id, description);
+    }]==])
+proof_capypdf_overlay(document.hpp
+    "    rvoe<CapyPDF_IccColorSpaceId> load_icc_file(const char *fname);"
+    [==[    rvoe<CapyPDF_IccColorSpaceId> load_icc_file(const char *fname);
+    void set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description);]==])
+proof_capypdf_overlay(document.cpp
+    "void PdfDocument::create_output_intent() {"
+    [==[void PdfDocument::set_press_intent(CapyPDF_IccColorSpaceId id, const u8string &description) {
+    ObjectFormatter fmt;
+    fmt.begin_dict();
+    fmt.add_token_pair("/Type", "/OutputIntent");
+    fmt.add_token_pair("/S", "/GTS_PDFX");
+    // The document stores no registry key. A profile description is not one.
+    fmt.add_token_pair("/OutputConditionIdentifier", "(Custom)");
+    fmt.add_token_pair("/OutputCondition", utf8_to_pdfutf16be(description));
+    fmt.add_token_pair("/Info", utf8_to_pdfutf16be(description));
+    fmt.add_token("/DestOutputProfile");
+    fmt.add_object_ref(get(id).stream_num);
+    fmt.end_dict();
+    output_intent_object = add_object(FullPDFObject{fmt.steal(), {}});
+}
+
+void PdfDocument::create_output_intent() {]==])

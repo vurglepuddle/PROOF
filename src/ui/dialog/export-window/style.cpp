@@ -41,6 +41,7 @@ constexpr char css[] = R"css(
 .proof-export .tab { padding: 0 15px; min-height: 42px; }
 .proof-export .primary { min-height: 46px; min-width: 172px; }
 .proof-export .format-row { padding: 10px; }
+.proof-export .format-row entry { padding: 0 4px; }
 .proof-export .export-files { border: 1px solid; }
 .proof-export .file-line { min-height: 32px; padding: 0 8px; }
 .proof-export .tile-grid, .proof-export .tile-grid child,
@@ -56,6 +57,11 @@ constexpr char css[] = R"css(
 }
 .proof-export.dark, .proof-export.dark .format-row { background: #2b2b2b; color: #f4f4f4; }
 .proof-export.dark .controls { background: #353535; }
+.proof-export.dark scrollbar, .proof-export.dark scrollbar trough {
+    background: #202020; border-color: #505050;
+}
+.proof-export.dark scrollbar slider { background: #aaa; border-color: #202020; }
+.proof-export.dark scrollbar slider:hover { background: #ddd; }
 .proof-export.dark headerbar, .proof-export.dark .export-footer, .proof-export.dark .export-files,
 .proof-export.dark entry, .proof-export.dark spinbutton, .proof-export.dark combobox button {
     color: #f4f4f4; background: #1c1c1c; border-color: #999999;

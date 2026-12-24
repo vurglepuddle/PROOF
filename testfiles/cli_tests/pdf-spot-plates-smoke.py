@@ -4,7 +4,7 @@ A CMYK document in a press profile with inks defined in CMYK, Lab and RGB, each 
 and at a tint: fills, a stroke, type, a translucent group, a pattern tile and an opacity mask
 whose art is in an ink. PDF export must give every ink one /Separation named as the ink and
 paint each object with it at its tint. Its alternate is the ink as the document prints colour:
-the document's CMYK in its own ICC profile (a CMYK ink's numbers times the tint, a Lab or RGB
+the document's own DeviceCMYK numbers (a CMYK ink's numbers times the tint, a Lab or RGB
 ink converted), by a calculator function, so it draws as the document's process colour does.
 Ghostscript must find each ink on its own plate and none of it on the process plates. A mask
 still draws its luminosity, Registration stays /All, non-ASCII names remain plates. In an RGB document a CMYK ink keeps its numbers (DeviceCMYK) and the others are RGB.
@@ -273,10 +273,10 @@ def main():
 
     orange, violet, green = (found.get(n) for n in ('PROOF Plate Orange', 'PROOF Plate Violet', 'PROOF Plate Green'))
     near = lambda a, b, tol=1e-6: len(a) == len(b) and all(abs(x - y) <= tol for x, y in zip(a, b))
-    check("a CMYK ink: the document's ICC CMYK, the tint times its CMYK", orange and orange['alternate'] == '/ICCBased4'
+    check("a CMYK ink: press numbers, the tint times its CMYK", orange and orange['alternate'] == '/DeviceCMYK'
           and near(function_at(orange, 0.3), (0, 0.18, 0.3, 0)) and near(function_at(orange, 0), (0, 0, 0, 0)))
     for label, entry in (('a Lab ink', violet), ('an RGB ink', green)):
-        check(f"{label}: the document's ICC CMYK, paper at 0 and ink at 1", entry and entry['alternate'] == '/ICCBased4'
+        check(f"{label}: press numbers, paper at 0 and ink at 1", entry and entry['alternate'] == '/DeviceCMYK'
               and near(function_at(entry, 0), (0, 0, 0, 0), 2e-3) and sum(function_at(entry, 1)) > 0.5,
               entry and [round(v, 3) for v in function_at(entry, 1)])
     check('a converted ink grows smoothly with its tint', violet and all(

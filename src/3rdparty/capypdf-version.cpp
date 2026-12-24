@@ -4,6 +4,13 @@
 #include <generator.hpp>
 
 namespace capypdf::proof {
+void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description)
+{
+    auto label = internal::u8string::from_view(description);
+    if (!label) throw capypdf::PdfException(capy_error_message((CapyPDF_EC)label.error()));
+    static_cast<internal::PdfGen *>(generator)->set_press_intent(id, label.value());
+}
+
 bool set_pdf17(CapyPDF_DocumentProperties *properties)
 {
     if (!properties) return false;

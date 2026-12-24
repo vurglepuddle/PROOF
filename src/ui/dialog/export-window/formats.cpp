@@ -99,8 +99,9 @@ public:
         _settings.set_tooltip_text(_("Format settings"));
         _top.append(_suffix);
         _suffix.set_hexpand(true);
-        _suffix.set_width_chars(4);
-        _suffix.set_max_width_chars(5);
+        // Reserve the full label even alongside the permanent scrollbar.
+        _suffix.set_width_chars(6);
+        _suffix.set_max_width_chars(6);
         _suffix.set_enable_undo();
         _suffix.set_placeholder_text(_("Suffix"));
         _top.append(remove);
@@ -290,7 +291,8 @@ ExportFormatRows::ExportFormatRows()
         _header.append(*label);
     }
     append(_scroll);
-    _scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    _scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::ALWAYS);
+    _scroll.set_overlay_scrolling(false);
     _scroll.set_min_content_height(316);
     _scroll.set_vexpand(true);
     _scroll.set_child(_list);

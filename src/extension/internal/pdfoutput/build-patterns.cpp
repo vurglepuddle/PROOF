@@ -11,6 +11,9 @@
  */
 
 #include "build-patterns.h"
+#ifdef PROOF_CAPYPDF_ICC_SEPARATION
+#include "3rdparty/capypdf-version.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -36,6 +39,20 @@ using Geom::X;
 using Geom::Y;
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
+
+template <typename Shading>
+struct ProfiledShading : Shading {
+    using Shading::Shading;
+    void set_profile(std::optional<CapyPDF_IccColorSpaceId> profile)
+    {
+        if (!profile) return;
+#ifdef PROOF_CAPYPDF_ICC_SEPARATION
+        capypdf::proof::set_shading_profile(*this, *profile);
+#else
+        throw std::runtime_error("Cannot keep the shading's CMYK profile.");
+#endif
+    }
+};
 
 // Shared with the diagnostic pass: retain the existing mixed-model selection exactly.
 static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector const &vector, SPDocument *document)
@@ -93,9 +110,9 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
             _("Gradient %1 was converted to process colour. These inks lost their plates: %2"),
             get_id(gradient), names).raw(), Severity::Warning);
     }
-    if (!lab || (!raster && gradient->isSolid())) return;
+    if (!raster && gradient->isSolid()) return;
     if (raster) {
-        report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);
+        if (lab) report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);
         return;
     }
     // Run before the pattern-cache lookup, so every painted user receives its own finding.
@@ -108,6 +125,8 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
     } else {
         space = gradient_space(GradientRendering::pdf_vector(gradient), gradient->document);
     }
+    if (!opacity) foreign_cmyk(space);
+    if (!lab) return;
     report.add(current_object, opacity ? _("Lab colour was converted to gray for an opacity mask.")
         : get_colorspace(space) == CAPY_DEVICE_CS_CMYK ? _("Lab colour was converted to CMYK.")
                                                      : _("Lab colour was converted to RGB."), Severity::Warning);
@@ -268,7 +287,8 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
         cm *= to_userspace;
     }
 
-    if (auto func = get_gradient_function(GradientRendering::pdf_vector(linear), opacity, &color_space, linear->document)) {
+    std::optional<CapyPDF_IccColorSpaceId> icc;
+    if (auto func = get_gradient_function(GradientRendering::pdf_vector(linear), opacity, &color_space, linear->document, icc)) {
         auto d1 = 0.0;
         auto d2 = 1.0;
 
@@ -294,7 +314,8 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
         auto p2 = line.origin() + (line.vector() * d2);
 
         // x1, y1, x2, y2, interpolation function, extend past x1/y1, exend past x2/y2
-        auto shading = capypdf::Type2Shading(color_space, p1[X], p1[Y], p2[X], p2[Y], *func);
+        ProfiledShading<capypdf::Type2Shading> shading(color_space, p1[X], p1[Y], p2[X], p2[Y], *func);
+        shading.set_profile(icc);
         shading.set_extend(true, true);
         shading.set_domain(d1, d2);
         auto sid = _gen.add_shading(shading);
@@ -338,7 +359,8 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
         cm *= to_userspace;
     }
 
-    if (auto func = get_gradient_function(GradientRendering::pdf_vector(radial), opacity, &color_space, radial->document)) {
+    std::optional<CapyPDF_IccColorSpaceId> icc;
+    if (auto func = get_gradient_function(GradientRendering::pdf_vector(radial), opacity, &color_space, radial->document, icc)) {
         double d1 = 0.0;
         double d2 = 1.0;
 
@@ -364,7 +386,8 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
         // Coord radius is scaled to include repeating function
         auto coords = std::to_array({focal[X], focal[Y], fr * d2, center[X], center[Y], r * d2});
 
-        auto shading = capypdf::Type3Shading(color_space, coords.data(), coords.size(), *func);
+        ProfiledShading<capypdf::Type3Shading> shading(color_space, coords.data(), coords.size(), *func);
+        shading.set_profile(icc);
         shading.set_extend(true, true);
         shading.set_domain(d1, d2);
         auto sid = _gen.add_shading(shading);
@@ -431,7 +454,8 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
         }
     }
     if (!box || box->width() == 0 || box->height() == 0) return {};
-    auto shading = capypdf::Type6Shading(color_space, box->left(), box->top(), box->right(), box->bottom());
+    ProfiledShading<capypdf::Type6Shading> shading(color_space, box->left(), box->top(), box->right(), box->bottom());
+    if (!opacity) shading.set_profile(foreign_cmyk(space));
 
     for (unsigned i = 0; i < array.patch_rows(); i++) {
         for (unsigned j = 0; j < array.patch_columns(); j++) {
@@ -525,7 +549,8 @@ std::optional<CapyPDF_PatternId> Document::get_tiling_pattern(SPPattern const *p
 std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVector const &vector,
                                                                   std::optional<double> opacity,
                                                                   CapyPDF_Device_Colorspace *pdf_space,
-                                                                  SPDocument *document)
+                                                                  SPDocument *document,
+                                                                  std::optional<CapyPDF_IccColorSpaceId> &icc)
 {
     static auto domain = std::to_array({0.0, 1.0});
     unsigned int stops = vector.stops.size();
@@ -537,6 +562,7 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     // Update the caller on what the color space should be for this gradient
     if (!opacity) {
         *pdf_space = get_colorspace(color_space);
+        icc = foreign_cmyk(color_space);
     }
 
     // PROOF: the pieces of the gradient, each up to its end and from one colour to another. Two

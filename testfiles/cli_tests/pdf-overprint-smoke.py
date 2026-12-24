@@ -93,6 +93,8 @@ def nested(reverse):
         ('twice', clone('twice', 'copy', 7)),
         ('wrapped', '<g opacity=".5">' + clone('wrapped', 'src', 9) + '</g>'),
         ('layercopy', clone('layercopy', 'sub', 11)),
+        ('knockcopy', clone('knockcopy', 'src', 11, 'proof:overprint-fill="false"')),
+        ('newcopy', '<g><g>' + clone('newcopy', 'knockcopy', 1, 'proof:overprint-fill="true"') + '</g></g>'),
     ]
     width = len(cells) * 80
     content = ''.join(s for _, s in (reversed(cells) if reverse else cells))
@@ -189,11 +191,11 @@ def main():
                          '<use id="offset" xlink:href="#original" x="818" y="18"/></svg>', encoding='utf-8')
         pdf = extra.with_suffix('.pdf')
         log = run('unsupported', args.inkscape, extra, f'--export-filename={pdf}')
-        for name, reason in [('rgb', 'direct device CMYK'), ('icc', 'direct device CMYK'),
-                             ('isolated', 'group'), ('type “A”', 'direct device CMYK')]:
+        for name, reason in [('rgb', 'RGB'),
+                             ('isolated', 'group'), ('type “A”', 'Use')]:
             check('reported ' + name, any(f'[{name}]' in line and reason in line and 'left off' in line
                                           for line in log.decode('utf-8', 'replace').splitlines()), reason)
-        check('fallback states', states(pdf) == [off, off, off, off, on], states(pdf))
+        check('assigned press and fallback states', states(pdf) == [off, off, on, off, on], states(pdf))
         run('offset-plates', args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
             '-r96', f'-sOutputFile={out / "offset.tif"}', pdf)
         with Image.open(out / 'offset(Yellow).tif') as yellow:
@@ -222,7 +224,8 @@ def main():
                     with Image.open(out / f'{prefix}({ink}).tif') as im:
                         plates.append(im.convert('L'))
                 for i, name in enumerate(cells):
-                    want = {'alpha': [20, 60, 50, 0], 'ocopy': [0, 0, 100, 0]}.get(name, [20, 60, 100, 0])
+                    want = {'alpha': [20, 60, 50, 0], 'ocopy': [0, 0, 100, 0],
+                            'knockcopy': [0, 0, 100, 0]}.get(name, [20, 60, 100, 0])
                     if name in refused:
                         want = [10, 30, 50, 0]
                     got = [round(100 * (1 - im.getpixel((80*i+40, 40))/255)) for im in plates]
@@ -297,14 +300,12 @@ def main():
                 flags = [e.get('{urn:x-proof:document:1}overprint') for e in ET.parse(saved).iter()]
                 check('native type flags', b'opens from its PDF page' not in msg and flags.count('fill') >= 4
                       and 'stroke' in flags and 'fill stroke' in flags, [v for v in flags if v])
-                # The native reader assigns an ICC space. P2a deliberately
-                # refuses to assume that tagged CMYK behaves like DeviceCMYK.
+                # The native reader assigns a profile. Its ink amounts are press numbers.
                 check('reopened assigned CMYK', 'icc-color(' in saved.read_text(encoding='utf-8'), 'assigned')
                 again = out / 'again.pdf'
                 msg = run('again', args.inkscape, saved, f'--export-filename={again}')
-                for part in ('Fill', 'Stroke'):
-                    check('reopened ICC ' + part, (part + ' overprint was left off in the PDF. The process colour '
-                          'is not direct device CMYK.').encode() in msg, 'warned')
+                check('reopened assigned paint qualifies', b'left off' not in msg, msg[-200:])
+                check('reopened flags painted', states(again, text=True)[:10] == ops[:10], states(again, text=True))
 
         curves = out / 'converted.svg'
         run('convert-type', args.inkscape, out / 'live.svg', '--export-text-to-path', f'--export-filename={curves}')
@@ -374,17 +375,24 @@ def main():
         page[NameObject('/Resources')] = obj(
             Font=obj(F=obj(Type=NameObject('/Font'), Subtype=NameObject('/Type1'), BaseFont=NameObject('/Helvetica'))),
             ExtGState=obj(A=obj(OP=BooleanObject(True)), B=obj(op=BooleanObject(False), OPM=NumberObject(1)),
-                          C=obj(OP=BooleanObject(False), op=BooleanObject(True))))
+                          C=obj(OP=BooleanObject(False), op=BooleanObject(True)),
+                          D=obj(OP=BooleanObject(False), OPM=NumberObject(0)),
+                          E=obj(OP=BooleanObject(False), OPM=NumberObject(1))))
         content = DecodedStreamObject()
         content.set_data(b'0 0 1 0 k 0 0 0 1 K /A gs 10 20 30 40 re B /B gs 60 20 30 40 re B '
-                         b'BT /F 28 Tf 2 Tr 12 100 Td (A) Tj /C gs 40 0 Td (B) Tj ET')
+                         b'BT /F 28 Tf 2 Tr 12 100 Td (A) Tj /C gs 40 0 Td (B) Tj ET '
+                         b'/D gs 110 20 30 40 re f /E gs 110 20 30 40 re S '
+                         b'/D gs 160 20 30 40 re f /A gs 160 20 30 40 re S '
+                         b'210 20 30 40 re f /B gs 210 20 30 40 re S '
+                         b'/D gs BT /F 24 Tf 0 Tr 160 100 Td (Ordinary) Tj ET')
         page[NameObject('/Contents')] = writer._add_object(content)
         written = out / 'independent.pdf'
         writer.write(written)
         saved = out / 'independent.svg'
         run('independent', args.inkscape, written, f'--export-filename={saved}')
-        for element, want in [('path', [('fill stroke', '0'), ('stroke', '1')]),
-                              ('tspan', [('stroke', '1'), ('fill', '1')])]:
+        for element, want in [('path', [('fill stroke', '0'), ('stroke', '1'), (None, None),
+                                        ('stroke', '0'), ('fill', '0'), ('stroke', '1')]),
+                              ('tspan', [('stroke', '1'), ('fill', '1'), (None, None)])]:
             got = [(e.get('{urn:x-proof:document:1}overprint'), e.get('{urn:x-proof:document:1}overprint-mode'))
                    for e in ET.parse(saved).iter('{http://www.w3.org/2000/svg}' + element)]
             check('independent editable ' + element, got == want, got)

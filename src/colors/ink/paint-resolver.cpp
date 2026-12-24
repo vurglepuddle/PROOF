@@ -167,6 +167,40 @@ Paint unknown(std::string reason)
 
 } // namespace
 
+Overprint PaintResolver::instance_overprint(SPObject const &owner)
+{
+    auto flags = overprint(owner);
+    // Only use instances can override a source. Ordinary groups never inherit
+    // overprint. Walk from the shadow child out to the instance on the canvas.
+    for (auto p = owner.parent; p; p = p->parent) {
+        if (!is<SPUse>(p)) continue;
+        auto copy = overprint(*p);
+        // An old PDF import could leave mode 0 on unpainted halves. A new
+        // instance tick starts at 1 on that leaf only, not on its siblings.
+        if (!flags.fill && !flags.stroke) flags.mode.reset();
+        if (p->getAttribute("proof:overprint")) {
+            flags.fill = copy.fill;
+            flags.stroke = copy.stroke;
+        }
+        if (copy.mode) flags.mode = copy.mode;
+        if (!copy.unknown.empty()) flags.unknown = copy.unknown;
+        // A clone of several paints has no single pair. A fill edit must
+        // leave the source's differing stroke flags intact, and vice versa.
+        auto override_flag = [&](char const *key, bool &value, bool present) {
+            if (auto v = p->getAttribute(key)) {
+                if (std::string_view(v) == "true") value = present;
+                else if (std::string_view(v) == "false") value = false;
+                else flags.unknown = "Unknown clone overprint setting.";
+            }
+        };
+        auto style = owner.style;
+        override_flag("proof:overprint-fill", flags.fill, style && !style->fill.isNone());
+        override_flag("proof:overprint-stroke", flags.stroke, style && !style->stroke.isNone() &&
+                      (style->stroke_width.computed > 0 || style->stroke_extensions.hairline));
+    }
+    return flags;
+}
+
 struct PaintResolver::State {
     Detail::Sources sources;
     std::map<SPGradient const *, Paint> gradients;
@@ -180,6 +214,11 @@ struct PaintResolver::State {
         result.profile = components->profile;
         result.process = components->solid;
         result.n_process = colour.getSpace()->getComponentCount();
+        if (result.source == SourceSpace::IccCMYK && context.colour.cmyk &&
+            press_numbers(context.colour.assigned, *result.profile)) {
+            // Retain the original tag for snapshots. PDF emits the numbers directly.
+            result.source = SourceSpace::DeviceCMYK;
+        }
         if (result.source == SourceSpace::DeviceRGB) {
             result.source = SourceSpace::IccRGB;
             auto const &state = context.colour;
@@ -273,7 +312,7 @@ struct PaintResolver::State {
                 spots.insert(colour.spots.front().ink);
             } else {
                 if (ramp->process && (*ramp->process != colour.source ||
-                    (ramp->profile != colour.profile && (!colour.profile || !ramp->profile ||
+                    (colour.source != SourceSpace::DeviceCMYK && ramp->profile != colour.profile && (!colour.profile || !ramp->profile ||
                                                         *ramp->profile != *colour.profile)))) {
                     return unknown("Gradient needs a qualified process-space conversion.");
                 }
@@ -415,7 +454,7 @@ std::shared_ptr<InkSnapshot const> InkSnapshot::capture(SPDocument &doc, PressTa
             } else {
                 entry.fill = resolver.fill(*style, *owner);
                 entry.stroke = resolver.stroke(*style, *owner);
-                entry.overprint = resolver.overprint(*owner);
+                entry.overprint = resolver.instance_overprint(*owner);
                 entry.opacity = style->opacity.as_double();
                 entry.blend = style->mix_blend_mode.value;
                 if (style->isolation.set) entry.explicit_isolation = style->isolation.value == SP_CSS_ISOLATION_ISOLATE;

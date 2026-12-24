@@ -348,7 +348,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         }
         if (src->source && !_doc._text_inks.contains(src->source)) {
             auto carrier = is<SPString>(src->source) ? src->source->parent : src->source;
-            auto flags = Ink::PaintResolver::overprint(*carrier);
+            auto flags = Ink::PaintResolver::instance_overprint(*carrier);
             if (flags.fill || flags.stroke) {
                 _doc.report.add(_doc.current_object + " “" + Glib::ustring(src->text_begin, src->text_end).raw() + "”",
                                 _("Overprint in a paint or mask definition was left off in the PDF."), Severity::Warning);

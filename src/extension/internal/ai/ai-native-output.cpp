@@ -169,7 +169,28 @@ bool add_private_data(std::string const &path, std::string const &records, std::
 
     // The document's profile, once, for every page to name.
     Ref icc{-1, 0};
-    if (channels) {
+    // The PDF page already owns the press bytes. Verify them before reusing
+    // the stream for each page's CSDocument in the incremental update.
+    if (channels == 4) {
+        auto intents = xref->getCatalog().dictLookup("OutputIntents");
+        if (intents.isArray() && intents.arrayGetLength() == 1) {
+            auto intent = intents.arrayGet(0);
+            if (intent.isDict()) {
+                auto const &dest = intent.dictLookupNF("DestOutputProfile");
+                if (dest.isRef()) {
+                    auto stream = xref->fetch(dest.getRef());
+                    std::string bytes;
+                    if (stream.isStream()) stream.getStream()->fillString(bytes);
+                    if (bytes != profile) {
+                        error = "the PDF page and the Illustrator records have different press profiles";
+                        return false;
+                    }
+                    icc = dest.getRef();
+                }
+            }
+        }
+    }
+    if (channels && icc.num < 0) {
         uLongf length = compressBound(profile.size());
         std::string packed_profile(length, '\0');
         if (compress2(reinterpret_cast<Bytef *>(packed_profile.data()), &length,

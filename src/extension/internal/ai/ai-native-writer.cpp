@@ -40,6 +40,7 @@
 #include "colors/document-colors.h"
 #include "colors/spaces/base.h"
 #include "document.h"
+#include "colors/ink/paint-resolver.h"
 #include "helper/geom.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
@@ -776,10 +777,10 @@ void Writer::shape(SPShape const *s, bool clipped)
     }
     if (!_refused.empty()) return;
 
-    auto const overprint = s->getAttribute("proof:overprint") ? std::string(s->getAttribute("proof:overprint")) : "";
-    state(_fill_over, overprint.find("fill") != std::string::npos ? "1 O" : "0 O");
+    auto const overprint = Inkscape::Ink::PaintResolver::instance_overprint(*s);
+    state(_fill_over, overprint.fill ? "1 O" : "0 O");
     if (fill) state(_fill, *fill);
-    state(_stroke_over, overprint.find("stroke") != std::string::npos ? "1 R" : "0 R");
+    state(_stroke_over, overprint.stroke ? "1 R" : "0 R");
     if (stroke) {
         state(_stroke, *stroke);
         double const scale = std::sqrt(std::abs(affine.det()));
@@ -863,8 +864,7 @@ void Writer::mesh_shape(SPShape const *s, SPMeshGradient const *mesh, bool clipp
     }
     if (s->hasMarkers()) refuse("markers");
     if (style->stroke_width.computed > 0 && !style->stroke.isNone()) refuse("strokes on mesh-filled objects");
-    auto const overprint = s->getAttribute("proof:overprint");
-    if (overprint && std::string_view(overprint).find("fill") != std::string_view::npos) {
+    if (Inkscape::Ink::PaintResolver::instance_overprint(*s).fill) {
         refuse("overprint on mesh gradients");
     }
     auto const affine = s->i2doc_affine() * _to_art;

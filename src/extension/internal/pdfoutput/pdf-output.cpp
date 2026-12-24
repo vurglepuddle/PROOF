@@ -23,6 +23,8 @@
 #include "build-page.h"
 #include "export-outlines.h"
 #include "colors/document-colors.h"
+#include "colors/cms/profile.h"
+#include "colors/spaces/cms.h"
 #include "extension/ink-conflicts.h"
 #include "colors/spaces/enum.h"
 #include "document.h"
@@ -40,6 +42,29 @@
 #include "ui/dialog/export-pdf-dialog.h"
 
 namespace Inkscape::Extension::Internal {
+
+void PdfBuilder::DocumentGenerator::set_press_intent(Ink::ProfileRef const &bytes, std::string_view description)
+{
+#ifdef PROOF_CAPYPDF_PDF17
+    auto id = add_icc_profile(reinterpret_cast<char const *>(bytes->data()), bytes->size(), 4);
+    capypdf::proof::set_press_intent(*this, id, description);
+#else
+    throw std::runtime_error("The PDF backend cannot write the press profile.");
+#endif
+}
+
+void PdfBuilder::Document::add_output_intent(SPDocument &doc)
+{
+    if (Colors::DocumentColors::mode(&doc) != Colors::Space::Type::CMYK) return;
+    auto space = Colors::DocumentColors::assignedSpace(&doc);
+    if (!space || !_press || space->getProfile()->getProfileClass() != cmsSigOutputClass) {
+        report.add("(document)", _("No press is specified. Assign a CMYK print profile to include it in the PDF."),
+                   Severity::Warning);
+        return;
+    }
+    auto label = space->getProfile()->getName();
+    _gen.set_press_intent(_press, label.empty() ? "Custom" : label);
+}
 
 bool PdfOutput::supports_pdf17()
 {
@@ -109,10 +134,6 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         Glib::ustring::compose("Inkscape %1 (https://inkscape.org)", Inkscape::version_string_without_revision);
     opt.set_creator(creator.c_str());
 
-    // TODO: This API currently doesn't work well for us
-    // opt.set_colorspace(CAPY_DEVICE_CS_CMYK);
-    // opt.set_device_profile(DEVICE_COLORSPACE, icc_profile);
-
     auto pdf = PdfBuilder::Document(filename, opt);
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
@@ -125,6 +146,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
                          mod->get_param_bool("strokesToPath");
     PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes, &pdf.report);
     pdf.prepare_overprint(*doc, std::string_view(mod->get_id()) == "org.inkscape.output.ai.native");
+    pdf.add_output_intent(*doc);
     if (mod->get_param_optiongroup_is("textToPath", "LaTeX")) {
         pdf.set_text_enabled(false);
         if (!latex_render_document_text_to_file(doc, filename, true)) {

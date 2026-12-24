@@ -13,6 +13,7 @@
 #include "bad-uri-exception.h"
 #include <set>
 #include "colors/color.h"
+#include "colors/document-colors.h"
 #include "colors/spaces/base.h"
 #include "build-drawing.h"
 #include "build-page.h"
@@ -168,7 +169,7 @@ void DrawContext::paint_raster(SPImage const *image)
             if (!raster_id) {
                 // Note this memory image is not cached.
                 auto image = _doc._gen.load_image_from_memory(decoded, decoded_len);
-                raster_id = _doc._gen.add_image(image, props);
+                raster_id = _doc.add_picture(std::move(image), props);
             }
         } catch (std::exception &e) {
             picture_error = std::string(_("Could not export picture: ")) + e.what();
@@ -253,6 +254,10 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
 {
     auto doc = item->document;
     // Filter rasterization bypasses get_paint(). Audit its paint graph before Cairo converts it.
+    if (Colors::DocumentColors::mode(doc) == Colors::Space::Type::CMYK) {
+        _doc.report.add(get_id(item), _("This effect was rendered as an RGB picture. CMYK ink amounts may change."),
+                        Severity::Warning);
+    }
     std::set<SPObject const *> seen;
     auto note = [&](auto const &self, SPObject const *object) -> void {
         if (!object || !seen.insert(object).second) return;

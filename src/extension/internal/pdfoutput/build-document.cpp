@@ -354,6 +354,23 @@ void Document::write()
     }
 }
 
+CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::ImagePdfProperties &props)
+{
+#ifdef PROOF_CAPYPDF_RAW_PROFILE
+    struct Picture : capypdf::RasterImage {
+        using capypdf::RasterImage::operator CapyPDF_RasterImage *;
+    };
+    Picture picture{std::move(image)};
+    auto data = capypdf::proof::cmyk_picture_profile(picture, false);
+    if (!data.empty() && Ink::press_numbers(_press, {reinterpret_cast<unsigned char const *>(data.data()), data.size()})) {
+        capypdf::proof::cmyk_picture_profile(picture, true);
+    }
+    return _gen.add_image(picture, props);
+#else
+    return _gen.add_image(image, props);
+#endif
+}
+
 std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, capypdf::ImagePdfProperties &props)
 {
     if (auto const it = _raster_cache.find(filename); it != _raster_cache.end()) {
@@ -372,7 +389,7 @@ std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, 
         }
     }
     auto image = _gen.load_image(filename.c_str());
-    auto raster_id = _gen.add_image(image, props);
+    auto raster_id = add_picture(std::move(image), props);
     _raster_cache[filename] = raster_id;
     return raster_id;
 }

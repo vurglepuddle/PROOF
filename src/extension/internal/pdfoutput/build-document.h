@@ -23,6 +23,7 @@
 
 #include "attributes.h"
 #include "colors/ink/paint-resolver.h"
+#include "colors/ink/ink-source.h"
 #include "extension/export-report.h"
 #include "capypdf.hpp"
 #include "placed-pages.h"
@@ -101,6 +102,7 @@ public:
     using capypdf::Generator::Generator;
 
     CapyPDF_LabColorSpaceId add_lab();
+    void set_press_intent(Ink::ProfileRef const &bytes, std::string_view description);
     CapyPDF_SeparationId add_registration_ink(CapyPDF_FunctionId tint_transform, CapyPDF_Device_Colorspace alternate);
     /// PROOF: a Separation colour space, the plate of the ink `name` (UTF-8), with its tint transform.
     CapyPDF_SeparationId add_ink(std::string_view name, CapyPDF_FunctionId tint_transform,
@@ -143,6 +145,8 @@ public:
 
     // Resolve once on the actual export tree, including each clone instance.
     void prepare_overprint(SPDocument &doc, bool native);
+    void add_output_intent(SPDocument &doc);
+    CapyPDF_ImageId add_picture(capypdf::RasterImage image, capypdf::ImagePdfProperties &props);
     CapyPDF_GraphicsStateId overprint_state(bool on, unsigned mode);
 
     void set_filter_resolution(unsigned res = 0) { _filter_resolution = res; }
@@ -194,7 +198,8 @@ private:
                                                         Geom::OptRect const &bbox);
     std::optional<CapyPDF_FunctionId> get_gradient_function(SPGradientVector const &vector,
                                                             std::optional<double> opacity,
-                                                            CapyPDF_Device_Colorspace *space, SPDocument *document);
+                                                            CapyPDF_Device_Colorspace *space, SPDocument *document,
+                                                            std::optional<CapyPDF_IccColorSpaceId> &icc);
     std::optional<CapyPDF_FunctionId> get_repeat_function(CapyPDF_FunctionId gradient, bool reflected, int from,
                                                           int to);
 
@@ -204,7 +209,7 @@ public:
     void note_gradient(SPGradient const *gradient, std::optional<double> opacity, bool raster = false);
     std::optional<CapyPDF_IccColorSpaceId> get_icc_profile(std::shared_ptr<Colors::Space::CMS> const &profile);
     /// PROOF: the plate of a spot ink (named `name`, defined as `alternate` at full strength) in
-    /// `document`, made once for each name. Nothing when PDF can't name it (not ASCII, or None), or
+    /// `document`, made once for each name. Nothing when PDF can't name it (invalid name or None), or
     /// its alternate has no colour: it is then drawn as its display colour, as before.
     std::optional<CapyPDF_SeparationId> spot_plate(std::string const &name, Colors::Color const &alternate,
                                                    SPDocument *document);
@@ -241,7 +246,10 @@ private:
     std::set<SPItem const *> _direct;
     std::optional<CapyPDF_GraphicsStateId> _overprint_states[2][2];
 
-    std::map<std::string, CapyPDF_IccColorSpaceId> _icc_cache;
+    Ink::Detail::Sources _profiles;
+    Ink::ProfileRef _press;
+    std::map<Ink::ProfileRef, std::optional<CapyPDF_IccColorSpaceId>> _icc_cache;
+    std::optional<CapyPDF_IccColorSpaceId> foreign_cmyk(std::shared_ptr<Colors::Space::AnySpace> const &space);
     std::optional<CapyPDF_LabColorSpaceId> _lab;
     std::optional<CapyPDF_SeparationId> _registration_ink;
     std::optional<CapyPDF_SeparationId> _registration_rgb_ink; ///< An RGB document's Registration.
