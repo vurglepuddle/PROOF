@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "extract-detail.h"
 #include <algorithm>
+#include <map>
 #include <numeric>
 
 namespace Proof::GK::Detail {
@@ -23,7 +24,9 @@ void select(Selection &q,Op op,PathfinderOptions const &o,PathfinderResult &out)
     size_t n=a.input->operands.size(),nf=top.cells.size();
     auto region=storage<Region>(nf,w);
     auto group=storage<size_t>(nf,w);
-    bool compound=op<=Op::Exclude;
+    bool compound=op<=Op::Exclude,layered=!o.see_through.empty();
+    std::vector<std::vector<size_t>> shown(layered?nf:0);
+    std::map<std::vector<uint64_t>,uint64_t> stacks;
     auto root=[&](size_t i){
         while (group[i]!=i) { poll(w); i=group[i]=group[group[i]]; }
         return i;
@@ -43,6 +46,28 @@ void select(Selection &q,Op op,PathfinderOptions const &o,PathfinderResult &out)
             case Op::Divide: case Op::Trim: case Op::Merge: owner=k.back(); break;
             case Op::Unite: break;
             default: fail(Status::InvalidInput,"region command");
+        }
+        if (layered) {
+            auto &s=shown[i];
+            std::vector<uint64_t> key;
+            for (size_t j=k.size()-(op==Op::Crop);j-->0;) {
+                step<Cost::Candidate>(w);
+                if (!o.has_fill.empty() && !o.has_fill[k[j]]) continue;
+                append(s,k[j],w);
+                append(key,op==Op::Merge?o.paint_class[k[j]]:k[j],w);
+                if (!o.see_through[k[j]]) break;
+            }
+            if (s.empty()) {
+                if (o.drop_unpainted) continue;
+                append(key,owner,w);
+                append(key,~uint64_t(0),w); // apart from any stack that shows
+            } else {
+                owner=s.front();
+                std::reverse(s.begin(),s.end());
+            }
+            take(w.reserve(1,96));
+            region[i]={owner,stacks.emplace(std::move(key),stacks.size()).first->second};
+            continue;
         }
         if (o.drop_unpainted && !o.has_fill[owner]) continue;
         region[i]={owner,op==Op::Merge?o.paint_class[owner]:owner};
@@ -66,6 +91,14 @@ void select(Selection &q,Op op,PathfinderOptions const &o,PathfinderResult &out)
         }
         include(out.shapes[id],region[i].owner);
         label[i]=id;
+        if (layered) {
+            // Merged stacks are equally high. Each level shows its top member.
+            auto &s=out.shapes[id].visible;
+            for (size_t j=0;j<shown[i].size();++j) {
+                if (j<s.size()) s[j]=std::max(s[j],shown[i][j]);
+                else append(s,shown[i][j],w);
+            }
+        }
         for (size_t k:top.cells[i].covering) {
             step<Cost::Candidate>(w);
             if (compound) contributed[k]=1;
@@ -298,7 +331,7 @@ void publish(Selection &q,Output const &o,PathfinderResult &out)
     }
     for (auto &shape:out.shapes) {
         take(w.reserve(1,sizeof(Shape),true));
-        take(w.reserve(shape.covering.size(),sizeof(size_t),true));
+        take(w.reserve(shape.covering.size()+shape.visible.size(),sizeof(size_t),true));
         shape.geometry=g;
         shape.provenance=out.provenance;
         take(validate_shape(shape,*a.input,w));
@@ -351,8 +384,9 @@ PathfinderResult extract(Map const &a,Op op,PathfinderOptions const &o,Diagnosti
                 for (auto &shape:out.shapes) {
                     Shape x;
                     x.paint_owner=shape.paint_owner;
-                    take(w.reserve(shape.covering.size(),sizeof(size_t)));
+                    take(w.reserve(shape.covering.size()+shape.visible.size(),sizeof(size_t)));
                     x.covering=shape.covering;
+                    x.visible=shape.visible;
                     for (auto &contour:shape.contours) {
                         Contour y;
                         y.kind=contour.kind;

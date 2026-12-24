@@ -114,6 +114,8 @@ Check validate_options(PathfinderOptions const &o, PathfinderOp op, size_t n)
         return invalid("missing paint classes");
     if ((o.drop_unpainted || !o.has_fill.empty()) && o.has_fill.size()!=n)
         return invalid("missing fill presence");
+    if (!o.see_through.empty() && (o.see_through.size()!=n || op<PathfinderOp::Divide || op>PathfinderOp::Crop))
+        return invalid("unusable paint opacity");
     return Check::success(true);
 }
 
@@ -125,6 +127,11 @@ Check validate_shape(Shape const &s, InputSet const &inputs, Work &work)
         if (auto check=work.charge(Cost::Interval); !check) return check;
         if (s.covering[i]>=inputs.operands.size() || (i && s.covering[i-1]>=s.covering[i]))
             return invalid("coverage order");
+    }
+    for (size_t i=0;i<s.visible.size();++i) {
+        if (auto check=work.charge(Cost::Interval); !check) return check;
+        if (!std::binary_search(s.covering.begin(),s.covering.end(),s.visible[i]) || (i && s.visible[i-1]>=s.visible[i]))
+            return invalid("visible order");
     }
     for (auto const &c:s.contours) {
         if (auto check=work.charge(Cost::Interval); !check) return check;

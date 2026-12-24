@@ -387,6 +387,54 @@ TEST(GKCommands, TableAndOwners)
     EXPECT_TRUE(multi.result.value->multi_component);
 }
 
+// The regions are cut wherever something else shows through.
+TEST(GKCommands, WhatShows)
+{
+    CancelToken token;
+    auto box=[](double x,double y,double w=100){return filled({rectangle(x,y,w,w)});};
+    auto m=make({{box(0,0),box(50,50),box(75,25)}});
+    ASSERT_TRUE(m.result);
+    using Row=std::pair<std::vector<size_t>,double>;
+    auto rows=[&](Op op,PathfinderOptions const &o) {
+        std::vector<Row> v;
+        auto r=pathfinder(*m.result.value,op,o,{},{},token);
+        EXPECT_TRUE(r.result)<<r.result.detail;
+        if (r.result) for (auto &s:r.result.value->shapes) {
+            v.push_back({s.visible,area(s)});
+            if (!s.visible.empty()) EXPECT_EQ(*s.paint_owner,s.visible.back());
+        }
+        std::sort(v.begin(),v.end());
+        return v;
+    };
+    PathfinderOptions o;
+    o.see_through={false,false,false};
+    EXPECT_EQ(rows(Op::Trim,o),(std::vector<Row>{{{0},6875},{{1},4375},{{2},10000}}));
+    o.see_through={false,true,false};
+    EXPECT_EQ(rows(Op::Trim,o),(std::vector<Row>{{{0},6875},{{0,1},1250},{{1},3125},{{2},10000}}));
+    // Without a fill in front, what is under it shows.
+    o.has_fill={true,true,false};
+    for (auto &[v,a]:rows(Op::Divide,o)) EXPECT_TRUE(v.empty() || v.back()!=2);
+    o.see_through={false,false,false};
+    auto d=rows(Op::Divide,o);
+    EXPECT_EQ(d.size(),7);
+    EXPECT_EQ(std::count_if(d.begin(),d.end(),[](auto &r){return r.first.empty();}),1);
+    o.drop_unpainted=true;
+    EXPECT_EQ(rows(Op::Divide,o).size(),6);
+    o={}; o.see_through={false,true,false}; o.paint_class={7,7,9};
+    // Equal paints join, but not with the place where one shows through the other.
+    auto e=rows(Op::Merge,o);
+    double total=0;
+    for (auto &[v,a]:e) total+=a;
+    EXPECT_EQ(total,21250);
+    EXPECT_TRUE(std::any_of(e.begin(),e.end(),[](auto &r){return r.first==std::vector<size_t>{0,1};}));
+    o={}; o.see_through={true,true,false};
+    // The front shape only cuts, and what is under it counts from the next one down.
+    EXPECT_EQ(rows(Op::Crop,o),(std::vector<Row>{{{0},625},{{0,1},1250},{{1},4375}}));
+    EXPECT_FALSE(pathfinder(*m.result.value,Op::Unite,o,{},{},token).result);
+    o.see_through.pop_back();
+    EXPECT_FALSE(pathfinder(*m.result.value,Op::Trim,o,{},{},token).result);
+}
+
 TEST(GKCommands, Cases)
 {
     uint64_t hash=0;

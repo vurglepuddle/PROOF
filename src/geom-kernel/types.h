@@ -128,6 +128,9 @@ struct Shape {
     std::vector<Contour> contours;
     std::vector<size_t> covering;
     std::optional<size_t> paint_owner;
+    // Divide to Crop, with see_through given: the operands that show here, back to front.
+    // Empty where none of those that cover it has a fill.
+    std::vector<size_t> visible;
     // Owns the ordered witnesses, vertex links and collapsed sources even on empty success.
     std::shared_ptr<Arrangement const> provenance;
 };
@@ -135,9 +138,11 @@ enum class BoolOp { Union, Difference, Intersection, Exclusion };
 enum class PathfinderOp { Unite, MinusFront, MinusBack, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline };
 // Adapter-owned arrays have one element per operand when supplied. A missing
 // required style is an error. Never deduce paint equivalence from geometry.
+// see_through tells whether what lies under an operand still shows. Regions are then
+// cut wherever something else shows, and the owner is the highest operand with a fill.
 struct PathfinderOptions {
     std::vector<uint64_t> paint_class;
-    std::vector<bool> has_fill;
+    std::vector<bool> has_fill, see_through;
     bool drop_unpainted = false, simplify = true, arcs_as_cubics = false;
 };
 struct PathfinderResult {

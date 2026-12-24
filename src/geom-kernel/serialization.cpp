@@ -14,10 +14,30 @@ void require(bool pass)
     if (!pass) fail(Status::Unsupported, "serialized boundary changed");
 }
 
-DecodedArc decode(Point a, Command const &c, double eps)
+DecodedArc decode(Point a, Command const &c, double eps, Geom::Affine const &m = {})
 {
     auto r = std::get<ArcTo>(c.controls);
-    return take(decode_arc({a, c.end, r.rx, r.ry, r.degrees, r.large_arc, r.sweep, {}}, eps));
+    return take(decode_arc({a, c.end, r.rx, r.ry, r.degrees, r.large_arc, r.sweep, m}, eps));
+}
+
+// Negating a coordinate is exact. A mirrored spelling walks its faces the other way round.
+std::vector<Subpath> mirrored(std::span<Subpath const> paths)
+{
+    std::vector<Subpath> result(paths.begin(), paths.end());
+    auto flip = [](Point &p) { p[0] = -p[0]; };
+    for (auto &p : result) {
+        flip(p.start);
+        for (auto &c : p.commands) {
+            flip(c.end);
+            if (auto q = std::get_if<Point>(&c.controls)) flip(*q);
+            if (auto b = std::get_if<std::array<Point, 2>>(&c.controls)) for (auto &h : *b) flip(h);
+            if (auto r = std::get_if<ArcTo>(&c.controls)) {
+                r->degrees = -r->degrees;
+                r->sweep = !r->sweep;
+            }
+        }
+    }
+    return result;
 }
 
 // No pair cover or weld here. A new contact, even at the very last bit,
@@ -125,16 +145,27 @@ Result<double> snap_error(Operand const &op, Subpath const &q, double eps, Work 
 }
 
 Result<double> check_written(std::span<Subpath const> intent, std::span<Subpath const> written,
-                             double eps, double allowance, Work &w)
+                             double eps, double allowance, Work &w, Geom::Affine const &m)
 {
     using namespace Detail;
     return checked([&] {
         take(numeric_environment());
         require(intent.size() == written.size());
-        double error = 0;
+        double error = 0, there = eps;
+        bool const same = m == Geom::identity();
+        if (!same) {
+            // The same tolerance in the other frame, or what its numbers can resolve.
+            double size = 0;
+            for (auto &q : written) for (auto &c : q.commands) size = std::max({size, std::abs(c.end[0]), std::abs(c.end[1])});
+            there = std::max(eps * std::sqrt(std::abs(m.det())), take(numeric_floor(2 * size)));
+            require(std::isfinite(there) && m.det() != 0);
+        }
         // Bernstein basis weights are nonnegative and sum to one.
         auto compare = [&](Point a, Point b) {
-            auto bound = take(norm(vector_box(a) - vector_box(b)));
+            auto at = vector_box(a);
+            if (!same) at = {at.x*Interval(m[0]) + at.y*Interval(m[2]) + Interval(m[4]),
+                             at.x*Interval(m[1]) + at.y*Interval(m[3]) + Interval(m[5])};
+            auto bound = take(norm(at - vector_box(b)));
             require(bound.finite());
             error = std::max(error, bound.hi);
         };
@@ -155,7 +186,7 @@ Result<double> check_written(std::span<Subpath const> intent, std::span<Subpath 
                     for (unsigned k : {0, 1}) compare((*x)[k], y[k]);
                 }
                 if (auto arc = std::get_if<ArcTo>(&v.controls)) {
-                    auto d = written_arc_error(decode(a, u, eps), decode(b, v, eps), b, v.end, *arc);
+                    auto d = written_arc_error(decode(a, u, there, m), decode(b, v, there), b, v.end, *arc);
                     require(std::isfinite(d));
                     error = std::max(error, d);
                 }
@@ -165,7 +196,8 @@ Result<double> check_written(std::span<Subpath const> intent, std::span<Subpath 
             require(a == p.start && b == q.start);
         }
         require(error <= allowance);
-        auto x = embedding(intent, eps, w), y = embedding(written, eps, w);
+        auto x = m.det() < 0 ? embedding(mirrored(intent), eps, w) : embedding(intent, eps, w);
+        auto y = embedding(written, there, w);
         require(x.cells.size() == y.cells.size() && x.sides.size() == y.sides.size());
         for (size_t i = 0; i < x.sides.size(); ++i) {
             poll(w);
