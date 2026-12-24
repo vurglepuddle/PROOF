@@ -215,6 +215,33 @@ TEST_F(PrintSettingsTest, UnlinkingACloneKeepsItsOwn)
     EXPECT_EQ(get(doc->getObjectById("run"), "proof:overprint"), "fill");
 }
 
+TEST_F(PrintSettingsTest, ClippedCloneOfAPictureStaysInPlace)
+{
+    open("<defs><image id='o' width='40' height='30' xlink:href='data:image/png;base64,"
+         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='/>"
+         "<clipPath id='c'><rect x='25' y='12' width='30' height='20'/></clipPath></defs>"
+         "<use id='b' xlink:href='#o' x='20' y='10' clip-path='url(#c)' transform='scale(2)' style='opacity:.5'/>"
+         "<rect id='a' x='80' y='10' width='60' height='100' fill='red'/>");
+    auto image = [&] {
+        doc->ensureUpToDate();
+        std::vector<Geom::Rect> seen;
+        for (auto item : sel->items()) {
+            auto use = cast<SPUse>(item);
+            if (!use || !use->child) continue;
+            EXPECT_NEAR(use->style->opacity.as_double(), .5, 1e-6);
+            seen.push_back(*use->child->geometricBounds() * use->get_root_transform() * i2anc_affine(use->parent, nullptr));
+        }
+        return seen;
+    };
+    auto before = image();
+    ASSERT_EQ(before.size(), 1);
+    EXPECT_NEAR(before[0].left(), 40, 1e-6);
+    commit(false); // Fracture cuts it in two.
+    auto after = image();
+    ASSERT_EQ(after.size(), 2);
+    for (auto const &box : after) for (int i = 0; i < 4; ++i) EXPECT_LT(Geom::distance(box.corner(i), before[0].corner(i)), 1e-6);
+}
+
 TEST_F(PrintSettingsTest, PaintWrittenAsAttributes)
 {
     std::string const plain = "<path id='a' d='M10 10H60V60H10Z' fill='red'/>"
