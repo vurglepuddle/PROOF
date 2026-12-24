@@ -280,17 +280,24 @@ std::pair<std::string, bool> DocumentCMS::checkProfileName(Colors::CMS::Profile 
         }
     }
     // Get a sanitized name from the profile
-    auto new_name = profile.getName(true);
-    if (auto space = getSpace(new_name)) {
-        if (space->getIntent() == intent) {
-            // Profile is already in use
-            return std::make_pair(std::move(new_name), true);
-        } else {
+    auto const base = profile.getName(true);
+    // PROOF: another profile can have the same description, such as two versions of one press
+    // profile. It gets a number, or its colours would be read through the first one.
+    auto const other = [&](std::string const &used) {
+        auto space = getSpace(used);
+        return space && space->hasValidCmsProfile() && !(*space->getProfile() == profile);
+    };
+    for (int number = 1;; ++number) {
+        auto new_name = number == 1 ? base : base + "-" + std::to_string(number);
+        if (other(new_name)) continue;
+        if (auto space = getSpace(new_name); space && space->getIntent() != intent) {
             // Append intent when it's used but not the same intent
             new_name += "-" + Colors::intentIds[intent];
+            if (other(new_name)) continue;
         }
+        bool const exists = getSpace(new_name) != nullptr;
+        return std::make_pair(std::move(new_name), exists);
     }
-    return std::make_pair(std::move(new_name), (bool)getSpace(new_name));
 }
 
 /**

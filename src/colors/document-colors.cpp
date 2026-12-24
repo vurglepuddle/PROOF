@@ -230,17 +230,20 @@ Space::Type inferMode(SPDocument *document) {
     return cmyk ? Space::Type::CMYK : Space::Type::RGB;
 }
 
-bool adopt(SPDocument *document, Space::Type target_mode) {
+bool adopt(SPDocument *document, Space::Type target_mode, std::shared_ptr<CMS::Profile> const &own) {
     if (!document || !document->getRoot() || document->getReprRoot()->attribute(MODE)) return false;
     auto &cms = document->getDocumentCMS();
+    bool const named = own && compatible(*own, target_mode);
     std::string name;
     for (auto cp : cms.getObjects()) {
         auto space = cms.getSpace(cp->getName());
-        if (space && space->hasValidCmsProfile() && space->getComponentType() == target_mode) {
+        if (space && space->hasValidCmsProfile() && space->getComponentType() == target_mode &&
+            (!named || *space->getProfile() == *own)) {
             name = space->getName();
             break;
         }
     }
+    if (name.empty() && named) name = cms.attachProfileToDoc(*own, ColorProfileStorage::HREF_DATA, workingIntent());
     if (name.empty()) {
         if (auto profile = workingProfile(target_mode)) {
             name = cms.attachProfileToDoc(*profile, ColorProfileStorage::HREF_DATA, workingIntent());

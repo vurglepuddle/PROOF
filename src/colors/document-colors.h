@@ -41,10 +41,12 @@ Space::Type newDocumentMode();
 void setNewDocumentMode(Space::Type mode);
 // CMYK if any process paint is CMYK, otherwise RGB.
 Space::Type inferMode(SPDocument *document);
-// For a document without proof:color-mode only: an embedded profile of that mode is kept
-// (as Illustrator preserves embedded profiles), otherwise the working profile is assigned.
-// Paint values are not rewritten. Returns false if the document already has a mode.
-bool adopt(SPDocument *document, Space::Type mode);
+// For a document without proof:color-mode only: the profile the file names for the whole
+// document (a PDF's output intent), otherwise an embedded profile of that mode (as Illustrator
+// preserves embedded profiles), otherwise the working profile is assigned. A profile that
+// doesn't fit the mode is passed over. Paint values are not rewritten. Returns false if the
+// document already has a mode.
+bool adopt(SPDocument *document, Space::Type mode, std::shared_ptr<CMS::Profile> const &own = {});
 // File > Document Color Mode: converts to the mode with its working profile and remembers it.
 // Returns an error before changing the document if no working profile is available.
 std::string switchMode(SPDocument *document, Space::Type mode);

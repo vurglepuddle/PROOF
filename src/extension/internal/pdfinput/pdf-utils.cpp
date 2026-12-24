@@ -10,10 +10,13 @@
 
 #include "pdf-utils.h"
 
+#include <PDFDoc.h>
+#include <Stream.h>
 #include <utility>
 #include <glib.h>
 #include <2geom/path-sink.h>
 
+#include "colors/cms/profile.h"
 #include "path/path-boolop.h"
 #include "poppler-utils.h"
 
@@ -177,4 +180,64 @@ Geom::PathVector maybeIntersect(Geom::PathVector const &v1, Geom::PathVector con
     }
 
     return sp_pathvector_boolop(v1, v2, BooleanOp::bool_op_inters, fill1, fill2);
+}
+
+namespace {
+using Inkscape::Colors::CMS::Profile;
+
+struct Intents {
+    std::shared_ptr<Profile> press; // a CMYK output profile
+    std::shared_ptr<Profile> only;  // the profile of the only entry, whatever it is
+};
+
+Intents read_intents(Object const &list)
+{
+    Intents found;
+    if (!list.isArray()) return found;
+    bool pdfx = false;
+    for (int i = 0; i < list.arrayGetLength(); ++i) {
+        auto const intent = list.arrayGet(i);
+        if (!intent.isDict()) continue;
+        auto const stream = intent.dictLookup("DestOutputProfile");
+        if (!stream.isStream()) continue; // only a condition's name: not enough to know the profile
+        std::string bytes;
+        stream.getStream()->fillString(bytes);
+        // The bytes as they are, so that the PDF saved from it names the same press.
+        auto profile = Profile::create_from_data(bytes);
+        if (!profile) {
+            g_warning("An output profile in this PDF can't be read. It is left out.");
+            continue;
+        }
+        if (profile->getColorSpace() == cmsSigCmykData && profile->getProfileClass() == cmsSigOutputClass) {
+            bool const x = intent.dictLookup("S").isName("GTS_PDFX");
+            if (!found.press || (x && !pdfx)) {
+                found.press = profile;
+                pdfx = x;
+            }
+        }
+        if (list.arrayGetLength() == 1) found.only = std::move(profile);
+    }
+    return found;
+}
+} // namespace
+
+std::shared_ptr<Profile> output_intent_profile(PDFDoc &pdf, std::set<unsigned> const &pages)
+{
+    std::shared_ptr<Profile> shared;
+    bool agree = !pages.empty();
+    for (auto number : pages) {
+        auto *page = pdf.getPage(number);
+        auto const object = page ? pdf.getXRef()->fetch(page->getRef()) : Object();
+        auto press = object.isDict() ? read_intents(object.dictLookup("OutputIntents")).press : nullptr;
+        if (press && shared && !(*press == *shared)) {
+            g_warning("The opened pages name different presses. The document's own is used.");
+        }
+        agree = agree && press && (!shared || *press == *shared);
+        if (press && !shared) shared = std::move(press);
+    }
+    if (agree) return shared;
+    auto const catalog = pdf.getXRef()->getCatalog();
+    if (!catalog.isDict()) return {};
+    auto const document = read_intents(catalog.dictLookup("OutputIntents"));
+    return document.press ? document.press : document.only;
 }

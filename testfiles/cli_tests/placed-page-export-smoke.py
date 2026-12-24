@@ -294,7 +294,7 @@ def main():
             rgb = shown.getpixel((x, y))
             check(f"canvas: {label}", looks(rgb, what), str(rgb))
 
-    # Save/reopen must retain the selected page; a missing selection must fail export.
+    # Save/reopen must retain the selected page; a missing one is named.
     saved = out / "saved.svg"
     run("save", [exe, svg, f"--export-filename={saved}"])
     reopened = out / "reopened.png"
@@ -306,7 +306,9 @@ def main():
     invalid.write_text(svg.read_text(encoding="utf-8").replace('proof:pdf-page="2"', 'proof:pdf-page="3"'), encoding="utf-8")
     failed = out / "invalid.pdf"
     r = run("invalid-page", [exe, invalid, f"--export-filename={failed}"])
-    check("missing selected page: export fails", r.returncode != 0 and not failed.exists())
+    # As every missing link since 2026-11-13: the export goes on and names the picture.
+    said = "".join(part if isinstance(part, str) else part.decode("utf-8", "replace") for part in (r.stdout or "", r.stderr or ""))
+    check("missing selected page: export names it", r.returncode == 0 and "Linked picture is missing" in said, said[-300:])
 
     native_control(out, exe, check, run)
     report(out, checks)

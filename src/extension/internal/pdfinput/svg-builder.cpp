@@ -117,6 +117,7 @@ SvgBuilder::SvgBuilder(SvgBuilder *parent, Inkscape::XML::Node *root) {
     _docname = parent->_docname;
     _xref = parent->_xref;
     _xml_doc = parent->_xml_doc;
+    _icc_profile = parent->_icc_profile;
     _container = this->_root = root;
     _init();
 }
@@ -491,7 +492,7 @@ std::string SvgBuilder::convertGfxColor(const GfxColor &color, GfxColorSpace *sp
             case csICCBased:
 #if POPPLER_CHECK_VERSION(0, 90, 0)
                 if (auto gfx_space = dynamic_cast<GfxICCBasedColorSpace *>(space)) {
-                    if (auto profile = Colors::CMS::Profile::create_from_copy(gfx_space->getProfile().get())) {
+                    if (auto profile = _objectProfile(*gfx_space)) {
                         if (auto space = _getColorSpace(profile, intent)) {
                             // Then the rest of the components after sRGB backup (see above)
                             std::vector<double> comps;
@@ -1181,14 +1182,25 @@ void SvgBuilder::endMarkedContent()
     _popGroup();
 }
 
-void SvgBuilder::addColorProfile(unsigned char *profBuf, int length)
+/**
+ * PROOF: the profile of an ICC-tagged colour, with the bytes the PDF has. Poppler's copy comes
+ * back from lcms in another encoding, and the document's own press would no longer match it.
+ */
+std::shared_ptr<Colors::CMS::Profile> SvgBuilder::_objectProfile(GfxICCBasedColorSpace &space)
 {
-    cmsHPROFILE hp = cmsOpenProfileFromMem(profBuf, length);
-    if (!hp) {
-        g_warning("Failed to read ICCBased color space profile from PDF file.");
-        return;
+    auto const ref = space.getRef();
+    auto &known = _object_profiles[{ref.num, ref.gen}];
+    if (!known) {
+        if (auto const stream = _xref->fetch(ref); stream.isStream()) {
+            std::string bytes;
+            stream.getStream()->fillString(bytes);
+            known = Colors::CMS::Profile::create_from_data(bytes);
+        }
+        if (!known && space.getProfile()) {
+            known = Colors::CMS::Profile::create_from_copy(space.getProfile().get());
+        }
     }
-    _icc_profile = Colors::CMS::Profile::create(hp);
+    return known;
 }
 
 /**
@@ -1307,6 +1319,7 @@ gchar *SvgBuilder::_createTilingPattern(GfxTilingPattern *tiling_pattern,
 
     // Cleanup
     delete pdf_parser;
+    _cmyk_picture = _cmyk_picture || pattern_builder->_cmyk_picture;
     delete pattern_builder;
 
     // Append the pattern to defs
@@ -2237,6 +2250,14 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                                               GfxImageColorMap *color_map, bool interpolate,
                                               int *mask_colors, bool alpha_only,
                                               bool invert_alpha) {
+
+    if (color_map && !alpha_only && _mask_groups.empty()) {
+        auto *space = color_map->getColorSpace();
+        if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
+        auto const mode = space->getMode();
+        _cmyk_picture = _cmyk_picture || mode == csDeviceCMYK || mode == csSeparation || mode == csDeviceN ||
+                        (mode == csICCBased && space->getNComps() == 4);
+    }
 
     // Create PNG write struct
     png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);

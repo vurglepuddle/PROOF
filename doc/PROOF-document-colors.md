@@ -23,6 +23,16 @@ name in the title bar, for example `poster.svg (CMYK)`.
   `.ai` reopens in it; before, it reopened in the working profile. See
   [PROOF-ai-interchange.md](PROOF-ai-interchange.md), "Gradient strokes, spot
   and ICC-tagged gradients, and the document's profile".
+- **An opened PDF keeps the press it was made for** (since 2026-12-24). A PDF for print can
+  carry the profile of its press as an output intent. A CMYK document opened
+  from it is in that profile, whatever profiles its objects bring, and a PDF
+  exported from it names the same press again. PDF/X's own entry goes first
+  when there are several. A press given only by name isn't guessed. Illustrator
+  ignores output intents. Importing a PDF into an open document never changes
+  that document's press.
+- **Colors in a PDF stay as they are.** The import window's "Convert Colors to
+  sRGB" is now off to begin with. It used to turn CMYK into RGB on opening.
+  Your own last choice is remembered.
 - **100% black shows as its profile makes it**, a dark grey, like every other
   colour: what Illustrator calls displaying all blacks accurately. There is no
   setting that shows it as the screen's black.
@@ -98,8 +108,14 @@ The document assignment is stored as `proof:color-mode` and
 as `color-profile` resources; explicit process paints use `icc-color(...)`
 with an RGB fallback. Saving, reopening and undo/redo retain the assignment.
 Documents have independent assignments. Files without a mode are given one
-when opened in a window, as described above. Command-line exports do not do
-this.
+when opened in a window, as described above. On the command line `.ai` and
+PDF files get theirs too; SVG files don't.
+
+Two different profiles can have the same description. The second one gets a
+number, so each object keeps its own (since 2026-12-24).
+
+A limit when opening a PDF: its pictures arrive as RGB pixels, also CMYK ones.
+Such a document is still in CMYK mode.
 
 ## Opening PROOF SVG files elsewhere
 
@@ -213,8 +229,8 @@ colours with it. Only profiles made in memory are still encoded by lcms.
 How: `CMS::Profile::dumpData()` (`src/colors/cms/profile.*`); the static
 `dumpData(handle)` is lcms's encoding, still used for checksums. Found by the
 `.ai` writer's spot-ink control, which converts Lab inks through the document's
-profile and writes the result three times. A profile taken from a PDF through
-Poppler (`Profile::create_from_copy`, the PDF import) is still re-encoded.
+profile and writes the result three times. A profile taken from an opened
+PDF keeps its bytes too (since 2026-12-24).
 
 Check: `ColorCmsProfile.dumpDataKeepsTheBytesItCameFrom` (a transform parses
 the profile, then its dump must be the file's bytes, from a file and from

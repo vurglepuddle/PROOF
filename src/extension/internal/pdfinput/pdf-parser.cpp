@@ -283,7 +283,6 @@ PdfParser::PdfParser(std::shared_ptr<PDFDoc> pdf_doc, Inkscape::Extension::Inter
 {
     setDefaultApproximationPrecision();
     loadOptionalContentLayers(page->getResourceDict());
-    loadColorProfile();
     baseMatrix = stateToAffine(state);
     builder->setBaseMatrix(baseMatrix);
 
@@ -3245,38 +3244,6 @@ void PdfParser::loadOptionalContentLayers(Dict *resources)
             }
         }
     }
-}
-
-/**
- * Load the internal ICC profile from the PDF file.
- */
-void PdfParser::loadColorProfile()
-{
-    Object catDict = xref->getCatalog();
-    if (!catDict.isDict())
-        return;
-
-    Object outputIntents = catDict.dictLookup("OutputIntents");
-    if (!outputIntents.isArray() || outputIntents.getArray()->getLength() != 1)
-        return;
-
-    Object firstElement = outputIntents.getArray()->get(0);
-    if (!firstElement.isDict())
-        return;
-
-    Object profile = firstElement.dictLookup("DestOutputProfile");
-    if (!profile.isStream())
-        return;
-
-    Stream *iccStream = profile.getStream();
-#if POPPLER_CHECK_VERSION(22, 4, 0)
-    std::vector<unsigned char> profBuf = iccStream->toUnsignedChars(65536, 65536);
-    builder->addColorProfile(profBuf.data(), profBuf.size());
-#else
-    int length = 0;
-    unsigned char *profBuf = iccStream->toUnsignedChars(&length, 65536, 65536);
-    builder->addColorProfile(profBuf, length);
-#endif
 }
 
 void PdfParser::build_annots(const Object &annot, int page_num)

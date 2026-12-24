@@ -64,6 +64,7 @@
 
 #include "ai-native-open.h"
 #include "async/async.h"
+#include "colors/document-colors.h"
 #include "document-undo.h"
 #include "document.h"
 #include "extension/input.h"
@@ -71,6 +72,7 @@
 #include "inkscape.h"
 #include "object/sp-root.h"
 #include "pdf-parser.h"
+#include "pdf-utils.h"
 #include "rgb-overprint.h"
 #include "preferences.h"
 #include "ui/builder-utils.h"
@@ -276,7 +278,7 @@ PdfImportDialog::PdfImportDialog(std::shared_ptr<PDFDoc> doc, const gchar * /*ur
     _embed_images.signal_toggled().connect([this]() {
         _mod->set_param_bool("embedImages", _embed_images.get_active());
     });
-    _convert_colors.set_active(mod->get_param_bool("convertColors", true));
+    _convert_colors.set_active(mod->get_param_bool("convertColors", false));
     _convert_colors.signal_toggled().connect([this]() {
         _mod->set_param_bool("convertColors", _convert_colors.get_active());
     });
@@ -696,7 +698,7 @@ static cairo_status_t
 /**
  * Parses the selected page of the given PDF document using PdfParser.
  */
-std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool)
+std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_importing)
 {
     // Initialize the globalParams variable for poppler
     if (!globalParams) {
@@ -824,6 +826,10 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool)
     auto pages = parseIntRange(page_nums, 1, pdf_doc->getCatalog()->getNumPages());
     g_assert(!pages.empty());
 
+    // PROOF: the press a PDF was made for, as the file itself says.
+    auto const own_profile = output_intent_profile(*pdf_doc, pages);
+    bool cmyk_picture = false;
+
     // Create Inkscape document from file
     std::unique_ptr<SPDocument> doc;
     bool saved = false;
@@ -846,7 +852,9 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool)
         // Get preferences
         builder->setPageMode(mod->get_param_bool("importPages", true));
         builder->setEmbedImages(mod->get_param_bool("embedImages", true));
-        builder->setConvertColors(dlg ? mod->get_param_bool("convertColors", true) : convert_colors);
+        // PROOF: off unless asked for. A PDF for print must keep its ink amounts.
+        builder->setConvertColors(dlg ? mod->get_param_bool("convertColors", false) : convert_colors);
+        builder->setColorProfile(own_profile);
         builder->setGroupBy(dlg ? mod->get_param_optiongroup("groupBy") : group_by);
         std::string crop_to = mod->get_param_optiongroup("clipTo", "none");
 
@@ -856,6 +864,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool)
             // And then add each of the pages
             add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
         }
+        cmyk_picture = !(dlg ? mod->get_param_bool("convertColors", false) : convert_colors) && builder->sawCmykPicture();
 
         delete builder;
         g_free(docname);
@@ -928,6 +937,14 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool)
     // Set viewBox if it doesn't exist
     if (!doc->getRoot()->viewBox_set) {
         doc->setViewBox(Geom::Rect::from_xywh(0, 0, doc->getWidth().value(doc->getDisplayUnit()), doc->getHeight().value(doc->getDisplayUnit())));
+    }
+
+    // PROOF: the document's mode follows its colours, and its press is the one the file names. The
+    // same in a window and on the command line. An import never changes the open document's press.
+    if (!is_importing) {
+        namespace DC = Inkscape::Colors::DocumentColors;
+        doc->ensureUpToDate();
+        DC::adopt(doc.get(), cmyk_picture ? Colors::Space::Type::CMYK : DC::inferMode(doc.get()), own_profile);
     }
 
     // Restore undo
