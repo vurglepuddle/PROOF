@@ -29,6 +29,11 @@ class Node;
 
 void convert_text_to_curves(SPDocument *);
 void copy_object_properties(XML::Node *dest, XML::Node const *src);
+// PROOF: what a new path needs, besides the style, to print as the object did:
+// its overprint and its even stroke.
+void copy_print_settings(XML::Node *path, SPItem const &item);
+// Paint in attributes instead of the style, as other programs write it.
+void copy_paint_attributes(XML::Node *path, XML::Node const *src);
 } // namespace Inkscape
 
 typedef unsigned int guint32;

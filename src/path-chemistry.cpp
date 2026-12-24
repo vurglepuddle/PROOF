@@ -27,6 +27,7 @@
 #include "path-chemistry.h"
 #include "text-editing.h"
 #include "colors/ink/paint-resolver.h"
+#include "attributes.h"
 
 #include "path/path-curve.h"
 
@@ -36,6 +37,7 @@
 #include "object/even-stroke.h"
 #include "object/sp-path.h"
 #include "object/sp-root.h"
+#include "object/sp-string.h"
 #include "object/sp-text.h"
 #include "style.h"
 
@@ -43,6 +45,7 @@
 
 #include "svg/svg.h"
 
+#include "xml/attribute-record.h"
 #include "xml/repr.h"
 
 using Inkscape::DocumentUndo;
@@ -162,6 +165,8 @@ void ObjectSet::combine(bool skip_undo, bool silent)
         Inkscape::XML::Node *repr = xml_doc->createElement("svg:path");
 
         Inkscape::copy_object_properties(repr, first->getRepr());
+        Inkscape::copy_paint_attributes(repr, first->getRepr());
+        Inkscape::copy_print_settings(repr, *first);
 
         // delete the topmost.
         first->deleteObject(false);
@@ -243,6 +248,10 @@ ObjectSet::breakApart(bool skip_undo, bool overlapping, bool silent)
         // XML Tree being used directly here while it shouldn't be...
         gchar *path_effect = g_strdup(item->getRepr()->attribute("inkscape:path-effect"));
         Geom::Affine transform = path->transform;
+        // Each piece prints as the whole did.
+        auto look = parent->document()->createElement("svg:path");
+        Inkscape::copy_paint_attributes(look, item->getRepr());
+        Inkscape::copy_print_settings(look, *item);
         // it's going to resurrect as one of the pieces, so we delete without advertisement
         SPDocument *document = item->document;
         item->deleteObject(false);
@@ -253,7 +262,7 @@ ObjectSet::breakApart(bool skip_undo, bool overlapping, bool silent)
         std::vector<Inkscape::XML::Node*> reprs;
         for (auto const &curve : list) {
 
-            Inkscape::XML::Node *repr = parent->document()->createElement("svg:path");
+            Inkscape::XML::Node *repr = look->duplicate(parent->document());
             repr->setAttribute("style", style);
 
             repr->setAttribute("inkscape:path-effect", path_effect);
@@ -282,6 +291,7 @@ ObjectSet::breakApart(bool skip_undo, bool overlapping, bool silent)
         }
         setReprList(reprs);
 
+        Inkscape::GC::release(look);
         g_free(style);
         g_free(path_effect);
     }
@@ -617,11 +627,7 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
         if (Inkscape::has_even_stroke(item) && !style->stroke_extensions.hairline && !style->vector_effect.stroke) {
             new_path->setAttribute(Inkscape::EVEN_STROKE, "true");
         }
-        if (flags.unknown.empty() && (flags.fill || flags.stroke)) {
-            new_path->setAttribute("proof:overprint", flags.fill && flags.stroke ? "fill stroke" :
-                                                    flags.fill ? "fill" : "stroke");
-        }
-        if (flags.mode) new_path->setAttribute("proof:overprint-mode", *flags.mode ? "1" : "0");
+        if (flags.unknown.empty()) Inkscape::Ink::write_overprint(*new_path, flags);
         new_path->setAttribute("d", sp_svg_write_path(pathv));
         if (curves.size() == 1 && !need_group) {
             Inkscape::GC::release(result);
@@ -674,6 +680,7 @@ Inkscape::XML::Node *sp_selected_item_to_curved_repr(SPItem *item, guint32 /*tex
     Inkscape::XML::Node *repr = xml_doc->createElement("svg:path");
 
     Inkscape::copy_object_properties(repr, item->getRepr());
+    Inkscape::copy_print_settings(repr, *item);
 
     /* Transformation */
     repr->setAttribute("transform", item->getRepr()->attribute("transform"));
@@ -753,9 +760,6 @@ static void ink_copy_generic_attributes( //
     Inkscape::XML::Node *dest,           //
     Inkscape::XML::Node const *src)
 {
-    if (std::string_view(dest->name()) == "svg:path" && src->attribute(Inkscape::EVEN_STROKE)) {
-        dest->setAttribute(Inkscape::EVEN_STROKE, src->attribute(Inkscape::EVEN_STROKE));
-    }
     static char const *const keys[] = {
         // core
         "id",
@@ -850,6 +854,31 @@ void Inkscape::copy_object_properties( //
 {
     ink_copy_generic_attributes(dest, src);
     ink_copy_generic_children(dest, src);
+}
+
+void Inkscape::copy_print_settings(Inkscape::XML::Node *path, SPItem const &item)
+{
+    if (has_even_stroke(&item)) path->setAttribute(EVEN_STROKE, "true");
+    // Type has its settings on its runs. One path can take one, the first.
+    SPObject const *owner = &item;
+    if (is<SPText>(&item) || is<SPFlowtext>(&item)) {
+        for (auto o = item.firstChild(); o; o = is<SPString>(o) ? nullptr : o->firstChild()) owner = o->parent;
+    }
+    auto flags = Ink::PaintResolver::instance_overprint(*owner);
+    if (flags.unknown.empty()) {
+        Ink::write_overprint(*path, flags);
+    } else { // Not ours to interpret. The exports name it.
+        for (auto key : {"proof:overprint", "proof:overprint-mode"}) path->setAttribute(key, owner->getAttribute(key));
+    }
+}
+
+void Inkscape::copy_paint_attributes(Inkscape::XML::Node *path, Inkscape::XML::Node const *src)
+{
+    for (auto const &attr : src->attributeList()) {
+        auto key = g_quark_to_string(attr.key);
+        auto code = sp_attribute_lookup(key);
+        if (code != SPAttr::D && SP_ATTRIBUTE_IS_CSS(code)) path->setAttribute(key, attr.value);
+    }
 }
 
 

@@ -14,6 +14,7 @@
 
 #include "desktop.h"
 #include "document.h"
+#include "path-chemistry.h"
 #include "style.h"
 
 #include "actions/actions-undo-document.h"
@@ -307,6 +308,11 @@ std::vector<SPObject *> BooleanBuilder::shape_commit(bool all, bool replace)
             repr->setAttribute("xlink:href", href_id);
             repr->setAttribute("clip-path", std::string("url(#") + clip_id + ")");
             repr->setAttribute("transform", sp_svg_transform_write(clone_tr));
+            for (auto key : {"proof:overprint", "proof:overprint-mode", "proof:overprint-fill", "proof:overprint-stroke"}) {
+                if (is<SPUse>(item)) repr->setAttribute(key, item->getAttribute(key));
+            }
+        } else {
+            copy_print_settings(repr, item ? *item : *root);
         }
 
         parent->getRepr()->addChild(repr, root->getRepr());

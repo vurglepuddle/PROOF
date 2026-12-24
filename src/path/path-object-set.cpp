@@ -504,6 +504,8 @@ void Inkscape::ObjectSet::_pathBoolOp(BooleanOp bop)
             Inkscape::XML::Node *repr = xml_doc->createElement("svg:path");
 
             Inkscape::copy_object_properties(repr, repr_source);
+            Inkscape::copy_paint_attributes(repr, repr_source);
+            Inkscape::copy_print_settings(repr, *item_source);
 
             // Delete source on last iteration (after we don't need repr_source anymore). As a consequence, the last
             // item will inherit the original's id.
@@ -546,6 +548,8 @@ void Inkscape::ObjectSet::_pathBoolOp(BooleanOp bop)
         Inkscape::XML::Node *repr = xml_doc->createElement("svg:path");
 
         Inkscape::copy_object_properties(repr, repr_source);
+        Inkscape::copy_paint_attributes(repr, repr_source);
+        Inkscape::copy_print_settings(repr, *item_source);
 
         // delete it so that its clones don't get alerted; this object will be restored shortly, with the same id
         item_source->deleteObject(false);

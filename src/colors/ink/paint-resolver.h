@@ -9,6 +9,7 @@
 class SPObject;
 class SPStyle;
 
+namespace Inkscape::XML { class Node; }
 namespace Inkscape::Ink {
 
 struct UnknownPaint { std::string reason; };
@@ -29,6 +30,8 @@ struct Overprint {
     std::optional<unsigned> mode; // absence is distinct from explicit OPM 0/1
     std::string unknown;
 };
+// Neither flag set leaves no attribute, which means none except inside type.
+void write_overprint(XML::Node &, Overprint const &);
 
 enum class PaintClass { Flat, Shading, Image };
 enum class EffectiveSpace { DeviceCMYK, Other, Unknown };

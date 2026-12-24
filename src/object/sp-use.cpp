@@ -22,6 +22,7 @@
 
 #include "attributes.h"
 #include "bad-uri-exception.h"
+#include "colors/ink/paint-resolver.h"
 #include "document.h"
 #include "enums.h"                                   // for SP_CLONE_COMPENS...
 #include "preferences.h"
@@ -724,6 +725,29 @@ void SPUse::modified(unsigned flags)
     }
 }
 
+/// PROOF: overprint set on a clone goes onto what the clone becomes. Both trees come from the
+/// same nodes, but "shown" stands inside the clone, so its settings are the ones that print.
+static void take_overprint(SPObject &shown, SPObject &copy)
+{
+    using Inkscape::Ink::PaintResolver;
+    if (!is<SPGroup>(&shown)) {
+        auto const flags = PaintResolver::instance_overprint(shown);
+        auto const own = PaintResolver::overprint(copy);
+        bool const painted = flags.fill || flags.stroke;
+        if (flags.unknown.empty() &&
+            (flags.fill != own.fill || flags.stroke != own.stroke || (painted && flags.mode != own.mode))) {
+            Inkscape::Ink::write_overprint(*copy.getRepr(), flags);
+            // Inside type, no setting of its own means the one around it.
+            auto const now = PaintResolver::overprint(copy);
+            if (!painted && (now.fill || now.stroke)) copy.setAttribute("proof:overprint", "none");
+        }
+    }
+    // The children of a clone in here belong to its original.
+    if (is<SPUse>(&copy)) return;
+    auto a = shown.firstChild();
+    for (auto b = copy.firstChild(); a && b; a = a->getNext(), b = b->getNext()) take_overprint(*a, *b);
+}
+
 SPItem *SPUse::unlink() {
     Inkscape::XML::Node *repr = this->getRepr();
 
@@ -781,6 +805,8 @@ SPItem *SPUse::unlink() {
         origtrue->unsetTmpSuccessor();
     }
     
+    take_overprint(*orig, *unlinked);
+
     // Merge style from the use.
     unlinked->style->merge( this->style );
     unlinked->style->cascade( unlinked->parent->style );

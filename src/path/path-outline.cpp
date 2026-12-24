@@ -40,6 +40,7 @@
 #include "path-chemistry.h"
 #include "path-curve.h"
 #include "path-outline.h"
+#include "colors/ink/paint-resolver.h"
 
 #include "svg/svg.h"
 
@@ -453,6 +454,16 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
     // Add the group to the parent, move to the saved position
     parent->addChildAtPos(g_repr, pos);
 
+    // PROOF: what overprinted as a stroke overprints as the fill it becomes.
+    auto const flags = Inkscape::Ink::PaintResolver::instance_overprint(*item);
+    auto overprint = [&](Inkscape::XML::Node *part, bool on) {
+        if (flags.unknown.empty()) {
+            Inkscape::Ink::write_overprint(*part, {on, false, on ? flags.mode : std::nullopt, {}});
+        } else {
+            for (auto key : {"proof:overprint", "proof:overprint-mode"}) part->setAttribute(key, item->getAttribute(key));
+        }
+    };
+
     // The stroke ------------------------
     Inkscape::XML::Node *stroke = nullptr;
     if (s_val && g_strcmp0(s_val,"none") != 0 && stroke_path.size() > 0) {
@@ -462,6 +473,7 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
         stroke = xml_doc->createElement("svg:path");
         stroke->setAttribute("style", stroke_style->writeIfDiff(item->parent->style));
         stroke->setAttribute("d", sp_svg_write_path(stroke_path));
+        overprint(stroke, flags.stroke);
     }
     sp_repr_css_attr_unref(ncss);
 
@@ -474,6 +486,7 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
         fill = xml_doc->createElement("svg:path");
         fill->setAttribute("style", fill_style->writeIfDiff(item->parent->style));
         fill->setAttribute("d", sp_svg_write_path(fill_path));
+        overprint(fill, flags.fill);
     }
     sp_repr_css_attr_unref(ncsf);
 
