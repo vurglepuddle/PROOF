@@ -1,0 +1,912 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <gtest/gtest.h>
+#ifndef PROOF_GK_REFERENCE
+TEST(GKJudge, SharedSides) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
+TEST(GKJudge, Controls) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
+TEST(GKJudge, Sample) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
+TEST(GKJudge, Seeds) { GTEST_SKIP() << "External comparison disabled (PROOF_GK_REFERENCE)"; }
+#else
+#include <clipper2/clipper.engine.h>
+#include "judge-sets.h"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <cstdio>
+#include <numeric>
+#include <sstream>
+
+namespace GKTest::Judge {
+namespace {
+namespace cl=Clipper2Lib;
+using P=cl::Point64;
+using Ring=cl::Path64;
+using Paths=cl::Paths64;
+using Real=long double;
+constexpr Real flat=1.e-7L;
+struct V {
+    Real x,y;
+    V operator+(V p) const {return {x+p.x,y+p.y};}
+    V operator-(V p) const {return {x-p.x,y-p.y};}
+    V operator*(Real k) const {return {x*k,y*k};}
+};
+V vec(Point p){return {p[0],p[1]};}
+V vec(P p){return {Real(p.x),Real(p.y)};}
+Real dot(V a,V b){return a.x*b.x+a.y*b.y;}
+Real cross(V a,V b){return a.x*b.y-a.y*b.x;}
+Real length(V p){return sqrtl(dot(p,p));}
+struct Grid {
+    Real unit=0x1p-20L,phase=0;
+    P snap(V v) const {return P(llroundl(v.x/unit+phase),llroundl(v.y/unit+phase));}
+};
+
+// The interpolation remainder over an interval of length h is bounded
+// by h^2 sup|f''| / 8. Reserve 1% for test arithmetic. Work in long
+// double in a local frame; do not call any kernel or 2geom evaluator.
+struct Flatten {
+    Grid grid;
+    Geom::Affine m;
+    V linear(V p) const {return {m[0]*p.x+m[2]*p.y,m[1]*p.x+m[3]*p.y};}
+    V page(V p) const {return linear(p)+V{m[4],m[5]};}
+    void append(Ring &r,V p) const {
+        auto q=grid.snap(p);
+        if (r.empty() || r.back()!=q) r.push_back(q);
+    }
+    void curve(Ring &r,V a,V b,V c,V d,int depth=0) const {
+        if (depth>32) throw std::runtime_error("test subdivision");
+        if (.75L*std::max(length(a-b*2+c),length(b-c*2+d))<=.99L*flat) {
+            append(r,d);
+            return;
+        }
+        V l=(a+b)*.5L,h=(b+c)*.5L,u=(c+d)*.5L;
+        V x=(l+h)*.5L,y=(h+u)*.5L,z=(x+y)*.5L;
+        curve(r,a,l,x,z,depth+1);
+        curve(r,z,y,u,d,depth+1);
+    }
+    void arc(Ring &r,V a,V b,ArcTo g) const {
+        Real rx=fabsl(g.rx),ry=fabsl(g.ry);
+        if (!rx || !ry || !length(b-a)) {append(r,page(b));return;}
+        Real angle=g.degrees*std::numbers::pi_v<Real>/180;
+        V d{cosl(angle),sinl(angle)},e{-d.y,d.x};
+        V z{dot(a-b,d)/(2*rx),dot(a-b,e)/(2*ry)};
+        Real k=dot(z,z);
+        if (k>1) {
+            Real s=sqrtl(k);
+            z=z*(1/s); rx*=s; ry*=s; k=1;
+        }
+        V o=V{z.y,-z.x}*((g.large_arc==g.sweep?-1:1)*sqrtl((1-k)/k));
+        V l=z-o,h=z*(-1)-o;
+        Real t=atan2l(l.y,l.x),turn=atan2l(cross(l,h),dot(l,h));
+        if ((turn>0)!=g.sweep) turn+=2*std::numbers::pi_v<Real>*(g.sweep?1:-1);
+        V u=linear(d*rx),v=linear(e*ry),c=page((a+b)*.5L)+u*o.x+v*o.y;
+        Real second=sqrtl(dot(u,u)+dot(v,v));
+        size_t n=std::max<size_t>(1,ceill(fabsl(turn)*sqrtl(second/(8*.99L*flat))));
+        Real step=turn/n,co=cosl(step),si=sinl(step),x=cosl(t),y=sinl(t);
+        for (size_t i=1;i<n;++i) {
+            if (i%64==0) {x=cosl(t+step*i); y=sinl(t+step*i);}
+            else {Real old=x; x=co*x-si*y; y=si*old+co*y;}
+            append(r,c+u*x+v*y);
+        }
+        append(r,page(b));
+    }
+    void command(Ring &r,Point start,Command const &cmd) const {
+        V a=vec(start),d=vec(cmd.end);
+        if (auto b=std::get_if<std::array<Point,2>>(&cmd.controls))
+            curve(r,page(a),page(vec((*b)[0])),page(vec((*b)[1])),page(d));
+        else if (auto b=std::get_if<Point>(&cmd.controls))
+            curve(r,page(a),page((a+vec(*b)*2)*(1.L/3)),page((d+vec(*b)*2)*(1.L/3)),page(d));
+        else if (auto g=std::get_if<ArcTo>(&cmd.controls)) arc(r,a,d,*g);
+        else append(r,page(d));
+    }
+    Paths source(Operand const &op) const {
+        Paths out;
+        for (auto &p:op.paths) {
+            auto &r=out.emplace_back();
+            Point a=p.start;
+            append(r,page(vec(a)));
+            for (auto &cmd:p.commands) {command(r,a,cmd); a=cmd.end;}
+            if (r.size()>1 && r.front()==r.back()) r.pop_back();
+        }
+        return out;
+    }
+    Paths result(PathfinderResult const &z) const {
+        Paths out;
+        for (auto &shape:z.shapes) for (auto &c:shape.contours) {
+            auto &r=out.emplace_back();
+            for (auto use:c.edges) {
+                auto [a,b]=shape.geometry->at(use.primitive);
+                if (use.reversed) {
+                    std::swap(a,b.end);
+                    if (auto g=std::get_if<ArcTo>(&b.controls)) g->sweep=!g->sweep;
+                    if (auto h=std::get_if<std::array<Point,2>>(&b.controls)) std::swap((*h)[0],(*h)[1]);
+                }
+                append(r,vec(a));
+                command(r,a,b);
+            }
+            if (r.size()>1 && r.front()==r.back()) r.pop_back();
+        }
+        return out;
+    }
+};
+
+using Wide=__int128;
+Wide twice(Ring const &r) {
+    Wide s=0;
+    if (!r.empty()) {
+        P a=r.back();
+        for (P b:r) {s+=Wide(a.x)*b.y-Wide(a.y)*b.x; a=b;}
+    }
+    return s;
+}
+Real area(Paths const &p,Grid g) {
+    Wide sum=0;
+    for (auto &r:p) sum+=twice(r);
+    return Real(sum)*g.unit*g.unit/2;
+}
+Real perimeter(Paths const &p,Grid g) {
+    Real total=0;
+    for (auto &r:p) if (r.size()>1) {
+        V a=vec(r.back());
+        for (auto b:r) {total+=length(vec(b)-a); a=vec(b);}
+    }
+    return total*g.unit;
+}
+Paths clip(Paths const &a,Paths const &b,cl::ClipType cmd,FillRule rule=FillRule::NonZero)
+{
+    cl::Clipper64 c;
+    c.AddSubject(a);
+    c.AddClip(b);
+    Paths p;
+    if (!c.Execute(cmd,rule==FillRule::NonZero?cl::FillRule::NonZero:cl::FillRule::EvenOdd,p))
+        throw std::runtime_error("Clipper64 execution failure");
+    return p;
+}
+
+// A thin contour fits strictly between parallel lines at the charged
+// distance. Try the axes and the normal of a long chord. Only remove
+// a contour with an actual witness; never omit it from area or distance.
+bool sliver(Ring const &r,Real width)
+{
+    if (r.size()<3) return true;
+    V a=vec(r.front()),d{};
+    Real far=0;
+    for (auto p:r) {
+        auto v=vec(p)-a;
+        if (dot(v,v)>far) {far=dot(v,v); d=v;}
+    }
+    for (auto n:{V{1,0},V{0,1},V{-d.y,d.x}}) {
+        Real lo=0,hi=0,w=width*length(n);
+        for (auto p:r) {
+            auto x=dot(vec(p)-a,n);
+            lo=std::min(lo,x);hi=std::max(hi,x);
+            if (hi-lo>=w) break;
+        }
+        if (hi-lo<w) return true;
+    }
+    return false;
+}
+struct Counts {
+    int outer=0,hole=0;
+    bool operator==(Counts const &) const=default;
+};
+// Raw path counts are not component counts. Clipper can put two
+// point-touching loops in one walk, or a negative loop inside a
+// positive walk. Resolve repeated grid vertices in both outputs by
+// exact integer angle order, then split returns on the current stack.
+// A sliver can also be a neck between two loops. For counts only,
+// identify the ends of a sub-resolution neck, symmetrically. Complete
+// linkage: every pair identified must be strictly within the budget.
+// A chain of close points cannot collapse a resolved feature. Neither
+// area nor either boundary check uses these identifications.
+size_t necks(Paths &p,Real width)
+{
+    std::vector<P *> points;
+    for (auto &r:p) for (auto &v:r) points.push_back(&v);
+    std::sort(points.begin(),points.end(),[](P *a,P *b){return a->x!=b->x?a->x<b->x:a->y<b->y;});
+    std::vector<P> group;
+    size_t changes=0;
+    for (size_t i=0;i<points.size();++i) {
+        auto v=points[i];
+        if (!v) continue;
+        group.clear(); group.push_back(*v);
+        for (size_t j=i+1;j<points.size();++j) {
+            auto u=points[j];
+            if (!u) continue;
+            if (u->x-v->x>=width) break;
+            if (*u==*v) {points[j]=nullptr; continue;}
+            if (std::all_of(group.begin(),group.end(),[&](P x){
+                auto d=vec(x)-vec(*u); return dot(d,d)<width*width;
+            })) {
+                group.push_back(*u);
+                *u=*v; points[j]=nullptr; ++changes;
+            }
+        }
+    }
+    if (changes) for (auto &r:p) {
+        r.erase(std::unique(r.begin(),r.end()),r.end());
+        if (r.size()>1 && r.front()==r.back()) r.pop_back();
+    }
+    return changes;
+}
+Counts count(Paths const &p,Real width)
+{
+    struct Step {P point;size_t next,previous,at=SIZE_MAX,choice=SIZE_MAX;bool seen=false;};
+    std::vector<Step> v;
+    for (auto &r:p) if (r.size()>2) {
+        size_t start=v.size();
+        for (size_t j=0;j<r.size();++j)
+            v.push_back({r[j],start+(j+1)%r.size(),start+(j+r.size()-1)%r.size()});
+    }
+    std::vector<size_t> order(v.size());
+    std::iota(order.begin(),order.end(),0);
+    auto less=[](P a,P b){return a.x!=b.x?a.x<b.x:a.y<b.y;};
+    std::sort(order.begin(),order.end(),[&](auto a,auto b){return less(v[a].point,v[b].point);});
+    auto turn=[](P a,P b) {return Wide(a.x)*b.y-Wide(a.y)*b.x;};
+    for (size_t i=0,j;i<order.size();i=j) {
+        auto origin=v[order[i]].point;
+        j=i+1;
+        while (j<order.size() && origin==v[order[j]].point) ++j;
+        for (auto k=i;k<j;++k) v[order[k]].at=order[i];
+        if (j==i+1) continue;
+        for (auto k=i;k<j;++k) {
+            auto &in=v[v[order[k]].previous];
+            P ray=in.point-origin;
+            auto half=[&](P a) {
+                auto z=turn(ray,a);
+                return z?z>0:Wide(ray.x)*a.x+Wide(ray.y)*a.y<0;
+            };
+            size_t first=i;
+            for (auto l=i+1;l<j;++l) {
+                P a=v[v[order[l]].next].point-origin,b=v[v[order[first]].next].point-origin;
+                if (half(a)!=half(b)?half(a)<half(b):turn(a,b)<0) first=l;
+            }
+            in.choice=order[first];
+        }
+    }
+    Counts c;
+    std::vector<size_t> visited(v.size(),SIZE_MAX);
+    std::vector<size_t> stack;
+    Ring path;
+    for (size_t i=0;i<v.size();++i) if (!v[i].seen) {
+        auto h=i;
+        do {
+            auto &step=v[h];
+            if (step.seen) return {-1,-1}; // snap has collapsed a fan
+            step.seen=true;
+            visited[step.at]=stack.size();
+            stack.push_back(h);
+            h=step.choice==SIZE_MAX?step.next:step.choice;
+            auto start=visited[v[h].at];
+            if (start==SIZE_MAX) continue;
+            path.clear();
+            for (auto k=start;k<stack.size();++k) {
+                path.push_back(v[stack[k]].point);
+                visited[v[stack[k]].at]=SIZE_MAX;
+            }
+            stack.resize(start);
+            if (!sliver(path,width)) {
+                auto area=twice(path);
+                c.outer+=area>0;
+                c.hole+=area<0;
+            }
+        } while (h!=i);
+    }
+    return c;
+}
+
+struct Edge {P a,b;};
+struct Box {
+    int64_t x,y,u,v;
+    Box(Edge e):x(std::min(e.a.x,e.b.x)),y(std::min(e.a.y,e.b.y)),
+                u(std::max(e.a.x,e.b.x)),v(std::max(e.a.y,e.b.y)){}
+    void add(Box b) {
+        x=std::min(x,b.x); y=std::min(y,b.y); u=std::max(u,b.u); v=std::max(v,b.v);
+    }
+    bool meets(Box b) const {return x<=b.u && y<=b.v && u>=b.x && v>=b.y;}
+};
+struct Span { Real a=0,b=1; };
+struct Query {
+    V a,d;
+    Real dd,t;
+    Box box;
+    std::vector<Span> spans;
+    Query(Edge e,Real t):a(vec(e.a)),d(vec(e.b)-a),dd(dot(d,d)),t(t),box(e) {
+        int k=int(ceill(t));
+        box.x-=k; box.y-=k; box.u+=k; box.v+=k;
+    }
+    // Intersect the test segment with both end disks and the
+    // rectangular strip of a target segment. Their union is a capsule.
+    bool cover(Edge e) {
+        if (!box.meets(e)) return false;
+        V p=vec(e.a)-a,q=vec(e.b)-a,v=q-p;
+        auto save=[&](Span s) {
+            if (s.b>=0 && s.a<=1) {
+                if (s.a<=0 && s.b>=1) return true;
+                spans.push_back(s);
+            }
+            return false;
+        };
+        for (auto z:{p,q}) {
+            Real h=cross(z,d),f=t*t*dd-h*h;
+            if (f<0) continue;
+            Real u=dot(z,d),g=sqrtl(f);
+            if (save({(u-g)/dd,(u+g)/dd})) return true;
+        }
+        Span s;
+        auto trim=[&](Real x,Real dx,Real lo,Real hi) {
+            if (!dx) return lo<=x && x<=hi;
+            auto l=(lo-x)/dx,r=(hi-x)/dx;
+            if (dx<0) std::swap(l,r);
+            s.a=std::max(s.a,l); s.b=std::min(s.b,r);
+            return s.a<=s.b;
+        };
+        Real z=t*length(v);
+        return trim(-dot(p,v),dot(d,v),0,dot(v,v)) &&
+               trim(-cross(p,v),cross(d,v),-z,z) && save(s);
+    }
+    bool complete() {
+        std::sort(spans.begin(),spans.end(),[](Span x,Span y){return x.a<y.a;});
+        Real r=0;
+        for (auto s:spans) {
+            if (s.a>r) return false;
+            r=std::max(r,s.b);
+        }
+        return r>=1;
+    }
+};
+struct Index {
+    struct Node { Box box; size_t start,end,right; };
+    std::vector<Edge> edges;
+    std::vector<Node> tree;
+    size_t build(size_t a,size_t b) {
+        size_t i=tree.size();
+        tree.push_back({edges[a],a,b,0});
+        if (b-a<=8) {
+            for (auto j=a+1;j<b;++j) tree[i].box.add(edges[j]);
+        } else {
+            auto m=std::midpoint(a,b);
+            size_t left=build(a,m),right=build(m,b);
+            tree[i].right=right;
+            tree[i].box=tree[left].box;
+            tree[i].box.add(tree[right].box);
+        }
+        return i;
+    }
+    Index(Paths const &p) {
+        for (auto &r:p) if (r.size()>1) {
+            P a=r.back();
+            for (auto b:r) {if (a!=b) edges.push_back({a,b}); a=b;}
+        }
+        if (!edges.empty()) build(0,edges.size());
+    }
+    bool visit(Query &q,size_t id) const {
+        auto &n=tree[id];
+        if (!q.box.meets(n.box)) return false;
+        if (n.right) return visit(q,id+1) || visit(q,n.right);
+        for (size_t i=n.start;i<n.end;++i) if (q.cover(edges[i])) return true;
+        return false;
+    }
+    bool includes(Index const &from,Real width,Grid grid,std::ostringstream &why) const {
+        for (auto e:from.edges) {
+            Query q(e,width);
+            if ((!tree.empty() && visit(q,0)) || q.complete()) continue;
+            why<<" at "<<std::setprecision(11)<<q.a.x*grid.unit<<","<<q.a.y*grid.unit;
+            return false;
+        }
+        return true;
+    }
+};
+
+// A path may touch the middle of a collinear edge without a stored
+// cut there. Insert all exact integer T's when raw counts differ. This
+// changes neither the locus nor the signed area.
+Paths split_at_t(Paths const &p,Index const &index)
+{
+    std::map<size_t,Ring> extra;
+    auto visit=[&](auto &&self,size_t id,P q)->void {
+        auto &n=index.tree[id];
+        if (!n.box.meets(Edge{q,q})) return;
+        if (n.right) {self(self,id+1,q); self(self,n.right,q); return;}
+        for (size_t i=n.start;i<n.end;++i) {
+            auto e=index.edges[i];
+            if (q==e.a || q==e.b || !Box(e).meets(Edge{q,q})) continue;
+            auto u=q-e.a,v=e.b-e.a;
+            if (Wide(u.x)*v.y==Wide(u.y)*v.x) extra[i].push_back(q);
+        }
+    };
+    for (auto e:index.edges) visit(visit,0,e.a);
+    if (extra.empty()) return p;
+    Paths out;
+    size_t i=0;
+    for (auto &r:p) if (r.size()>1) {
+        auto &s=out.emplace_back();
+        P a=r.back();
+        for (P b:r) {
+            if (a==b) continue;
+            if (auto h=extra.find(i);h!=extra.end()) {
+                auto &v=h->second;
+                std::sort(v.begin(),v.end(),[&](P x,P y) {
+                    return a.x==b.x?(a.y<b.y?x.y<y.y:x.y>y.y):(a.x<b.x?x.x<y.x:x.x>y.x);
+                });
+                s.insert(s.end(),v.begin(),std::unique(v.begin(),v.end()));
+            }
+            s.push_back(b); a=b; ++i;
+        }
+    }
+    return out;
+}
+
+// Cancel exact reciprocal snapped segments of Divide, without asking
+// the external engine to re-union the result being tested. The faces
+// share traces. Equal but co-directed segments remain visible. Connect
+// arbitrary Euler walks, then use the same fan resolution as elsewhere.
+Paths cancel(Paths const &faces)
+{
+    auto less=[](P a,P b){return a.x!=b.x?a.x<b.x:a.y<b.y;};
+    std::vector<Edge> e;
+    for (auto &r:faces) if (r.size()>1) {
+        P a=r.back();
+        for (auto b:r) {if (a!=b) e.push_back({a,b}); a=b;}
+    }
+    auto key=[&](Edge x) {
+        if (less(x.b,x.a)) std::swap(x.a,x.b);
+        return std::array{x.a.x,x.a.y,x.b.x,x.b.y};
+    };
+    std::sort(e.begin(),e.end(),[&](auto a,auto b){return key(a)<key(b);});
+    size_t kept=0;
+    for (size_t i=0,j;i<e.size();i=j) {
+        j=i;
+        ptrdiff_t net=0;
+        auto z=e[i];
+        while (j<e.size() && key(z)==key(e[j])) net+=e[j++].a==z.a?1:-1;
+        if (net<0) std::swap(z.a,z.b);
+        for (auto k=std::abs(net);k>0;--k) e[kept++]=z;
+    }
+    e.resize(kept);
+    std::sort(e.begin(),e.end(),[&](auto a,auto b){return less(a.a,b.a);});
+    Paths result;
+    std::vector<bool> seen(kept);
+    for (size_t i=0;i<kept;++i) if (!seen[i]) {
+        auto &r=result.emplace_back();
+        auto j=i;
+        for (;;) {
+            seen[j]=true;
+            r.push_back(e[j].a);
+            P to=e[j].b;
+            if (to==r.front()) break;
+            j=std::lower_bound(e.begin(),e.end(),to,[&](auto edge,P x){return less(edge.a,x);})-e.begin();
+            while (j<kept && seen[j]) ++j;
+            if (j==kept || e[j].a!=to) throw std::runtime_error("unbalanced Divide");
+        }
+    }
+    return result;
+}
+
+constexpr PathfinderOp ops[]={PathfinderOp::Unite,PathfinderOp::Intersect,PathfinderOp::MinusFront,
+                              PathfinderOp::Exclude,PathfinderOp::Divide};
+constexpr char const *names[]={"U","I","A-B","X","D"};
+struct Trial {
+    InputSet in;
+    std::array<PathfinderResult,7> out;
+    std::array<Real,5> move{};
+    uint64_t bytes=0,hash=1469598103934665603ULL;
+    std::ostringstream drops;
+    void mix(uint64_t v){hash=(hash^v)*1099511628211ULL;}
+    std::string solve() {
+        CancelToken token;
+        auto map=build_arrangement(std::make_shared<InputSet const>(in),{},{},token);
+        bytes+=map.diagnostics.work.bytes;
+        for (auto &d:map.diagnostics.collapses) {
+            auto &s=d.sources.front();
+            drops<<s.operand<<':'<<s.path<<':'<<s.segment<<'@'<<std::setprecision(17)<<s.t0<<'-'<<s.t1<<',';
+        }
+        if (!map.result) return map.diagnostics.stage+": "+map.result.detail;
+        for (int j=0;j<5;++j) {
+            auto z=pathfinder(*map.result.value,ops[j],{},{},{},token);
+            bytes+=z.diagnostics.work.bytes;
+            if (!z.result) return std::string(names[j])+": "+z.result.detail;
+            out[j]=std::move(*z.result.value);
+            move[j]=z.diagnostics.perturbation;
+        }
+        for (int i=0;i<2;++i) {
+            auto solo=build_arrangement(std::make_shared<InputSet const>(InputSet{{in.operands[i]}}),{},{},token);
+            bytes+=solo.diagnostics.work.bytes;
+            if (!solo.result) return "solo "+solo.diagnostics.stage+": "+solo.result.detail;
+            auto z=pathfinder(*solo.result.value,ops[0],{},{},{},token);
+            bytes+=z.diagnostics.work.bytes;
+            if (!z.result) return "solo: "+z.result.detail;
+            out[5+i]=std::move(*z.result.value);
+        }
+        return {};
+    }
+};
+struct Report {
+    std::string problem;
+    Real charge=0;
+    std::string neck;
+    std::ostringstream metrics;
+    std::array<Real,5> error{};
+    void bad(std::string s) {if (problem.empty()) problem=std::move(s);}
+};
+void picture(Paths const &a,Paths const &b,std::string const &file)
+{
+    if (file.empty()) return;
+    Real l=1e30L,r=-l,t=l,u=-l;
+    for (auto p:{&a,&b}) for (auto &s:*p) for (auto v:s) {
+        l=std::min<Real>(l,v.x);r=std::max<Real>(r,v.x);
+        t=std::min<Real>(t,v.y);u=std::max<Real>(u,v.y);
+    }
+    std::ofstream f(file);
+    if (!f) throw std::runtime_error("cannot write judge drawing");
+    f<<"<svg xmlns='http://www.w3.org/2000/svg' width='960' height='460'>"
+       "<rect width='100%' height='100%' fill='white'/>";
+    auto show=[&](Paths const &p,int x,char const *color) {
+        f<<std::setprecision(12)<<"<path fill='"<<color<<"' fill-opacity='.45' stroke='"<<color<<"' d='";
+        for (auto &s:p) if (!s.empty()) {
+            f<<"M";
+            for (auto v:s) f<<x+(v.x-l)*420/std::max(r-l,u-t)<<" "<<440-(v.y-t)*420/std::max(r-l,u-t)<<" ";
+            f<<"Z";
+        }
+        f<<"'/>";
+    };
+    show(a,20,"#007c92");show(b,500,"#891345");
+    f<<"</svg>";
+}
+Report compare(Trial &trial,Grid grid,std::string const &file)
+{
+    using C=cl::ClipType;
+    Paths operands[2];
+    bool curved=false;
+    for (int i=0;i<2;++i) {
+        auto &op=trial.in.operands[i];
+        for (auto &p:op.paths) for (auto &c:p.commands) curved|=c.controls.index()!=0;
+        auto raw=Flatten{grid,op.to_kernel}.source(op);
+        operands[i]=clip(raw,{},C::Union,op.rule);
+    }
+    auto &[a,b]=operands;
+    auto read=[&](int j){return Flatten{grid,{}}.result(trial.out[j]);};
+    Real lhs[2][5]{};
+    auto x=read(5),y=read(6);
+    Real first[]={area(a,grid),area(x,grid)},second[]={area(b,grid),area(y,grid)};
+    Real length[]={perimeter(a,grid)+perimeter(b,grid),perimeter(x,grid)+perimeter(y,grid)};
+    Report check;
+    for (int j=0;j<5;++j) {
+        Paths ref,res=read(j);
+        if (j==4) {
+            // Divide sums BEFORE removing the seams. The judge's
+            // disjoint cells are the two differences and intersection.
+            auto p=clip(a,b,C::Difference),q=clip(b,a,C::Difference),r=clip(a,b,C::Intersection);
+            lhs[0][j]=area(p,grid)+area(q,grid)+area(r,grid);
+            lhs[1][j]=area(res,grid);
+            p.insert(p.end(),q.begin(),q.end()); p.insert(p.end(),r.begin(),r.end());
+            ref=clip(p,{},C::Union);
+            res=cancel(res);
+        } else {
+            ref=clip(a,b,std::array{C::Union,C::Intersection,C::Difference,C::Xor}[j]);
+            lhs[0][j]=area(ref,grid);
+            lhs[1][j]=area(res,grid);
+        }
+        for (auto p:{&ref,&res}) for (auto &s:*p) {
+            trial.mix(s.size());
+            for (auto v:s) {trial.mix(v.x);trial.mix(v.y);}
+        }
+        Real charge=(curved?2*flat:0)+sqrtl(2.L)*grid.unit+trial.move[j];
+        check.charge=std::max(check.charge,charge);
+        auto width=(2e-6L+charge)/grid.unit;
+        auto tol=std::max(perimeter(ref,grid),perimeter(res,grid))*1e-6L;
+        auto err=check.error[j]=fabsl(lhs[0][j]-lhs[1][j]);
+        auto f=count(ref,width),g=count(res,width);
+        std::ostringstream why;
+        Index left(ref),right(res);
+        auto l=f==g?ref:split_at_t(ref,left),r=f==g?res:split_at_t(res,right);
+        auto nc=necks(l,width),nd=necks(r,width);
+        if (nc || nd) check.neck+=std::string(names[j])+":"+std::to_string(nc)+"/"+std::to_string(nd)+",";
+        if (f!=g || nc || nd) {
+            // Do not glue long parallel sides into a retrace. A
+            // non-bijective fan cannot serve as a neck witness on
+            // either side. Keep the pre-neck counts in that case.
+            auto a=count(l,width),b=count(r,width);
+            if (a.outer>=0 && b.outer>=0) {f=a; g=b;}
+        }
+        check.metrics<<std::setprecision(12)<<names[j]<<":"<<width*grid.unit<<"/"<<tol
+                     <<"/"<<f.outer<<","<<f.hole<<"/"<<g.outer<<","<<g.hole<<";";
+        if (err>tol) why<<" area "<<err<<">"<<tol;
+        if (f!=g || f.outer<0) why<<" counts "<<f.outer<<","<<f.hole<<" vs "<<g.outer<<","<<g.hole;
+        if (!left.includes(right,width,grid,why)) why<<" outside reference";
+        if (!right.includes(left,width,grid,why)) why<<" outside kernel";
+        if (!why.str().empty() && check.problem.empty()) {
+            check.bad(names[j]+why.str());
+            picture(ref,res,file);
+        }
+    }
+    for (int i=0;i<2;++i) {
+        auto [u,h,d,z,v]=lhs[i];
+        check.metrics<<(i?" K=":" R=")<<length[i]*1e-6L<<"/";
+        for (auto e:{u+h-first[i]-second[i],d+h-first[i],z-u+h,v-u}) {
+            check.metrics<<e<<",";
+            if (fabsl(e)>1e-6L*length[i]) check.bad(i?"kernel identity":"reference identity");
+        }
+    }
+    return check;
+}
+
+// Independent second judge for the checkerboard findings. All input
+// rectangles are axis-aligned before a single common similarity. Ordered
+// binary64 endpoints are exact dyadics. On an open cell the membership
+// test needs only comparisons of those endpoints. A side survives exactly
+// when its two incident cells disagree. Transform only the true sides.
+// Sum area independently in the common local frame.
+using Lines=std::array<std::vector<Edge>,5>;
+Lines oracle(InputSet const &in,Grid grid,std::array<Real,5> &areas)
+{
+    std::vector<double> x,y;
+    auto const &m=in.operands[0].to_kernel;
+    for (auto &o:in.operands) {
+        for (int i=0;i<6;++i) EXPECT_EQ(m[i],o.to_kernel[i]);
+        for (auto &p:o.paths) {
+            if (p.commands.size()!=3) throw std::runtime_error("rectangle fixture");
+            Point a=p.start,b=p.commands[1].end;
+            EXPECT_EQ(p.commands[0].end,Point(b[0],a[1]));
+            EXPECT_EQ(p.commands[2].end,Point(a[0],b[1]));
+            x.insert(x.end(),{a[0],b[0]});
+            y.insert(y.end(),{a[1],b[1]});
+        }
+    }
+    for (auto v:{&x,&y}) {
+        std::sort(v->begin(),v->end());
+        v->erase(std::unique(v->begin(),v->end()),v->end());
+    }
+    auto mask=[&](size_t i,size_t j) {
+        if (i>=x.size()-1 || j>=y.size()-1) return 0;
+        auto filled=[&](Operand const &o) {
+            int n=0;
+            for (auto &p:o.paths) {
+                auto a=p.start,b=p.commands[1].end;
+                if (a[0]<=x[i] && x[i+1]<=b[0] && a[1]<=y[j] && y[j+1]<=b[1]) ++n;
+            }
+            return (o.rule==FillRule::EvenOdd?n%2:n)>0;
+        };
+        bool a=filled(in.operands[0]),b=filled(in.operands[1]);
+        return 17*(a||b)+2*(a&&b)+4*(a&&!b)+8*(a!=b);
+    };
+    Real det=Real(m[0])*m[3]-Real(m[1])*m[2];
+    auto point=[&](size_t i,size_t j) {
+        return grid.snap({Real(m[0])*x[i]+Real(m[2])*y[j]+m[4],
+                          Real(m[1])*x[i]+Real(m[3])*y[j]+m[5]});
+    };
+    Lines truth;
+    for (size_t i=0;i+1<x.size();++i) for (size_t j=0;j+1<y.size();++j) {
+        int cells=mask(i,j);
+        for (int k=0;k<5;++k) if (cells&(1<<k)) {
+            areas[k]+=(Real(x[i+1])-x[i])*(Real(y[j+1])-y[j])*det;
+            auto add=[&](int neighbour,P a,P b) {
+                if (!(neighbour&(1<<k))) truth[k].push_back({a,b});
+            };
+            auto a=point(i,j),b=point(i+1,j),c=point(i+1,j+1),d=point(i,j+1);
+            add(mask(i,j-1),a,b); add(mask(i+1,j),b,c);
+            add(mask(i,j+1),c,d); add(mask(i-1,j),d,a);
+        }
+    }
+    return truth;
+}
+
+std::string second_judge(Trial const &trial)
+{
+    Grid grid;
+    std::array<Real,5> expected{};
+    auto sides=oracle(trial.in,grid,expected);
+    Paths inputs[2];
+    for (int i=0;i<2;++i) {
+        auto &o=trial.in.operands[i];
+        inputs[i]=clip(Flatten{grid,o.to_kernel}.source(o),{},cl::ClipType::Union,o.rule);
+    }
+    std::string failed;
+    for (int j=0;j<5;++j) {
+        auto result=Flatten{grid,{}}.result(trial.out[j]);
+        Real per=0;
+        Index truth(Paths{});
+        truth.edges=sides[j];
+        if (!truth.edges.empty()) truth.build(0,truth.edges.size());
+        for (auto e:sides[j]) per+=length(vec(e.b)-vec(e.a))*grid.unit;
+        EXPECT_LE(fabsl(area(result,grid)-expected[j]),per*1.e-6L);
+        if (j==4) result=cancel(result);
+        Index actual(result);
+        Real width=(2.e-6L+trial.move[j])/grid.unit+sqrtl(2.L);
+        std::ostringstream msg;
+        EXPECT_TRUE(truth.includes(actual,width,grid,msg))<<msg.str();
+        EXPECT_TRUE(actual.includes(truth,width,grid,msg))<<msg.str();
+        if (j==4) continue;
+        using C=cl::ClipType;
+        Index ref(clip(inputs[0],inputs[1],std::array{C::Union,C::Intersection,C::Difference,C::Xor}[j]));
+        if (!truth.includes(ref,width,grid,msg) || !ref.includes(truth,width,grid,msg))
+            failed+=std::string(names[j])+",";
+    }
+    return failed;
+}
+
+constexpr int seams[]={275,384,664,874,944};
+constexpr int spurs[]={174,804,975};
+bool known(int seed)
+{
+    return std::count(std::begin(seams),std::end(seams),seed) || std::count(std::begin(spurs),std::end(spurs),seed);
+}
+TEST(GKJudge, SharedSides)
+{
+    for (int seed:{275,384,664,874,944,174,804,975}) {
+        SCOPED_TRACE(seed);
+        auto in=drawing(seed,(seed/10+seed%10)%9);
+        // For Unite retain the two bottom neighbours and the parity
+        // rectangle. For intersection retain the two neighbours touched
+        // by its end. Removing either neighbour removes the shared edge.
+        auto a=seed==874?1:0,b=1-a;
+        size_t l=seed==174?5:seed==804?4:1;
+        size_t r=seed==174 || seed==804?4:seed==975?3:1;
+        Trial z{};
+        z.in=in;
+        z.in.operands[a].paths={in.operands[a].paths[l]};
+        z.in.operands[b].paths={in.operands[b].paths[r],in.operands[b].paths.back()};
+        ASSERT_TRUE(z.solve().empty());
+        std::string file;
+        if (auto dir=std::getenv("GK_JUDGE_PICTURES")) {
+            std::filesystem::create_directories(dir);
+            file=std::string(dir)+"/reduced-"+std::to_string(seed)+".svg";
+        }
+        auto report=compare(z,{},file);
+        auto bad=second_judge(z);
+        std::cout<<"reduced "<<seed<<" reference="<<bad<<" "<<report.problem<<std::endl;
+        auto problem=l==1 && r==1?"U,":"I,";
+        EXPECT_NE(bad.find(problem),std::string::npos);
+        // Check one-path minimality against the cell answer, even
+        // when it leaves one operand empty.
+        for (int j=0;j<3;++j) {
+            Trial smaller{};
+            smaller.in=z.in;
+            auto &p=smaller.in.operands[j?b:a].paths;
+            p.erase(p.begin()+(j==2));
+            ASSERT_TRUE(smaller.solve().empty());
+            EXPECT_EQ(second_judge(smaller).find(problem),std::string::npos)<<j;
+        }
+    }
+}
+
+TEST(GKJudge, Controls)
+{
+    // Known area and reversed sweep control for the endpoint decoder.
+    Operand o{{ellipse(0,0,2,1)}};
+    Grid g;
+    auto ring=Flatten{g,{}}.source(o);
+    EXPECT_NEAR(area(ring,g),2*std::numbers::pi_v<Real>,1e-6L*perimeter(ring,g));
+    auto &p=o.paths.front();
+    for (auto &q:p.commands) {q.end[1]*=-1;std::get<ArcTo>(q.controls).sweep=false;}
+    EXPECT_NEAR(area(Flatten{g,{}}.source(o),g),-2*std::numbers::pi_v<Real>,1e-5L);
+    // Endpoints alone miss the gap in the middle.
+    Index reference(Paths{{{0,0},{10,0}}}),parts(Paths{{{0,0},{3,0}},{{7,0},{10,0}}});
+    std::ostringstream msg;
+    EXPECT_FALSE(parts.includes(reference,1,g,msg));
+    EXPECT_TRUE(reference.includes(parts,1,g,msg));
+    EXPECT_TRUE(parts.includes(reference,2,g,msg));
+    // Simplified form of seed 670: a cut touches a long edge at
+    // (4,0) without a stored vertex. Exactly two positive regions.
+    Paths v{{{0,0},{8,0},{8,4},{4,0},{0,4}}};
+    EXPECT_EQ(count(split_at_t(v,Index(v)),.5L),(Counts{2,0}));
+    // Original T-contact control. After removing the 27 unrelated
+    // paths, parity splits the large rectangle at the touching corner
+    // and two intersections with the right-hand box. Four outer loops.
+    Trial contact{};
+    contact.in=drawing(670,4);
+    auto &paths=contact.in.operands[1].paths;
+    paths={paths[6],paths[7],paths[12]};
+    contact.in.operands[0].paths.clear();
+    auto outcome=contact.solve();
+    ASSERT_TRUE(outcome.empty())<<outcome;
+    auto u=Flatten{g,{}}.result(contact.out[0]);
+    EXPECT_EQ(count(u,0),(Counts{4,0}));
+    auto control=compare(contact,g,{});
+    EXPECT_TRUE(control.problem.empty())<<control.problem;
+    EXPECT_TRUE(cancel(Paths{{{0,0},{1,0},{1,1}},{{1,1},{1,0},{0,0}}}).empty());
+    // Swaps, rotations and scales on the very same two polygons.
+    for (int i=0;i<9;++i) {
+        Trial trial{};
+        trial.in=drawing(6,i);
+        auto reason=trial.solve();
+        ASSERT_TRUE(reason.empty())<<reason;
+        auto r=compare(trial,g,{});
+        EXPECT_TRUE(r.problem.empty())<<variants[i]<<" "<<r.problem;
+    }
+}
+
+void judge(int seed,int variant)
+{
+    auto start=std::chrono::steady_clock::now();
+    Trial trial{};
+    trial.in=drawing(seed,variant);
+    auto name=std::to_string(seed)+"-"+variants[variant];
+    std::string file;
+    if (auto dir=std::getenv("GK_JUDGE_PICTURES")) {
+        std::filesystem::create_directories(dir);
+        file=std::string(dir)+"/"+name+".svg";
+    }
+    std::string box="agree",reason=trial.solve();
+    Report first;
+    if (!reason.empty()) {
+        box="refuse";
+        for (unsigned char c:reason) trial.mix(c);
+        if (!file.empty()) {
+            auto raw=[&](int i) {
+                auto &o=trial.in.operands[i];
+                return Flatten{{},o.to_kernel}.source(o);
+            };
+            picture(raw(0),raw(1),file);
+        }
+    } else {
+        first=compare(trial,{},file);
+        if (!first.problem.empty()) {
+            box="disagree";
+            reason=first.problem;
+            for (auto grid:{Grid{0x1p-21L,0},Grid{0x1p-20L,.48L},Grid{0x1p-20L,-.48L},
+                            Grid{0x1p-21L,.48L},Grid{0x1p-21L,-.48L},Grid{0x1p-22L,0},Grid{0x1p-23L,0},
+                            Grid{0x1p-24L,0},Grid{0x1p-25L,0},Grid{0x1p-26L,0}}) {
+                auto alt=compare(trial,grid,{});
+                if (alt.problem.empty()) {
+                    box="unsure";
+                    reason+=" resolved at grid="+std::to_string(int(1/grid.unit))+" phase="+std::to_string(double(grid.phase));
+                    break;
+                }
+            }
+        }
+    }
+    // Even a lucky alignment cannot settle a prescribed subgrid
+    // gap. Record the changed answer at a second phase explicitly.
+    if (box=="agree" && seed%10==9) {
+        for (Real phase:{.25L,-.25L,.48L,-.48L}) {
+            auto other=compare(trial,{0x1p-20L,phase},{});
+            if (!other.problem.empty()) {
+                box="unsure";
+                reason="phase="+std::to_string(double(phase))+" "+other.problem;
+                break;
+            }
+        }
+    }
+    if (box=="unsure" && seed==345) reason+=" cell-reference fault="+second_judge(trial);
+    if (box=="disagree" && known(seed)) {
+        auto bad=second_judge(trial);
+        EXPECT_NE(bad.find(first.problem.substr(0,first.problem.find(' '))+","),std::string::npos);
+        reason+=" cell-reference fault="+bad;
+    }
+    std::ostringstream line;
+    line<<"judge "<<seed<<" "<<kinds[seed%10]<<" "<<variants[variant]<<" "<<box
+        <<" paths="<<trial.in.operands[0].paths.size()+trial.in.operands[1].paths.size()
+        <<" digest="<<std::hex<<trial.hash<<std::dec<<" bytes="<<trial.bytes
+        <<" seconds="<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    if (box!="refuse") {
+        line<<std::setprecision(12)<<" boundary="<<first.charge+2e-6L<<" P=";
+        for (auto p:trial.move) line<<p<<",";
+        line<<" areaErr=";
+        for (auto a:first.error) line<<a<<",";
+        line<<" checks="<<first.metrics.str();
+    }
+    line<<" neck="<<first.neck<<" drops="<<trial.drops.str()<<" reason="<<reason;
+    std::cout<<line.str()<<std::endl;
+    if (known(seed)) EXPECT_EQ(box,"disagree")<<line.str();
+    else EXPECT_NE(box,"disagree")<<line.str();
+}
+void run(int seed) {judge(seed,(seed/10+seed%10)%9);}
+TEST(GKJudge, Sample)
+{
+    for (int i:{0,11,22,33,44,55,66,77,88,99}) run(i);
+}
+TEST(GKJudge, Seeds)
+{
+    auto env=std::getenv("GK_SEEDS");
+    if (!env) GTEST_SKIP()<<"Set GK_SEEDS=first,last (inclusive)";
+    int a=-1,b=-1;
+    ASSERT_EQ(std::sscanf(env,"%d,%d",&a,&b),2);
+    ASSERT_TRUE(0<=a && a<=b && b<1000);
+    for (int i=a;i<=b;++i) run(i);
+}
+}
+}
+#endif

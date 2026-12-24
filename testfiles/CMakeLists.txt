@@ -188,9 +188,35 @@ add_unit_test(test_geom-kernel TEST_SOURCE "geom-kernel-test.cpp"
             "geom-kernel/stretches-test.cpp" "geom-kernel/cover-test.cpp"
             "geom-kernel/events-test.cpp" "geom-kernel/bundles-test.cpp"
             "geom-kernel/command-test.cpp" "geom-kernel/arrangement-test.cpp" "geom-kernel/census-test.cpp" "geom-kernel/emit-test.cpp"
-            "geom-kernel/disks-test.cpp"
+            "geom-kernel/disks-test.cpp" "geom-kernel/boolean-reference.cpp"
     EXTRA_LIBS proof_gk)
 target_compile_options(test_geom-kernel PRIVATE -ffp-contract=off -fno-fast-math)
+
+# Only the independent test executable may see the audited Clipper2 3.0.0 tree.
+option(PROOF_GK_REFERENCE "Enable external geometry comparison tests" OFF)
+if(PROOF_GK_REFERENCE)
+    set(PROOF_GK_REFERENCE_DIR "" CACHE PATH "Directory containing audited SHA256SUMS")
+    set(_ref "${PROOF_GK_REFERENCE_DIR}")
+    file(SHA256 "${_ref}/SHA256SUMS" _manifest)
+    if(NOT _manifest STREQUAL "6fdaea4c71604d9cce3378e211252166158320670ff2e77542617f6bf5c85cf3")
+        message(FATAL_ERROR "Unexpected geometry test manifest")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ref}/SHA256SUMS")
+    file(STRINGS "${_ref}/SHA256SUMS" _entries)
+    foreach(_entry IN LISTS _entries)
+        string(SUBSTRING "${_entry}" 0 64 _expected)
+        string(SUBSTRING "${_entry}" 66 -1 _path)
+        file(SHA256 "${_ref}/${_path}" _actual)
+        if(NOT _actual STREQUAL _expected)
+            message(FATAL_ERROR "Geometry test checksum mismatch: ${_path}")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ref}/${_path}")
+    endforeach()
+    target_sources(test_geom-kernel PRIVATE "${_ref}/src/clipper.engine.cpp")
+    set_source_files_properties("src/geom-kernel/boolean-reference.cpp" "${_ref}/src/clipper.engine.cpp"
+        PROPERTIES INCLUDE_DIRECTORIES "${_ref}/include")
+    set_source_files_properties("src/geom-kernel/boolean-reference.cpp" PROPERTIES COMPILE_DEFINITIONS PROOF_GK_REFERENCE)
+endif()
 
 ### Unit tests
 #
