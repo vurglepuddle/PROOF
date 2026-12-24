@@ -27,7 +27,7 @@ struct Build {
 
     auto const &cut(size_t i) const { return v.events.cuts[i]; }
     [[noreturn]] void refuse(size_t i,char const *why) const {
-        located(p,cut(i),{Status::Unsupported,why});
+        located(w,p,cut(i),{Status::Unsupported,why});
     }
     Traversal span(size_t i,size_t j) const {
         auto a=cut(i).at,b=cut(j).at;
@@ -40,6 +40,10 @@ struct Build {
     void ranges() {
         auto &order=v.events.order;
         take(w.reserve(order.size(),2*sizeof(size_t)));
+        // Every atom starts at a distinct cut. Avoid paying and copying
+        // successive powers of two on large, densely crossed inputs.
+        take(w.reserve(order.size(),sizeof(Atom)));
+        atoms.reserve(order.size());
         after.assign(order.size(),none);
         next_cut.assign(order.size(),none);
         size_t next=0;
@@ -77,7 +81,7 @@ struct Build {
         Relation restricted;
         try {
             restricted=atomic_map(p,m,a,b,w);
-        } catch (Failure &f) { located(p,cut(start.a),std::move(f)); }
+        } catch (Failure &f) { located(w,p,cut(start.a),std::move(f)); }
         append(out.proofs,BundleProof{stretch,restricted},w);
         if (i==none && j==none) return;
         if (i==none || j==none) {
@@ -203,6 +207,13 @@ Result<Bundles> bundles(InputSet const &in,Pieces const &p,Contacts const &c,Ver
         Build b{in,p,c,v,w};
         b.ranges();
         b.connect();
+        // One member per atom. Each edge and each nonempty weight
+        // range consumes at least one such member.
+        auto n=b.atoms.size();
+        Detail::take(w.reserve(n,sizeof(Member)+sizeof(BundleEdge)+sizeof(Weight)));
+        b.out.members.reserve(n);
+        b.out.edges.reserve(n);
+        b.out.weights.reserve(n);
         for (size_t i=0;i<b.atoms.size();++i) {
             Detail::poll(w);
             if (b.atoms[i].owner==none) b.edge(i);

@@ -32,8 +32,8 @@ TEST(GKContracts, EmptyAndUnavailable)
     };
     EXPECT_EQ(build_arrangement({},{},{},c).result.status,Status::InvalidInput);
     EXPECT_EQ(view({},w).result.status,Status::InvalidInput);
-    check(boolean(s,BoolOp::Union,{},{},c));
-    check(pathfinder({},PathfinderOp::Unite,{},{},{},c));
+    EXPECT_EQ(boolean(s,BoolOp::Union,{},{},c).result.status,Status::InvalidInput);
+    EXPECT_EQ(pathfinder({},PathfinderOp::Unite,{},{},{},c).result.status,Status::InvalidInput);
     check(outline_stroke(s,{},{},{},c));
     check(offset_path(s,{},{},{},c));
     BuilderSession b({});

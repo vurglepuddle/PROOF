@@ -44,6 +44,9 @@ struct View {
     std::span<Primitive const> primitives;
 };
 Outcome<View> view(Map const &, Work &);
+// Use one span's local progress. For inverse queries supply a source bracket.
+// The reference must belong to this very map (or a Shape retaining it).
+Result<Interval> source_range(Map const &,SourceRef const &,Interval,bool inverse,Work &);
 
 // Blocking calls. Input and cancellation remain valid until return. Limits
 // apply to the entire operation. All disabled routes return named failures.

@@ -9,7 +9,7 @@
 
 namespace Proof::GK::Detail {
 double distance(IPoint,IPoint);
-[[noreturn]] void located(Pieces const &,Occurrence const &,Failure);
+[[noreturn]] void located(Work &,Pieces const &,Occurrence const &,Failure);
 struct BuilderEvents {
     Pieces const &p;
     Contacts const &contacts;

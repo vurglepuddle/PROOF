@@ -112,17 +112,24 @@ struct Contour {
     std::vector<EdgeUse> edges;
     std::vector<Node> nodes; // One per anchor (open paths include the last end).
     std::vector<size_t> span_begin{0}, source_begin{0};
+    // One original vertex per span boundary including the last. Index
+    // view(shape.provenance).vertices for occurrence and drop witnesses.
+    // An intermediate entry on a splice is not an output anchor.
+    std::vector<size_t> span_vertices;
     std::vector<Span> spans;
     std::vector<SourceRef> sources;
 };
 
 // A complete compound result. Coverage is sorted back to front. No paint owner
 // means explicit adapter paint is required. Empty success has no contours.
+class Arrangement;
 struct Shape {
     std::shared_ptr<std::vector<Primitive> const> geometry;
     std::vector<Contour> contours;
     std::vector<size_t> covering;
     std::optional<size_t> paint_owner;
+    // Owns the ordered witnesses, vertex links and collapsed sources even on empty success.
+    std::shared_ptr<Arrangement const> provenance;
 };
 enum class BoolOp { Union, Difference, Intersection, Exclusion };
 enum class PathfinderOp { Unite, MinusFront, MinusBack, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline };
@@ -136,6 +143,7 @@ struct PathfinderOptions {
 struct PathfinderResult {
     std::vector<Shape> shapes;
     bool grouped = false, multi_component = false;
+    std::shared_ptr<Arrangement const> provenance;
 };
 
 enum class Cap { Butt, Square, Round };

@@ -261,7 +261,7 @@ struct Builder {
             if (!changed(a/2) && !changed(z/2)) return;
             auto u=tangent(a),y=tangent(z);
             if (!dot(u,d).positive() || !dot(y,d).positive() || !cross(u,y).positive())
-                located(p,v.events.cuts[b.members[b.edges[out.parts[a/2].edge].begin].first],
+                located(w,p,v.events.cuts[b.members[b.edges[out.parts[a/2].edge].begin].first],
                         Failure{Status::Unsupported,"repaired source touch order"});
         });
     }
@@ -289,11 +289,14 @@ struct Builder {
             auto &member=b.members[b.edges[i].begin];
             try {
                 add(i,member);
-            } catch (Failure &f) { located(p,v.events.cuts[member.first],std::move(f)); }
+            } catch (Failure &f) { located(w,p,v.events.cuts[member.first],std::move(f)); }
         }
         out.begin.push_back(out.parts.size());
         poll(w);
-        if (contacts) order(*contacts);
+        if (contacts) {
+            try { order(*contacts); }
+            catch (Failure const &) { w.site.order=true; throw; }
+        }
         return std::move(out);
     }
 };

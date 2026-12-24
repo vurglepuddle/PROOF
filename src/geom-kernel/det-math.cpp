@@ -45,7 +45,9 @@ using detail::pio2;
 // the stage. Induction gives error < 2^-91, justifying the bounds on
 // both high parts throughout. The final sine product scales the entire
 // small calculation by |r| (each small term <= |r|*2^-46). We only
-// use it for |r| >= 2^-24. Tiny underflows cost < |r|*2^-1000.
+// use it for |r| >= 2^-58. Even 100 accumulated half-subnormal
+// roundings cost < |r|*2^-1000 there. The absolute 2^-147
+// reduction term costs at most 2^-89 relative to this cutoff.
 Sum sum(double a,double b) {
     double h=a+b,t=h-a;
     return {h,(a-(h-t))+(b-t)};
@@ -71,7 +73,7 @@ std::optional<SinCos> quick(double x,int n) {
     double tail=std::fma(-double(n),pio2[1],-l)-n*pio2[2];
     auto r=sum(d.hi,d.lo+tail);
     double a=std::abs(r.hi);
-    if (a<0x1p-24) return {};
+    if (a<0x1p-58) return {};
     // The tail has magnitude < 2^-102. Forming it and adding it
     // to d.lo costs < 2^-147 + a*2^-102, including the pi tail.
     // Use 2^-84 relative for sine and absolute for cosine, covering

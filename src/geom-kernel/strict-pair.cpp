@@ -7,6 +7,48 @@
 namespace Proof::GK {
 namespace {
 using namespace Detail;
+// Lower bound for projection from an exact common end, over the
+// ENTIRE remaining range. For an arc the chord is 2 sin(z/2) times
+// the oriented unit-angle derivative at the half-angle. For 0<z<3
+// the factor is >= z/2, and that derivative is a positive sine
+// interpolation of the two extremes, weights summing to at least 1.
+double outward(Segment const &g,Range r,bool rev,IPoint at,IPoint axis,double reach)
+{
+    using I=Interval;
+    if (auto &a=g.arc) {
+        auto base=rev?a->theta_b:a->theta_a;
+        auto rate=(rev?a->theta_a:a->theta_b)-base;
+        if (rate.contains(0) || abs(rate).hi>=3) return 0;
+        auto bound=[&](double t) {
+            auto sc=take(det_sincos((base+take(angle_at(*a,t)))*I(.5)));
+            auto y=dot(a->v*sc.cos-a->u*sc.sin,axis);
+            return rate.positive()?y:-y;
+        };
+        auto z=min(bound(r.a),bound(r.b));
+        return z.positive()?(I(reach)*abs(rate)*I(.5)*z).lo:0;
+    }
+    // Factor t from the projected Bernstein polynomial. Bound a
+    // possibly negative leading term by n*min(0,h1). For a cubic
+    // the rest is t*(3*(1-t)*h2+t*h3), with t >= reach.
+    auto h=[&](unsigned i){return dot(g.controls[rev?g.degree-i:i]-at,axis);};
+    if (g.degree<2) return 0;
+    auto z=g.degree==2?h(2):min(I(3)*h(2),h(3));
+    if (!z.positive()) return 0;
+    I t(reach);
+    return (t*(I(g.degree)*min(I(0),h(1))+t*z)).lo;
+}
+
+Point tangent(Segment const &s,bool rev)
+{
+    if (auto &e=s.arc) {
+        auto sc=take(det_sincos(rev?e->theta_b:e->theta_a));
+        auto v=centre(e->v*sc.cos-e->u*sc.sin);
+        return (e->theta_b.lo>e->theta_a.hi)!=rev?v:-v;
+    }
+    auto v=centre(s.first[rev?s.degree-1:0]);
+    return rev?-v:v;
+}
+
 // A strict projection gap relative to an exact anchor. On a prefix
 // with outward derivative interval V, every displacement projects as
 // distance-in-parameter times an average of d.V. This bound stays
@@ -22,6 +64,20 @@ double local_gap(Pieces const &p,Range a,Range b,Work &w)
         auto reach=[](Range r,bool rev){return rev?down(1-r.b):r.a;};
         auto l=reach(a,x),r=reach(b,y);
         if (l<=0 || r<=0) continue;
+        if ((s.arc && t.arc) || (s.degree>1 && t.degree>1)) {
+            step<Cost::Interval>(w);
+            auto dir=tangent(s,x);
+            for (double sign:{1.,-1.}) {
+                auto d=vector_box(Point(-dir[1],dir[0])*sign);
+                auto h=outward(s,a,x,o,d,l);
+                if (!(h>0)) continue;
+                auto k=outward(t,b,y,o,{-d.x,-d.y},r);
+                if (!(k>0)) continue;
+                auto length=take(norm(d));
+                if (length.positive())
+                    return take(divide(Interval(h)+Interval(k),length)).lo;
+            }
+        }
         auto derivative=[&](Segment const &g,Range z,bool rev)->std::optional<IPoint> {
             Range prefix{z.segment,rev?z.a:0,rev?1:z.b};
             if (g.arc && (abs(g.arc->theta_b-g.arc->theta_a)*Interval(up(prefix.b-prefix.a))).hi>=2)

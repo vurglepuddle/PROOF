@@ -106,10 +106,23 @@ void samples(Scene const &s,Topology const &t,Rays &r,Diagnostics &d,Work &w)
     auto &p=s.strict.exterior;
     auto &a=s.strict.disks.strands;
     size_t n=s.e.parts.size(),limit=std::min<size_t>(n,w.limits.probe_edges);
+    if (limit<t.components.size()) fail(Status::LimitExceeded,"one diagnostic edge per component");
+    if (!w.limits.full_samples) limit=std::min(limit,std::max<size_t>(192,t.components.size()));
+    d.unprobed_edges=n-limit;
+    // Reserve the first side of each component. Sample evenly in the
+    // remaining ordered set, including all of it for a full audit.
+    auto chosen=storage<unsigned char>(n,w);
+    for (auto &c:t.components) chosen[c.start/2]=1;
+    size_t extra=limit-t.components.size(),remaining=n-t.components.size(),phase=remaining/2;
     auto sum=storage<int64_t>(s.in.operands.size(),w);
     auto witnessed=storage<unsigned char>(t.components.size(),w);
-    for (size_t j=0;j<limit;++j) {
-        size_t i=j*n/limit;
+    for (size_t i=0;i<n;++i) {
+        poll(w);
+        if (!chosen[i]) {
+            phase+=extra;
+            if (phase<remaining) continue;
+            phase-=remaining;
+        }
         auto &z=p.segments[i];
         double x=std::midpoint(a[2*i].inside,a[2*i+1].inside);
         auto q=take(evaluate(p,i,x,w));

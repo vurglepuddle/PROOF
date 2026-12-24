@@ -18,8 +18,9 @@ double distance(IPoint a,IPoint b)
     }
     return take(norm(a-b)).hi;
 }
-[[noreturn]] void located(Pieces const &p,Occurrence const &o,Failure f)
+[[noreturn]] void located(Work &w,Pieces const &p,Occurrence const &o,Failure f)
 {
+    w.site.source=o.at.segment;
     auto &s=p.segments[o.at.segment].source;
     auto q=centre(o.box);
     f.detail+=std::format(" at operand {}, path {}, command {}, parameter {}, page ({}, {})",
@@ -46,7 +47,7 @@ size_t BuilderEvents::cut(Place at,bool partner)
         if (partner) push(insertions,at,id);
         append(e.cuts,Occurrence{at,box},w);
         return id;
-    } catch (Failure &f) { located(p,{at,box},std::move(f)); }
+    } catch (Failure &f) { located(w,p,{at,box},std::move(f)); }
 }
 
 void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
@@ -68,7 +69,7 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
     auto link=[&](LinkKind kind,Place a,Place b,size_t evidence,double cap) {
         auto x=cut(a),y=cut(b);
         auto eta=distance(e.cuts[x].box,e.cuts[y].box);
-        if (eta>cap) located(p,e.cuts[x],{Status::Unsupported,"contact residual"});
+        if (eta>cap) located(w,p,e.cuts[x],{Status::Unsupported,"contact residual"});
         append(e.links,Link{kind,x,y,eta,evidence},w);
         return Tie{x,y};
     };
@@ -105,6 +106,32 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
         append(run.ties,first,w);
         append(run.ties,last,w);
         append(e.runs,std::move(run),w);
+    }
+    // Localize the influence of a moved end where a long, nearly
+    // coincident arc peels away from its bundle. Additional source cuts
+    // carry no links. They participate in normal closure and all proofs.
+    for (auto &run:e.runs) {
+        auto &s=contacts.stretches[run.stretch];
+        auto &x=p.segments[s.map->a.segment].arc,&y=p.segments[s.map->b.segment].arc;
+        if (!x || !y || !x->circular || !y->circular) continue;
+        auto gap=take(norm(x->c-y->c));
+        if (gap.lo<=p.eps || gap.hi>take(norm(x->u)).lo/1024) continue;
+        for (auto tie:run.ties) {
+            auto &l=e.cuts[tie.a],&r=e.cuts[tie.b];
+            if (distance(l.box,r.box)<p.eps/32) continue;
+            for (auto id:{tie.a,tie.b}) {
+                auto a=e.cuts[id].at;
+                if (!p.segments[a.segment].arc || a.t==0 || a.t==1) continue;
+                auto side=id==tie.a?s.map->a:s.map->b;
+                bool right=a.t==std::max(side.from,side.to);
+                auto i=index.find(a);
+                auto stop=(right?std::next(i):std::prev(i))->first.t;
+                // Proposal only. No displacement or separation is inferred
+                // from the chosen fraction of the original angular sweep.
+                double b=a.t+(right?0x1p-13:-0x1p-13);
+                if (right?b<stop:b>stop) cut({a.segment,b});
+            }
+        }
     }
     if (!revoke.empty()) fail(Status::InvalidInput,"revocation order or index");
 }

@@ -7,6 +7,7 @@
 #include <numbers>
 #include <chrono>
 #include "leaf-digest.h"
+#include "command-test.h"
 
 
 namespace {
@@ -52,7 +53,7 @@ struct Outcome { char const *stage; Status status; std::string reason; size_t ed
 Outcome assess(InputSet const &in,double eps=0x1p-24,double check_gap=0)
 {
     CancelToken token;
-    Work w({},token);
+    Work w({.full_samples=true},token);
     auto now=Clock::now();
     auto start=now;
     bool profile=std::getenv("GK_PROFILE");
@@ -182,6 +183,10 @@ TEST(GKCost, Packed)
     if (!std::getenv("GK_PACKED")) GTEST_SKIP() << "Separate packing measurement";
     for (bool cubic:{false,true}) {
         auto v=packing(20,15,cubic);
+        if (std::getenv("GK_COMMAND_TIME")) {
+            GKTest::timing(cubic?"cubics":"arcs",{{{std::move(v),{},FillRule::NonZero,false,0}}});
+            continue;
+        }
         auto start=Clock::now();
         auto z=assess({{{std::move(v),{},FillRule::NonZero,false,0}}});
         std::cout<<"packed "<<(cubic?"cubic":"arc")<<" "<<z.stage<<" "<<z.edges<<" "<<z.reason
@@ -212,6 +217,7 @@ TEST(GKAvailability, ShallowCrossingAndGaps)
 TEST(GKAvailability, Census)
 {
     int total=0,ok=0;
+    uint64_t commands=0;
     uint64_t hash=0;
     auto run=[&](char const *name,Set paths,bool extra=false) {
         for (int mode=0;mode<3;++mode) {
@@ -223,6 +229,10 @@ TEST(GKAvailability, Census)
             auto start=Clock::now();
             auto z=assess(in);
             auto seconds=elapsed(start);
+            InputSet operands;
+            for (auto &s:in.operands[0].paths) operands.operands.push_back({{s},m,FillRule::NonZero,false,0});
+            auto tag=std::string(name)+"-"+std::array{"base","round","stretch"}[mode];
+            commands=(commands^GKTest::commands(tag,operands,z.status==Status::Ok))*1099511628211ULL;
             ++total;
             ok+=z.status==Status::Ok;
             EXPECT_NE(z.status,Status::InvalidInput) << name << ' ' << z.reason;
@@ -298,6 +308,7 @@ TEST(GKAvailability, Census)
         run(cubic?"join-cubic":"join-arc",{round_rect(0,0),circle(150,48,cubic)},true);
         run(cubic?"side-cubic":"side-arc",{round_rect(0,0),circle(150,30,cubic)},true);
     }
+    std::cout<<"census commands digest "<<std::hex<<commands<<std::dec<<std::endl;
     EXPECT_EQ(total,72);
     std::cout<<"census total "<<ok<<"/"<<total<<" digest "<<std::hex<<hash<<std::dec<<std::endl;
 }

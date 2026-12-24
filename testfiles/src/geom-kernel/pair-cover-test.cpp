@@ -6,6 +6,7 @@
 #include "geom-kernel/emit.h"
 #include "fixtures.h"
 #include "leaf-digest.h"
+#include "command-test.h"
 #include "reference.h"
 #include <chrono>
 #include <cstdlib>
@@ -196,6 +197,11 @@ TEST(GKCost, Layouts)
         }
         Work w({},c);
         auto inputs=paths(std::move(v));
+        if (std::getenv("GK_COMMAND_TIME")) {
+            inputs.operands[0].cutter=false;
+            GKTest::timing("lines-"+std::to_string(int(step)),std::move(inputs));
+            continue;
+        }
         auto t=Clock::now();
         auto p=make_pieces(inputs,eps,w);
         ASSERT_TRUE(p); ASSERT_EQ(p.value->segments.size(),30000u);

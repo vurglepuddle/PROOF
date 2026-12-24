@@ -61,7 +61,7 @@ Result<IPoint> page_point(Point p, Geom::Affine const &m)
         ordinary(p[0]) && ordinary(p[1])) {
         if (std::max(std::abs(p[0]),std::abs(p[1]))>0x1p20)
             return R::failure(Status::InvalidInput,"page coordinate outside workspace");
-        return R::success({Interval(p[0]+0.),Interval(p[1]+0.)});
+        return R::success({Interval(p[0]),Interval(p[1])});
     }
     auto coordinate=[&](unsigned i) {
         auto x=dd_multiply({p[0]},{m[i]}), y=dd_multiply({p[1]},{m[i+2]});
@@ -109,7 +109,7 @@ Check validate_input(InputSet const &s, Work &work)
 
 Check validate_options(PathfinderOptions const &o, PathfinderOp op, size_t n)
 {
-    if (op>PathfinderOp::Outline || n==0) return invalid("invalid Pathfinder request");
+    if (op<PathfinderOp::Unite || op>PathfinderOp::Outline || n==0) return invalid("invalid Pathfinder request");
     if ((op==PathfinderOp::Merge || !o.paint_class.empty()) && o.paint_class.size()!=n)
         return invalid("missing paint classes");
     if ((o.drop_unpainted || !o.has_fill.empty()) && o.has_fill.size()!=n)
@@ -144,6 +144,7 @@ Check validate_shape(Shape const &s, InputSet const &inputs, Work &work)
             if (parent->kind==ContourKind::Open || parent->kind==child->kind) return invalid("contour nesting");
             child=parent;
         }
+        if (s.provenance && c.span_vertices.size()!=c.spans.size()+1) return invalid("span vertex count");
         if (c.span_begin.size()!=c.edges.size()+1 || c.source_begin.size()!=c.spans.size()+1 ||
             c.span_begin.front()!=0 || c.span_begin.back()!=c.spans.size() ||
             c.source_begin.front()!=0 || c.source_begin.back()!=c.sources.size()) return invalid("span sentinel");
@@ -174,10 +175,6 @@ Check validate_shape(Shape const &s, InputSet const &inputs, Work &work)
     return Check::success(true);
 }
 
-Outcome<PathfinderResult> pathfinder(Map const &, PathfinderOp, PathfinderOptions const &, Tolerances const &, Limits l, CancelToken const &c)
-{ Work w(l,c); return pending<PathfinderResult>("pathfinder",w); }
-Outcome<Shape> boolean(InputSet const &, BoolOp, Tolerances const &, Limits l, CancelToken const &c)
-{ Work w(l,c); return pending<Shape>("boolean",w); }
 Outcome<Shape> outline_stroke(InputSet const &, StrokeSpec const &, Tolerances const &, Limits l, CancelToken const &c)
 { Work w(l,c); return pending<Shape>("outline_stroke",w); }
 Outcome<Shape> offset_path(InputSet const &, OffsetSpec const &, Tolerances const &, Limits l, CancelToken const &c)

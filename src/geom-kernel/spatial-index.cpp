@@ -92,6 +92,7 @@ struct Builder {
         while (!stack.empty()) {
             step<Cost::Pair>(w);
             auto r=stack.back();
+            if (strict_stop) w.site.part=r.segment;
             stack.pop_back();
             auto p=r.depth==source.range.depth?source:take(restrict_piece(pieces,r,w));
             if (auto d=find_axis(p.directions,Projection::HalfLength)) {

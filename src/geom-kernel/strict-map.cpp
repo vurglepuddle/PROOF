@@ -67,6 +67,7 @@ void incidence(StrictMap &out,Emission const &e,Vertices const &v,Bundles const 
         auto a=vertex(member.first);
         for (size_t i=e.begin[edge];i<e.begin[edge+1];++i) {
             poll(w);
+            w.site.part=i;
             auto &part=e.parts[i];
             auto z=vertex(member.last);
             // Promote every interior join. Never grant a Joint merely
@@ -106,6 +107,7 @@ Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &
     return checked([&] {
         take(numeric_environment());
         poll(w);
+        w.site={};
         StrictMap result;
         auto &p=result.exterior;
         if (!std::isfinite(eps) || eps<take(numeric_floor(e.magnitude)))
@@ -113,10 +115,12 @@ Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &
         p.eps=eps;
         p.magnitude=e.magnitude;
         incidence(result,e,v,b,w);
+        w.site={};
         certify_disks(result,e,w);
         take(w.reserve(p.segments.size(),sizeof(Piece)));
         p.initial.reserve(p.segments.size());
         for (size_t i=0;i<p.segments.size();++i) {
+            w.site.part=i;
             auto &s=result.disks.strands[2*i],&t=result.disks.strands[2*i+1];
             if (!(s.outside<t.outside)) disk_failure(result.disks.nodes[s.vertex],"D2 overlapping prefixes");
             Range r{i,s.inside,t.inside};
@@ -127,7 +131,9 @@ Result<StrictMap> strict_map(Emission const &e,Vertices const &v,Bundles const &
         }
         // Only adjacent restrictions of the very same continuous
         // primitive can now use a Joint. Segment::next is always empty.
+        w.site={};
         result.proof=take(strict_pairs(p,w,true));
+        w.site={};
         return result;
     });
 }

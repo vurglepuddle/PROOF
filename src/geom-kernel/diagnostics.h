@@ -28,6 +28,8 @@ struct Diagnostics {
     double fit = 0, transition = 0, position = 0; // local lengths
     double conversion = 0, dash = 0, writing = 0, remaining = 0; // page micrometres
     uint32_t doublings = 0, retries = 0, refits = 0;
+    double simplification = 0;
+    uint64_t unprobed_edges = 0, splices = 0, revalidated = 0;
     uint64_t compared = 0, skipped = 0, unresolved = 0;
     Counts work;
     std::optional<Metrics> local, page;

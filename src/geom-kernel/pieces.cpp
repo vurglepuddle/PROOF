@@ -24,22 +24,32 @@ Interval mix(Interval a,Interval b,double t)
     if (t==0) return a;
     if (t==1) return b;
     if (a.lo==a.hi && b.lo==a.lo && b.hi==a.hi) return a;
-    return intersection(a*(Interval(1)-Interval(t))+b*Interval(t),hull(a,b));
+    // The two weights are strictly positive (the endpoints returned
+    // above). Select the extremal products directly, with the same
+    // outward rounding as interval multiplication on finite controls.
+    double l=down(1-t),h=up(1-t);
+    double x=down(down(a.lo*(a.lo<0?h:l))+down(b.lo*t));
+    double y=up(up(a.hi*(a.hi<0?l:h))+up(b.hi*t));
+    return {std::max(x,std::min(a.lo,b.lo)),std::min(y,std::max(a.hi,b.hi))};
 }
 
 // Blossom with n-i copies of a, i of b. Always start at the source net.
 Net restrict_net(Net const &source,unsigned n,Range r)
 {
     if (r.a==0 && r.b==1) return source;
-    Net out{};
-    for (unsigned i=0;i<=n;++i) {
-        Net p=source;
-        for (unsigned j=0;j<n;++j) {
-            double t=j<n-i?r.a:r.b;
-            for (unsigned l=0;l<n-j;++l)
-                p[l]={mix(p[l].x,p[l+1].x,t),mix(p[l].y,p[l+1].y,t)};
-        }
+    // Share the common prefix (all evaluations at a) of the
+    // blossoms. No child net is ever restricted a second time.
+    Net out{},prefix=source;
+    auto row=[](Net &p,unsigned count,double t) {
+        for (unsigned l=0;l<count;++l)
+            p[l]={mix(p[l].x,p[l+1].x,t),mix(p[l].y,p[l+1].y,t)};
+    };
+    for (unsigned i=n;;--i) {
+        Net p=prefix;
+        for (unsigned j=i;j>0;--j) row(p,j,r.b);
         out[i]=p[0];
+        if (!i) break;
+        row(prefix,i,r.a);
     }
     return out;
 }

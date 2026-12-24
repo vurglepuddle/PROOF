@@ -43,6 +43,9 @@ Result<Topology> label(Scene const &,Diagnostics &,Work &);
 // Replace all downstream certificates; references into them become invalid.
 Result<Topology> certify(InputSet const &,Pieces const &,Cover const &,Contacts const &,
                          Vertices &,Bundles &,Emission &,StrictMap &,Diagnostics &,Work &);
+// From contacts through validation, including a single dependent rollback.
+Result<Topology> construct(InputSet const &,Pieces const &,Cover const &,Contacts const &,
+                           Vertices &,Bundles &,Emission &,StrictMap &,Diagnostics &,Work &);
 // A point location query requires a certified ray, even for the exterior.
 Result<size_t> locate(Map const &,Point,Work &);
 Result<std::span<int64_t const>> winding(Map const &,size_t face);

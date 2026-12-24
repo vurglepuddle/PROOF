@@ -71,13 +71,13 @@ struct Classes {
                 g[a].diameter=std::max(g[a].diameter,apart(i,j));
                 if (g[a].diameter>2*p.eps) {
                     auto d=take(norm(cut(i).box-cut(j).box));
-                    located(p,cut(j),{Status::Unsupported,std::format(
+                    located(w,p,cut(j),{Status::Unsupported,std::format(
                         "degenerate cluster (distance [{}, {}] eps)",down(d.lo/p.eps),up(d.hi/p.eps))});
                 }
             }
         }
         if (!fits(a,vector_box(position(g[a].rep))))
-            located(p,cut(g[a].rep),{Status::Unsupported,"degenerate cluster"});
+            located(w,p,cut(g[a].rep),{Status::Unsupported,"degenerate cluster"});
     }
     struct Family {
         size_t parent,tail,last=none,next=none,count=1;
@@ -104,7 +104,7 @@ struct Classes {
         }
         auto first=[&](size_t i,size_t j) {
             if (cut(j).at<cut(i).at) std::swap(i,j);
-            if (families[i].last!=j) located(p,cut(i),{Status::Unsupported,"drop skipped a cut"});
+            if (families[i].last!=j) located(w,p,cut(i),{Status::Unsupported,"drop skipped a cut"});
             return head(i);
         };
         auto a=first(x.a,y.a),b=first(x.b,y.b);
@@ -218,7 +218,7 @@ struct Classes {
             for (auto i=a;i!=b;i=g[i].drop) {
                 step<Cost::Candidate>(w);
                 if (g[i].drop==none || root(i)!=root(b))
-                    located(p,cut(i),{Status::Unsupported,"unresolved partner spacing"});
+                    located(w,p,cut(i),{Status::Unsupported,"unresolved partner spacing"});
             }
         }
         for (size_t i:e.order) {

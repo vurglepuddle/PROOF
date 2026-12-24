@@ -69,13 +69,23 @@ void wind(Scene const &s,Topology &t,Work &w)
         }
     }
     if (queue.size()!=faces) fail(Status::NumericalFailure,"unreachable face");
-    for (size_t f=0;f<faces;++f) for (size_t i=0;i<n;++i) {
-        poll(w);
-        auto &op=s.in.operands[i];
-        auto z=t.winding[f*n+i];
-        if (op.cutter && z) fail(Status::NumericalFailure,"cutter with winding");
-        if (op.rule==FillRule::EvenOdd?z%2!=0:z!=0)
-            append(t.cells[f].covering,i,w);
+    for (size_t f=0;f<faces;++f) {
+        auto covered=[&](size_t i) {
+            poll(w);
+            auto &op=s.in.operands[i];
+            auto z=t.winding[f*n+i];
+            if (op.cutter && z) fail(Status::NumericalFailure,"cutter with winding");
+            return op.rule==FillRule::EvenOdd?z%2!=0:z!=0;
+        };
+        // In a dense arrangement the sum of the covering counts can
+        // reach millions even with only a few hundred inputs.
+        size_t count=0;
+        for (size_t i=0;i<n;++i) count+=covered(i);
+        if (!count) continue;
+        take(w.reserve(count,sizeof(size_t)));
+        auto &list=t.cells[f].covering;
+        list.reserve(count);
+        for (size_t i=0;i<n;++i) if (covered(i)) list.push_back(i);
     }
 }
 }

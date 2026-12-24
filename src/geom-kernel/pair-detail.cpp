@@ -117,9 +117,30 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
         bool line;
     };
     std::vector<Pending> todo;
+    // A pair-product tiling often splits the same side again on a
+    // different branch. A cache hit has exactly the same immutable
+    // source, interval and depth. Charge the logical restriction too.
+    std::vector<Piece> cache;
+    auto restriction=[&](Range r) {
+        if (plan.pending.size()<64) return take(restrict_piece(p,r,w));
+        if (cache.empty()) {
+            take(w.reserve(512,sizeof(Piece)));
+            cache.resize(512);
+            for (auto &v:cache) v.range.segment=SIZE_MAX;
+        }
+        auto hash=std::bit_cast<uint64_t>(r.a)^std::rotl(std::bit_cast<uint64_t>(r.b),19)^r.segment;
+        auto &v=cache[(hash*0x9e3779b97f4a7c15ULL)>>55];
+        auto t=v.range;
+        if (r.segment==t.segment && r.a==t.a && r.b==t.b && r.depth==t.depth) {
+            step<Cost::Interval>(w);
+            take(w.depth(r.depth));
+        } else v=take(restrict_piece(p,r,w));
+        return v;
+    };
     auto remaining=plan.pending.size();
     bool compact=cover && !replay;
     for (auto root:plan.pending) {
+        if (!cover) { w.site.part=root.first.segment; w.site.other=root.second.segment; }
         --remaining;
         auto a=part(p,root.first,w),b=part(p,root.second,w);
         bool line=false;
@@ -182,7 +203,7 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
                 v.bounds.controls[1]=mid;
                 v.bounds.box=combined(v.bounds.controls[0],mid);
                 v.bounds.radius=-1;
-            } else v=take(restrict_piece(p,halves[0],w));
+            } else v=restriction(halves[0]);
             return;
         };
         for (;;) {
@@ -202,7 +223,7 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
                 v.bounds.controls[1]=z.end;
                 v.bounds.box=combined(z.mid,z.end);
                 v.bounds.radius=-1;
-            } else v=take(restrict_piece(p,z.cut,w));
+            } else v=restriction(z.cut);
             todo.pop_back();
         }
     }

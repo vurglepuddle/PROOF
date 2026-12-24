@@ -189,7 +189,7 @@ void BuilderEvents::close()
                 take(w.queue(e.cuts.size()-i));
                 popped=i+1;
                 visit(*this,sides,i,e.cuts[i].at);
-            } catch (Failure &f) { located(p,e.cuts[i],std::move(f)); }
+            } catch (Failure &f) { located(w,p,e.cuts[i],std::move(f)); }
         }
     }
     // Check final neighbours, after all insertions. A larger certified
@@ -251,7 +251,7 @@ void BuilderEvents::close()
         for (size_t i=1;i<v.size();++i) {
             poll(w);
             if (key(v[i]).second<key(v[i-1]).second)
-                located(p,e.cuts[v[i].a],{Status::Unsupported,std::format(
+                located(w,p,e.cuts[v[i].a],{Status::Unsupported,std::format(
                     "inconsistent partner order ({} to {})",e.cuts[v[i-1].b].at.t,e.cuts[v[i].b].at.t)});
         }
     }

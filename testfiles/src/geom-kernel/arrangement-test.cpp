@@ -219,6 +219,21 @@ TEST(GKFaces, ConvexOrdersOnEmittedParts)
     }
 }
 
+TEST(GKFaces, EmissionRollback)
+{
+    CancelToken token;
+    auto in=std::make_shared<InputSet const>(InputSet{{fill({circle(0,0,5000),circle(10000,0,5000)})}});
+    auto z=build_arrangement(in,{},{},token);
+    ASSERT_TRUE(z.result)<<z.result.detail;
+    EXPECT_EQ(z.diagnostics.retries,1);
+    EXPECT_NE(z.diagnostics.predicate.find("emission: repair arithmetic"),std::string::npos);
+    Limits l;
+    l.intervals=z.diagnostics.work.intervals-1;
+    auto stop=build_arrangement(in,{},l,token);
+    EXPECT_EQ(stop.result.status,Status::LimitExceeded);
+    EXPECT_FALSE(stop.result.value);
+}
+
 TEST(GKFaces, CancellationAndProbeLimit)
 {
     auto in=std::make_shared<InputSet const>(InputSet{{fill({rectangle(0,0,10,10)})}});

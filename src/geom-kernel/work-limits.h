@@ -25,6 +25,8 @@ struct Limits {
     uint64_t cuts = 8'000'000, maps = 16'000'000, probes = 400'000'000;
     uint64_t queue = 8'000'000, output_bytes = 2ull << 30;
     uint32_t depth = 64, probe_edges = 4096;
+    bool full_samples=false; // use the full diagnostic ceiling even in live commands
+    bool fresh_validation=false; // audit unchanged simplifications with a global rebuild
     uint64_t closure=40'000'000;
 };
 
@@ -71,6 +73,13 @@ public:
     Result<bool> queue(uint64_t pending);
     Counts const &counts() const { return used; }
     Limits const limits;
+    // Index evidence on the failing attempt only. Never infer dependency
+    // by parsing the diagnostic text. Reset before constructing an attempt.
+    struct Site {
+        size_t source=SIZE_MAX,part=SIZE_MAX,other=SIZE_MAX;
+        size_t vertex=SIZE_MAX,neighbour=SIZE_MAX;
+        bool order=false;
+    } site;
 
 private:
     CancelToken const &token;

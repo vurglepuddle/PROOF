@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "face-detail.h"
+#include "map-detail.h"
 
 namespace Proof::GK {
 using namespace Detail;
@@ -46,116 +46,196 @@ Result<Topology> certify(InputSet const &in,Pieces const &p,Cover const &cover,C
     });
 }
 
-class Arrangement {
-public:
-    std::shared_ptr<InputSet const> input;
-    Pieces p;
-    Cover cover;
-    Contacts contacts;
-    Vertices vertices;
-    Bundles bundles;
-    Emission e;
-    StrictMap strict;
-    Topology t;
-    std::vector<Face> faces;
-    std::vector<Vertex> nodes;
-    std::vector<std::vector<SourceRef>> links;
-    std::vector<Primitive> geometry;
-    std::vector<Contour> edges;
-
-    Scene scene() const {return {*input,p,cover,contacts,vertices,bundles,e,strict};}
-    void expose(Work &w) {
-        auto &d=strict.disks;
-        links=storage<std::vector<SourceRef>>(d.nodes.size(),w);
-        for (size_t i=0;i<vertices.vertex.size();++i) {
-            poll(w);
-            auto a=vertices.events.cuts[i].at;
-            auto source=p.segments[a.segment].source;
-            source.t0=source.t1=a.t;
-            append(links[vertices.vertex[i]],source,w);
-        }
-        for (auto &drop:vertices.dropped) {
-            auto a=vertices.events.cuts[drop.first].at,b=vertices.events.cuts[drop.last].at;
-            auto source=p.segments[a.segment].source;
-            source.t0=a.t; source.t1=b.t;
-            append(links[vertices.vertex[drop.first]],source,w);
-        }
-        take(w.reserve(e.parts.size(),sizeof(Contour)+sizeof(Primitive)+sizeof(EdgeUse)+
-                       6*sizeof(size_t)+2*sizeof(Node)+sizeof(Span)));
-        edges.reserve(e.parts.size()); geometry.reserve(e.parts.size());
-        for (size_t i=0;i<e.parts.size();++i) {
-            poll(w);
-            auto &part=e.parts[i];
-            auto &edge=bundles.edges[part.edge];
-            geometry.push_back(part.geometry);
-            Contour &c=edges.emplace_back();
-            c.kind=ContourKind::Open;
-            c.edges.push_back({i,false});
-            c.nodes={Node::Corner,Node::Corner};
-            c.spans.push_back({0,1});
-            c.span_begin.push_back(1);
-            for (size_t j=edge.begin;j<edge.end;++j) {
-                auto source=bundles.members[j].source;
-                source.progress0=part.progress.from; source.progress1=part.progress.to;
-                append(c.sources,source,w);
-                if (part.progress.from!=0) {
-                    source.progress1=source.progress0;
-                    append(links[t.sides[2*i].origin],source,w);
-                }
-            }
-            c.source_begin.push_back(c.sources.size());
-        }
-        for (size_t i=0;i<links.size();++i) {
-            poll(w);
-            auto q=d.nodes[i].centre;
-            append(nodes,Vertex{q,vector_box(q),links[i]},w);
-        }
-        for (auto &cell:t.cells) append(faces,Face{cell.walks,cell.covering},w);
+namespace {
+// A promotion can change cuts throughout a bundle family and move
+// incident ends at a common vertex. Do not connect an entire drawing
+// just because two commands were consecutive on a closed path.
+bool depends(Pieces const &p,Cover const &cover,Contacts const &c,Vertices const &v,
+             Bundles const &b,Emission const &e,std::span<size_t const> ids,Work &w)
+{
+    auto hit=w.site;
+    if (ids.empty()) return false;
+    if (hit.order) return true;
+    if (hit.source==absent && hit.part==absent && hit.vertex==absent) return false;
+    auto parent=storage<size_t>(p.segments.size(),w);
+    for (size_t i=0;i<parent.size();++i) parent[i]=i;
+    auto root=[&](size_t x) {
+        while (x!=parent[x]) x=parent[x]=parent[parent[x]];
+        return x;
+    };
+    for (auto &s:c.stretches) {
+        poll(w);
+        parent[root(s.map->a.segment)]=root(s.map->b.segment);
     }
-};
+    auto affected=storage<unsigned char>(parent.size(),w);
+    for (auto id:ids) affected[root(c.stretches[id].map->a.segment)]=1;
+    auto touches=[&](size_t i){ return i<parent.size() && affected[root(i)]; };
+    if (touches(hit.source)) return true;
+    if (v.vertex.empty()) {
+        // A failed closure has not yet published its vertex table.
+        for (auto i:cover.index.pending) {
+            poll(w);
+            if ((i.first.segment==hit.source && touches(i.second.segment)) ||
+                (i.second.segment==hit.source && touches(i.first.segment))) return true;
+        }
+        return false;
+    }
+    auto marked=storage<unsigned char>(v.nodes.size(),w);
+    for (size_t i=0;i<v.vertex.size();++i)
+        if (touches(v.events.cuts[i].at.segment)) marked[v.vertex[i]]=1;
+    auto at=[&](size_t i){ return i<marked.size() && marked[i]; };
+    if (at(hit.vertex) || at(hit.neighbour)) return true;
+    size_t joint=v.nodes.size();
+    for (size_t i=0;i<b.edges.size();++i) {
+        poll(w);
+        auto &edge=b.edges[i];
+        auto &m=b.members[edge.begin];
+        auto l=v.vertex[m.first],r=v.vertex[m.last];
+        auto n=e.begin.empty()?0:e.begin[i+1]-e.begin[i];
+        auto incident=[&](size_t j){return j==l || j==r || (n>1 && j>=joint && j-joint<n-1);};
+        auto part=[&](size_t j){return n && j>=e.begin[i] && j<e.begin[i+1];};
+        if (at(l) || at(r)) {
+            if (incident(hit.vertex) || incident(hit.neighbour) || part(hit.part) || part(hit.other)) return true;
+            for (size_t j=edge.begin;j<edge.end;++j)
+                if (v.events.cuts[b.members[j].first].at.segment==hit.source) return true;
+        }
+        if (n) joint+=n-1;
+    }
+    return false;
+}
+}
+
+Result<Topology> construct(InputSet const &in,Pieces const &p,Cover const &cover,Contacts const &c,
+                           Vertices &v,Bundles &b,Emission &e,StrictMap &map,Diagnostics &d,Work &w)
+{
+    return checked([&] {
+        std::vector<size_t> revoke;
+        for (;;) {
+            w.site={};
+            auto stage=[&](char const *name) {
+                d.stage=revoke.empty()?name:std::string("revoked ")+name;
+            };
+            try {
+                stage("vertices"); v=take(vertices(p,cover,c,w,{true,revoke}));
+                stage("bundles"); b=take(bundles(in,p,c,v,w));
+                stage("emission"); e=take(emit(in,p,v,b,w,&c));
+                stage("strict map"); map=take(strict_map(e,v,b,p.eps,w));
+                w.site={};
+                return take(certify(in,p,cover,c,v,b,e,map,d,w));
+            } catch (Failure const &f) {
+                if (!revoke.empty() || (f.status!=Status::Unsupported && f.status!=Status::NumericalFailure) ||
+                    (d.stage!="vertices" && d.stage!="bundles" && d.stage!="emission" && d.stage!="strict map"))
+                    throw;
+                for (size_t i=0;i<c.stretches.size();++i) {
+                    poll(w);
+                    if (c.stretches[i].gap.decision!=Gap::Decision::Bundle) append(revoke,i,w);
+                }
+                if (!depends(p,cover,c,v,b,e,revoke,w)) throw;
+                d.predicate=d.stage+": "+f.detail;
+                ++d.retries;
+            }
+        }
+    });
+}
+
+void Arrangement::expose(Work &w)
+{
+    auto &d=strict.disks;
+    links=storage<std::vector<SourceRef>>(d.nodes.size(),w);
+    auto count=storage<size_t>(links.size(),w);
+    for (auto i:vertices.vertex) {poll(w); ++count[i];}
+    for (auto &drop:vertices.dropped) {poll(w); ++count[vertices.vertex[drop.first]];}
+    for (size_t i=0;i<count.size();++i) if (count[i]) {
+        take(w.reserve(count[i],sizeof(SourceRef)));
+        links[i].reserve(count[i]);
+    }
+    for (size_t i=0;i<vertices.vertex.size();++i) {
+        poll(w);
+        auto a=vertices.events.cuts[i].at;
+        auto source=p.segments[a.segment].source;
+        source.t0=source.t1=a.t;
+        append(links[vertices.vertex[i]],source,w);
+    }
+    for (auto &drop:vertices.dropped) {
+        auto a=vertices.events.cuts[drop.first].at,b=vertices.events.cuts[drop.last].at;
+        auto source=p.segments[a.segment].source;
+        source.t0=a.t; source.t1=b.t;
+        append(links[vertices.vertex[drop.first]],source,w);
+    }
+    take(w.reserve(e.parts.size(),sizeof(Contour)+sizeof(Primitive)+sizeof(EdgeUse)+
+                   8*sizeof(size_t)+2*sizeof(Node)+sizeof(Span)));
+    edges.reserve(e.parts.size()); geometry.reserve(e.parts.size());
+    for (size_t i=0;i<e.parts.size();++i) {
+        poll(w);
+        auto &part=e.parts[i];
+        auto &edge=bundles.edges[part.edge];
+        geometry.push_back(part.geometry);
+        Contour &c=edges.emplace_back();
+        c.kind=ContourKind::Open;
+        c.edges.push_back({i,false});
+        c.nodes={Node::Corner,Node::Corner};
+        c.span_vertices={t.sides[2*i].origin,t.sides[2*i+1].origin};
+        c.spans.push_back({0,1});
+        c.span_begin.push_back(1);
+        for (size_t j=edge.begin;j<edge.end;++j) {
+            auto source=bundles.members[j].source;
+            source.progress0=part.progress.from; source.progress1=part.progress.to;
+            append(c.sources,source,w);
+            if (part.progress.from!=0) {
+                source.progress1=source.progress0;
+                append(links[t.sides[2*i].origin],source,w);
+            }
+        }
+        c.source_begin.push_back(c.sources.size());
+    }
+    for (size_t i=0;i<links.size();++i) {
+        poll(w);
+        auto q=d.nodes[i].centre;
+        append(nodes,Vertex{q,vector_box(q),links[i]},w);
+    }
+    for (auto &cell:t.cells) append(faces,Face{cell.walks,cell.covering},w);
+}
+
+Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnostics &d,Work &w)
+{
+    take(w.poll());
+    if (!in) fail(Status::InvalidInput,"missing input snapshot");
+    d.units_per_mm=in->units_per_mm; d.output_scale=in->output_scale;
+    d.sigma=take(page_scale(*in));
+    d.requested_eps=t.eps;
+    take(w.reserve(1,sizeof(Arrangement)));
+    auto a=std::make_shared<Arrangement>();
+    a->input=in;
+    d.stage="pieces";
+    a->p=take(make_pieces(*in,t.eps?t.eps:0x1p-20,w));
+    auto budget=take(admit(t,{a->p.magnitude,d.sigma}));
+    if (a->p.eps!=budget.eps) {
+        // Decode and bound again at the admitted floor.
+        a->p=take(make_pieces(*in,budget.eps,w));
+    }
+    d.used_eps=budget.eps;
+    d.stage="cover";
+    a->cover=take(pair_cover(a->p,w));
+    d.stage="contacts";
+    a->contacts=take(contacts(a->p,a->cover,w));
+    take(source_seams(*in,a->p,a->contacts,w));
+    a->t=take(construct(*in,a->p,a->cover,a->contacts,a->vertices,a->bundles,a->e,a->strict,d,w));
+    d.stage="view";
+    a->expose(w);
+    take(w.poll());
+    d.stage="complete";
+    take(w.reserve(d.collapses.size(),sizeof(Collapse)+sizeof(SourceRef)));
+    take(w.reserve(d.unwitnessed_components.size(),sizeof(size_t)));
+    a->evidence=d;
+    return a;
+}
 
 Outcome<Map> build_arrangement(std::shared_ptr<InputSet const> in,Tolerances const &t,Limits l,CancelToken const &c)
 {
     Work w(l,c);
     Diagnostics d;
     d.stage="admission";
-    auto result=checked([&]() -> Map {
-        take(w.poll());
-        if (!in) fail(Status::InvalidInput,"missing input snapshot");
-        d.units_per_mm=in->units_per_mm; d.output_scale=in->output_scale;
-        d.sigma=take(page_scale(*in));
-        d.requested_eps=t.eps;
-        take(w.reserve(1,sizeof(Arrangement)));
-        auto a=std::make_shared<Arrangement>();
-        a->input=in;
-        d.stage="pieces";
-        a->p=take(make_pieces(*in,t.eps?t.eps:0x1p-20,w));
-        auto budget=take(admit(t,{a->p.magnitude,d.sigma}));
-        if (a->p.eps!=budget.eps) {
-            // Decode and bound again at the admitted floor.
-            a->p=take(make_pieces(*in,budget.eps,w));
-        }
-        d.used_eps=budget.eps;
-        d.stage="cover";
-        a->cover=take(pair_cover(a->p,w));
-        d.stage="contacts";
-        a->contacts=take(contacts(a->p,a->cover,w));
-        take(source_seams(*in,a->p,a->contacts,w));
-        d.stage="vertices";
-        a->vertices=take(vertices(a->p,a->cover,a->contacts,w));
-        d.stage="bundles";
-        a->bundles=take(bundles(*in,a->p,a->contacts,a->vertices,w));
-        d.stage="emission";
-        a->e=take(emit(*in,a->p,a->vertices,a->bundles,w,&a->contacts));
-        d.stage="strict map";
-        a->strict=take(strict_map(a->e,a->vertices,a->bundles,budget.eps,w));
-        a->t=take(certify(*in,a->p,a->cover,a->contacts,a->vertices,a->bundles,a->e,a->strict,d,w));
-        d.stage="view";
-        a->expose(w);
-        take(w.poll());
-        d.stage="complete";
-        return a;
-    });
+    auto result=checked([&]{return build(in,t,d,w);});
     d.work=w.counts();
     if (!result) d.predicate=result.detail;
     return {std::move(result),std::move(d)};

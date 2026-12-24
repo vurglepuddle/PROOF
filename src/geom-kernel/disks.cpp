@@ -216,9 +216,52 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
     auto &d=out.nodes[id];
     auto &p=map.exterior;
     d.radius=p.eps/64;
+    // Search heuristic only. At a nearly tangent arc pair, displacements
+    // along the normal grow quadratically. Very small trial collars cannot
+    // usually distinguish this from absolute coordinate roundoff. Use an
+    // inexpensive additional interval screen on one such pair first.
+    struct Trial {
+        IPoint a,b;
+        I rate;
+        double speed;
+        IPoint collar(double radius) const {
+            I z=rate*I(.68*radius/speed);
+            I t=square(z);
+            // |cos z - 1| <= z^2/2, |sin z - z| <= |z|^3/6.
+            double e=up(t.hi*.5),f=up((t*abs(z)).hi/6);
+            return a*I(-e,e)+b*(z+I(-f,f));
+        }
+    } trial[8];
+    size_t count=0,x=0,y=0;
+    if (d.last-d.first>=3 && d.last-d.first<=8) {
+        for (size_t j=d.first;j<d.last && x==y;++j) {
+            auto h=out.rotation[j];
+            auto &a=p.segments[h/2].arc;
+            if (!a || !a->circular) continue;
+            auto sc=take(det_sincos(h%2?a->theta_b:a->theta_a));
+            auto t=(a->v*sc.cos-a->u*sc.sin);
+            I rate=h%2?a->theta_a-a->theta_b:a->theta_b-a->theta_a;
+            double speed=take(norm(t*rate)).hi;
+            if (speed<=1) continue;
+            trial[count]={a->u*sc.cos+a->v*sc.sin,t,rate,speed};
+            for (size_t i=0;i<count;++i) {
+                auto r=trial[i].b*trial[i].rate,s=t*rate;
+                if (abs(cross(r,s)).hi<1e-10*trial[i].speed*speed && dot(r,s).positive()) {
+                    x=i; y=count;
+                    break;
+                }
+            }
+            ++count;
+        }
+    }
     unsigned more=0;
     bool retry_rotation=false;
     for (unsigned n=0;;++n,d.radius*=2) {
+        if (x!=y && !retry_rotation && n<15) {
+            step<Cost::Pair>(w);
+            auto r=trial[x].collar(d.radius),s=trial[y].collar(d.radius);
+            if (cross(r,s).contains(0)) continue;
+        }
         row.clear();
         bool ok=true;
         for (size_t j=d.first;j<d.last;++j) {
@@ -226,7 +269,8 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
             append(row,Prefix{k,{},{},{},{},{},{},{}},w);
             if (!bracket(p,d,out.strands[k],row.back(),w)) { ok=false; break; }
         }
-        if (!ok || !exits(p,d,out,row,w)) {
+        auto separated=ok && exits(p,d,out,row,w);
+        if (!separated) {
             if (retry_rotation || n>=40) disk_failure(d,ok?"D2 exit boxes":"D2 bracket");
             continue;
         }
@@ -239,8 +283,10 @@ void certify(StrictMap &map,Emission const &e,size_t id,std::vector<Prefix> &row
             try {
                 outside(p,r,d,stop,w);
             } catch (Failure &f) {
-                if (f.status==Status::Unsupported || f.status==Status::NumericalFailure)
+                if (f.status==Status::Unsupported || f.status==Status::NumericalFailure) {
+                    w.site.part=i;
                     f.detail+=std::format(" in D1 part {}, range [{}, {}]",i,r.a,r.b);
+                }
                 throw;
             }
         },w);
@@ -285,6 +331,7 @@ void certify_disks(StrictMap &map,Emission const &e,Work &w)
         try {
             certify(map,e,i,row,stop,w);
         } catch (Failure &f) {
+            w.site.vertex=i;
             if (f.status==Status::Unsupported || f.status==Status::NumericalFailure) {
                 if (f.detail.find("at page")==std::string::npos)
                     f.detail+=std::format(" during disk proof at page ({}, {}), radius {}",
@@ -311,8 +358,10 @@ void certify_disks(StrictMap &map,Emission const &e,Work &w)
         query(out.neighbours,0,d,[&](size_t j) {
             if (j<=i) return;
             auto &q=out.nodes[j];
-            if (!(take(norm(vector_box(q.centre)-vector_box(d.centre))).lo>up(d.radius+q.radius)))
+            if (!(take(norm(vector_box(q.centre)-vector_box(d.centre))).lo>up(d.radius+q.radius))) {
+                w.site.vertex=i; w.site.neighbour=j;
                 disk_failure(d,"D5 closed disks meet");
+            }
         },w);
     }
 }
