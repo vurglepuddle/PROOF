@@ -79,18 +79,16 @@ public:
 class PureTranslateConstrained: public PureTranslate {
 
 protected:
-    Geom::Dim2 _direction;
+    Geom::Point _direction; // of length 1
     SnappedPoint snap(::SnapManager *sm, SnapCandidatePoint const &p, Geom::Point pt_orig, Geom::OptRect const &bbox_to_snap) const override;
 
 public:
     ~PureTranslateConstrained() override = default;
-    PureTranslateConstrained(Geom::Coord displacement, Geom::Dim2 direction):
-        PureTranslate(),
-        _direction(direction)
-        {
-            _vector[direction] = displacement;
-            _vector[1-direction] = 0.0;
-        }
+    // PROOF: moves along the direction of this vector, which may be a diagonal.
+    explicit PureTranslateConstrained(Geom::Point const &vector):
+        PureTranslate(vector),
+        _direction(vector == Geom::Point() ? Geom::Point(1, 0) : Geom::unit_vector(vector))
+        {}
     // PureTranslateConstrained * clone () const {return new PureTranslateConstrained(*this);}
 };
 

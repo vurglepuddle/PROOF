@@ -1989,8 +1989,8 @@ bool Inkscape::SelTrans::moveTo(Geom::Point const &xy, guint state)
         dxy = m.multipleOfGridPitch(dxy, start);
         m.unSetup();
     } else if (!no_snap) {
-        /* We're snapping to things, possibly with a constraint to horizontal or
-        ** vertical movement.  Obtain a list of possible translations and then
+        /* We're snapping to things, possibly with a constraint to horizontal,
+        ** vertical or diagonal movement.  Obtain a list of possible translations and then
         ** pick the smallest.
         */
 
@@ -2003,16 +2003,15 @@ bool Inkscape::SelTrans::moveTo(Geom::Point const &xy, guint state)
 
         if (confine) { // constrained movement with snapping
 
-            /* Snap to things, and also constrain to horizontal or vertical movement */
+            /* Snap to things, and also constrain to horizontal, vertical or diagonal movement */
 
-            Geom::Dim2 dim = fabs(dxy[Geom::X]) > fabs(dxy[Geom::Y]) ? Geom::X : Geom::Y;
             // When doing a constrained translation, all points will move in the same direction, i.e.
-            // either horizontally or vertically. Therefore we only have to specify the direction of
+            // horizontally, vertically or along a diagonal. Therefore we only have to specify the direction of
             // the constraint-line once. The constraint lines are parallel, but might not be colinear.
             // Therefore we will have to set the point through which the constraint-line runs
             // individually for each point to be snapped; this will be handled however by snapTransformed()
-            bb = new Inkscape::PureTranslateConstrained(dxy[dim], dim);
-            sn = new Inkscape::PureTranslateConstrained(dxy[dim], dim);
+            bb = new Inkscape::PureTranslateConstrained(dxy);
+            sn = new Inkscape::PureTranslateConstrained(dxy);
         } else {
             /* Snap to things with no constraint */
             bb = new Inkscape::PureTranslate(dxy);
@@ -2056,7 +2055,7 @@ bool Inkscape::SelTrans::moveTo(Geom::Point const &xy, guint state)
             // We didn't snap, so remove any previous snap indicator
             _desktop->getSnapIndicator()->remove_snaptarget();
             if (confine) {
-                // If we didn't snap, then we should still constrain horizontally or vertically
+                // If we didn't snap, then we should still keep to the direction
                 // (When we did snap, then this constraint has already been enforced by
                 // calling constrainedSnapTranslate() above)
                 dxy = constrain_selection_move(dxy);
@@ -2078,7 +2077,7 @@ bool Inkscape::SelTrans::moveTo(Geom::Point const &xy, guint state)
     Glib::ustring xs(x_q.string(_desktop->getNamedView()->display_units));
     Glib::ustring ys(y_q.string(_desktop->getNamedView()->display_units));
     _message_context.setF(Inkscape::NORMAL_MESSAGE,
-            _("<b>Move</b> by %s, %s; with <b>%s</b> to restrict to horizontal/vertical; with <b>%s</b> to disable snapping"),
+            _("<b>Move</b> by %s, %s; with <b>%s</b> to restrict to horizontal, vertical or diagonal; with <b>%s</b> to disable snapping"),
             xs.c_str(), ys.c_str(), confine_mod.c_str(), no_snap_mod.c_str());
 
     return move != Geom::identity();

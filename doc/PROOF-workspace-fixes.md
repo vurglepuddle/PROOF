@@ -164,8 +164,7 @@ drag itself moves the originals in memory only (`SelectionDrag`, used by
 Duplicate's code (`ObjectSet::duplicate`), so ids, stacking, groups, layers and
 clones behave the same. The copy and its move, with any Space stamps made on
 the way, are one undo step; Escape and right-click cancel all of it. Shift
-constrains as a plain Shift+drag does (horizontally or vertically; Illustrator's
-45 degrees is in the workspace todo). Alt+drag on empty canvas is still
+constrains as a plain Shift+drag does (see "Shift moves along 45 degrees too"). Alt+drag on empty canvas is still
 touch-select. The binding (`select-duplicate` on Alt) is in the Illustrator
 keymap, PROOF's default; the Inkscape keymap keeps Alt as "move the selection
 whatever is under the pointer". On Windows GDK reports a released Alt as
@@ -189,3 +188,11 @@ measurements when the pen still stretches. Look for that on clones, linked
 art, inside markers and patterns, and older artwork. PDF export also names
 uneven strokes. Opening, moving or turning old artwork leaves its pen alone.
 Hairlines and non-scaling strokes keep their own rules.
+
+## Shift moves along 45 degrees too (2026-12-24)
+
+Shift+drag with the Selection tool keeps to the nearest of eight directions,
+as in Illustrator: horizontal, vertical and the two diagonals. The direction
+depends only on where the pointer is. Snapping stays on: on a diagonal, a
+corner snaps where its own diagonal meets the guide, grid line or path.
+Alt+Shift+drag copies along the same directions. `test_select-duplicate`.
