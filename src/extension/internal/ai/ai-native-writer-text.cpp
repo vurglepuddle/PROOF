@@ -1137,7 +1137,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 own.insert(prefix + "uneven stroke on stretched type. Convert the stroke to paths first");
             }
             f[54] = *stroke;
-            f[63] = real(st->stroke_width.computed * (out.scaled ? pen : s));
+            f[63] = real(st->stroke_width.computed * (out.scaled ? pen : s) * stroke_scale(st->object));
             f[64] = real(st->stroke_miterlimit.value);
             if (st->stroke_linecap.computed != SP_STROKE_LINECAP_BUTT || st->stroke_linejoin.computed != SP_STROKE_LINEJOIN_MITER) {
                 own.insert("stroke caps or joins on type other than butt and miter");

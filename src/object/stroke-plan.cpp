@@ -24,9 +24,11 @@
 #include "sp-rect.h"
 #include "sp-spiral.h"
 #include "sp-star.h"
+#include "sp-symbol.h"
 #include "sp-text.h"
 #include "sp-textpath.h"
 #include "sp-use.h"
+#include "stroke-measure.h"
 #include "style.h"
 #include "svg/svg.h"
 #include "xml/document.h"
@@ -109,14 +111,76 @@ std::string retained_matrix(Geom::Affine const &m)
     return out + ')';
 }
 
-// A use of an ancestor also displays this leaf. Do not introduce a new
-// occurrence-dependent pen there until clones can carry their own factor.
-bool referenced(SPItem const &item)
+// How far a matrix read back from the file can be from even without anyone
+// seeing it. The panel calls a pen uneven from a millionth on.
+bool shows_even(Geom::Affine const &m)
 {
-    for (SPObject const *p = &item; p; p = p->parent) {
-        if (p->cloned || p->hrefcount) return true;
+    double a = m[0]*m[0] + m[1]*m[1];
+    double b = m[2]*m[2] + m[3]*m[3];
+    return std::hypot(a - b, 2 * (m[0]*m[2] + m[1]*m[3])) <= 5e-7 * (a + b);
+}
+
+bool same_scale(double a, double b)
+{
+    return std::abs(a / b - 1) <= 1e-10;
+}
+
+// A clone whose strokes nobody sees: it only gives the shape of a clip or a text frame.
+bool shape_only(SPUse const &use)
+{
+    for (auto p = use.parent; p; p = p->parent) {
+        if (is<SPClipPath>(p) || is<SPFlowregion>(p) || is<SPFlowregionExclude>(p)) return true;
+        if (is<SPGroup>(p)) return false;
     }
     return false;
+}
+
+// Whether everything a clone shows has an even pen without an instruction.
+// Leaves without a stroke count: they can get one later.
+bool shows_even(SPItem &item)
+{
+    if (is<SPShape>(&item) || type(item)) return shows_even(item.i2doc_affine());
+    for (auto &child : item.children) {
+        if (auto part = cast<SPItem>(&child); part && !shows_even(*part)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void set_clone_pen(SPUse &use, double scale)
+{
+    if (!has_even_stroke(&use)) use.setAttribute(EVEN_STROKE, "true");
+    if (same_scale(scale, 1)) {
+        if (use.getAttribute(STROKE_SCALE)) use.removeAttribute(STROKE_SCALE);
+    } else if (!same_scale(scale, clone_stroke_scale(use))) {
+        char buf[G_ASCII_DTOSTR_BUF_SIZE];
+        use.setAttribute(STROKE_SCALE, g_ascii_dtostr(buf, sizeof(buf), scale));
+    }
+}
+
+namespace {
+
+// Leave no instruction that changes nothing. "even" says that this edit may give one
+// to a clone that had none.
+void write_clone_pen(SPUse &use, double scale, bool even)
+{
+    if (!same_scale(scale, 1) ||
+        ((even || has_even_stroke(&use)) && use.child && !shows_even(*use.child))) {
+        set_clone_pen(use, scale);
+        return;
+    }
+    if (use.getAttribute(EVEN_STROKE)) use.removeAttribute(EVEN_STROKE);
+    if (use.getAttribute(STROKE_SCALE)) use.removeAttribute(STROKE_SCALE);
+}
+
+template <typename Visit> void each_item(SPItem &root, Visit &&visit)
+{
+    visit(root);
+    if (is<SPUse>(&root)) return; // Its child belongs to the original.
+    for (auto &child : root.children) {
+        if (auto item = cast<SPItem>(&child)) each_item(*item, visit);
+    }
 }
 
 // A sheared rectangle or stretched live star cannot express these points
@@ -191,7 +255,9 @@ void move_resource(SPItem &item, SPObject *resource, bool clip, bool bbox, Geom:
     }
 }
 
-void set_pen(SPItem &item, double width, double offset, std::vector<double> const &dashes)
+} // namespace
+
+void write_pen(SPItem &item, double width, double offset, std::vector<double> const &dashes)
 {
     auto css = sp_repr_css_attr_new();
     sp_repr_css_set_property_double(css, "stroke-width", width);
@@ -204,6 +270,8 @@ void set_pen(SPItem &item, double width, double offset, std::vector<double> cons
     sp_repr_css_change(item.getRepr(), css, "style");
     sp_repr_css_attr_unref(css);
 }
+
+namespace {
 
 // Move or turn the points themselves, as the optimizer always did, so that no
 // transform piles up on the shape. Writing the object rounds its whole style, yet
@@ -245,73 +313,113 @@ StrokePlan::StrokePlan(SPItem &root, Geom::Affine target, TransformReason why)
     }
     _delta = before.inverse() * target;
     auto edit = world.inverse() * _delta * world;
-    _reshape = why != TransformReason::Move && !similarity(edit);
+    auto clone = cast<SPUse>(&root);
+    bool const flagged = has_even_stroke(&root);
+    _settle = why == TransformReason::Settle;
+    _reshape = _settle || (why != TransformReason::Move && !similarity(edit));
     _stretch = _reshape || (why != TransformReason::Move && std::abs(edit.descrim() - 1) > 1e-10);
     auto prefs = Preferences::get();
     _preserve = prefs->getBool("/options/preservetransform/value", false);
     // Ordinary edits still go through the old optimizer, including text
     // positions and font sizes. A retained pen needs its frame preserved.
-    if (!_reshape && !has_even_stroke(&root) &&
-        (_preserve || root.unoptimized() || root.style->getFilter() ||
-         (!basic(root) && !is<SPGroup>(&root)))) return;
-    _referenced = referenced(root);
-    if (linked_shape(root) || (type(root) && _referenced)) return;
-    if (_preserve && _referenced) return;
+    if (clone ? (!_stretch && !flagged) || shape_only(*clone)
+              : !_reshape && !flagged && (_preserve || root.unoptimized() || root.style->getFilter() ||
+                                          (!basic(root) && !is<SPGroup>(&root)))) return;
     // The ordinary optimizer is fine for an unstroked shape with a unit
     // frame. For a pen, even embedding an old uniform scale on a move
     // would change its stored width. Keep that frame and its style intact.
-    if (!_stretch && root.style->stroke.isNone() && !is<SPGroup>(&root) && !type(root) &&
+    if (!_stretch && root.style->stroke.isNone() && !clone && !is<SPGroup>(&root) && !type(root) &&
         similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10 &&
         why != TransformReason::ReplaceMatrix) return;
-    // A direct edit of a referenced shape must still use the original
-    // shape's own optimizer and clone compensation. Never change its type.
-    if (!is<SPShape>(&root) && !type(root) && !is<SPGroup>(&root)) return;
+    if (!is<SPShape>(&root) && !type(root) && !is<SPGroup>(&root) && !clone) return;
     _rigid = !_stretch && !_preserve && why != TransformReason::ReplaceMatrix && basic(root) &&
              !root.unoptimized() && !root.style->getFilter() &&
              similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10;
     if (_stretch && prefs->getBool("/options/transform/stroke", true)) _factor = edit.descrim();
     if (is<SPGroup>(&root)) keep_links(root);
     plan(root, target, world, world, world);
+    if (_stretch) plan_clones();
 }
 
-bool StrokePlan::keep_links(SPItem &item)
+bool StrokePlan::keep_links(SPItem &item, bool shown)
 {
     // Count incoming references on artwork, not references to a gradient
     // in defs, or a use of the entire selected group. Consumers may be
     // under a different branch. Keep every frame on either path intact.
     auto use = cast<SPUse>(&item);
     auto original = use ? use->get_original() : nullptr;
-    if (&item != &_root && (item.hrefcount || (original && _root.isAncestorOf(original)) ||
+    bool linked = &item != &_root && (item.hrefcount || (original && _root.isAncestorOf(original)) ||
         SP_IS_TEXT_TEXTPATH(&item) || !item.style->shape_inside.hrefs.empty() ||
         (is<SPOffset>(&item) && cast<SPOffset>(&item)->sourceHref) ||
         item.getAttribute("inkscape:connection-start") || item.getAttribute("inkscape:connection-end") ||
-        item.getAttribute("inkscape:path-effect"))) {
-        _fixed.insert(&item);
-        return true;
-    }
-    if (!is<SPGroup>(&item)) return false;
-    bool linked = false;
-    for (auto &child : item.children) {
-        if (auto part = cast<SPItem>(&child); part && keep_links(*part)) linked = true;
-    }
-    if (linked) {
-        _frames.insert(&item);
-        // An opaque subtree cannot be planned leaf by leaf. Leave its
-        // dependent descendants alone, including style compensation.
-        if (&item != &_root && (item.style->getFilter() ||
-            item.getRepr()->name() != std::string_view("svg:g"))) _fixed.insert(&item);
+        item.getAttribute("inkscape:path-effect"));
+    if (linked) _fixed.insert(&item);
+    // A clone elsewhere shows these points in a frame of its own. Only the
+    // pens can change here, and the clone takes that back for itself.
+    shown |= &item != &_root && item.hrefcount;
+    if (shown) _shown.insert(&item);
+    if (is<SPGroup>(&item)) {
+        for (auto &child : item.children) {
+            if (auto part = cast<SPItem>(&child); part && keep_links(*part, shown)) linked = true;
+        }
+        if (linked || shown) _frames.insert(&item);
     }
     return linked;
+}
+
+/**
+ * What a clone shows is as wide as its original's strokes, times the clone's frame, times
+ * the clone's own scale. This edit changes the first two; the scale makes up the difference,
+ * whether the clone, its original or both are in here.
+ */
+void StrokePlan::plan_clones()
+{
+    std::unordered_map<SPObject *, Node *> nodes;
+    for (auto &node : _nodes) nodes.emplace(node.item, &node);
+    auto change = [&](SPObject *object) {
+        for (auto p = object; p; p = p->parent) {
+            if (auto found = nodes.find(p); found != nodes.end()) {
+                auto const &node = *found->second;
+                return regular(node.before) && regular(node.after)
+                    ? _factor * node.before.descrim() / node.after.descrim() : 1.;
+            }
+        }
+        return 1.;
+    };
+    std::unordered_set<SPUse *> done;
+    each_item(_root, [&](SPItem &item) {
+        if (auto use = cast<SPUse>(&item); use && !shape_only(*use)) {
+            auto original = use->get_original();
+            auto by = change(use);
+            if (original && _root.isAncestorOf(original)) by /= change(original->parent);
+            auto const old = clone_stroke_scale(*use);
+            auto const scale = same_scale(by, 1) ? old : old * by;
+            if (auto found = nodes.find(use); found != nodes.end()) {
+                auto &node = *found->second;
+                node.scale = scale;
+                node.preview.expansion = node.preview.width_expansion = node.preview.dash_expansion =
+                    node.preview.offset_expansion = scale / old;
+            } else {
+                _clones.emplace_back(use, scale);
+            }
+        }
+        if (&item == &_root) return;
+        for (auto ref : item.hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (!use || use->cloned || _root.isAncestorOf(use) || shape_only(*use) || !done.insert(use).second) continue;
+            auto const by = change(item.parent);
+            if (!same_scale(by, 1)) _clones.emplace_back(use, clone_stroke_scale(*use) / by);
+        }
+    });
 }
 
 void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent,
                       Geom::Affine new_parent, Geom::Affine preview_parent)
 {
-    // A path text or frame consumer must keep its frame, but its own
-    // stroke can be compensated. Its referenced source is never touched.
-    bool fixed = _fixed.contains(&item);
-    if (fixed && (!_stretch || _referenced || item.hrefcount || !(type(item) ||
-        (is<SPShape>(&item) && item.getAttribute("inkscape:path-effect"))))) return;
+    // Whatever other objects are made from keeps its points and its frame.
+    // Its own strokes are evened out like any others.
+    bool const fixed = _fixed.contains(&item);
+    bool const shown = _shown.contains(&item);
     auto before = (&item == &_root ? sp_item_transform_repr(&item) : item.transform) * old_parent;
     auto during = item.transform * preview_parent;
     auto style = item.style;
@@ -321,17 +429,23 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
     node.remaining = target;
     bool stretch = _stretch && regular(before) && regular(target);
     bool eligible = stretch && !_preserve && !item.unoptimized() && !style->getFilter();
-    node.group = (eligible || (stretch && _reshape)) && is<SPGroup>(&item) &&
-                 item.getRepr()->name() == std::string_view("svg:g");
+    bool const keeps = _frames.contains(&item);
+    std::string_view const name = item.getRepr()->name();
+    node.group = is<SPGroup>(&item) && stretch &&
+                 ((name == "svg:g" && (eligible || _reshape || keeps)) ||
+                  ((name == "svg:a" || name == "svg:switch") && (_reshape || keeps)));
+    node.use = is<SPUse>(&item);
     bool push = false;
-    if (node.group) {
+    if (node.use) {
+        // Only its frame and its scale can change: see plan_clones().
+    } else if (node.group) {
         // A clipped group's old frame keeps the region and the definition
         // unchanged. Its children can still bake in document coordinates.
-        if (eligible && !_frames.contains(&item) && !item.getClipObject() && !item.getMaskObject()) {
+        if (eligible && name == "svg:g" && !keeps && !item.getClipObject() && !item.getMaskObject()) {
             push = true;
             node.remaining = Geom::identity();
         }
-    } else if (eligible && basic(item) && cast<SPShape>(&item)->curveForEdit() &&
+    } else if (eligible && !fixed && !shown && basic(item) && cast<SPShape>(&item)->curveForEdit() &&
                !cast<SPShape>(&item)->curveForEdit()->empty()) {
         node.bake = true;
         auto frame = similarity(new_parent) ? Geom::identity() : new_parent;
@@ -345,16 +459,24 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
             rest = Geom::identity();
         }
         node.remaining = rest * node.post;
+        // The original of a clone stays the object it is. So does one that is only settled.
+        if (node.convert && (item.hrefcount || _settle)) {
+            node.bake = node.convert = false;
+            node.remaining = target;
+        }
     } else if (_rigid && item.canEmbedTransform(target)) {
         // Foretell what write_rigid leaves on the shape.
         StrokeTransform dry{};
         node.remaining = item.set_transform(target, &dry);
     }
     auto after = node.remaining * new_parent;
+    node.before = before;
+    node.after = after;
+    node.live = during;
     auto expansion = regular(after) ? _factor * before.descrim() / after.descrim() : 1.;
-    node.retained = stretch && (_reshape || has_even_stroke(&item)) &&
-                    !_referenced && !node.bake && (type(item) || is<SPShape>(&item));
-    if (node.group || !_stretch || std::abs(expansion - 1) <= 1e-10 ||
+    node.retained = stretch && (_reshape || shown || has_even_stroke(&item)) &&
+                    !node.bake && (type(item) || is<SPShape>(&item));
+    if (node.group || node.use || !_stretch || std::abs(expansion - 1) <= 1e-10 ||
         (!type(item) && (style->stroke_extensions.hairline || style->vector_effect.stroke))) expansion = 1;
     if (node.retained) {
         node.even = !similarity(after);
@@ -423,8 +545,32 @@ void StrokePlan::preview(unsigned key) const
     // Clear any overrides from the previous pointer position. Every child
     // gets the pen it will have after release, relative to its live parent.
     _root.setTransformPreview(key, std::nullopt);
+    auto inside = [&](SPUse &use, double scale, Geom::Affine const &after, Geom::Affine const &live) {
+        if (!use.child) return;
+        auto const xy = Geom::Affine(use.get_xy_offset());
+        auto const own = use.child->transform * xy;
+        preview_clone(use, scale, own * after, own * live, xy * live, 1, key);
+    };
     for (auto const &node : _nodes) {
-        if (_stretch && !node.group) node.item->setTransformPreview(key, node.preview);
+        if (!_stretch || node.group) continue;
+        if (auto use = cast<SPUse>(node.item)) {
+            inside(*use, node.scale, node.after, node.live);
+        } else {
+            node.item->setTransformPreview(key, node.preview);
+        }
+    }
+    // Clones in a group whose parts weren't planned one by one.
+    for (auto [use, scale] : _clones) {
+        if (!_root.isAncestorOf(use)) continue;
+        auto more = use->transform;
+        for (auto p = cast<SPItem>(use->parent); p; p = cast<SPItem>(p->parent)) {
+            auto node = std::ranges::find(_nodes, p, &Node::item);
+            if (node != _nodes.end()) {
+                inside(*use, scale, more * node->after, more * node->live);
+                break;
+            }
+            more *= p->transform;
+        }
     }
     auto prefs = Preferences::get();
     bool gradients = !prefs->getBool("/options/transform/gradient", true);
@@ -432,26 +578,288 @@ void StrokePlan::preview(unsigned key) const
     if (gradients || patterns) preview_fixed_paints(_root, key, gradients, patterns, {}, &_fixed);
 }
 
-void StrokePlan::preview_copy(SPItem &shadow, unsigned key) const
+struct StrokePlan::Shown {
+    std::unordered_map<XML::Node *, Node const *> nodes;
+    double expansion;
+    unsigned key;
+};
+
+void StrokePlan::preview_clone(SPUse &use, double scale, Geom::Affine const &after, Geom::Affine const &live,
+                               Geom::Affine const &live_parent, double expansion, unsigned key) const
 {
-    if (!_nodes.front().group) return;
-    // A clone's drawing uses separate items backed by the original XML.
-    // Its root is already displayed in the requested frame. Reuse each
-    // child's local pen without changing the clone or any representation.
-    std::unordered_map<XML::Node *, StrokeTransform const *> pens;
-    for (auto const &node : _nodes) {
-        if (!node.group) pens.emplace(node.item->getRepr(), &node.preview);
+    if (use.child) preview_shown(*use.child, scale, has_even_stroke(&use), after, live, live_parent, expansion, key);
+}
+
+void StrokePlan::preview_shown(SPItem &item, double scale, bool even, Geom::Affine const &after,
+                               Geom::Affine const &live, Geom::Affine const &live_parent, double expansion,
+                               unsigned key) const
+{
+    if (!regular(live_parent)) return;
+    // A clone's drawing uses separate items backed by the original XML, so
+    // they are found by it. Neither the clone nor any XML is changed.
+    Shown shown{{}, expansion, key};
+    for (auto const &node : _nodes) shown.nodes.emplace(node.item->getRepr(), &node);
+    show(item, after, live, live_parent, scale, _reshape || scale != 1 || even, shown);
+}
+
+void StrokePlan::show(SPItem &item, Geom::Affine const &after, Geom::Affine const &live,
+                      Geom::Affine const &live_parent, double scale, bool even, Shown const &shown) const
+{
+    auto found = shown.nodes.find(item.getRepr());
+    auto node = found == shown.nodes.end() ? nullptr : found->second;
+    auto inside = [&](SPItem &child, Geom::Affine const &more, double scale, bool even) {
+        auto own = shown.nodes.find(child.getRepr());
+        auto const &rest = own == shown.nodes.end() ? child.transform : own->second->remaining;
+        show(child, rest * more * after, child.transform * more * live, more * live, scale, even, shown);
+    };
+    if (auto use = cast<SPUse>(&item)) {
+        auto const own = node ? node->scale : clone_stroke_scale(*use);
+        auto value = use->getAttribute(EVEN_STROKE);
+        even |= own != 1 || (value && value == std::string_view("true"));
+        if (use->child) inside(*use->child, use->get_xy_offset(), scale * own, even);
+    } else if (is<SPGroup>(&item)) {
+        auto symbol = cast<SPSymbol>(&item);
+        if (node && !node->group && shown.expansion != node->preview.expansion) {
+            // Its parts weren't planned one by one: all follow it.
+            auto parts = shown;
+            parts.expansion = node->preview.expansion;
+            parts.nodes.erase(item.getRepr());
+            show(item, after, live, live_parent, scale, even, parts);
+            return;
+        }
+        for (auto &child : item.children) {
+            if (auto part = cast<SPItem>(&child)) inside(*part, symbol ? symbol->c2p : Geom::identity(), scale, even);
+        }
+    } else if (is<SPShape>(&item) || type(item)) {
+        StrokeTransform pen{};
+        if (node) {
+            pen = node->preview;
+        } else {
+            pen.expansion = pen.width_expansion = pen.dash_expansion = pen.offset_expansion = shown.expansion;
+        }
+        pen.transform = after * live_parent.inverse();
+        auto value = item.getAttribute(EVEN_STROKE);
+        if (even || (node ? node->even : value && value == std::string_view("true"))) {
+            pen.transform = Geom::Scale(scale) * pen_space(after).inverse() * pen.transform;
+        }
+        item.setTransformPreview(shown.key, pen);
     }
-    auto apply = [&](auto &&visit, SPItem &item) -> void {
-        if (auto found = pens.find(item.getRepr()); found != pens.end()) {
-            item.setTransformPreview(key, *found->second);
-        } else if (is<SPGroup>(&item)) {
-            for (auto &child : item.children) {
-                if (auto part = cast<SPItem>(&child)) visit(visit, *part);
+}
+
+void preview_clone_of(SPItem &original, SPUse &use, Geom::Affine const &final, unsigned key)
+{
+    auto view = use.child ? use.child->get_arenaitem(key) : nullptr;
+    if (!view || use.transform.isSingular()) return;
+    auto parent = cast<SPItem>(use.parent);
+    auto const world = parent ? parent->i2doc_affine() : Geom::identity();
+    auto const place = Geom::Affine(use.get_xy_offset());
+    auto const correction = place * final * use.get_parent_transform().inverse();
+    view->setTransformPreview(original.transform * correction);
+    StrokePlan plan(original, original.transform, TransformReason::Edit);
+    auto stroke = original.getStrokeTransform(original.transform);
+    if (!plan.active() && !has_even_stroke(&use)) {
+        stroke.transform *= correction;
+        use.child->setTransformPreview(key, stroke);
+        return;
+    }
+    // Clear what an earlier pointer position left on its parts.
+    use.child->setTransformPreview(key, std::nullopt);
+    auto const live_parent = use.get_parent_transform() * world;
+    auto const &rest = plan.active() ? plan.root_frame() : stroke.transform;
+    plan.preview_clone(use, clone_stroke_scale(use), rest * place * final * world,
+                       original.transform * correction * live_parent, live_parent,
+                       plan.active() ? 1. : stroke.expansion, key);
+}
+
+namespace {
+// Every place a clone of a group around "item" shows it.
+template <typename Visit> void each_shown_in_groups(SPItem &item, Visit &&visit)
+{
+    std::vector<XML::Node *> path{item.getRepr()};
+    for (auto group = item.parent; group; group = group->parent) {
+        for (auto ref : group->hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (!use || use->cloned || !use->child) continue;
+            SPObject *shown = use->child;
+            for (auto step = path.rbegin(); shown && step != path.rend(); ++step) {
+                auto found = std::ranges::find_if(shown->children, [&](auto &child) { return child.getRepr() == *step; });
+                shown = found == shown->children.end() ? nullptr : &*found;
+            }
+            if (auto part = cast<SPItem>(shown)) visit(*part);
+        }
+        path.push_back(group->getRepr());
+    }
+}
+} // namespace
+
+void preview_in_groups(SPItem &item, unsigned key)
+{
+    each_shown_in_groups(item, [&](SPItem &shown) {
+        auto view = shown.get_arenaitem(key);
+        auto parent = cast<SPItem>(shown.parent);
+        if (!view || !parent || shown.transform.isSingular()) return;
+        view->setTransformPreview(item.transform);
+        StrokePlan plan(item, item.transform, TransformReason::Edit);
+        auto stroke = item.getStrokeTransform(item.transform);
+        shown.setTransformPreview(key, std::nullopt);
+        if (!plan.active() && !has_even_stroke(parent)) {
+            shown.setTransformPreview(key, stroke);
+            return;
+        }
+        auto const world = i2anc_affine(&shown, nullptr);
+        auto const frame = shown.transform.inverse() * world;
+        auto const &rest = plan.active() ? plan.root_frame() : stroke.transform;
+        plan.preview_shown(shown, stroke_scale(parent), has_even_stroke(parent), rest * frame, item.transform * frame,
+                           frame, plan.active() ? 1. : stroke.expansion, key);
+    });
+}
+
+void clear_preview_in_groups(SPItem &item, unsigned key)
+{
+    each_shown_in_groups(item, [&](SPItem &shown) {
+        if (auto view = shown.get_arenaitem(key)) {
+            view->setTransformPreview(std::nullopt);
+            shown.setTransformPreview(key, std::nullopt);
+        }
+    });
+}
+
+void scale_strokes(SPItem &root, double expansion)
+{
+    // A clone's child is the ghost of its original: we must not touch it. A width of the
+    // clone's own does nothing where the original has one, so the clone carries a factor.
+    if (is<SPUse>(&root)) return;
+    root.adjust_stroke(expansion);
+    for (auto &child : root.children) {
+        if (auto item = cast<SPItem>(&child)) scale_strokes(*item, expansion);
+    }
+}
+
+void scale_clone_pens(SPItem &root, double expansion)
+{
+    if (same_scale(expansion, 1)) return;
+    std::unordered_set<SPUse *> done;
+    each_item(root, [&](SPItem &item) {
+        if (auto use = cast<SPUse>(&item); use && !use->cloned && !shape_only(*use)) {
+            auto original = use->get_original();
+            if (!original || &root == use || !root.isAncestorOf(original)) {
+                write_clone_pen(*use, clone_stroke_scale(*use) * expansion, false);
             }
         }
+        if (&item == &root) return;
+        for (auto ref : item.hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (!use || use->cloned || root.isAncestorOf(use) || shape_only(*use) || !done.insert(use).second) continue;
+            write_clone_pen(*use, clone_stroke_scale(*use) / expansion, false);
+        }
+    });
+}
+
+void settle_clones(SPItem &root)
+{
+    std::unordered_set<SPUse *> seen;
+    std::vector<SPUse *> clones;
+    auto follow = [&](SPObject &object) {
+        if (auto use = cast<SPUse>(&object); use && !use->cloned && seen.insert(use).second) clones.push_back(use);
+        for (auto ref : object.hrefList) {
+            auto use = cast<SPUse>(ref);
+            if (use && !use->cloned && seen.insert(use).second) clones.push_back(use);
+        }
     };
-    apply(apply, shadow);
+    auto around = [&](SPObject *object) {
+        for (; object; object = object->parent) follow(*object);
+    };
+    each_item(root, follow);
+    around(root.parent);
+    // A clone is shown again by the clones of whatever holds it.
+    for (size_t i = 0; i < clones.size(); ++i) around(clones[i]);
+    for (auto use : clones) {
+        if (!shape_only(*use)) write_clone_pen(*use, clone_stroke_scale(*use), true);
+    }
+}
+
+namespace {
+
+struct CloneWidth {
+    SPUse *use;
+    double first; // Wanted for the first stroke it shows.
+};
+
+void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several)
+{
+    // One clone can show another, so go round until nothing changes any more.
+    for (size_t turn = 0; turn < clones.size() + 2; ++turn) {
+        bool changed = false;
+        for (auto [use, wanted] : clones) {
+            use->document->ensureUpToDate();
+            std::optional<double> first;
+            bool uneven = false, mixed = false;
+            measure_strokes(*use, [&](SPItem &, PrintedStroke const &pen) {
+                if (pen.resource) return;
+                if (!first) first = pen.major;
+                uneven |= pen.uneven();
+                mixed |= std::abs(pen.major - *first) > 1e-6 * *first;
+            });
+            if (!first) continue;
+            if (uneven) {
+                set_clone_pen(*use, clone_stroke_scale(*use));
+            } else if ((mixed && !several) || std::abs(wanted - *first) <= 1e-9 * wanted) {
+                continue;
+            } else {
+                write_clone_pen(*use, clone_stroke_scale(*use) * wanted / *first, false);
+            }
+            changed = true;
+        }
+        if (!changed) return;
+    }
+}
+
+} // namespace
+
+void match_clone_widths(std::vector<SPItem *> const &items, double width)
+{
+    if (!std::isfinite(width) || width <= 0) return;
+    std::vector<CloneWidth> clones;
+    std::unordered_set<SPItem *> done;
+    for (auto root : items) {
+        each_item(*root, [&](SPItem &item) {
+            auto use = cast<SPUse>(&item);
+            if (use && !use->cloned && !shape_only(*use) && done.insert(use).second) clones.push_back({use, width});
+        });
+    }
+    fit_clone_widths(clones, false);
+}
+
+void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes)
+{
+    if (!std::isfinite(by) || by <= 0) return;
+    struct Pen {
+        SPItem *item;
+        double width, offset;
+        std::vector<double> dashes;
+    };
+    // Read them all before writing one: styles inherit, and clones follow.
+    std::vector<Pen> pens;
+    std::vector<CloneWidth> clones;
+    std::unordered_set<SPItem *> done;
+    auto read = [&](auto &self, SPItem &item) -> void {
+        if (item.cloned || is<SPFlowregion>(&item) || is<SPFlowregionExclude>(&item) || !done.insert(&item).second) return;
+        if (auto use = cast<SPUse>(&item)) {
+            if (auto width = shown_stroke_width(*use); width && !shape_only(*use)) clones.push_back({use, *width * by});
+            return;
+        }
+        auto const s = item.style;
+        if (!is<SPGroup>(&item) && !s->stroke.isNone() && !s->stroke_extensions.hairline && !s->vector_effect.stroke) {
+            auto &pen = pens.emplace_back(&item, s->stroke_width.computed * by, s->stroke_dashoffset.computed * by);
+            if (dashes) for (auto const &dash : s->stroke_dasharray.values) pen.dashes.push_back(dash.computed * by);
+        }
+        for (auto &child : item.children) {
+            if (auto part = cast<SPItem>(&child)) self(self, *part);
+        }
+    };
+    for (auto item : items) read(read, *item);
+    for (auto const &pen : pens) write_pen(*pen.item, pen.width, pen.offset, pen.dashes);
+    fit_clone_widths(clones, true);
 }
 
 SPItem *StrokePlan::commit(ObjectSet *selection)
@@ -485,6 +893,16 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
     prepare_transform_paints(_root, _delta, &_fixed);
     for (auto &node : _nodes) {
         auto item = node.item;
+        if (node.use) {
+            if (item == &_root || node.remaining != item->transform) {
+                if (node.remaining.isIdentity(1e-5 * node.remaining.descrim())) node.remaining = Geom::identity();
+                item->set_item_transform(node.remaining);
+                bool const exact = node.scale != 1 || !similarity(node.after);
+                item->getRepr()->setAttributeOrRemoveIfEmpty("transform", exact
+                                             ? retained_matrix(node.remaining) : sp_svg_transform_write(node.remaining));
+            }
+            continue;
+        }
         if ((node.group && (_reshape || _frames.contains(item))) || node.retained) {
             // SPGroup::updateRepr also serializes every descendant, including
             // the protected source. Only the outer frame actually moved.
@@ -494,13 +912,18 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
                                              ? retained_matrix(node.remaining) : sp_svg_transform_write(node.remaining));
             }
             if (node.retained) {
-                item->setAttribute(EVEN_STROKE, node.even ? "true" : nullptr);
+                if (node.even != has_even_stroke(item)) item->setAttribute(EVEN_STROKE, node.even ? "true" : nullptr);
+                // An original's clones read the same style. Don't write what stays the same.
+                bool const same = _shown.contains(item) && std::abs(node.preview.expansion - 1) <= 1e-10;
                 for (auto const &pen : node.spans) {
-                    set_pen(*pen.item, pen.width, pen.offset, pen.dashes);
+                    if (!same) write_pen(*pen.item, pen.width, pen.offset, pen.dashes);
                 }
             }
             continue;
         }
+        // An original, a connector: nothing about it changes, so don't write it again.
+        if (_fixed.contains(item) && !node.group && !node.bake && node.remaining == item->transform &&
+            std::abs(node.preview.expansion - 1) <= 1e-10) continue;
         if (node.convert) node.item = item = as_path(*item, selection);
         if (node.bake) {
             if (item->getAttribute(EVEN_STROKE)) item->removeAttribute(EVEN_STROKE);
@@ -522,27 +945,36 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
             }
             box_angle_embed(*item, baked);
         } else if (!node.group && std::abs(node.preview.expansion - 1) > 1e-10) {
-            item->adjust_stroke_width_recursive(node.preview.expansion);
+            scale_strokes(*item, node.preview.expansion);
         }
         item->set_item_transform(node.remaining);
         item->updateRepr();
         if (node.bake && !item->style->stroke.isNone() && !item->style->stroke_extensions.hairline) {
-            set_pen(*item, node.width, node.offset, node.dashes);
+            write_pen(*item, node.width, node.offset, node.dashes);
         }
     }
     auto result = _nodes.front().item;
+    for (auto &node : _nodes) {
+        if (node.use) write_clone_pen(*cast<SPUse>(node.item), node.scale, _reshape);
+    }
+    for (auto [use, scale] : _clones) write_clone_pen(*use, scale, _reshape);
+    if (_reshape) settle_clones(*result);
+    if (_settle) return result; // Nothing moved.
     result->_transformed_signal.emit(&_delta, result);
     return result;
 }
 
 SPItem *transform_item(SPItem &item, Geom::Affine target, TransformReason why, ObjectSet *selection)
 {
-    if (why == TransformReason::ReplaceMatrix && linked_shape(item)) {
+    StrokePlan plan(item, target, why);
+    if (why == TransformReason::ReplaceMatrix && linked_shape(item) && !plan.stretches()) {
+        // Only a matrix was asked for: no clone moves along or stays behind.
         item.set_item_transform(target);
-        item.updateRepr();
+        item.getRepr()->setAttributeOrRemoveIfEmpty("transform", has_even_stroke(&item)
+                                             ? retained_matrix(target) : sp_svg_transform_write(target));
         return &item;
     }
-    return StrokePlan(item, target, why).commit(selection);
+    return plan.commit(selection);
 }
 
 } // namespace Inkscape

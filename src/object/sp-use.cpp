@@ -15,6 +15,8 @@
  */
 
 #include <cstring>
+#include <functional>
+#include <vector>
 
 #include <2geom/transforms.h>
 #include <glibmm/i18n.h>
@@ -24,6 +26,7 @@
 #include "bad-uri-exception.h"
 #include "colors/ink/paint-resolver.h"
 #include "document.h"
+#include "even-stroke.h"
 #include "enums.h"                                   // for SP_CLONE_COMPENS...
 #include "preferences.h"
 #include "print.h"
@@ -39,6 +42,7 @@
 #include "snap-candidate.h"
 #include "sp-use-reference.h"
 #include "sp-use.h"
+#include "stroke-plan.h"
 #include "style.h"
 #include "uri.h"
 
@@ -748,6 +752,57 @@ static void take_overprint(SPObject &shown, SPObject &copy)
     for (auto b = copy.firstChild(); a && b; a = a->getNext(), b = b->getNext()) take_overprint(*a, *b);
 }
 
+/// PROOF: the pens the clone showed go onto what it becomes: their widths, times the scales of
+/// the clones they were shown through, and that they are even on the page.
+static bool take_pens(SPItem &shown, SPItem &copy)
+{
+    // What it was shown through, without a flag of its own: that is in the copy already.
+    bool const even = Inkscape::has_even_stroke(shown.parent);
+    if (auto use = cast<SPUse>(&copy)) {
+        // A clone in here keeps its original, and takes on the clones around it.
+        if (even) Inkscape::set_clone_pen(*use, Inkscape::stroke_scale(&shown));
+        return even;
+    }
+    bool const type = is<SPText>(&copy) || is<SPFlowtext>(&copy);
+    if (type || is<SPShape>(&copy)) {
+        if (!even) return false;
+        copy.setAttribute(Inkscape::EVEN_STROKE, "true");
+        auto const scale = Inkscape::stroke_scale(shown.parent);
+        if (scale == 1) return true;
+        // Read every width before writing one: the runs of a text inherit.
+        std::vector<std::function<void()>> write;
+        auto read = [&](auto &self, SPItem &from, SPItem &to) -> void {
+            auto const style = from.style;
+            if (!style->stroke.isNone() && !style->stroke_extensions.hairline && !style->vector_effect.stroke) {
+                std::vector<double> dashes;
+                for (auto const &dash : style->stroke_dasharray.values) dashes.push_back(dash.computed * scale);
+                write.emplace_back([&to, dashes, width = style->stroke_width.computed * scale,
+                                    offset = style->stroke_dashoffset.computed * scale] {
+                    Inkscape::write_pen(to, width, offset, dashes);
+                });
+            }
+            if (!type) return;
+            auto a = from.firstChild();
+            for (auto b = to.firstChild(); a && b; a = a->getNext(), b = b->getNext()) {
+                auto x = cast<SPItem>(a), y = cast<SPItem>(b);
+                if (x && y && !is<SPShape>(y) && !is<SPUse>(y) && !is<SPFlowregion>(y) && !is<SPFlowregionExclude>(y)) {
+                    self(self, *x, *y);
+                }
+            }
+        };
+        read(read, shown, copy);
+        for (auto const &pen : write) pen();
+        return true;
+    }
+    bool any = false;
+    auto a = shown.firstChild();
+    for (auto b = copy.firstChild(); a && b; a = a->getNext(), b = b->getNext()) {
+        auto x = cast<SPItem>(a), y = cast<SPItem>(b);
+        if (x && y && take_pens(*x, *y)) any = true;
+    }
+    return any;
+}
+
 SPItem *SPUse::unlink() {
     Inkscape::XML::Node *repr = this->getRepr();
 
@@ -812,6 +867,7 @@ SPItem *SPUse::unlink() {
     unlinked->style->cascade( unlinked->parent->style );
     unlinked->updateRepr();
     unlinked->removeAttribute("display");
+    bool const even = is<SPItem>(unlinked) && take_pens(*orig, *cast<SPItem>(unlinked));
     
     // Hold onto our SPObject and repr for now.
     sp_object_ref(this);
@@ -842,8 +898,15 @@ SPItem *SPUse::unlink() {
     // Set the accummulated transform.
     {
         Geom::Affine nomove(Geom::identity());
+        // The new matrix is the one it was shown with: this scales nothing, so no width may
+        // be made up for it. A gradient fitted to the box is still tied down before the box turns.
+        item->adjust_paint_recursive(Geom::identity(), Geom::identity());
         // Advertise ourselves as not moving.
-        item->doWriteTransform(t, &nomove);
+        item->doWriteTransform(t, &nomove, false);
+    }
+    if (even) {
+        document->ensureUpToDate();
+        item = Inkscape::transform_item(*item, item->transform, Inkscape::TransformReason::Settle);
     }
 
     return item;

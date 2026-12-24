@@ -1541,17 +1541,8 @@ Geom::Affine sp_item_transform_repr (SPItem *item)
 
 void SPItem::adjust_stroke_width_recursive(double expansion)
 {
-    adjust_stroke (expansion);
-
-// A clone's child is the ghost of its original - we must not touch it, skip recursion
-    if (!is<SPUse>(this)) {
-        for (auto& o: children) {
-            auto item = cast<SPItem>(&o);
-            if (item) {
-                item->adjust_stroke_width_recursive(expansion);
-            }
-        }
-    }
+    Inkscape::scale_strokes(*this, expansion);
+    if (!freeze_stroke_width) Inkscape::scale_clone_pens(*this, expansion);
 }
 
 void SPItem::freeze_stroke_width_recursive(bool freeze)
@@ -1726,6 +1717,7 @@ void SPItem::setTransformPreview(unsigned key, std::optional<Inkscape::StrokeTra
                 use->child->setTransformPreview(key, std::nullopt);
             }
         }
+        Inkscape::clear_preview_in_groups(*this, key);
     }
     if (auto drawing_item = get_arenaitem(key)) {
         drawing_item->setStrokeTransform(stroke);

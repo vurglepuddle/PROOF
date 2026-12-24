@@ -184,10 +184,46 @@ the even stroke in the working SVG. See [type and PDF](PROOF-type.md).
 **Scale stroke width** off keeps the page width. On, the pen scales by the
 square root of the change in area. The Stroke panel shows the page width,
 or **Mixed** for different widths. **Uneven** gives the widest and narrowest
-measurements when the pen still stretches. Look for that on clones, linked
-art, inside markers and patterns, and older artwork. PDF export also names
-uneven strokes. Opening, moving or turning old artwork leaves its pen alone.
-Hairlines and non-scaling strokes keep their own rules.
+measurements when the pen still stretches. Look for that inside markers and
+patterns, and in older artwork. PDF export also names uneven strokes. Opening,
+moving or turning old artwork leaves its pen alone. Hairlines and non-scaling
+strokes keep their own rules.
+
+### Clones
+
+Stretch a clone, its original, both together or a group with either in it, and
+every stroke stays even. **Scale stroke width** works as it does on a shape. A
+clone still follows its original's points, colours and stroke. The original
+never changes for a clone's sake. When you scale only the original's group, a
+clone outside it stays exactly as it was, stroke included.
+
+The width typed for a clone is now the width it gets, also when its original has
+a width of its own. Until now PROOF accepted the number and nothing changed. A
+clone that shows strokes of several widths can't take one width, since only its
+original can make them the same. A percentage does work: it changes every stroke
+by its own width. That goes for groups too, where a percentage used to be taken
+of the group's own unused width.
+
+Unlink Clone leaves the art looking as it did. Before, a scaled clone's stroke
+changed width when it was unlinked with **Scale stroke width** off.
+
+While you drag one object inside a group, clones of that group now follow at
+once. They used to catch up only at the release. During any drag the canvas also
+repaints the whole new area; it could leave out the part beyond the old one.
+
+Selecting by element, class or CSS selector no longer picks up the copies inside
+clones. Unlinking such a selection crashed when it held a clone of a clone.
+
+The working SVG keeps `proof:even-stroke="true"` on the clone and, when its
+strokes aren't as wide as its size alone would make them,
+`proof:stroke-scale`: how many times as wide. Factors of clones inside clones
+multiply. A shape that other objects are made from (clones, type on a path, a
+frame of text, a path effect) keeps its points and its type, so a stretch stays
+on it as a matrix with the same instruction. Plain SVG has no room for that, so a
+clone that needs it becomes a separate object in that copy and the export report
+names it. An `.ai` file holds clones as copies, as before, now with even strokes.
+`testfiles/cli_tests/clone-pen-smoke.py` compares all of this with drawings
+worked out by hand; `test_transform-stroke` covers dragging, undo and typed widths.
 
 ## Shift moves along 45 degrees too (2026-12-24)
 

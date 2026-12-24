@@ -36,6 +36,7 @@
 #include "object/sp-text.h"
 #include "selection.h"
 #include "object/stroke-measure.h"
+#include "object/stroke-plan.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
 #include "ui/dialog-events.h"
@@ -1003,7 +1004,15 @@ void StrokeStyle::setStrokeWidth()
         sp_repr_css_unset_property(css, "-inkscape-stroke");
     }
 
-    for (auto item : desktop->getSelection()->items()) {
+    auto const items = desktop->getSelection()->items_vector();
+    bool const percent = unit->abbr == "%" && !isHairlineSelected();
+    if (percent) {
+        // Of its own width, for each stroke there is: a group's style says nothing about it.
+        scale_stroke_widths(items, width_typed / 100, prefs->getBool("/options/dash/scale", true));
+        for (auto item : items) {
+            if (auto width = shown_stroke_width(*item)) sp_repr_css_set_property_double(css, "stroke-width", *width);
+        }
+    } else for (auto item : items) {
         const double width = calc_scale_line_width(width_typed, item, unit);
         sp_repr_css_set_property_double(css, "stroke-width", width);
 
@@ -1013,6 +1022,9 @@ void StrokeStyle::setStrokeWidth()
             set_scaled_dash(css, dash.size(), dash.data(), offset, width);
         }
         sp_desktop_apply_css_recursive (item, css, true);
+    }
+    if (!percent && !isHairlineSelected() && !items.empty()) {
+        match_clone_widths(items, calc_scale_line_width(width_typed, items.front(), unit));
     }
     sp_desktop_set_style (desktop, css, false);
 

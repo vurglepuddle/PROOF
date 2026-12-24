@@ -84,6 +84,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
     auto vector_effect_stroke = false;
     auto stroke_extensions_hairline = false;
     auto even = uses_even_stroke(style);
+    auto const pen_scale = even ? stroke_scale(style->object) : 1.0;
     auto clip_rule = SP_WIND_RULE_EVENODD;
     auto fill_rule = SP_WIND_RULE_EVENODD;
     auto opacity = SP_SCALE24_MAX;
@@ -100,6 +101,7 @@ void DrawingShape::setStyle(SPStyle const *style, SPStyle const *context_style)
         style_vector_effect_stroke = vector_effect_stroke;
         style_stroke_extensions_hairline = stroke_extensions_hairline;
         _even_pen = even;
+        _pen_scale = pen_scale;
         style_clip_rule = clip_rule;
         style_fill_rule = fill_rule;
         style_opacity = opacity;
@@ -119,7 +121,7 @@ unsigned DrawingShape::_updateItem(Geom::IntRect const &area, UpdateContext cons
 {
     // The path and its paint server are set up under the original CTM.
     // Stroke after changing only the pen. A drag supplies its own pen.
-    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim());
+    if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim() * _pen_scale);
 
     // update markers
     for (auto &c : _children) {

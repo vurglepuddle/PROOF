@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file Transform previews compared with the document's actual commit path, without a window. */
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -25,6 +27,7 @@
 #include "object/sp-path.h"
 #include "object/sp-rect.h"
 #include "object/sp-star.h"
+#include "object/sp-text.h"
 #include "object/sp-use.h"
 #include "object/sp-root.h"
 #include "object/stroke-measure.h"
@@ -238,7 +241,8 @@ protected:
         ASSERT_TRUE(item);
         EXPECT_TRUE(selection.includes(item));
         if (also) also->setTransformPreview(display.key, std::nullopt);
-        if (!also) {
+        // What a clone shows has a pen of its own: only the pixels can be compared.
+        if (!also && !is<SPUse>(item)) {
             auto frame = pen_space(*item).inverse() * item->transform;
             for (int i = 0; i < 6; ++i) EXPECT_NEAR(preview.transform[i], frame[i], 1e-5);
             if (item->style->stroke_width.inherit) {
@@ -668,7 +672,8 @@ TEST_F(TransformStrokeTest, SharedClipForkAndRetainedSibling)
     unsigned n = 0;
     measure_strokes(*group, [&](auto &owner, PrintedStroke const &p) {
         ++n;
-        EXPECT_EQ(p.uneven(), std::string_view(owner.getId()) == "copy");
+        EXPECT_FALSE(p.uneven()) << owner.getId();
+        EXPECT_NEAR(p.major, 6 * edits[3].descrim(), 1e-4) << owner.getId();
     });
     EXPECT_EQ(n, 2u);
 }
@@ -756,10 +761,17 @@ TEST_F(TransformStrokeTest, LinkedArtworkMatchesHandMatrix)
                         ASSERT_GT(item->_total_hrefcount, item->hrefcount);
                         auto reference = hand->getObjectById("item");
                         reference->setAttribute("transform", sp_svg_transform_write(m));
-                        // The frame itself is protected. Only the text using
-                        // that frame gets a round pen in the stretched case.
-                        if (scene.name.starts_with("type-") && !m.preservesAngles()) {
-                            hand->getObjectById("a")->getNext()->setAttribute(EVEN_STROKE, "true");
+                        // Everything in the group keeps its frame and gets an even pen,
+                        // which the same matrix makes as wide. Nothing else changes.
+                        if (!m.preservesAngles()) {
+                            auto mark = [](auto &&self, SPObject &object) -> void {
+                                if (is<SPGroup>(&object)) {
+                                    for (auto &child : object.children) self(self, child);
+                                } else if (is<SPItem>(&object)) {
+                                    object.setAttribute(EVEN_STROKE, "true");
+                                }
+                            };
+                            mark(mark, *reference);
                         }
                         hand->ensureUpToDate();
                         Display display(*doc), expected(*hand);
@@ -777,7 +789,8 @@ TEST_F(TransformStrokeTest, LinkedArtworkMatchesHandMatrix)
                         selection.applyAffine(edit, false);
                         doc->ensureUpToDate();
                         ASSERT_EQ(original, doc->getObjectById("a"));
-                        EXPECT_EQ(watch.count, 0u);
+                        EXPECT_EQ(watch.count, m.preservesAngles() ? 0u : 1u);
+                        EXPECT_EQ(has_even_stroke(original), !m.preservesAngles());
                         auto release = display.pixels();
                         {
                             SCOPED_TRACE("hand");
@@ -815,15 +828,18 @@ TEST_F(TransformStrokeTest, LinkProtectionLeavesIndependentPensFree)
         ReprChanges watch(*source->getRepr());
         transform_item(*group, Geom::Scale(2, 1), TransformReason::ReplaceMatrix);
         doc->ensureUpToDate();
-        EXPECT_EQ(watch.count, 0u);
+        // Only told to draw an even pen: its points stay for whatever is made from them.
+        EXPECT_EQ(watch.count, 1u);
+        EXPECT_TRUE(has_even_stroke(source));
         EXPECT_TRUE(Geom::are_near(group->transform, Geom::Scale(2, 1)));
         EXPECT_TRUE(Geom::are_near(source->transform, Geom::identity()));
-        bool uneven = false, even = false;
-        measure_strokes(*group, [&](SPItem &item, PrintedStroke const &pen) {
-            if (&item == source) uneven = pen.uneven();
-            if (&item == doc->getObjectById("free")) even = !pen.uneven();
+        unsigned seen = 0;
+        measure_strokes(*group, [&](SPItem &, PrintedStroke const &pen) {
+            ++seen;
+            EXPECT_FALSE(pen.uneven());
+            EXPECT_NEAR(pen.major, 6 * std::sqrt(2.), 1e-5);
         });
-        EXPECT_TRUE(uneven && even);
+        EXPECT_EQ(seen, 2u);
     }
 }
 
@@ -906,14 +922,14 @@ TEST_F(TransformStrokeTest, DirectOriginalAndUseMatchOriginalOptimizer)
                         });
                         EXPECT_EQ(seen, 1u);
                     }
-                    if (kind < 3 || scale) {
-                        // A whole group's independent pens are deliberately
-                        // even now. Compare its fill separately below.
-                        if (kind != 4) check_pixels(result, expected.pixels());
-                    }
-                    if (kind >= 3) {
+                    // Pens are deliberately even now, and the same whatever holds the
+                    // shape. Where the old optimizer differed, compare the fill below.
+                    bool const same_pens = local.withoutTranslation().preservesAngles() && (kind < 3 || (kind == 3 && scale));
+                    if (same_pens) {
+                        check_pixels(result, expected.pixels());
+                    } else {
                         for (auto d : {doc.get(), old_doc.get()}) {
-                            d->getObjectById("a")->setAttribute("style", "stroke:none;fill:#187b91");
+                            d->getObjectById(kind < 3 ? "item" : "a")->setAttribute("style", "stroke:none;fill:#187b91");
                             d->ensureUpToDate();
                         }
                         check_pixels(display.pixels(), expected.pixels());
@@ -924,6 +940,242 @@ TEST_F(TransformStrokeTest, DirectOriginalAndUseMatchOriginalOptimizer)
         }
     }
     prefs->setInt(option, old);
+}
+
+// Every stroke that prints, by its owner. All of them are even, and what one clone shows is
+// equally wide.
+std::map<std::string, double> pens(SPDocument &doc)
+{
+    std::map<std::string, double> out;
+    measure_strokes(*doc.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+        EXPECT_FALSE(pen.uneven()) << owner.getId();
+        auto [found, first] = out.emplace(owner.getId(), pen.major);
+        EXPECT_NEAR(found->second, pen.major, 1e-5) << owner.getId();
+    });
+    return out;
+}
+
+struct CloneScene {
+    char const *name, *body;
+    std::vector<char const *> selected;
+    std::map<std::string, bool> edited; // Every stroke, and whether the edit is about it.
+};
+
+std::vector<CloneScene> const &clone_scenes()
+{
+    static std::vector<CloneScene> const scenes = {
+        {"clone", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>",
+         {"u"}, {{"o", false}, {"u", true}}},
+        {"original", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>",
+         {"o"}, {{"o", true}, {"u", true}}},
+        {"both", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>",
+         {"o", "u"}, {{"o", true}, {"u", true}}},
+        {"both in a group", "<g id='g'><rect id='o' x='30' y='30' width='60' height='50'/>"
+         "<use id='u' xlink:href='#o' x='100' y='40'/></g>", {"g"}, {{"o", true}, {"u", true}}},
+        {"original in a group", "<g id='g'><g><path id='o' d='M30 30H90V80H30Z'/></g></g>"
+         "<use id='u' xlink:href='#o' transform='translate(100 40)'/>", {"g"}, {{"o", true}, {"u", false}}},
+        {"clone in a group", "<path id='o' d='M30 30H90V80H30Z'/>"
+         "<g id='g'><g><use id='u' xlink:href='#o' transform='translate(100 40)'/></g></g>", {"g"}, {{"o", false}, {"u", true}}},
+        {"clone of a group", "<g id='o'><path id='a' d='M30 30H60V80H30Z'/><rect id='b' x='70' y='40' width='20' height='40' "
+         "transform='rotate(20)'/></g><use id='u' xlink:href='#o' transform='translate(100 40)'/>",
+         {"u"}, {{"a", false}, {"b", false}, {"u", true}}},
+        {"group and its clone", "<g id='o'><path id='a' d='M30 30H60V80H30Z'/><rect id='b' x='70' y='40' width='20' height='40' "
+         "transform='rotate(20)'/></g><use id='u' xlink:href='#o' transform='translate(100 40)'/>",
+         {"o", "u"}, {{"a", true}, {"b", true}, {"u", true}}},
+        {"type", "<text id='o' x='30' y='80' font-size='50' font-family='Arial'>Ag</text>"
+         "<use id='u' xlink:href='#o' transform='translate(100 40)'/>", {"u"}, {{"o", false}, {"u", true}}},
+        {"type and its clone", "<text id='o' x='30' y='80' font-size='50' font-family='Arial'>Ag</text>"
+         "<use id='u' xlink:href='#o' transform='translate(100 40)'/>", {"o", "u"}, {{"o", true}, {"u", true}}},
+        {"clone of a clone", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>"
+         "<use id='v' xlink:href='#u' transform='translate(20 100)'/>", {"v"}, {{"o", false}, {"u", false}, {"v", true}}},
+        {"cloned clone", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>"
+         "<use id='v' xlink:href='#u' transform='translate(20 100)'/>", {"u"}, {{"o", false}, {"u", true}, {"v", true}}},
+        {"both clones", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>"
+         "<use id='v' xlink:href='#u' transform='translate(20 100)'/>", {"u", "v"}, {{"o", false}, {"u", true}, {"v", true}}},
+        {"all three", "<path id='o' d='M30 30H90V80H30Z'/><use id='u' xlink:href='#o' transform='translate(100 40)'/>"
+         "<use id='v' xlink:href='#u' transform='translate(20 100)'/>", {"o", "u", "v"}, {{"o", true}, {"u", true}, {"v", true}}},
+        {"clone in a cloned group", "<path id='o' d='M30 30H90V80H30Z'/><g id='g'><use id='u' xlink:href='#o' "
+         "transform='translate(100 40)'/></g><use id='v' xlink:href='#g' transform='translate(20 100)'/>",
+         {"v"}, {{"o", false}, {"u", false}, {"v", true}}},
+        {"stretched clone in a cloned group", "<path id='o' d='M30 30H90V80H30Z'/><g id='g'><use id='u' xlink:href='#o' "
+         "transform='translate(100 40)'/></g><use id='v' xlink:href='#g' transform='translate(20 100)'/>",
+         {"u"}, {{"o", false}, {"u", true}, {"v", true}}},
+        {"symbol", "<defs><symbol id='s' viewBox='0 0 100 100'><path id='o' d='M30 30H90V80H30Z'/></symbol></defs>"
+         "<use id='u' xlink:href='#s' x='100' y='40' width='100' height='100'/>", {"u"}, {{"u", true}}}
+    };
+    return scenes;
+}
+
+TEST_F(TransformStrokeTest, ClonesStayEvenAndAsWideAsTheyShould)
+{
+    for (auto const &scene : clone_scenes()) for (auto parent : {"", "rotate(9 100 100)"}) {
+        for (Geom::Affine const &edit : {Geom::Affine(Geom::Scale(2, 1)), Geom::Affine(1, .3, .5, 1, 0, 0),
+                                         Geom::Affine(Geom::Scale(1.6)), Geom::Affine(Geom::Scale(-1, 1)) * Geom::Translate(300, 0),
+                                         Geom::Affine(Geom::Rotate(.4)) * Geom::Translate(90, 0)}) {
+            for (bool scale : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << scene.name << ' ' << parent << edit << (scale ? " scaled" : " kept"));
+                Preferences::get()->setBool("/options/transform/stroke", scale);
+                auto doc = load(scene.body, "", parent);
+                doc->ensureUpToDate();
+                Display display(*doc);
+                auto const initial = display.pixels();
+                auto const untouched = pens(*doc);
+                ASSERT_EQ(untouched.size(), scene.edited.size());
+                Selection selection(doc.get());
+                for (auto id : scene.selected) selection.add(doc->getObjectById(id));
+                auto check = [&](SPDocument &shown) {
+                    auto const found = pens(shown);
+                    ASSERT_EQ(found.size(), scene.edited.size());
+                    for (auto const &[id, edited] : scene.edited) {
+                        EXPECT_NEAR(found.at(id), 6 * (edited && scale ? edit.descrim() : 1.), 1e-4) << id;
+                    }
+                };
+                DocumentUndo::setUndoSensitive(doc.get(), true);
+
+                // The drag, then the release.
+                std::vector<unsigned char> preview;
+                {
+                    ReprChanges watch(*doc->getReprRoot());
+                    for (auto item : selection.items()) item->set_i2d_affine(item->i2dt_affine() * edit);
+                    selection.setTransformPreview(edit, display.key);
+                    doc->ensureUpToDate();
+                    preview = display.pixels();
+                    EXPECT_EQ(watch.count, 0u);
+                }
+                for (auto item : selection.items()) item->setTransformPreview(display.key, std::nullopt);
+                selection.applyAffine(edit, false);
+                doc->ensureUpToDate();
+                auto const release = display.pixels();
+                { SCOPED_TRACE("Preview"); same(preview, release); }
+                { SCOPED_TRACE("Release"); check(*doc); }
+
+                auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+                reopened->ensureUpToDate();
+                {
+                    SCOPED_TRACE("Reopened");
+                    check(*reopened);
+                    Display again(*reopened);
+                    same(again.pixels(), release);
+                    // The clones become objects of their own, and look the same.
+                    ObjectSet clones(reopened.get());
+                    for (int turn = 0; turn < 4; ++turn) {
+                        std::vector<SPItem *> uses;
+                        for (auto id : {"u", "v"}) {
+                            if (auto use = cast<SPUse>(reopened->getObjectById(id))) uses.push_back(use);
+                        }
+                        if (uses.empty()) break;
+                        clones.setList(uses);
+                        clones.unlink(true, true);
+                        reopened->ensureUpToDate();
+                    }
+                    std::vector<double> before, after;
+                    for (auto shown : {std::pair{doc.get(), &before}, std::pair{reopened.get(), &after}}) {
+                        measure_strokes(*shown.first->getRoot(), [&](SPItem &, PrintedStroke const &pen) {
+                            EXPECT_FALSE(pen.uneven());
+                            shown.second->push_back(pen.major);
+                        });
+                    }
+                    SCOPED_TRACE("Unlinked");
+                    ASSERT_EQ(before.size(), after.size());
+                    for (size_t i = 0; i < before.size(); ++i) EXPECT_NEAR(before[i], after[i], 1e-4) << i;
+                    same(again.pixels(), release);
+                }
+
+                DocumentUndo::done(doc.get(), Util::Internal::ContextString("Transform clone"), "");
+                ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+                doc->ensureUpToDate();
+                { SCOPED_TRACE("Undo"); same(display.pixels(), initial); }
+                ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+                doc->ensureUpToDate();
+                { SCOPED_TRACE("Redo"); same(display.pixels(), release); check(*doc); }
+
+                // Back again: nothing is left behind.
+                selection.clear();
+                for (auto id : scene.selected) selection.add(doc->getObjectById(id));
+                selection.applyAffine(edit.inverse());
+                doc->ensureUpToDate();
+                SCOPED_TRACE("Back");
+                same(display.pixels(), initial);
+                for (auto const &[id, width] : pens(*doc)) EXPECT_NEAR(width, 6, 1e-4) << id;
+                if (edit.isScale()) {
+                    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw().find("proof:stroke-scale"), std::string::npos);
+                    for (auto id : {"u", "v"}) {
+                        if (auto use = doc->getObjectById(id)) EXPECT_FALSE(use->getAttribute(EVEN_STROKE)) << id;
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(TransformStrokeTest, WidthsAskedForReachClones)
+{
+    for (auto const &scene : clone_scenes()) for (bool own : {false, true}) for (bool reverse : {false, true}) {
+        for (Geom::Affine const &edit : {Geom::Affine(), Geom::Affine(Geom::Scale(2, 1)), Geom::Affine(Geom::Scale(1.6))}) {
+            SCOPED_TRACE(::testing::Message() << scene.name << edit << (own ? " own width" : " inherited") << reverse);
+            Preferences::get()->setBool("/options/transform/stroke", false);
+            auto doc = load(scene.body, "", "rotate(9 100 100) scale(1.1)");
+            // A width of the original's own beats whatever is written on the clone.
+            if (own) {
+                for (auto id : {"o", "a", "b"}) {
+                    if (auto item = doc->getObjectById(id); is<SPShape>(item) || is<SPText>(item)) {
+                        item->setAttribute("style", "stroke-width:6;stroke-dasharray:9,4");
+                    }
+                }
+            }
+            doc->ensureUpToDate();
+            Selection selection(doc.get());
+            for (auto id : scene.selected) selection.add(doc->getObjectById(id));
+            if (!edit.isIdentity()) selection.applyAffine(edit);
+            doc->ensureUpToDate();
+            auto items = selection.items_vector();
+            if (reverse) std::reverse(items.begin(), items.end());
+            auto expect = [&](std::map<std::string, double> const &found, auto &&wanted) {
+                for (auto const &[id, edited] : scene.edited) {
+                    // The clone of something in the group that was asked goes along with it.
+                    if (std::string_view(scene.name) == "original in a group" && id == "u") continue;
+                    EXPECT_NEAR(found.at(id), wanted(id, edited), 1e-4) << id;
+                }
+            };
+            auto const before = pens(*doc);
+
+            scale_stroke_widths(items, 1.5, true);
+            doc->ensureUpToDate();
+            auto const half_more = pens(*doc);
+            {
+                SCOPED_TRACE("percent");
+                expect(half_more, [&](auto const &id, bool edited) { return before.at(id) * (edited ? 1.5 : 1); });
+            }
+            auto css = sp_repr_css_attr_new();
+            sp_repr_css_set_property_double(css, "stroke-width", 9);
+            for (auto item : items) sp_desktop_apply_css_recursive(item, css, true);
+            sp_repr_css_attr_unref(css);
+            match_clone_widths(items, 9);
+            doc->ensureUpToDate();
+            SCOPED_TRACE("typed");
+            expect(pens(*doc), [&](auto const &id, bool edited) { return edited ? 9 : before.at(id); });
+            for (auto item : items) EXPECT_NEAR(shown_stroke_width(*item).value_or(0), 9, 1e-4);
+        }
+    }
+
+    // Strokes of different widths: a percentage works on each, one width can't.
+    auto doc = load("<g id='o'><path d='M30 30H90V80H30Z' style='stroke-width:2'/><path d='M30 100H90' style='stroke-width:8'/></g>"
+                    "<use id='u' xlink:href='#o' transform='translate(100 40)'/>");
+    doc->ensureUpToDate();
+    auto use = cast<SPItem>(doc->getObjectById("u"));
+    auto widths = [&] {
+        doc->ensureUpToDate();
+        std::vector<double> out;
+        measure_strokes(*use, [&](SPItem &, PrintedStroke const &pen) { out.push_back(pen.major); });
+        return out;
+    };
+    match_clone_widths({use}, 5);
+    EXPECT_EQ(widths(), (std::vector<double>{2, 8}));
+    scale_stroke_widths({use}, .5, true);
+    auto const halved = widths();
+    ASSERT_EQ(halved.size(), 2u);
+    EXPECT_NEAR(halved[0], 1, 1e-6);
+    EXPECT_NEAR(halved[1], 4, 1e-6);
 }
 
 TEST_F(TransformStrokeTest, RigidMotionKeepsStyleBytes)

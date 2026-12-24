@@ -63,6 +63,7 @@
 #include "object/sp-image.h"
 #include "object/sp-item-transform.h"
 #include "object/sp-item.h"
+#include "object/even-stroke.h"
 #include "object/stroke-plan.h"
 #include "object/sp-line.h"
 #include "object/sp-linear-gradient.h"
@@ -1649,8 +1650,6 @@ void ObjectSet::setTransformPreview(Geom::Affine const &affine, unsigned key)
         for (auto ref : original->hrefList) {
             auto use = cast<SPUse>(ref);
             if (!use || use->cloned || !use->child || use->transform.isSingular()) continue;
-            auto view = use->child->get_arenaitem(key);
-            if (!view) continue;
             auto final = sp_item_transform_repr(use);
             if (includes(use)) {
                 auto parent = cast<SPItem>(use->parent);
@@ -1668,17 +1667,9 @@ void ObjectSet::setTransformPreview(Geom::Affine const &affine, unsigned key)
                     if (mode == SP_CLONE_COMPENSATION_PARALLEL) final *= delta;
                 }
             }
-            auto correction = use->get_xy_offset() * final * use->get_parent_transform().inverse();
-            view->setTransformPreview(original->transform * correction);
-            StrokePlan plan(*original, original->transform, TransformReason::Edit);
-            if (plan.active() && is<SPGroup>(original)) {
-                plan.preview_copy(*use->child, key);
-            } else {
-                auto stroke = original->getStrokeTransform(original->transform);
-                stroke.transform *= correction;
-                use->child->setTransformPreview(key, stroke);
-            }
+            preview_clone_of(*original, *use, final, key);
         }
+        preview_in_groups(*original, key);
     }
 }
 
@@ -1858,6 +1849,13 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool set_i2d, bool compe
         }
     }
 
+    // A clone that was moved along with its original got its matrix without a plan.
+    if (compensate && !affine.withoutTranslation().preservesAngles(1e-9)) {
+        for (auto item : items_copy) {
+            if (item->document && is<SPUse>(item)) settle_clones(*item);
+        }
+    }
+
     // For each perspective with a box in selection, check whether all boxes are selected and
     // unlink all non-selected boxes.
     for (auto *persp : perspList()) {
@@ -1877,6 +1875,12 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool set_i2d, bool compe
 
 void ObjectSet::removeTransform()
 {
+    // A pen that is even under a skewed matrix is stored for that matrix.
+    for (auto item : TransformTargets(*this)) {
+        if (item->document && has_even_stroke(item)) {
+            transform_item(*item, Geom::identity(), TransformReason::ReplaceMatrix, this);
+        }
+    }
     auto items = xmlNodes();
     for (auto item : items) {
         item->removeAttribute("transform");

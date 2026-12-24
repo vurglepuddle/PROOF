@@ -1584,7 +1584,8 @@ bool CairoRenderContext::renderPathVector(Geom::PathVector const &pathv,
             cairo_save(_cr);
             cairo_matrix_t matrix;
             cairo_get_matrix(_cr, &matrix);
-            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx));
+            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx)) *
+                     Inkscape::stroke_scale(style->object);
             cairo_matrix_init_scale(&matrix, d, d);
             cairo_set_matrix(_cr, &matrix);
         }
@@ -1818,7 +1819,8 @@ CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_ma
         _setStrokeStyle(style, Geom::OptRect());
         if (Inkscape::uses_even_stroke(style)) {
             cairo_get_matrix(_cr, &matrix);
-            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx));
+            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx)) *
+                     Inkscape::stroke_scale(style->object);
             cairo_matrix_init_scale(&matrix, d, d);
             cairo_set_matrix(_cr, &matrix);
         }
