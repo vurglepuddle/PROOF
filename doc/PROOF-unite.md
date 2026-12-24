@@ -84,6 +84,18 @@ cut it as one shape.
 - The shapes themselves are used. If you want the outside of a thick
   stroke to become part of the shape, use **Stroke to Path** first.
 
+A clone that gives the paint keeps its stroke at the width it shows, even after a
+stretch.
+
+## The other path commands
+
+Division, Cut, Fracture, Flatten and the Shape Builder tool still use the older
+method. They keep print colours, overprint and stroke widths too. Two faults are
+gone: a shape in a scaled group, or a scaled clone, came out of Fracture, Flatten
+and Shape Builder with the wrong stroke width, and type whose colour was set on
+its letters could turn black. Each path takes one paint, so type in several
+colours takes the first.
+
 ## When you see a message
 
 Each command tries to keep the original curves and checks the saved outline.
