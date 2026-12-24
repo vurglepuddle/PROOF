@@ -7,6 +7,7 @@
 #include "object/sp-item-group.h"
 #include "object/sp-path.h"
 #include "object/sp-use.h"
+#include "object/stroke-measure.h"
 #include "path/path-unite.h"
 #include "preferences.h"
 #include "style.h"
@@ -423,6 +424,34 @@ TEST_F(UniteTest, SingleTextRunAndDirectClone)
     ASSERT_TRUE(result());
     EXPECT_FALSE(doc->getObjectById("c"));
     EXPECT_FALSE(doc->getObjectById("a"));
+}
+
+TEST_F(UniteTest, StrokeOfAStretchedClone)
+{
+    // The clone's stroke is even, and 1.5 times as wide as its frame would make it.
+    auto const source = back.substr(0, back.find("/>")) + " style='stroke:#000;stroke-width:4;stroke-dasharray:6,2'/>";
+    for (auto place : {"translate(20 5)", "matrix(4 0 0 1 20 0)", "matrix(2 .5 0 1 20 0)"}) {
+        SCOPED_TRACE(place);
+        open(source + "<use id='b' xlink:href='#a' transform='" + place +
+             "' proof:even-stroke='true' proof:stroke-scale='1.5'/>");
+        auto clone = cast<SPItem>(doc->getObjectById("b"));
+        double width = 0;
+        measure_strokes(*clone, [&](SPItem &, PrintedStroke const &pen) { width = pen.major; });
+        EXPECT_NEAR(width, 6 * clone->transform.descrim(), 1e-5);
+        auto p = result();
+        ASSERT_TRUE(p);
+        EXPECT_FALSE(p->getAttribute("proof:stroke-scale"));
+        EXPECT_STREQ(p->getAttribute("proof:even-stroke"), "true");
+        unsigned seen = 0;
+        measure_strokes(*p, [&](SPItem &, PrintedStroke const &pen) {
+            ++seen;
+            EXPECT_FALSE(pen.uneven());
+            EXPECT_NEAR(pen.major, width, 1e-5);
+        });
+        EXPECT_EQ(seen, 1u);
+        ASSERT_EQ(p->style->stroke_dasharray.values.size(), 2u);
+        EXPECT_NEAR(p->style->stroke_dasharray.values[0].computed, 9, 1e-9);
+    }
 }
 
 TEST_F(UniteTest, OverprintOfClonesAndType)

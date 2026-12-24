@@ -7,6 +7,7 @@
 #include "desktop.h"
 #include "document.h"
 #include "document-undo.h"
+#include "object/even-stroke.h"
 #include "message-stack.h"
 #include "object/object-set.h"
 #include "object/sp-ellipse.h"
@@ -282,6 +283,22 @@ std::string matrix(Geom::Affine const &m)
     return result + ')';
 }
 
+// A clone can show a stroke wider or narrower than its size alone would. Nothing is left to say so.
+void scale_pen(XML::Node *path, SPStyle const &shown, double by)
+{
+    if (by == 1 || shown.stroke.isNone() || shown.stroke_extensions.hairline || shown.vector_effect.stroke) return;
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property_double(css, "stroke-width", shown.stroke_width.computed * by);
+    if (auto &dashes = shown.stroke_dasharray.values; !dashes.empty()) {
+        SVGOStringStream list;
+        for (auto const &dash : dashes) list << dash.computed * by << ' ';
+        sp_repr_css_set_property(css, "stroke-dasharray", list.str().c_str());
+        sp_repr_css_set_property_double(css, "stroke-dashoffset", shown.stroke_dashoffset.computed * by);
+    }
+    sp_repr_css_change(path, css, "style");
+    sp_repr_css_attr_unref(css);
+}
+
 // The shape that gives the paint, as a path without its outline.
 XML::Node *replacement(Snapshot const &s)
 {
@@ -295,7 +312,7 @@ XML::Node *replacement(Snapshot const &s)
             "href", "xlink:href", "inkscape:path-effect", "inkscape:original-d", "inkscape:live-corners",
             "inkscape:rounded", "inkscape:randomized", "inkscape:flatsided", "inkscape:connector-type",
             "inkscape:connection-start", "inkscape:connection-end", "inkscape:tiled-clone-of",
-            "proof:overprint-fill", "proof:overprint-stroke" // a clone's. Resolved below.
+            "proof:overprint-fill", "proof:overprint-stroke", EVEN_STROKE, STROKE_SCALE // a clone's. Resolved below.
         };
         if (k.starts_with("sodipodi:") || std::ranges::find(geometry, k) != std::end(geometry)) continue;
         path->setAttribute(key, attr.value);
@@ -322,6 +339,7 @@ XML::Node *replacement(Snapshot const &s)
                 if (o == s.paint) inside = false;
             }
             path->setAttribute("style", combined.write(SP_STYLE_FLAG_ALWAYS));
+            scale_pen(path, *run->style, stroke_scale(s.paint));
             for (auto const &attr : s.paint->getRepr()->attributeList()) {
                 auto key = g_quark_to_string(attr.key);
                 if (std::string_view(key).starts_with("proof:") && !path->attribute(key)) path->setAttribute(key, attr.value);
