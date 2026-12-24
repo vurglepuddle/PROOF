@@ -263,6 +263,8 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
             }
         }
 
+        // PROOF: a symbol's own space is fitted to the size it is shown at.
+        if (auto symbol = cast<SPSymbol>(group)) transform(symbol->c2p);
         paint_item_group(group, context_style);
 
         if (has_ocg) {

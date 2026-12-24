@@ -108,6 +108,8 @@ static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom:
     }
     if (auto use = cast<SPUse>(&object)) {
         frame = Geom::Translate(use->x.computed, use->y.computed) * frame;
+    } else if (auto symbol = cast<SPSymbol>(&object)) {
+        frame = symbol->c2p * frame;
     }
     for (auto const &child : object.children) {
         if (auto leaf = cast<SPItem>(&child); leaf && !leaf->isHidden()) {

@@ -18,6 +18,7 @@
 #include "object/sp-rect.h"
 #include "object/sp-shape.h"
 #include "object/sp-star.h"
+#include "object/sp-symbol.h"
 #include "object/sp-use.h"
 #include "style.h"
 #include "xml/node.h"
@@ -108,9 +109,11 @@ bool visit_objects(SPItem &item, Geom::Affine const &i2dt, bool into_clones, Vis
         return true;
     }
     if (auto group = cast<SPGroup>(&item)) {
+        auto symbol = cast<SPSymbol>(group);
+        auto const frame = symbol && symbol->cloned ? symbol->c2p * i2dt : i2dt;
         for (auto &child : group->children) {
             if (auto child_item = cast<SPItem>(&child)) {
-                if (!visit_objects(*child_item, child_item->transform * i2dt, into_clones, visit)) {
+                if (!visit_objects(*child_item, child_item->transform * frame, into_clones, visit)) {
                     return false;
                 }
             }

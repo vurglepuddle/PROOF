@@ -54,6 +54,7 @@
 #include "sp-rect.h"
 #include "sp-root.h"
 #include "sp-switch.h"
+#include "sp-symbol.h"
 #include "sp-text.h"
 #include "sp-textpath.h"
 #include "sp-title.h"
@@ -1898,6 +1899,13 @@ Geom::Affine i2anc_affine(SPObject const *object, SPObject const *ancestor)
             ret *= item->transform;
         }
         object = object->parent;
+        // PROOF: what a clone shows also stands at the clone's x and y, and what a symbol
+        // holds is fitted to the size it is shown at.
+        if (auto symbol = cast<SPSymbol>(object); symbol && symbol->cloned) {
+            ret *= symbol->c2p;
+        } else if (auto use = cast<SPUse>(object)) {
+            ret *= use->get_xy_offset();
+        }
     }
 
     return ret;
