@@ -291,10 +291,10 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         tiff = read_psd(data);
     } else if (looks_like_tiff(data)) {
         tiff = read_tiff(data);
-        // Opaque RGB keeps CapyPDF's reading and profile. Use our reader for tagged gray
-        // too: CapyPDF rejects some gray TIFFs that omit tags with standard defaults.
-        if (!samples && tiff && tiff->model != RasterPixels::Model::CMYK && tiff->alpha.empty() &&
-            (tiff->model != RasterPixels::Model::Gray || tiff->profile.empty())) return {};
+        // Keep CapyPDF's handling of opaque RGB. Both tagged and untagged grey TIFFs
+        // can omit SamplesPerPixel and PlanarConfiguration when the defaults apply.
+        // CapyPDF rejects those files. Our reader supplies the defaults.
+        if (!samples && tiff && tiff->model == RasterPixels::Model::RGB && tiff->alpha.empty()) return {};
     }
     if (!tiff) return {};
     // PDF's samples of 16 bits are big-endian.

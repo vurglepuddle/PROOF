@@ -18,6 +18,24 @@ as possible. Most of the TIFF created were created with the same exact profile
 that's used int he .AI file, but sometimes they might differ (subcontractor
 brought crusty RGB TIFF we converted to the best of our ability, for example)".
 
+## Grey pictures on a CMYK page
+
+In a CMYK document a grey ramp goes from full black ink to paper. A bare
+RGB ramp on the monitor can look considerably darker. PROOF previews
+upright, untagged 8-bit grey TIFFs and valid retained grey samples through
+the black plate. The displayed copy leaves the original pixels available
+for embedding and export. A tint in a spot ink still uses that ink.
+An opacity mask needs the grey values themselves. Untagged neutral RGB,
+unbound preview pixels and grey TIFFs carrying their own ICC profile are
+outside this conversion. A PDF import that already lost a grey profile
+cannot recover it from untagged samples.
+
+The PDF writer also reads opaque grey TIFFs using the standard defaults
+for SamplesPerPixel and PlanarConfiguration. A file can omit both tags.
+The CLI checks in `ai-legacy-representative-smoke.py` compare the canvas
+with K paint. `pdf-picture-profiles-smoke.py` checks the one-channel
+samples of linked and embedded copies.
+
 ## Preserve Numbers
 
 A CMYK picture's numbers are the document's own, as Illustrator's default CMYK

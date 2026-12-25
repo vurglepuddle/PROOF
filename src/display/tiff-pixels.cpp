@@ -163,6 +163,21 @@ bool is_cmyk_tiff(std::string_view data)
     return cmyk_tiff_profile(data).has_value();
 }
 
+bool is_plain_gray_tiff(std::string_view data)
+{
+    if (!looks_like_tiff(data)) return false;
+    Memory memory{data};
+    auto tif = open(memory, nullptr);
+    if (!tif) return false;
+    std::uint16_t photometric = 0, bits = 0, orientation = 0;
+    std::uint32_t size = 0;
+    void *profile = nullptr;
+    return TIFFGetField(tif.get(), TIFFTAG_PHOTOMETRIC, &photometric) && photometric == PHOTOMETRIC_MINISBLACK &&
+           TIFFGetFieldDefaulted(tif.get(), TIFFTAG_BITSPERSAMPLE, &bits) && bits == 8 &&
+           TIFFGetFieldDefaulted(tif.get(), TIFFTAG_ORIENTATION, &orientation) && orientation == ORIENTATION_TOPLEFT &&
+           !TIFFGetField(tif.get(), TIFFTAG_ICCPROFILE, &size, &profile);
+}
+
 std::optional<std::string> cmyk_tiff_profile(std::string_view data)
 {
     if (!looks_like_tiff(data)) return {};

@@ -728,6 +728,13 @@ void Pixbuf::_setMimeData(guchar *data, gsize len, Glib::ustring const &format)
         mimetype = "image/tiff";
     } else if (format == "cmyk-psd") {
         mimetype = "image/vnd.adobe.photoshop";
+    } else if (format == "tiff" && is_plain_gray_tiff({reinterpret_cast<char const *>(data), len})) {
+        // The loader expands grey to RGB, losing the distinction between the black
+        // plate and a neutral RGB picture. Pass the original samples to SPImage
+        // without changing the MIME data used when embedding or exporting.
+        g_object_set_data_full(G_OBJECT(_pixbuf), GRAY_TIFF_BYTES, g_bytes_new_take(data, len),
+                               [](gpointer bytes) { g_bytes_unref(static_cast<GBytes *>(bytes)); });
+        return;
     }
 
     if (mimetype != nullptr) {

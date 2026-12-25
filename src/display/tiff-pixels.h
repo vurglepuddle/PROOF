@@ -32,6 +32,12 @@ bool looks_like_tiff(std::string_view data);
 /// Whether `data` is a TIFF whose pixels are CMYK. Reads its tags only.
 bool is_cmyk_tiff(std::string_view data);
 
+/// Upright, untagged 8-bit grey. Only these TIFFs can use the black plate preview.
+bool is_plain_gray_tiff(std::string_view data);
+
+/// Private GdkPixbuf data: the original grey TIFF for the display conversion at image load.
+inline constexpr char GRAY_TIFF_BYTES[] = "proof-gray-tiff-bytes";
+
 /// The ICC profile a CMYK TIFF carries (empty when it carries none), or nothing when `data`
 /// is no CMYK TIFF. Reads its tags only.
 std::optional<std::string> cmyk_tiff_profile(std::string_view data);

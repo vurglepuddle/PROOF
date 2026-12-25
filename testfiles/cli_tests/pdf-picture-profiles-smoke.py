@@ -99,12 +99,16 @@ def main():
              ('rgba-tiff', 'RGBA', 'TIFF'), ('gray-alpha-tiff', 'LA', 'TIFF'),
              ('rgb-tiff', 'RGB', 'TIFF'), ('gray-tiff', 'L', 'TIFF'),
              ('rgb-psd', 'RGB', 'PSD'), ('gray-psd', 'L', 'PSD'),
-             ('untagged-rgb', 'RGB', 'PNG'), ('untagged-gray', 'L', 'PNG')]
+             ('untagged-rgb', 'RGB', 'PNG'), ('untagged-gray', 'L', 'PNG'),
+             ('untagged-gray-tiff', 'L', 'TIFF')]
     for name, mode, format in cases:
         channels = 1 if mode in ('L', 'LA') else 3
         profile = (gray_profile if channels == 1 else rgb_profile) if not name.startswith('untagged') else b''
         value = {'RGB': (80, 150, 40), 'RGBA': (80, 150, 40, 128), 'L': 32, 'LA': (32, 128), 'P': 0}[mode]
         picture = Image.new(mode, (8, 8), value)
+        if name == 'untagged-gray-tiff':
+            # Pillow omits tags 277 and 284 when their standard defaults apply.
+            picture.putdata([0] * 16 + [value] * 32 + [255] * 16)
         if mode == 'P':
             picture.putpalette([80, 150, 40, 255, 0, 0])
             if name == 'palette-alpha-png':
@@ -142,6 +146,9 @@ def main():
                 check(name + ': shared profile embedded once', len(refs) == 2 and refs[0] == refs[1])
             else:
                 check(name + ': untagged device space', spaces == ['/DeviceGray' if channels == 1 else '/DeviceRGB'] * 2)
+                if name == 'untagged-gray-tiff':
+                    check(name + ': both ramps retain their original samples',
+                          len(painted) == 2 and all(obj.get_data() == picture.tobytes() for obj in painted))
         p = run(name + '-canvas', source, png, '--export-background=white', '--export-background-opacity=1')
         check(name + ': canvas rasterised', p.returncode == 0 and png.exists())
         if png.exists():

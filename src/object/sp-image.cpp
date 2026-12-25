@@ -241,7 +241,31 @@ void SPImage::set(SPAttr key, const gchar* value) {
     sp_image_set_curve(this); //creates a curve at the image's boundary for snapping
 }
 
-// BLIP
+namespace {
+
+using Picture = std::shared_ptr<Inkscape::Pixbuf const>;
+cairo_user_data_key_t grey_preview;
+
+// A grey picture prints on the black plate. Keep its preview separate from
+// the original pixels used by embedding, editing and print. The display and
+// its preview are both replaced on a change of source or document profile.
+void show_black_plate(Inkscape::Pixbuf &original, Inkscape::RasterPixels const &grey, SPDocument *document)
+{
+    using namespace Inkscape;
+    if (grey.model != RasterPixels::Model::Gray || grey.bits != 8 || !grey.profile.empty() ||
+        grey.width != unsigned(original.width()) || grey.height != unsigned(original.height())) return;
+
+    SpotInk::Ink const black{"", Colors::Color(Colors::Space::Type::CMYK, {0, 0, 0, 1})};
+    if (auto surface = RetainedSamples::ink_surface(grey, black, document)) {
+        auto preview = new Picture(std::make_shared<Pixbuf>(surface));
+        auto const status = cairo_surface_set_user_data(original.getSurfaceRaw(), &grey_preview, preview,
+                                                        [](void *p) { delete static_cast<Picture *>(p); });
+        if (status != CAIRO_STATUS_SUCCESS) delete preview;
+    }
+}
+
+} // namespace
+
 void SPImage::update(SPCtx *ctx, unsigned int flags) {
     SPItem::update(ctx, flags);
 
@@ -282,6 +306,19 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
             }
 
             if (pb) {
+                bool const black_plate = !missing && !color_profile && !isInMask() &&
+                    Inkscape::Colors::DocumentColors::mode(document) == Inkscape::Colors::Space::Type::CMYK;
+                // Only the original TIFF knows whether this was actually grey.
+                auto raw = static_cast<GBytes *>(g_object_steal_data(G_OBJECT(pb->getPixbufRaw(false)),
+                                                                     Inkscape::GRAY_TIFF_BYTES));
+                if (raw) {
+                    if (black_plate && !getRepr()->attribute("proof:samples")) {
+                        gsize len = 0;
+                        auto const data = static_cast<char const *>(g_bytes_get_data(raw, &len));
+                        if (auto grey = Inkscape::read_tiff({data, len})) show_black_plate(*pb, *grey, document);
+                    }
+                    g_bytes_unref(raw);
+                }
                 // An embedded native picture can have a separate PNG preview.
                 // Reinterpret only samples still bound to these exact bytes,
                 // including after a change of the document's press profile.
@@ -301,6 +338,8 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                                 delete pb;
                                 pb = new Inkscape::Pixbuf(surface);
                             }
+                        } else if (black_plate && kept.state == Inkscape::RetainedSamples::State::Valid) {
+                            show_black_plate(*pb, *kept.pixels, document);
                         }
                     }
                 }
@@ -788,7 +827,10 @@ static void
 sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai)
 {
     ai->setStyle(image->style);
-    ai->setPixbuf(image->pixbuf);
+    auto const &source = image->pixbuf;
+    auto preview = source ? static_cast<Picture *>(cairo_surface_get_user_data(source->getSurfaceRaw(), &grey_preview))
+                          : nullptr;
+    ai->setPixbuf(preview ? *preview : source);
     ai->setOrigin(Geom::Point(image->ox, image->oy));
     ai->setScale(image->sx, image->sy);
     ai->setClipbox(image->clipbox);
