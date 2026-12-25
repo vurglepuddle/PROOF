@@ -205,7 +205,7 @@ DrawingText::DrawingText(Drawing &drawing)
 {
 }
 
-bool DrawingText::addComponent(std::shared_ptr<FontInstance> const &font, unsigned int glyph, Geom::Affine const &trans, float width, float ascent, float descent, float phase_length)
+bool DrawingText::addComponent(std::shared_ptr<FontInstance> const &font, unsigned int glyph, Geom::Affine const &trans, float width, float ascent, float descent)
 {
     if (glyph == 0x0fffffff) {
         // 0x0fffffff is returned by Pango for a zero-width empty glyph which we can ignore (e.g. 0xFE0F, Emoji variant selector).
@@ -225,7 +225,6 @@ bool DrawingText::addComponent(std::shared_ptr<FontInstance> const &font, unsign
         ng->_width  = width;   // used especially when _drawable = false, otherwise, it is the advance of the font
         ng->_asc    = ascent;  // Of line, not of this one character. In pixels.
         ng->_dsc    = descent; // Of line, not of this one character. In pixels.
-        ng->_pl     = phase_length; // used for phase of dots, dashes, and wavy
         appendChild(ng);
     });
 
@@ -286,191 +285,26 @@ unsigned DrawingText::_updateItem(Geom::IntRect const &area, UpdateContext const
     }
 
     _nrstyle.invalidate();
-    return DrawingGroup::_updateItem(area, ctx, flags, reset);
+    auto const state = DrawingGroup::_updateItem(area, ctx, flags, reset);
+    // PROOF: a double or wavy line can reach below the letters' own box.
+    for (auto const *lines : {&_under, &_over}) {
+        if (auto box = (*lines * ctx.ctm).boundsFast()) {
+            if (_nrstyle.data.text_decoration_stroke.type != NRStyleData::PaintType::NONE) {
+                box->expandBy(_nrstyle.data.text_decoration_stroke_width * std::max(ctx.ctm.expansionX(), ctx.ctm.expansionY()));
+            }
+            _bbox.unionWith(box->roundOutwards());
+        }
+    }
+    return state;
 }
 
-void DrawingText::decorateStyle(DrawingContext &dc, double vextent, double xphase, Geom::Point const &p1, Geom::Point const &p2, double thickness) const
+void DrawingText::setDecoration(Geom::PathVector under, Geom::PathVector over)
 {
-    double wave[16]={
-        // clang-format off
-        0.000000,  0.382499,  0.706825,  0.923651,   1.000000,  0.923651,  0.706825,  0.382499,
-        0.000000, -0.382499, -0.706825, -0.923651,  -1.000000, -0.923651, -0.706825, -0.382499,
-        // clang-format on
-    };
-    int dashes[16]={
-        // clang-format off
-        8,   7,   6,   5,
-        4,   3,   2,   1,
-        -8, -7,  -6,  -5,
-        -4, -3,  -2,  -1
-        // clang-format on
-    };
-    int dots[16]={
-        // clang-format off
-        4,     3,   2,   1,
-        -4,   -3,  -2,  -1,
-        4,     3,   2,   1,
-        -4,   -3,  -2,  -1
-        // clang-format on
-    };
-    double   step = vextent/32.0;
-    unsigned i  = 15 & (unsigned) round(xphase/step);  // xphase is >= 0.0
-
-    /* For most spans draw the last little bit right to p2 or even a little beyond.
-       This allows decoration continuity within the line, and does not step outside the clip box off the end
-       For the first/last section on the line though, stay well clear of the edge, or when the
-       text is dragged it may "spray" pixels.
-    */
-    /* snap to nearest step in X */
-    Geom::Point ps = Geom::Point(step * round(p1[Geom::X]/step),p1[Geom::Y]);
-    Geom::Point pf = Geom::Point(step * round(p2[Geom::X]/step),p2[Geom::Y]);
-    Geom::Point poff = Geom::Point(0,thickness/2.0);
-
-    if (_nrstyle.data.text_decoration_style & NRStyleData::TEXT_DECORATION_STYLE_ISDOUBLE) {
-        ps -= Geom::Point(0, vextent/12.0);
-        pf -= Geom::Point(0, vextent/12.0);
-        dc.rectangle( Geom::Rect(ps + poff, pf - poff));
-        ps += Geom::Point(0, vextent/6.0);
-        pf += Geom::Point(0, vextent/6.0);
-        dc.rectangle( Geom::Rect(ps + poff, pf - poff));
-    }
-    /* The next three have a problem in that they are phase dependent.  The bits of a line are not
-    necessarily passing through this routine in order, so we have to use the xphase information
-    to figure where in each of their cycles to start.  Only accurate to 1 part in 16.
-    Huge positive offset should keep the phase calculation from ever being negative.
-    */
-    else if(_nrstyle.data.text_decoration_style & NRStyleData::TEXT_DECORATION_STYLE_DOTTED){
-        // FIXME: Per spec, this should produce round dots.
-        Geom::Point pv = ps;
-        while(true){
-            Geom::Point pvlast = pv;
-            if(dots[i]>0){
-                if(pv[Geom::X] > pf[Geom::X]) break;
-
-                pv += Geom::Point(step * (double)dots[i], 0.0);
-
-                if(pv[Geom::X]>= pf[Geom::X]){
-                    // Last dot
-                    dc.rectangle( Geom::Rect(pvlast + poff, pf - poff));
-                    break;
-                } else {
-                    dc.rectangle( Geom::Rect(pvlast + poff, pv - poff));
-                }
-
-                pv += Geom::Point(step * 4.0, 0.0);
-
-            } else {
-                pv += Geom::Point(step * -(double)dots[i], 0.0);
-            }
-            i = 0;  // once in phase, it stays in phase
-        }
-    }
-    else if (_nrstyle.data.text_decoration_style & NRStyleData::TEXT_DECORATION_STYLE_DASHED) {
-        Geom::Point pv = ps;
-        while(true){
-            Geom::Point pvlast = pv;
-            if(dashes[i]>0){
-                if(pv[Geom::X]> pf[Geom::X]) break;
-
-                pv += Geom::Point(step * (double)dashes[i], 0.0);
-
-                if(pv[Geom::X]>= pf[Geom::X]){
-                    // Last dash
-                    dc.rectangle( Geom::Rect(pvlast + poff, pf - poff));
-                    break;
-                } else {
-                    dc.rectangle( Geom::Rect(pvlast + poff, pv - poff));
-                }
-
-                pv += Geom::Point(step * 8.0, 0.0);
-
-            } else {
-                pv += Geom::Point(step * -(double)dashes[i], 0.0);
-            }
-            i = 0;  // once in phase, it stays in phase
-        }
-    }
-    else if (_nrstyle.data.text_decoration_style & NRStyleData::TEXT_DECORATION_STYLE_WAVY) {
-        double   amp  = vextent/10.0;
-        double   x    = ps[Geom::X];
-        double   y    = ps[Geom::Y] + poff[Geom::Y];
-        dc.moveTo(Geom::Point(x, y + amp * wave[i]));
-        while(true){
-           i = ((i + 1) & 15);
-           x += step;
-           dc.lineTo(Geom::Point(x, y + amp * wave[i]));
-           if(x >= pf[Geom::X])break;
-        }
-        y = ps[Geom::Y] - poff[Geom::Y];
-        dc.lineTo(Geom::Point(x, y + amp * wave[i]));
-        while(true){
-           i = ((i - 1) & 15);
-           x -= step;
-           dc.lineTo(Geom::Point(x, y + amp * wave[i]));
-           if(x <= ps[Geom::X])break;
-        }
-        dc.closePath();
-    }
-    else { // TEXT_DECORATION_STYLE_SOLID, also default in case it was not set for some reason
-        dc.rectangle( Geom::Rect(ps + poff, pf - poff));
-    }
-}
-
-/* returns scaled line thickness */
-void DrawingText::decorateItem(DrawingContext &dc, double phase_length, bool under) const
-{
-    if ( _nrstyle.data.font_size <= 1.0e-32 )return;  // might cause a divide by zero or overflow and nothing would be visible anyway
-    double tsp_width_adj                = _nrstyle.data.tspan_width                     / _nrstyle.data.font_size;
-    double tsp_asc_adj                  = _nrstyle.data.ascender                        / _nrstyle.data.font_size;
-    double tsp_size_adj                 = (_nrstyle.data.ascender + _nrstyle.data.descender) / _nrstyle.data.font_size;
-
-    double final_underline_thickness    = CLAMP(_nrstyle.data.underline_thickness,    tsp_size_adj/30.0, tsp_size_adj/10.0);
-    double final_line_through_thickness = CLAMP(_nrstyle.data.line_through_thickness, tsp_size_adj/30.0, tsp_size_adj/10.0);
-
-    double xphase = phase_length/ _nrstyle.data.font_size; // used to figure out phase of patterns
-
-    Geom::Point p1;
-    Geom::Point p2;
-    // All lines must be the same thickness, in combinations, line_through trumps underline
-    double thickness = final_underline_thickness;
-    if ( thickness <= 1.0e-32 )return;  // might cause a divide by zero or overflow and nothing would be visible anyway
-    dc.setTolerance(0.5); // Is this really necessary... could effect dots.
-
-    if( under ) {
-
-        if(_nrstyle.data.text_decoration_line & NRStyleData::TEXT_DECORATION_LINE_UNDERLINE){
-            p1 = Geom::Point(0.0,          -_nrstyle.data.underline_position);
-            p2 = Geom::Point(tsp_width_adj,-_nrstyle.data.underline_position);
-            decorateStyle(dc, tsp_size_adj, xphase, p1, p2, thickness);
-        }
-
-        if(_nrstyle.data.text_decoration_line & NRStyleData::TEXT_DECORATION_LINE_OVERLINE){
-            p1 = Geom::Point(0.0,          tsp_asc_adj -_nrstyle.data.underline_position + 1 * final_underline_thickness);
-            p2 = Geom::Point(tsp_width_adj,tsp_asc_adj -_nrstyle.data.underline_position + 1 * final_underline_thickness);
-            decorateStyle(dc, tsp_size_adj, xphase,  p1, p2, thickness);
-        }
-
-    } else {
-        // Over
-
-        if(_nrstyle.data.text_decoration_line & NRStyleData::TEXT_DECORATION_LINE_LINETHROUGH){
-            thickness = final_line_through_thickness;
-            p1 = Geom::Point(0.0,          _nrstyle.data.line_through_position);
-            p2 = Geom::Point(tsp_width_adj,_nrstyle.data.line_through_position);
-            decorateStyle(dc, tsp_size_adj, xphase,  p1, p2, thickness);
-        }
-
-        // Obviously this does not blink, but it does indicate which text has been set with that attribute
-        if(_nrstyle.data.text_decoration_line & NRStyleData::TEXT_DECORATION_LINE_BLINK){
-            thickness = final_line_through_thickness;
-            p1 = Geom::Point(0.0,          _nrstyle.data.line_through_position - 2*final_line_through_thickness);
-            p2 = Geom::Point(tsp_width_adj,_nrstyle.data.line_through_position - 2*final_line_through_thickness);
-            decorateStyle(dc, tsp_size_adj, xphase,  p1, p2, thickness);
-            p1 = Geom::Point(0.0,          _nrstyle.data.line_through_position + 2*final_line_through_thickness);
-            p2 = Geom::Point(tsp_width_adj,_nrstyle.data.line_through_position + 2*final_line_through_thickness);
-            decorateStyle(dc, tsp_size_adj, xphase,  p1, p2, thickness);
-        }
-    }
+    defer([=, this, under = std::move(under), over = std::move(over)] () mutable {
+        _markForRendering();
+        _under = std::move(under);
+        _over = std::move(over);
+    });
 }
 
 unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::IntRect const &area, unsigned flags, DrawingItem const *stop_at) const
@@ -523,7 +357,7 @@ unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::I
     // and in applying text decorations.
 
     // Do we have text decorations?
-    bool decorate = (_nrstyle.data.text_decoration_line != NRStyleData::TEXT_DECORATION_LINE_CLEAR );
+    bool const decorate = !_under.empty() || !_over.empty();
 
     // prepareFill / prepareStroke need to be called with _ctm in effect.
     // However, we might need to apply a different ctm for glyphs.
@@ -559,58 +393,13 @@ unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::I
         } // Won't get "stroke fill stroke" but that isn't 'valid'
 
 
-        // Determine geometry of text decoration
-        double phase_length = 0.0;
-        Geom::Affine aff;
-        if (decorate) {
-
-            Geom::Affine rotinv;
-            bool   invset    = false;
-            double leftmost  = DBL_MAX;
-            bool   first_y   = true;
-            double start_y   = 0.0;
-            for (auto & i : _children) {
-
-                auto g = cast<DrawingGlyphs>(&i);
-                if (!g) throw InvalidItemException();
-
-                if (!invset) {
-                    rotinv = g->_ctm.withoutTranslation().inverse();
-                    invset = true;
-                }
-
-                Geom::Point pt = g->_ctm.translation() * rotinv;
-                if (pt[Geom::X] < leftmost) {
-                    leftmost     = pt[Geom::X];
-                    aff          = g->_ctm;
-                    phase_length = g->_pl;
-                }
-
-                // Check for text on a path. FIXME: This needs better test (and probably not here).
-                if (first_y) {
-                    first_y = false;
-                    start_y = pt[Geom::Y];
-                }
-                else if (std::fabs(pt[Geom::Y] - start_y) > 1.0e-6) {
-                    //  If the text has been mapped onto a path, which causes y to vary, drop the
-                    //  text decorations.  To handle that properly would need a conformal map.
-                    decorate = false;
-                }
-            }
-        }
-
         // Draw text decorations that go UNDER the text (underline, over-line)
-        if (decorate) {
-
-            {
-                Inkscape::DrawingContext::Save save(dc);
-                dc.transform(aff);  // must be leftmost affine in span
-                decorateItem(dc, phase_length, true);
-            }
+        if (!_under.empty()) {
 
             {
                 Inkscape::DrawingContext::Save save(dc);
                 dc.transform(_ctm);  // Needed so that fill pattern rotates with text
+                dc.path(_under);
 
                 if (has_td_fill && fill_first) {
                     _nrstyle.applyTextDecorationFill(dc, has_td_fill);
@@ -760,17 +549,12 @@ unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::I
         dc.newPath(); // Clear glyphs path
 
         // Draw text decorations that go OVER the text (line through, blink)
-        if (decorate) {
-
-            {
-                Inkscape::DrawingContext::Save save(dc);
-                dc.transform(aff);  // must be leftmost affine in span
-                decorateItem(dc, phase_length, false);
-            }
+        if (!_over.empty()) {
 
             {
                 Inkscape::DrawingContext::Save save(dc);
                 dc.transform(_ctm);  // Needed so that fill pattern rotates with text
+                dc.path(_over);
 
                 if (has_td_fill && fill_first) {
                     _nrstyle.applyTextDecorationFill(dc, has_td_fill);

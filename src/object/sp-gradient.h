@@ -131,6 +131,9 @@ public:
 
     bool hasStops() const;
 
+    /// PROOF: A linear or radial gradient with no stops, of its own or through its href, paints nothing.
+    bool isValid() const override;
+
     SPStop* getFirstStop();
     int getStopCount() const;
 

@@ -244,8 +244,9 @@ void SPPattern::update_view(View &v)
     double tile_width = width();
     double tile_height = height();
     if (v.bbox && patternUnits() == UNITS_OBJECTBOUNDINGBOX) {
-        tile_x *= v.bbox->width();
-        tile_y *= v.bbox->height();
+        // PROOF: a place in the object's box, which is itself somewhere.
+        tile_x = v.bbox->left() + tile_x * v.bbox->width();
+        tile_y = v.bbox->top() + tile_y * v.bbox->height();
         tile_width *= v.bbox->width();
         tile_height *= v.bbox->height();
     }

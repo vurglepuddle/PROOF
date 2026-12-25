@@ -42,6 +42,7 @@
 #include "mesh-object.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -51,6 +52,7 @@
 #include <2geom/line.h>
 
 // For color picking
+#include "colors/spaces/base.h"
 #include "colors/color.h"
 #include "colors/utils.h"
 #include "display/drawing.h"
@@ -1449,18 +1451,9 @@ double hermite( const double p0, const double p1, const double m0, const double 
 }
 */
 
-class SPMeshSmoothCorner final {
-public:
-    SPMeshSmoothCorner() {
-        for(auto & i : g) {
-            for( unsigned j = 0; j < 4; ++j ) {
-                i[j] = 0;
-            }
-        }
-    }
-    
-    double g[3][8]; // 3 colors, 8 parameters: see enum.
-    Geom::Point p;  // Location of point
+struct SPMeshSmoothCorner {
+    std::vector<std::array<double, 8>> g; // One for each colour channel, 8 parameters: see enum.
+    Geom::Point p;                        // Location of point
 };
 
 // Find slope at point 1 given values at previous and next points
@@ -1585,8 +1578,10 @@ double sum( const double alpha[16], const double& x, const double& y ) {
 /**
    Fill 'smooth' with a smoothed version of the array by subdividing each patch into smaller patches.
 */
-void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const type)
+void SPMeshNodeArray::bicubic(SPMeshNodeArray *const smooth, SPMeshType const type,
+                              std::shared_ptr<Inkscape::Colors::Space::AnySpace> const &space)
 {
+    unsigned const channels = space ? space->getComponentCount() : 3;
     *smooth = *this;  // Deep copy via copy assignment constructor, smooth cleared before copy
     // std::cout << "SPMeshNodeArray::smooth2(): " << this->patch_rows() << " " << smooth->patch_columns() << std::endl;
     // std::cout << "  " << smooth << " " << this << std::endl;
@@ -1599,11 +1594,11 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
     for( unsigned i = 0; i < d.size(); ++i ) {
         d[i].resize( smooth->patch_columns() + 1 );
         for( unsigned j = 0; j < d[i].size(); ++j ) {
-            // Note: Conversion to RGB happens here
-            auto rgb_color = this->nodes[i * 3][j * 3]->color->converted(Inkscape::Colors::Space::Type::RGB);
-            d[i][j].g[0][0] =  rgb_color->get(0);
-            d[i][j].g[1][0] =  rgb_color->get(1);
-            d[i][j].g[2][0] =  rgb_color->get(2);
+            // Note: Conversion to RGB, or to the space asked for, happens here
+            auto const &own = *this->nodes[i * 3][j * 3]->color;
+            auto const color = space ? own.converted(space) : own.converted(Inkscape::Colors::Space::Type::RGB);
+            d[i][j].g.resize(channels);
+            for (unsigned k = 0; color && k < channels; ++k) d[i][j].g[k][0] = color->get(k);
             d[i][j].p = this->nodes[ i*3 ][ j*3 ]->p;
         }
     }
@@ -1611,7 +1606,7 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
     // Calculate interior derivatives
     for( unsigned i = 0; i < d.size(); ++i ) {
         for( unsigned j = 0; j < d[i].size(); ++j ) {
-            for( unsigned k = 0; k < 3; ++k ) { // Loop over colors
+            for( unsigned k = 0; k < channels; ++k ) { // Loop over colors
 
                 // dx
 
@@ -1642,7 +1637,7 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
     // We need to do this after calculating interior derivatives as we need to already
     // have the non-exterior derivative calculated for finding the parabola.
     for( unsigned j = 0; j< d[0].size(); ++j ) {
-        for( unsigned k = 0; k < 3; ++k ) { // Loop over colors
+        for( unsigned k = 0; k < channels; ++k ) { // Loop over colors
 
             // Parabolic
             double d0 = Geom::distance( d[1][j].p, d[0  ][j].p );
@@ -1663,7 +1658,7 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
     }
 
     for( unsigned i = 0; i< d.size(); ++i ) {
-        for( unsigned k = 0; k < 3; ++k ) { // Loop over colors
+        for( unsigned k = 0; k < channels; ++k ) { // Loop over colors
 
             // Parabolic
             double d0 = Geom::distance( d[i][1].p, d[i][0  ].p );
@@ -1709,8 +1704,8 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
             double dy1 = Geom::distance( d[i+1][j  ].p, d[i+1][j+1].p );
 
             // Temp loop over 0..8 to get last column/row edges
-            float r[3][9][9]; // result
-            for( unsigned m = 0; m < 3; ++m ) {
+            std::vector<std::array<std::array<float, 9>, 9>> r(channels); // result
+            for( unsigned m = 0; m < channels; ++m ) {
 
                 double v[16];
                 v[ 0] = d[i  ][j  ].g[m][0];
@@ -1753,9 +1748,17 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray * const smooth, SPMeshType const t
                     // We're not sure why opacity isn't smoothed, it's just sort of, retained without explaination
                     auto op = smooth->nodes[(i*8+k)*3 ][(j*8+l)*3]->color->getOpacity();
                     // Every third node is a corner node
-                    smooth->nodes[(i*8+k)*3 ][(j*8+l)*3]->color->set(
-                        Inkscape::Colors::Color(SP_RGBA32_F_COMPOSE(r[0][k][l], r[1][k][l], r[2][k][l], op))
-                    );
+                    auto &node_color = *smooth->nodes[(i*8+k)*3 ][(j*8+l)*3]->color;
+                    if (!space) {
+                        node_color.set(
+                            Inkscape::Colors::Color(SP_RGBA32_F_COMPOSE(r[0][k][l], r[1][k][l], r[2][k][l], op))
+                        );
+                        continue;
+                    }
+                    std::vector<double> values;
+                    for (auto const &channel : r) values.push_back(channel[k][l]);
+                    node_color = Inkscape::Colors::Color(space, std::move(values));
+                    node_color.setOpacity(op);
                 }
             }
         }

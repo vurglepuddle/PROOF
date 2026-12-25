@@ -3582,7 +3582,7 @@ void ObjectSet::createBitmapCopy()
         }
     }
 
-    Inkscape::Pixbuf *pb = sp_generate_internal_bitmap(doc, *bbox, res, items_vec, false, nullptr, 1, antialias);
+    Inkscape::Pixbuf *pb = sp_generate_internal_bitmap(doc, *bbox, res, items_vec, nullptr, 1, antialias);
 
     if (pb) {
         // Create the repr for the image

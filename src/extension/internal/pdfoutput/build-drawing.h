@@ -15,6 +15,7 @@
 
 #include "build-document.h"
 #include <functional>
+#include <vector>
 
 class SPGroup;
 class SPImage;
@@ -46,11 +47,22 @@ public:
     void paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle const *style = nullptr,
                      Geom::Affine const &tr = Geom::identity(),
                      std::optional<CapyPDF_TransparencyGroupId> soft_mask = {});
+    /// PROOF: an item as a transparency group of its own, through its mask.
+    void paint_grouped(SPItem const &item, SPStyle const *context_style = nullptr,
+                       Geom::Affine const &tr = Geom::identity());
     void paint_shape(SPShape const *shape, SPStyle const *context_style);
     void paint_raster(SPImage const *image);
     void paint_item_to_raster(SPItem const *item, Geom::Affine const &tr, double resolution, bool antialias);
     void paint_text_layout(Text::Layout const &layout, SPStyle const *context_style, SPItem const &item);
     void clip_text_layout(Text::Layout const &layout);
+    /// PROOF: the fill or the stroke of one span of text, by itself.
+    void paint_text_span(Text::Layout const &layout, unsigned span, bool stroke, SPStyle const *context_style,
+                         SPItem const &item, PaintFrame const &frame, bool scoped);
+    /// PROOF: the line under or through a span of text.
+    void paint_text_lines(Geom::PathVector const &lines, SPObject const *source, SPStyle const &text_style,
+                          SPStyle const *context_style, SPItem const &item, PaintFrame const &frame);
+    void paint_text_line(Geom::PathVector const &lines, SPObject const *source, SPStyle const &own, bool stroke,
+                         SPStyle const *context_style, SPItem const &item, PaintFrame const &frame);
 
     void start_ocg(CapyPDF_OptionalContentGroupId ocgid);
     void end_ocg();
@@ -61,7 +73,10 @@ public:
     void set_clip_rectangle(Geom::OptRect const &rect);
 
     void set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style,
-                         Geom::OptRect const &bbox = {});
+                         PaintFrame const &frame = {});
+    /// Where the item's gradients and patterns go when it is painted here and now.
+    PaintFrame frame_of(SPItem const &item) const;
+    void set_dashes(SPStyle const *style);
 
     Document &get_document() { return _doc; }
     std::optional<double> get_softmask(double opacity) const;
@@ -76,12 +91,27 @@ protected:
     capypdf::DrawContext _ctx;
     Document &_doc;
 
+    /// PROOF: a form (GroupContext) says all it is drawn with: some viewers start it from PDF's defaults, not from
+    /// what is in force where it is placed.
+    bool _form = false;
+
 private:
     void export_item(SPItem const *item, std::function<void()> const &paint);
+    bool begin_layer(SPStyle const &style, bool stroke, SPStyle const *context_style, PaintFrame const &frame,
+                     std::function<void(DrawContext &, PaintFrame const &)> const &paint);
     void paint_item_impl(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style);
-    void save_state() { _ctx.cmd_q(); ++_save_depth; }
-    void restore_state() { _ctx.cmd_Q(); --_save_depth; }
+    void save_state() { _ctx.cmd_q(); ++_save_depth; _saved_ctm.push_back(_ctm); }
+    void restore_state()
+    {
+        _ctx.cmd_Q();
+        --_save_depth;
+        _ctm = _saved_ctm.back();
+        _saved_ctm.pop_back();
+    }
     int _save_depth = 0;
+    /// PROOF: the `cm`s in force in this content stream.
+    Geom::Affine _ctm;
+    std::vector<Geom::Affine> _saved_ctm;
     void set_shape_path(Geom::Path const &path);
     bool set_shape_rectangle(Geom::Rect const &rect);
 

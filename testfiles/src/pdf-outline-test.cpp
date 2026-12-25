@@ -85,7 +85,8 @@ TEST_F(PdfOutlineTest, TypeOpacityAndEffectsAreAppliedOnce)
             collect(collect, *g, 1);
             EXPECT_EQ(filters, 1);
             EXPECT_EQ(blends, 1);
-            std::vector<double> expected = mixed ? std::vector<double>{.015, .06, .1, .1, .15, .15}
+            // The tspan's own opacity isn't applied, as on the canvas.
+            std::vector<double> expected = mixed ? std::vector<double>{.05, .1, .1, .15, .15, .2}
                                                 : std::vector<double>{.1, .15};
             std::sort(alphas.begin(), alphas.end());
             ASSERT_EQ(alphas.size(), expected.size()) << sp_repr_save_buf(doc->getReprDoc());

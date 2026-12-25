@@ -58,6 +58,11 @@ bool SPGradient::hasStops() const
     return has_stops;
 }
 
+bool SPGradient::isValid() const
+{
+    return is<SPMeshGradient>(this) || getVector()->hasStops();
+}
+
 bool SPGradient::hasPatches() const
 {
     return has_patches;

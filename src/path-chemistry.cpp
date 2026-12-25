@@ -23,6 +23,7 @@
 #include "desktop.h"
 #include "document-undo.h"
 #include "document.h"
+#include "gradient-chemistry.h"
 #include "helper/geom-pathstroke.h"
 #include "message-stack.h"
 #include "path-chemistry.h"
@@ -36,7 +37,9 @@
 #include "object/object-set.h"
 #include "object/sp-flowtext.h"
 #include "object/even-stroke.h"
+#include "object/sp-linear-gradient.h"
 #include "object/sp-path.h"
+#include "object/sp-radial-gradient.h"
 #include "object/sp-root.h"
 #include "object/sp-string.h"
 #include "object/sp-text.h"
@@ -49,6 +52,7 @@
 
 #include "xml/attribute-record.h"
 #include "xml/repr.h"
+#include "xml/sp-css-attr.h"
 
 using Inkscape::DocumentUndo;
 using Inkscape::ObjectSet;
@@ -527,8 +531,38 @@ void Inkscape::convert_text_to_curves(SPDocument *doc)
     sp_item_list_to_curves(items, selected, to_select);
 }
 
+/**
+ * PROOF: Keeps the gradients of a text where they are once its spans and lines are paths of their own.
+ * In units of the box, they are fitted to all of the text, and each path would refit them to itself.
+ */
+static void keep_gradients_in_place(SPItem *text)
+{
+    auto const *layout = te_get_layout(text);
+    if (layout->spans().empty()) return;
+    auto const [under, over] = layout->decoration(0);
+    if (layout->spans().size() == 1 && under.empty() && over.empty()) return; // One path.
+
+    auto keep = [&](auto &&self, SPObject *part) -> void {
+        if (!part->style) return;
+        for (bool const stroke : {false, true}) {
+            auto const &paint = stroke ? static_cast<SPIPaint const &>(part->style->stroke) : part->style->fill;
+            if (!paint.isPaintserver() || (part != text && !paint.set)) continue;
+            auto *gradient = cast<SPGradient>(paint.href->getObject());
+            if (!gradient || gradient->isSolid() || !gradient->isValid() ||
+                (!is<SPLinearGradient>(gradient) && !is<SPRadialGradient>(gradient)) ||
+                gradient->getUnits() != SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) continue;
+            sp_style_set_property_url(part, stroke ? "stroke" : "fill", sp_gradient_in_userspace(gradient, text), false);
+        }
+        for (auto &child : part->children) self(self, &child);
+    };
+    keep(keep, text);
+    text->document->ensureUpToDate();
+}
+
 Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 {
+    keep_gradients_in_place(item);
+
     Inkscape::XML::Document *xml_doc = item->getRepr()->document();
     auto target_doc = item->document;
 
@@ -541,10 +575,18 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
     SPObject *prev_parent = nullptr;
     struct Run {
         Geom::PathVector path;
-        SPStyle *style;
+        SPStyle const *style;
         Inkscape::Ink::Overprint flags;
+        std::shared_ptr<SPStyle const> lines; ///< Of an underline or a line through the text.
     };
     std::vector<Run> curves;
+    // PROOF: these lines are outlined with the letters: under them, or over them once the span is done.
+    std::optional<Run> over;
+    std::optional<unsigned> span;
+    auto finish_span = [&] {
+        if (over) curves.push_back(std::move(*over));
+        over.reset();
+    };
 
     Inkscape::XML::Node *result = xml_doc->createElement("svg:g");
     // temporary add the group to doc, some of the transformation logic expects object to be within document tree
@@ -567,6 +609,19 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
             break;
         while (is<SPString>(pos_obj) && pos_obj->parent) {
             pos_obj = pos_obj->parent; // SPStrings don't have style
+        }
+
+        if (auto const in_span = layout->spanIndex(iter); in_span != span) {
+            finish_span();
+            span = in_span;
+            auto [under, through] = layout->decoration(in_span);
+            if (!under.empty() || !through.empty()) {
+                auto lines = Inkscape::Text::Layout::decorationStyle(*pos_obj->style);
+                auto const flags = Inkscape::Ink::PaintResolver::overprint(*pos_obj);
+                if (!under.empty()) curves.push_back({std::move(under), lines.get(), flags, lines});
+                if (!through.empty()) over = Run{std::move(through), lines.get(), flags, lines};
+                prev_parent = nullptr; // The letters of this span are a path of their own.
+            }
         }
 
         // get path from iter to iter_next:
@@ -604,7 +659,7 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
             for (auto sp = direct ? nullptr : pos_obj->parent; sp && sp != item; sp = sp->parent) {
                 style->merge(sp->style);
             }
-            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj)});
+            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj), {}});
         } else {
             for (auto &path : curve) {
                 curves.back().path.push_back(path);
@@ -613,6 +668,7 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 
         prev_parent = pos_obj;
     }
+    finish_span();
     result->parent()->removeChild(result);
 
     if (curves.empty() && !need_group) {
@@ -622,8 +678,21 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 
     auto result_style = std::make_unique<SPStyle>(item->document);
 
-    for (auto &[pathv, style, flags] : curves) {
-        Glib::ustring glyph_style = style == item->style ? Glib::ustring{} : style->writeIfDiff(item->style);
+    for (auto &[pathv, style, flags, lines] : curves) {
+        auto *own = sp_repr_css_attr_new();
+        if (style != item->style) {
+            sp_repr_css_attr_add_from_string(own, style->writeIfDiff(item->style).c_str());
+            own->removeAttribute("opacity"); // A part of a text has none of its own, on the canvas either.
+        }
+        if (lines && !lines->stroke.isNone()) {
+            // The lines are not dashed with the letters, and their corners are square.
+            sp_repr_css_set_property(own, "stroke-dasharray", "none");
+            sp_repr_css_set_property(own, "stroke-linecap", "butt");
+            sp_repr_css_set_property(own, "stroke-linejoin", "miter");
+        }
+        Glib::ustring glyph_style;
+        sp_repr_css_write_string(own, glyph_style);
+        sp_repr_css_attr_unref(own);
         auto new_path = xml_doc->createElement("svg:path");
         new_path->setAttributeOrRemoveIfEmpty("style", glyph_style);
         if (Inkscape::has_even_stroke(item) && !style->stroke_extensions.hairline && !style->vector_effect.stroke) {
@@ -634,7 +703,7 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
         if (curves.size() == 1 && !need_group) {
             Inkscape::GC::release(result);
             result = new_path;
-            if (style != item->style) result_style->merge(style);
+            result_style->mergeString(glyph_style.c_str());
         } else {
             result->appendChild(new_path);
             Inkscape::GC::release(new_path);

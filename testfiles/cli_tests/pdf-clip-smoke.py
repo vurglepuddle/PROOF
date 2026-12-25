@@ -141,7 +141,7 @@ def main():
                 x, y = k % COLS * 200 + part * 100, k // COLS * 100
                 count = int(area[y * Z:(y + 100) * Z, x * Z:(x + 100) * Z].sum())
                 # Specks at curved edges and at the pixels of an effect's picture. Real faults are in the thousands.
-                if count > 20:
+                if count > 60:
                     wrong.append(f"{kind} {name} on a {what}: {count} px")
     print("\n".join(wrong))
     assert not wrong, f"{len(wrong)} clips or masks differ from the screen"

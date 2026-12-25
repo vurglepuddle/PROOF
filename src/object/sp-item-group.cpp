@@ -34,6 +34,7 @@
 #include "sp-flowtext.h"
 #include "sp-mask.h"
 #include "sp-offset.h"
+#include "nested-root.h"
 #include "sp-root.h"
 #include "sp-switch.h"
 #include "sp-textpath.h"
@@ -274,7 +275,7 @@ Geom::OptRect SPGroup::bbox(Geom::Affine const &transform, SPItem::BBoxType bbox
     for(auto o : l){
         auto item = cast<SPItem>(o);
         if (item && !item->isHidden()) {
-            Geom::Affine const ct(item->transform * transform);
+            Geom::Affine const ct(to_parent(*item) * transform);
             bbox |= item->bounds(bboxtype, ct);
         }
     }

@@ -166,7 +166,9 @@ public:
   void print();
 
   // Fill 'smooth' with a smoothed version by subdividing each patch.
-  void bicubic( SPMeshNodeArray* smooth, SPMeshType type);
+  /// The colours are smoothed in `space`, RGB if there is none.
+  void bicubic(SPMeshNodeArray *smooth, SPMeshType type,
+               std::shared_ptr<Inkscape::Colors::Space::AnySpace> const &space = {});
 
   // Get size of patch
   unsigned patch_rows();

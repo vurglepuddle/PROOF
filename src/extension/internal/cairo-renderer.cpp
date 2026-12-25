@@ -30,6 +30,7 @@
 
 #include <csignal>
 #include <cerrno>
+#include <functional>
 
 #include <2geom/transforms.h>
 #include <2geom/pathvector.h>
@@ -139,7 +140,7 @@ static void sp_group_render(SPGroup const *group, CairoRenderContext *ctx, SPIte
 static void sp_anchor_render(SPAnchor const *a, CairoRenderContext *ctx, SPItem const *origin, SPPage const *page);
 static void sp_use_render(SPUse const *use, CairoRenderContext *ctx, SPPage const *page = nullptr);
 static void sp_shape_render(SPShape const *shape, CairoRenderContext *ctx, SPItem const *origin = nullptr);
-static void sp_text_render(SPText const *text, CairoRenderContext *ctx);
+static void sp_text_render(SPText const *text, CairoRenderContext *ctx, SPItem const *origin);
 static void sp_flowtext_render(SPFlowtext const *flowtext, CairoRenderContext *ctx);
 static void sp_image_render(SPImage const *image, CairoRenderContext *ctx);
 static void sp_symbol_render(SPSymbol const *symbol, CairoRenderContext *ctx, SPItem const *origin, SPPage const *page);
@@ -328,14 +329,21 @@ static void sp_use_render(SPUse const *use, CairoRenderContext *ctx, SPPage cons
     }
 }
 
-static void sp_text_render(SPText const *text, CairoRenderContext *ctx)
+static void sp_text_render(SPText const *text, CairoRenderContext *ctx, SPItem const *origin)
 {
-    text->layout.showGlyphs(ctx);
+    // PROOF: type in a marker or a clone can have the colours of the line or the clone, as shapes can.
+    std::vector<std::unique_ptr<ContextPaintManager>> managers;
+    std::function<void(SPObject const &)> manage = [&](SPObject const &object) {
+        if (object.style) managers.push_back(std::make_unique<ContextPaintManager>(object.style, origin));
+        for (auto const &child : object.children) manage(child);
+    };
+    if (origin) manage(*text);
+    text->layout.showGlyphs(ctx, text->geometricBounds());
 }
 
 static void sp_flowtext_render(SPFlowtext const *flowtext, CairoRenderContext *ctx)
 {
-    flowtext->layout.showGlyphs(ctx);
+    flowtext->layout.showGlyphs(ctx, flowtext->geometricBounds());
 }
 
 static void sp_image_render(SPImage const *image, CairoRenderContext *ctx)
@@ -444,10 +452,7 @@ static void sp_symbol_render(SPSymbol const *symbol, CairoRenderContext *ctx, SP
 
 static void sp_root_render(SPRoot const *root, CairoRenderContext *ctx)
 {
-    if (!ctx->getCurrentState()->has_overflow && root->parent) {
-        ctx->addClippingRect(root->x.computed, root->y.computed, root->width.computed,
-                             root->height.computed);
-    }
+    // PROOF: the canvas shows what sticks out of a drawing inside the drawing, so it prints too.
     ctx->pushState();
     ctx->setStateForItem(root);
     ctx->transform(root->c2p);
@@ -458,6 +463,7 @@ static void sp_root_render(SPRoot const *root, CairoRenderContext *ctx)
 /**
     This function converts the item to a raster image and includes the image into the cairo renderer.
     It is only used for filters and then only when rendering filters as bitmaps is requested.
+    The item's mask is in the image, its opacity isn't.
 */
 static void sp_asbitmap_render(SPItem const *item, CairoRenderContext *ctx, SPPage const *page)
 {
@@ -473,10 +479,23 @@ static void sp_asbitmap_render(SPItem const *item, CairoRenderContext *ctx, SPPa
     }
     TRACE(("sp_asbitmap_render: resolution: %f\n", res ));
 
-    // Get the bounding box of the selection in document coordinates.
-    Geom::OptRect bbox = item->documentVisualBounds();
+    // Get the bounding box of the item in document coordinates. PROOF: not the one it remembers,
+    // as the art of a marker is moved to each place it is drawn at.
+    Geom::Affine t_item = item->i2doc_affine();
+    Geom::OptRect bbox = item->visualBounds(t_item);
 
-    bbox &= (page ? page->getDocumentRect() : item->document->preferredBounds());
+    bool definition = false;
+    for (auto const *in = item->parent; in; in = in->parent) {
+        definition |= is<SPMarker>(in) || is<SPPaintServer>(in);
+    }
+    if (definition) {
+        // PROOF: the art of a marker or a pattern isn't on the page there, and can be drawn at another size.
+        auto const shown = ctx->getTransform().descrim() * ctx->getPointsPerUnit();
+        auto const own = t_item.descrim() * Inkscape::Util::Quantity::convert(1, "px", "pt");
+        if (shown > 0 && own > 0) res *= std::clamp(shown / own, 0.1, 10.0);
+    } else {
+        bbox &= (page ? page->getDocumentRect() : item->document->preferredBounds());
+    }
 
     // no bbox, e.g. empty group or item not overlapping its page
     if (!bbox) {
@@ -502,11 +521,10 @@ static void sp_asbitmap_render(SPItem const *item, CairoRenderContext *ctx, SPPa
     Geom::Affine t_on_document = Geom::Scale(scale) * Geom::Translate(shift_x, shift_y);
 
     // ctx matrix already includes item transformation. We must substract.
-    Geom::Affine t_item =  item->i2doc_affine();
     Geom::Affine t = t_on_document * t_item.inverse();
 
     // Do the export
-    std::unique_ptr<Inkscape::Pixbuf> pb(sp_generate_internal_bitmap(item->document, *bbox, res, {item}, true));
+    std::unique_ptr<Inkscape::Pixbuf> pb(sp_generate_item_bitmap(*item, *bbox, res));
 
     if (pb) {
         //TEST(gdk_pixbuf_save( pb, "bitmap.png", "png", NULL, NULL ));
@@ -546,7 +564,7 @@ static void sp_item_invoke_render(SPItem const *item, CairoRenderContext *ctx, S
         TRACE(("---use end\n"));
     } else if (auto text = cast<SPText>(item)) {
         TRACE(("text\n"));
-        sp_text_render(text, ctx);
+        sp_text_render(text, ctx, origin);
     } else if (auto flowtext = cast<SPFlowtext>(item)) {
         TRACE(("flowtext\n"));
         sp_flowtext_render(flowtext, ctx);
@@ -564,12 +582,27 @@ static void sp_item_invoke_render(SPItem const *item, CairoRenderContext *ctx, S
         ctx->destEnd();
 }
 
+/// Whether anything in a mask has an effect, or is masked by something that has.
+static bool has_effects(SPObject const &object)
+{
+    for (auto const &child : object.children) {
+        if (auto const item = cast<SPItem>(&child)) {
+            auto const mask = item->getMaskObject();
+            if (item->isFiltered() || (mask && has_effects(*mask))) return true;
+        }
+        if (has_effects(child)) return true;
+    }
+    return false;
+}
+
 bool CairoRenderer::_shouldRasterize(CairoRenderContext *ctx, SPItem const *item)
 {
     // rasterize filtered items as per user setting
     // TODO: might apply to some degree to masks with filtered elements as well;
     //       we need to figure out where in the stack it would be safe to rasterize
     if (ctx->getFilterToBitmap()) {
+        // PROOF: a mask is drawn without its effects, so an item with a blurred mask becomes a picture too.
+        if (auto const mask = item->getMaskObject(); mask && has_effects(*mask)) return true;
         if (auto const *clone = cast<SPUse>(item)) {
             return clone->anyInChain([](SPItem const *i) { return i && i->isFiltered(); });
         } else {
@@ -598,17 +631,18 @@ void CairoRenderer::renderItem(CairoRenderContext *ctx, SPItem const *item, SPIt
     ctx->pushState();
     ctx->setStateForItem(item);
 
+    if (_shouldRasterize(ctx, item)) {
+        ctx->_state_stack.back().mask = nullptr; // It is in the picture.
+    }
     auto *state = ctx->getCurrentState();
-    ctx->setStateNeedsLayer(state->mask || state->clip_path || state->opacity != 1.0);
     SPStyle* style = item->style;
     auto group = cast<SPGroup>(item);
-    bool blend = false;
-    if (group && style->mix_blend_mode.set && style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) {
-        // Force the creation of a new layer
-        ctx->setStateNeedsLayer(true);
-        blend = true;
-    }
-    // Draw item on a temporary surface so a mask, clip-path, or opacity can be applied to it.
+    // PROOF: a clip needs no layer, in which nothing would blend with what is under it.
+    applyClipPath(ctx, state->clip_path);
+    bool const blend = style->mix_blend_mode.set && style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL;
+    ctx->setStateNeedsLayer(state->mask || state->opacity != 1.0 || blend ||
+                            (group && style->isolation.set && style->isolation.value == SP_CSS_ISOLATION_ISOLATE));
+    // Draw item on a temporary surface so a mask, a blend mode or opacity can be applied to it.
     if (state->need_layer) {
         ctx->setStateMergeOpacity(false);
         ctx->pushLayer();
@@ -620,9 +654,9 @@ void CairoRenderer::renderItem(CairoRenderContext *ctx, SPItem const *item, SPIt
 
     if (ctx->getCurrentState()->need_layer) {
         if (blend) {
-            ctx->popLayer(ink_css_blend_to_cairo_operator(style->mix_blend_mode.value)); // This applies clipping/masking
+            ctx->popLayer(ink_css_blend_to_cairo_operator(style->mix_blend_mode.value)); // This applies masking
         } else {
-            ctx->popLayer(); // This applies clipping/masking
+            ctx->popLayer(); // This applies masking
         }
     }
     ctx->popState();

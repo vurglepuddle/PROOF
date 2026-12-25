@@ -116,8 +116,20 @@ void DrawingGradient::common_setup(cairo_pattern_t *pat, Geom::OptRect const &bb
     ink_cairo_pattern_set_matrix(pat, gs2user.inverse());
 }
 
+/// PROOF: a gradient with no length paints its last colour (SVG 2, 14.2.2 and 14.2.3), however it repeats.
+static cairo_pattern_t *last_colour(std::vector<SPGradientStop> const &stops, double opacity)
+{
+    if (stops.empty() || !stops.back().color) {
+        return cairo_pattern_create_rgba(0, 0, 0, 0);
+    }
+    return ink_cairo_pattern_create(stops.back().color->withOpacity(opacity));
+}
+
 cairo_pattern_t *DrawingLinearGradient::create_pattern(cairo_t *, Geom::OptRect const &bbox, double opacity) const
 {
+    if (x1 == x2 && y1 == y2) {
+        return last_colour(stops, opacity);
+    }
     auto pat = cairo_pattern_create_linear(x1, y1, x2, y2);
 
     common_setup(pat, bbox, opacity);
@@ -135,6 +147,9 @@ cairo_pattern_t *DrawingLinearGradient::create_pattern(cairo_t *, Geom::OptRect 
 
 cairo_pattern_t *DrawingRadialGradient::create_pattern(cairo_t *ct, Geom::OptRect const &bbox, double opacity) const
 {
+    if (!(r > 0)) {
+        return last_colour(stops, opacity);
+    }
     Geom::Point focus(fx, fy);
     Geom::Point center(cx, cy);
 

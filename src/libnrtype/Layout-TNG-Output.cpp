@@ -11,7 +11,10 @@
  */
 
 #include "Layout-TNG.h"
+#include <algorithm>
+#include <array>
 #include <limits>
+#include <optional>
 #include "style-attachments.h"
 #include "display/drawing-text.h"
 #include "print.h"
@@ -26,7 +29,7 @@
 #include "style-text.h"
 
 using Inkscape::Extension::Internal::CairoRenderContext;
-using Inkscape::Extension::Internal::CairoGlyphInfo;
+using Inkscape::Extension::Internal::CairoGlyphRun;
 
 namespace Inkscape {
 namespace Text {
@@ -254,10 +257,209 @@ Geom::Affine Layout::Glyph::transform(Layout const &layout) const
     return matrix;
 }
 
+void Layout::_measureDecoration(unsigned i, SPITextDecorationData &data) const
+{
+    auto const &span = _spans[i];
+    auto const line = _chunks[span.in_chunk].in_line;
+
+    data.tspan_width = span.width();
+    data.ascender    = span.line_height.getTypoAscent();
+    data.descender   = span.line_height.getTypoDescent();
+
+    data.tspan_line_start = i == 0                 || line != _chunks[_spans[i - 1].in_chunk].in_line;
+    data.tspan_line_end   = i == _spans.size() - 1 || line != _chunks[_spans[i + 1].in_chunk].in_line;
+    // PROOF: letter-spacing follows every letter, the last one too. A line drawn under or
+    // through type stops at the line's last letter, as Illustrator draws it, not after
+    // the spacing that follows it (or short of the letter when the spacing is negative).
+    if (data.tspan_line_end && span.width() > 0) {
+        auto style = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item])->style;
+        data.tspan_width = std::max(0.0, span.width() - style->letter_spacing.computed * getTextLengthMultiplierDue());
+    }
+
+    data.underline_thickness = data.underline_position = 0.0;
+    data.line_through_thickness = data.line_through_position = 0.0;
+    if (span.font) {
+        span.font->FontDecoration(data.underline_position, data.underline_thickness,
+                                  data.line_through_position, data.line_through_thickness);
+    }
+}
+
+/**
+ * One line of a text decoration, in the letters' units (one is the font size).
+ *
+ * @param extent The height of the line of type, which dots, dashes and waves are sized by.
+ * @param xphase How far from the start of the line the span starts, so that they go on from span to span.
+ */
+static void add_decoration_line(Geom::PathVector &out, SPITextDecorationStyle const &style, double extent, double xphase,
+                                double width, double y, double thickness)
+{
+    static constexpr auto wave = std::to_array({
+        // clang-format off
+        0.000000,  0.382499,  0.706825,  0.923651,   1.000000,  0.923651,  0.706825,  0.382499,
+        0.000000, -0.382499, -0.706825, -0.923651,  -1.000000, -0.923651, -0.706825, -0.382499,
+        // clang-format on
+    });
+    double const step = extent / 32.0;
+    unsigned i = 15 & (unsigned)round(xphase / step); // xphase is >= 0.0
+
+    // Both ends are moved to the nearest step.
+    double const from = 0.0;
+    double const to = step * round(width / step);
+    auto bar = [&](double a, double b, double at) {
+        out.push_back(Geom::Path(Geom::Rect(Geom::Point(a, at + thickness / 2.0), Geom::Point(b, at - thickness / 2.0))));
+    };
+
+    if (style.isdouble) {
+        bar(from, to, y - extent / 12.0);
+        bar(from, to, y + extent / 12.0);
+    } else if (style.dotted || style.dashed) {
+        // The marks and the gaps between them are as long as each other. A span can start in the
+        // middle of either: that comes to 1 part in 16.
+        int const mark = style.dotted ? 4 : 8;
+        int const place = i % (2 * mark);
+        double x = from;
+        if (place >= mark) {
+            x += step * (2 * mark - place);
+            i = 0;
+        } else {
+            i = place;
+        }
+        for (; x < to; i = 0) {
+            double const end = x + step * (mark - i);
+            bar(x, std::min(end, to), y);
+            x = end + step * mark;
+        }
+    } else if (style.wavy) {
+        double const amp = extent / 10.0;
+        double x = from;
+        Geom::Path path(Geom::Point(x, y + thickness / 2.0 + amp * wave[i]));
+        do {
+            i = (i + 1) & 15;
+            x += step;
+            path.appendNew<Geom::LineSegment>(Geom::Point(x, y + thickness / 2.0 + amp * wave[i]));
+        } while (x < to);
+        path.appendNew<Geom::LineSegment>(Geom::Point(x, y - thickness / 2.0 + amp * wave[i]));
+        do {
+            i = (i - 1) & 15;
+            x -= step;
+            path.appendNew<Geom::LineSegment>(Geom::Point(x, y - thickness / 2.0 + amp * wave[i]));
+        } while (x > from);
+        path.close();
+        out.push_back(std::move(path));
+    } else { // Solid, also when it was not set for some reason.
+        bar(from, to, y);
+    }
+}
+
+Layout::Decoration Layout::decoration(unsigned span_index) const
+{
+    auto const &span = _spans[span_index];
+    if (!span.font || _input_stream[span.in_input_stream_item]->Type() != TEXT_SOURCE || span.line(this).hidden) {
+        return {};
+    }
+    auto const &style = *static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item])->style;
+    auto const &lines = style.text_decoration_line;
+    double const size = style.font_size.computed;
+    if (!(lines.underline || lines.overline || lines.line_through || lines.blink) || size <= 1.0e-32) {
+        return {};
+    }
+
+    // The lines start at the leftmost letter of the span and run along with it.
+    std::optional<Geom::Affine> rotation, start;
+    double leftmost = 0.0, level = 0.0;
+    std::optional<double> line_start;
+    auto const line = _chunks[span.in_chunk].in_line;
+    auto const first = std::lower_bound(_glyphs.begin(), _glyphs.end(), line, [this](auto const &glyph, unsigned index) {
+        return _chunks[_spans[_characters[glyph.in_character].in_span].in_chunk].in_line < index;
+    });
+    for (auto glyph = first; glyph != _glyphs.end(); ++glyph) {
+        auto const in_span = _characters[glyph->in_character].in_span;
+        if (in_span > span_index) break;
+        if (_characters[glyph->in_character].in_glyph == -1) continue;
+        auto const matrix = glyph->transform(*this);
+        if (!line_start) line_start = matrix.translation().x();
+        if (in_span != span_index || glyph->glyph == 0x0fffffff) continue;
+        if (!rotation) {
+            if (matrix.isSingular()) return {};
+            rotation = matrix.withoutTranslation().inverse();
+        }
+        auto const at = matrix.translation() * *rotation;
+        if (!start) {
+            level = at.y();
+        } else if (std::abs(at.y() - level) > 1.0e-6) {
+            // On a path, or with letters moved up or down. Lines that follow them are not made.
+            return {};
+        }
+        if (!start || at.x() < leftmost) {
+            leftmost = at.x();
+            start = matrix;
+        }
+    }
+    if (!start) return {};
+
+    SPITextDecorationData data{};
+    _measureDecoration(span_index, data);
+    double const width = data.tspan_width / size;
+    double const ascent = data.ascender / size;
+    double const extent = (data.ascender + data.descender) / size;
+    double const underline = std::clamp(data.underline_thickness, extent / 30.0, extent / 10.0);
+    double const through = std::clamp(data.line_through_thickness, extent / 30.0, extent / 10.0);
+    double const phase = std::max(0.0, (start->translation().x() - *line_start) / size);
+    if (underline <= 1.0e-32) return {};
+
+    Decoration result;
+    auto add = [&](Geom::PathVector &out, double y, double thickness) {
+        add_decoration_line(out, style.text_decoration_style, extent, phase, width, y, thickness);
+    };
+    if (lines.underline) add(result.under, -data.underline_position, underline);
+    if (lines.overline) add(result.under, ascent - data.underline_position + underline, underline);
+    if (lines.line_through) add(result.over, data.line_through_position, through);
+    if (lines.blink) {
+        // It doesn't blink, but it shows which text has it.
+        add(result.over, data.line_through_position - 2 * through, through);
+        add(result.over, data.line_through_position + 2 * through, through);
+    }
+    result.under *= *start;
+    result.over *= *start;
+    return result;
+}
+
+std::shared_ptr<SPStyle const> Layout::decorationStyle(SPStyle const &style)
+{
+    // The lines take their paint from where the decoration was set: under red text with a blue
+    // word in it, one red line.
+    auto const *from = style.text_decoration.style_td ? style.text_decoration.style_td : &style;
+    auto const &color = from->text_decoration_color;
+    auto const &fill = from->text_decoration_fill;
+    auto const &stroke = from->text_decoration_stroke;
+    if (!color.set && !fill.set && !stroke.set) {
+        return {std::shared_ptr<void>(), from};
+    }
+    // Or a paint of their own (NRStyleData).
+    auto own = std::make_shared<SPStyle>(style.document);
+    own->cascade(from);
+    auto paint = [&](auto &to, SPIPaint const &set, SPIPaint const &text) {
+        if (set.set) {
+            *to.upcast() = set;
+        } else if (color.set && (text.isColor() || text.isPaintserver())) {
+            to.setColor(style.text_decoration_color.getColor());
+        } else if (color.set) {
+            to.setNone();
+        }
+    };
+    paint(own->fill, fill, style.fill);
+    paint(own->stroke, stroke, style.stroke);
+    return own;
+}
+
+unsigned Layout::spanIndex(iterator const &character) const
+{
+    return _characters[character._char_index].in_span;
+}
+
 void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geom::OptRect const &paintbox) const
 {
     int glyph_index = 0;
-    double phase0 = 0.0;
 
     for (int i = 0; i < _spans.size(); i++) {
         if (_input_stream[_spans[i].in_input_stream_item]->Type() != TEXT_SOURCE) {
@@ -271,42 +473,13 @@ void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geo
         auto text_source = static_cast<InputStreamTextSource const *>(_input_stream[_spans[i].in_input_stream_item]);
         auto style = text_source->style;
 
-        style->text_decoration_data.tspan_width = _spans[i].width();
-        style->text_decoration_data.ascender    = _spans[i].line_height.getTypoAscent();
-        style->text_decoration_data.descender   = _spans[i].line_height.getTypoDescent();
-
-        auto line_of_span = [this] (int i) { return _chunks[_spans[i].in_chunk].in_line; };
-        style->text_decoration_data.tspan_line_start = i == 0                 || line_of_span(i) != line_of_span(i - 1);
-        style->text_decoration_data.tspan_line_end   = i == _spans.size() - 1 || line_of_span(i) != line_of_span(i + 1);
-        // PROOF: letter-spacing follows every letter, the last one too. A line drawn under or
-        // through type stops at the line's last letter, as Illustrator draws it, not after
-        // the spacing that follows it (or short of the letter when the spacing is negative).
-        if (style->text_decoration_data.tspan_line_end && _spans[i].width() > 0) {
-            style->text_decoration_data.tspan_width =
-                std::max(0.0, _spans[i].width() - style->letter_spacing.computed * getTextLengthMultiplierDue());
-        }
-
-        if (_spans[i].font) {
-            double underline_thickness, underline_position, line_through_thickness, line_through_position;
-            _spans[i].font->FontDecoration(underline_position, underline_thickness, line_through_position, line_through_thickness);
-            style->text_decoration_data.underline_thickness    = underline_thickness;
-            style->text_decoration_data.underline_position     = underline_position;
-            style->text_decoration_data.line_through_thickness = line_through_thickness;
-            style->text_decoration_data.line_through_position  = line_through_position;
-        } else { // can this case ever occur?
-            style->text_decoration_data.underline_thickness    = 0.0;
-            style->text_decoration_data.underline_position     = 0.0;
-            style->text_decoration_data.line_through_thickness = 0.0;
-            style->text_decoration_data.line_through_position  = 0.0;
-        }
+        // For the metafile outputs, which draw lines of their own.
+        _measureDecoration(i, style->text_decoration_data);
 
         auto drawing_text = new DrawingText(parent->drawing());
 
-        if (style->filter.set) {
-            if (auto filter = style->getFilter()) {
-                style_attachments.attachFilter(drawing_text, filter);
-            }
-        }
+        // PROOF: an effect is applied to the text as a whole. SVG has none for a part of a text, and it
+        // wasn't printed. Applied here as well, a shadow was drawn on a shadow.
 
         if (style->fill.isPaintserver()) {
             if (auto fill = style->getFillPaintServer()) {
@@ -320,31 +493,27 @@ void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geo
             }
         }
 
-        bool first_line_glyph = true;
         while (glyph_index < _glyphs.size() && _characters[_glyphs[glyph_index].in_character].in_span == i) {
             if (_characters[_glyphs[glyph_index].in_character].in_glyph != -1) {
                 Geom::Affine glyph_matrix = _glyphs[glyph_index].transform(*this);
-                if (first_line_glyph && style->text_decoration_data.tspan_line_start) {
-                    first_line_glyph = false;
-                    phase0 =  glyph_matrix.translation().x();
-                }
-                // Save the starting coordinates for the line - these are needed for figuring out dot/dash/wave phase.
                 // Use maximum ascent and descent to ensure glyphs that extend outside the embox are fully drawn.
                 drawing_text->addComponent(_spans[i].font,
                                            _glyphs[glyph_index].glyph,
                                            glyph_matrix,
                                            _glyphs[glyph_index].advance,
                                            _spans[i].line_height.getMaxAscent(),
-                                           _spans[i].line_height.getMaxDescent(),
-                                           glyph_matrix.translation().x() - phase0
-                );
+                                           _spans[i].line_height.getMaxDescent());
             }
             glyph_index++;
         }
-        drawing_text->setStyle(style);
+        auto lines = decoration(i);
+        drawing_text->setDecoration(std::move(lines.under), std::move(lines.over));
         drawing_text->setItemBounds(paintbox);
         // Text spans must be painted in the right order (see inkscape/685)
         parent->appendChild(drawing_text);
+        // The style comes after that: a colour can be that of the marker's line or of the clone, which
+        // the parent knows.
+        drawing_text->setStyle(style);
         // Set item bounds without filter enlargement
         parent->setItemBounds(paintbox);
     }
@@ -381,6 +550,21 @@ Geom::OptRect Layout::bounds(Geom::Affine const &transform, bool with_stroke, in
                     }
                 }
                 bbox.unionWith(glyph_box);
+            }
+        }
+    }
+    if (with_stroke && start == -1 && length == -1) {
+        // PROOF: a line under the letters can reach past them.
+        for (unsigned i = 0; i < _spans.size(); ++i) {
+            auto const lines = decoration(i);
+            for (auto const *path : {&lines.under, &lines.over}) {
+                auto box = (*path * transform).boundsFast();
+                if (!box) continue;
+                auto const &style = *static_cast<InputStreamTextSource const *>(_input_stream[_spans[i].in_input_stream_item])->style;
+                if (auto const own = decorationStyle(style); !own->stroke.isNone()) {
+                    box->expandBy(0.5 * own->stroke_width.computed * transform.descrim() * Inkscape::stroke_scale(style.object));
+                }
+                bbox.unionWith(box);
             }
         }
     }
@@ -559,10 +743,22 @@ std:: cout << "DEBUG Layout::print in while  ---  "
 }
 
 
-void Layout::showGlyphs(CairoRenderContext *ctx) const
+void Layout::showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const
 {
     if (_input_stream.empty()) return;
-    std::vector<CairoGlyphInfo> glyphtext;
+
+    // The letters can come in several pieces and passes. The lines under them all come
+    // first, and those through them last.
+    auto show_lines = [&](bool under) {
+        for (unsigned i = 0; i < _spans.size(); ++i) {
+            auto const lines = decoration(i);
+            auto const &path = under ? lines.under : lines.over;
+            if (path.empty()) continue;
+            auto const *style = static_cast<InputStreamTextSource const *>(_input_stream[_spans[i].in_input_stream_item])->style;
+            ctx->renderTextDecoration(path, *decorationStyle(*style), box);
+        }
+    };
+    show_lines(true);
 
     // The second pass is used to draw fill over stroke in a way that doesn't
     // cause some glyph chunks to be painted over others.
@@ -573,81 +769,34 @@ void Layout::showGlyphs(CairoRenderContext *ctx) const
             if (_characters[_glyphs[glyph_index].in_character].in_glyph == -1) {
                 // invisible glyphs
                 unsigned same_character = _glyphs[glyph_index].in_character;
-                while (_glyphs[glyph_index].in_character == same_character) {
+                while (glyph_index < _glyphs.size() && _glyphs[glyph_index].in_character == same_character) {
                     glyph_index++;
-                    if (glyph_index == _glyphs.size())
-                        return;
                 }
                 continue;
             }
             Span const &span = _spans[_characters[_glyphs[glyph_index].in_character].in_span];
             InputStreamTextSource const *text_source = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]);
 
-            Geom::Affine glyph_matrix = _glyphs[glyph_index].transform(*this);
-            Geom::Affine font_matrix = glyph_matrix;
-            font_matrix[4] = 0;
-            font_matrix[5] = 0;
-
-            Glib::ustring::const_iterator span_iter = span.input_stream_first_character;
-            unsigned char_index = _glyphs[glyph_index].in_character;
-            unsigned original_span = _characters[char_index].in_span;
-            while (char_index && _characters[char_index - 1].in_span == original_span) {
-                char_index--;
-                ++span_iter;
+            // PROOF: the letters of a span are painted together, as on the canvas. One by one, strokes that
+            // are see-through showed where two letters touch. Letters turned one by one are runs of their own.
+            std::vector<CairoGlyphRun> runs;
+            unsigned const this_span = _characters[_glyphs[glyph_index].in_character].in_span;
+            for (; glyph_index < _glyphs.size(); ++glyph_index) {
+                auto const &character = _characters[_glyphs[glyph_index].in_character];
+                if (character.in_span != this_span) break;
+                if (character.in_glyph == -1) continue;
+                auto const place = _glyphs[glyph_index].transform(*this);
+                auto const font_matrix = Geom::Scale(1, -1) * place.withoutTranslation();
+                if (runs.empty() || runs.back().font_matrix != font_matrix) runs.push_back({font_matrix, {}});
+                runs.back().glyphs.push_back({_glyphs[glyph_index].glyph, place[4], place[5]});
             }
 
-            // try to output as many characters as possible in one go
-            Glib::ustring span_string;
-            unsigned this_span_index = _characters[_glyphs[glyph_index].in_character].in_span;
-            unsigned int first_index = glyph_index;
-            glyphtext.clear();
-            do {
-                span_string += *span_iter;
-                ++span_iter;
-
-                unsigned same_character = _glyphs[glyph_index].in_character;
-                while (glyph_index < _glyphs.size() && _glyphs[glyph_index].in_character == same_character) {
-                    if (glyph_index != first_index)
-                        glyph_matrix = _glyphs[glyph_index].transform(*this);
-
-                    CairoGlyphInfo info;
-                    info.index = _glyphs[glyph_index].glyph;
-                    // this is the translation for x,y-offset
-                    info.x = glyph_matrix[4];
-                    info.y = glyph_matrix[5];
-
-                    glyphtext.push_back(info);
-
-                    glyph_index++;
-                }
-            } while (glyph_index < _glyphs.size()
-                     && _path_fitted == nullptr
-                     && (font_matrix * glyph_matrix.inverse()).isIdentity()
-                     && _characters[_glyphs[glyph_index].in_character].in_span == this_span_index);
-
-            // remove vertical flip
-            Geom::Affine flip_matrix;
-            flip_matrix.setIdentity();
-            flip_matrix[3] = -1.0;
-            font_matrix = flip_matrix * font_matrix;
-
-            SPStyle const *style = text_source->style;
-            double opacity = style->opacity.as_double();
-
-            if (opacity != 1.0) {
-                ctx->pushState();
-                ctx->setStateForStyle(style);
-                ctx->pushLayer();
-            }
-            if (glyph_index - first_index > 0) {
-                second_pass |= ctx->renderGlyphtext(span.font->get_font(), font_matrix, glyphtext, style, pass);
-            }
-            if (opacity != 1.0) {
-                ctx->popLayer();
-                ctx->popState();
-            }
+            // PROOF: the text's own opacity is applied to it as a whole. A part's own isn't, as on the
+            // canvas: SVG has none for a part of a text.
+            second_pass |= ctx->renderGlyphtext(span.font->get_font(), runs, text_source->style, pass, box);
         }
     }
+    show_lines(false);
 }
 
 #if DEBUG_TEXTLAYOUT_DUMPASTEXT

@@ -21,7 +21,8 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 class TextContext
 {
 public:
-    TextContext(Document &doc, capypdf::DrawContext &ctx, bool soft_mask);
+    TextContext(Document &doc, capypdf::DrawContext &ctx, bool soft_mask, SPItem const *item = nullptr,
+                PaintFrame const &frame = {});
 
     bool set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style);
     void set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style);
@@ -32,21 +33,24 @@ public:
     void finalize();
 
 protected:
-    std::optional<double> get_softmask(double opacity) const;
-
 private:
     Document &_doc;
     capypdf::DrawContext &_ctx;
     capypdf::Text _tx;
     bool _soft_mask;
+    PaintFrame _frame; ///< Where the text's gradients and patterns go.
 
     // Text style memory
     std::string last_font;
     double last_letter_spacing = 0;
     double last_ca = 1.0;
     double last_CA = 1.0;
+    bool _dashed = false;
     CapyPDF_Text_Mode last_text_mode = CAPY_TEXT_FILL;
 };
+
+/// Whether the fills and strokes of a text are painted one by one, not as one text object.
+bool splits_text(SPItem const &item);
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder
 

@@ -36,6 +36,7 @@ class SPIPaint;
 class SPAnchor;
 class SPItem;
 class SPGradientVector;
+class SPHatch;
 class SPLinearGradient;
 class SPMeshGradient;
 class SPRadialGradient;
@@ -65,7 +66,7 @@ class GroupContext;
 class ShapeContext;
 class ItemContext;
 
-using ItemCacheKey = std::tuple<unsigned long, SPItem const *, SPStyle const *, bool>;
+using ItemCacheKey = std::tuple<unsigned long, SPItem const *, SPStyle const *>;
 using MaskCacheKey = std::tuple<unsigned long, SPMask const *, std::array<double, 6>>;
 
 enum PaintLayer : std::uint_least8_t
@@ -76,16 +77,33 @@ enum PaintLayer : std::uint_least8_t
     PAINT_MARKERS
 };
 
+/// PROOF: where an object's gradients and patterns go.
+struct PaintFrame
+{
+    Geom::OptRect box;   ///< The object's geometric bounds, which they are fitted to.
+    Geom::OptRect cover; ///< All that is painted, its strokes too, which a repeating gradient must fill.
+    /// From the object's coordinates to those of the content stream it is painted in, not counting the
+    /// form's own matrix. A PDF pattern doesn't follow the `cm`s before it.
+    Geom::Affine to_stream;
+};
+
 CapyPDF_Blend_Mode get_blendmode(SPBlendMode mode);
 CapyPDF_Line_Cap get_linecap(SPStrokeCapType mode);
 CapyPDF_Line_Join get_linejoin(SPStrokeJoinType mode);
 
 std::string get_id(SPObject const *obj);
 Geom::OptRect form_bounds(SPItem const *item);
+/// The paint of a fill or stroke, which a marker or a clone can take from what it is drawn for.
+SPIPaint const &layer_paint(SPStyle const &style, bool stroke, SPStyle const *context_style);
 bool style_has_gradient_transparency(SPStyle const *style);
 bool style_needs_group(SPStyle const *style);
 bool gradient_has_transparency(SPPaintServer const *paint);
-std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *context_style);
+/// `markers` says whether there are any. They are drawn on a line without paint too.
+std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *context_style, bool markers = false);
+/// Whether a solid line has to be asked for: it would get the dashes of something the style's object is in.
+bool inherits_dashes(SPStyle const *style);
+/// One dash with no gap after it, a solid line. CapyPDF has no way to take the dashes away.
+inline constexpr std::array solid_line{10000.0, 0.0};
 
 /// PROOF: the placed pages couldn't be put into the PDF; it lacks them (placed-pages.h).
 struct PlacedPagesFailed : std::runtime_error
@@ -159,23 +177,20 @@ public:
 
     std::optional<CapyPDF_TransparencyGroupId> add_group(ItemContext &context);
     std::optional<CapyPDF_TransparencyGroupId>
-    item_to_transparency_group(SPItem const *item, SPStyle const *context_style = nullptr, bool is_soft_mask = false);
+    item_to_transparency_group(SPItem const *item, SPStyle const *context_style = nullptr);
     std::optional<CapyPDF_TransparencyGroupId> mask_to_transparency_group(SPItem const &masked);
-    std::optional<CapyPDF_TransparencyGroupId> style_to_transparency_mask(SPStyle const *style,
-                                                                          SPStyle const *context_style);
 
     std::optional<CapyPDF_GraphicsStateId> get_group_graphics_state(SPStyle const *style,
                                                                     std::optional<CapyPDF_TransparencyGroupId> sm);
-    std::optional<CapyPDF_GraphicsStateId> get_shape_graphics_state(SPStyle const *style);
     std::optional<std::pair<std::string, CapyPDF_FontId>> get_font(std::shared_ptr<FontInstance> font);
 
     std::optional<capypdf::Color> get_paint(SPIPaint const &paint, SPStyle const *context_style,
-                                            std::optional<double> opacity, Geom::OptRect const &bbox = {});
+                                            std::optional<double> opacity, PaintFrame const &frame = {});
     capypdf::Color get_color(Colors::Color const &color, std::optional<double> opacity);
     capypdf::Color get_shading_color(Colors::Color const &color, std::optional<double> opacity);
 
     std::optional<CapyPDF_PatternId> get_pattern(SPPaintServer const *paint, std::optional<double> opacity,
-                                               Geom::OptRect const &bbox = {});
+                                                 PaintFrame const &frame = {});
 
     std::optional<CapyPDF_ImageId> get_image(std::string const &filename, capypdf::ImagePdfProperties &props);
     /// PROOF: the picture in `data` as a PDF image when CapyPDF's own reader would get it wrong
@@ -190,13 +205,14 @@ public:
     std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> placed_page(std::string const &filename, int index = 1);
 private:
     std::optional<CapyPDF_PatternId> get_linear_pattern(SPLinearGradient const *linear, std::optional<double> opacity,
-                                                      Geom::OptRect const &bbox);
+                                                        PaintFrame const &frame);
     std::optional<CapyPDF_PatternId> get_radial_pattern(SPRadialGradient const *radial, std::optional<double> opacity,
-                                                      Geom::OptRect const &bbox);
+                                                        PaintFrame const &frame);
     std::optional<CapyPDF_PatternId> get_mesh_pattern(SPMeshGradient const *mesh, std::optional<double> opacity,
-                                                   Geom::OptRect const &bbox);
+                                                      PaintFrame const &frame);
     std::optional<CapyPDF_PatternId> get_tiling_pattern(SPPattern const *pat, SPPattern const *root,
-                                                        Geom::OptRect const &bbox);
+                                                        PaintFrame const &frame);
+    std::optional<CapyPDF_PatternId> get_hatch_pattern(SPHatch const *hatch, PaintFrame const &frame);
     std::optional<CapyPDF_FunctionId> get_gradient_function(SPGradientVector const &vector,
                                                             std::optional<double> opacity,
                                                             CapyPDF_Device_Colorspace *space, SPDocument *document,
@@ -254,6 +270,7 @@ private:
     std::optional<CapyPDF_LabColorSpaceId> _lab;
     std::optional<CapyPDF_SeparationId> _registration_ink;
     std::optional<CapyPDF_SeparationId> _registration_rgb_ink; ///< An RGB document's Registration.
+    std::optional<CapyPDF_PatternId> _empty_pattern; ///< Paints nothing.
     /// PROOF: each spot ink's plate by its name, with the definition it was made for; nothing for an
     /// ink that has none (spot_plate).
     std::map<std::string, std::pair<std::string, std::optional<CapyPDF_SeparationId>>> _plates;

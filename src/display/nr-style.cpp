@@ -93,22 +93,9 @@ NRStyleData::NRStyleData()
     , fill_rule(CAIRO_FILL_RULE_EVEN_ODD)
     , line_cap(CAIRO_LINE_CAP_BUTT)
     , line_join(CAIRO_LINE_JOIN_MITER)
-    , text_decoration_line(TEXT_DECORATION_LINE_CLEAR)
-    , text_decoration_style(TEXT_DECORATION_STYLE_CLEAR)
     , text_decoration_fill()
     , text_decoration_stroke()
     , text_decoration_stroke_width(0.0)
-    , phase_length(0.0)
-    , tspan_line_start(false)
-    , tspan_line_end(false)
-    , tspan_width(0)
-    , ascender(0)
-    , descender(0)
-    , underline_thickness(0)
-    , underline_position(0)
-    , line_through_thickness(0)
-    , line_through_position(0)
-    , font_size(0)
 {
     paint_order_layer[0] = PAINT_ORDER_NORMAL;
 }
@@ -224,21 +211,6 @@ NRStyleData::NRStyleData(SPStyle const *style, SPStyle const *context_style)
         }
     }
 
-    text_decoration_line = TEXT_DECORATION_LINE_CLEAR;
-    if (style->text_decoration_line.inherit     ) { text_decoration_line |= TEXT_DECORATION_LINE_INHERIT;                                }
-    if (style->text_decoration_line.underline   ) { text_decoration_line |= TEXT_DECORATION_LINE_UNDERLINE   + TEXT_DECORATION_LINE_SET; }
-    if (style->text_decoration_line.overline    ) { text_decoration_line |= TEXT_DECORATION_LINE_OVERLINE    + TEXT_DECORATION_LINE_SET; }
-    if (style->text_decoration_line.line_through) { text_decoration_line |= TEXT_DECORATION_LINE_LINETHROUGH + TEXT_DECORATION_LINE_SET; }
-    if (style->text_decoration_line.blink       ) { text_decoration_line |= TEXT_DECORATION_LINE_BLINK       + TEXT_DECORATION_LINE_SET; }
-
-    text_decoration_style = TEXT_DECORATION_STYLE_CLEAR;
-    if (style->text_decoration_style.inherit ) { text_decoration_style |= TEXT_DECORATION_STYLE_INHERIT;                              }
-    if (style->text_decoration_style.solid   ) { text_decoration_style |= TEXT_DECORATION_STYLE_SOLID    + TEXT_DECORATION_STYLE_SET; }
-    if (style->text_decoration_style.isdouble) { text_decoration_style |= TEXT_DECORATION_STYLE_ISDOUBLE + TEXT_DECORATION_STYLE_SET; }
-    if (style->text_decoration_style.dotted  ) { text_decoration_style |= TEXT_DECORATION_STYLE_DOTTED   + TEXT_DECORATION_STYLE_SET; }
-    if (style->text_decoration_style.dashed  ) { text_decoration_style |= TEXT_DECORATION_STYLE_DASHED   + TEXT_DECORATION_STYLE_SET; }
-    if (style->text_decoration_style.wavy    ) { text_decoration_style |= TEXT_DECORATION_STYLE_WAVY     + TEXT_DECORATION_STYLE_SET; }
-
     /* FIXME
        The meaning of text-decoration-color in CSS3 for SVG is ambiguous (2014-05-06).  Set
        it for fill, for stroke, for both?  Both would seem like the obvious choice but what happens
@@ -258,6 +230,7 @@ NRStyleData::NRStyleData(SPStyle const *style, SPStyle const *context_style)
     // decoration to the fill and stroke values of that ancestor.
     auto style_td = style;
     if (style->text_decoration.style_td) style_td = style->text_decoration.style_td;
+    text_decoration_fill.opacity = style_td->fill_opacity.as_double();
     text_decoration_stroke.opacity = style_td->stroke_opacity.as_double();
     text_decoration_stroke_width = style_td->stroke_width.as_double();
 
@@ -293,20 +266,6 @@ NRStyleData::NRStyleData(SPStyle const *style, SPStyle const *context_style)
     } else {
         // Pick color/pattern from text
         text_decoration_stroke.set(&style_td->stroke);
-    }
-
-    if (text_decoration_line != TEXT_DECORATION_LINE_CLEAR) {
-        phase_length           = style->text_decoration_data.phase_length;
-        tspan_line_start       = style->text_decoration_data.tspan_line_start;
-        tspan_line_end         = style->text_decoration_data.tspan_line_end;
-        tspan_width            = style->text_decoration_data.tspan_width;
-        ascender               = style->text_decoration_data.ascender;
-        descender              = style->text_decoration_data.descender;
-        underline_thickness    = style->text_decoration_data.underline_thickness;
-        underline_position     = style->text_decoration_data.underline_position;
-        line_through_thickness = style->text_decoration_data.line_through_thickness;
-        line_through_position  = style->text_decoration_data.line_through_position;
-        font_size              = style->font_size;
     }
 
     text_direction = style->direction.as_enum();

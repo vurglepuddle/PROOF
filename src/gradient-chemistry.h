@@ -63,6 +63,12 @@ void sp_object_ensure_fill_gradient_normalized (SPObject *object);
 void sp_object_ensure_stroke_gradient_normalized (SPObject *object);
 
 SPGradient *sp_gradient_convert_to_userspace (SPGradient *gr, SPItem *item, const char *property);
+
+/**
+ * PROOF: The gradient as it lies on the item, in the item's coordinates, for the item or a part of it.
+ * A copy when something else is painted with it too. The caller sets it on what it paints.
+ */
+SPGradient *sp_gradient_in_userspace(SPGradient *gr, SPItem *item);
 SPGradient *sp_gradient_reset_to_userspace (SPGradient *gr, SPItem *item);
 
 SPGradient *sp_gradient_get_forked_vector_if_necessary(SPGradient *gradient, bool force_vector = false);
