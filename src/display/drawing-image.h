@@ -27,6 +27,10 @@ class DrawingImage
     : public DrawingItem
 {
 public:
+    // SPItem::invoke_show flag, separate from SP_ITEM_SHOW_DISPLAY and SP_ITEM_REFERENCE_FLAGS.
+    // Poppler draws DeviceGray numerically when comparing two views of an Illustrator page.
+    static constexpr unsigned SHOW_PDF_DEVICE_GRAY = 1u << 2;
+
     DrawingImage(Drawing &drawing);
     int tag() const override { return tag_of<decltype(*this)>; }
 

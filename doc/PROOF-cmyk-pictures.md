@@ -30,6 +30,11 @@ unbound preview pixels and grey TIFFs carrying their own ICC profile are
 outside this conversion. A PDF import that already lost a grey profile
 cannot recover it from untagged samples.
 
+On native Illustrator opening, the temporary view used to compare against
+Poppler renders grey pictures as PDF DeviceGray. This keeps both sides of
+the page check in the same space. The working canvas and PNG export use
+the black-ink preview. The lightness and colour limits are unchanged.
+
 The PDF writer also reads opaque grey TIFFs using the standard defaults
 for SamplesPerPixel and PlanarConfiguration. A file can omit both tags.
 The CLI checks in `ai-legacy-representative-smoke.py` compare the canvas
