@@ -8,6 +8,7 @@
 #include <glibmm/ustring.h>
 #include <iomanip>
 #include <set>
+#include <utility>
 
 #include "sp-marker.h"
 #include "sp-flowtext.h"
@@ -96,6 +97,56 @@ bool shows_even_stroke(SPObject const &object)
     return visible(visible, object);
 }
 
+static thread_local SPItem const *mask_owner = nullptr;
+
+MaskOwner::MaskOwner(SPItem const &owner)
+    : _before(mask_owner)
+{
+    mask_owner = &owner;
+}
+
+MaskOwner::~MaskOwner()
+{
+    mask_owner = _before;
+}
+
+// From the top of what "part" is in to the page: only a mask adds something.
+static Geom::Affine around(SPObject const *part)
+{
+    Geom::Affine m;
+    auto top = part;
+    for (int depth = 0; depth < 20; ++depth) { // Masks can hold each other.
+        while (is<SPItem>(top)) top = top->parent;
+        auto mask = cast<SPMask>(top);
+        if (!mask) break;
+        auto owner = mask_owner && mask_owner->getMaskObject() == mask ? mask_owner : nullptr;
+        if (!owner) {
+            for (auto user : mask->hrefList) {
+                auto other = cast<SPItem>(user);
+                if (other && (!owner || (owner->cloned && !other->cloned))) owner = other;
+            }
+        }
+        if (!owner) break;
+        if (mask->mask_content_units()) {
+            if (auto box = owner->geometricBounds()) m *= Geom::Scale(box->dimensions()) * Geom::Translate(box->min());
+        }
+        m *= owner->i2doc_affine();
+        top = owner;
+    }
+    return m;
+}
+
+Geom::Affine to_page(SPItem const &item)
+{
+    return item.i2doc_affine() * around(&item);
+}
+
+Geom::Affine parent_to_page(SPItem const &item)
+{
+    auto parent = cast<SPItem>(item.parent);
+    return (parent ? parent->i2doc_affine() : Geom::identity()) * around(&item);
+}
+
 Geom::Affine pen_space(Geom::Affine const &m)
 {
     auto d = m.descrim();
@@ -113,7 +164,7 @@ Geom::Affine pen_space(Geom::Affine const &m)
 Geom::Affine pen_space(SPItem const &item)
 {
     if (!has_even_stroke(&item)) return Geom::identity();
-    auto const pen = pen_space(item.i2doc_affine());
+    auto const pen = pen_space(to_page(item));
     auto const scale = stroke_scale(&item);
     return scale == 1 ? pen : pen * Geom::Scale(1 / scale);
 }
@@ -135,6 +186,7 @@ namespace {
 struct Walker {
     StrokeVisitor const &visit;
     std::set<SPObject *> stack;
+    std::optional<Geom::Affine> tile; // The pattern we are in, to the page.
 
     void children(SPObject &parent, Geom::Affine const &world, SPItem *owner, bool resource)
     {
@@ -160,15 +212,20 @@ struct Walker {
             auto width = style->stroke_width.computed;
             // The singular values are half the sum and difference of the
             // lengths of the conformal and anti-conformal parts.
-            auto a = std::hypot(world[0] + world[3], world[1] - world[2]);
-            auto b = std::hypot(world[0] - world[3], world[1] + world[2]);
+            auto stretched = [&](Geom::Affine const &m, double width) {
+                auto a = std::hypot(m[0] + m[3], m[1] - m[2]);
+                auto b = std::hypot(m[0] - m[3], m[1] + m[2]);
+                visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource});
+            };
             if (style->vector_effect.stroke) {
                 visit(named, {width, width, resource});
             } else if (has_even_stroke(&item)) {
                 auto page_width = width * world.descrim() * stroke_scale(&item);
-                visit(named, {page_width, page_width, resource});
+                // It is even in its tile, and stretches with it.
+                if (tile && tile->descrim() > 0) stretched(*tile, page_width / tile->descrim());
+                else visit(named, {page_width, page_width, resource});
             } else {
-                visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource});
+                stretched(world, width);
             }
         }
         if (shape && shape->hasMarkers()) {
@@ -187,7 +244,9 @@ struct Walker {
             } else if (pattern->patternContentUnits() == SPPattern::UNITS_OBJECTBOUNDINGBOX) {
                 if (auto box = item.geometricBounds()) content = Geom::Scale(box->dimensions()) * content;
             }
+            auto const around = std::exchange(tile, content);
             if (auto root = pattern->rootPattern()) children(*root, content, &named, true);
+            tile = around;
             stack.erase(pattern);
         }
         if (auto mask = item.getMaskObject(); mask && stack.insert(mask).second) {
@@ -211,7 +270,7 @@ struct Walker {
 
 void measure_strokes(SPItem &root, StrokeVisitor const &visit)
 {
-    Walker{visit, {}}.walk(root, is<SPRoot>(&root) ? Geom::identity() : root.i2doc_affine(), nullptr, false);
+    Walker{visit, {}, {}}.walk(root, is<SPRoot>(&root) ? Geom::identity() : root.i2doc_affine(), nullptr, false);
 }
 
 std::optional<double> shown_stroke_width(SPItem &item)

@@ -260,6 +260,17 @@ static void item_to_paths_add_marker(SPItem *context, SPMarker const *marker, Ge
                                      Inkscape::XML::Node *g_repr, bool legacy)
 {
     auto doc = context->document;
+    // The marker is even on the page, so where its path stands in a stretched frame its own
+    // pens are uneven here.
+    bool const even = !legacy && Inkscape::uses_even_stroke(context->style);
+    std::vector<Inkscape::XML::Node *> pens;
+    auto even_out = [&](auto &&self, SPObject &part) -> void {
+        if ((is<SPShape>(&part) || is<SPText>(&part)) && !part.getAttribute(Inkscape::EVEN_STROKE)) {
+            part.setAttribute(Inkscape::EVEN_STROKE, "true");
+            pens.push_back(part.getRepr());
+        }
+        for (auto &child : part.children) self(self, child);
+    };
     for (auto &obj : marker->children) {
         if (auto item = cast<SPItem>(&obj)) {
             // NOTE: The SVG spec says that a <marker> cannot have a transform attribute, even if it's set, it should be ignored.
@@ -270,12 +281,21 @@ static void item_to_paths_add_marker(SPItem *context, SPMarker const *marker, Ge
             g_repr->appendChild(m_repr);
 
             if (auto m_item = cast<SPItem>(doc->getObjectByRepr(m_repr))) {
-                m_item->doWriteTransform(tr);
+                // It is this large already: "Scale stroke width" has no say here.
+                Geom::Affine const nomove;
+                m_item->doWriteTransform(tr, &nomove, false);
+                if (even) {
+                    even_out(even_out, *m_item);
+                }
                 if (!legacy) {
                     item_to_paths(m_item, legacy, context);
                 }
             }
         }
+    }
+    // What had no stroke is still there.
+    for (auto node : pens) {
+        if (node->parent()) node->removeAttribute(Inkscape::EVEN_STROKE);
     }
 }
 
@@ -453,6 +473,10 @@ item_to_paths(SPItem *item, bool legacy, SPItem *context)
 
     // Add the group to the parent, move to the saved position
     parent->addChildAtPos(g_repr, pos);
+    // Markers with an even pen need to know where they land.
+    if (shape->hasMarkers() && Inkscape::uses_even_stroke(style)) {
+        g_repr->setAttribute("transform", item->getRepr()->attribute("transform"));
+    }
 
     // PROOF: what overprinted as a stroke overprints as the fill it becomes.
     auto const flags = Inkscape::Ink::PaintResolver::instance_overprint(*item);

@@ -105,6 +105,15 @@ static void expand_round_pens(SPObject &object, ExportReport &report, bool latex
     for (auto child : object.childList(false)) expand_round_pens(*child, report, latex);
 }
 
+// What still has the instruction shows no stroke. Without PROOF it means nothing.
+static void drop_round_pens(SPObject &object)
+{
+    for (auto name : {EVEN_STROKE, STROKE_SCALE}) {
+        if (object.getAttribute(name)) object.removeAttribute(name);
+    }
+    for (auto child : object.childList(false)) drop_round_pens(*child);
+}
+
 bool Output::needs_picture_bytes() const
 {
     return mimetype && (std::strcmp(mimetype, "application/pdf") == 0 ||
@@ -343,6 +352,7 @@ Output::save(SPDocument *doc, gchar const *filename, bool detachbase, MissingLin
                 g_printerr("%s\n", export_report.summary(true).c_str());
                 throw save_failed();
             }
+            if (expand) drop_round_pens(*new_doc->getRoot());
             if (!export_report.findings.empty()) new_doc->ensureUpToDate();
         }
         run_processing_actions(new_doc.get());

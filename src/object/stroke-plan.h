@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 class SPItem;
+class SPMask;
 class SPUse;
 namespace Inkscape {
 namespace XML { class Node; }
@@ -82,9 +83,21 @@ private:
         bool even = false;
         bool use = false;
         double scale = 1; // Of a clone, afterwards.
+        int host = -1;     // The node of the object whose mask this is in.
+        bool still = false; // Art of a mask without a stroke of its own: it only moves along.
+    };
+    // The art of a mask, planned along with the object that shows through it.
+    struct Masking {
+        int host;
+        SPMask *mask;
+        bool own_units; // From parts of the object's box to the object's own space.
     };
     void plan(SPItem &, Geom::Affine target, Geom::Affine old_parent,
-              Geom::Affine new_parent, Geom::Affine preview_parent);
+              Geom::Affine new_parent, Geom::Affine preview_parent, int host = -1);
+    void plan_mask(int host);
+    bool planned(SPMask const &mask) const;
+    unsigned key_of(Node const &node, unsigned key) const;
+    void own_masks();
     bool keep_links(SPItem &, bool shown = false);
     void plan_clones();
     struct Shown;
@@ -98,6 +111,7 @@ private:
     Geom::Affine _target;
     Geom::Affine _delta;
     std::vector<Node> _nodes;
+    std::vector<Masking> _masks;
     bool _valid = true;
     bool _stretch = false;
     bool _reshape = false;

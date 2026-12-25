@@ -173,7 +173,7 @@ def main():
         for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
             env[key] = str(folder / key)
         (folder / 'preferences.xml').write_text(
-            f'<inkscape><group id="options"><group id="transform" stroke="{int("-on" in tag)}"/></group></inkscape>', encoding='utf-8')
+            f'<inkscape><group id="options"><group id="transform" stroke="{int(tag.endswith("-on"))}"/></group></inkscape>', encoding='utf-8')
         command = [args.inkscape, source, *(['--actions=' + ';'.join(actions)] if actions else []), *options]
         done = subprocess.run([str(c) for c in command], env=env, capture_output=True, text=True, errors='replace', timeout=120)
         assert done.returncode == 0, (tag, done.returncode, done.stderr[-800:])
@@ -209,21 +209,22 @@ def main():
         source.write_text(page.format(body), encoding='utf-8')
         truth.write_text(page.format(judge(leaf, frames, on)), encoding='utf-8')
         white = 'export-area-page;export-background:white'.split(';')
-        proof(tag + '-hand', truth, save(f'{tag}-hand.png', *white))
         actions = []
         for name, matrix in edits:
             actions += [f'select-by-id:{name}', f'object-set-attribute:transform,{attr(matrix)}', 'select-clear']
         actions += save(f'{tag}.png', *white)
         actions += save(f'{tag}-edited.svg') + save(f'{tag}-plain.svg', 'export-plain-svg')
         proof(tag, source, actions)
-        # Its own process: what it saved must be enough to draw it again.
-        edited = out / f'{tag}-edited.svg'
-        proof(tag + '-again', edited, save(f'{tag}-reopened.png', *white) + [
-            'select-by-element:use', 'object-unlink-clones', 'select-clear'] +
-            save(f'{tag}-unlinked.png', *white) + save(f'{tag}-unlinked.svg'))
-        pdf, ai = out / f'{tag}.pdf', out / f'{tag}.ai'
-        proof(tag, edited, (), f'--export-filename={pdf}', '--export-extension=org.inkscape.output.pdf.capypdf')
+        edited, pdf, ai = out / f'{tag}-edited.svg', out / f'{tag}.pdf', out / f'{tag}.ai'
         proof(tag, edited, (), f'--export-filename={ai}', '--export-extension=org.inkscape.output.ai.native')
+        assert ai.exists(), (tag, 'no .ai file')
+        # Another start, one for all that is left, as each takes seconds: what the first one saved
+        # must be enough to draw it again.
+        actions = save(f'{tag}-reopened.png', *white) + save(pdf.name) + [
+            'select-by-element:use', 'object-unlink-clones', 'select-clear'] + save(f'{tag}-unlinked.png', *white) + save(f'{tag}-unlinked.svg')
+        for file, picture in ((truth, 'hand'), (out / f'{tag}-plain.svg', 'plain-drawn'), (ai, 'ai')):
+            actions += ['file-close', f'file-open:{file.as_posix()}'] + save(f'{tag}-{picture}.png', *white)
+        log = proof(tag, edited, actions)
         want = pixels(out / f'{tag}-hand.png')
         assert (want.min(-1) < 200).sum() > 300, (tag, 'the hand drawing is blank')
         found = {'canvas': apart(pixels(out / f'{tag}.png'), want), 'reopened': apart(pixels(out / f'{tag}-reopened.png'), want),
@@ -244,10 +245,7 @@ def main():
                     tool(args.rsvg, '-b', 'white', '-o', f'{file}.png', file)
             if leaf != 'type':
                 found['plain'] = apart(pixels(f'{plain}.png'), pixels(f'{truth}.png'))
-        proof(tag + '-plain', plain, save(f'{tag}-plain-drawn.png', *white))
         found['plain here'] = apart(pixels(out / f'{tag}-plain-drawn.png'), want)
-        assert ai.exists(), (tag, 'no .ai file')
-        log = proof(tag + '-ai', ai, save(f'{tag}-ai.png', *white))
         assert 'opens from its PDF page' not in log, (tag, log[-300:])
         found['ai'] = apart(pixels(out / f'{tag}-ai.png'), want)
         return tag, found

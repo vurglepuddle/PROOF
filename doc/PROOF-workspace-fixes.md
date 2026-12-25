@@ -184,8 +184,8 @@ the even stroke in the working SVG. See [type and PDF](PROOF-type.md).
 **Scale stroke width** off keeps the page width. On, the pen scales by the
 square root of the change in area. The Stroke panel shows the page width,
 or **Mixed** for different widths. **Uneven** gives the widest and narrowest
-measurements when the pen still stretches. Look for that inside markers and
-patterns, and in older artwork. PDF export also names uneven strokes. Opening,
+measurements when the pen still stretches. Look for that inside patterns and
+in older artwork. PDF export also names uneven strokes. Opening,
 moving or turning old artwork leaves its pen alone. Hairlines and non-scaling
 strokes keep their own rules.
 
@@ -224,6 +224,30 @@ clone that needs it becomes a separate object in that copy and the export report
 names it. An `.ai` file holds clones as copies, as before, now with even strokes.
 `testfiles/cli_tests/clone-pen-smoke.py` compares all of this with drawings
 worked out by hand; `test_transform-stroke` covers dragging, undo and typed widths.
+
+### Masks, arrowheads and patterns
+
+A mask can hold strokes: a ring that shows a picture, say. Stretch the picture and the ring
+stays even, at its own width or scaled with **Scale stroke width**, like any other stroke. Its points
+move with the picture. That goes for groups, type, clones and pictures with a mask, for type and
+clones inside the mask, and for a mask in a mask. If another object shows the same mask, the stretched one
+gets a copy, so the other stays as it was. A mask without strokes, a gradient for example, is handled as
+before. An `.ai` file could not be saved after such a stretch; now it can.
+
+One case is still uneven: a mask on the *original* of a clone, where only the clone is stretched. The Stroke
+panel and the export report say so.
+
+Arrowheads and other markers were even already. Two routes drew them wrong: plain SVG after a stretch that
+stays on the object, and Outline Stroke with **Scale stroke width** off, which made their outlines too thin.
+
+Lines inside a **pattern** stretch along with the pattern. Illustrator 29.2.1 does the same (measured
+2026-12-25: a 4 pt line became 12 by 4 pt), also inside its symbols. The Stroke panel shows **Uneven**. An
+`.ai` file now keeps a tile that has an even stroke in it; Illustrator draws it as PROOF does.
+
+A symbol or marker that stands outside `<defs>`, as other programs can write it, was printed at the corner of
+the page in PDF, and drawn in `.ai`. Only what uses it shows it now.
+
+`testfiles/cli_tests/resource-pen-smoke.py` compares all of this with drawings worked out by hand.
 
 ## Shift moves along 45 degrees too (2026-12-24)
 

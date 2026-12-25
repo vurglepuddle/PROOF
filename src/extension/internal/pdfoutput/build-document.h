@@ -67,7 +67,7 @@ class ShapeContext;
 class ItemContext;
 
 using ItemCacheKey = std::tuple<unsigned long, SPItem const *, SPStyle const *>;
-using MaskCacheKey = std::tuple<unsigned long, SPMask const *, std::array<double, 6>>;
+using MaskCacheKey = std::tuple<unsigned long, SPMask const *, std::array<double, 10>>;
 
 enum PaintLayer : std::uint_least8_t
 {

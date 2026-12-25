@@ -278,6 +278,8 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
     // Render children in the group
     for (auto &obj : group->children) {
         if (auto child_item = cast<SPItem>(&obj)) {
+            // Only what uses them shows these, also where they stand outside <defs>.
+            if (is<SPMarker>(child_item) || (is<SPSymbol>(child_item) && !child_item->cloned)) continue;
             export_item(child_item, [&] {
                 // If the item needs to be rasterized, that process will handle masking for us, no need to do it ourselves
                 bool const masked = child_item->getMaskObject() && !should_rasterize(*child_item);

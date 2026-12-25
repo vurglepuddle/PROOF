@@ -135,11 +135,52 @@ bool shape_only(SPUse const &use)
     return false;
 }
 
+// Whether anything in here has a stroke. A mask in here counts too.
+bool has_stroke(SPObject const &object, std::unordered_set<SPObject const *> &masks)
+{
+    if (auto item = cast<SPItem>(&object)) {
+        auto s = item->style;
+        if (!is<SPGroup>(item) && !is<SPUse>(item) && s && !s->stroke.isNone() && s->stroke_width.computed > 0) return true;
+        auto mask = item->getMaskObject(); // Masks can hold each other.
+        if (mask && masks.insert(mask).second && has_stroke(*mask, masks)) return true;
+    }
+    return std::ranges::any_of(object.children, [&](auto const &child) { return has_stroke(child, masks); });
+}
+
+bool has_stroke(SPObject const &object)
+{
+    std::unordered_set<SPObject const *> masks;
+    return has_stroke(object, masks);
+}
+
+bool has_masked_stroke(SPItem const &item)
+{
+    auto mask = item.getMaskObject();
+    return mask && has_stroke(*mask);
+}
+
+// Whether a part of this has a mask with strokes. Then its parts are planned one by one.
+bool has_masked_part(SPItem const &item)
+{
+    if (is<SPUse>(&item)) return false;
+    return std::ranges::any_of(item.children, [](auto const &child) {
+        auto part = cast<SPItem>(&child);
+        return part && (has_masked_stroke(*part) || has_masked_part(*part));
+    });
+}
+
+// Whether something else is made from a part of this.
+bool has_links(SPObject const &object)
+{
+    if (is<SPItem>(&object) && object.hrefcount) return true;
+    return !is<SPUse>(&object) && std::ranges::any_of(object.children, [](auto const &child) { return has_links(child); });
+}
+
 // Whether everything a clone shows has an even pen without an instruction.
 // Leaves without a stroke count: they can get one later.
 bool shows_even(SPItem &item)
 {
-    if (is<SPShape>(&item) || type(item)) return shows_even(item.i2doc_affine());
+    if (is<SPShape>(&item) || type(item)) return shows_even(to_page(item));
     for (auto &child : item.children) {
         if (auto part = cast<SPItem>(&child); part && !shows_even(*part)) return false;
     }
@@ -305,8 +346,7 @@ StrokePlan::StrokePlan(SPItem &root, Geom::Affine target, TransformReason why)
     : _root(root), _target(target)
 {
     auto before = sp_item_transform_repr(&root);
-    auto parent = cast<SPItem>(root.parent);
-    auto world = parent ? parent->i2doc_affine() : Geom::identity();
+    auto world = parent_to_page(root);
     if (!regular(before) || !regular(target) || !regular(world)) {
         _valid = false;
         return;
@@ -322,8 +362,9 @@ StrokePlan::StrokePlan(SPItem &root, Geom::Affine target, TransformReason why)
     _preserve = prefs->getBool("/options/preservetransform/value", false);
     // Ordinary edits still go through the old optimizer, including text
     // positions and font sizes. A retained pen needs its frame preserved.
+    bool const masked = _stretch && (has_masked_stroke(root) || has_masked_part(root));
     if (clone ? (!_stretch && !flagged) || shape_only(*clone)
-              : !_reshape && !flagged && (_preserve || root.unoptimized() || root.style->getFilter() ||
+              : !masked && !_reshape && !flagged && (_preserve || root.unoptimized() || root.style->getFilter() ||
                                           (!basic(root) && !is<SPGroup>(&root)))) return;
     // The ordinary optimizer is fine for an unstroked shape with a unit
     // frame. For a pen, even embedding an old uniform scale on a move
@@ -331,7 +372,7 @@ StrokePlan::StrokePlan(SPItem &root, Geom::Affine target, TransformReason why)
     if (!_stretch && root.style->stroke.isNone() && !clone && !is<SPGroup>(&root) && !type(root) &&
         similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10 &&
         why != TransformReason::ReplaceMatrix) return;
-    if (!is<SPShape>(&root) && !type(root) && !is<SPGroup>(&root) && !clone) return;
+    if (!is<SPShape>(&root) && !type(root) && !is<SPGroup>(&root) && !clone && !masked) return;
     _rigid = !_stretch && !_preserve && why != TransformReason::ReplaceMatrix && basic(root) &&
              !root.unoptimized() && !root.style->getFilter() &&
              similarity(before * world) && similarity(world) && std::abs(before.descrim() - 1) <= 1e-10;
@@ -411,10 +452,53 @@ void StrokePlan::plan_clones()
             if (!same_scale(by, 1)) _clones.emplace_back(use, clone_stroke_scale(*use) / by);
         }
     });
+    for (auto &node : _nodes) {
+        auto use = node.host < 0 || node.still ? nullptr : cast<SPUse>(node.item);
+        if (!use) continue;
+        auto const by = regular(node.before) && regular(node.after) ? _factor * node.before.descrim() / node.after.descrim() : 1.;
+        auto const old = clone_stroke_scale(*use);
+        node.scale = same_scale(by, 1) ? old : old * by;
+        node.preview.expansion = node.preview.width_expansion = node.preview.dash_expansion =
+            node.preview.offset_expansion = node.scale / old;
+    }
+}
+
+bool StrokePlan::planned(SPMask const &mask) const
+{
+    return std::ranges::any_of(_masks, [&](auto const &m) { return m.mask == &mask; });
+}
+
+/**
+ * A mask is shown in the frame of its object, so its strokes stretch along with it. Give what it
+ * holds the same care as the object's own parts. Its other art goes where it always went.
+ */
+void StrokePlan::plan_mask(int host)
+{
+    auto const &node = _nodes[host];
+    auto &item = *node.item;
+    auto mask = item.getMaskObject();
+    if (!_stretch || !mask || !regular(node.before) || !regular(node.after) || !regular(node.live) || !has_stroke(*mask)) return;
+    for (int i = host; i >= 0; i = _nodes[i].host) { // A mask can come back in itself.
+        if (std::ranges::any_of(_masks, [&](auto const &m) { return m.mask == mask && m.host == _nodes[i].host; })) return;
+    }
+    auto fit = Geom::identity();
+    if (mask->mask_content_units()) {
+        auto box = item.geometricBounds();
+        if (!box) return;
+        fit = Geom::Scale(box->dimensions()) * Geom::Translate(box->min());
+        if (!regular(fit)) return;
+    }
+    // What went into the points of the object goes into its mask.
+    auto const move = node.bake ? fit * node.target * node.remaining.inverse() : Geom::identity();
+    _masks.push_back({host, mask, node.bake && mask->mask_content_units()});
+    auto const before = fit * node.before, after = node.bake ? node.after : fit * node.after, live = fit * node.live;
+    for (auto &child : mask->children) {
+        if (auto part = cast<SPItem>(&child)) plan(*part, part->transform * move, before, after, live, host);
+    }
 }
 
 void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent,
-                      Geom::Affine new_parent, Geom::Affine preview_parent)
+                      Geom::Affine new_parent, Geom::Affine preview_parent, int host)
 {
     // Whatever other objects are made from keeps its points and its frame.
     // Its own strokes are evened out like any others.
@@ -427,13 +511,23 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
     node.item = &item;
     node.target = target;
     node.remaining = target;
+    node.host = host;
+    node.still = host >= 0 && ((!is<SPShape>(&item) && !type(item) && !is<SPGroup>(&item) && !is<SPUse>(&item)) ||
+                               !has_stroke(item) || has_links(item));
+    if (node.still) {
+        node.before = before;
+        node.after = target * new_parent;
+        node.live = during;
+        _nodes.push_back(std::move(node));
+        return;
+    }
     bool stretch = _stretch && regular(before) && regular(target);
     bool eligible = stretch && !_preserve && !item.unoptimized() && !style->getFilter();
     bool const keeps = _frames.contains(&item);
     std::string_view const name = item.getRepr()->name();
+    bool const parts = _reshape || keeps || (is<SPGroup>(&item) && has_masked_part(item));
     node.group = is<SPGroup>(&item) && stretch &&
-                 ((name == "svg:g" && (eligible || _reshape || keeps)) ||
-                  ((name == "svg:a" || name == "svg:switch") && (_reshape || keeps)));
+                 ((name == "svg:g" && (eligible || parts)) || ((name == "svg:a" || name == "svg:switch") && parts));
     node.use = is<SPUse>(&item);
     bool push = false;
     if (node.use) {
@@ -512,14 +606,16 @@ void StrokePlan::plan(SPItem &item, Geom::Affine target, Geom::Affine old_parent
     for (auto const &v : style->stroke_dasharray.values) node.dashes.push_back(v.computed * expansion);
     bool recurse = node.group;
     auto pushed = push ? target : Geom::identity();
+    int const index = _nodes.size();
     _nodes.push_back(std::move(node));
     if (recurse) {
         for (auto &child : item.children) {
             if (auto part = cast<SPItem>(&child)) {
-                plan(*part, part->transform * pushed, before, after, during);
+                plan(*part, part->transform * pushed, before, after, during, host);
             }
         }
     }
+    plan_mask(index);
 }
 
 void preview_fixed_paints(SPItem &item, unsigned key, bool gradient, bool pattern, Geom::Affine const &parent_delta,
@@ -551,14 +647,18 @@ void StrokePlan::preview(unsigned key) const
         auto const own = use.child->transform * xy;
         preview_clone(use, scale, own * after, own * live, xy * live, 1, key);
     };
+    auto const page_key = key;
     for (auto const &node : _nodes) {
-        if (!_stretch || node.group) continue;
+        if (!_stretch || node.group || node.still) continue;
+        key = key_of(node, page_key);
+        if (!key) continue;
         if (auto use = cast<SPUse>(node.item)) {
             inside(*use, node.scale, node.after, node.live);
         } else {
             node.item->setTransformPreview(key, node.preview);
         }
     }
+    key = page_key;
     // Clones in a group whose parts weren't planned one by one.
     for (auto [use, scale] : _clones) {
         if (!_root.isAncestorOf(use)) continue;
@@ -576,6 +676,16 @@ void StrokePlan::preview(unsigned key) const
     bool gradients = !prefs->getBool("/options/transform/gradient", true);
     bool patterns = !prefs->getBool("/options/transform/pattern", true);
     if (gradients || patterns) preview_fixed_paints(_root, key, gradients, patterns, {}, &_fixed);
+}
+
+// A mask is drawn once for every drawing of its object, under a key of that drawing's own.
+unsigned StrokePlan::key_of(Node const &node, unsigned key) const
+{
+    if (node.host < 0) return key;
+    auto const &host = _nodes[node.host];
+    auto const above = key_of(host, key);
+    auto view = above ? host.item->get_arenaitem(above) : nullptr;
+    return view && view->key() ? view->key() + ITEM_KEY_MASK : 0;
 }
 
 struct StrokePlan::Shown {
@@ -862,6 +972,47 @@ void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool das
     fit_clone_widths(clones, true);
 }
 
+// Give every object the mask planned for it, if others show the same one.
+void StrokePlan::own_masks()
+{
+    for (auto &masking : _masks) {
+        auto &host = *_nodes[masking.host].item;
+        auto mask = host.getMaskObject();
+        if (!mask) continue;
+        bool const shared = std::ranges::any_of(mask->hrefList, [&](auto user) { return user != &host && !user->cloned; });
+        if (shared) {
+            auto original = mask->getRepr();
+            auto copy = original->duplicate(original->document());
+            copy->setAttribute("id", nullptr);
+            original->parent()->appendChild(copy);
+            auto own = cast<SPMask>(host.document->getObjectByRepr(copy));
+            GC::release(copy);
+            if (!own) continue;
+            std::unordered_map<SPItem *, SPItem *> copies;
+            auto pair = [&](auto &&self, SPObject &from, SPObject &to) -> void {
+                auto b = to.children.begin();
+                for (auto a = from.children.begin(); a != from.children.end() && b != to.children.end(); ++a, ++b) {
+                    if (auto part = cast<SPItem>(&*a)) copies[part] = cast<SPItem>(&*b);
+                    if (!is<SPUse>(&*a)) self(self, *a, *b);
+                }
+            };
+            pair(pair, *mask, *own);
+            auto turn_to = [&](SPItem *&item) {
+                if (auto found = copies.find(item); found != copies.end() && found->second) item = found->second;
+            };
+            for (auto &node : _nodes) {
+                if (node.host != masking.host) continue;
+                turn_to(node.item);
+                for (auto &pen : node.spans) turn_to(pen.item);
+            }
+            sp_style_set_property_url(&host, "mask", own, false);
+            mask = own;
+        }
+        masking.mask = mask;
+        if (masking.own_units) mask->setAttribute("maskContentUnits", "userSpaceOnUse");
+    }
+}
+
 SPItem *StrokePlan::commit(ObjectSet *selection)
 {
     if (!_valid) {
@@ -891,8 +1042,15 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
         return &_root;
     }
     prepare_transform_paints(_root, _delta, &_fixed);
+    own_masks();
     for (auto &node : _nodes) {
         auto item = node.item;
+        if (node.still) {
+            if (node.remaining != item->transform) {
+                item->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(node.remaining));
+            }
+            continue;
+        }
         if (node.use) {
             if (item == &_root || node.remaining != item->transform) {
                 if (node.remaining.isIdentity(1e-5 * node.remaining.descrim())) node.remaining = Geom::identity();
@@ -931,7 +1089,7 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
             auto clip = item->getClipObject();
             auto mask = item->getMaskObject();
             move_resource(*item, clip, true, clip && clip->clippath_units(), baked);
-            move_resource(*item, mask, false, mask && mask->mask_content_units(), baked);
+            if (mask && !planned(*mask)) move_resource(*item, mask, false, mask->mask_content_units(), baked);
             if ((clip || mask) && is<SPPath>(item)) {
                 // The legacy optimizer refuses a clip or mask unconditionally.
                 // We moved its coordinate system above, so bake the very same
