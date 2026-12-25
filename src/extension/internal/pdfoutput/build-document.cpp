@@ -190,13 +190,17 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     // Note: This would normally run through item_to_transparency_group, but SPMask isn't an SPItem
 
     // Items are cached so they can be reused
+    // An even pen in it depends on the whole frame of the object that shows it.
+    auto const pen = pen_space(to_page(masked));
     auto cache_key = std::make_tuple(mask->document->serial(), mask,
-        std::array{transform[0], transform[1], transform[2], transform[3], transform[4], transform[5]});
+        std::array{transform[0], transform[1], transform[2], transform[3], transform[4], transform[5],
+                   pen[0], pen[1], pen[2], pen[3]});
 
     if (auto const it = _mask_cache.find(cache_key); it != _mask_cache.end()) {
         return it->second;
     }
 
+    MaskOwner const owner(masked);
     auto bbox = mask->visualBounds(transform);
     if (bbox) include_text_joins(bbox, *mask, transform);
     if (!bbox) {

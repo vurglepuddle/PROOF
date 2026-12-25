@@ -1664,6 +1664,19 @@ void preview_markers(SPItem &item, unsigned key, std::optional<Inkscape::StrokeT
 {
     if (!stroke) {
         if (auto shape = cast<Inkscape::DrawingShape>(item.get_arenaitem(key))) shape->setPaintPreview();
+        // The art of a mask has a preview of its own (StrokePlan).
+        auto mask = item.getMaskObject();
+        auto view = mask ? item.get_arenaitem(key) : nullptr;
+        if (view && view->key()) {
+            auto const mask_key = view->key() + ITEM_KEY_MASK;
+            for (auto &object : mask->children) {
+                auto part = cast<SPItem>(&object);
+                auto drawn = part ? part->get_arenaitem(mask_key) : nullptr;
+                if (!drawn) continue;
+                drawn->setStrokeTransform(std::nullopt);
+                preview_markers(*part, mask_key, std::nullopt);
+            }
+        }
     }
     if (auto shape = cast<SPShape>(&item); shape && shape->hasMarkers()) {
         shape->setMarkerTransformPreview(key, stroke);

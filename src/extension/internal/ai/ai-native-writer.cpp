@@ -50,6 +50,7 @@
 #include "object/sp-gradient.h"
 #include "object/sp-image.h"
 #include "object/sp-item-group.h"
+#include "object/sp-marker.h"
 #include "object/sp-mask.h"
 #include "object/sp-mesh-gradient.h"
 #include "object/sp-page.h"
@@ -59,6 +60,7 @@
 #include "object/even-stroke.h"
 #include "object/sp-shape.h"
 #include "object/sp-string.h"
+#include "object/sp-symbol.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
 #include "page-manager.h"
@@ -792,8 +794,8 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
         if (s && !even && !affine.withoutTranslation().preservesAngles(1e-6)) {
             refuse("strokes on stretched or skewed objects");
         }
-        // How Illustrator scales the strokes of a stretched tile isn't qualified.
-        if (even && _in_pattern) refuse("even strokes on stretched objects in patterns");
+        // In a tile it is even in the tile's own space. Illustrator then stretches the tile with
+        // its strokes, as PROOF does (measured in 29.2.1, 2026-12-25).
         if (!s && !even) refuse("special strokes on skewed type");
         for (auto const layer : style->paint_order.layer) {
             if (layer == SP_CSS_PAINT_ORDER_FILL) break;
@@ -1402,10 +1404,17 @@ void Writer::item(SPItem const *it)
     }
 }
 
+/// Only what uses a symbol or a marker shows it, also where it stands outside <defs>.
+static SPItem const *drawn(SPObject const &child)
+{
+    if (is<SPMarker>(&child) || (is<SPSymbol>(&child) && !child.cloned)) return nullptr;
+    return cast<SPItem>(&child);
+}
+
 void Writer::contents(SPObject const *parent)
 {
     for (auto const &child : parent->children) {
-        auto it = cast<SPItem>(&child);
+        auto it = drawn(child);
         if (!it) continue;
         auto group = cast<SPGroup>(it);
         // A layer in a mask's art or in a tile is a group there.
@@ -1583,7 +1592,7 @@ WrittenRecords Writer::write()
     bool loose = false;
     for (auto const &child : root->children) {
         auto group = cast<SPGroup>(&child);
-        if (is<SPItem>(&child) && !(group && group->isLayer())) loose = true;
+        if (drawn(child) && !(group && group->isLayer())) loose = true;
     }
     for (auto const &child : root->children) {
         auto group = cast<SPGroup>(&child);
@@ -1598,7 +1607,7 @@ WrittenRecords Writer::write()
         _hiding = _locking = false;
         for (auto const &child : root->children) {
             auto group = cast<SPGroup>(&child);
-            if (auto it = cast<SPItem>(&child); it && !(group && group->isLayer())) item(it);
+            if (auto it = drawn(child); it && !(group && group->isLayer())) item(it);
         }
         _body << "LB\n%AI5_EndLayer--\n";
     }

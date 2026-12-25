@@ -21,6 +21,24 @@ double stroke_scale(SPObject const *object);
 bool shows_even_stroke(SPObject const &object);
 bool uses_even_stroke(SPStyle const *style);
 
+// Where an object's geometry lands on the page. What a mask holds lands where the object with
+// the mask does; when several objects show one mask, where the first original of them does.
+Geom::Affine to_page(SPItem const &item);
+// The same for what the object's own transform is given in.
+Geom::Affine parent_to_page(SPItem const &item);
+
+// While this lives, it is this object whose mask is drawn.
+class MaskOwner {
+public:
+    explicit MaskOwner(SPItem const &owner);
+    ~MaskOwner();
+    MaskOwner(MaskOwner const &) = delete;
+    MaskOwner &operator=(MaskOwner const &) = delete;
+
+private:
+    SPItem const *_before;
+};
+
 // Local geometry to pen coordinates. The determinant has magnitude one.
 // Drawing that geometry under inverse(pen_space) * to_page leaves every
 // point in place and makes the pen round. No transform is stored in XML.

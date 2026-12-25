@@ -1108,6 +1108,121 @@ TEST_F(TransformStrokeTest, ClonesStayEvenAndAsWideAsTheyShould)
     }
 }
 
+// What a mask holds is art like any other, wherever its object ends up.
+TEST_F(TransformStrokeTest, MasksStayEvenAndAsWideAsTheyShould)
+{
+    std::string const art = "<rect x='45' y='45' width='30' height='20' fill='#888' stroke='none'/>"
+                            "<path id='a' d='M30 30H90V80H30Z' stroke='white'/>";
+    auto mask = [](std::string const &inside, std::string const &id = "m", std::string const &more = "") {
+        return "<defs><mask id='" + id + "' maskUnits='userSpaceOnUse' " + more + "><g fill='none' stroke='white' stroke-width='6'>" +
+               inside + "</g></mask></defs>";
+    };
+    std::string const host = "<path id='o' mask='url(#m)' fill='#036' stroke='none' d='M20 20H100V90H20Z'/>";
+    std::string const box = "<rect id='o' mask='url(#m)' fill='#036' stroke='none' x='20' y='20' width='80' height='70'/>";
+    struct Scene {
+        char const *name;
+        std::string body;
+        std::map<std::string, bool> edited; // The strokes shown through each object's mask.
+    };
+    std::vector<Scene> const scenes = {
+        {"path", mask(art) + host, {{"o", true}}},
+        {"rectangle", mask(art) + box, {{"o", true}}},
+        {"of its box", "<defs><mask id='m' maskUnits='userSpaceOnUse' maskContentUnits='objectBoundingBox'>"
+                       "<path d='M.2 .2H.8V.8H.2Z' fill='none' stroke='white' stroke-width='.08'/></mask></defs>"
+                       "<rect id='o' mask='url(#m)' fill='#036' stroke='none' x='20' y='20' width='75' height='75'/>", {{"o", true}}},
+        {"group", mask(art) + "<g id='o' mask='url(#m)'><path fill='#036' stroke='none' d='M20 20H100V90H20Z'/></g>", {{"o", true}}},
+        {"in a group", mask(art) + "<g id='g'>" + host + "</g>", {{"o", true}}},
+        {"picture", mask(art) + "<image id='o' mask='url(#m)' x='20' y='20' width='80' height='70' preserveAspectRatio='none' "
+                    "href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC'/>",
+         {{"o", true}}},
+        {"type", mask(art) + "<text id='o' mask='url(#m)' x='20' y='90' font-size='70' font-family='Arial' fill='#036' stroke='none'>MH</text>",
+         {{"o", true}}},
+        {"clone", mask(art) + "<defs><path id='original' fill='#036' stroke='none' d='M20 20H100V90H20Z'/></defs>"
+                  "<use id='o' xlink:href='#original' mask='url(#m)'/>", {{"o", true}}},
+        {"type in it", mask("<text x='30' y='80' font-size='60' font-family='Arial'>R</text>") + host, {{"o", true}}},
+        {"clone in it", "<defs><path id='original' d='M30 30H90V80H30Z'/></defs>" + mask("<use xlink:href='#original'/>") + host, {{"o", true}}},
+        {"turned art", mask("<g transform='rotate(20 60 60)'>" + art + "</g><rect x='50' y='40' width='20' height='40' transform='rotate(30 60 60)'/>") + host,
+         {{"o", true}}},
+        {"shared", mask(art) + host + "<path id='other' mask='url(#m)' fill='#036' stroke='none' d='M20 20H100V90H20Z' transform='translate(200 200)'/>",
+         {{"o", true}, {"other", false}}},
+        {"shared in a group", mask(art) + "<g id='g'>" + host + "<rect id='other' mask='url(#m)' fill='#630' stroke='none' x='30' y='25' width='60' "
+                              "height='50' transform='translate(120 30) scale(1.5)'/></g>", {{"o", true}, {"other", true}}},
+        {"mask in it", mask("<path d='M10 60H110' stroke-width='30'/>", "n") + mask("<g mask='url(#n)'>" + art + "</g>") + host, {{"o", true}}},
+    };
+    for (auto const &scene : scenes) for (auto parent : {"", "rotate(9 100 100)"}) {
+        for (Geom::Affine const &edit : {Geom::Affine(Geom::Scale(2, 1)), Geom::Affine(1, .3, .5, 1, 0, 0), Geom::Affine(Geom::Scale(1.6)),
+                                         Geom::Affine(Geom::Scale(-1, 1)) * Geom::Translate(300, 0)}) {
+            for (int way = 0; way < 4; ++way) {
+                bool const scale = way & 1, preserve = way & 2;
+                SCOPED_TRACE(::testing::Message() << scene.name << ' ' << parent << edit << (scale ? " scaled" : " kept")
+                                                  << (preserve ? ", transforms preserved" : ""));
+                Preferences::get()->setBool("/options/transform/stroke", scale);
+                Preferences::get()->setBool("/options/preservetransform/value", preserve);
+                auto doc = load(scene.body, "stroke:none;", parent);
+                doc->ensureUpToDate();
+                Display display(*doc);
+                auto const initial = display.pixels();
+                auto widths = [](SPDocument &shown) {
+                    std::map<std::string, std::vector<double>> out;
+                    measure_strokes(*shown.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+                        EXPECT_TRUE(pen.resource) << owner.getId();
+                        EXPECT_FALSE(pen.uneven()) << owner.getId() << ' ' << pen.description();
+                        out[owner.getId()].push_back(pen.major);
+                    });
+                    return out;
+                };
+                auto const untouched = widths(*doc);
+                ASSERT_EQ(untouched.size(), scene.edited.size());
+                auto check = [&](SPDocument &shown) {
+                    auto const found = widths(shown);
+                    ASSERT_EQ(found.size(), untouched.size());
+                    for (auto const &[id, old] : untouched) {
+                        ASSERT_EQ(found.at(id).size(), old.size()) << id;
+                        for (size_t i = 0; i < old.size(); ++i) {
+                            EXPECT_NEAR(found.at(id)[i], old[i] * (scene.edited.at(id) && scale ? edit.descrim() : 1.), 1e-3) << id << ' ' << i;
+                        }
+                    }
+                };
+                Selection selection(doc.get());
+                auto whole = doc->getObjectById("g");
+                selection.set(whole ? whole : doc->getObjectById("o"));
+                DocumentUndo::setUndoSensitive(doc.get(), true);
+                auto item = selection.singleItem();
+                std::vector<unsigned char> preview;
+                {
+                    ReprChanges watch(*doc->getReprRoot());
+                    item->set_i2d_affine(item->i2dt_affine() * edit);
+                    selection.setTransformPreview(edit, display.key);
+                    doc->ensureUpToDate();
+                    preview = display.pixels();
+                    EXPECT_EQ(watch.count, 0u);
+                }
+                item->setTransformPreview(display.key, std::nullopt);
+                selection.applyAffine(edit, false);
+                doc->ensureUpToDate();
+                auto const release = display.pixels();
+                { SCOPED_TRACE("Preview"); same(preview, release); }
+                { SCOPED_TRACE("Release"); check(*doc); }
+                auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+                reopened->ensureUpToDate();
+                {
+                    SCOPED_TRACE("Reopened");
+                    check(*reopened);
+                    Display again(*reopened);
+                    same(again.pixels(), release);
+                }
+                DocumentUndo::done(doc.get(), Util::Internal::ContextString("Transform"), "");
+                ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+                doc->ensureUpToDate();
+                { SCOPED_TRACE("Undo"); same(display.pixels(), initial); }
+                ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+                doc->ensureUpToDate();
+                { SCOPED_TRACE("Redo"); same(display.pixels(), release); check(*doc); }
+            }
+        }
+    }
+}
+
 TEST_F(TransformStrokeTest, WidthsAskedForReachClones)
 {
     for (auto const &scene : clone_scenes()) for (bool own : {false, true}) for (bool reverse : {false, true}) {
