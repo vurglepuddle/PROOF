@@ -934,6 +934,56 @@ TEST(AiNativeReader, GreyPictureKeepsThePaintItIsColouredWith)
     EXPECT_EQ(process.images[0].paint->color, Color::cmyk(0.8, 0.2, 0, 0));
 }
 
+TEST(AiNativeReader, IndexedSeparationKeepsInkAndSamplePolarity)
+{
+    // A single named ink saved with an indexed grey ramp by Illustrator 29.2.1.
+    std::string table;
+    constexpr char hex[] = "0123456789ABCDEF";
+    for (int i = 255; i >= 0; --i) {
+        if ((255 - i) % 30 == 0) table += "\n%";
+        table += hex[i >> 4];
+        table += hex[i & 15];
+    }
+    auto art = [](std::string const &ramp, std::string name = "Spot", std::string mode = "4 255 1") {
+        return records(layer("L", "%AI5_BeginRaster\n() 1 XG\n[0 1 0.8 0.05 /DeviceCMYK (" + name +
+                            ") /Separation] XN\n" + mode + " Xn" + ramp +
+                            "\n[ 5 0 0 5 20 70 ] 3 1 0 Xh\n[ 5 0 0 5 20 70 ] 0 0 3 1 3 1 8 1 0 6 1 0 4 4 0 0\n"
+                            "%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    };
+    auto const doc = read_ok(art(table));
+    ASSERT_EQ(doc.images.size(), 1u);
+    ASSERT_TRUE(doc.images[0].paint);
+    ASSERT_GE(doc.images[0].paint->ink, 0);
+    EXPECT_EQ(doc.inks[doc.images[0].paint->ink].name, "Spot");
+    EXPECT_EQ(doc.images[0].paint->tint, 1);
+    EXPECT_EQ(doc.images[0].samples, "\x10\x80\xf0"s);
+    EXPECT_FALSE(read_error(art("", "Spot")).empty());
+    EXPECT_FALSE(read_error(art(table.substr(0, table.size() - 2))).empty());
+    EXPECT_FALSE(read_error(art(table + "00")).empty());
+    EXPECT_FALSE(read_error(art(table, "[Registration]")).empty());
+    EXPECT_FALSE(read_error(art(table, "All")).empty());
+    EXPECT_FALSE(read_error(art(table, "None")).empty());
+    EXPECT_FALSE(read_error(art(table, "Spot", "4 255 2")).empty());
+    auto const source = art(table);
+    auto const matrix = source.find("[ 5 0 0 5 20 70 ] 0 0");
+    auto const end = source.find("XH\n%AI5_EndRaster");
+    ASSERT_LT(matrix, end);
+    ASSERT_NE(end, std::string::npos);
+    auto const data = source.substr(matrix, end - matrix);
+    EXPECT_FALSE(read_error(std::string(source).erase(matrix, data.size())).empty());
+    EXPECT_FALSE(read_error(std::string(source).insert(matrix, data)).empty());
+    EXPECT_FALSE(read_error(std::string(source).erase(matrix + 2, 2)).empty());
+    EXPECT_FALSE(read_error(std::string(source).replace(source.find("6 1 0 4 4"), 3, "6 2")).empty());
+    auto const space = source.find("[0 1 0.8");
+    auto const xn = source.find(" XN\n");
+    ASSERT_LT(space, xn);
+    ASSERT_NE(xn, std::string::npos);
+    EXPECT_FALSE(read_error(std::string(source).replace(space, xn - space, "/DeviceGray")).empty());
+    EXPECT_FALSE(read_error(std::string(source).replace(space, matrix - space, "/DeviceGray XN\n")).empty());
+    table[2] = 'A';
+    EXPECT_FALSE(read_error(art(table)).empty());
+}
+
 TEST(AiNativeReader, ImageOnHiddenLinesIsTheObjectBehindItsLook)
 {
     // A picture with an effect: what it draws, then the picture itself on %_ lines. Its

@@ -37,10 +37,16 @@ pictures and editable type. Some live Illustrator objects retain their drawn
 result with explicit import notes. A native import is not a claim that every
 Illustrator editing control survives.
 
-Every artboard is checked against its PDF page. Unsupported/incomplete records,
+Where the file includes the artwork as PDF, every artboard is checked against
+its page. Unsupported or incomplete records,
 mismatched page counts or differences above the existing 1% lightness / 2%
 colour limits use PDF import. The limits are not relaxed to accept a feature.
-Modern files without usable PDF-compatible content remain unsupported.
+
+With **Create PDF Compatible File** off, Illustrator can fill the page with a
+repeated warning instead of artwork. PROOF recognizes the English warning
+on a single artboard and opens the native drawing if its records are supported.
+It warns that no page was available for comparison. Check the result before
+printing. Other placeholder formats and multiple artboards remain unqualified.
 The [native-record reference](PROOF-ai-native-records.md) documents the bounded
 reader, type semantics, import notes and comparison algorithm.
 

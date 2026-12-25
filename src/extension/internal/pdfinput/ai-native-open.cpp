@@ -32,6 +32,7 @@
 #include <Object.h>
 #include <PDFDoc.h>
 #include <Page.h>
+#include <Parser.h>
 #include <Stream.h>
 #include <cairo.h>
 #include <glib.h>
@@ -774,6 +775,103 @@ std::string icc_profile(Object const &space, bool cmyk, int depth = 0)
 }
 
 /**
+ * Illustrator's "Create PDF Compatible File" switched off leaves a page tiled
+ * with copies of a warning. Only skip the visual check for this known layout,
+ * never for missing resources, an empty page or a poorly matching drawing.
+ */
+bool warning_page(PDFDoc &pdf, Page &page)
+{
+    auto *piece = page.getPieceInfo();
+    auto *resources = page.getResourceDict();
+    if (!piece || !resources || resources->getLength() != 1 || !page.getAnnotsObject().isNull()) return false;
+    auto illustrator = piece->lookup("Illustrator");
+    if (!illustrator.isDict()) return false;
+    auto priv = illustrator.getDict()->lookup("Private");
+    if (!priv.isDict() || priv.getDict()->hasKey("RoundtripStreamType")) return false;
+    auto forms = resources->lookup("XObject");
+    if (!forms.isDict() || forms.dictGetLength() != 1) return false;
+    auto form = forms.getDict()->lookup("Fm0");
+    if (!form.isStream() || !form.getStream()->getDict()->lookup("Subtype").isName("Form")) return false;
+
+    // Bound decoded input before parsing either stream. Illustrator's warning
+    // form is about 1 KiB and the tiling is tens of bytes per copy.
+    auto const small = [](Object &object) {
+        if (!object.isStream()) return false;
+        auto *stream = object.getStream();
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+        if (!stream->rewind()) return false;
+#else
+        stream->reset();
+#endif
+        unsigned char buffer[4096];
+        int total = 0, n = 0;
+        while (total <= 65536 && (n = stream->doGetChars(sizeof(buffer), buffer)) > 0) total += n;
+        stream->close();
+        return total > 0 && total <= 65536 && n == 0;
+    };
+    auto content = page.getContents();
+    if (!small(content) || !small(form)) return false;
+
+    // The page clips to a rectangle, then does nothing but place this one form.
+    ::Parser tiles(pdf.getXRef(), &content, false);
+    auto numbers = [&](int n) {
+        while (n-- > 0) {
+            if (!tiles.getObj().isNum()) return false;
+        }
+        return true;
+    };
+    if (!tiles.getObj().isCmd("q") || !numbers(4) || !tiles.getObj().isCmd("re") ||
+        !tiles.getObj().isCmd("W") || !tiles.getObj().isCmd("n")) return false;
+    unsigned copies = 0;
+    auto op = tiles.getObj();
+    while (op.isCmd("q")) {
+        if (!numbers(6) || !tiles.getObj().isCmd("cm") || !numbers(1) || !tiles.getObj().isCmd("TL") ||
+            !tiles.getObj().isName("Fm0") || !tiles.getObj().isCmd("Do") || !tiles.getObj().isCmd("Q")) return false;
+        ++copies;
+        op = tiles.getObj();
+    }
+    if (copies < 2 || !op.isCmd("Q") || !tiles.getObj().isEOF()) return false;
+
+    // One text object. Join the fragments of each line across kerning adjustments.
+    ::Parser warning(pdf.getXRef(), &form, false);
+    if (!warning.getObj().isCmd("BT")) return false;
+    std::string text;
+    for (;;) {
+        auto token = warning.getObj();
+        if (token.isCmd("ET")) break;
+        if (token.isName() || token.isNum()) continue;
+        if (token.isArray()) {
+            for (int i = 0; i < token.arrayGetLength(); ++i) {
+                auto part = token.arrayGet(i);
+                if (part.isNum()) continue;
+                if (!part.isString()) return false;
+#if POPPLER_CHECK_VERSION(26, 4, 0)
+                text += part.getString();
+#else
+                text += part.getString()->toStr();
+#endif
+                if (text.size() > 1024) return false;
+            }
+            if (!warning.getObj().isCmd("TJ")) return false;
+        } else if (!token.isCmd("k") && !token.isCmd("gs") && !token.isCmd("Tf") && !token.isCmd("Tc") &&
+                   !token.isCmd("Tw") && !token.isCmd("Ts") && !token.isCmd("Tz") && !token.isCmd("Tr") &&
+                   !token.isCmd("Tm") && !token.isCmd("Td")) {
+            return false;
+        }
+    }
+    // Line breaks are moves, without spaces. Compare all the words so that the presence
+    // of the warning never hides other text. The font encodes the fi ligature as 0x1f.
+    std::erase_if(text, [](unsigned char c) { return g_ascii_isspace(c); });
+    constexpr std::string_view message =
+        "ThisisanAdobe\xaeIllustrator\xae" "FilethatwassavedwithoutPDFContent."
+        "ToPlaceoropenthis\x1fleinotherapplications,itshouldbere-savedfrom"
+        "AdobeIllustratorwiththe\"CreatePDFCompatibleFile\"optionturnedon.This"
+        "optionisintheIllustratorNativeFormatOptionsdialogbox,whichappearswhen"
+        "savinganAdobeIllustrator\x1fleusingtheSaveAscommand.";
+    return warning.getObj().isEOF() && text == message;
+}
+
+/**
  * The document's own colour profile. Illustrator, saving with the profile embedded, draws
  * every process colour of the page in a colour space based on it. Nothing when the pages
  * name none (the document is then in the working space of whoever opens it), or name more
@@ -1002,6 +1100,9 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                                           Geom::Rect(Geom::Point(art.x1, art.y1), Geom::Point(art.x2, art.y2)));
         }
     }
+    // Do not substitute a plain colour for an absent gradient or drop a damaged
+    // image when there is no independent page to catch the difference.
+    bool const intact = ai->warnings.empty();
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
     if (!built) {
@@ -1095,6 +1196,21 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                                                                         num(std::max(0.0, right)) + " " +
                                                                         num(std::max(0.0, bottom)) + " " +
                                                                         num(std::max(0.0, left)));
+        }
+
+        // Only for a fully read single artboard, after the count, rotation,
+        // dimensions and bleed checks. There is no image of the artwork to compare.
+        if (compared == 1 && intact && warning_page(*pdf, *page)) {
+            view.reset();
+            result.notes.emplace_back("saved without PDF content, so its art wasn't checked against a page");
+            for (auto const &name : changed) {
+                result.notes.emplace_back("a linked picture has changed since the file was saved (" + name + ")");
+            }
+            for (auto &n : built->notes) result.notes.push_back(std::move(n));
+            doc->getReprRoot()->setAttribute(AI_UNCHECKED_ATTRIBUTE, "no-pdf-content");
+            result.document = std::move(built->document);
+            result.timings = std::move(timings);
+            return result;
         }
 
         double const scale = std::min(4.0, LONGEST_SIDE / std::max(tw, th));

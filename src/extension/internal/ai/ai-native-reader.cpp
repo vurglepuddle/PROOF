@@ -659,6 +659,12 @@ private:
     std::string _raster_space;
     bool _raster_coloured = false;      ///< XC: a grey picture coloured with a paint.
     bool _raster_amounts = false;       ///< Its samples are amounts of that paint.
+    struct IndexedInk {
+        enum Step { Table, Ramp, Samples, Complete } step = Table;
+        unsigned entries = 0;
+        double width = 0, height = 0;
+    };
+    std::optional<IndexedInk> _indexed; ///< XN with one named colour and an indexed grey ramp.
     std::optional<Paint> _raster_paint; ///< That paint, when it isn't black.
     std::optional<Placing> _place;
     std::map<std::string, int> _pattern_index;
@@ -697,6 +703,7 @@ std::optional<Document> Reader::run(std::string &error)
             if (_done) break;
             token(*t, t->hidden);
         }
+        if (_indexed) unreadable("unfinished indexed pictures");
         if (_one_layer && _frames.size() == 1 && _frames.back().kind == FrameKind::Layer) end_layer();
         for (auto const &f : _frames) {
             if (f.kind == FrameKind::Layer) fail("it ends inside a layer");
@@ -731,14 +738,36 @@ void Reader::comment(std::string_view c, bool hidden, std::string_view data)
     auto const m = marker(c);
     // An image or a placed file is written with its markers wherever it is, on %_ lines too.
     if (m == "BeginRaster") {
+        if (_indexed) unreadable("unfinished indexed pictures");
         _raster = true;
         _raster_space.clear();
         _raster_coloured = _raster_amounts = false;
+        _indexed.reset();
         _raster_paint.reset();
         return;
     }
     if (m == "EndRaster") {
+        if (_indexed && _indexed->step != IndexedInk::Complete) unreadable("unfinished indexed pictures");
+        _indexed.reset();
         _raster = false;
+        return;
+    }
+    if (_indexed && _indexed->step == IndexedInk::Ramp) {
+        // Illustrator's single-ink table is written as lines of % followed by hex pairs.
+        // Only the exact descending ramp is equivalent to the samples we already keep.
+        if (c.empty() || c.size() % 2 || c.size() / 2 > 256 - _indexed->entries) {
+            unreadable("indexed picture colour tables");
+            return;
+        }
+        for (std::size_t i = 0; i < c.size(); i += 2) {
+            auto const hi = g_ascii_xdigit_value(c[i]);
+            auto const lo = g_ascii_xdigit_value(c[i + 1]);
+            if (hi < 0 || lo < 0 || static_cast<unsigned>(hi * 16 + lo) != 255 - _indexed->entries) {
+                unreadable("indexed picture colour tables");
+                return;
+            }
+            ++_indexed->entries;
+        }
         return;
     }
     if (m == "BeginPlace") {
@@ -1380,14 +1409,23 @@ void Reader::op(std::string_view w, bool hidden)
         }
     }
     // Images.
-    else if (w == "XN") {
+    else if (w == "XN" && (!_raster || (vals.size() == 1 && vals.front().kind == Value::Kind::Name))) {
+        if (_raster && _raster_coloured) unreadable("conflicting picture colours");
         if (_raster) _raster_space = last_text(vals).value_or("");
-    } else if (w == "XC" && _raster) {
+    } else if ((w == "XC" || w == "XN") && _raster) {
+        if (_raster_coloured) unreadable("conflicting picture colours");
+        // One Separation colour space followed by Xn uses the full ink. Its descending
+        // table maps index 0 to full ink and 255 to paper, exactly like grey samples.
+        if (w == "XN") {
+            _indexed.emplace();
+            vals.insert(vals.begin(), Value::number(1));
+        }
         // A grey picture coloured with a paint. In black, as Illustrator 29 saves a grey picture it
         // opened from a version 7 file (`0 /DeviceGray XC`), it prints as the grey picture it is.
         auto const paint = picture_paint(vals);
         bool const black = paint && paint->name.empty() && paint->color == Color::gray(0);
-        if (paint) {
+        if (paint && (!_indexed || (!paint->name.empty() && paint->name != "All" && paint->name != "None" &&
+                                    paint->kind == Ink::Kind::Spot))) {
             _raster_space = "DeviceGray";
             _raster_coloured = true;
             if (!black) {
@@ -1399,10 +1437,28 @@ void Reader::op(std::string_view w, bool hidden)
         } else {
             unreadable("pictures coloured with a paint");
         }
+    } else if (w == "Xn" && _raster) {
+        if (!_indexed || _indexed->step != IndexedInk::Table || vals.size() != 3 ||
+            vals[0].as_num() != 4 || vals[1].as_num() != 255 || vals[2].as_num() != 1) {
+            unreadable("indexed picture colour tables");
+        } else {
+            _indexed->step = IndexedInk::Ramp;
+        }
     } else if (w == "Xh" && _raster) {
         // `matrix width height kind Xh`: 0 as it is, 2 coloured, 3 coloured with samples that
         // are amounts of the ink, 0 none, as those of a PDF are. Coloured ones are grey else.
         auto const n = nums_of(vals);
+        if (_indexed) {
+            if (_indexed->step != IndexedInk::Ramp || _indexed->entries != 256 ||
+                vals.size() != 4 || vals[0].kind != Value::Kind::Arr || nums_of(*vals[0].arr).size() != 6 ||
+                n.size() != 3 || n[2] != 0) {
+                unreadable("indexed picture colour tables");
+            } else {
+                _indexed->step = IndexedInk::Samples;
+                _indexed->width = n[0];
+                _indexed->height = n[1];
+            }
+        }
         _raster_amounts = n.size() >= 3 && n[2] == 3.0;
     } else if (w == "XI" && _raster) {
         // Counted XI data is one lexer Data token, never this operator. A legacy raster
@@ -2744,7 +2800,23 @@ void Reader::image(std::string_view data, bool hidden)
         }
     }
     auto const n = nums_of(vals);
-    if (m.size() < 6 || n.size() < 11) return;
+    if (!_indexed && _raster && n.size() > 9 && n[9] == 6) {
+        unreadable("indexed picture colour tables");
+        return;
+    }
+    if (_indexed && (_indexed->step != IndexedInk::Samples || m.size() != 6 || n.size() < 12 ||
+                     n[4] != _indexed->width || n[5] != _indexed->height ||
+                     !(n[4] >= 1 && n[5] >= 1 && n[4] * n[5] <= _limits.max_pixels) ||
+                     n[4] != std::floor(n[4]) || n[5] != std::floor(n[5]) ||
+                     n[6] != 8 || n[7] != 1 || n[8] != 0 || n[9] != 6 ||
+                     (n[10] != 0 && n[10] != 1) || n[11] != 0)) {
+        unreadable("indexed picture colour tables");
+        return;
+    }
+    if (m.size() < 6 || n.size() < 11) {
+        warn("an image with an incomplete header was left out");
+        return;
+    }
     auto const w = static_cast<std::uint64_t>(std::max(0.0, n[4]));
     auto const h = static_cast<std::uint64_t>(std::max(0.0, n[5]));
     double const bits = n[6], kind = n[7], alpha = n[8], binary = n[10];
@@ -2779,6 +2851,7 @@ void Reader::image(std::string_view data, bool hidden)
         warn("an image whose data is cut short was left out");
         return;
     }
+    if (_indexed) _indexed->step = IndexedInk::Complete;
     Image img;
     double const *a = m.data();
     img.matrix = Geom::Affine(a[0], a[1], a[2], a[3], a[4], a[5]);

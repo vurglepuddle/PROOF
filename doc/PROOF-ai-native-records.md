@@ -280,6 +280,25 @@ wasn't checked against a page, and the corpus checker counts it apart as
 `NATIVE_UNCHECKED`. What its records hold that isn't read still refuses it.
 See "PostScript files with no layers and no page" below.
 
+An Illustrator 29.2 file saved without PDF content can have one page tiled
+with a text warning. For one supported artboard PROOF recognizes a clipped
+page drawing only repeated copies of that English warning form. The usual
+page count, rotation, size and native reader checks still apply. The drawing
+opens with `proof:unchecked="no-pdf-content"` and a warning before use.
+Drawing anything else on the page or in the form keeps the visual check.
+An empty page or a large mismatch alone never selects this route.
+The complete warning text must match, allowing differences in spacing and
+kerning. A missing gradient or a picture skipped as damaged rules it out.
+
+One picture format found in these documents uses a single named Separation
+in `XN`, then `4 255 1 Xn` and a table of 256 bytes. PROOF accepts the exact
+descending ramp from 255 to 0, a kind 0 header and matching 8-bit, one-channel
+image data. Index zero is full ink. Keep the samples as greys, with the ink
+on the picture. Inverting them again reverses the image. A different palette,
+an incomplete table or missing image data cannot be read as plain grey.
+The control saved again by Illustrator 29.2.1 agreed on both spot plates
+and all four process plates at 144 dpi.
+
 Non-printing layers are retried hidden for comparison, then their visibility
 is restored. PDF optional-content screen and print views can differ; this
 check uses Poppler's screen view. Bleed comes from the PDF BleedBox relative

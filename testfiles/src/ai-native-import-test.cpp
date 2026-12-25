@@ -355,13 +355,15 @@ protected:
 std::string fixture(std::string const &native, std::vector<std::string> const &contents,
                     std::string const &boxes = "/MediaBox [0 0 200 100] /TrimBox [0 0 200 100]",
                     std::string const &font = {}, std::string const &profile = {}, std::string const &shading = {},
-                    std::string const &extra_resources = {}, std::string const &xobject = {})
+                    std::string const &extra_resources = {}, std::string const &xobject = {},
+                    std::string const &xobject_name = "Image", bool roundtrip = false)
 {
     std::map<int, std::string> objects;
     objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
     std::string kids;
     auto stream = [](std::string const &s) { return "<< /Length " + std::to_string(s.size()) + " >>\nstream\n" + s + "\nendstream"; };
-    objects[3] = "<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 >>";
+    objects[3] = std::string("<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 ") +
+                 (roundtrip ? "/RoundtripStreamType 2 " : "") + ">>";
     objects[4] = stream(native);
     std::string resources;
     int next = 5 + int(contents.size()) * 2;
@@ -384,7 +386,7 @@ std::string fixture(std::string const &native, std::vector<std::string> const &c
     if (!xobject.empty()) {
         int const id = next++;
         objects[id] = xobject;
-        resources += " /XObject << /Image " + std::to_string(id) + " 0 R >>";
+        resources += " /XObject << /" + xobject_name + " " + std::to_string(id) + " 0 R >>";
     }
     resources = "<<" + resources + extra_resources + " >>";
     for (std::size_t i = 0; i < contents.size(); ++i) {
@@ -919,6 +921,53 @@ TEST_F(AiNativeImportTest, MeshOutlineMatchesIndependentPdfAndDifferentPageIsRef
     result = Extension::Internal::open_ai_native(file.c_str(), reason);
     EXPECT_FALSE(result);
     EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+}
+
+TEST_F(AiNativeImportTest, OnlyIllustratorsTiledWarningOpensWithoutAPageCheck)
+{
+    // Illustrator 29's text split across kerned strings and translated lines.
+    std::string const warning = "BT /F1 10 Tf [(This is an Adobe\\256)5( Illustrator\\256 File that was sa)8(ved without PDF Content.)]TJ "
+                                "0 -12 Td [(To Place or open this \\037le in other applications, it should be re-saved from)]TJ "
+                                "0 -12 Td [(Adobe Illustrator with the \"Create PDF)]TJ 0 -12 Td [(Compatible File\" option turned on. This)]TJ "
+                                "0 -12 Td [(option is in the Illustrator Native Format Options dialog box, which appears when)]TJ "
+                                "0 -12 Td [(saving an Adobe Illustrator \\037le using the)]TJ 0 -12 Td [(Save As command.)]TJ ET";
+    std::string const page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 80 cm 0 TL/Fm0 Do Q "
+                             "q 1 0 0 -1 180 80 cm 0 TL/Fm0 Do Q Q";
+    auto native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"));
+    auto const open = [&](std::string const &content, std::string const &body, bool roundtrip = false,
+                          std::string boxes = "/MediaBox [0 0 200 100]") {
+        std::string const form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+                                 "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
+                                 "/Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
+        auto const file = fixture(native, {content}, boxes, {}, {}, {}, {}, form, "Fm0", roundtrip);
+        std::string reason;
+        return Extension::Internal::open_ai_native(file, reason);
+    };
+    auto result = open(page, warning);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->differences.empty());
+    ASSERT_FALSE(result->notes.empty());
+    EXPECT_NE(result->notes.front().find("without PDF content"), std::string::npos);
+    auto const root = result->document->getReprRoot();
+    EXPECT_EQ(attr(root, Extension::Internal::AI_UNCHECKED_ATTRIBUTE), "no-pdf-content");
+    EXPECT_EQ(elements(root, "svg:path").size(), 1u);
+    // A normal page, even one containing the same words, still has to match.
+    EXPECT_FALSE(open(page, warning, true));
+    EXPECT_FALSE(open(page + " 1 0 0 rg 0 0 20 20 re f", warning));
+    EXPECT_FALSE(open(page, warning + " 0 0 20 20 re f"));
+    EXPECT_FALSE(open(page, std::string(warning).insert(warning.find("[(Save As"), "[(extra artwork)]TJ ")));
+    EXPECT_FALSE(open(page, "BT /F1 10 Tf [(Other text)]TJ ET"));
+    EXPECT_FALSE(open("", warning));
+    EXPECT_FALSE(open(page, warning, false, "/MediaBox [0 0 300 100]"));
+    EXPECT_FALSE(open(page, warning, false, "/MediaBox [0 0 200 100] /Rotate 90"));
+    native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"
+                           "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10 20] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
+                           "%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    EXPECT_FALSE(open(page, warning));
+    native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"
+                           "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
+                           "%%BeginData: 12\nXI\nabcdefgh\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    EXPECT_FALSE(open(page, warning));
 }
 
 TEST_F(AiNativeImportTest, APostScriptFileWithoutLayersOpensFromItsRecordsUnchecked)

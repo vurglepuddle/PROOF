@@ -29,7 +29,8 @@
  *
  * A PostScript .ai (Illustrator 8 and older, and Photoshop's paths exported to Illustrator)
  * has no page to weigh against, and nothing else opens it: it opens from its records alone,
- * with a note that its art wasn't checked against a page.
+ * with a note that its art wasn't checked against a page. The same applies when the
+ * sole page contains only Illustrator's tiled warning about missing PDF content.
  */
 #ifndef SEEN_EXTENSION_INTERNAL_PDFINPUT_AI_NATIVE_OPEN_H
 #define SEEN_EXTENSION_INTERNAL_PDFINPUT_AI_NATIVE_OPEN_H
@@ -54,7 +55,7 @@ struct AiPageDifference
 };
 
 /// On the root of a document opened from its records alone, with no page to weigh them
-/// against: "postscript" for a PostScript .ai.
+/// against: "postscript" for a PostScript .ai or "no-pdf-content" for a tiled warning.
 inline constexpr char const *AI_UNCHECKED_ATTRIBUTE = "proof:unchecked";
 
 /// More of an artboard than this differing, by lightness or by colour, and the page is used.
