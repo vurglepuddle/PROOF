@@ -1,0 +1,82 @@
+name: PROOF Windows checks
+run-name: PROOF ${{ inputs.scope || github.ref_name }} at ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - ci/proof-configure
+      - ci/proof-inks
+      - ci/proof-clones
+      - ci/proof-pictures
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Choose one set of checks
+        required: true
+        type: choice
+        options: [configure, inks, clones, pictures]
+        default: configure
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-windows-${{ inputs.scope || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    steps:
+      - name: Select a single scope
+        id: select
+        shell: pwsh
+        env:
+          REQUESTED: ${{ inputs.scope }}
+        run: |
+          $scope = $env:REQUESTED
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $scope = $env:GITHUB_REF_NAME -replace '^ci/proof-', ''
+          }
+          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures')) { throw 'Unknown scope' }
+          "scope=$scope" >> $env:GITHUB_OUTPUT
+          git config --global core.autocrlf input
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch the recorded dependency revisions
+        shell: bash
+        run: |
+          git -c core.autocrlf=false submodule update --init --depth 1 --jobs 3 -- \
+            src/3rdparty/{2geom,capypdf,libcroco,libdepixelize,libuemf} share/{extensions,themes}
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: false
+          install: git base-devel
+          pacboy: >-
+            toolchain:p ccache:p cmake:p meson:p ninja:p pkgconf:p boost:p
+            double-conversion:p gc:p gsl:p gtk4:p gtkmm-4.0:p libxslt:p libxml2:p
+            libtiff:p libpng:p lcms2:p libepoxy:p icu:p harfbuzz:p potrace:p
+            zstd:p poppler:p gtest:p python:p libjpeg-turbo:p freetype:p zlib:p gtksourceview5:p
+      - name: Identify the compiler and library versions
+        shell: msys2 {0}
+        run: pacman -Q > proof-packages.txt
+      - name: Restore compiled objects
+        if: steps.select.outputs.scope != 'configure'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .proof-ccache
+          key: proof-ucrt-v1-${{ hashFiles('proof-packages.txt') }}-${{ github.sha }}
+          restore-keys: |
+            proof-ucrt-v1-${{ hashFiles('proof-packages.txt') }}-
+      - name: Build and run the selected checks
+        shell: msys2 {0}
+        env:
+          SCOPE: ${{ steps.select.outputs.scope }}
+          CCACHE_MAXSIZE: 1500M
+        run: |
+          export CCACHE_DIR="$(cygpath -am .proof-ccache)"
+          bash buildtools/proof-ci-editor.sh "$SCOPE"

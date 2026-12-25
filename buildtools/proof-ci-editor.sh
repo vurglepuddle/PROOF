@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run in an MSYS2 UCRT64 login shell with the repository's pinned submodules.
+set -euo pipefail
+
+if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures)$ ]]; then
+    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures}" >&2
+    exit 2
+fi
+scope=$1
+if [[ ${MSYSTEM:-} != UCRT64 || ${MINGW_PREFIX:-} != /ucrt64 ]]; then
+    echo "Run this script in an MSYS2 UCRT64 login shell." >&2
+    exit 2
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+for input in src/3rdparty/{2geom,libcroco,libdepixelize,libuemf}/CMakeLists.txt \
+             src/3rdparty/capypdf/include/capypdf.h.in share/themes/CMakeLists.txt share/extensions/inkex; do
+    if [[ ! -e $input ]]; then
+        echo "Missing $input. Check out the pinned submodules." >&2
+        exit 1
+    fi
+done
+
+# Prevent a fallback download of GTK bindings or a build without PDF input.
+pkg-config --print-errors --exists 'gtk4 >= 4.14' 'gtkmm-4.0 >= 4.13.3' \
+    'glibmm-2.68 >= 2.78.1' giomm-2.68 'harfbuzz-subset >= 13.0' poppler poppler-glib
+
+prefix=$(cygpath -am "$MINGW_PREFIX")
+build=$PWD/build/proof-ci
+mkdir -p "$build/compat"
+out=$(cygpath -am "$build")
+
+# Some MSYS2 releases pair older C++ bindings with newly final GTK/GLib
+# types. Use the C API's class typedef only for those exact conflicts.
+# Stage include overrides under the build directory, leaving MSYS2 intact.
+python -I -B - "$prefix/include" "$out/compat" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+include, compat = map(Path, sys.argv[1:])
+for cpp, c, name, umbrella in (
+    ('gtkmm-4.0/gdkmm/cursor.h', 'gtk-4.0/gdk/gdkcursor.h', 'GdkCursor', 'gtk/gtk.h'),
+    ('giomm-2.68/giomm/emblem.h', 'glib-2.0/gio/gemblem.h', 'GEmblem', 'gio/gio.h'),
+    ('giomm-2.68/giomm/dbusactiongroup.h', 'glib-2.0/gio/gdbusactiongroup.h', 'GDBusActionGroup', 'gio/gio.h'),
+):
+    dest = compat / cpp.split('/', 1)[1]
+    old = f'using {name}Class = struct _{name}Class;'
+    text = (include / cpp).read_text(encoding='utf-8')
+    header = (include / c).read_text(encoding='utf-8')
+    if old not in text or not re.search(rf'G_DECLARE_FINAL_TYPE\s*\(\s*{name}\s*,', header):
+        dest.unlink(missing_ok=True)
+        continue
+    dest.parent.mkdir(exist_ok=True)
+    dest.write_text(f'#include <{umbrella}>\n' + text.replace(old, ''), encoding='utf-8')
+    print(f'Using a build-local compatibility header for {cpp}')
+PY
+
+launcher=()
+if command -v ccache >/dev/null; then
+    if [[ -n ${CCACHE_DIR:-} ]]; then
+        CCACHE_DIR=$(cygpath -am "$CCACHE_DIR")
+        export CCACHE_DIR
+    fi
+    launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+    trap 'ccache --show-stats || true' EXIT
+fi
+
+# WITH_CROSSINK skips the Python package manifests in InstallMSYS2.cmake.
+# The compiler remains native. These jobs never install or package the editor.
+cmake -S "$(cygpath -am "$PWD")" -B "$out" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$out/install" \
+    -DPNG_LIBRARY_RELEASE="$prefix/lib/libpng16.dll.a" \
+    -DBUILD_SHARED_LIBS=OFF -DWITH_INTERNAL_2GEOM=ON -DWITH_INTERNAL_CAPYPDF=ON \
+    -DWITH_NLS=OFF -DWITH_GNU_READLINE=OFF -DWITH_LIBSPELLING=OFF \
+    -DWITH_IMAGE_MAGICK=OFF -DWITH_GRAPHICS_MAGICK=OFF -DWITH_CROSSINK=ON \
+    -DBUILD_TESTING=ON -DTESTS_WITH_ASAN=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+    "-DCMAKE_CXX_FLAGS=-I\"$out/compat\"" "${launcher[@]}"
+
+if [[ $scope == configure ]]; then
+    # Ninja's test object target depends on every bundled library through
+    # inkscape-version.cpp. Generate just the header and use the exact native
+    # compiler command CMake emitted for one actual test translation unit.
+    cmake --build "$out" --target capypdf_HEADER
+    python -I -B - "$out/compile_commands.json" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+commands = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+entry, = (c for c in commands if Path(c['file']).name == 'spot-ink-test.cpp')
+obj = Path(entry['directory']) / entry['output']
+obj.parent.mkdir(parents=True, exist_ok=True)
+print('Compiling spot-ink-test.cpp', flush=True)
+subprocess.run(entry['command'], cwd=entry['directory'], check=True)
+if not obj.is_file():
+    sys.exit('The compiler did not produce the expected test object.')
+PY
+    exit 0
+fi
+
+case "$scope" in
+    inks)      targets=(test_sp-gradient test_spot-ink) ;;
+    clones)    targets=(test_transform-stroke) ;;
+    pictures)  targets=(test_ai-native-import) ;;
+esac
+cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
+
+# CMake's symlink to share/ may fail when the runner lacks symlink privileges.
+if [[ ! -d $build/inkscape_datadir/inkscape ]]; then
+    cmake -E copy_directory share "$out/inkscape_datadir/inkscape"
+fi
+export INKSCAPE_DATADIR="$out/inkscape_datadir" LANG=en_US.UTF-8 LC_ALL=C.UTF-8
+unset PROOF_AI_CORPUS PROOF_AI_FILE INKSCAPE_TEST_GUI GTEST_TOTAL_SHARDS GTEST_SHARD_INDEX
+cd "$build"
+
+run_suite() {
+    local suite=$1 IFS=: filter run var
+    shift
+    filter=$*
+    run=$(mktemp -d "./$suite.XXXXXXXX")
+    for var in INKSCAPE_PROFILE_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
+        mkdir "$run/$var"
+        export "$var=$(cygpath -am "$run/$var")"
+    done
+
+    # Preserve the colon-separated filter through MSYS2 argument conversion.
+    MSYS2_ARG_CONV_EXCL='--gtest_filter=;--gtest_output=' \
+        "./bin/$suite.exe" "--gtest_filter=$filter" "--gtest_output=xml:$run/tests.xml" --gtest_repeat=1
+
+    # GTest normally returns success even if a renamed filter selected no tests.
+    python -I -B - "$run/tests.xml" "$@" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+expected = set(sys.argv[2:])
+passed = set()
+for case in ET.parse(sys.argv[1]).iter('testcase'):
+    if case.get('status') == 'run' and case.get('result') == 'completed':
+        passed.add(case.get('classname') + '.' + case.get('name'))
+if not passed or passed != expected:
+    sys.exit(f'Unexpected GTest results. Missing {sorted(expected - passed)}, extra {sorted(passed - expected)}')
+PY
+}
+
+case "$scope" in
+    inks)
+        run_suite test_sp-gradient \
+            GradientRenderingTest.AssignStopInkIsolatesSharedPaintAndUndoesInOneStep \
+            GradientRenderingTest.AssignStopInkMergesRadialHandlesAndSplitsSharedVector \
+            GradientRenderingTest.AssignStopInkKeepsIdStyledStopsWhenForking \
+            GradientRenderingTest.AssignStopInkHonoursImportantRulesWithoutWrites \
+            GradientRenderingTest.AssignStopInkRefusesAmbiguityAndConflictsWithoutWrites
+        run_suite test_spot-ink \
+            SpotInkTest.AssignPictureInkKeepsSamplesAndUndoesOnce \
+            SpotInkTest.AssignPictureInkRejectsInvalidInputBeforeEditing \
+            SpotInkTest.InspectorOnlyNamesThePicturesOwnInk \
+            SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity
+        ;;
+    clones)
+        run_suite test_transform-stroke \
+            TransformStrokeTest.HairlineBelongsToTheClone \
+            TransformStrokeTest.ClonedSourceMaskKeepsItsOwnPen \
+            TransformStrokeTest.ClonedMaskComposesAcrossEdits \
+            TransformStrokeTest.ClonedMaskFollowsItsSource \
+            TransformStrokeTest.ClonedMaskRefreshesWhenItsPenChanges \
+            TransformStrokeTest.ClonedMaskKeepsUnsupportedResourcesUneven
+        ;;
+    pictures)
+        run_suite test_ai-native-import \
+            AiNativeImportTest.PicturesInASpotInkStayInIt \
+            AiNativeImportTest.CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples \
+            AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits
+        ;;
+esac
