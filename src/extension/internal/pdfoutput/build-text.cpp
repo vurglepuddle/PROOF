@@ -24,6 +24,7 @@
 #include "object/even-stroke.h"
 #include "object/sp-item.h"
 #include "style-text.h"
+#include "text-editing.h"
 #include "util-string/string-convert.h"
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
@@ -37,20 +38,43 @@ static std::string unicodeToUtf8(std::vector<gunichar> const &chars)
     return text;
 }
 
-TextContext::TextContext(Document &doc, capypdf::DrawContext &ctx, bool soft_mask)
+TextContext::TextContext(Document &doc, capypdf::DrawContext &ctx, bool soft_mask, SPItem const *item,
+                         PaintFrame const &frame)
     : _doc(doc)
     , _ctx(ctx)
     , _tx(ctx.text_new())
     , _soft_mask(soft_mask)
+    , _frame(frame)
+    // What the text was entered with (DrawContext::paint_item_impl).
+    , _dashed(item && !item->style->stroke_dasharray.get_computed().empty())
 {}
 
-// Because soft masks negate the use of draw opacities, we must fold them in.
-std::optional<double> TextContext::get_softmask(double opacity) const
+/**
+ * PROOF: A fading gradient has a mask of its own, and so an operation of its own. So has what viewers get
+ * wrong in one text object: a stretched pen, a gradient or pattern stroked (black in Poppler), a pattern
+ * that is half see-through.
+ *
+ * What is see-through is painted once in all of a text object (PDF's text knockout): there a stroke would
+ * wipe out the fill under it, and a run the one before it. On the canvas they show through each other.
+ */
+bool splits_text(SPItem const &item)
 {
-    if (_soft_mask) {
-        return opacity;
-    }
-    return {};
+    if (shows_even_stroke(item)) return true;
+    auto const *layout = te_get_layout(&item);
+    return layout && std::ranges::any_of(layout->input_stream(), [layout](auto const *entry) {
+        auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(entry);
+        if (!source || !source->style) return false;
+        auto const &style = *source->style;
+        auto see_through = [](SPIPaint const &paint, double opacity) {
+            return !paint.isNone() && (opacity < 1.0 || (paint.isColor() && paint.getColor().getOpacity() < 1.0));
+        };
+        if (style.stroke.isPaintserver() || see_through(style.stroke, style.stroke_opacity.as_double())) return true;
+        if (see_through(style.fill, style.fill_opacity.as_double()) &&
+            (!style.stroke.isNone() || layout->spans().size() > 1)) return true;
+        if (!style.fill.isPaintserver()) return false;
+        auto const *paint = style.fill.href->getObject();
+        return is<SPGradient>(paint) ? gradient_has_transparency(paint) : style.fill_opacity.as_double() < 1.0;
+    });
 }
 
 /**
@@ -81,23 +105,22 @@ bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPSt
  */
 void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style)
 {
-    // NOTE: The pattern and gradients applied to tspans are currently not positioned correctly
-    // but this bug is left in because it is not trivial to fix and is not possible to make an
-    // SVG with the senario using Inkscape at the present time.
+    // The gradients and patterns of a part of the text are fitted to all of it, as on the canvas.
     if (map.contains(SPAttr::FILL)) {
-        if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()))) {
+        if (auto color = _doc.get_paint(style->fill, context_style, {}, _frame)) {
             _tx.set_nonstroke(*color);
         }
     }
     if (map.contains(SPAttr::STROKE)) {
-        if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()))) {
+        if (auto color = _doc.get_paint(style->stroke, context_style, {}, _frame)) {
             _tx.set_stroke(*color);
         }
     }
     if (map.contains(SPAttr::STROKE_WIDTH)) {
         _tx.cmd_w(style->stroke_width.computed);
     }
-    if (map.contains(SPAttr::STROKE_MITERLIMIT)) {
+    // A limit nobody set is 4 in SVG and 10 in PDF.
+    if (map.contains(SPAttr::STROKE_MITERLIMIT) || (!style->stroke_miterlimit.set && !style->stroke.isNone())) {
         _tx.cmd_M(style->stroke_miterlimit.value);
     }
     if (map.contains(SPAttr::STROKE_LINECAP)) {
@@ -108,30 +131,22 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
     }
     if (map.contains(SPAttr::STROKE_DASHARRAY)) {
         auto values = style->stroke_dasharray.get_computed();
-        if (values.size() > 1) {
+        if (!values.empty()) {
             _tx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
+        } else if (_dashed) {
+            _tx.cmd_d(solid_line.data(), solid_line.size(), 0);
         }
+        _dashed = !values.empty();
     }
-    if (!_soft_mask) {
-        auto soft_mask = _doc.style_to_transparency_mask(style, nullptr);
-
-        if (soft_mask || last_ca < 1.0 || last_CA < 1.0 || style->fill_opacity.as_double() < 1.0 || style->stroke_opacity.as_double() < 1.0) {
-            auto gstate = capypdf::GraphicsState();
-            if (soft_mask) {
-                auto smask = capypdf::SoftMask(CAPY_SOFT_MASK_LUMINOSITY, *soft_mask);
-                gstate.set_SMask(_doc.generator().add_soft_mask(smask));
-                last_ca = 0.0; // Force new gstate for next tspan
-                gstate.set_ca(1.0);
-                gstate.set_CA(1.0);
-            } else {
-                gstate.set_ca(style->fill_opacity.as_double());
-                gstate.set_CA(style->stroke_opacity.as_double());
-                last_ca = style->fill_opacity.as_double();
-                last_CA = style->stroke_opacity.as_double();
-            }
-            auto gsid = _doc.generator().add_graphics_state(gstate);
-            _tx.cmd_gs(gsid);
-        }
+    // The opacity of a part of a text by itself (`opacity` on a tspan) isn't applied, as on the canvas.
+    double const ca = style->fill_opacity.as_double(), CA = style->stroke_opacity.as_double();
+    if (ca != last_ca || CA != last_CA) {
+        auto gstate = capypdf::GraphicsState();
+        gstate.set_ca(ca);
+        gstate.set_CA(CA);
+        last_ca = ca;
+        last_CA = CA;
+        _tx.cmd_gs(_doc.generator().add_graphics_state(gstate));
     }
 }
 
@@ -156,7 +171,7 @@ void TextContext::set_operation(SPObject const *source, SPStyle const *style, SP
     auto chosen = ink ? (stroke ? &ink->stroke : &ink->fill) : nullptr;
     bool active = chosen && chosen->has_value();
     auto select = [&](capypdf::Color &colour) {
-        if (path) _ctx.set_stroke(colour);
+        if (path) stroke ? _ctx.set_stroke(colour) : _ctx.set_nonstroke(colour);
         else if (stroke) _tx.set_stroke(colour);
         else _tx.set_nonstroke(colour);
     };
@@ -167,7 +182,7 @@ void TextContext::set_operation(SPObject const *source, SPStyle const *style, SP
         select(colour);
     } else {
         SPIPaint const &p = stroke ? static_cast<SPIPaint const &>(style->stroke) : style->fill;
-        if (auto colour = _doc.get_paint(p, context_style, {})) select(*colour);
+        if (auto colour = _doc.get_paint(p, context_style, {}, _frame)) select(*colour);
         if (active && (*chosen)->source == Ink::SourceSpace::Separation) {
             auto swatch = cast<SPGradient>(p.href->getObject());
             auto plate = _doc._plates.find(swatch->getAttribute("proof:ink"));
@@ -302,6 +317,133 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
 }
 
 /**
+ * PROOF: the lines of a span that is underlined, struck through and so on, as the canvas draws them.
+ *
+ * @arg lines - The lines, in the text's coordinates.
+ * @arg source - The text of the span, which has the overprint of its paint.
+ * @arg text_style - The span's style.
+ */
+void DrawContext::paint_text_lines(Geom::PathVector const &lines, SPObject const *source, SPStyle const &text_style,
+                                   SPStyle const *context_style, SPItem const &item, PaintFrame const &frame)
+{
+    if (lines.empty()) return;
+    auto const own = Text::Layout::decorationStyle(text_style);
+    auto const found = _doc._text_inks.find(source);
+
+    for (auto layer : get_paint_layers(own.get(), context_style)) {
+        if (layer == PAINT_MARKERS) continue;
+        bool const stroke = layer == PAINT_STROKE;
+        // The line overprints with the letters when it has their paint.
+        bool const same = stroke ? own->stroke == text_style.stroke : own->fill == text_style.fill;
+        if (!same && found != _doc._text_inks.end() && (stroke ? found->second.stroke : found->second.fill)) {
+            _doc.report.add(_doc.current_object, _("An underline or strikethrough has a colour of its own. Overprint was left off for it."),
+                            Severity::Warning);
+        }
+        paint_text_line(lines, same ? source : nullptr, *own, stroke, context_style, item, frame);
+    }
+}
+
+void DrawContext::paint_text_line(Geom::PathVector const &lines, SPObject const *source, SPStyle const &own, bool stroke,
+                                  SPStyle const *context_style, SPItem const &item, PaintFrame const &frame)
+{
+    save_state();
+    bool const layered = begin_layer(own, stroke, context_style, frame, [&](DrawContext &mask, PaintFrame const &there) {
+        mask.paint_text_line(lines, source, own, stroke, context_style, item, there);
+    });
+    if (_soft_mask) {
+        set_paint_style(_doc.paint_memory().get_all(&own), &own, context_style, frame);
+    } else {
+        TextContext(_doc, _ctx, false, &item, frame).set_operation(source, &own, context_style, stroke, true, true);
+    }
+    if (stroke) {
+        _ctx.cmd_w(own.stroke_width.computed);
+        _ctx.cmd_M(own.stroke_miterlimit.value);
+        _ctx.cmd_J(CAPY_LC_BUTT);
+        _ctx.cmd_j(CAPY_LJ_MITER);
+        if (!item.style->stroke_dasharray.get_computed().empty() || inherits_dashes(item.style)) {
+            _ctx.cmd_d(solid_line.data(), solid_line.size(), 0);
+        }
+        auto const pen = shows_even_stroke(item) ? pen_space(item) : Geom::identity();
+        transform(pen.inverse());
+        set_shape_pathvector(lines * pen);
+        _ctx.cmd_s();
+    } else {
+        set_shape_pathvector(lines);
+        _ctx.cmd_f();
+    }
+    if (layered) restore_state();
+    restore_state();
+}
+
+/**
+ * PROOF: Paint the fill or the stroke of one span of text, in a state of its own (splits_text).
+ *
+ * A stretched Tm with Tr 1 gives different pens in Ghostscript and Poppler. Real text is kept only for
+ * fills. The font curves are stroked as one compound path so overlaps receive the alpha just once.
+ *
+ * @arg scoped - Whether some of the text overprints: every operation then chooses its colour and flags.
+ */
+void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bool stroke, SPStyle const *context_style,
+                                  SPItem const &item, PaintFrame const &frame, bool scoped)
+{
+    using Inkscape::Text::Layout;
+
+    auto const &span = layout.spans()[index];
+    auto const *src = static_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[span.in_input_stream_item]);
+    auto const *style = src->style;
+
+    auto &memory = _doc.paint_memory();
+    auto style_map = _soft_mask ? memory.get_all(style) : memory.get_changes(style);
+    style_map.erase(SPAttr::STROKE_DASHARRAY);
+    style_map.erase(SPAttr::STROKE_MITERLIMIT);
+    if (scoped) {
+        // set_operation selects the actual colour, including the reset
+        // from a direct CMYK operation to ordinary colour management.
+        style_map.erase(SPAttr::FILL);
+        style_map.erase(SPAttr::STROKE);
+    }
+    save_state();
+    set_paint_style(style_map, style, context_style, frame);
+    bool const layered = begin_layer(*style, stroke, context_style, frame, [&](DrawContext &mask, PaintFrame const &there) {
+        mask.paint_text_span(layout, index, stroke, context_style, item, there, false);
+    });
+
+    TextContext tx(_doc, _ctx, _soft_mask, &item, frame);
+    if (stroke) {
+        tx.set_operation(src->source, style, context_style, true, scoped, true);
+        set_dashes(style);
+        _ctx.cmd_M(style->stroke_miterlimit.value);
+        auto const pen = !shows_even_stroke(item) || style->vector_effect.stroke || style->stroke_extensions.hairline
+                       ? Geom::identity() : pen_space(item);
+        Geom::PathVector letters;
+        for (auto const &glyph : layout.glyphs()) {
+            if (glyph.hidden || &glyph.span(&layout) != &span) continue;
+            auto chars = glyph.characters(&layout);
+            if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
+            if (auto path = span.font->PathVector(glyph.glyph)) {
+                for (auto const &part : *path * (glyph.transform(layout) * pen)) {
+                    if (!part.empty()) letters.push_back(part);
+                }
+            } else {
+                _doc.report.error(_doc.current_object, _("Could not get a letter outline for the stroke."));
+            }
+        }
+        // A run of only spaces has nothing to stroke.
+        if (!letters.empty()) {
+            transform(pen.inverse());
+            set_shape_pathvector(letters);
+            _ctx.cmd_S();
+        }
+    } else if (tx.set_text_style(span.font, src->style)) {
+        tx.set_operation(src->source, style, context_style, false, scoped);
+        tx.render_text(layout, span);
+        tx.finalize();
+    }
+    if (layered) restore_state();
+    restore_state();
+}
+
+/**
  * Paint the given layout into the PDF document Drawing content.
  *
  * @arg layout - The Inkscape Text::Layout (libnrtype) to add to the PDF.
@@ -314,13 +456,9 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         return;
     }
 
-    // A stretched Tm with Tr 1 gives different pens in Ghostscript and
-    // Poppler. Keep real text only for fills. Stroke the font curves as
-    // one compound path per run so overlaps receive the alpha just once.
-    bool const split = shows_even_stroke(item);
-    auto pen = split ? pen_space(item) : Geom::identity();
-    auto box = split ? item.geometricBounds() : Geom::OptRect{};
-    auto tx = TextContext(_doc, _ctx, _soft_mask);
+    bool const split = splits_text(item);
+    auto const frame = frame_of(item);
+    auto tx = TextContext(_doc, _ctx, _soft_mask, &item, frame);
 
     // Copy the paint style memory as the entire text block has a continuous style which does
     // inherit from what was set just before this call, but may also modify styles in a linear fashion.
@@ -330,11 +468,12 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
     auto const &spans = layout.spans();
     // A gs can change between two otherwise identical spans. Do not inherit
     // the preceding operation's flags, or its forced device coordinates.
-    bool const scoped = !_soft_mask && std::any_of(input.begin(), input.end(), [&](auto entry) {
+    bool const scoped = std::any_of(input.begin(), input.end(), [&](auto entry) {
         auto match = _doc._text_inks.find(entry->source);
         return match != _doc._text_inks.end() && (match->second.fill || match->second.stroke);
     });
-    auto paint = [&](Layout::Span const &span, int pass) {
+    auto paint = [&](unsigned index, int pass) {
+        auto const &span = spans[index];
         auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item]);
         if (!src || span.line(&layout).hidden) return;
 
@@ -348,19 +487,15 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
             if (std::find(layers.begin(), layers.end(), wanted) == layers.end()) return;
             layers = {wanted};
         }
-        auto style_map = split ? _doc.paint_memory().get_changes(style)
-                               : text_paint_memory.get_changes_and_remember(style);
-        if (split) {
-            style_map.erase(SPAttr::STROKE_DASHARRAY);
-            style_map.erase(SPAttr::STROKE_MITERLIMIT);
+        if (!split) {
+            auto style_map = text_paint_memory.get_changes_and_remember(style);
+            if (scoped) {
+                // set_operation selects the actual colour, as in paint_text_span.
+                style_map.erase(SPAttr::FILL);
+                style_map.erase(SPAttr::STROKE);
+            }
+            tx.set_paint_style(style_map, style, context_style);
         }
-        if (scoped) {
-            // set_operation selects the actual colour, including the reset
-            // from a direct CMYK operation to ordinary colour management.
-            style_map.erase(SPAttr::FILL);
-            style_map.erase(SPAttr::STROKE);
-        }
-        if (!split) tx.set_paint_style(style_map, style, context_style);
         if (!span.font || (!split && !tx.set_text_style(span.font, style))) {
             _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
             return;
@@ -377,46 +512,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
             if (layer == PAINT_MARKERS) continue;
             bool const stroke = layer == PAINT_STROKE;
             if (split) {
-                save_state();
-                set_paint_style(style_map, style, context_style, box);
-                if (!_soft_mask) {
-                    if (auto gs = _doc.get_shape_graphics_state(style)) _ctx.cmd_gs(*gs);
-                }
-                if (stroke) {
-                    tx.set_operation(src->source, style, context_style, true, scoped, true);
-                    auto dashes = style->stroke_dasharray.get_computed();
-                    if (!dashes.empty()) _ctx.cmd_d(dashes.data(), dashes.size(), style->stroke_dashoffset.computed);
-                    _ctx.cmd_M(style->stroke_miterlimit.value);
-                    auto frame = style->vector_effect.stroke || style->stroke_extensions.hairline
-                               ? Geom::identity() : pen;
-                    Geom::PathVector letters;
-                    for (auto const &glyph : layout.glyphs()) {
-                        if (glyph.hidden || &glyph.span(&layout) != &span) continue;
-                        auto chars = glyph.characters(&layout);
-                        if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
-                        if (auto path = span.font->PathVector(glyph.glyph)) {
-                            for (auto const &part : *path * (glyph.transform(layout) * frame)) {
-                                if (!part.empty()) letters.push_back(part);
-                            }
-                        } else {
-                            _doc.report.error(_doc.current_object, _("Could not get a letter outline for the even stroke."));
-                        }
-                    }
-                    // A run of only spaces has nothing to stroke.
-                    if (!letters.empty()) {
-                        if (!frame.isIdentity()) transform(frame.inverse());
-                        set_shape_pathvector(letters);
-                        _ctx.cmd_S();
-                    }
-                } else {
-                    TextContext fill(_doc, _ctx, _soft_mask);
-                    if (fill.set_text_style(span.font, style)) {
-                        fill.set_operation(src->source, style, context_style, false, scoped);
-                        fill.render_text(layout, span);
-                        fill.finalize();
-                    }
-                }
-                restore_state();
+                paint_text_span(layout, index, stroke, context_style, item, frame, scoped);
                 continue;
             }
             tx.set_operation(src->source, style, context_style, stroke, scoped);
@@ -425,14 +521,25 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         }
     };
 
+    // The letters are one text object. The lines under them come before it, those through them after.
+    std::vector<Layout::Decoration> lines;
+    auto paint_lines = [&](bool under) {
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[spans[i].in_input_stream_item]);
+            if (src) paint_text_lines(under ? lines[i].under : lines[i].over, src->source, *src->style, context_style, item, frame);
+        }
+    };
+    for (unsigned i = 0; i < spans.size(); ++i) lines.push_back(layout.decoration(i));
+    paint_lines(true);
+
     // Measured Illustrator order within a line. Keep unflagged layouts on
     // their original path. An explicit stroke-first reverses the two passes.
     for (std::size_t first = 0; first < spans.size();) {
         auto end = first + 1;
         while (end < spans.size() && &spans[end].line(&layout) == &spans[first].line(&layout)) ++end;
-        for (auto i = first; i < end; ++i) paint(spans[i], scoped ? 0 : -1);
+        for (auto i = first; i < end; ++i) paint(i, scoped ? 0 : -1);
         if (scoped) {
-            for (auto i = first; i < end; ++i) paint(spans[i], 1);
+            for (auto i = first; i < end; ++i) paint(i, 1);
         }
         first = end;
     }
@@ -444,6 +551,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
             _doc.report.error(_doc.current_object, std::string(_("Text export failed: ")) + err.what());
         }
     }
+    paint_lines(false);
 }
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

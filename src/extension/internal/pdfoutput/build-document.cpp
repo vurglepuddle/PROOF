@@ -31,6 +31,7 @@
 #endif
 #include "object/sp-anchor.h"
 #include "object/even-stroke.h"
+#include "object/nested-root.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
@@ -99,7 +100,7 @@ static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom:
         };
         scan(scan, object);
         if (reach == 0) return;
-        if (auto letters = item->geometricBounds(frame)) {
+        if (auto letters = item->visualBounds(frame, false, false, false)) { // Their underlines too.
             auto const m = pen_space(*item).inverse() * frame;
             letters->expandBy(reach * std::hypot(m[0], m[2]), reach * std::hypot(m[1], m[3]));
             box.unionWith(*letters);
@@ -113,7 +114,7 @@ static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom:
     }
     for (auto const &child : object.children) {
         if (auto leaf = cast<SPItem>(&child); leaf && !leaf->isHidden()) {
-            include_text_joins(box, *leaf, leaf->transform * frame);
+            include_text_joins(box, *leaf, to_parent(*leaf) * frame);
         }
     }
 }
@@ -130,10 +131,9 @@ Geom::OptRect form_bounds(SPItem const *item)
  *
  * @arg item - The item to render into a TransparencyGroup
  * @arg context_style - Used only for rendering markers with context-fill and context-stroke
- * @arg is_soft_mask - Used to indicate that this transparency group is a soft mask use
  */
 std::optional<CapyPDF_TransparencyGroupId>
-Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_style, bool is_soft_mask)
+Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_style)
 {
     if (item->isHidden()) {
         return {};
@@ -141,8 +141,8 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
 
     // Clones share XML IDs, but have their own shadow items, inherited
     // paint and overprint decisions. Context also matters for markers.
-    ItemCacheKey cache_key{item->document->serial(), item, context_style, is_soft_mask};
-    auto tr = item->transform;
+    ItemCacheKey cache_key{item->document->serial(), item, context_style};
+    auto tr = to_parent(*item);
     if (auto marker = cast<SPMarker>(item)) {
         tr = marker->c2p * tr;
     }
@@ -163,7 +163,7 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
     }
 
     // Draw item on a group so a mask, blend-mode, used-by-clone or opacity can be applied to it globally.
-    auto group_ctx = PdfBuilder::GroupContext(*this, *bbox, is_soft_mask, is_soft_mask || is_isolated(item));
+    auto group_ctx = PdfBuilder::GroupContext(*this, *bbox, false, is_isolated(item));
     group_ctx.set_matrix(tr);
     group_ctx.paint_item(item, Geom::identity(), context_style);
 
@@ -215,39 +215,13 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
 
     for (auto &obj : mask->children) {
         if (auto child_item = cast<SPItem>(&obj)) {
-            std::optional<CapyPDF_TransparencyGroupId> nested_mask;
-            if (auto child_mask = child_item->getMaskObject(); child_mask && !group_ctx.should_rasterize(*child_item)) {
-                nested_mask = mask_to_transparency_group(*child_item);
-                if (!nested_mask) continue; // Nothing shows through an empty mask.
-            }
-            if (auto item_id = item_to_transparency_group(child_item)) {
-                group_ctx.paint_group(*item_id, child_item->style, Geom::identity(), nested_mask);
-            }
+            group_ctx.paint_grouped(*child_item);
         }
     }
 
     auto const item_id = _gen.add_transparency_group(group_ctx._ctx);
     _mask_cache[cache_key] = item_id;
     return item_id;
-}
-
-/**
- * Render gradient transparencies into a transparency mask
- */
-std::optional<CapyPDF_TransparencyGroupId> Document::style_to_transparency_mask(SPStyle const *style,
-                                                                                SPStyle const *context_style)
-{
-    // The mask is painted in this object's own user space, as is its colour group. A shared
-    // gradient's other users have different transforms and must not contribute to this mask.
-    auto const *item = cast<SPItem>(style->object);
-    if (!item || !style_has_gradient_transparency(style)) return {};
-    auto const bbox = form_bounds(item);
-    if (!bbox) return {};
-    auto gradient_mask = PdfBuilder::GroupContext(*this, *bbox, true);
-    auto const style_map = _paint_memory.get_ifset(style);
-    gradient_mask.set_paint_style(style_map, style, context_style);
-    gradient_mask.paint_item(item, Geom::identity(), context_style);
-    return _gen.add_transparency_group(gradient_mask._ctx);
 }
 
 /**

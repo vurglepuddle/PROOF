@@ -25,8 +25,11 @@
 #include "colors/document-colors.h"
 #include "colors/manager.h"
 #include "colors/spaces/base.h"
+#include "display/drawing.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-rendering.h"
+#include "object/sp-hatch.h"
+#include "object/sp-hatch-path.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
 #include "object/sp-pattern.h"
@@ -205,7 +208,7 @@ bool gradient_has_transparency(SPPaintServer const *paint)
  * @arg opacity - The total paint opacity, used for softmasking. Only used for soft-masking
  */
 std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *paint, std::optional<double> opacity,
-                                                      Geom::OptRect const &bbox)
+                                                       PaintFrame const &frame)
 {
     if (!paint || !paint->isValid())
         return {};
@@ -213,17 +216,24 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
     // Patterns are cached so they can be reused
     std::string cache_key = get_id(paint);
     auto const *tiled = cast<SPPattern>(paint);
-    if (bbox && (is<SPLinearGradient>(paint) || is<SPRadialGradient>(paint) || is<SPMeshGradient>(paint) ||
-                 (tiled && sized_to_object(tiled)))) {
+    std::ostringstream placement;
+    placement.imbue(std::locale::classic());
+    placement << std::setprecision(std::numeric_limits<double>::max_digits10);
+    auto place = [&](Geom::OptRect const &box) {
+        if (box) placement << " [" << box->left() << ',' << box->top() << ',' << box->right() << ',' << box->bottom() << ']';
+    };
+    if (!tiled || sized_to_object(tiled)) {
         // Different instances can share stops, but not an object-bounding-box
         // placement (or the paintable area used for repeat/reflect).
-        std::ostringstream placement;
-        placement.imbue(std::locale::classic());
-        placement << std::setprecision(std::numeric_limits<double>::max_digits10)
-                  << " [" << bbox->left() << ',' << bbox->top()
-                  << ',' << bbox->right() << ',' << bbox->bottom() << ']';
-        cache_key += placement.str();
+        place(frame.box);
+        if (auto const *gradient = cast<SPGradient>(paint); gradient && gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD) {
+            place(frame.cover);
+        }
     }
+    if (!frame.to_stream.isIdentity(0)) {
+        for (int i = 0; i < 6; ++i) placement << (i ? ',' : '(') << frame.to_stream[i];
+    }
+    cache_key += placement.str();
     if (opacity) {
         // Add the opacity of softmasks so they can include their fill/stroke-opacity attrbitues
         // without the cache colliding with either the color gradfient or other uses.
@@ -236,17 +246,19 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
 
     std::optional<CapyPDF_PatternId> pattern_id;
     if (auto linear = cast<SPLinearGradient>(paint)) {
-        pattern_id = get_linear_pattern(linear, opacity, bbox);
+        pattern_id = get_linear_pattern(linear, opacity, frame);
     } else if (auto radial = cast<SPRadialGradient>(paint)) {
-        pattern_id = get_radial_pattern(radial, opacity, bbox);
+        pattern_id = get_radial_pattern(radial, opacity, frame);
     } else if (auto mesh = cast<SPMeshGradient>(paint)) {
-        pattern_id = get_mesh_pattern(mesh, opacity, bbox);
+        pattern_id = get_mesh_pattern(mesh, opacity, frame);
+    } else if (auto hatch = cast<SPHatch>(paint)) {
+        pattern_id = get_hatch_pattern(hatch, frame);
     } else if (tiled) {
         // The art is the first pattern's along the href chain that has any; the tile and its
         // placement can come from any pattern along it.
         for (SPPattern const *root = tiled; root; root = root->ref.getObject()) {
             if (root->hasItemChildren()) {
-                pattern_id = get_tiling_pattern(tiled, root, bbox);
+                pattern_id = get_tiling_pattern(tiled, root, frame);
                 break;
             }
         }
@@ -255,6 +267,31 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
         _pattern_cache[cache_key] = *pattern_id;
     }
     return pattern_id;
+}
+
+/// PROOF: the most often a gradient is repeated. Finer stripes than this can't be seen.
+static constexpr double MOST_REPEATS = 1000;
+
+/**
+ * From a gradient's units to the object's.
+ */
+static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUnits units, Geom::Rect const &box)
+{
+    auto m = gradient->gradientTransform;
+    if (units == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) {
+        m *= Geom::Affine(box.width(), 0, 0, box.height(), box.left(), box.top());
+    }
+    // The canvas draws a gradient that is squashed flat, on a level line for one, unplaced.
+    return m.inverse().isIdentity() && !m.isIdentity() ? Geom::identity() : m;
+}
+
+/**
+ * The ends of a gradient that shows only its last colour in all of the area: one with no length.
+ */
+static std::array<Geom::Point, 2> before(Geom::Rect const &area, Geom::Affine const &to_object)
+{
+    auto const x = (area * to_object.inverse()).left();
+    return {Geom::Point(x - 2, 0), Geom::Point(x - 1, 0)};
 }
 
 /**
@@ -267,51 +304,47 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
  */
 std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient const *linear,
                                                               std::optional<double> opacity,
-                                                              Geom::OptRect const &item_bbox)
+                                                              PaintFrame const &frame)
 {
-    // Repeat coverage also includes the stroke outside the geometric bounds.
-    // Keep that existing path until placement and coverage are passed separately.
-    auto bbox = item_bbox && linear->fetchSpread() == SP_GRADIENT_SPREAD_PAD
-                    ? item_bbox : linear->getAllItemsBox();
+    auto const bbox = frame.box ? frame.box : linear->getAllItemsBox();
     if (!bbox) {
         g_warning("Linear gradient has no paintable area: '%s'", get_id(linear).c_str());
         return {};
     }
+    auto const cover = frame.cover ? *frame.cover : *bbox;
 
     auto color_space = opacity ? CAPY_DEVICE_CS_GRAY : get_default_colorspace();
-    auto to_userspace = Geom::Affine(bbox->width(), 0, 0, bbox->height(), bbox->left(), bbox->top());
-    auto line = linear->getLine();
-    auto cm = linear->gradientTransform;
-
-    if (linear->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) {
-        cm *= to_userspace;
-    }
+    auto const from = Geom::Point(linear->x1.computed, linear->y1.computed);
+    auto const along = Geom::Point(linear->x2.computed, linear->y2.computed) - from;
+    auto const to_object = gradient_to_object(linear, linear->getUnits(), *bbox);
+    auto const cm = to_object * frame.to_stream;
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
     if (auto func = get_gradient_function(GradientRendering::pdf_vector(linear), opacity, &color_space, linear->document, icc)) {
         auto d1 = 0.0;
         auto d2 = 1.0;
+        auto p1 = from, p2 = from + along;
 
-        if (auto is_reflection = repeat_is_reflection(linear->fetchSpread())) {
-            // Bounding box is already in cm coords, so line must be transformed to compare them.
-            auto line_cm = line * cm;
-            auto o1 = line_cm.origin();
-            auto o2 = line_cm.origin() + line_cm.vector();
+        if (along == Geom::Point()) {
+            auto const ends = before(cover, to_object);
+            p1 = ends[0];
+            p2 = ends[1];
+        } else if (auto is_reflection = repeat_is_reflection(linear->fetchSpread())) {
+            // PROOF: how far along the gradient the area to paint starts and ends, in the gradient's
+            // own units: stretched, it isn't square to its line in the object's.
+            Geom::OptInterval reach;
+            for (int i = 0; i < 4; ++i) {
+                reach.unionWith(Geom::Interval(Geom::dot(cover.corner(i) * to_object.inverse() - from, along) / Geom::dot(along, along)));
+            }
+            auto const middle = std::floor(reach->middle());
+            d1 = std::max(std::floor(reach->min()), middle - MOST_REPEATS / 2);
+            d2 = std::min(std::floor(reach->max()) + 1, middle + MOST_REPEATS / 2);
+            func = get_repeat_function(*func, *is_reflection, d1, d2);
 
-            // Select the corners to calculate from
-            int d1_corner = ((o1[X] < o2[X]) != (o1[Y] < o2[Y])) + ((o1[Y] >= o2[Y]) * 2);
-            int d2_corner = (d1_corner + 2) % 4;
-
-            // This maths was by Krlr17, with many thanks.
-            d1 = line_cm.timeAtProjection(bbox->corner(d1_corner));
-            d2 = line_cm.timeAtProjection(bbox->corner(d2_corner));
-
-            func = get_repeat_function(*func, *is_reflection, std::floor(d1), std::ceil(d2));
+            // In PDF the shading space must be the total function space include repeats
+            p1 = from + along * d1;
+            p2 = from + along * d2;
         }
-
-        // In PDF the shading space must be the total function space include repeats
-        auto p1 = line.origin() + (line.vector() * d1);
-        auto p2 = line.origin() + (line.vector() * d2);
 
         // x1, y1, x2, y2, interpolation function, extend past x1/y1, exend past x2/y2
         ProfiledShading<capypdf::Type2Shading> shading(color_space, p1[X], p1[Y], p2[X], p2[Y], *func);
@@ -337,54 +370,67 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
  */
 std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient const *radial,
                                                               std::optional<double> opacity,
-                                                              Geom::OptRect const &item_bbox)
+                                                              PaintFrame const &frame)
 {
-    auto bbox = item_bbox && radial->fetchSpread() == SP_GRADIENT_SPREAD_PAD
-                    ? item_bbox : radial->getAllItemsBox();
+    auto const bbox = frame.box ? frame.box : radial->getAllItemsBox();
     if (!bbox) {
         g_warning("Radial gradient has no paintable area: '%s'", get_id(radial).c_str());
         return {};
     }
+    auto const cover = frame.cover ? *frame.cover : *bbox;
 
     auto color_space = opacity ? CAPY_DEVICE_CS_GRAY : get_default_colorspace();
-    auto to_userspace = Geom::Affine(bbox->width(), 0, 0, bbox->height(), bbox->left(), bbox->top());
-    auto cm = radial->gradientTransform;
+    auto const to_object = gradient_to_object(radial, radial->getUnits(), *bbox);
+    auto const cm = to_object * frame.to_stream;
     Geom::Point center(radial->cx.computed, radial->cy.computed);
     Geom::Point focal(radial->fx.computed, radial->fy.computed);
 
     double r = radial->r.computed;
     double fr = radial->fr.computed;
 
-    if (radial->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) {
-        cm *= to_userspace;
+    // PROOF: as on the canvas, a focus outside the circle is brought just inside it.
+    if (auto const off = Geom::distance(focal, center); off > 0.999 * r && r > 0) {
+        focal = Geom::lerp(0.999 * r / off, center, focal);
     }
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
     if (auto func = get_gradient_function(GradientRendering::pdf_vector(radial), opacity, &color_space, radial->document, icc)) {
-        double d1 = 0.0;
-        double d2 = 1.0;
-
-        if (auto is_reflection = repeat_is_reflection(radial->fetchSpread())) {
-            // Process X and Y radii to find the smallest one after transformation
-            for (auto r_vector : {Geom::Point(r, 0.0), Geom::Point(0.0, r)}) {
-                // Bounding box is already in cm coords, so radial must be transformed to compare them.
-                auto line = Geom::Line::from_origin_and_vector(center, r_vector) * cm;
-                auto r_cm = Geom::distance(line.origin(), line.origin() + line.vector());
-
-                // Given the smallest radius and the largest distance to a corner, get repeats
-                for (auto i : {0, 1, 2, 3}) { // Each bbox corner
-                    // Number of steps to reach that corner from the center
-                    auto steps = Geom::distance((*bbox * cm).corner(i), line.origin()) / r_cm + 1;
-                    if (steps > d2) {
-                        d2 = steps;
-                    }
-                }
-            }
-            func = get_repeat_function(*func, *is_reflection, std::floor(d1), std::ceil(d2));
+        if (!(r > 0)) {
+            // Only its last colour, as a linear gradient that has ended before the object starts.
+            auto const [p1, p2] = before(cover, to_object);
+            ProfiledShading<capypdf::Type2Shading> shading(color_space, p1[X], p1[Y], p2[X], p2[Y], *func);
+            shading.set_profile(icc);
+            shading.set_extend(true, true);
+            shading.set_domain(0.0, 1.0);
+            auto pattern = capypdf::ShadingPattern(_gen.add_shading(shading));
+            pattern.set_matrix(cm[0], cm[1], cm[2], cm[3], cm[4], cm[5]);
+            return _gen.add_shading_pattern(pattern);
         }
 
-        // Coord radius is scaled to include repeating function
-        auto coords = std::to_array({focal[X], focal[Y], fr * d2, center[X], center[Y], r * d2});
+        double d1 = 0.0;
+        double d2 = 1.0;
+        auto const centre = center - focal; // From the focus.
+        double const grows = r - fr;
+
+        if (auto is_reflection = repeat_is_reflection(radial->fetchSpread()); is_reflection && grows > 0) {
+            // PROOF: the circles go from the focal one (0) through the end one (1) and on by the same
+            // step in place and size. The last to need is the one that reaches the area's farthest corner.
+            double const a = Geom::dot(centre, centre) - grows * grows;
+            for (int i = 0; i < 4 && a < 0; ++i) {
+                auto const corner = cover.corner(i) * to_object.inverse() - focal;
+                double const b = Geom::dot(corner, centre) + fr * grows;
+                double const c = Geom::dot(corner, corner) - fr * fr;
+                d2 = std::max(d2, std::ceil((b - std::sqrt(std::max(0.0, b * b - a * c))) / a));
+            }
+            d2 = std::min(d2, MOST_REPEATS);
+            // And they go on inwards, down to a point.
+            d1 = -fr / grows;
+            func = get_repeat_function(*func, *is_reflection, std::floor(d1), d2);
+        }
+
+        // The circles at both ends of all the repeats.
+        auto const start = focal + centre * d1, end = focal + centre * d2;
+        auto coords = std::to_array({start[X], start[Y], std::max(0.0, fr + grows * d1), end[X], end[Y], fr + grows * d2});
 
         ProfiledShading<capypdf::Type3Shading> shading(color_space, coords.data(), coords.size(), *func);
         shading.set_profile(icc);
@@ -407,9 +453,9 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
  * @returns A PDF Id of the new gradient object in the PDF document, if created.
  */
 std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const *mesh, std::optional<double> opacity,
-                                                        Geom::OptRect const &item_bbox)
+                                                            PaintFrame const &frame)
 {
-    auto bbox = item_bbox ? item_bbox : mesh->getAllItemsBox();
+    auto bbox = frame.box ? frame.box : mesh->getAllItemsBox();
     if (!bbox) {
         g_warning("Mesh gradient has no paintable area: '%s'", get_id(mesh).c_str());
         return {};
@@ -421,18 +467,19 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
     if (mesh->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) {
         cm *= to_userspace;
     }
+    cm *= frame.to_stream;
 
     // Use the same built array as the canvas, including a mesh obtained through href.
     mesh->ensureArray();
-    auto &array = mesh->array;
 
-    if (array.nodes.size() == 0 || array.nodes[0].size() == 0) {
+    if (mesh->array.nodes.size() == 0 || mesh->array.nodes[0].size() == 0) {
         g_warning("Mesh gradient has no paintable nodes.");
         return {};
     }
 
     // The first node is given as the color space of the whole gradient
-    auto space = array.nodes[0][0]->color->getSpace();
+    auto space = mesh->array.nodes[0][0]->color->getSpace();
+    auto &array = mesh->drawnArray(space);
     if (!opacity) {
         color_space = get_colorspace(space);
     }
@@ -493,20 +540,21 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
  * transform; the art of `root` fitted to it by a view box, or in the units of the painted object's
  * box. Every value is looked up along the href chain from `pat`, the pattern painted with.
  *
- * The matrix maps pattern space into the space of the content stream the pattern paints in, which
- * is the painted object's own (item_to_transparency_group).
+ * The matrix maps pattern space into the space of the content stream the pattern paints in, most
+ * often the painted object's own (item_to_transparency_group).
  */
 std::optional<CapyPDF_PatternId> Document::get_tiling_pattern(SPPattern const *pat, SPPattern const *root,
-                                                              Geom::OptRect const &bbox)
+                                                              PaintFrame const &frame)
 {
+    auto const &bbox = frame.box;
     // This means we don't want to inherit changes from calling group.
     auto style_map = _paint_memory.get_ifset(root->style);
     auto style_scope = _paint_memory.remember(style_map);
 
     double x = pat->x(), y = pat->y(), width = pat->width(), height = pat->height();
     if (bbox && pat->patternUnits() == SPPattern::UNITS_OBJECTBOUNDINGBOX) {
-        x *= bbox->width();
-        y *= bbox->height();
+        x = bbox->left() + x * bbox->width();
+        y = bbox->top() + y * bbox->height();
         width *= bbox->width();
         height *= bbox->height();
     }
@@ -526,18 +574,74 @@ std::optional<CapyPDF_PatternId> Document::get_tiling_pattern(SPPattern const *p
         content = Geom::Scale(bbox->width(), bbox->height());
     }
     auto pattern = PdfBuilder::PatternContext(*this, tile);
-    pattern.set_matrix(Geom::Translate(x, y) * pat->getTransform());
+    pattern.set_matrix(Geom::Translate(x, y) * pat->getTransform() * frame.to_stream);
     pattern.set_paint_style(style_map, root->style, nullptr);
     pattern.transform(content);
 
     for (auto &obj : root->children) {
         if (auto child_item = cast<SPItem>(&obj)) {
-            if (auto item_id = item_to_transparency_group(child_item)) {
-                pattern.paint_group(*item_id, child_item->style);
-            }
+            pattern.paint_grouped(*child_item);
         }
     }
 
+    return _gen.add_tiling_pattern(pattern._ctx);
+}
+
+/**
+ * PROOF: a hatch: its lines over one strip as wide as its pitch, which the canvas works out for the
+ * painted object's size (SPHatch::show) and which repeats from there. It was printed solid black.
+ */
+std::optional<CapyPDF_PatternId> Document::get_hatch_pattern(SPHatch const *hatch, PaintFrame const &frame)
+{
+    if (frame.box.hasZeroArea()) {
+        return {}; // The lines are as long as the painted object needs.
+    }
+    Drawing drawing;
+    auto const key = SPItem::display_key_new(1);
+    auto *shown = const_cast<SPHatch *>(hatch);
+    shown->show(drawing, key, frame.box);
+    auto hide = scope_exit([&] { shown->hide(key); });
+
+    auto const strip = hatch->calculateRenderInfo(key);
+    if (strip.tile_rect.hasZeroArea()) {
+        return {};
+    }
+    // What is painted with the hatch has nothing to do with how its lines are painted.
+    auto style_scope = _paint_memory.remember(_paint_memory.get_ifset(hatch->style));
+    auto pattern = PdfBuilder::PatternContext(*this, strip.tile_rect);
+    pattern.set_matrix(strip.pattern_to_user_transform * frame.to_stream);
+
+    // Lines that reach out of the strip show in the next ones too (overflow).
+    auto step = strip.overflow_initial_transform;
+    for (int i = 0; i < std::max(1, strip.overflow_steps); ++i, step *= strip.overflow_step_transform) {
+        pattern.save_state();
+        pattern.transform(strip.child_transform * step);
+        for (auto const *line : hatch->hatchPaths()) {
+            auto const *style = line->style;
+            if (style->stroke.isNone() || !(style->stroke_width.computed > 0)) continue;
+            auto colour = get_paint(style->stroke, nullptr, {});
+            if (!colour) continue;
+            pattern.save_state();
+            pattern._ctx.set_stroke(*colour);
+            pattern._ctx.cmd_w(style->stroke_width.computed);
+            pattern._ctx.cmd_M(style->stroke_miterlimit.value);
+            pattern._ctx.cmd_J(get_linecap(style->stroke_linecap.computed));
+            pattern._ctx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
+            if (auto dashes = style->stroke_dasharray.get_computed(); !dashes.empty()) {
+                pattern._ctx.cmd_d(dashes.data(), dashes.size(), style->stroke_dashoffset.computed);
+            }
+            if (auto const opacity = style->stroke_opacity.as_double(); opacity < 1.0) {
+                capypdf::GraphicsState state;
+                state.set_CA(opacity);
+                pattern._ctx.cmd_gs(_gen.add_graphics_state(state));
+            }
+            pattern.transform(Geom::Translate(line->offset.computed, 0));
+            pattern.set_shape_pathvector(line->calculateRenderCurve(key));
+            pattern._ctx.cmd_S();
+            pattern.restore_state();
+        }
+        pattern.restore_state();
+    }
     return _gen.add_tiling_pattern(pattern._ctx);
 }
 

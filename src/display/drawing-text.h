@@ -14,6 +14,7 @@
 #define INKSCAPE_DISPLAY_DRAWING_TEXT_H
 
 #include <memory>
+#include <2geom/pathvector.h>
 #include "display/drawing-group.h"
 #include "display/nr-style.h"
 
@@ -50,7 +51,6 @@ protected:
     float          _width;          // These three are used to set up bounding box
     float          _asc;            //
     float          _dsc;            //
-    float          _pl;             // phase length
 
     double design_units;
     Geom::PathVector const *pathvec = nullptr; // pathvector of glyph.
@@ -75,9 +75,11 @@ public:
     int tag() const override { return tag_of<decltype(*this)>; }
 
     bool addComponent(std::shared_ptr<FontInstance> const &font, int unsigned glyph,
-                      Geom::Affine const &trans, float width, float ascent, float descent, float phase_length);
+                      Geom::Affine const &trans, float width, float ascent, float descent);
     void setStyle(SPStyle const *style, SPStyle const *context_style = nullptr) override;
     void setChildrenStyle(SPStyle const *context_style) override;
+    /// The lines under and over the letters (Text::Layout::decoration()), in this item's coordinates.
+    void setDecoration(Geom::PathVector under, Geom::PathVector over);
 
 protected:
     ~DrawingText() override = default;
@@ -88,8 +90,6 @@ protected:
     DrawingItem *_pickItem(Geom::Point const &p, double delta, Geom::OptIntRect const &area_world, unsigned flags) override;
     bool _canClip() const override { return true; }
 
-    void decorateItem(DrawingContext &dc, double phase_length, bool under) const;
-    void decorateStyle(DrawingContext &dc, double vextent, double xphase, Geom::Point const &p1, Geom::Point const &p2, double thickness) const;
     NRStyle _nrstyle;
 
     bool style_vector_effect_stroke : 1;
@@ -99,6 +99,7 @@ protected:
     bool _legacy_dash = false;
     bool _legacy_offset = false;
     SPWindRule style_clip_rule;
+    Geom::PathVector _under, _over; ///< Underlines and the like, and lines through the text.
 
     friend class DrawingGlyphs;
 };

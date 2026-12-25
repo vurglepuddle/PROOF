@@ -154,21 +154,16 @@ Inkscape::XML::Node* SPMeshGradient::write(Inkscape::XML::Document *xml_doc, Ink
     return repr;
 }
 
+SPMeshNodeArray &SPMeshGradient::drawnArray(std::shared_ptr<Inkscape::Colors::Space::AnySpace> const &space) const
+{
+    if (!type_set || type != SP_MESH_TYPE_BICUBIC) return array;
+    array.bicubic(&array_smoothed, type, space);
+    return array_smoothed;
+}
+
 std::vector<std::vector<SPGradientPatch>> SPMeshGradient::getGradientPatches() const
 {
-    SPMeshNodeArray* my_array = &array;
-
-    if (type_set) {
-        switch (type) {
-        case SP_MESH_TYPE_COONS:
-            // std::cout << "SPMeshGradient::pattern_new: Coons" << std::endl;
-            break;
-        case SP_MESH_TYPE_BICUBIC:
-            array.bicubic(&array_smoothed, type);
-            my_array = &array_smoothed;
-            break;
-        }
-    }
+    SPMeshNodeArray *my_array = &drawnArray();
 
     int rows = my_array->patch_rows();
     int cols = my_array->patch_columns();

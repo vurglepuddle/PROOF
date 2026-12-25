@@ -202,7 +202,8 @@ void SPText::update(SPCtx *ctx, guint flags) {
             sa.unattachAll();
             auto g = cast<Inkscape::DrawingGroup>(v.drawingitem.get());
             _clearFlow(g);
-            g->setStyle(style, parent->style);
+            context_style = parent->context_style;
+            g->setStyle(style, context_style);
             // pass the bbox of this as paintbox (used for paintserver fills)
             layout.show(g, sa, paintbox);
         }
@@ -230,7 +231,8 @@ void SPText::modified(guint flags) {
             sa.unattachAll();
             auto g = cast<Inkscape::DrawingGroup>(v.drawingitem.get());
             _clearFlow(g);
-            g->setStyle(style, parent->style);
+            context_style = parent->context_style;
+            g->setStyle(style, context_style);
             layout.show(g, sa, paintbox);
         }
     }
@@ -315,7 +317,8 @@ Geom::OptRect SPText::bbox(Geom::Affine const &transform, SPItem::BBoxType type)
 Inkscape::DrawingItem* SPText::show(Inkscape::Drawing &drawing, unsigned key, unsigned /*flags*/) {
     Inkscape::DrawingGroup *flowed = new Inkscape::DrawingGroup(drawing);
     flowed->setPickChildren(false);
-    flowed->setStyle(this->style, this->parent->style);
+    context_style = parent->context_style;
+    flowed->setStyle(style, context_style);
 
     // pass the bbox of the text object as paintbox (used for paintserver fills)
     layout.show(flowed, view_style_attachments[key], geometricBounds());

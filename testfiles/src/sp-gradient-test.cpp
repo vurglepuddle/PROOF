@@ -917,6 +917,47 @@ TEST_F(GradientRenderingTest, InksAreFoundWhenTheStopsDoNotReachTheEnds)
     EXPECT_NEAR(at(vector, 1).getValues()[1], 1, 1e-6);
 }
 
+TEST(GradientPaintTest, OneWithNoStopsPaintsNothing)
+{
+    auto document = SPDocument::createNewDocFromMem(R"""(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+        <linearGradient id="full"><stop stop-color="#f00"/></linearGradient><radialGradient id="linked" href="#full"/>
+        <linearGradient id="none"/><linearGradient id="chain" href="#none"/><radialGradient id="lost" href="#nowhere"/>
+        <meshgradient id="mesh"/></defs></svg>)""");
+    ASSERT_TRUE(document);
+    auto const paints = [&](char const *id) { return cast<SPPaintServer>(document->getObjectById(id))->isValid(); };
+    EXPECT_TRUE(paints("full"));
+    EXPECT_TRUE(paints("linked"));
+    EXPECT_FALSE(paints("none"));
+    EXPECT_FALSE(paints("chain"));
+    EXPECT_FALSE(paints("lost"));
+    EXPECT_TRUE(paints("mesh")); // It has patches instead.
+}
+
+TEST(GradientPaintTest, SmoothMeshKeepsItsInks)
+{
+    auto document = SPDocument::createNewDocFromMem(R"""(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+        <meshgradient id="mesh" type="bicubic" gradientUnits="userSpaceOnUse" x="0" y="0"><meshrow><meshpatch>
+        <stop path="l 10,0" style="stop-color:device-cmyk(0 0 0 0)"/><stop path="l 0,10" style="stop-color:device-cmyk(0 0 0 1)"/>
+        <stop path="l -10,0" style="stop-color:device-cmyk(0 0 0 0.5)"/><stop path="l 0,-10" style="stop-color:device-cmyk(0 0 0 1)"/>
+        </meshpatch></meshrow></meshgradient></defs></svg>)""");
+    ASSERT_TRUE(document);
+    auto *mesh = cast<SPMeshGradient>(document->getObjectById("mesh"));
+    mesh->ensureArray();
+    ASSERT_EQ(mesh->array.patch_rows(), 1u);
+    auto const space = mesh->array.nodes[0][0]->color->getSpace();
+    auto &smooth = mesh->drawnArray(space);
+    ASSERT_EQ(smooth.patch_rows(), 8u);
+    for (unsigned i = 0; i <= 8; ++i) {
+        for (unsigned j = 0; j <= 8; ++j) {
+            auto const &color = *smooth.nodes[3 * i][3 * j]->color;
+            ASSERT_EQ(color.getSpace(), space);
+            for (unsigned ink : {0, 1, 2}) EXPECT_EQ(color[ink], 0) << i << " " << j;
+        }
+    }
+    EXPECT_NEAR((*smooth.nodes[0][24]->color)[3], 1, 1e-6);
+    EXPECT_NEAR((*smooth.nodes[24][24]->color)[3], 0.5, 1e-6);
+}
+
 TEST_F(GradientRenderingTest, PdfOutputDrawsAnInkBesideProcessAsTheCanvasDoes)
 {
     // An ink beside process colour: the same overprinted samples, so the page looks as the

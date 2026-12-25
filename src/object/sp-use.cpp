@@ -28,6 +28,7 @@
 #include "document.h"
 #include "even-stroke.h"
 #include "enums.h"                                   // for SP_CLONE_COMPENS...
+#include "nested-root.h"
 #include "preferences.h"
 #include "print.h"
 #include "sp-clippath.h"
@@ -205,7 +206,7 @@ Geom::OptRect SPUse::bbox(Geom::Affine const &transform, SPItem::BBoxType bboxty
     Geom::OptRect bbox;
 
     if (this->child) {
-        Geom::Affine const ct(child->transform * Geom::Translate(this->x.computed, this->y.computed) * transform );
+        Geom::Affine const ct(to_parent(*child) * Geom::Translate(this->x.computed, this->y.computed) * transform );
 
         bbox = child->bounds(bboxtype, ct);
     }

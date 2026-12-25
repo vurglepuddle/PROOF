@@ -28,6 +28,7 @@
 #include "livarot/Shape.h"
 #include "style-enums.h"
 #include "tab-stops.h"
+struct SPITextDecorationData;
 #include "svg/svg-length.h"
 
 namespace Inkscape::Extension::Internal {
@@ -395,8 +396,24 @@ public:
 
     /** Renders all the glyphs to the given Cairo rendering context.
      \param ctx   The Cairo rendering context to be used
+     \param box   The text's geometric bounds, which its gradients and patterns are fitted to
      */
-    void showGlyphs(CairoRenderContext *ctx) const;
+    void showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const;
+
+    /** PROOF: The lines of a span that is underlined, struck through and so on, in the text's own
+        coordinates: under its letters, and over them. The canvas and every output draw these. */
+    struct Decoration
+    {
+        Geom::PathVector under;
+        Geom::PathVector over;
+    };
+    Decoration decoration(unsigned span_index) const;
+
+    /** The style whose fill and stroke paint the lines of text with the given style. */
+    static std::shared_ptr<SPStyle const> decorationStyle(SPStyle const &style);
+
+    /** The index in spans() of the span a character is in. */
+    unsigned spanIndex(iterator const &character) const;
 
     /** Returns the font family of the indexed span */
     Glib::ustring getFontFamily(unsigned span_index) const;
@@ -988,6 +1005,9 @@ private:
     std::vector<Glyph> _glyphs;
     std::vector<Geom::LineSegment> _baselines;
     PangoLogAttr _end_pos_attributes;
+
+    /// The size of a span's lines, and of its font, which place them.
+    void _measureDecoration(unsigned span_index, SPITextDecorationData &data) const;
 
     inline unsigned _lineToSpan(unsigned line_index) const
     {

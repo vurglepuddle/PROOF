@@ -70,7 +70,7 @@ Inkscape::Pixbuf* svg_renderer::do_render(double device_scale) {
     auto area = *_document.preferredBounds();
 
     auto checkerboard_ptr = _checkerboard ? &*_checkerboard : nullptr;
-    return sp_generate_internal_bitmap(&_document, area, dpi, {}, false, checkerboard_ptr, device_scale);
+    return sp_generate_internal_bitmap(&_document, area, dpi, {}, checkerboard_ptr, device_scale);
 }
 
 Glib::RefPtr<Gdk::Pixbuf> svg_renderer::render(double scale) {

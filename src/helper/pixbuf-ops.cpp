@@ -30,14 +30,12 @@
     @param area     Export area in document units.
     @param dpi      Resolution.
     @param items    Vector of pointers to SPItems to export. Export all items if empty.
-    @param opaque   Set items opacity to 1 (used by Cairo renderer for filtered objects rendered as bitmaps).
     @return The created GdkPixbuf structure or nullptr if rendering failed.
 */
 Inkscape::Pixbuf *sp_generate_internal_bitmap(SPDocument *document,
                                               Geom::Rect const &area,
                                               double dpi,
                                               std::vector<SPItem const *> items,
-                                              bool opaque,
                                               uint32_t const *checkerboard_color,
                                               double device_scale,
                                               std::optional<Inkscape::Antialiasing> antialias)
@@ -75,15 +73,6 @@ Inkscape::Pixbuf *sp_generate_internal_bitmap(SPDocument *document,
     auto final_area = Geom::IntRect::from_xywh(0, 0, width, height);
     drawing.update(final_area);
 
-    if (opaque) {
-        // Required by sp_asbitmap_render().
-        for (auto item : items) {
-            if (item->get_arenaitem(dkey)) {
-                item->get_arenaitem(dkey)->setOpacity(1.0);
-            }
-        }
-    }
-
     // Rendering
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
 
@@ -113,6 +102,50 @@ Inkscape::Pixbuf *sp_generate_internal_bitmap(SPDocument *document,
         cairo_surface_set_device_scale(surface, device_scale, device_scale);
     }
 
+    return new Inkscape::Pixbuf(surface);
+}
+
+Inkscape::Pixbuf *sp_generate_item_bitmap(SPItem const &item, Geom::Rect const &area, double dpi,
+                                          std::optional<Inkscape::Antialiasing> antialias)
+{
+    if (area.hasZeroArea()) {
+        return nullptr;
+    }
+
+    double const scale = Inkscape::Util::Quantity::convert(dpi, "px", "in");
+    int const width = std::ceil(scale * area.width());
+    int const height = std::ceil(scale * area.height());
+
+    item.document->ensureUpToDate();
+    auto &shown = const_cast<SPItem &>(item);
+    unsigned const dkey = SPItem::display_key_new(1);
+
+    // The item is a drawing of its own here, so nothing around it takes part.
+    Inkscape::Drawing drawing;
+    auto const root = shown.invoke_show(drawing, dkey, SP_ITEM_SHOW_DISPLAY);
+    if (!root) {
+        return nullptr;
+    }
+    drawing.setRoot(root);
+    auto invoke_hide_guard = scope_exit([&] { shown.invoke_hide(dkey); });
+    // A drawing inside the drawing already has its view box in its contents' transform.
+    auto const to_page = is<SPRoot>(&item) ? item.transform * i2anc_affine(item.parent, nullptr) : item.i2doc_affine();
+    root->setTransform(to_page * Geom::Translate(-area.min()) * Geom::Scale(scale));
+    root->setOpacity(1.0);
+    drawing.setExact(); // Maximum quality for blurs.
+    drawing.setAntialiasingOverride(antialias);
+
+    auto const pixels = Geom::IntRect::from_xywh(0, 0, width, height);
+    drawing.update(pixels);
+
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        g_warning("sp_generate_item_bitmap: not enough memory for a picture of %d by %d pixels.", width, height);
+        cairo_surface_destroy(surface);
+        return nullptr;
+    }
+    Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
+    drawing.render(dc, pixels, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
     return new Inkscape::Pixbuf(surface);
 }
 

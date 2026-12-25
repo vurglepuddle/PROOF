@@ -15,6 +15,7 @@
  */
 
 #include "extension/extension.h"
+#include <functional>
 #include <set>
 #include <string>
 
@@ -47,10 +48,16 @@ struct CairoGlyphInfo {
     double y;
 };
 
+/// PROOF: Letters of one size and direction, which are set in one go.
+struct CairoGlyphRun {
+    Geom::Affine font_matrix;
+    std::vector<CairoGlyphInfo> glyphs;
+};
+
 struct CairoRenderState {
     unsigned merge_opacity        : 1 = true;   ///< whether fill/stroke opacity can be mul'd with item opacity
-    unsigned need_layer           : 1 = false;  ///< whether object is masked, clipped, and/or has a non-zero opacity
-    unsigned has_overflow         : 1 = false;
+    unsigned need_layer           : 1 = false;  ///< whether object is masked, blended and/or see-through
+    unsigned has_overflow         : 1 = false;  ///< whether what sticks out of its viewport shows
     unsigned parent_has_userspace : 1 = false;  ///< whether the parent's ctm should be applied
     unsigned has_filtereffect     : 1 = false;
 
@@ -85,6 +92,8 @@ public:
     };
 
     CairoRenderContext createSimilar(double width, double height) const;
+    /// PROOF: the size on paper of a unit of this context: a pattern's tile is drawn enlarged.
+    double getPointsPerUnit() const { return _points_per_unit; }
     bool finish(bool finish_surface = true);
     bool finishPage();
     bool nextPage(double width, double height, char const *label);
@@ -158,9 +167,9 @@ public:
     bool renderPathVector(Geom::PathVector const &pathv, SPStyle const *style, Geom::OptRect const &pbox, CairoPaintOrder order = STROKE_OVER_FILL);
     bool renderImage(Inkscape::Pixbuf const *pb,
                      Geom::Affine const &image_transform, SPStyle const *style);
-    bool renderGlyphtext(PangoFont *font, Geom::Affine const &font_matrix,
-                         std::vector<CairoGlyphInfo> const &glyphtext, SPStyle const *style,
-                         bool second_pass = false);
+    bool renderGlyphtext(PangoFont *font, std::vector<CairoGlyphRun> const &runs, SPStyle const *style,
+                         bool second_pass = false, Geom::OptRect const &pbox = {});
+    void renderTextDecoration(Geom::PathVector const &lines, SPStyle const &style, Geom::OptRect const &pbox);
 
     /* More general rendering methods will have to be added (like fill, stroke) */
 
@@ -177,6 +186,7 @@ private:
     unsigned int _pdf_level = 1;
     unsigned int _ps_level = 1;
     unsigned _bitmapresolution = 72;
+    double _points_per_unit = 1.0;
 
     bool _is_valid          : 1 = false;
     bool _eps               : 1 = false;
@@ -224,8 +234,11 @@ private:
     bool _finishSurfaceSetup(cairo_surface_t *surface, cairo_matrix_t *ctm = nullptr);
     void _setSurfaceMetadata(cairo_surface_t *surface);
 
-    void _setFillStyle(SPStyle const *style, Geom::OptRect const &pbox);
-    void _setStrokeStyle(SPStyle const *style, Geom::OptRect const &pbox);
+    void _paint(bool stroke, SPStyle const *style, Geom::OptRect const &pbox, std::function<void()> const &draw);
+    // These return false for a paint that draws nothing, such as a gradient without stops.
+    bool _setFillStyle(SPStyle const *style, Geom::OptRect const &pbox);
+    bool _setStrokeStyle(SPStyle const *style, Geom::OptRect const &pbox);
+    void _setEvenPen(SPStyle const *style);
     float _mergedOpacity(float source_opacity) const;
 
     void _concatTransform(cairo_t *cr, double xx, double yx, double xy, double yy, double x0, double y0);

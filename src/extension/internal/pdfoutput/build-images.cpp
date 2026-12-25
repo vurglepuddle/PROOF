@@ -285,12 +285,13 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
     };
     note(note, item);
 
-    std::vector<SPItem const *> items = {item};
     auto const i2doc = item->i2doc_affine();
     auto const bbox = item->visualBounds(i2doc, true, false, true);
     auto aa = antialias ? Antialiasing::Good : Antialiasing::None;
 
-    auto pb = std::unique_ptr<Pixbuf>{sp_generate_internal_bitmap(doc, *bbox, resolution, items, false, nullptr, 1, aa)};
+    // PROOF: only the item, without the opacity of its own and of what it is in, which are applied
+    // where the picture is placed. The picture had them too.
+    auto pb = std::unique_ptr<Pixbuf>{bbox ? sp_generate_item_bitmap(*item, *bbox, resolution, aa) : nullptr};
     if (!pb || pb->height() <= 0) {
         _doc.report.error(get_id(item), _("Could not render object to a picture."));
         return;

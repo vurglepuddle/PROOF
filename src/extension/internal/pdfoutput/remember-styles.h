@@ -66,6 +66,11 @@ public:
     StyleMap get_ifset(SPStyle const *style) const;
 
     /**
+     * PROOF: Return the style's value for every watched attribute, for a content stream in which nothing is set yet.
+     */
+    StyleMap get_all(SPStyle const *style) const;
+
+    /**
      * Get the current state map, empty if nothing is on the stack or
      * contains every attr at the current state. Not just the last delta
      *

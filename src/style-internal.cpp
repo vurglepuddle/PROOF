@@ -3250,7 +3250,8 @@ SPITextDecoration::read( gchar const *str ) {
     if( is_css3 ) {
         style->text_decoration_line.set = true;
         style->text_decoration_style.set = true;
-        style->text_decoration_color.set = true;
+        // PROOF: without a colour the line has the paint of the type, as SVG has it. Marked as
+        // set, the colour that wasn't there drew no line at all.
         set = true;
     }
 

@@ -31,6 +31,9 @@ public:
 
     PaintServerType getPaintType() const override { return PaintServerType::MESH_GRADIENT; }
     std::vector<std::vector<SPGradientPatch>> getGradientPatches() const override;
+    /// PROOF: The patches to draw: those of the mesh, or the smaller ones a smooth (bicubic) mesh is made
+    /// of, with their colours worked out in `space`.
+    SPMeshNodeArray &drawnArray(std::shared_ptr<Inkscape::Colors::Space::AnySpace> const &space = {}) const;
 
 protected:
     void build(SPDocument *document, Inkscape::XML::Node *repr) override;

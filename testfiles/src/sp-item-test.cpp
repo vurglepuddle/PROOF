@@ -19,7 +19,10 @@
 
 #include "document.h"
 #include "inkscape.h"
+#include "libnrtype/Layout-TNG.h"
 #include "object/sp-item.h"
+#include "object/sp-text.h"
+#include "style.h"
 #include "svg/svg.h"
 
 using namespace Inkscape;
@@ -83,6 +86,57 @@ TEST_F(SPItemTest, getClipPathVector)
     auto r_parent = cast<SPItem>(doc->getObjectById("group1"));
     auto pathv4 = r_item->getClipPathVector(r_parent);
     ASSERT_EQ(sp_svg_write_path(*pathv4), "M 13.16601563,13.16601563 V 40.83789062 H 40.83789062 V 13.16601563 Z");
+}
+
+// An <svg> in another has a place, a size and a view box, which count where its parent is measured.
+TEST_F(SPItemTest, DrawingInsideADrawingIsMeasuredWhereItStands)
+{
+    auto doc = SPDocument::createNewDocFromMem(R"""(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <g id="group"><svg id="inner" x="20" y="10" width="60" height="40" viewBox="0 0 30 20"><rect id="r" width="10" height="5"/></svg></g>
+        <use id="clone" href="#inner" x="100"/></svg>)""");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const bounds = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id))->geometricBounds(); };
+    EXPECT_EQ(bounds("group"), Geom::OptRect(Geom::Rect(20, 10, 40, 20)));
+    EXPECT_EQ(bounds("clone"), Geom::OptRect(Geom::Rect(120, 10, 140, 20)));
+}
+
+// The lines under and through type are found the same way for the canvas, print and outlines.
+TEST_F(SPItemTest, LinesOfUnderlinedType)
+{
+    auto doc = SPDocument::createNewDocFromMem(R"""(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <text id="plain" x="10" y="50" font-size="20">nnnn</text>
+        <text id="under" x="10" y="50" font-size="20" text-decoration="underline">nnnn</text>
+        <text id="own" x="10" y="50" font-size="20" fill="#00ff00" style="text-decoration:line-through #ff0000">nnnn</text>
+        <text id="part" x="10" y="50" font-size="20" text-decoration="underline" fill="#0000ff">nn<tspan fill="#ff0000">nn</tspan></text>
+        </svg>)""");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const text = [&](char const *id) { return cast<SPText>(doc->getObjectById(id)); };
+    auto const colour = [](SPStyle const &style) { return Text::Layout::decorationStyle(style)->fill.getColor().toRGBA(); };
+
+    EXPECT_TRUE(text("plain")->layout.decoration(0).under.empty());
+    auto const under = text("under")->layout.decoration(0);
+    EXPECT_TRUE(under.over.empty());
+    auto const line = under.under.boundsFast();
+    auto const letters = text("under")->geometricBounds();
+    ASSERT_TRUE(line && letters);
+    EXPECT_GT(line->top(), 50);          // Under the baseline,
+    EXPECT_NEAR(line->left(), 10, 1e-6); // from where the type starts
+    EXPECT_GE(line->right(), letters->right() - 0.5); // to its end.
+    EXPECT_GE(text("under")->visualBounds()->bottom(), line->bottom());
+    EXPECT_EQ(text("under")->geometricBounds(), text("plain")->geometricBounds());
+
+    auto const own = text("own")->layout.decoration(0);
+    EXPECT_TRUE(own.under.empty());
+    ASSERT_FALSE(own.over.empty());
+    EXPECT_LT(own.over.boundsFast()->bottom(), 50);
+    EXPECT_EQ(colour(*text("own")->style), 0xff0000ffu);
+
+    // One line under it all, in the paint of the text it was set for.
+    EXPECT_FALSE(text("part")->layout.decoration(1).under.empty());
+    auto const word = text("part")->firstChild()->getNext();
+    EXPECT_EQ(colour(*word->style), 0x0000ffffu);
 }
 
 // What a clip lets through is what the canvas shows, whatever the clip is made of.

@@ -11,7 +11,9 @@
  */
 
 #include "build-drawing.h"
+#include "build-patterns.h"
 #include "overprint.h"
+#include "object/sp-pattern.h"
 #include "object/sp-text.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-string.h"
@@ -334,10 +336,34 @@ bool style_has_gradient_transparency(SPStyle const *style)
     return false;
 }
 
+bool inherits_dashes(SPStyle const *style)
+{
+    for (auto object = style->object ? style->object->parent : nullptr; object; object = object->parent) {
+        if (object->style && !object->style->stroke_dasharray.get_computed().empty()) return true;
+    }
+    return false;
+}
+
+/**
+ * PROOF: whether a gradient, pattern or hatch paints nothing at all: one with no stops, no size
+ * or no art. The canvas draws nothing then either.
+ */
+static bool empty_paint(SPIPaint const &paint)
+{
+    if (!paint.isPaintserver()) return false;
+    auto const *server = paint.href->getObject();
+    if (!server->isValid()) return true;
+    if (auto const *pattern = cast<SPPattern>(server)) {
+        auto const *root = pattern->rootPattern();
+        return !root || !root->hasItemChildren();
+    }
+    return false;
+}
+
 /**
  * Get a PDF specific layer painting pattern for fill, stroke and markers.
  */
-std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *context_style)
+std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *context_style, bool markers)
 {
     std::vector<PaintLayer> output;
 
@@ -346,13 +372,19 @@ std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *co
         return (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL && (!context_style || context_style->fill.isNone())) ||
                (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE && (!context_style || context_style->stroke.isNone()));
     };
-    bool no_fill = style->fill.isNone() || style->fill_opacity.value < 1e-9 || context_paint_is_none(style->fill);
-    bool no_stroke = style->stroke.isNone() ||
+    auto empty = [context_style](SPIPaint const &paint) {
+        if (context_style && paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL) return empty_paint(context_style->fill);
+        if (context_style && paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) return empty_paint(context_style->stroke);
+        return empty_paint(paint);
+    };
+    bool no_fill = style->fill.isNone() || style->fill_opacity.value < 1e-9 || context_paint_is_none(style->fill) ||
+                   empty(style->fill);
+    bool no_stroke = style->stroke.isNone() || empty(style->stroke) ||
                      (!style->stroke_extensions.hairline && style->stroke_width.computed < 1e-9) ||
                      style->stroke_opacity.value == 0 ||
                      context_paint_is_none(style->stroke);
 
-    if (no_fill && no_stroke) {
+    if (no_fill && no_stroke && !markers) {
         return output;
     }
 
@@ -428,38 +460,46 @@ Document::get_group_graphics_state(SPStyle const *style, std::optional<CapyPDF_T
     return {};
 }
 
-/**
- * Like get_graphics_style but for drawing shapes (paths)
- *
- * @param style - The style from the SPObject
- *
- * @returns the GraphicsStateId for the object added to the document, or none if not needed.
- */
-std::optional<CapyPDF_GraphicsStateId> Document::get_shape_graphics_state(SPStyle const *style)
+SPIPaint const &layer_paint(SPStyle const &style, bool stroke, SPStyle const *context_style)
 {
-    // PDF allows a lot more to exist in the graphics state, but capypdf does not allow them
-    // to be added into the gs and instead they get added directly to the draw context obj.
-    auto gstate = capypdf::GraphicsState();
-    bool gs_used = false;
+    SPIPaint const &own = stroke ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
+    if (context_style && own.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL) return context_style->fill;
+    if (context_style && own.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) return context_style->stroke;
+    return own;
+}
 
-    if (auto soft_mask = style_to_transparency_mask(style, nullptr)) {
-        auto smask = capypdf::SoftMask(CAPY_SOFT_MASK_LUMINOSITY, *soft_mask);
-        gstate.set_SMask(_gen.add_soft_mask(smask));
-        gs_used = true;
-    } else { // The draw opacities can not be set at the same time as a soft mask
-        if (style->fill_opacity.as_double() < 1.0) {
-            gstate.set_ca(style->fill_opacity.as_double());
-            gs_used = true;
-        }
-        if (style->stroke_opacity.as_double() < 1.0) {
-            gstate.set_CA(style->stroke_opacity.as_double());
-            gs_used = true;
-        }
+/**
+ * PROOF: Gives one fill or stroke its opacity, in a graphics state of its own. One whose gradient fades
+ * is painted through a mask of itself, which must not reach what else the object is painted with.
+ *
+ * @arg frame - Where the paint goes. A fading gradient's mask covers all of it.
+ * @arg paint - Paints the same fill or stroke into the mask, in the coordinates that are in force here.
+ *
+ * @returns Whether there is a state to restore once it is painted.
+ */
+bool DrawContext::begin_layer(SPStyle const &style, bool stroke, SPStyle const *context_style, PaintFrame const &frame,
+                              std::function<void(DrawContext &, PaintFrame const &)> const &paint)
+{
+    if (_soft_mask) return false; // The opacity is in its grey.
+    auto const &ink = layer_paint(style, stroke, context_style);
+    double const opacity = stroke ? style.stroke_opacity.as_double() : style.fill_opacity.as_double();
+    capypdf::GraphicsState state;
+    if (frame.cover && ink.isPaintserver() && gradient_has_transparency(ink.href->getObject())) {
+        GroupContext mask(_doc, frame.cover, true);
+        paint(mask, {frame.box, frame.cover, Geom::identity()});
+        auto const group = _doc._gen.add_transparency_group(mask._ctx);
+        capypdf::SoftMask luminosity(CAPY_SOFT_MASK_LUMINOSITY, group);
+        state.set_SMask(_doc._gen.add_soft_mask(luminosity));
+    } else if (opacity < 1.0) {
+        // Both, whichever this is: Poppler draws the strokes in a pattern's tile with the opacity for strokes.
+        state.set_ca(opacity);
+        state.set_CA(opacity);
+    } else {
+        return false;
     }
-    if (gs_used) {
-        return _gen.add_graphics_state(gstate);
-    }
-    return {};
+    save_state();
+    _ctx.cmd_gs(_doc._gen.add_graphics_state(state));
+    return true;
 }
 
 // M1: fill and stroke are separate PDF operations here. Select both flags for
@@ -675,7 +715,7 @@ std::optional<std::pair<std::string, CapyPDF_FontId>> Document::get_font(std::sh
  * Generate a solid color, gradient or pattern based on the SPIPaint
  */
 std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle const *context_style,
-                                                  std::optional<double> opacity, Geom::OptRect const &bbox)
+                                                  std::optional<double> opacity, PaintFrame const &frame)
 {
     if (context_style) {
         if (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL) {
@@ -693,6 +733,10 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
 
     if (paint.isColor()) {
         return get_color(paint.getColor(), opacity);
+    }
+
+    if (empty_paint(paint)) {
+        return {};
     }
 
     capypdf::Color out;
@@ -749,10 +793,16 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
                 return get_color(*vector->stops[0].color, opacity);
             }
             return get_color(swatch->getPreviewAverageColor(), opacity);
-        } else if (auto pattern_id = get_pattern(paint.href ? paint.href->getObject() : nullptr, opacity, bbox)) {
+        } else if (auto pattern_id = get_pattern(paint.href ? paint.href->getObject() : nullptr, opacity, frame)) {
             out.set_pattern(*pattern_id);
         } else {
-            g_warning("Couldn't generate pattern for fill '%s'", paint.get_value().c_str());
+            // PROOF: it was painted solid black.
+            report.add(current_object, _("A gradient or pattern could not be made for the PDF. It was left out."), Severity::Warning);
+            if (!_empty_pattern) {
+                auto nothing = PatternContext(*this, Geom::Rect(0, 0, 1, 1));
+                _empty_pattern = _gen.add_tiling_pattern(nothing._ctx);
+            }
+            out.set_pattern(*_empty_pattern);
         }
     } else if (!context_style && (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL ||
                                   paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE)) {
@@ -910,17 +960,18 @@ std::optional<double> DrawContext::get_softmask(double opacity) const
  * @arg style - The style to apply to the stream
  */
 void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style,
-                                  Geom::OptRect const &bbox)
+                                  PaintFrame const &frame)
 {
     // NOTE: We might find out that fill_opacity.set is important for style cascading
-    // An inherited paint server still needs this shape's own placement.
-    if (map.contains(SPAttr::FILL) || (bbox && style->fill.isPaintserver())) {
-        if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), bbox)) {
+    // An inherited paint server still needs this shape's own placement. What only passes its
+    // paint on, a group, has no place for one.
+    if (style->fill.isPaintserver() ? bool(frame.box) : map.contains(SPAttr::FILL)) {
+        if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), frame)) {
             _ctx.set_nonstroke(*color);
         }
     }
-    if (map.contains(SPAttr::STROKE) || (bbox && style->stroke.isPaintserver())) {
-        if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), bbox)) {
+    if (style->stroke.isPaintserver() ? bool(frame.box) : map.contains(SPAttr::STROKE)) {
+        if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), frame)) {
             _ctx.set_stroke(*color);
         }
     }
@@ -939,11 +990,23 @@ void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
         _ctx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
     }
     if (map.contains(SPAttr::STROKE_DASHARRAY)) {
-        auto values = style->stroke_dasharray.get_computed();
-        if (!values.empty()) {
-            _ctx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
-        }
+        set_dashes(style);
     }
+}
+
+void DrawContext::set_dashes(SPStyle const *style)
+{
+    auto values = style->stroke_dasharray.get_computed();
+    if (!values.empty()) {
+        _ctx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
+    } else if (inherits_dashes(style)) {
+        _ctx.cmd_d(solid_line.data(), solid_line.size(), 0);
+    }
+}
+
+PaintFrame DrawContext::frame_of(SPItem const &item) const
+{
+    return {item.geometricBounds(), form_bounds(&item), _ctm};
 }
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

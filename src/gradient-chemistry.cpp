@@ -478,6 +478,24 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
         return gr;
     }
 
+    gr = sp_gradient_in_userspace(gr, item);
+
+    // apply the gradient to the item (may be necessary if we forked it); not recursive
+    // generally because grouped items will be taken care of later (we're being called
+    // from sp_item_adjust_paint_recursive); however text and all its children should all
+    // refer to one gradient, hence the recursive call for text (because we can't/don't
+    // want to access tspans and set gradients on them separately)
+    if (is<SPText>(item)) {
+        sp_style_set_property_url(item, property, gr, true);
+    } else {
+        sp_style_set_property_url(item, property, gr, false);
+    }
+
+    return gr;
+}
+
+SPGradient *sp_gradient_in_userspace(SPGradient *gr, SPItem *item)
+{
     // First, fork it if it is shared
     if (is<SPLinearGradient>(gr)) {
         gr = sp_gradient_fork_private_if_necessary(gr, gr->getVector(), SP_GRADIENT_TYPE_LINEAR, item);
@@ -580,17 +598,6 @@ SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem *item, gchar
         } else {
             std::cerr << "sp_gradient_convert_to_userspace: Conversion of mesh to userspace not implemented" << std::endl;
         }
-    }
-
-    // apply the gradient to the item (may be necessary if we forked it); not recursive
-    // generally because grouped items will be taken care of later (we're being called
-    // from sp_item_adjust_paint_recursive); however text and all its children should all
-    // refer to one gradient, hence the recursive call for text (because we can't/don't
-    // want to access tspans and set gradients on them separately)
-    if (is<SPText>(item)) {
-        sp_style_set_property_url(item, property, gr, true);
-    } else {
-        sp_style_set_property_url(item, property, gr, false);
     }
 
     return gr;

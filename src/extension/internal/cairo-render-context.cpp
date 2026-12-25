@@ -44,6 +44,7 @@
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-hatch.h"
+#include "object/sp-hatch-path.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-linear-gradient.h"
@@ -204,7 +205,7 @@ void CairoRenderContext::setStateForStyle(SPStyle const *style)
     // only opacity & overflow is stored for now
     auto &state = _state_stack.back();
     state.opacity = style->opacity.as_double();
-    state.has_overflow = (style->overflow.set && style->overflow.value != SP_CSS_OVERFLOW_VISIBLE);
+    state.has_overflow = (style->overflow.set && style->overflow.value == SP_CSS_OVERFLOW_VISIBLE);
     state.has_filtereffect = style->filter.set;
 
     if (style->fill.isPaintserver() || style->stroke.isPaintserver())
@@ -254,6 +255,11 @@ CairoRenderContext CairoRenderContext::createSimilar(double width, double height
     new_context._width = width;
     new_context._height = height;
     new_context._is_valid = true;
+    // PROOF: what is in a pattern is drawn as everything else is, its effects as pictures.
+    new_context._vector_based_target = _vector_based_target;
+    new_context._is_texttopath = _is_texttopath;
+    new_context._is_filtertobitmap = _is_filtertobitmap;
+    new_context._bitmapresolution = _bitmapresolution;
 
     return new_context;
 }
@@ -429,7 +435,7 @@ void CairoRenderContext::popLayer(cairo_operator_t composite)
         alpha. This is handled here by doing a pixel by pixel conversion.
     */
 
-    const SPClipPath *clip_path = getCurrentState()->clip_path;
+    // The clip path is in force since before the layer was made (CairoRenderer::renderItem).
     const SPMask *mask = getCurrentState()->mask;
     if (mask) {
         TRACE(("  Applying mask\n"));
@@ -494,9 +500,6 @@ void CairoRenderContext::popLayer(cairo_operator_t composite)
         if (composite != CAIRO_OPERATOR_CLEAR){
             cairo_set_operator(_cr, composite);
         }
-        // we have to do the clipping after cairo_pop_group_to_source
-        _renderer->applyClipPath(this, clip_path);
-
         {
             // Transformations are applied when rendering the mask, so
             // do not apply them again when applying the mask.
@@ -518,7 +521,6 @@ void CairoRenderContext::popLayer(cairo_operator_t composite)
         if (composite != CAIRO_OPERATOR_CLEAR){
             cairo_set_operator(_cr, composite);
         }
-        _renderer->applyClipPath(this, clip_path);
         if (opacity == 1.0)
             cairo_paint(_cr);
         else
@@ -968,7 +970,7 @@ CairoRenderContext::_createPatternPainter(SPPaintServer const *const paintserver
         w = width * bbox_width_scaler;
         h = height * bbox_height_scaler;
 
-        //calculatePreserveAspectRatio(pat->aspect_align, pat->aspect_clip, view_width, view_height, &x, &y, &w, &h);
+        calculatePreserveAspectRatio(pat->aspect_align, pat->aspect_clip, view_box.width(), view_box.height(), &x, &y, &w, &h);
         pcs2dev[0] = w / view_box.width();
         pcs2dev[3] = h / view_box.height();
         pcs2dev[4] = x - view_box.left() * pcs2dev[0];
@@ -1004,6 +1006,7 @@ CairoRenderContext::_createPatternPainter(SPPaintServer const *const paintserver
     ps2user[5] = ori[Geom::Y];
 
     pattern_ctx.setTransform(pcs2dev);
+    pattern_ctx._points_per_unit = _points_per_unit * ps2user.descrim() * getTransform().descrim();
     pattern_ctx.pushState();
 
     // create drawing and group
@@ -1056,6 +1059,10 @@ CairoRenderContext::_createHatchPainter(SPPaintServer const *const paintserver, 
 
     g_assert(hatch->pitch() > 0);
 
+    if (pbox.hasZeroArea()) {
+        return nullptr; // Its lines are as long as the painted object needs.
+    }
+
     // create drawing and group
     Inkscape::Drawing drawing;
     unsigned dkey = SPItem::display_key_new(1);
@@ -1076,38 +1083,19 @@ CairoRenderContext::_createHatchPainter(SPPaintServer const *const paintserver, 
     Geom::Affine drawing_scale = Geom::Scale(surface_width / tile_rect.width(), surface_height / tile_rect.height());
     Geom::Affine drawing_transform = Geom::Translate(-tile_rect.min()) * drawing_scale;
 
-    Geom::Affine child_transform = render_info.child_transform;
-    child_transform *= drawing_transform;
-
-    //The rendering of hatch overflow is implemented by repeated drawing
-    //of hatch paths over one strip. Within each iteration paths are moved by pitch value.
-    //The movement progresses from right to left. This gives the same result
-    //as drawing whole strips in left-to-right order.
-    gdouble overflow_right_strip = 0.0;
-    int overflow_steps = 1;
-    Geom::Affine overflow_transform;
-    if (hatch->style->overflow.computed == SP_CSS_OVERFLOW_VISIBLE) {
-        Geom::Interval bounds = hatch->bounds();
-        overflow_right_strip = floor(bounds.max() / hatch->pitch()) * hatch->pitch();
-        overflow_steps = ceil((overflow_right_strip - bounds.min()) / hatch->pitch()) + 1;
-        overflow_transform = Geom::Translate(hatch->pitch(), 0.0);
-    }
-
     CairoRenderContext pattern_ctx = createSimilar(surface_width, surface_height);
-    pattern_ctx.setTransform(child_transform);
-    pattern_ctx.transform(Geom::Translate(-overflow_right_strip, 0.0));
-    pattern_ctx.pushState();
 
-    std::vector<SPHatchPath *> children(evil->hatchPaths());
-
-    for (int i = 0; i < overflow_steps; i++) {
-        for (auto path : children) {
+    // PROOF: lines that reach out of the strip show in the next ones too, moved as the canvas moves them. Worked out
+    // here from the pitch in units of the box, a strip of 8 px was drawn over itself 21 times, 0.1 px apart.
+    auto step = render_info.overflow_initial_transform;
+    for (int i = 0; i < std::max(1, render_info.overflow_steps); ++i, step *= render_info.overflow_step_transform) {
+        pattern_ctx.pushState();
+        pattern_ctx.setTransform(render_info.child_transform * step * drawing_transform);
+        for (auto path : evil->hatchPaths()) {
             _renderer->renderHatchPath(&pattern_ctx, *path, dkey);
         }
-        pattern_ctx.transform(overflow_transform);
+        pattern_ctx.popState();
     }
-
-    pattern_ctx.popState();
 
     // setup a cairo_pattern_t
     cairo_surface_t *pattern_surface = pattern_ctx.getSurface();
@@ -1127,94 +1115,17 @@ cairo_pattern_t*
 CairoRenderContext::_createPatternForPaintServer(SPPaintServer const *const paintserver,
                                                  Geom::OptRect const &pbox, float alpha)
 {
-    cairo_pattern_t *pattern = nullptr;
-    bool apply_bbox2user = FALSE;
-
-    auto const paintserver_mutable = const_cast<SPPaintServer *>(paintserver);
-
-    if (auto lg = cast<SPLinearGradient>(paintserver_mutable)) {
-
-            lg->ensureVector(); // when exporting from commandline, vector is not built
-
-            Geom::Point p1 (lg->x1.computed, lg->y1.computed);
-            Geom::Point p2 (lg->x2.computed, lg->y2.computed);
-            if (pbox && lg->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX) {
-                // convert to userspace
-                Geom::Affine bbox2user(pbox->width(), 0, 0, pbox->height(), pbox->left(), pbox->top());
-                p1 *= bbox2user;
-                p2 *= bbox2user;
-            }
-
-            // create linear gradient pattern
-            pattern = cairo_pattern_create_linear(p1[Geom::X], p1[Geom::Y], p2[Geom::X], p2[Geom::Y]);
-
-            // add stops
-            for (gint i = 0; unsigned(i) < lg->vector.stops.size(); i++) {
-                ink_cairo_pattern_add_color_stop(pattern, lg->vector.stops[i].offset, *lg->vector.stops[i].color, alpha);
-            }
-    } else if (auto rg = cast<SPRadialGradient>(paintserver_mutable)) {
-
-        rg->ensureVector(); // when exporting from commandline, vector is not built
-
-        Geom::Point c (rg->cx.computed, rg->cy.computed);
-        Geom::Point f (rg->fx.computed, rg->fy.computed);
-        double r = rg->r.computed;
-        double fr = rg->fr.computed;
-        if (pbox && rg->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX)
-            apply_bbox2user = true;
-
-        // create radial gradient pattern
-        pattern = cairo_pattern_create_radial(f[Geom::X], f[Geom::Y], fr, c[Geom::X], c[Geom::Y], r);
-
-        // add stops
-        for (gint i = 0; unsigned(i) < rg->vector.stops.size(); i++) {
-            ink_cairo_pattern_add_color_stop(pattern, rg->vector.stops[i].offset, *rg->vector.stops[i].color, alpha);
-        }
-    } else if (auto mg = cast<SPMeshGradient>(paintserver_mutable)) {
-        pattern = Inkscape::create_drawing_paintserver(mg)->create_pattern(_cr, pbox, 1.0);
+    if (is<SPGradient>(paintserver)) {
+        // PROOF: as the canvas draws it: the same stops (a CMYK document's blend in CMYK), in the
+        // same place.
+        auto const gradient = Inkscape::create_drawing_paintserver(const_cast<SPPaintServer *>(paintserver));
+        return gradient ? gradient->create_pattern(_cr, pbox, alpha) : nullptr;
     } else if (is<SPPattern>(paintserver)) {
-        pattern = _createPatternPainter(paintserver, pbox);
-    } else if (is<SPHatch>(paintserver) ) {
-        pattern = _createHatchPainter(paintserver, pbox);
-    } else {
-        return nullptr;
+        return _createPatternPainter(paintserver, pbox);
+    } else if (is<SPHatch>(paintserver)) {
+        return _createHatchPainter(paintserver, pbox);
     }
-
-    if (pattern && is<SPGradient>(paintserver)) {
-        auto g = cast<SPGradient>(paintserver_mutable);
-
-        // set extend type
-        SPGradientSpread spread = g->fetchSpread();
-        switch (spread) {
-            case SP_GRADIENT_SPREAD_REPEAT: {
-                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_REPEAT);
-                break;
-            }
-            case SP_GRADIENT_SPREAD_REFLECT: {      // not supported by cairo-pdf yet
-                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_REFLECT);
-                break;
-            }
-            case SP_GRADIENT_SPREAD_PAD: {    // not supported by cairo-pdf yet
-                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
-                break;
-            }
-            default: {
-                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_NONE);
-                break;
-            }
-        }
-
-        // apply gradient transformation
-        auto pattern_matrix = g->gradientTransform_set ? g->gradientTransform : Geom::identity();
-        if (apply_bbox2user) {
-            // convert to userspace
-            pattern_matrix *= Geom::Affine(pbox->width(), 0, 0, pbox->height(), pbox->left(), pbox->top());
-        }
-        // Inverse because Cairo expects a userspace->patternspace matrix
-        ink_cairo_pattern_set_matrix(pattern, pattern_matrix.inverse());
-    }
-
-    return pattern;
+    return nullptr;
 }
 
 float CairoRenderContext::_mergedOpacity(float source_opacity) const
@@ -1223,12 +1134,86 @@ float CairoRenderContext::_mergedOpacity(float source_opacity) const
     return state.merge_opacity ? source_opacity * state.opacity : source_opacity;
 }
 
-void CairoRenderContext::_setFillStyle(SPStyle const *const style, Geom::OptRect const &pbox)
+static bool is_translucent_tile(SPPaintServer const &server);
+
+/// Whether what is under a pattern's or a hatch's art shows through some of it.
+static bool is_translucent_paint(SPStyle const &style, bool stroke)
 {
-    g_return_if_fail( !style->fill.set
-                      || style->fill.isColor()
-                      || style->fill.isContext()
-                      || style->fill.isPaintserver() );
+    auto const &paint = stroke ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
+    if (paint.isNone()) return false;
+    if ((stroke ? style.stroke_opacity.as_double() : style.fill_opacity.as_double()) < 1.0) return true;
+    if (paint.isColor() && paint.getColor().getOpacity() < 1.0) return true;
+    auto *server = paint.isPaintserver() ? paint.href->getObject() : nullptr;
+    if (auto *gradient = cast<SPGradient>(server)) {
+        gradient->ensureVector();
+        return std::ranges::any_of(gradient->vector.stops, [](auto const &stop) {
+            return stop.color && stop.color->getOpacity() < 1.0;
+        });
+    }
+    return server && is_translucent_tile(*server);
+}
+
+static bool is_translucent(SPObject const &object)
+{
+    if (auto const *style = object.style) {
+        if (style->opacity.as_double() < 1.0 || style->filter.set) return true;
+        if (is_translucent_paint(*style, false) || is_translucent_paint(*style, true)) return true;
+    }
+    if (auto const *item = cast<SPItem>(&object); item && item->getMaskObject()) return true;
+    if (auto const *image = cast<SPImage>(&object); image && image->pixbuf) {
+        auto const &pixels = *image->pixbuf;
+        for (int y = 0; y < pixels.height(); ++y) {
+            auto const *row = pixels.pixels() + std::size_t(y) * pixels.rowstride();
+            for (int x = 0; x < pixels.width(); ++x) {
+                if (row[4 * x + 3] != 0xff) return true;
+            }
+        }
+    }
+    return std::ranges::any_of(object.children, [](auto const &child) { return is_translucent(child); });
+}
+
+static bool is_translucent_tile(SPPaintServer const &server)
+{
+    if (auto const *hatch = cast<SPHatch>(&server)) {
+        return std::ranges::any_of(hatch->hatchPaths(), [](auto const *line) { return is_translucent(*line); });
+    }
+    auto const *pattern = cast<SPPattern>(&server);
+    auto const *root = pattern ? pattern->rootPattern() : nullptr;
+    return root && std::ranges::any_of(root->children, [](auto const &child) { return is_translucent(child); });
+}
+
+/**
+ * PROOF: Draws a fill or a stroke with its paint.
+ *
+ * Gradients and colours have their opacity in them. A pattern or a hatch is drawn whole and then made see-through.
+ * PostScript has no see-through art in a tile either: Cairo makes a picture of what is see-through as a whole, and
+ * draws it right there, but takes the art of a repeating tile for solid. An opacity a hair short of full
+ * (Cairo's limit is 0.9961) tells it.
+ */
+void CairoRenderContext::_paint(bool stroke, SPStyle const *style, Geom::OptRect const &pbox,
+                                std::function<void()> const &draw)
+{
+    SPPaintServer const *server = stroke ? (style->stroke.isPaintserver() ? style->getStrokePaintServer() : nullptr)
+                                         : (style->fill.isPaintserver() ? style->getFillPaintServer() : nullptr);
+    bool const tiled = server && server->isValid() && !is<SPGradient>(server);
+    float opacity = 1.0f;
+    if (tiled) opacity = _mergedOpacity(stroke ? style->stroke_opacity.as_double() : style->fill_opacity.as_double());
+    if (tiled && _vector_based_target && opacity > 0.995f && is_translucent_tile(*server)) opacity = 0.995f;
+
+    if (opacity < 1.0f) cairo_push_group(_cr);
+    if (stroke ? _setStrokeStyle(style, pbox) : _setFillStyle(style, pbox)) draw();
+    if (opacity < 1.0f) {
+        cairo_pop_group_to_source(_cr);
+        cairo_paint_with_alpha(_cr, opacity);
+    }
+}
+
+bool CairoRenderContext::_setFillStyle(SPStyle const *const style, Geom::OptRect const &pbox)
+{
+    g_return_val_if_fail( !style->fill.set
+                          || style->fill.isColor()
+                          || style->fill.isContext()
+                          || style->fill.isPaintserver(), false );
 
     float const alpha = _mergedOpacity(style->fill_opacity.as_double());
     SPPaintServer const *paint_server = style->getFillPaintServer();
@@ -1240,26 +1225,28 @@ void CairoRenderContext::_setFillStyle(SPStyle const *const style, Geom::OptRect
                  || is<SPPattern>(SP_STYLE_FILL_SERVER(style))
                  || is<SPHatch>(SP_STYLE_FILL_SERVER(style)));
 
-        if (cairo_pattern_t *pattern = _createPatternForPaintServer(paint_server, pbox, alpha)) {
-            cairo_set_source(_cr, pattern);
-            cairo_pattern_destroy(pattern);
-        }
+        cairo_pattern_t *pattern = _createPatternForPaintServer(paint_server, pbox, alpha);
+        if (!pattern) return false;
+        cairo_set_source(_cr, pattern);
+        cairo_pattern_destroy(pattern);
+    } else if (paint_server) {
+        return false; // PROOF: nothing, as on the canvas. It came out black.
     } else if (style->fill.isColor()) {
         ink_cairo_set_source_color(_cr, style->fill.getColor().withOpacity(alpha));
     } else { // unset fill is black
-        g_assert(!style->fill.set
-                || (paint_server && !paint_server->isValid()));
-
         cairo_set_source_rgba(_cr, 0, 0, 0, alpha);
     }
+    return true;
 }
 
-void CairoRenderContext::_setStrokeStyle(SPStyle const *style, Geom::OptRect const &pbox)
+bool CairoRenderContext::_setStrokeStyle(SPStyle const *style, Geom::OptRect const &pbox)
 {
     float const alpha = _mergedOpacity(style->stroke_opacity.as_double());
     if (style->stroke.isContext()) {
         // Do nothing. These are valid values but if not inside a <use> or <marker> element do nothing.
-    } else if (style->stroke.isColor() || (style->stroke.isPaintserver() && !style->getStrokePaintServer()->isValid())) {
+    } else if (style->stroke.isPaintserver() && !style->getStrokePaintServer()->isValid()) {
+        return false;
+    } else if (style->stroke.isColor()) {
         ink_cairo_set_source_color(_cr, style->stroke.getColor().withOpacity(alpha));
     } else {
         g_assert( style->stroke.isPaintserver()
@@ -1269,10 +1256,9 @@ void CairoRenderContext::_setStrokeStyle(SPStyle const *style, Geom::OptRect con
 
         cairo_pattern_t *pattern = _createPatternForPaintServer(SP_STYLE_STROKE_SERVER(style), pbox, alpha);
 
-        if (pattern) {
-            cairo_set_source(_cr, pattern);
-            cairo_pattern_destroy(pattern);
-        }
+        if (!pattern) return false;
+        cairo_set_source(_cr, pattern);
+        cairo_pattern_destroy(pattern);
     }
 
     if (!style->stroke_dasharray.values.empty() && style->stroke_dasharray.is_valid())
@@ -1329,6 +1315,19 @@ void CairoRenderContext::_setStrokeStyle(SPStyle const *style, Geom::OptRect con
     }
     cairo_set_line_cap(_cr, cap);
     cairo_set_miter_limit(_cr, MAX(1, style->stroke_miterlimit.value));
+    return true;
+}
+
+/// Makes the pen round again where the object is stretched, once its path is made.
+void CairoRenderContext::_setEvenPen(SPStyle const *style)
+{
+    if (!Inkscape::uses_even_stroke(style)) return;
+    cairo_matrix_t matrix;
+    cairo_get_matrix(_cr, &matrix);
+    auto const d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx)) *
+                   Inkscape::stroke_scale(style->object);
+    cairo_matrix_init_scale(&matrix, d, d);
+    cairo_set_matrix(_cr, &matrix);
 }
 
 void CairoRenderContext::_prepareRenderGraphic()
@@ -1367,6 +1366,7 @@ void CairoRenderContext::_prepareRenderGraphic()
         for (int i = 1; i < original_stack.size(); i++) {
             _state_stack.push_back(original_stack[i]);
             cairo_save(_cr);
+            _renderer->applyClipPath(this, getCurrentState()->clip_path);
             if (getCurrentState()->need_layer)
                 pushLayer();
             setTransform(getCurrentState()->transform);
@@ -1411,69 +1411,36 @@ bool CairoRenderContext::renderPathVector(Geom::PathVector const &pathv,
     if (no_fill && no_stroke)
         return true;
 
+    // The item's blend mode is applied to its layer (CairoRenderer::renderItem).
     auto const &state = _state_stack.back();
-    bool need_layer = !state.merge_opacity && !state.need_layer &&
-                      (state.opacity != 1.0 || state.clip_path != nullptr || state.mask != nullptr);
-    bool blend = false;
-    if (style->mix_blend_mode.set && style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) {
-        need_layer = true;
-        blend = true;
-    }
+    bool need_layer = !state.merge_opacity && !state.need_layer && (state.opacity != 1.0 || state.mask != nullptr);
     if (!need_layer)
         cairo_save(_cr);
     else
         pushLayer();
 
-    if (!no_fill) {
-        if (style->fill_rule.computed == SP_WIND_RULE_EVENODD) {
-            cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_EVEN_ODD);
-        } else {
-            cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
-        }
-    }
-
-    setPathVector(pathv);
-
-    if (!no_fill && (order == STROKE_OVER_FILL || order == FILL_ONLY)) {
-        _setFillStyle(style, pbox);
-
-        if (no_stroke)
+    auto fill = [&] {
+        _paint(false, style, pbox, [&] {
+            cairo_set_fill_rule(_cr, style->fill_rule.computed == SP_WIND_RULE_EVENODD ? CAIRO_FILL_RULE_EVEN_ODD
+                                                                                       : CAIRO_FILL_RULE_WINDING);
+            setPathVector(pathv);
             cairo_fill(_cr);
-        else
-            cairo_fill_preserve(_cr);
-    }
-
+        });
+    };
+    if (!no_fill && order != FILL_OVER_STROKE) fill();
     if (!no_stroke) {
-        _setStrokeStyle(style, pbox);
-        auto even = Inkscape::uses_even_stroke(style);
-        if (even) {
+        _paint(true, style, pbox, [&] {
+            setPathVector(pathv);
             cairo_save(_cr);
-            cairo_matrix_t matrix;
-            cairo_get_matrix(_cr, &matrix);
-            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx)) *
-                     Inkscape::stroke_scale(style->object);
-            cairo_matrix_init_scale(&matrix, d, d);
-            cairo_set_matrix(_cr, &matrix);
-        }
-
-        if (no_fill || order == STROKE_OVER_FILL)
+            _setEvenPen(style);
             cairo_stroke(_cr);
-        else
-            cairo_stroke_preserve(_cr);
-        if (even) cairo_restore(_cr);
+            cairo_restore(_cr);
+        });
     }
-
-    if (!no_fill && order == FILL_OVER_STROKE) {
-        _setFillStyle(style, pbox);
-        cairo_fill(_cr);
-    }
+    if (!no_fill && order == FILL_OVER_STROKE) fill();
 
     if (need_layer) {
-        if (blend) {
-            popLayer(ink_css_blend_to_cairo_operator(style->mix_blend_mode.value));
-        } else {
-            popLayer();
-        }
+        popLayer();
     } else {
         cairo_restore(_cr);
     }
@@ -1500,6 +1467,8 @@ bool CairoRenderContext::renderImage(Inkscape::Pixbuf const *pb,
     }
 
     cairo_save(_cr);
+    // PROOF: only the picture is placed by this. A mask on the item is drawn afterwards.
+    auto const item_transform = getTransform();
 
     // scaling by width & height is not needed because it will be done by Cairo
     transform(image_transform);
@@ -1539,13 +1508,10 @@ bool CairoRenderContext::renderImage(Inkscape::Pixbuf const *pb,
         }
     }
 
-    if (style->mix_blend_mode.set && style->mix_blend_mode.value) {
-        cairo_set_operator(_cr, ink_css_blend_to_cairo_operator(style->mix_blend_mode.value));
-    }
-
     cairo_paint(_cr);
 
     cairo_restore(_cr);
+    _state_stack.back().transform = item_transform;
     return true;
 }
 
@@ -1589,17 +1555,16 @@ unsigned int CairoRenderContext::_showGlyphs(cairo_t *cr,
  * write out the final shapes of a set of glyphs to the target.
  *
  * font - The PangoFont to use in cairo.
- * font_matrix - The specific text transform to apply to these glyphs.
- * glyphtext - A list of glyphs to write or render out.
+ * runs - The glyphs to write or render out. They are painted together, as on the canvas.
  * style - The style from the span or text node in context.
  * second_pass - True if this is being called in a second pass.
+ * pbox - The bounds of the whole text, which gradients and patterns are fitted to.
  *
  * Returns true if a second pass is required for fill over stroke paint order.
  */
 bool
-CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_matrix,
-                                    std::vector<CairoGlyphInfo> const &glyphtext, SPStyle const *style,
-                                    bool second_pass)
+CairoRenderContext::renderGlyphtext(PangoFont *font, std::vector<CairoGlyphRun> const &runs, SPStyle const *style,
+                                    bool second_pass, Geom::OptRect const &pbox)
 {
     _prepareRenderText();
     if (_is_omittext)
@@ -1625,14 +1590,14 @@ CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_ma
     cairo_save(_cr);
     cairo_set_font_face(_cr, font_face);
 
-    // set the given font matrix
-    cairo_matrix_t matrix;
-    ink_matrix_to_cairo(matrix, font_matrix);
-    cairo_set_font_matrix(_cr, &matrix);
-
-    if (style->mix_blend_mode.set && style->mix_blend_mode.value) {
-        cairo_set_operator(_cr, ink_css_blend_to_cairo_operator(style->mix_blend_mode.value));
-    }
+    auto show = [&](bool path) {
+        for (auto const &run : runs) {
+            cairo_matrix_t matrix;
+            ink_matrix_to_cairo(matrix, run.font_matrix);
+            cairo_set_font_matrix(_cr, &matrix);
+            _showGlyphs(_cr, font, run.glyphs, path);
+        }
+    };
 
     bool fill = style->fill.isColor() || style->fill.isPaintserver();
     bool stroke = style->stroke.isColor() || style->stroke.isPaintserver();
@@ -1650,31 +1615,74 @@ CairoRenderContext::renderGlyphtext(PangoFont *font, Geom::Affine const &font_ma
     bool stroke_pass = stroke && !second_pass;
 
     if (fill_pass) {
-        _setFillStyle(style, Geom::OptRect());
-        _showGlyphs(_cr, font, glyphtext, _is_texttopath);
-        if (_is_texttopath)
-            cairo_fill_preserve(_cr);
+        // Set one after another, see-through letters that overlap would show where they do.
+        bool const path = _is_texttopath || (runs.size() > 1 && is_translucent_paint(*style, false));
+        _paint(false, style, pbox, [&] {
+            cairo_new_path(_cr);
+            show(path);
+            if (path) {
+                cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
+                cairo_fill(_cr);
+            }
+        });
     }
 
     // Stroke paths are generated for texttopath AND glyph output
     // because PDF text output doesn't support stroke and fill
     if (stroke_pass) {
-        // And now we don't have a path to stroke, so make one.
-        if (!_is_texttopath || !fill_pass)
-            _showGlyphs(_cr, font, glyphtext, true);
-        _setStrokeStyle(style, Geom::OptRect());
-        if (Inkscape::uses_even_stroke(style)) {
-            cairo_get_matrix(_cr, &matrix);
-            auto d = std::sqrt(std::abs(matrix.xx * matrix.yy - matrix.xy * matrix.yx)) *
-                     Inkscape::stroke_scale(style->object);
-            cairo_matrix_init_scale(&matrix, d, d);
-            cairo_set_matrix(_cr, &matrix);
-        }
-        cairo_stroke(_cr);
+        _paint(true, style, pbox, [&] {
+            cairo_new_path(_cr);
+            show(true);
+            _setEvenPen(style);
+            cairo_stroke(_cr);
+        });
     }
+    cairo_new_path(_cr);
 
     cairo_restore(_cr);
     return !stroke_over_fill && !second_pass;
+}
+
+/**
+ * PROOF: Draws the lines under, over or through type (Layout::decoration) as the canvas does.
+ *
+ * lines - Their outlines, in the text's coordinates.
+ * style - What they are painted with (Layout::decorationStyle).
+ * pbox - The bounds of the whole text, which gradients and patterns are fitted to.
+ */
+void CairoRenderContext::renderTextDecoration(Geom::PathVector const &lines, SPStyle const &style,
+                                              Geom::OptRect const &pbox)
+{
+    _prepareRenderText();
+    if (_is_omittext) return;
+
+    cairo_save(_cr);
+    auto fill = [&] {
+        if (!style.fill.isColor() && !style.fill.isPaintserver()) return;
+        _paint(false, &style, pbox, [&] {
+            cairo_set_fill_rule(_cr, CAIRO_FILL_RULE_WINDING);
+            setPathVector(lines);
+            cairo_fill(_cr);
+        });
+    };
+    bool const fill_first = style.paint_order.get_order(SP_CSS_PAINT_ORDER_STROKE) >
+                            style.paint_order.get_order(SP_CSS_PAINT_ORDER_FILL);
+    if (fill_first) fill();
+    if ((style.stroke.isColor() || style.stroke.isPaintserver()) &&
+        (style.stroke_extensions.hairline || style.stroke_width.computed >= 1e-9)) {
+        _paint(true, &style, pbox, [&] {
+            cairo_set_dash(_cr, nullptr, 0, 0.0);
+            cairo_set_line_cap(_cr, CAIRO_LINE_CAP_BUTT);
+            cairo_set_line_join(_cr, CAIRO_LINE_JOIN_MITER);
+            setPathVector(lines);
+            cairo_save(_cr);
+            _setEvenPen(&style);
+            cairo_stroke(_cr);
+            cairo_restore(_cr);
+        });
+    }
+    if (!fill_first) fill();
+    cairo_restore(_cr);
 }
 
 /* Helper functions */

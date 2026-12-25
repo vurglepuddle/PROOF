@@ -114,8 +114,8 @@ Not yet:
   line keeps its spacing when edited.
 - **Editing the document's settings.** They are read from `.ai` files and
   kept, and there is no control for them.
-- **Underline and strikethrough buttons.** Both are read from `.ai` files and
-  drawn.
+- **Underline and strikethrough buttons.** Both are read from `.ai` files,
+  drawn, printed (since 2026-12-25) and turned into outlines with the type.
 - **Highlighting single characters a font lacks.** Text with such characters
   is marked (`proof:glyphs-missing`) when it is imported, and that mark isn't
   kept up when the text is edited.

@@ -35,6 +35,17 @@ StyleMap StyleMemory::get_changes(SPStyle const *style) const
     return map;
 }
 
+StyleMap StyleMemory::get_all(SPStyle const *style) const
+{
+    StyleMap map;
+    for (auto prop : style->properties()) {
+        if (_attrs.contains(prop->id())) {
+            map[prop->id()] = prop->get_value();
+        }
+    }
+    return map;
+}
+
 StyleMap StyleMemory::get_ifset(SPStyle const *style) const
 {
     StyleMap map;

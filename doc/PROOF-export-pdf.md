@@ -171,6 +171,90 @@ too. A clip on such an object was in the wrong place as well.
 Checks: `SPItemTest.ClipLetsThroughWhatShows`; `pdf-clip-smoke.py`, 48 clips, masks and effects, each on a shape
 and on a group, screen against PDF and PostScript at three times the size.
 
+## Paint, underlines and effects print as they show (2026-12-25)
+
+A sheet with every kind of paint, stroke, marker, effect, line under type and blend was drawn on screen, as a PDF and as
+PostScript, which EPS files and Print share. What differed is fixed. All of it came with Inkscape.
+
+Lost or wrong in every file:
+
+- **Underlines, strikethroughs and overlines were not printed at all**, and Object to Path left them out too. They print
+  now, in all their styles and colours, and become shapes of their own when type is turned into outlines. Type
+  imported from an `.ai` file has them as well.
+- **A gradient with no colours in it** (one whose stops are gone, or linked to one that isn't there) crashed the export. It
+  paints nothing, as on screen.
+
+In a PDF:
+
+- **A half-transparent object with a shadow or a blur** printed too pale: its opacity was applied twice, and so was
+  that of the groups around it. Such an object also took a mask of the group it is in twice.
+- **A hatch** (Fill and Stroke, "Pattern and hatch fill") printed solid black. It prints as its lines.
+- **A gradient on type** was fitted to everything else that uses the same gradient. It is fitted to the type, all of it,
+  as on screen. A word with a paint or an opacity of its own follows the same rule. Where one
+  line or word had a gradient or pattern of its own, it wasn't printed at all.
+- **A repeating or mirrored gradient** used by more than one object was placed by the box around all of them.
+- **A line set to be solid inside a dashed group** printed dashed. Type with a single dash length printed solid.
+- **Sharp corners of stroked type** got PDF's miter limit of 10 where nothing sets one, as shapes did before.
+- **A drawing inside the drawing** (an `<svg>` in another, from other programs) ignored its place, size and view box.
+- **A pattern on an object with a fading gradient stroke** let the pattern's colours decide how opaque it was.
+- **An object with both a fill and a stroke, one of them fading out:** the fading one made holes in the other. Each has its own
+  opacity now.
+- **Clones of a masked object, and masked art in a pattern,** printed without the mask.
+- **A half-transparent fill set on a group or a clone** made the pictures, markers and hatches in it half-transparent as well, or
+  counted twice.
+- **Markers that take their colour from the line** (`context-fill`, `context-stroke`) printed black or in another object's
+  colours on clones and in groups.
+- **Markers on a line with neither fill nor stroke** weren't printed.
+- **See-through type:** where runs of it touch, or it has both a fill and a stroke, PDF's own rule for text (text knockout) let one wipe
+  out the other. Each run's fill and stroke is painted on its own now, the stroke as outlines. The rule is right for the letters of one
+  run, which look like one shape on screen too. Poppler doesn't follow it and shows them darker where they overlap; Ghostscript does.
+- **A smooth mesh** (type `bicubic`) printed as an ordinary one. It is smoothed as on screen, but in its own inks, so a mesh in CMYK stays in them.
+- Pen settings that come from a group are now written again inside every see-through object. Some viewers and Poppler, which Inkscape
+  opens PDFs with, don't carry them in.
+- A gradient or pattern that can't be made for the PDF is left out and named in the export report. It was solid black.
+
+In EPS and from Print:
+
+- **A gradient on type** came out as its last colour alone, and half-transparent type was applied its opacity twice.
+- **Blend modes** did nothing for objects in a clipped group, for clones, and for objects with a shadow or an opacity below 100%.
+- **The opacity of a pattern or a hatch,** and see-through art in one, was ignored: it printed at full strength.
+- **Letters that touch or overlap** showed the overlap when their fill or stroke is see-through. Each was painted alone; a run of
+  type is painted at once now, as on screen.
+- **Shadows and blurs in a pattern** were lost, and a marker with one was drawn on the first point only.
+- **A hatch measured by its object's box** was drawn many times over.
+- **A gradient turned within its object's box** was turned about the wrong point.
+- **An object with both an effect and a mask** was drawn small, in a corner.
+- `isolation`, a mesh's fill opacity and a pattern's own fitting (`preserveAspectRatio`) were ignored.
+
+On screen as well, two rules of SVG: a pattern placed by its object's box starts at the box's corner, not at the page's, and a
+gradient with no length is its last colour. The opacity set for an underline's own colour shows, and a styled underline without a
+colour of its own, which drew nothing, is drawn in the type's colour. **A shadow or blur on type was drawn twice**, so shadows
+looked darker than set. They look lighter now, and print as they look.
+
+Type inside a marker, or in an object whose clone recolours it, can take its colour from the line or the clone (`context-fill`,
+`context-stroke`). It was missing on screen, in EPS and from Print, and is drawn now, as it already was in a PDF. Object to Path still
+loses such a colour.
+
+`opacity` on a part of a text, not on all of it, does nothing on screen, as SVG has it. It does nothing in print and in outlines
+either now. An effect on a part of a text showed on screen and wasn't printed; it does nothing now. Fill and stroke opacity on a part work.
+
+Object to Path keeps gradients and patterns where they were, and leaves underlines undashed when the type has a dash.
+
+**How it works.** The canvas, the PDF and Cairo's outputs now ask the same code for the same thing. `Layout::decoration`
+gives the lines of a span of type, `create_drawing_paintserver` a gradient's stops and place, `sp_generate_item_bitmap`
+the picture of one object by itself, without what the things around it do to it. In the PDF a paint gets a `PaintFrame`: the
+object's box, all it must cover, and where it stands in the content stream, because a PDF pattern doesn't
+follow the transforms before it. Each fill and stroke is a layer with its own opacity or soft mask (`DrawContext::begin_layer`).
+
+Two pens look different on screen at every zoom and are left alone: `vector-effect: non-scaling-stroke` and
+`-inkscape-stroke: hairline`. An enlarged low-resolution picture is smoothed on screen and shows its pixels in print.
+
+A marker that takes its colour from a line painted with a pattern shows no paint on screen and a pattern in the PDF. That is left as it is.
+
+Checks: `pdf-paint-smoke.py`, 208 kinds, screen against PDF and PostScript, and type against its own outlines. The pages of
+Inkscape's own PDF test drawings (`testfiles/cli_tests/testcases/pdfoutput`) were compared with the screen as well. What still differs there is
+that marker, pictures enlarged a lot, and turned patterns in Poppler, which rounds their tiles; Ghostscript places them right.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer
