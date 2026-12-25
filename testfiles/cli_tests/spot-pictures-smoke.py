@@ -161,9 +161,9 @@ def main():
             a, b = spec['key']
             shows = [not a <= v <= b for v in spec['data']]
         spot = ink not in process
-        # A picture in a process ink is a CMYK or a grey one, shown as those are: a grey one's
-        # black is blacker than the press's.
-        near = 2 if spot else 40 if ink == 'Black' else 12
+        # Grey pictures in this CMYK document should look like K paint both before
+        # saving and after opening the native records. Keep the native-open check too.
+        near = 2 if spot or ink == 'Black' else 12
 
         def plates(pdf, label):
             folder = home / (label + '-plates')
@@ -242,7 +242,7 @@ def main():
         expect(same == samples, 'samples after the .ai', same and same[1][:8].hex(), samples and samples[1][:8].hex())
         expect(more.get('proof:ink') == attrs.get('proof:ink'), 'ink after the .ai', more.get('proof:ink'))
         after = looks(back, 'reopened')
-        expect(ink == 'Black' or max(abs(x - y) for p, q in zip(after, shown) for x, y in zip(p, q)) <= near,
+        expect(max(abs(x - y) for p, q in zip(after, shown) for x, y in zip(p, q)) <= near,
                'the .ai looks different', after[:4], shown[:4])
         last = home / 'last.pdf'
         run('print-ai', args.inkscape, back, f'--export-filename={last}')

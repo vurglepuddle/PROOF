@@ -69,7 +69,7 @@
 // TODO: also check if it is correct to be using two different epsilon values
 
 static void sp_image_set_curve(SPImage *image);
-static void sp_image_update_arenaitem (SPImage *img, Inkscape::DrawingImage *ai);
+static void sp_image_update_arenaitem (SPImage *img, Inkscape::DrawingImage *ai, unsigned flags);
 static void sp_image_update_canvas_image (SPImage *image);
 
 #ifdef DEBUG_LCMS
@@ -705,10 +705,10 @@ unsigned sp_images_relink(SPImage *image, std::string const &file)
     return count;
 }
 
-Inkscape::DrawingItem* SPImage::show(Inkscape::Drawing &drawing, unsigned int /*key*/, unsigned int /*flags*/) {
+Inkscape::DrawingItem* SPImage::show(Inkscape::Drawing &drawing, unsigned int /*key*/, unsigned int flags) {
     Inkscape::DrawingImage *ai = new Inkscape::DrawingImage(drawing);
 
-    sp_image_update_arenaitem(this, ai);
+    sp_image_update_arenaitem(this, ai, flags);
 
     return ai;
 }
@@ -824,13 +824,13 @@ Inkscape::Pixbuf *SPImage::getBrokenImage(double width, double height)
 
 /* We assert that realpixbuf is either NULL or identical size to pixbuf */
 static void
-sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai)
+sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai, unsigned flags)
 {
     ai->setStyle(image->style);
     auto const &source = image->pixbuf;
     auto preview = source ? static_cast<Picture *>(cairo_surface_get_user_data(source->getSurfaceRaw(), &grey_preview))
                           : nullptr;
-    ai->setPixbuf(preview ? *preview : source);
+    ai->setPixbuf(preview && !(flags & Inkscape::DrawingImage::SHOW_PDF_DEVICE_GRAY) ? *preview : source);
     ai->setOrigin(Geom::Point(image->ox, image->oy));
     ai->setScale(image->sx, image->sy);
     ai->setClipbox(image->clipbox);
@@ -839,7 +839,7 @@ sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai)
 static void sp_image_update_canvas_image(SPImage *image)
 {
     for (auto &v : image->views) {
-        sp_image_update_arenaitem(image, cast<Inkscape::DrawingImage>(v.drawingitem.get()));
+        sp_image_update_arenaitem(image, cast<Inkscape::DrawingImage>(v.drawingitem.get()), v.flags);
     }
 }
 

@@ -51,6 +51,7 @@
 #include "ai-private-data.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-context.h"
+#include "display/drawing-image.h"
 #include "display/drawing-item.h"
 #include "display/drawing.h"
 #include "document.h"
@@ -546,7 +547,10 @@ public:
         , _key(SPItem::display_key_new(1))
     {
         doc->ensureUpToDate();
-        _drawing.setRoot(doc->getRoot()->invoke_show(_drawing, _key, SP_ITEM_SHOW_DISPLAY));
+        // Compare the same DeviceGray samples as Poppler. The document's black-ink
+        // preview belongs to the working canvas, not this temporary comparison view.
+        _drawing.setRoot(doc->getRoot()->invoke_show(_drawing, _key,
+                                                   SP_ITEM_SHOW_DISPLAY | DrawingImage::SHOW_PDF_DEVICE_GRAY));
         _drawing.setExact();
     }
     ~NativeView() { _doc->getRoot()->invoke_hide(_key); }
