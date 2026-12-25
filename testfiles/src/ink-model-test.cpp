@@ -228,7 +228,7 @@ TEST_F(InkModelTest, PatternAndGradientRetainOriginalMembership)
 {
     load(R"svg(<defs>
       <linearGradient id="vector">
-        <stop id="original" stop-color="#ffffff" stop-opacity=".75" proof:gradient-midpoint=".3"
+        <stop id="original" stop-color="device-cmyk(0 0 0 0)" stop-opacity=".75" proof:gradient-midpoint=".3"
             proof:ink="S" proof:ink-alternate="device-cmyk(1 0 0 0)" proof:ink-tint="0"/>
         <stop offset="1" stop-color="device-cmyk(0 1 0 0)"/>
       </linearGradient>
@@ -252,10 +252,21 @@ TEST_F(InkModelTest, PatternAndGradientRetainOriginalMembership)
     EXPECT_EQ(gradient->stops[0].colour.spots[0].tint, 0);
     EXPECT_TRUE(gradient->stops[1].colour.spots.empty());
     doc->getObjectById("original")->getRepr()->setAttribute("proof:ink-tint", ".8");
+    doc->getObjectById("original")->getRepr()->setAttribute("stop-color", "device-cmyk(.8 0 0 0)");
     auto next = InkSnapshot::capture(*doc);
     EXPECT_NE(next->revision, s->revision);
     EXPECT_EQ(std::get<std::shared_ptr<InkGradient const>>(item(*next, "r").stroke.value)->stops[0].colour.spots[0].tint, .8);
     EXPECT_EQ(gradient->stops[0].colour.spots[0].tint, 0);
+
+    // An external SVG edit can leave stale metadata. It cannot supply a plate
+    // or a conflicting definition, even if another gradient uses that name.
+    doc->getObjectById("original")->getRepr()->setAttribute("stop-color", "device-cmyk(0 1 0 0)");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(InkTable::build(*doc)->find("S"));
+    auto changed = InkSnapshot::capture(*doc);
+    auto const paint = std::get<std::shared_ptr<InkGradient const>>(item(*changed, "r").stroke.value);
+    EXPECT_TRUE(paint->spots.empty());
+    EXPECT_TRUE(paint->stops[0].colour.spots.empty());
 }
 
 TEST_F(InkModelTest, MissingSourcesNeverBecomePaper)

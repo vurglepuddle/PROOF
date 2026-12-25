@@ -9,8 +9,7 @@ ink converted), by a calculator function, so it draws as the document's process 
 Ghostscript must find each ink on its own plate and none of it on the process plates. A mask
 still draws its luminosity, Registration stays /All, non-ASCII names remain plates. In an RGB document a CMYK ink keeps its numbers (DeviceCMYK) and the others are RGB.
 The page must look as the output before plates drew it, within a few levels, and the native
-.ai page must carry the same plates and reopen natively. Gradients with ink stops still blend
-as process colour (later work).
+.ai page must carry the same plates and reopen natively. Ink gradients have a separate smoke.
 """
 import argparse
 import hashlib
@@ -364,6 +363,26 @@ def main():
     check('RGB document, a Lab ink: DeviceRGB, paper white at 0', violet and violet['alternate'] == '/DeviceRGB'
           and near(function_at(violet, 0), (1, 1, 1), 2e-3))
     check('working SVG unchanged', hashlib.sha256(source.read_bytes()).hexdigest() == source_hash)
+
+    # One name cannot be both a spot and a process component in a DeviceN
+    # shading. Count the process component against the channel limit as well.
+    from pypdf import PdfReader
+    for case, names in [('collision', ['Cyan']), ('too-many', [f'Ink {i}' for i in range(32)])]:
+        stops = ''.join(f'<stop offset="{i / len(names)}" proof:ink="{name}" '
+                        'proof:ink-alternate="device-cmyk(0 1 0 0)" stop-color="device-cmyk(0 1 0 0)"/>'
+                        for i, name in enumerate(names))
+        svg, pdf = out / (case + '.svg'), out / (case + '.pdf')
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                       'width="120" height="40" proof:color-mode="CMYK"><defs><linearGradient id="g">' +
+                       stops + '<stop offset="1" stop-color="device-cmyk(1 0 0 0)"/></linearGradient></defs>'
+                       '<rect width="120" height="40" fill="url(#g)"/></svg>', encoding='utf-8')
+        p = run(case, args.inkscape.resolve(), svg, f'--export-filename={pdf}')
+        reader = PdfReader(pdf, strict=True)
+        spaces = [obj[0] for n in range(1, reader.trailer['/Size'])
+                  if isinstance((obj := reader.get_object(n)), list) and obj]
+        check(case + ' uses process colour and names the lost plate',
+              b'lost their plates' in p.stdout + p.stderr and names[0].encode() in p.stdout + p.stderr
+              and '/DeviceN' not in spaces and '/Separation' not in spaces)
     (out / 'report.json').write_text(json.dumps(checks, indent=2, default=repr))
     passed = sum(c['passed'] for c in checks)
     print(f'{passed}/{len(checks)} checks passed. {out / "report.json"}')

@@ -140,8 +140,7 @@ struct GradientStop
 {
     double offset = 0.0; ///< 0-1.
     /// 0.13-0.87: where, between this stop and the next, the blend is half-way. Illustrator
-    /// blends along u^N with N = ln 0.5 / ln midpoint (u running 0-1 between the stops), as
-    /// its PDF pages write it (exponential functions).
+    /// uses a power curve, mirrored for midpoints below half (gradient-perceptual.h).
     double midpoint = 0.5;
     double opacity = 1.0;
     Color color;

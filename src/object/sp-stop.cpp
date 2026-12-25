@@ -18,6 +18,7 @@
 #include "style.h"
 
 #include "attributes.h"
+#include "spot-ink.h"
 #include "streq.h"
 #include "svg/svg.h"
 #include "svg/css-ostringstream.h"
@@ -152,6 +153,7 @@ void SPStop::setColorRepr(Inkscape::XML::Node *node, Inkscape::Colors::Color con
     Inkscape::CSSOStringStream os;
     os << "stop-color:" << color.toString(false) << ";stop-opacity:" << color.getOpacity() <<";";
     node->setAttribute("style", os.str());
+    Inkscape::SpotInk::follow_colour(node, color);
 }
 
 /*

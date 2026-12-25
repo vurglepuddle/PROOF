@@ -528,17 +528,16 @@ of the mixed-stops controls:
 So mid-ramp the result is lighter than a blend of the two colours, by the
 product of what each takes away. It applies wherever a stop's ink stands
 beside a process stop or beside another ink; a gradient of one ink's tints is
-blended as before, and Perceptual gradients keep Oklab. The stops and the
-`.ai` writers are unchanged: Illustrator reads the inks and draws them its way.
+shown as swatches of those tints, and Perceptual gradients keep Oklab.
 
-**PDF output draws such a gradient as the canvas does** (`pdf_vector`, the same
-samples), so PROOF's own pages, the PDF viewers and the check of a written
-`.ai` against its page all agree. It **still prints in process colour**:
-writing it as DeviceN (CMYK) or `/MultiChannelPaint` (RGB), with the ink on
-its own plate, belongs to the separations work. Before this, the page blended
-the ink's alternate linearly; with the canvas alone changed, PROOF's own `.ai`
-with such a gradient fell back to its page on reopening (the gate saw the
-difference), which this keeps from happening. Poppler, which doesn't simulate
+**PDF output and the PDF page in a native `.ai`.** A Classic gradient of
+one ink's tints, including a fade to paper, uses that ink's own plate in
+either document mode. In CMYK, a gradient between inks or from an ink to
+process colour uses DeviceN. The press receives the individual ink amounts.
+The tint transform combines their alternates for a viewer without those inks.
+In RGB, mixed gradients still use the canvas samples in process colour. The
+export report lists the inks that lost their plates. The native gradient
+records keep the ink stops. Poppler, which doesn't simulate
 overprint, shows Illustrator's RGB pages of such gradients with one of the
 two shadings alone; those documents still open through their page.
 

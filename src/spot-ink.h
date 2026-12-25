@@ -44,8 +44,19 @@ struct Ink
 /// matching the PDF Separation convention of white at tint 0.
 Colors::Color display_color(Colors::Color const &alternate, double tint);
 
-/// Read the ink stored on a swatch element, if it is a PROOF spot swatch.
-std::optional<Ink> read(XML::Node const *swatch);
+/// Read the ink stored on an element, if it is in one: a PROOF spot swatch, a gradient stop or a
+/// picture. A stop given another colour than its ink shows prints that colour: it is in no ink.
+std::optional<Ink> read(XML::Node const *element);
+
+/// Whether a colour is the one the ink shows at its tint, opacity aside.
+bool shows(Ink const &ink, Colors::Color const &color);
+
+/// Whether a gradient stop still names an ink but has been given another colour.
+bool recoloured(XML::Node const *stop);
+
+/// Keep a stop's ink true to the colour it is being given: the ink's own (its opacity may have
+/// changed), or another, which takes the stop out of the ink.
+void follow_colour(XML::Node *stop, Colors::Color const &color);
 
 /// Note the ink on an element: a swatch, a gradient stop, or a picture printed in it.
 void write(XML::Node *node, Ink const &ink);

@@ -11,6 +11,7 @@
 #include "colors/spaces/cms.h"
 #include "document.h"
 #include "object/sp-root.h"
+#include "spot-ink.h"
 #include "xml/node.h"
 
 namespace Inkscape::Ink {
@@ -169,6 +170,7 @@ InkTable::InkTable(SPDocument const &doc)
                            std::string_view(node.parent()->name()) == "proof:inks";
         auto const name = node.attribute(entry ? "name" : "proof:ink");
         if (!name && !entry) return;
+        if (std::string_view(node.name()) == "svg:stop" && SpotInk::recoloured(&node)) return;
         ++index;
         auto const id = node.attribute("id");
         auto const carrier = id && *id ? std::string(id) : std::string(node.name()) + " #" + std::to_string(index);

@@ -40,6 +40,8 @@ class AnySpace;
 #undef Operator
 #undef DOUBLE_CLICK
 
+#include <array>
+#include <optional>
 #include <2geom/affine.h>
 #include <2geom/point.h>
 #include <cairo-ft.h>
@@ -204,11 +206,10 @@ private:
 
     // Pattern creation
     gchar *_createPattern(GfxPattern *pattern, GfxState *state, bool is_stroke=false);
-    gchar *_createGradient(GfxState *state, GfxShading *shading, const Geom::Affine pat_matrix);
-    void _addStopToGradient(Inkscape::XML::Node *gradient, double offset, GfxColor &color, GfxColorSpace *space,
-                            Colors::RenderingIntent intent, double opacity);
+    gchar *_createGradient(GfxState *state, GfxShading *shading, const Geom::Affine pat_matrix, bool stroke = false);
+    bool _insideSoftMask() const;
     bool _addGradientStops(Inkscape::XML::Node *gradient, GfxState *state, GfxShading *shading,
-                           _POPPLER_CONST Function *func);
+                           _POPPLER_CONST Function *func, Geom::Affine const &matrix, bool stroke);
     gchar *_createTilingPattern(GfxTilingPattern *tiling_pattern, GfxState *state,
                                 bool is_stroke=false);
     // Image/mask creation
@@ -259,13 +260,21 @@ private:
 
     // Colors
     // as_paint: the result is a fill/stroke value, so a spot ink may be returned as url(#swatch).
-    // Otherwise (gradient stops, masks) a spot ink becomes its tinted alternate colour.
+    // Gradient import restores the ink metadata after setting the tinted alternate colour.
     std::string convertGfxColor(const GfxColor &color, GfxColorSpace *space, Colors::RenderingIntent intent,
                                 bool as_paint = false);
     std::string convertGfxColor(const GfxColor *color, GfxColorSpace *space, Colors::RenderingIntent intent,
                                 bool as_paint = false);
     std::string _convertSeparation(const GfxColor &color, GfxSeparationColorSpace *space, bool as_paint);
     SpotInk::Ink _separationInk(GfxSeparationColorSpace *space, double tint);
+    /// One number of a colour in inks: an amount of a process plate (0 to 3), or of a spot ink.
+    struct Colorant
+    {
+        int plate;
+        std::optional<SpotInk::Ink> ink;
+    };
+    std::vector<Colorant> _colorants(GfxColorSpace *space);
+    std::string _processColor(std::array<double, 4> const &cmyk, Colors::RenderingIntent intent);
     std::string _getColorSpace(cmsHPROFILE hp, Colors::RenderingIntent intent);
     std::shared_ptr<Colors::Space::AnySpace> _getColorSpace(std::shared_ptr<Colors::CMS::Profile> const &profile, Colors::RenderingIntent intent);
 

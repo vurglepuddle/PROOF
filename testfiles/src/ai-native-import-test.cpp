@@ -56,6 +56,7 @@
 #include "helper/geom.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
+#include "object/gradient-rendering.h"
 #include "extension/internal/ai/ai-native-fonts.h"
 #include "extension/internal/ai/ai-native-import.h"
 #include "extension/internal/ai/ai-native-text.h"
@@ -1124,15 +1125,18 @@ TEST_F(AiNativeImportTest, GradientMidpointUsesPowerCurve)
     ASSERT_TRUE(b);
     auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
     ASSERT_EQ(vectors.size(), 2u);
+    // The two stops stay as they were made, the midpoint with the first.
     auto stops = elements(vectors[0], "svg:stop");
-    ASSERT_GT(stops.size(), 3u);
-    for (auto s : stops) {
-        if (attr(s, "proof:midpoint-sample") != "true") continue;
-        auto u = g_ascii_strtod(s->attribute("offset"), nullptr);
-        auto *obj = b->document->getObjectByRepr(s);
-        auto color = obj->style->stop_color.getColor().converted(Type::RGB);
+    ASSERT_EQ(stops.size(), 2u);
+    EXPECT_NEAR(g_ascii_strtod(attr(stops[0], "proof:gradient-midpoint").c_str(), nullptr), 0.8, 1e-9);
+    EXPECT_FALSE(stops[1]->attribute("proof:gradient-midpoint"));
+    b->document->ensureUpToDate();
+    auto const drawn = GradientRendering::canvas_vector(cast<SPGradient>(b->document->getObjectByRepr(vectors[0])));
+    ASSERT_GT(drawn.stops.size(), 10u);
+    for (auto const &stop : drawn.stops) {
+        auto color = stop.color->converted(Type::RGB);
         ASSERT_TRUE(color);
-        EXPECT_NEAR((*color)[0], std::pow(u, std::log(0.5) / std::log(0.8)), 0.005);
+        EXPECT_NEAR((*color)[0], std::pow(stop.offset, std::log(0.5) / std::log(0.8)), 0.005);
     }
 }
 
@@ -1152,7 +1156,7 @@ TEST_F(AiNativeImportTest, MidpointBetweenModelsBlendsInTheDocumentsMode)
         auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
         ASSERT_FALSE(vectors.empty());
         auto stops = elements(vectors[0], "svg:stop");
-        ASSERT_GT(stops.size(), 3u);
+        ASSERT_EQ(stops.size(), 2u);
         auto colour_of = [&](XML::Node *s) { return b->document->getObjectByRepr(s)->style->stop_color.getColor(); };
         auto const from = colour_of(stops.front()), to = colour_of(stops.back());
         auto const mode = cmyk ? Type::CMYK : Type::RGB;
@@ -1160,18 +1164,46 @@ TEST_F(AiNativeImportTest, MidpointBetweenModelsBlendsInTheDocumentsMode)
             return c.getSpace()->getComponentType() == mode ? c.getValues() : c.converted(mode)->getValues();
         };
         auto const a = values(from), z = values(to);
-        int samples = 0;
-        for (auto s : stops) {
-            if (attr(s, "proof:midpoint-sample") != "true") continue;
-            ++samples;
-            auto const u = g_ascii_strtod(s->attribute("offset"), nullptr);
-            auto const colour = colour_of(s);
+        b->document->ensureUpToDate();
+        auto const drawn = GradientRendering::canvas_vector(cast<SPGradient>(b->document->getObjectByRepr(vectors[0])));
+        ASSERT_GT(drawn.stops.size(), 10u);
+        for (std::size_t i = 1; i + 1 < drawn.stops.size(); ++i) {
+            auto const &colour = *drawn.stops[i].color;
             ASSERT_EQ(colour.getSpace()->getComponentType(), mode);
-            double const v = std::pow(u, n);
+            double const v = std::pow(drawn.stops[i].offset, n);
             for (std::size_t k = 0; k < (cmyk ? 4u : 3u); ++k) EXPECT_NEAR(colour[k], a[k] + (z[k] - a[k]) * v, 0.005);
         }
-        EXPECT_GT(samples, 2);
     }
+}
+
+TEST_F(AiNativeImportTest, AnInkKeepsItsPlateOnTheWayToAProcessColour)
+{
+    // 60% of a spot ink at 0 to cyan at 100, half way at 30%.
+    std::string setup = "%AI5_BeginGradient: (G)\n(G) 0 2 Bd\n[\n1 0 0 0 1 50 100 Bs\n"
+                        "0 0.6 1 0 (Clear Ink) 0.4 3 30 0 Bs\nBD\n%AI5_EndGradient\n";
+    auto b = make(records(layer("0 g\n10 20 m 90 20 L 90 60 L 10 60 L h\nBb\n0 (G) 10 20 0 80 1 0 0 1 0 0 Bg\nf\n0 BB\n"),
+                          setup, true));
+    ASSERT_TRUE(b);
+    auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
+    // The ink's one-stop swatch can precede the ramp in defs.
+    auto const found = std::find_if(vectors.begin(), vectors.end(), [](auto *v) {
+        return elements(v, "svg:stop").size() == 2;
+    });
+    ASSERT_NE(found, vectors.end());
+    auto *vector = *found;
+    auto stops = elements(vector, "svg:stop");
+    ASSERT_EQ(stops.size(), 2u);
+    b->document->ensureUpToDate();
+    auto const ink = SpotInk::read(stops[0]);
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "Clear Ink");
+    EXPECT_NEAR(ink->tint, 0.6, 1e-6);
+    EXPECT_FALSE(SpotInk::read(stops[1]));
+    auto const ramp = GradientRendering::ink_ramp(cast<SPGradient>(b->document->getObjectByRepr(vector)));
+    ASSERT_TRUE(ramp);
+    auto const mix = ramp->stops.front().towards(ramp->stops.back(), 0.3);
+    EXPECT_NEAR(mix.tints[0], 0.3, 1e-6);
+    EXPECT_NEAR(mix.process[0], 0.5, 1e-6);
 }
 
 TEST_F(AiNativeImportTest, GradientMatricesPlaceTheWholeRamp)

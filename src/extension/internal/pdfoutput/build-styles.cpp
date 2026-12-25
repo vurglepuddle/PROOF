@@ -140,6 +140,27 @@ std::optional<CapyPDF_SeparationId> DocumentGenerator::add_icc_ink(std::string_v
 #endif
 }
 
+std::optional<CapyPDF_IccColorSpaceId> DocumentGenerator::separation_space(CapyPDF_SeparationId plate)
+{
+#ifdef PROOF_CAPYPDF_ICC_SEPARATION
+    return capypdf::proof::separation_space(*this, plate);
+#else
+    return {};
+#endif
+}
+
+std::optional<CapyPDF_IccColorSpaceId>
+DocumentGenerator::add_ink_space(std::vector<std::pair<std::string, CapyPDF_SeparationId>> const &inks,
+                                 std::vector<std::string_view> const &process,
+                                 std::optional<CapyPDF_IccColorSpaceId> alternate, CapyPDF_FunctionId tint_transform)
+{
+#ifdef PROOF_CAPYPDF_ICC_SEPARATION
+    return capypdf::proof::add_ink_space(*this, inks, process, alternate, tint_transform);
+#else
+    return {};
+#endif
+}
+
 // The generic swatch reader has no document with which to resolve a named ICC space.
 static std::optional<SpotInk::Ink> pdf_ink(SPGradient const &swatch)
 {

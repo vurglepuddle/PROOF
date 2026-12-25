@@ -124,9 +124,11 @@ Illustrator applies the intended profile in every route.
 
 Classic gradients blend in the document's mode; a CMYK document's canvas uses
 profile-converted CMYK samples. CMYK meshes similarly blend their channels
-before display conversion. Mixed spot/process gradients follow Illustrator's
-overprint appearance on the canvas and in process-colour PDF output. PDF spot
-plates and PDF/X remain separate prepress work. Full CMYK transparency
+before display conversion. The native records keep supported stops in their
+own colour models, with their midpoints, tints and opacity. In the PDF page
+a single ink's tints print on its plate. In CMYK, blends with other inks or
+process colour print on the plates they use. In RGB, a mixed gradient uses
+process colour and the export warns which inks lost their plates. Full CMYK transparency
 compositing and knockout appearance on PROOF's canvas remain limited; retaining
 the native blend/knockout records is not screen parity.
 
@@ -507,8 +509,8 @@ are now qualified. Extended
 Oklab settings/freeform/named-ink controls, connected/folded mesh export,
 richer masks/patterns, symbols, packaging and general overprint are later
 extensions, tackled separately with their present refusals retained.
-Spot inks print on their own plates in PDF since 2026-10-24 (gradient stops
-excepted; [spot-ink reference](PROOF-spot-inks.md#pdf-plates-2026-10-24)). PDF/X,
+Spot inks can print on their own plates in PDF, including in supported
+[Classic gradients](PROOF-spot-inks.md#pdf-plates-2026-10-24). PDF/X,
 full press soft proofing and physical print matching are unfinished or unqualified;
 this v1 plan does not certify press output.
 

@@ -15,6 +15,8 @@
 
 #include <2geom/2geom.h>
 #include <array>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -127,7 +129,14 @@ public:
     /// PROOF: a Separation colour space, the plate of the ink `name` (UTF-8), with its tint transform.
     CapyPDF_SeparationId add_ink(std::string_view name, CapyPDF_FunctionId tint_transform,
                                  CapyPDF_Device_Colorspace alternate);
-    /// PROOF: the same with an ICC-based alternate; nothing with a CapyPDF without PROOF's overlay.
+    /// PROOF: the colour spaces of a shading in inks: a Separation's own, and a DeviceN
+    /// (3rdparty/capypdf-version.h); nothing with a CapyPDF that has none.
+    std::optional<CapyPDF_IccColorSpaceId> separation_space(CapyPDF_SeparationId plate);
+    std::optional<CapyPDF_IccColorSpaceId> add_ink_space(std::vector<std::pair<std::string, CapyPDF_SeparationId>> const &inks,
+                                                         std::vector<std::string_view> const &process,
+                                                         std::optional<CapyPDF_IccColorSpaceId> alternate,
+                                                         CapyPDF_FunctionId tint_transform);
+    /// A Separation with an ICC-based alternate, available with PROOF's overlay.
     std::optional<CapyPDF_SeparationId> add_icc_ink(std::string_view name, CapyPDF_FunctionId tint_transform,
                                                     CapyPDF_IccColorSpaceId alternate);
 };
@@ -219,11 +228,28 @@ private:
                                                         PaintFrame const &frame);
     std::optional<CapyPDF_PatternId> get_hatch_pattern(SPHatch const *hatch, PaintFrame const &frame);
     std::optional<CapyPDF_FunctionId> get_gradient_function(SPGradientVector const &vector,
+                                                            std::vector<double> const &midpoints,
                                                             std::optional<double> opacity,
                                                             CapyPDF_Device_Colorspace *space, SPDocument *document,
                                                             std::optional<CapyPDF_IccColorSpaceId> &icc);
     std::optional<CapyPDF_FunctionId> get_repeat_function(CapyPDF_FunctionId gradient, bool reflected, int from,
                                                           int to);
+    std::optional<CapyPDF_FunctionId> get_ramp_function(std::vector<double> const &offsets,
+                                                        std::vector<double> const &midpoints,
+                                                        std::function<capypdf::Color(std::size_t)> const &color);
+    std::optional<CapyPDF_FunctionId> gradient_function(SPGradient const *gradient, std::optional<double> opacity,
+                                                        CapyPDF_Device_Colorspace &color_space,
+                                                        std::optional<CapyPDF_IccColorSpaceId> &icc);
+    /// PROOF: a gradient on its inks' plates: the colour space of its shading, and what each stop has of
+    /// every colorant in it.
+    struct InkShading
+    {
+        CapyPDF_IccColorSpaceId space;
+        std::vector<double> offsets, midpoints;
+        std::vector<std::vector<double>> values;
+    };
+    std::optional<InkShading> ink_shading(SPGradient const *gradient);
+    std::map<std::string, CapyPDF_IccColorSpaceId> _ink_spaces;
 
 public:
     CapyPDF_Device_Colorspace get_default_colorspace() const;

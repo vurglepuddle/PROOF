@@ -241,13 +241,16 @@ samples are preserved on SVG save/reopen, but exporters do not use them yet.
   or `B`. The reader formerly discarded that paint, and the builder discarded
   the clipping object. Both now preserve it. A hand-written PDF/native fixture
   reproduces the missing background and checks the corrected render.
-- **Gradient midpoints.** Stops arrive in descending ramp order. A stop's
-  midpoint controls its segment to the next higher stop. Illustrator uses the
-  power curve `v = u^N`, with `N = ln(0.5) / ln(midpoint)`; its PDF uses Type 2
-  functions with that exponent. PROOF adds adaptive sample stops, within 0.5%
-  of the curve at subdivision midpoints. VectorCraft's piecewise linear
-  interpolation around the midpoint is different. Spot sample stops keep
-  ink/tint metadata.
+- **Gradient midpoints.** A stop's midpoint controls the blend to the next
+  higher stop. PROOF keeps it on the original stop as `proof:gradient-midpoint`
+  (0.13 to 0.87, normally 0.5). Import adds no sample stops. For both Classic
+  and Perceptual, let `N = ln(.5) / ln(max(m, 1-m))` for midpoint `m`.
+  At fraction `u` of the interval the next stop contributes `u^N` for
+  `m >= .5` and `1 - (1-u)^N` below half. Illustrator 29.2 writes the
+  latter as a Type 2 function with swapped endpoints inside a Type 3
+  function with Encode `[1 0]`, even for a single Classic interval. Reversing
+  the stops moves each midpoint to the other end and replaces it by one minus
+  its value.
 - **Every artboard is checked.** Artboard and PDF page counts must agree;
   missing, rotated, invalid or differently sized pages refuse native import.
   Each page's independent lightness and colour limits apply, including when

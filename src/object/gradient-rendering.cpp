@@ -18,6 +18,7 @@
 #include "sp-gradient.h"
 #include "sp-stop.h"
 #include "spot-ink.h"
+#include <glib.h>
 
 namespace Inkscape::GradientRendering {
 namespace {
@@ -29,11 +30,19 @@ using Type = Colors::Space::Type;
 /// to 4 levels over most of their length (PROOF-document-colors.md).
 constexpr double MOST_SAMPLES = 64;
 
-/// A long vector (an imported gradient with its midpoints sampled) gets fewer samples a stop.
+/// A long vector gets fewer rendering samples per stop.
 constexpr double SAMPLE_BUDGET = 8192;
 
 /// Cuts along each side of a mesh patch whose corners differ by a whole channel; fewer for less.
 constexpr double MOST_CUTS = 8;
+
+/// Samples between two stops `step` apart, in their most different channel. An opacity follows the
+/// midpoint's curve too, whatever the colours do.
+unsigned samples(double step, double midpoint, double most)
+{
+    double const least = midpoint == .5 ? 1 : std::min(24.0, most);
+    return static_cast<unsigned>(std::clamp(std::ceil(step * most), least, most));
+}
 
 using Ink = std::array<double, 4>;
 
@@ -69,12 +78,14 @@ Colors::Color ink_color(std::shared_ptr<Colors::Space::AnySpace> const &target, 
     return color;
 }
 
+using StopInk = std::optional<SpotInk::Ink>;
+
 /// The ink on each stop of the vector, read from its stop element. The vector holds the stop
 /// elements of the gradient that has them, in order, with a copy of the first at 0 and of the last
 /// at 1 when they don't reach the ends (SPGradient::rebuildVector).
-std::vector<std::optional<SpotInk::Ink>> stop_inks(SPGradient const *gradient, SPGradientVector const &vector)
+std::vector<StopInk> stop_inks(SPGradient const *gradient, SPGradientVector const &vector)
 {
-    std::vector<std::optional<SpotInk::Ink>> result(vector.stops.size());
+    std::vector<StopInk> result(vector.stops.size());
     auto const *source = gradient->getVector();
     std::vector<SPStop const *> stops;
     for (auto const &child : source->children) {
@@ -98,11 +109,11 @@ std::vector<std::optional<SpotInk::Ink>> stop_inks(SPGradient const *gradient, S
 
 /// Whether an ink stands beside process colour (or beside another ink) in the vector: what
 /// Illustrator draws overprinting.
-bool ink_beside_process(std::vector<std::optional<SpotInk::Ink>> const &inks)
+bool ink_beside_process(std::vector<StopInk> const &paints)
 {
     std::optional<std::string> name;
     bool process = false, other_ink = false;
-    for (auto const &ink : inks) {
+    for (auto const &ink : paints) {
         if (!ink) {
             process = true;
         } else if (!name) {
@@ -116,16 +127,84 @@ bool ink_beside_process(std::vector<std::optional<SpotInk::Ink>> const &inks)
 
 /// Colour as amounts of colorant: the inks themselves in a CMYK document, 1 - each channel in an
 /// RGB one (what a channel takes away from white paper).
-using Amounts = std::array<double, 4>;
-
-/// What a stop holds as Illustrator paints it: the tints of its inks and its process colour.
-struct Channels
+std::optional<Amounts> amounts(SPDocument *document, Colors::Color const &color)
 {
-    std::map<std::string, double> tints;
-    Amounts process{};
-};
+    if (Colors::DocumentColors::mode(document) == Type::CMYK) {
+        auto const target = document_cmyk(document);
+        return target ? inks(document, target, color) : std::nullopt;
+    }
+    auto const rgb = color.converted(Type::RGB);
+    if (!rgb || rgb->getValues().size() < 3) {
+        return {};
+    }
+    auto const &v = rgb->getValues();
+    return Amounts{1 - v[0], 1 - v[1], 1 - v[2], 0};
+}
+
+/// What the vector's stops print, or nothing when one of them can't be told.
+std::optional<InkRamp> read_ramp(SPDocument *document, SPGradientVector const &vector,
+                                 std::vector<StopInk> const &paints, std::vector<double> const &midpoints)
+{
+    // Bound the per-stop tint vectors by the number of components the PDF
+    // reader can handle. A new name on every stop must not cost quadratic space.
+    constexpr std::size_t max_components = 32;
+    InkRamp ramp;
+    ramp.cmyk = Colors::DocumentColors::mode(document) == Type::CMYK;
+    for (std::size_t i = 0; i < vector.stops.size(); ++i) {
+        auto const &shown = vector.stops[i].color;
+        InkRamp::Stop stop{vector.stops[i].offset, shown ? shown->getOpacity() : 1, {}, {}, midpoints[i]};
+        if (auto const &ink = paints[i]) {
+            auto known = std::find_if(ramp.inks.begin(), ramp.inks.end(), [&](auto const &k) { return k.name == ink->name; });
+            if (known != ramp.inks.end() && !known->alternate.isClose(ink->alternate, 1e-3)) {
+                return {}; // Never use the first definition for a conflicting stop.
+            }
+            if (known == ramp.inks.end()) {
+                if (ramp.inks.size() == max_components) return {};
+                auto const full = amounts(document, ink->alternate);
+                if (!full) {
+                    return {};
+                }
+                ramp.full.push_back(*full);
+                ramp.inks.push_back({ink->name, ink->alternate, 1.0});
+                known = std::prev(ramp.inks.end());
+            }
+            stop.tints.resize(ramp.inks.size());
+            stop.tints[known - ramp.inks.begin()] = ink->tint;
+        } else {
+            auto const taken = shown ? amounts(document, *shown) : std::nullopt;
+            if (!taken) {
+                return {};
+            }
+            stop.process = *taken;
+        }
+        ramp.stops.push_back(std::move(stop));
+    }
+    auto const used = ramp.process_used();
+    if (ramp.inks.size() + std::count(used.begin(), used.end(), true) > max_components) return {};
+    for (auto &stop : ramp.stops) {
+        stop.tints.resize(ramp.inks.size());
+    }
+    return ramp;
+}
 
 } // namespace
+
+std::array<bool, 4> InkRamp::process_used() const
+{
+    std::array<bool, 4> used{};
+    for (auto const &stop : stops) {
+        for (unsigned j = 0; j < 4; ++j) {
+            used[j] = used[j] || stop.process[j] > 1e-6;
+        }
+    }
+    return used;
+}
+
+bool InkRamp::one_ink() const
+{
+    auto const used = process_used();
+    return inks.size() == 1 && std::none_of(used.begin(), used.end(), [](bool u) { return u; });
+}
 
 /**
  * PROOF: an ink beside process colour, as Illustrator draws it. A CMYK document's page paints such
@@ -139,119 +218,252 @@ struct Channels
  * stops' colours is up to 26 levels from Illustrator's renders, darker mid-ramp
  * (PROOF-document-colors.md, "An ink beside process colour").
  */
-static SPGradientVector ink_blend(SPDocument *document, SPGradientVector const &vector,
-                                  std::vector<std::optional<SpotInk::Ink>> const &stop_ink)
+static Colors::Color overprinted(SPDocument *document, std::shared_ptr<Colors::Space::AnySpace> const &target,
+                                 InkRamp const &ramp, InkRamp::Stop const &stop)
 {
-    bool const cmyk = Colors::DocumentColors::mode(document) == Type::CMYK;
-    auto const target = cmyk ? document_cmyk(document) : Colors::Manager::get().find(Type::RGB);
+    // What an ink takes away at a tint: in a CMYK document the tint times its inks at full
+    // strength, as the DeviceN tint transform has it; in an RGB document the Separation's own
+    // tint (SpotInk::display_color).
+    auto const at_tint = [&](std::size_t ink, double tint) -> Amounts {
+        if (ramp.cmyk) {
+            auto const &f = ramp.full[ink];
+            return {f[0] * tint, f[1] * tint, f[2] * tint, f[3] * tint};
+        }
+        return amounts(document, SpotInk::display_color(ramp.inks[ink].alternate, tint)).value_or(Amounts{});
+    };
+    Amounts paper;
+    for (unsigned j = 0; j < 4; ++j) {
+        paper[j] = 1 - stop.process[j];
+    }
+    for (std::size_t i = 0; i < stop.tints.size(); ++i) {
+        if (stop.tints[i] == 0) continue;
+        auto const taken = at_tint(i, stop.tints[i]);
+        for (unsigned j = 0; j < 4; ++j) {
+            paper[j] *= 1 - taken[j];
+        }
+    }
+    std::vector<double> values(ramp.cmyk ? 4 : 3);
+    for (unsigned j = 0; j < values.size(); ++j) {
+        values[j] = ramp.cmyk ? 1 - paper[j] : paper[j];
+    }
+    auto color = Colors::Color(target, std::move(values));
+    color.setOpacity(stop.opacity);
+    return color;
+}
+
+/// The space `overprinted` colours are in.
+static std::shared_ptr<Colors::Space::AnySpace> overprint_space(SPDocument *document, InkRamp const &ramp)
+{
+    return ramp.cmyk ? document_cmyk(document) : Colors::Manager::get().find(Type::RGB);
+}
+
+static SPGradientVector ink_blend(SPDocument *document, SPGradientVector const &vector, InkRamp const &ramp)
+{
+    auto const target = overprint_space(document, ramp);
     if (!target) {
         return vector;
     }
-    unsigned const count = cmyk ? 4 : 3;
-    auto const amounts = [&](Colors::Color const &color) -> std::optional<Amounts> {
-        if (cmyk) {
-            return inks(document, target, color);
-        }
-        auto const rgb = color.converted(Type::RGB);
-        if (!rgb || rgb->getValues().size() < 3) {
-            return {};
-        }
-        auto const &v = rgb->getValues();
-        return Amounts{1 - v[0], 1 - v[1], 1 - v[2], 0};
-    };
+    auto const shown = [&](InkRamp::Stop const &stop) { return overprinted(document, target, ramp, stop); };
 
-    // Each ink's definition, and what it takes away at a tint: in a CMYK document the tint times
-    // its inks at full strength, as the DeviceN tint transform has it; in an RGB document the
-    // Separation's own tint (SpotInk::display_color).
-    std::map<std::string, Colors::Color> definition;
-    std::map<std::string, Amounts> full;
-    auto const at_tint = [&](std::string const &name, double tint) -> Amounts {
-        if (cmyk) {
-            auto const &f = full.at(name);
-            return {f[0] * tint, f[1] * tint, f[2] * tint, f[3] * tint};
+    double const most = std::clamp(SAMPLE_BUDGET / vector.stops.size(), 1.0, MOST_SAMPLES);
+    auto result = vector;
+    result.stops.clear();
+    for (std::size_t i = 0; i < ramp.stops.size(); ++i) {
+        auto const &a = ramp.stops[i];
+        result.stops.push_back({shown(a), a.offset});
+        if (i + 1 == ramp.stops.size()) {
+            break;
         }
-        return amounts(SpotInk::display_color(definition.at(name), tint)).value_or(Amounts{});
-    };
-    std::vector<Channels> channels;
-    for (std::size_t i = 0; i < vector.stops.size(); ++i) {
-        Channels c;
-        if (auto const &ink = stop_ink[i]) {
-            if (!full.contains(ink->name)) {
-                auto const strength = amounts(ink->alternate);
-                if (!strength) {
-                    return vector;
-                }
-                full[ink->name] = *strength;
-                definition.emplace(ink->name, ink->alternate);
-            }
-            c.tints[ink->name] = ink->tint;
-        } else {
-            auto const process = vector.stops[i].color ? amounts(*vector.stops[i].color) : std::nullopt;
-            if (!process) {
-                return vector;
-            }
-            c.process = *process;
+        auto const &b = ramp.stops[i + 1];
+        if (b.offset <= a.offset) {
+            continue; // A hard edge.
         }
-        channels.push_back(std::move(c));
+        bool const same = a.process == b.process && a.tints == b.tints &&
+                          (a.opacity == b.opacity || a.midpoint == .5);
+        auto const divisions = same ? 1u : static_cast<unsigned>(most);
+        for (unsigned d = 1; d < divisions; ++d) {
+            auto const mix = a.towards(b, double(d) / divisions);
+            result.stops.push_back({shown(mix), mix.offset});
+        }
     }
+    return result;
+}
 
-    auto const shown = [&](Channels const &c, double opacity) {
-        Amounts paper;
-        for (unsigned j = 0; j < 4; ++j) {
-            paper[j] = 1 - c.process[j];
-        }
-        for (auto const &[name, tint] : c.tints) {
-            auto const taken = at_tint(name, tint);
-            for (unsigned j = 0; j < 4; ++j) {
-                paper[j] *= 1 - taken[j];
-            }
-        }
-        std::vector<double> values(count);
-        for (unsigned j = 0; j < count; ++j) {
-            values[j] = cmyk ? 1 - paper[j] : paper[j];
-        }
-        auto color = Colors::Color(target, std::move(values));
-        color.setOpacity(opacity);
-        return color;
-    };
-    auto const between = [](Channels const &a, Channels const &b, double t) {
-        Channels mix;
-        for (unsigned j = 0; j < 4; ++j) {
-            mix.process[j] = a.process[j] + (b.process[j] - a.process[j]) * t;
-        }
-        for (auto const &[name, tint] : a.tints) {
-            mix.tints[name] += tint * (1 - t);
-        }
-        for (auto const &[name, tint] : b.tints) {
-            mix.tints[name] += tint * t;
-        }
-        return mix;
-    };
+InkRamp::Stop InkRamp::Stop::towards(Stop const &to, double u) const
+{
+    double const t = PerceptualGradient::blend_at(midpoint, u);
+    auto const between = [t](double a, double b) { return a + (b - a) * t; };
+    Stop mix{offset + (to.offset - offset) * u, between(opacity, to.opacity), tints, {}};
+    for (std::size_t i = 0; i < tints.size(); ++i) {
+        mix.tints[i] = between(tints[i], to.tints[i]);
+    }
+    for (unsigned j = 0; j < 4; ++j) {
+        mix.process[j] = between(process[j], to.process[j]);
+    }
+    return mix;
+}
 
+/// PROOF: tints of one ink, or that ink and bare paper: every colour between two stops is the one a
+/// swatch of that tint shows, which is what its plate prints there. (For a CMYK ink that is a blend
+/// of the stops in CMYK; for a Lab or RGB one it isn't.)
+static SPGradientVector tint_ramp(SPDocument *document, SPGradientVector const &vector, InkRamp const &ramp)
+{
+    double const most = std::clamp(SAMPLE_BUDGET / vector.stops.size(), 1.0, MOST_SAMPLES);
+    auto result = vector;
+    result.stops.clear();
+    auto const add = [&](InkRamp::Stop const &stop) {
+        auto color = SpotInk::display_color(ramp.inks.front().alternate, stop.tints.front());
+        color.setOpacity(stop.opacity);
+        result.stops.push_back({std::move(color), stop.offset});
+    };
+    for (std::size_t i = 0; i < ramp.stops.size(); ++i) {
+        auto const &a = ramp.stops[i];
+        add(a);
+        if (i + 1 == ramp.stops.size() || ramp.stops[i + 1].offset <= a.offset) continue;
+        auto const &b = ramp.stops[i + 1];
+        auto const divisions = samples(std::abs(b.tints.front() - a.tints.front()), a.midpoint, most);
+        for (unsigned d = 1; d < divisions; ++d) add(a.towards(b, double(d) / divisions));
+    }
+    return cmyk_blend(document, result);
+}
+
+/// The stops of a gradient with an ink in it, drawn as they print, or nothing.
+static std::optional<SPGradientVector> with_inks(SPGradient const *gradient, SPGradientVector const &vector)
+{
+    auto const paints = stop_inks(gradient, vector);
+    if (std::none_of(paints.begin(), paints.end(), [](auto const &ink) { return ink.has_value(); })) {
+        return {};
+    }
+    auto const ramp = read_ramp(gradient->document, vector, paints, PerceptualGradient::midpoints(gradient));
+    if (!ramp) {
+        return {};
+    }
+    if (ramp->one_ink()) {
+        auto const space = ramp->inks.front().alternate.getSpace();
+        if (ramp->cmyk && space->getComponentType() == Type::CMYK && !ink_beside_process(paints)) {
+            return {}; // A blend of the stops, midpoints and all, is the same.
+        }
+        return tint_ramp(gradient->document, vector, *ramp);
+    }
+    return ink_blend(gradient->document, vector, *ramp);
+}
+
+std::optional<InkRamp> ink_ramp(SPGradient const *gradient)
+{
+    if (PerceptualGradient::enabled(gradient)) {
+        return {};
+    }
+    auto const &vector = *gradient->getGradientVector();
+    auto const paints = stop_inks(gradient, vector);
+    if (std::none_of(paints.begin(), paints.end(), [](auto const &ink) { return ink.has_value(); })) {
+        return {};
+    }
+    return read_ramp(gradient->document, vector, paints, PerceptualGradient::midpoints(gradient));
+}
+
+/// What stands between two colours of a gradient, `t` of the second: in the document's CMYK, or in
+/// the space two colours of an RGB document share, else in RGB.
+static Colors::Color mixed(SPDocument *document, Colors::Color const &a, Colors::Color const &b, double t)
+{
+    std::shared_ptr<Colors::Space::AnySpace> space = document_cmyk(document);
+    if (space) {
+        auto const from = inks(document, space, a), to = inks(document, space, b);
+        if (from && to) {
+            Ink mix;
+            for (unsigned k = 0; k < 4; ++k) mix[k] = (*from)[k] + ((*to)[k] - (*from)[k]) * t;
+            return ink_color(space, mix, a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t);
+        }
+    }
+    if (a.getSpace() != b.getSpace()) {
+        auto const from = a.converted(Type::RGB), to = b.converted(Type::RGB);
+        if (from && to) return mixed(document, *from, *to, t);
+    }
+    auto values = a.getValues();
+    auto const &other = b.getValues();
+    auto const channels = std::min({std::size_t(a.getSpace()->getComponentCount()), values.size(), other.size()});
+    for (std::size_t k = 0; k < channels; ++k) values[k] += (other[k] - values[k]) * t;
+    values.resize(channels);
+    auto color = Colors::Color(a.getSpace(), std::move(values));
+    color.setOpacity(a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t);
+    return color;
+}
+
+/// The stops of an RGB document's Classic gradient with samples where a midpoint bends the blend.
+static SPGradientVector bent(SPDocument *document, SPGradientVector const &vector, std::vector<double> const &midpoints)
+{
+    if (std::all_of(midpoints.begin(), midpoints.end(), [](double m) { return m == .5; })) {
+        return vector;
+    }
     double const most = std::clamp(SAMPLE_BUDGET / vector.stops.size(), 1.0, MOST_SAMPLES);
     auto result = vector;
     result.stops.clear();
     for (std::size_t i = 0; i < vector.stops.size(); ++i) {
         auto const &a = vector.stops[i];
-        double const opacity_a = a.color ? a.color->getOpacity() : 1;
-        result.stops.push_back({shown(channels[i], opacity_a), a.offset});
-        if (i + 1 == vector.stops.size()) {
-            break;
-        }
+        result.stops.push_back(a);
+        if (i + 1 == vector.stops.size()) break;
         auto const &b = vector.stops[i + 1];
-        if (b.offset <= a.offset) {
-            continue; // A hard edge.
-        }
-        double const opacity_b = b.color ? b.color->getOpacity() : 1;
-        auto const &ca = channels[i], &cb = channels[i + 1];
-        bool const same = ca.process == cb.process && ca.tints == cb.tints;
-        auto const divisions = same ? 1u : static_cast<unsigned>(most);
-        for (unsigned d = 1; d < divisions; ++d) {
-            double const t = double(d) / divisions;
-            result.stops.push_back({shown(between(channels[i], channels[i + 1], t), opacity_a + (opacity_b - opacity_a) * t),
-                                    a.offset + (b.offset - a.offset) * t});
+        if (midpoints[i] == .5 || b.offset <= a.offset || !a.color || !b.color) continue;
+        for (unsigned d = 1; d < most; ++d) {
+            double const u = d / most;
+            result.stops.push_back({mixed(document, *a.color, *b.color, PerceptualGradient::blend_at(midpoints[i], u)),
+                                    a.offset + (b.offset - a.offset) * u});
         }
     }
+    return result;
+}
+
+NewStop between(SPStop const *from, SPStop const *to, double offset)
+{
+    auto const *gradient = cast<SPGradient>(from->parent);
+    bool const perceptual = gradient && PerceptualGradient::enabled(gradient);
+    double const midpoint = PerceptualGradient::midpoint(*from);
+    double const span = to->offset - from->offset;
+    double const u = span > 0 ? std::clamp((offset - from->offset) / span, 0.0, 1.0) : .5;
+    double const t = PerceptualGradient::blend_at(midpoint, u);
+
+    // Where the parts before and after the new stop are half way.
+    auto const place = [&](double amount, double start, double length) {
+        double const at = length > 0 ? (PerceptualGradient::place_of(midpoint, amount) - start) / length : .5;
+        return std::clamp(at, PerceptualGradient::MIDPOINT_MIN, PerceptualGradient::MIDPOINT_MAX);
+    };
+    auto const a = from->getColor(), b = to->getColor();
+    NewStop result{{}, a, .5, .5};
+    if (midpoint != .5) {
+        result.before = place(t / 2, 0, u);
+        result.after = place((1 + t) / 2, u, 1 - u);
+    }
+
+    double const opacity = a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t;
+    auto const ink_a = SpotInk::read(from->getRepr()), ink_b = SpotInk::read(to->getRepr());
+    if (ink_a && ink_b && ink_a->name == ink_b->name && ink_a->alternate.isClose(ink_b->alternate, 1e-3)) {
+        result.ink = SpotInk::Ink{ink_a->name, ink_a->alternate, ink_a->tint + (ink_b->tint - ink_a->tint) * t};
+        result.color = SpotInk::display_color(result.ink->alternate, result.ink->tint);
+        result.color.setOpacity(opacity);
+        return result;
+    }
+    if ((ink_a || ink_b) && !perceptual) {
+        SPGradientVector pair;
+        pair.stops = {{a, 0}, {b, 1}};
+        auto const ramp = read_ramp(from->document, pair, {ink_a, ink_b}, {midpoint, .5});
+        if (ramp && ramp->one_ink()) {
+            // The other end is paper. Insert the colour of this tint, without binding it.
+            auto const mix = ramp->stops[0].towards(ramp->stops[1], u);
+            result.color = SpotInk::display_color(ramp->inks[0].alternate, mix.tints[0]);
+            result.color.setOpacity(opacity);
+            return result;
+        }
+        auto const target = ramp ? overprint_space(from->document, *ramp) : nullptr;
+        if (target) {
+            result.color = overprinted(from->document, target, *ramp, ramp->stops[0].towards(ramp->stops[1], u));
+            return result;
+        }
+    }
+    if (perceptual) {
+        result.color = PerceptualGradient::interpolate(a, b, t).value_or(a.averaged(b, t));
+    } else {
+        result.color = mixed(from->document, a, b, t);
+    }
+    result.color.setOpacity(opacity);
     return result;
 }
 
@@ -351,27 +563,34 @@ SPGradientVector canvas_vector(SPGradient const *gradient)
         return PerceptualGradient::rendering_vector(gradient);
     }
     auto const &vector = *gradient->getGradientVector();
-    auto const inks = stop_inks(gradient, vector);
-    if (ink_beside_process(inks)) {
-        return ink_blend(gradient->document, vector, inks);
+    if (auto inked = with_inks(gradient, vector)) {
+        return std::move(*inked);
     }
-    return cmyk_blend(gradient->document, vector);
+    auto const midpoints = PerceptualGradient::midpoints(gradient);
+    if (Colors::DocumentColors::mode(gradient->document) != Type::CMYK) {
+        return bent(gradient->document, vector, midpoints);
+    }
+    return cmyk_blend(gradient->document, vector, midpoints);
 }
 
-SPGradientVector pdf_vector(SPGradient const *gradient)
+SPGradientVector pdf_vector(SPGradient const *gradient, std::vector<double> *midpoints)
 {
+    auto result = *gradient->getGradientVector();
+    bool sampled = true;
     if (PerceptualGradient::enabled(gradient)) {
-        return PerceptualGradient::rendering_vector(gradient);
+        result = PerceptualGradient::rendering_vector(gradient);
+    } else if (auto inked = with_inks(gradient, result)) {
+        result = std::move(*inked);
+    } else {
+        sampled = false;
     }
-    auto const &vector = *gradient->getGradientVector();
-    auto const inks = stop_inks(gradient, vector);
-    if (ink_beside_process(inks)) {
-        return ink_blend(gradient->document, vector, inks);
+    if (midpoints) {
+        *midpoints = sampled ? std::vector<double>(result.stops.size(), .5) : PerceptualGradient::midpoints(gradient);
     }
-    return vector;
+    return result;
 }
 
-SPGradientVector cmyk_blend(SPDocument *document, SPGradientVector const &vector)
+SPGradientVector cmyk_blend(SPDocument *document, SPGradientVector const &vector, std::vector<double> const &midpoints)
 {
     auto const target = vector.stops.size() < 2 ? nullptr : document_cmyk(document);
     if (!target) {
@@ -404,16 +623,18 @@ SPGradientVector cmyk_blend(SPDocument *document, SPGradientVector const &vector
         for (unsigned k = 0; k < 4; ++k) {
             step = std::max(step, std::abs(stop_inks[i + 1][k] - stop_inks[i][k]));
         }
-        auto const divisions = static_cast<unsigned>(std::clamp(std::ceil(step * most), 1.0, most));
+        double const midpoint = i < midpoints.size() ? midpoints[i] : .5;
+        auto const divisions = samples(step, midpoint, most);
         double const opacity_b = b.color->getOpacity();
         for (unsigned d = 1; d < divisions; ++d) {
-            double const t = double(d) / divisions;
+            double const u = double(d) / divisions;
+            double const t = PerceptualGradient::blend_at(midpoint, u);
             Ink mix;
             for (unsigned k = 0; k < 4; ++k) {
                 mix[k] = stop_inks[i][k] + (stop_inks[i + 1][k] - stop_inks[i][k]) * t;
             }
             result.stops.push_back({ink_color(target, mix, opacity_a + (opacity_b - opacity_a) * t),
-                                    a.offset + (b.offset - a.offset) * t});
+                                    a.offset + (b.offset - a.offset) * u});
         }
     }
     return result;

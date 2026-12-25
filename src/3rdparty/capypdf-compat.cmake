@@ -272,7 +272,15 @@ proof_capypdf_overlay(document.hpp
     // PROOF: a Separation whose alternate is an ICC-based colour space.
     rvoe<CapyPDF_SeparationId> create_icc_separation(const asciistring &name,
                                                      CapyPDF_IccColorSpaceId icc,
-                                                     CapyPDF_FunctionId fid);]==])
+                                                     CapyPDF_FunctionId fid);
+    // PROOF: colour spaces a shading takes in place of an ICC profile: a Separation's own, and a
+    // /DeviceN of inks and process plates whose tint transform gives the CMYK they show as.
+    CapyPDF_IccColorSpaceId separation_space(CapyPDF_SeparationId plate);
+    rvoe<CapyPDF_IccColorSpaceId>
+    create_ink_space(const std::vector<std::pair<u8string, CapyPDF_SeparationId>> &inks,
+                     const std::vector<std::string_view> &process,
+                     std::optional<CapyPDF_IccColorSpaceId> icc,
+                     CapyPDF_FunctionId fid);]==])
 proof_capypdf_overlay(document.cpp
     [==[    fmt.add_token(colorspace_names.at((int)cs));
     fmt.add_object_ref(f4.object_number);
@@ -305,7 +313,86 @@ rvoe<CapyPDF_SeparationId> PdfDocument::create_icc_separation(const asciistring 
     separation_objects.push_back(add_object(FullPDFObject{fmt.steal(), {}}));
     return CapyPDF_SeparationId{(int32_t)separation_objects.size() - 1};
 }
+
+CapyPDF_IccColorSpaceId PdfDocument::separation_space(CapyPDF_SeparationId plate) {
+    icc_profiles.emplace_back(IccInfo{-1, separation_objects.at(plate.id), 1});
+    return CapyPDF_IccColorSpaceId{(int32_t)icc_profiles.size() - 1};
+}
+
+rvoe<CapyPDF_IccColorSpaceId>
+PdfDocument::create_ink_space(const std::vector<std::pair<u8string, CapyPDF_SeparationId>> &inks,
+                              const std::vector<std::string_view> &process,
+                              std::optional<CapyPDF_IccColorSpaceId> icc,
+                              CapyPDF_FunctionId fid) {
+    const auto &f4 = functions.at(fid.id);
+    if(!std::holds_alternative<FunctionType4>(f4.original)) {
+        RETERR(IncorrectFunctionType);
+    }
+    ObjectFormatter fmt;
+    auto add_process_space = [&] {
+        if(icc) {
+            fmt.add_object_ref(get(*icc).object_num);
+        } else {
+            fmt.add_token("/DeviceCMYK");
+        }
+    };
+    fmt.begin_array();
+    fmt.add_token("/DeviceN");
+    fmt.begin_array();
+    for(const auto &[name, plate] : inks) {
+        fmt.add_token(bytes2pdfstringliteral(name.sv(), true));
+    }
+    for(const auto &name : process) {
+        fmt.add_token(name);
+    }
+    fmt.end_array();
+    add_process_space();
+    fmt.add_object_ref(f4.object_number);
+    fmt.begin_dict();
+    fmt.add_token_pair("/Subtype", "/NChannel");
+    fmt.add_token("/Colorants");
+    fmt.begin_dict();
+    for(const auto &[name, plate] : inks) {
+        fmt.add_token(bytes2pdfstringliteral(name.sv(), true));
+        fmt.add_object_ref(separation_objects.at(plate.id));
+    }
+    fmt.end_dict();
+    fmt.add_token("/Process");
+    fmt.begin_dict();
+    fmt.add_token("/ColorSpace");
+    add_process_space();
+    fmt.add_token("/Components");
+    fmt.begin_array();
+    for(const auto *name : {"/Cyan", "/Magenta", "/Yellow", "/Black"}) {
+        fmt.add_token(name);
+    }
+    fmt.end_array();
+    fmt.end_dict();
+    fmt.end_dict();
+    fmt.end_array();
+    auto const object = add_object(FullPDFObject{fmt.steal(), {}});
+    icc_profiles.emplace_back(IccInfo{-1, object, (int32_t)(inks.size() + process.size())});
+    return CapyPDF_IccColorSpaceId{(int32_t)icc_profiles.size() - 1};
+}
 ]==])
+
+# Those spaces stand among the profiles without a profile's stream, and their colours are as many
+# numbers as they have inks.
+proof_capypdf_overlay(document.cpp
+    "        const auto &stream_obj = document_objects.at(icc_profiles.at(i).stream_num);"
+    "        if(icc_profiles.at(i).stream_num < 0) continue;
+        const auto &stream_obj = document_objects.at(icc_profiles.at(i).stream_num);")
+proof_capypdf_overlay(document.cpp
+    [==[        fmt.add_token(cmyk->k.v());
+    } else {
+        fprintf(stderr, "Colorspace not supported yet.\n");]==]
+    [==[        fmt.add_token(cmyk->k.v());
+    } else if(auto *icc = std::get_if<ICCColor>(&c)) {
+        for(const auto value : icc->values) {
+            fmt.add_token(value);
+        }
+    } else {
+        fprintf(stderr, "Colorspace not supported yet.\n");]==])
 proof_capypdf_overlay(generator.hpp
     [==[        return pdoc.create_separation(name, cs, fid);
     }
@@ -318,6 +405,16 @@ proof_capypdf_overlay(generator.hpp
                                                      CapyPDF_IccColorSpaceId icc,
                                                      CapyPDF_FunctionId fid) {
         return pdoc.create_icc_separation(name, icc, fid);
+    }
+
+    // PROOF: see PdfDocument::separation_space and create_ink_space.
+    CapyPDF_IccColorSpaceId separation_space(CapyPDF_SeparationId plate) { return pdoc.separation_space(plate); }
+    rvoe<CapyPDF_IccColorSpaceId>
+    create_ink_space(const std::vector<std::pair<u8string, CapyPDF_SeparationId>> &inks,
+                     const std::vector<std::string_view> &process,
+                     std::optional<CapyPDF_IccColorSpaceId> icc,
+                     CapyPDF_FunctionId fid) {
+        return pdoc.create_ink_space(inks, process, icc, fid);
     }
 ]==])
 
