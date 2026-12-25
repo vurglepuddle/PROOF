@@ -2,10 +2,13 @@
 #ifndef SEEN_AI_NATIVE_WRITER_PICTURE_H
 #define SEEN_AI_NATIVE_WRITER_PICTURE_H
 
+#include <optional>
 #include <string>
 #include <vector>
 #include "extension/export-report.h"
 #include <2geom/affine.h>
+
+#include "spot-ink.h"
 
 class SPImage;
 
@@ -29,6 +32,8 @@ namespace Inkscape::Extension::Internal::AiNative {
  */
 struct WrittenPicture
 {
+    /// The spot ink the picture is in. Its paint operator goes before the records.
+    std::optional<SpotInk::Ink> ink;
     std::string records;
     std::vector<std::string> refused;
 };

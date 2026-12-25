@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -25,8 +27,10 @@
 #include "colors/document-colors.h"
 #include "colors/manager.h"
 #include "colors/spaces/base.h"
+#include "colors/spaces/cms.h"
 #include "display/drawing.h"
 #include "object/sp-gradient.h"
+#include "object/gradient-perceptual.h"
 #include "object/gradient-rendering.h"
 #include "object/sp-hatch.h"
 #include "object/sp-hatch-path.h"
@@ -57,6 +61,15 @@ struct ProfiledShading : Shading {
     }
 };
 
+/// A number as a calculator function takes one: plain decimals.
+static std::string calculator_number(double v)
+{
+    auto s = std::format("{:.6f}", v);
+    s.erase(s.find_last_not_of('0') + 1);
+    if (s.back() == '.') s.pop_back();
+    return s;
+}
+
 // Shared with the diagnostic pass: retain the existing mixed-model selection exactly.
 static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector const &vector, SPDocument *document)
 {
@@ -84,8 +97,93 @@ static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector 
     return color_space;
 }
 
+/**
+ * PROOF: how a gradient with spot inks prints on their plates: tints of one ink in its Separation;
+ * inks beside each other or beside process colour, in a CMYK document, in a DeviceN of them and the
+ * process plates used, whose tint transform shows the inks printed over the process colour, as
+ * Illustrator writes one. Nothing for a gradient without inks, or one whose inks can't have plates
+ * here: beside RGB (Illustrator paints those twice, overprinting), or blended in Oklab.
+ */
+std::optional<Document::InkShading> Document::ink_shading(SPGradient const *gradient)
+{
+    auto const ramp = gradient ? GradientRendering::ink_ramp(gradient) : std::nullopt;
+    if (!ramp || (!ramp->one_ink() && !ramp->cmyk)) return {};
+    // An identically named spot would print on the process plate, or even
+    // list that plate twice in DeviceN. Use the reported process fallback.
+    for (auto const &ink : ramp->inks) {
+        if (ink.name == "Cyan" || ink.name == "Magenta" || ink.name == "Yellow" || ink.name == "Black") return {};
+    }
+    std::vector<std::pair<std::string, CapyPDF_SeparationId>> plates;
+    for (auto const &ink : ramp->inks) {
+        if (!ramp->one_ink() && ink.name == "All") return {}; // Not a plate among others.
+        auto const plate = ink_plate(ink, gradient->document);
+        if (!plate) return {};
+        plates.emplace_back(ink.name, *plate);
+    }
+    InkShading out;
+    auto const used = ramp->process_used();
+    for (auto const &stop : ramp->stops) {
+        if (std::any_of(stop.tints.begin(), stop.tints.end(), [](double t) { return !(t >= 0 && t <= 1); })) return {};
+        out.offsets.push_back(stop.offset);
+        out.midpoints.push_back(stop.midpoint);
+        auto &values = out.values.emplace_back(stop.tints);
+        for (unsigned j = 0; j < 4; ++j) {
+            if (used[j]) values.push_back(std::clamp(stop.process[j], 0.0, 1.0));
+        }
+    }
+    auto known = std::string();
+    for (auto const &[name, plate] : plates) known += std::to_string(plate.id) + ' ';
+    for (unsigned j = 0; j < 4; ++j) known += used[j] ? "CMYK"[j] : '-';
+    if (auto const it = _ink_spaces.find(known); it != _ink_spaces.end()) {
+        out.space = it->second;
+        return out;
+    }
+    std::optional<CapyPDF_IccColorSpaceId> space;
+    if (ramp->one_ink()) {
+        space = _gen.separation_space(plates.front().second);
+    } else {
+        // For each of C, M, Y and K: 1 - (1 - process) x (1 - tint x the ink's own) of every ink.
+        // The amounts stay at the bottom of the stack until the four are above them.
+        std::vector<std::string_view> process;
+        std::array<int, 4> place{};
+        int const inks = plates.size();
+        for (unsigned j = 0; j < 4; ++j) {
+            if (!used[j]) continue;
+            place[j] = inks + process.size();
+            process.push_back(std::array{"/Cyan", "/Magenta", "/Yellow", "/Black"}[j]);
+        }
+        int const count = inks + process.size();
+        std::string code = "{ ";
+        for (int j = 0; j < 4; ++j) {
+            code += "1 ";
+            for (int i = 0; i < inks; ++i) {
+                if (ramp->full[i][j] > 1e-6) {
+                    code += std::format("{} index {} mul 1 exch sub mul ", count - i + j, calculator_number(ramp->full[i][j]));
+                }
+            }
+            if (used[j]) code += std::format("{} index 1 exch sub mul ", count - place[j] + j);
+            code += "1 exch sub ";
+        }
+        code += std::format("{} 4 roll ", count + 4);
+        for (int i = 0; i < count; ++i) code += "pop ";
+        code += "}";
+        std::vector<double> domain, range;
+        for (int i = 0; i < count; ++i) domain.insert(domain.end(), {0.0, 1.0});
+        for (int i = 0; i < 4; ++i) range.insert(range.end(), {0.0, 1.0});
+        capypdf::Type4Function shown(domain.data(), domain.size(), range.data(), range.size(), code.c_str(), code.size());
+        auto const cmyk = foreign_cmyk(Colors::DocumentColors::assignedSpace(gradient->document));
+        space = _gen.add_ink_space(plates, process, cmyk, _gen.add_function(shown));
+    }
+    if (!space) return {};
+    out.space = *space;
+    _ink_spaces.emplace(known, out.space);
+    return out;
+}
+
 void Document::note_gradient(SPGradient const *gradient, std::optional<double> opacity, bool raster)
 {
+    // One that prints on its inks' plates loses nothing; its Lab inks are noted with their plates.
+    bool const plated = !raster && !opacity && !gradient->isSolid() && ink_shading(gradient);
     bool lab = false;
     std::set<std::string> inks;
     auto visit = [&](auto const &self, SPObject const *object) -> void {
@@ -93,17 +191,20 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
             report.error(current_object, _("Spot ink name is empty."));
         }
         if (auto const *stop = cast<SPStop>(object)) {
-            if (auto name = stop->getAttribute("proof:ink"); name && *name) inks.emplace(name);
-            lab = lab || stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB;
+            auto const name = stop->getAttribute("proof:ink");
+            bool const inked = name && *name && !SpotInk::recoloured(stop->getRepr());
+            if (inked) inks.emplace(name);
+            lab = lab || (stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB && !(plated && inked));
         }
-        if (auto ink = SpotInk::read(object->getRepr())) {
+        if (auto ink = SpotInk::read(object->getRepr()); ink && !plated) {
             lab = lab || ink->alternate.getSpace()->getType() == Colors::Space::Type::LAB;
         }
         for (auto const &child : object->children) self(self, &child);
     };
     visit(visit, gradient);
     if (auto const *vector = gradient->getVector(); vector && vector != gradient) visit(visit, vector);
-    if (!inks.empty()) {
+    // The opacity mask is a second pass over an already reported colour shading.
+    if (!inks.empty() && !plated && !opacity) {
         std::string names;
         for (auto const &name : inks) {
             if (!names.empty()) names += ", ";
@@ -116,6 +217,11 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
     if (!raster && gradient->isSolid()) return;
     if (raster) {
         if (lab) report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);
+        return;
+    }
+    if (plated) {
+        foreign_cmyk(Colors::DocumentColors::assignedSpace(gradient->document));
+        if (lab) report.add(current_object, _("Lab colour was converted to CMYK."), Severity::Warning);
         return;
     }
     // Run before the pattern-cache lookup, so every painted user receives its own finding.
@@ -320,7 +426,7 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
     auto const cm = to_object * frame.to_stream;
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
-    if (auto func = get_gradient_function(GradientRendering::pdf_vector(linear), opacity, &color_space, linear->document, icc)) {
+    if (auto func = gradient_function(linear, opacity, color_space, icc)) {
         auto d1 = 0.0;
         auto d2 = 1.0;
         auto p1 = from, p2 = from + along;
@@ -394,7 +500,7 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
     }
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
-    if (auto func = get_gradient_function(GradientRendering::pdf_vector(radial), opacity, &color_space, radial->document, icc)) {
+    if (auto func = gradient_function(radial, opacity, color_space, icc)) {
         if (!(r > 0)) {
             // Only its last colour, as a linear gradient that has ended before the object starts.
             auto const [p1, p2] = before(cover, to_object);
@@ -645,20 +751,49 @@ std::optional<CapyPDF_PatternId> Document::get_hatch_pattern(SPHatch const *hatc
     return _gen.add_tiling_pattern(pattern._ctx);
 }
 
+/// PROOF: the function of a linear or radial gradient, and the colour space it is in: its inks' where
+/// they have plates, otherwise the one its colours blend in.
+std::optional<CapyPDF_FunctionId> Document::gradient_function(SPGradient const *gradient, std::optional<double> opacity,
+                                                              CapyPDF_Device_Colorspace &color_space,
+                                                              std::optional<CapyPDF_IccColorSpaceId> &icc)
+{
+    if (auto const inks = opacity ? std::nullopt : ink_shading(gradient)) {
+        icc = inks->space;
+        return get_ramp_function(inks->offsets, inks->midpoints, [&](std::size_t stop) {
+            auto values = inks->values[stop];
+            capypdf::Color color;
+            color.set_icc(inks->space, values.data(), values.size());
+            return color;
+        });
+    }
+    // A Classic gradient's opacity follows its original midpoint, even when the canvas
+    // needed extra colour samples to show a mixture of inks. Keep straight masks on
+    // their existing route: changing the subdivisions can shift RIP rounding.
+    if (opacity && !PerceptualGradient::enabled(gradient)) {
+        auto const points = PerceptualGradient::midpoints(gradient);
+        if (std::any_of(points.begin(), points.end(), [](double m) { return m != .5; })) {
+            return get_gradient_function(*gradient->getGradientVector(), points, opacity, &color_space,
+                                         gradient->document, icc);
+        }
+    }
+    std::vector<double> midpoints;
+    auto const vector = GradientRendering::pdf_vector(gradient, &midpoints);
+    return get_gradient_function(vector, midpoints, opacity, &color_space, gradient->document, icc);
+}
+
 /**
  * Generate a non-continous gradient from the gradient vector and add to the document.
  *
  * @returns The FunctionId for the new gradient and sets the pdf_space Color Space if needed.
  */
 std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVector const &vector,
+                                                                  std::vector<double> const &midpoints,
                                                                   std::optional<double> opacity,
                                                                   CapyPDF_Device_Colorspace *pdf_space,
                                                                   SPDocument *document,
                                                                   std::optional<CapyPDF_IccColorSpaceId> &icc)
 {
-    static auto domain = std::to_array({0.0, 1.0});
-    unsigned int stops = vector.stops.size();
-    if (stops == 0) {
+    if (vector.stops.empty()) {
         return {};
     }
     auto color_space = gradient_space(vector, document);
@@ -668,6 +803,23 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
         *pdf_space = get_colorspace(color_space);
         icc = foreign_cmyk(color_space);
     }
+    std::vector<double> offsets;
+    for (auto const &stop : vector.stops) offsets.push_back(stop.offset);
+    return get_ramp_function(offsets, midpoints, [&](std::size_t stop) {
+        return get_shading_color(*vector.stops[stop].color->converted(color_space), opacity);
+    });
+}
+
+/**
+ * The function that goes through the colours of stops at these offsets, a midpoint after each: an
+ * exponential function's exponent, as Illustrator writes them.
+ */
+std::optional<CapyPDF_FunctionId> Document::get_ramp_function(std::vector<double> const &offsets,
+                                                              std::vector<double> const &midpoints,
+                                                              std::function<capypdf::Color(std::size_t)> const &color)
+{
+    static auto domain = std::to_array({0.0, 1.0});
+    auto const stops = offsets.size();
 
     // PROOF: the pieces of the gradient, each up to its end and from one colour to another. Two
     // stops at one place (a hard stop) have nothing between them, and PDF's Bounds must increase:
@@ -678,31 +830,29 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     struct Piece
     {
         double to;
-        Colors::Color const *from_color, *to_color;
+        std::size_t from_stop, to_stop;
     };
     std::vector<Piece> pieces;
-    for (unsigned i = 0; i + 1 < stops; ++i) {
-        auto const &a = vector.stops[i], &b = vector.stops[i + 1];
-        if (b.offset > a.offset) {
-            pieces.push_back({b.offset, &*a.color, &*b.color});
+    for (std::size_t i = 0; i + 1 < stops; ++i) {
+        if (offsets[i + 1] > offsets[i]) {
+            pieces.push_back({offsets[i + 1], i, i + 1});
         }
     }
     if (pieces.empty()) {
         // A single stop gradient is a swatch, this makes a gradient but it might be better as a Spot Color
-        auto const &only = *vector.stops.front().color;
-        pieces.push_back({1.0, &only, &only});
+        pieces.push_back({1.0, 0, 0});
     } else {
-        auto const &front = vector.stops.front(), &back = vector.stops.back();
-        double const first_width = pieces.front().to - front.offset;
-        double const last_width = back.offset - (pieces.size() > 1 ? pieces[pieces.size() - 2].to : front.offset);
-        if (vector.stops[1].offset <= front.offset) {
+        double const front = offsets.front(), back = offsets.back();
+        double const first_width = pieces.front().to - front;
+        double const last_width = back - (pieces.size() > 1 ? pieces[pieces.size() - 2].to : front);
+        if (offsets[1] <= front) {
             double const sliver = std::min(1e-5, first_width / 3);
-            pieces.insert(pieces.begin(), {front.offset + sliver, &*front.color, &*front.color});
+            pieces.insert(pieces.begin(), {front + sliver, 0, 0});
         }
-        if (vector.stops[stops - 2].offset >= back.offset) {
+        if (offsets[stops - 2] >= back) {
             double const sliver = std::min(1e-5, last_width / 3);
-            pieces.back().to = back.offset - sliver;
-            pieces.push_back({back.offset, &*back.color, &*back.color});
+            pieces.back().to = back - sliver;
+            pieces.push_back({back, stops - 1, stops - 1});
         }
     }
 
@@ -712,25 +862,29 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     std::vector<double> encode;
 
     for (auto const &piece : pieces) {
-        auto c1 = get_shading_color(*piece.from_color->converted(color_space), opacity);
-        auto c2 = get_shading_color(*piece.to_color->converted(color_space), opacity);
-
-        auto func = capypdf::Type2Function(domain.data(), domain.size(), c1, c2);
+        double const midpoint = piece.from_stop == piece.to_stop ? .5 : midpoints[piece.from_stop];
+        // Illustrator reverses both the endpoints and Encode below 50%, including
+        // for an opacity mask. This mirrors the curve, keeping its exponent >= 1.
+        bool const reverse = midpoint < .5;
+        auto c1 = color(reverse ? piece.to_stop : piece.from_stop);
+        auto c2 = color(reverse ? piece.from_stop : piece.to_stop);
+        auto func = capypdf::Type2Function(domain.data(), domain.size(), c1, c2,
+                                           PerceptualGradient::midpoint_exponent(midpoint));
         functs.push_back(_gen.add_function(func));
-        encode.emplace_back(0.0);
-        encode.emplace_back(1.0);
+        encode.emplace_back(reverse ? 1.0 : 0.0);
+        encode.emplace_back(reverse ? 0.0 : 1.0);
 
         if (&piece != &pieces.back()) {
             bounds.emplace_back(piece.to);
         }
     }
 
-    // One function means a single stop pair, one Type2 Function is enough
-    if (functs.size() == 1) {
+    // A lone reversed pair still needs the stitching function's Encode.
+    if (functs.size() == 1 && encode.front() == 0.0) {
         return functs[0];
     }
 
-    // A type3 Functon allows for more than 2 color stops in one gradient.
+    // Stitch the segments, with one direction per interval.
     auto func = capypdf::Type3Function(domain.data(), domain.size(), functs.data(), functs.size(), bounds.data(),
                                        bounds.size(), encode.data(), encode.size());
     return _gen.add_function(func);

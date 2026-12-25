@@ -16,7 +16,7 @@
  *   [Registration]                 spot ink "All", PDF's registration ink
  *   global process colour          swatch named after it, one per tint
  *   gradient                       gradient named after it, and one per object that places it;
- *                                  midpoints become stops along Illustrator's blend curve
+ *                                  a stop keeps its midpoint, and its spot ink
  *   pattern                        pattern holding its tile's art, and one per object that
  *                                  places it
  *   embedded image                 image (PNG for the screen); CMYK and grey samples kept

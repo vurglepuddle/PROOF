@@ -250,7 +250,7 @@ std::vector<std::optional<SpotInk::Ink>> stop_inks(SPGradient const *gradient, s
     for (auto const &child : owner->children) {
         if (auto const *stop = cast<SPStop>(&child)) {
             inks.push_back(SpotInk::read(stop->getRepr()));
-            if (!inks.back() && ink_metadata(stop)) {
+            if (!inks.back() && ink_metadata(stop) && !SpotInk::recoloured(stop->getRepr())) {
                 undefined = true;
                 return {};
             }
@@ -641,7 +641,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
             if (offset < previous) return refused("gradient stops out of order");
             previous = offset;
             auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
-                               " 50 " + num(offset * 100) + " %_Bs\n";
+                               " " + num(midpoints[index] * 100) + " " + num(offset * 100) + " %_Bs\n";
             if (Colors::DocumentColors::mode(shape->document) == Type::CMYK) {
                 // Illustrator makes a Gray stop a tint of black there, one less the grey: the same.
                 stops.push_back(num(*grey) + " 0" + after);
@@ -694,7 +694,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
         previous = offset;
         // After the colour and its style: [opacity 6] midpoint ramp.
         auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
-                           " " + num(perceptual ? midpoints[index] * 100 : 50) + " " + num(offset * 100);
+                           " " + num(midpoints[index] * 100) + " " + num(offset * 100);
         auto const tail = after + " %_Bs\n";
         if (ink) {
             // A tint of a spot ink: its full-strength CMYK, its name, the tint taken from 1 as

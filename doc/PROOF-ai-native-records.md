@@ -75,7 +75,7 @@ reader (`crates/eps/src/import/ai/` at `4cf912f`, MIT OR Apache-2.0). Rows marke
 | `… %_BS`, `… %_Bs`, `n %_Br` | **Operators ending a line after `%_`.** Each stop is written twice: `c m y k 1 opacity 6 midpoint ramp %_BS`, a process stand-in, then the exact stop on its own `%_… Bs` line. Old files end the one line `%_Bs`. `%_Br` is the ramp count. Read as comments, their operands pile up in front of the next operator. | **2026-10-10 trial**. VectorCraft skips them, and then misreads every named stop. |
 | `[flag] Bb`, `Bg`, `Xm`, `Bm`, `Bc`, `Bh`, `BB` | Gradient on an object, written around the path's paint operator. See "Gradient placement" below: with `Xm` or `Bm` present that matrix is the whole placement, and `Bg`'s origin, angle, length and matrix are not applied as well. `Bb`, `Bg`, `BB` with no path between them is a note an object keeps of its gradient, written with its own state: it paints nothing. | VectorCraft read `Bg` × `Bm`; corrected in the **2026-10-10 trial**. The note: VectorCraft (`77120ada`), checked on **2026-10-13** |
 | `%AI5_BeginRaster`, `/Space XN`, `[m] … w h bits type alpha … XI`, `XH`, `N` | Embedded image. The samples stay in their colour space; CMYK is common. The image is an object once its samples are read: the `XH` and the `N` (which paints no path) after it don't end what follows an object, so its name and a `1 () XW` still reach it. | VectorCraft; the tail from the **second 2026-10-10 trial** |
-| `0 /DeviceGray XC` in place of `/Space XN` | A grey picture coloured with a paint: the paint's numbers, then its space. Illustrator 29 saves a grey picture it opened from a version 7 file coloured black, which prints as the grey picture and is read as one. Any other paint (two of the owner's record sets colour a grey picture with a Pantone ink) is refused by name. | Illustrator 29.2.1's save of the version 7 control, **2026-10-21** |
+| `0 /DeviceGray XC` in place of `/Space XN` | A grey picture coloured with a paint: the paint's numbers, then its space. Illustrator 29 saves a grey picture it opened from a version 7 file coloured black, which prints as the grey picture and is read as one. A named colour is a tint and an array, `0.4 [0 1 0.8 0.05 /DeviceCMYK (name) /Separation] XC`, a Lab ink `[L a b /Lab (name) /Separation]`. `Xh`'s third number and the raster's eighth are 2 for such a picture and 3 for one that came from a PDF's Separation, whose samples are amounts of the ink (0 is paper) instead of greys (0 is black). The paint is written before the picture too, as its fill, and the picture ends with `F`. `[Registration]` is refused by name. | Illustrator 29.2.1's save of the version 7 control, **2026-10-21**; its saves of pictures coloured with inks, **2026-12-25** |
 | `%AI3_BeginPattern: (name)`, `(name) llx lly urx ury`, the tile's art on `%_` lines, `E`, `%AI3_EndPattern` | Pattern. The box is the tile, in a space of the pattern's own (y up); art past it is cut off there. | **second 2026-10-10 trial**. VectorCraft skips the section. |
 | `(name) px py sx sy angle rf r k ka [a b c d tx ty] p` (`P` for a stroke) | Paint with a pattern. The matrix carries the pattern's space onto the art, the same space the paths are in. The nine numbers before it are how Illustrator 8 and older moved, scaled, turned, mirrored and slanted a pattern; later versions leave them at `0 0 1 1 0 0 0 0 0`. Like a colour, it stays the paint until another is set. | **second 2026-10-10 trial**; the matrix checked against a file's own PDF pattern |
 | `%AI26_BeginPlacedObjectPreview`, `w h row-bytes 32 17 ` and the rows, `%AI26_EndPlacedObjectPreview`, in a placed file's section | The small picture Illustrator keeps of a placed file, for when the file can't be found. See "A linked picture that is gone". | **2026-10-11** |
@@ -241,13 +241,16 @@ samples are preserved on SVG save/reopen, but exporters do not use them yet.
   or `B`. The reader formerly discarded that paint, and the builder discarded
   the clipping object. Both now preserve it. A hand-written PDF/native fixture
   reproduces the missing background and checks the corrected render.
-- **Gradient midpoints.** Stops arrive in descending ramp order. A stop's
-  midpoint controls its segment to the next higher stop. Illustrator uses the
-  power curve `v = u^N`, with `N = ln(0.5) / ln(midpoint)`; its PDF uses Type 2
-  functions with that exponent. PROOF adds adaptive sample stops, within 0.5%
-  of the curve at subdivision midpoints. VectorCraft's piecewise linear
-  interpolation around the midpoint is different. Spot sample stops keep
-  ink/tint metadata.
+- **Gradient midpoints.** A stop's midpoint controls the blend to the next
+  higher stop. PROOF keeps it on the original stop as `proof:gradient-midpoint`
+  (0.13 to 0.87, normally 0.5). Import adds no sample stops. For both Classic
+  and Perceptual, let `N = ln(.5) / ln(max(m, 1-m))` for midpoint `m`.
+  At fraction `u` of the interval the next stop contributes `u^N` for
+  `m >= .5` and `1 - (1-u)^N` below half. Illustrator 29.2 writes the
+  latter as a Type 2 function with swapped endpoints inside a Type 3
+  function with Encode `[1 0]`, even for a single Classic interval. Reversing
+  the stops moves each midpoint to the other end and replaces it by one minus
+  its value.
 - **Every artboard is checked.** Artboard and PDF page counts must agree;
   missing, rotated, invalid or differently sized pages refuse native import.
   Each page's independent lightness and colour limits apply, including when
@@ -276,6 +279,25 @@ weighed at all: it opens from its records alone, with a note that its art
 wasn't checked against a page, and the corpus checker counts it apart as
 `NATIVE_UNCHECKED`. What its records hold that isn't read still refuses it.
 See "PostScript files with no layers and no page" below.
+
+An Illustrator 29.2 file saved without PDF content can have one page tiled
+with a text warning. For one supported artboard PROOF recognizes a clipped
+page drawing only repeated copies of that English warning form. The usual
+page count, rotation, size and native reader checks still apply. The drawing
+opens with `proof:unchecked="no-pdf-content"` and a warning before use.
+Drawing anything else on the page or in the form keeps the visual check.
+An empty page or a large mismatch alone never selects this route.
+The complete warning text must match, allowing differences in spacing and
+kerning. A missing gradient or a picture skipped as damaged rules it out.
+
+One picture format found in these documents uses a single named Separation
+in `XN`, then `4 255 1 Xn` and a table of 256 bytes. PROOF accepts the exact
+descending ramp from 255 to 0, a kind 0 header and matching 8-bit, one-channel
+image data. Index zero is full ink. Keep the samples as greys, with the ink
+on the picture. Inverting them again reverses the image. A different palette,
+an incomplete table or missing image data cannot be read as plain grey.
+The control saved again by Illustrator 29.2.1 agreed on both spot plates
+and all four process plates at 144 dpi.
 
 Non-printing layers are retried hidden for comparison, then their visibility
 is restored. PDF optional-content screen and print views can differ; this

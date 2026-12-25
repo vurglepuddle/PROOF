@@ -2,7 +2,11 @@
 #ifndef PROOF_CAPYPDF_VERSION_H
 #define PROOF_CAPYPDF_VERSION_H
 
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <capypdf.hpp>
 
@@ -27,6 +31,15 @@ public:
 // Throws capypdf::PdfException as the C++ wrapper does.
 CapyPDF_SeparationId add_icc_separation(CapyPDF_Generator *generator, std::string_view name, CapyPDF_IccColorSpaceId icc,
                                         CapyPDF_FunctionId tint_transform);
+
+// Colour spaces for set_shading_profile() in place of a profile: a Separation's own, and a /DeviceN of
+// inks, each with its Separation, and process plates ("/Cyan" ... "/Black"). `tint_transform` takes
+// their amounts, in that order, to `alternate`'s CMYK (DeviceCMYK without one).
+CapyPDF_IccColorSpaceId separation_space(CapyPDF_Generator *generator, CapyPDF_SeparationId plate);
+CapyPDF_IccColorSpaceId add_ink_space(CapyPDF_Generator *generator,
+                                      std::vector<std::pair<std::string, CapyPDF_SeparationId>> const &inks,
+                                      std::vector<std::string_view> const &process,
+                                      std::optional<CapyPDF_IccColorSpaceId> alternate, CapyPDF_FunctionId tint_transform);
 }
 
 #endif

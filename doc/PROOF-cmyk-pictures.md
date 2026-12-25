@@ -18,6 +18,24 @@ as possible. Most of the TIFF created were created with the same exact profile
 that's used int he .AI file, but sometimes they might differ (subcontractor
 brought crusty RGB TIFF we converted to the best of our ability, for example)".
 
+## Grey pictures on a CMYK page
+
+In a CMYK document a grey ramp goes from full black ink to paper. A bare
+RGB ramp on the monitor can look considerably darker. PROOF previews
+upright, untagged 8-bit grey TIFFs and valid retained grey samples through
+the black plate. The displayed copy leaves the original pixels available
+for embedding and export. A tint in a spot ink still uses that ink.
+An opacity mask needs the grey values themselves. Untagged neutral RGB,
+unbound preview pixels and grey TIFFs carrying their own ICC profile are
+outside this conversion. A PDF import that already lost a grey profile
+cannot recover it from untagged samples.
+
+The PDF writer also reads opaque grey TIFFs using the standard defaults
+for SamplesPerPixel and PlanarConfiguration. A file can omit both tags.
+The CLI checks in `ai-legacy-representative-smoke.py` compare the canvas
+with K paint. `pdf-picture-profiles-smoke.py` checks the one-channel
+samples of linked and embedded copies.
+
 ## Preserve Numbers
 
 A CMYK picture's numbers are the document's own, as Illustrator's default CMYK
@@ -29,7 +47,8 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | PDF | Its numbers unchanged, as `DeviceCMYK` under the document's output profile, at their own depth (8 or 16 bits), Flate-compressed (lossless). Not tagged with the picture's own profile, which a RIP would convert from |
 | Transparency | Straight in the image's SMask. Photoshop keeps CMYK transparency premultiplied (`ExtraSamples` 1): the inks are divided back out, so a soft edge keeps its full ink and fades by its mask |
 | `.ai` import | A linked CMYK TIFF whose own profile differs from the document's is named in the notes: "1 linked CMYK picture carries a profile other than the document's (name: profile); its numbers are kept, and shown through the document's profile" |
-| Pictures of an opened PDF (since 2026-12-24) | The same: CMYK and grey samples stay beside the RGB on screen and go to print, whatever profile the picture carried. Before, they printed as RGB, a grey picture on all four plates. Not kept: more than 8 bits a channel, pictures in a spot ink, and everything when "Convert Colors to sRGB" is on or "Embed Images" is off |
+| Pictures of an opened PDF (since 2026-12-24) | The same: CMYK and grey samples stay beside the RGB on screen and go to print, whatever profile the picture carried. Before, they printed as RGB, a grey picture on all four plates. Not kept: more than 8 bits a channel, pictures in several inks at once (`/DeviceN`: a duotone), and everything when "Convert Colors to sRGB" is on or "Embed Images" is off |
+| Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
 
 A picture cut out by a **colour key** in a PDF now opens as the PDF means it. Before 2026-12-24 the wrong

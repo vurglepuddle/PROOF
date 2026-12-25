@@ -15,6 +15,8 @@
 #include "colors/spaces/base.h"
 #include "colors/spaces/cms.h"
 #include "colors/spaces/lab.h"
+#include "object/sp-gradient.h"
+#include "object/sp-stop.h"
 #include "spot-ink.h"
 
 namespace Inkscape::Extension::Internal::AiNative {
@@ -71,6 +73,14 @@ std::optional<std::array<double, 4>> process(Colors::Color const &definition, SP
 }
 
 } // namespace
+
+Colors::Color process_swatch_colour(SPGradient &swatch)
+{
+    // A solid swatch has a single stop. Its preview colour has already lost the plate
+    // amounts, even when the swatch was pure black.
+    auto const colour = swatch.getFirstStop()->getColor();
+    return colour.getSpace()->getComponentType() == Type::CMYK ? colour : swatch.getPreviewAverageColor();
+}
 
 std::variant<InkDefinition, std::string> ink_definition(Colors::Color const &alternate, SPDocument *document)
 {

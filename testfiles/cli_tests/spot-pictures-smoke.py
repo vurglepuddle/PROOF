@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""A picture in a spot ink stays in it: opened from a PDF, shown, saved as SVG and .ai, printed again.
+
+Every control is a PDF page with a picture of 8 by 4 cells in a /Separation space and, below it,
+the same 32 amounts of the ink as painted squares. The squares are PROOF's ordinary spot inks
+(pdf-spot-plates-smoke.py), so the picture must look as they do on the screen, and Ghostscript
+must find the same amounts of both on the ink's plate and nothing on the others, from the PDF
+that PROOF writes of the SVG, and from the one it writes of the .ai saved in between.
+No desktop input.
+"""
+import argparse
+import base64
+import io
+import os
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import quote
+
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (ArrayObject, ByteStringObject, DecodedStreamObject, DictionaryObject, FloatObject,
+                           NameObject, NumberObject)
+
+W, H, CELL = 8, 4, 20
+BLOCK = 8  # pixels along a cell, a whole byte of a bitmap
+AMOUNTS = bytes((i * 61 + 3) % 256 for i in range(W * H - 2)) + bytes([0, 255])
+CMYK = ('/DeviceCMYK', (0, 0, 0, 0), (0, 0.9, 0.7, 0.05))
+LAB = ('/Lab', (100, 0, 0), (45, 55, -30))
+RGB = ('/DeviceRGB', (1, 1, 1), (0.1, 0.6, 0.3))
+NATIVE = '--export-extension=org.inkscape.output.ai.native'
+
+
+def numbers(values):
+    return ArrayObject(FloatObject(v) for v in values)
+
+
+def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mask=None, key=None, squares=AMOUNTS):
+    w = PdfWriter()
+    page = w.add_blank_page(200, 220)
+
+    def stream(content, **keys):
+        s = DecodedStreamObject()
+        s.set_data(content)
+        for k, value in keys.items():
+            s[NameObject('/' + k)] = value
+        return w._add_object(s)
+
+    space, paper, full = alternate
+    base = NameObject(space)
+    if space == '/Lab':
+        base = ArrayObject([base, DictionaryObject({NameObject('/WhitePoint'): numbers((0.9642, 1, 0.8249)),
+                                                   NameObject('/Range'): numbers((-128, 127, -128, 127))})])
+    tint = DictionaryObject({NameObject('/FunctionType'): NumberObject(2), NameObject('/N'): NumberObject(1),
+                             NameObject('/Domain'): numbers((0, 1)), NameObject('/C0'): numbers(paper), NameObject('/C1'): numbers(full)})
+    plate = w._add_object(ArrayObject([NameObject('/Separation'), NameObject('/' + ink), base, tint]))
+    colour = plate
+    if palette:
+        colour = ArrayObject([NameObject('/Indexed'), plate, NumberObject(len(palette) - 1), ByteStringObject(palette)])
+    image = dict(Type=NameObject('/XObject'), Subtype=NameObject('/Image'), Width=NumberObject(W * BLOCK), Height=NumberObject(H * BLOCK))
+    keys = dict(image, BitsPerComponent=NumberObject(bits), ColorSpace=colour)
+    if decode:
+        keys['Decode'] = numbers(decode)
+    if key:
+        keys['Mask'] = ArrayObject(NumberObject(v) for v in key)
+    if mask:
+        keys['SMask'] = stream(blocks(mask), **image, BitsPerComponent=NumberObject(8), ColorSpace=NameObject('/DeviceGray'))
+    page[NameObject('/Resources')] = DictionaryObject({
+        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(blocks(data, bits), **keys)}),
+        NameObject('/ColorSpace'): DictionaryObject({NameObject('/Ink'): plate})})
+    content = f'q {W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q /Ink cs\n'
+    for i, amount in enumerate(squares):
+        content += f'{amount / 255:.6f} scn {20 + i % W * CELL} {20 + (H - 1 - i // W) * CELL} {CELL} {CELL} re f\n'
+    page[NameObject('/Contents')] = stream(content.encode())
+    w.write(path)
+
+
+def blocks(cells, bits=8):
+    """The cells' samples, one a byte, as rows of a picture with BLOCK by BLOCK pixels a cell."""
+    out = bytearray()
+    for y in range(H):
+        row = [v for v in cells[y * W:y * W + W] for _ in range(BLOCK)]
+        per = 8 // bits
+        out += bytes(sum(v << (per - 1 - k) * bits for k, v in enumerate(row[i:i + per])) for i in range(0, len(row), per)) * BLOCK
+    return bytes(out)
+
+
+def middles(im, scale, top):
+    """The 32 pixels in the middles of the cells of the picture (top) or of the squares."""
+    y0 = 20 if top else 120
+    return [im.getpixel((round((20 + (i % W + 0.5) * CELL) * scale), round((y0 + (i // W + 0.5) * CELL) * scale)))
+            for i in range(W * H)]
+
+
+def middle_samples(im):
+    return bytes(im.getpixel(((i % W) * BLOCK + BLOCK // 2, i // W * BLOCK + BLOCK // 2)) for i in range(W * H))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for key in ('inkscape', 'dll-dir', 'data-dir', 'gs', 'output'):
+        parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', help='a regular expression: the controls to run')
+    args = parser.parse_args()
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+
+    flipped = bytes(255 - v for v in AMOUNTS)
+    palette = bytes((i * 17 * 7 + 5) % 256 for i in range(16))
+    entries = bytes((i * 3 + i // 16 * 5) % 16 for i in range(W * H))
+    looked_up = bytes(palette[n] for n in entries)
+    bits = bytes(v >> s & 1 for v in (0b10110010, 0b01011100, 0b11110000, 0b00110101) for s in range(7, -1, -1))
+    bitmap = bytes(255 * v for v in bits)
+    half = bytes(round(v * 0.4) for v in AMOUNTS)
+    mask = bytes([255, 255, 255, 255, 0, 0, 0, 0] * H)
+    # name: (the plate's name, make()'s arguments)
+    cases = {
+        'cmyk': ('PROOF Red', dict(data=AMOUNTS)),
+        'lab': ('PROOF Violet', dict(data=AMOUNTS, alternate=LAB)),
+        'rgb': ('PROOF Green', dict(data=AMOUNTS, alternate=RGB)),
+        'name-not-ascii': ('PROOF Encre \u00e9t\u00e9', dict(data=AMOUNTS)),
+        'inverted': ('PROOF Red', dict(data=flipped, decode=(1, 0))),
+        'weakened': ('PROOF Red', dict(data=AMOUNTS, decode=(0, 0.4), squares=half)),
+        'palette': ('PROOF Red', dict(data=entries, bits=4, palette=palette, squares=looked_up)),
+        'bitmap': ('PROOF Red', dict(data=bits, bits=1, squares=bitmap)),
+        'soft-mask': ('PROOF Red', dict(data=AMOUNTS, mask=mask)),
+        'colour-key': ('PROOF Red', dict(data=AMOUNTS, key=(100, 255))),
+        'registration': ('All', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1,) * 4))),
+        'black': ('Black', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 0, 1)))),
+        'cyan': ('Cyan', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1, 0, 0, 0)))),
+        'yellow': ('Yellow', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 1, 0)))),
+    }
+    process = ('Cyan', 'Magenta', 'Yellow', 'Black')
+
+    def check(name):
+        ink, spec = cases[name]
+        home = out / name
+        home.mkdir()
+        env = dict(os.environ, LANG='C', LC_ALL='C', INKSCAPE_PROFILE_DIR=str(home / 'profile'),
+                   INKSCAPE_DATADIR=str(args.data_dir.resolve()),
+                   PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
+        wrong = []
+
+        def run(label, *command):
+            r = subprocess.run([str(c) for c in command], env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+            (home / (label + '.log')).write_bytes(r.stdout + r.stderr)
+            if r.returncode:
+                raise AssertionError(label + ': ' + r.stderr.decode('utf-8', 'replace')[-500:])
+            return r.stdout + r.stderr
+
+        def expect(ok, what, *detail):
+            if not ok:
+                wrong.append(' '.join(map(str, (what, *detail))))
+
+        amounts = spec.get('squares', AMOUNTS)
+        shows = [True] * (W * H)
+        if spec.get('mask'):
+            shows = [v == 255 for v in spec['mask']]
+        if spec.get('key'):
+            a, b = spec['key']
+            shows = [not a <= v <= b for v in spec['data']]
+        spot = ink not in process
+        # A picture in a process ink is a CMYK or a grey one, shown as those are: a grey one's
+        # black is blacker than the press's.
+        near = 2 if spot else 40 if ink == 'Black' else 12
+
+        def plates(pdf, label):
+            folder = home / (label + '-plates')
+            folder.mkdir()
+            run(label + '-separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep', '-r72',
+                f"-sOutputFile={folder / 'p.tif'}", pdf)
+            found = {}
+            for plate in process if ink == 'All' else dict.fromkeys(process + (ink,)):
+                path = next((p for p in (folder / f'p({plate}).tif', folder / f"p({quote(plate, safe=' ')}).tif") if p.exists()), None)
+                if not path:
+                    expect(False, label, 'has no plate', plate)
+                    continue
+                with Image.open(path) as im:
+                    im = im.convert('L')
+                    found[plate] = [[255 - v for v in middles(im, 1, top)] for top in (True, False)]
+            for plate, (picture, squares) in found.items():
+                want = amounts if plate == ink or ink == 'All' else bytes(W * H)
+                expect(all(abs(p - (v if s else 0)) <= 1 for p, v, s in zip(picture, want, shows)),
+                       label, 'picture on the plate', plate, picture[:8], list(want[:8]))
+                expect(all(abs(p - v) <= 1 for p, v in zip(squares, want)), label, 'squares on the plate', plate, squares[:8])
+
+        def looks(source, label):
+            png = home / (label + '.png')
+            run(label, args.inkscape, source, '--export-background=white', '--export-dpi=192', f'--export-filename={png}')
+            with Image.open(png) as im:
+                im = im.convert('RGB')
+                scale = im.width / 200
+                picture, squares = middles(im, scale, True), middles(im, scale, False)
+            apart = [max(abs(x - y) for x, y in zip(p, q if s else (255,) * 3)) for p, q, s in zip(picture, squares, shows)]
+            expect(max(apart) <= near, label, 'picture unlike the squares by', max(apart), picture[:3], squares[:3])
+            return picture
+
+        def kept(svg):
+            text = svg.read_text(encoding='utf-8')
+            tags = [t for t in re.findall(r'<image[^>]*>', text) if 'proof:samples=' in t]
+            expect(len(tags) == 1, svg.name, 'has', len(tags), 'pictures with samples')
+            if not tags:
+                return None, {}
+            attrs = dict(re.findall(r'([\w:-]+)="([^"]*)"', tags[0]))
+            with Image.open(io.BytesIO(base64.b64decode(attrs['proof:samples'].split(',', 1)[1]))) as im:
+                samples = im.mode, middle_samples(im.getchannel(process.index(ink) if im.mode == 'CMYK' else 0))
+            return samples, attrs
+
+        original = home / 'original.pdf'
+        make(original, ink, **spec)
+        plates(original, 'original')
+        svg = home / 'opened.svg'
+        run('open', args.inkscape, original, f'--export-filename={svg}')
+        samples, attrs = kept(svg)
+        if samples:
+            grey = bytes(255 - v for v in amounts)
+            want = ('CMYK', bytes(amounts)) if ink in process[:3] else ('L', grey)
+            expect(samples[0] == ('LA' if spec.get('key') else want[0]) and all(abs(a - b) <= 1 for a, b in zip(samples[1], want[1])), 'samples', samples[0],
+                   samples[1][:8].hex(), want[1][:8].hex())
+        expect(attrs.get('proof:ink') == (ink if spot else None), 'the ink of the picture', attrs.get('proof:ink'))
+        expect(not spot or attrs.get('proof:samples-for', '').endswith('-ink'), 'a program that knows no ink prints it black')
+        shown = looks(svg, 'screen')
+        again = home / 'again.pdf'
+        run('print', args.inkscape, svg, f'--export-filename={again}')
+        plates(again, 'again')
+        refused = {'registration': b'pictures in Registration', 'soft-mask': b'pictures in opacity masks'}.get(name)
+        if refused:
+            # Not written yet: the .ai writer says so.
+            r = subprocess.run([str(args.inkscape), str(svg), NATIVE, f"--export-filename={home / 'saved.ai'}"], env=env,
+                               capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+            expect(refused in r.stdout + r.stderr, 'no word about', refused.decode())
+            if wrong:
+                raise AssertionError(' | '.join(wrong))
+            return
+        ai = home / 'saved.ai'
+        run('save', args.inkscape, svg, NATIVE, f'--export-filename={ai}')
+        back = home / 'reopened.svg'
+        text = run('reopen', args.inkscape, ai, f'--export-filename={back}')
+        expect(b'PDF page' not in text, 'the .ai opened as its PDF page')
+        same, more = kept(back)
+        expect(same == samples, 'samples after the .ai', same and same[1][:8].hex(), samples and samples[1][:8].hex())
+        expect(more.get('proof:ink') == attrs.get('proof:ink'), 'ink after the .ai', more.get('proof:ink'))
+        after = looks(back, 'reopened')
+        expect(ink == 'Black' or max(abs(x - y) for p, q in zip(after, shown) for x, y in zip(p, q)) <= near,
+               'the .ai looks different', after[:4], shown[:4])
+        last = home / 'last.pdf'
+        run('print-ai', args.inkscape, back, f'--export-filename={last}')
+        plates(last, 'last')
+        images = [x.get_object() for x in walk(PdfReader(last).pages[0])]
+        expect(len([i for i in images if i['/Width'] == W * BLOCK]) == 1, 'pictures in the PDF:', len(images))
+        if wrong:
+            raise AssertionError(' | '.join(wrong))
+
+    def walk(node):
+        for item in node.get('/Resources', {}).get('/XObject', {}).values():
+            item = item.get_object()
+            if item.get('/Subtype') == '/Image':
+                yield item
+            else:
+                yield from walk(item)
+
+    failed = 0
+    with ThreadPoolExecutor(6) as pool:
+        jobs = {name: pool.submit(check, name) for name in cases if not args.only or re.search(args.only, name)}
+        for name, job in jobs.items():
+            try:
+                job.result()
+                print('PASS', name, flush=True)
+            except Exception as error:
+                failed += 1
+                print('FAIL', name, type(error).__name__, str(error)[:1500], flush=True)
+    print(f'{len(jobs) - failed}/{len(jobs)} pass')
+    raise SystemExit(bool(failed))
+
+
+if __name__ == '__main__':
+    main()

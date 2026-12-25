@@ -46,6 +46,8 @@
 #include "snap-preferences.h"
 #include "sp-clippath.h"
 #include "sp-desc.h"
+#include "sp-flowdiv.h"
+#include "sp-flowtext.h"
 #include "sp-guide.h"
 #include "sp-hatch.h"
 #include "sp-mask.h"
@@ -58,6 +60,8 @@
 #include "sp-text.h"
 #include "sp-textpath.h"
 #include "sp-title.h"
+#include "sp-tref.h"
+#include "sp-tspan.h"
 #include "sp-use.h"
 #include "style.h"
 #include "svg/svg.h"
@@ -1470,6 +1474,16 @@ void SPItem::remove_clip_transforms()
     }
 }
 
+// When text absorbs a scale, neither its parent nor a shared CSS rule
+// changes. A span can supply the dash list and inherit just the phase.
+static bool scales_text_dashes(SPItem const &item)
+{
+    if (item.style->stroke_extensions.hairline ||
+        (item.style->stroke_dasharray.values.empty() && item.style->stroke_dashoffset.computed == 0)) return false;
+    return is<SPText>(&item) || is<SPFlowtext>(&item) || is<SPTSpan>(&item) || is<SPTextPath>(&item) ||
+           is<SPTRef>(&item) || is<SPFlowdiv>(&item) || is<SPFlowpara>(&item) || is<SPFlowtspan>(&item);
+}
+
 void SPItem::adjust_stroke( gdouble ex )
 {
     if (freeze_stroke_width) {
@@ -1486,7 +1500,21 @@ void SPItem::adjust_stroke( gdouble ex )
         style->stroke_width.computed *= ex;
         style->stroke_width.set = TRUE;
 
-        if ( !style->stroke_dasharray.values.empty() ) {
+        bool const text_dashes = scales_text_dashes(*this);
+        if (text_dashes) {
+            bool const root = is<SPText>(this) || is<SPFlowtext>(this);
+            auto local = [root](SPIBase &property) {
+                // Spans keep inheriting from the scaled text.
+                if (!root && (!property.set || property.inherit)) return;
+                property.set = true;
+                property.inherit = false;
+                if (property.style_src == SPStyleSrc::STYLE_SHEET) property.style_src = SPStyleSrc::STYLE_PROP;
+            };
+            local(style->stroke_width);
+            if (!style->stroke_dasharray.values.empty()) local(style->stroke_dasharray);
+            if (style->stroke_dashoffset.computed != 0) local(style->stroke_dashoffset);
+        }
+        if (text_dashes || !style->stroke_dasharray.values.empty()) {
             for (auto & value : style->stroke_dasharray.values) {
                 value.value    *= ex;
                 value.computed *= ex;
@@ -1655,6 +1683,9 @@ Inkscape::StrokeTransform SPItem::getStrokeTransform(Geom::Affine const &affine)
         result.transform = Geom::identity();
     }
     result.cascade(Inkscape::stroke_style(*style));
+    if (scales_text_dashes(*this)) {
+        result.width_expansion = result.dash_expansion = result.offset_expansion = result.expansion;
+    }
     return result;
 }
 

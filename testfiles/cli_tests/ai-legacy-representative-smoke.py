@@ -12,6 +12,7 @@ tint and overprint, draw as the source at every probe, and write the same record
 Illustrator's own reading of the control is separate qualification (compare_illustrator below).
 """
 import argparse
+import base64
 import hashlib
 from html import escape
 import json
@@ -193,6 +194,51 @@ def probe(a_png, b_png, regions, scale=1.0):
         return worst
 
 
+def grey_preview(exe, out, dll_dir, run, check):
+    """Illustrator draws grey samples as black ink in CMYK. Neutral RGB and mask values stay distinct."""
+    uri = runpy.run_path(str(HERE / 'ai-picture-output-smoke.py'))['data_uri']
+    values = (0, 64, 128, 255)
+    grey = Image.new('L', (128, 32))
+    grey.putdata([v for v in values for _ in range(32)] * 32)
+    png = uri(grey.convert('RGB'), 'PNG')
+    tiff = uri(grey, 'TIFF')
+    binding = hashlib.sha256(base64.b64decode(png.split(',')[1])).hexdigest()[:16]
+    kept = f'proof:samples="{tiff}" proof:samples-for="{binding}"'
+
+    def row(i, image, attrs=''):
+        return f'<image y="{i * 32}" width="128" height="32" href="{image}" {attrs}/>'
+
+    art = ''.join(f'<rect x="{i * 32}" width="32" height="32" fill="device-cmyk(0 0 0 {(255-v)/255})"/>'
+                  for i, v in enumerate(values))
+    art += row(1, tiff) + row(2, png, kept) + row(3, png) + row(4, png, kept.replace(binding, 'stale'))
+    art += (f'<mask id="mask" maskUnits="userSpaceOnUse" x="0" y="160" width="128" height="32">{row(5, tiff)}</mask>'
+            '<rect y="160" width="128" height="32" fill="white" mask="url(#mask)"/>')
+    art += row(6, uri(Image.merge('LA', (grey, Image.new('L', grey.size, 127))), 'TIFF'))
+    dll = dll_dir / 'liblcms2-2.dll' if dll_dir else None
+    if dll and dll.exists():
+        _, profile = runpy.run_path(str(HERE / 'pdf-picture-profiles-smoke.py'))['profiles'](dll.resolve())
+        art += row(7, uri(grey, 'TIFF', icc_profile=profile))
+
+    def draw(mode):
+        src, dest = out / (mode + '.svg'), out / (mode + '.png')
+        src.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                       f'proof:color-mode="{mode}" width="128" height="256">{art}</svg>', encoding='utf-8')
+        run(mode, exe, src, f'--export-filename={dest}')
+        with Image.open(dest) as im:
+            rgba = im.convert('RGBA')
+            return [[rgba.getpixel((x, y)) for x in range(16, 128, 32)] for y in range(16, 256, 32)]
+
+    cmyk, rgb = draw('CMYK'), draw('RGB')
+    plain = [(v, v, v, 255) for v in values]
+    error = max(abs(x-y) for i in (1, 2) for px, py in zip(cmyk[0], cmyk[i]) for x, y in zip(px, py))
+    check('direct and retained grey match black paint in CMYK', error <= 2, error)
+    check('RGB and stale samples stay as drawn', rgb[1:5] == [plain]*4 and cmyk[3:5] == [plain]*2)
+    check('mask values and picture alpha stay independent of the press',
+          all(abs(px[3] - v) <= 1 for px, v in zip(cmyk[5], values)) and all(px[3] == 127 for px in cmyk[6]))
+    if dll and dll.exists():
+        check('tagged grey still uses its own profile', cmyk[7] == rgb[7] and cmyk[7] != cmyk[0])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--inkscape', required=True, type=Path)
@@ -226,6 +272,7 @@ def main():
             raise RuntimeError(f'{label}: exit {p.returncode}; see log')
         return p
 
+    grey_preview(exe, out, args.dll_dir, run, check)
     crop = runpy.run_path(str(HERE / 'ai-picture-crop-output-smoke.py'))
     text, regions, images = control()
     source = out / 'control.svg'

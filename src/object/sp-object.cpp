@@ -19,6 +19,7 @@
 #include <cstring>
 #include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 #include <limits>
 #include <glibmm.h>
@@ -1189,6 +1190,13 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
     if (!std::strcmp(key, "proof:gradient-method") || !std::strcmp(key, "proof:gradient-midpoint")) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
+    // Switching an ink to process and undoing it can leave the stop colour and image href
+    // unchanged. Refresh the swatch marker, gradient rendering and retained image pixels.
+    if (!std::strcmp(key, "proof:ink") || !std::strcmp(key, "proof:ink-tint") ||
+        !std::strcmp(key, "proof:ink-alternate")) {
+        requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG |
+                             (is<SPImage>(this) ? SP_IMAGE_HREF_MODIFIED_FLAG : SP_OBJECT_STYLE_MODIFIED_FLAG));
+    }
     if (document && document->getReprRoot() == getRepr() &&
         (!std::strcmp(key, "proof:color-mode") || !std::strcmp(key, "proof:color-profile"))) {
         Inkscape::Colors::DocumentColors::assignmentChanged(document);
@@ -1279,21 +1287,24 @@ Inkscape::XML::Node* SPObject::write(Inkscape::XML::Document *doc, Inkscape::XML
             // Write if property set by style attribute in this object
             Glib::ustring style_prop = style->write(SPStyleSrc::STYLE_PROP);
 
-            // Write style attributes (SPStyleSrc::ATTRIBUTE) back to xml object
-            bool any_written = false;
-            auto properties = style->properties();
-            for (auto * prop : properties) {
+            // SPItem::set rereads the whole style on each presentation attribute
+            // change. Collect the edits first, or writing e.g. stroke-width
+            // restores the old dash lengths and phase before their turn.
+            std::vector<std::pair<Glib::ustring, Glib::ustring>> changes;
+            for (auto *prop : style->properties()) {
                 if (prop->shall_write(SP_STYLE_FLAG_IFSET | SP_STYLE_FLAG_IFSRC, SPStyleSrc::ATTRIBUTE)) {
                     // WARNING: We don't know for sure if the css names are the same as the attribute names
                     auto val = repr->attribute(prop->name().c_str());
                     auto new_val = prop->get_value();
-                    if (new_val.empty() && !val || new_val != val) {
-                        repr->setAttributeOrRemoveIfEmpty(prop->name(), new_val);
-                        any_written = true;
+                    if (val ? new_val != val : !new_val.empty()) {
+                        changes.emplace_back(prop->name(), std::move(new_val));
                     }
                 }
             }
-            if(any_written) {
+            if (!changes.empty()) {
+                for (auto const &[name, value] : changes) {
+                    repr->setAttributeOrRemoveIfEmpty(name, value);
+                }
                 // We need to ask the object to update the style and keep things in sync
                 // see `case SPAttr::STYLE` above for how the style attr itself does this.
                 style->readFromObject(this);

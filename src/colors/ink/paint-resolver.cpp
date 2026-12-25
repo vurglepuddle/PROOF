@@ -20,6 +20,7 @@
 #include "object/sp-root.h"
 #include "object/sp-stop.h"
 #include "object/sp-use.h"
+#include "spot-ink.h"
 #include "style.h"
 #include "xml/repr.h"
 
@@ -296,13 +297,14 @@ struct PaintResolver::State {
             auto stop = cast<SPStop>(&child);
             if (!stop) continue;
             auto const display = stop->getColor();
+            bool const recoloured = SpotInk::recoloured(stop->getRepr()); // Its ink no longer counts.
             Paint paint;
             if (ink_swatch) {
                 paint = named(g.getAttribute("proof:ink") ? g : *source, *context.inks);
-            } else if (stop->getAttribute("proof:ink")) {
+            } else if (stop->getAttribute("proof:ink") && !recoloured) {
                 paint = named(*stop, *context.inks);
             } else {
-                if (stop->getAttribute("proof:ink-tint") || stop->getAttribute("proof:ink-alternate")) {
+                if (!recoloured && (stop->getAttribute("proof:ink-tint") || stop->getAttribute("proof:ink-alternate"))) {
                     return unknown("Gradient stop has incomplete ink metadata.");
                 }
                 auto colour = source_colour(*stop, stop->style->stop_color, "stop-color", display);

@@ -33,15 +33,20 @@
 #include "gradient-chemistry.h"
 
 #include <cmath>
+#include <algorithm>
 
 #include "spot-ink.h"
 
 #include <numeric>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "fill-or-stroke.h"
 #include "gradient-drag.h"
 #include "selection.h"
 
+#include "object/gradient-rendering.h"
+#include "object/gradient-perceptual.h"
 #include "object/sp-defs.h"
 #include "object/sp-gradient-reference.h"
 #include "object/sp-linear-gradient.h"
@@ -744,6 +749,28 @@ void sp_repr_set_css_double(Inkscape::XML::Node* node, const char* key, double v
     }
 }
 
+/// PROOF: make `stop`, a new one between two others, look as the gradient did there: a tint of the ink
+/// both of them are in, or a colour. The midpoints on both sides of it follow.
+static void take_place_between(SPStop *stop, SPStop *before, SPStop const *after, double offset)
+{
+    auto const added = GradientRendering::between(before, after, offset);
+    auto const midpoint = [](SPStop *of, double value) {
+        if (value == .5) {
+            of->removeAttribute("proof:gradient-midpoint");
+        } else {
+            of->getRepr()->setAttributeCssDouble("proof:gradient-midpoint", value);
+        }
+    };
+    if (added.ink) {
+        SpotInk::write(stop->getRepr(), *added.ink);
+    } else {
+        SpotInk::make_process(stop->getRepr());
+    }
+    stop->setColor(added.color);
+    midpoint(before, added.before);
+    midpoint(stop, added.after);
+}
+
 SPStop *sp_vector_add_stop(SPGradient *vector, SPStop* prev_stop, SPStop* next_stop, gfloat offset)
 {
 #ifdef SP_GR_VERBOSE
@@ -753,8 +780,6 @@ SPStop *sp_vector_add_stop(SPGradient *vector, SPStop* prev_stop, SPStop* next_s
     // this function doesn't deal with empty gradients
     if (!prev_stop && !next_stop) return newstop;
 
-    // This function completely breaks CMYK gradients.
-    Color cnew(0x000000ff); // new color
     Inkscape::XML::Node *new_stop_repr = nullptr;
 
     if (!prev_stop || !next_stop) {
@@ -763,20 +788,21 @@ SPStop *sp_vector_add_stop(SPGradient *vector, SPStop* prev_stop, SPStop* next_s
        auto repr = stop->getRepr();
        new_stop_repr = repr->duplicate(vector->getRepr()->document());
        vector->getRepr()->addChild(new_stop_repr, prev_stop ? repr : nullptr);
-
-       cnew = stop->getColor();
     }
     else {
         auto repr = prev_stop->getRepr();
         new_stop_repr = repr->duplicate(vector->getRepr()->document());
         vector->getRepr()->addChild(new_stop_repr, repr);
-        cnew = prev_stop->getColor().averaged(next_stop->getColor(), (offset - prev_stop->offset) / (next_stop->offset - prev_stop->offset));
     }
 
     newstop = reinterpret_cast<SPStop *>(vector->document->getObjectByRepr(new_stop_repr));
     newstop->offset = offset;
     newstop->getRepr()->setAttributeCssDouble("offset", (double)offset);
-    newstop->setColor(cnew);
+    if (prev_stop && next_stop) {
+        take_place_between(newstop, prev_stop, next_stop, offset);
+    } else {
+        newstop->removeAttribute("proof:gradient-midpoint"); // A copy of the end's colour, or ink.
+    }
     Inkscape::GC::release(new_stop_repr);
 
     return newstop;
@@ -873,7 +899,7 @@ SPStop* sp_gradient_add_stop(SPGradient* gradient, SPStop* current) {
 
     newstop->offset = (stop->offset + next->offset) * 0.5 ;
 
-    newstop->setColor(stop->getColor().averaged(next->getColor()));
+    take_place_between(newstop, stop, next, newstop->offset);
     sp_repr_set_css_double(newstop->getRepr(), "offset", (double)newstop->offset);
     Inkscape::GC::release(new_stop_repr);
     DocumentUndo::done(gradient->document, RC_("Undo", "Add gradient stop"), INKSCAPE_ICON("color-gradient"));
@@ -1030,6 +1056,19 @@ Colors::Color sp_item_gradient_stop_query_style(SPItem *item, GrPointType point_
     return Colors::Color(0x000000ff);
 }
 
+/// PROOF: a stop in a spot ink that was given another colour is no longer in the ink.
+static void follow_stop_colour(SPStop *stop, SPCSSAttr *css)
+{
+    auto const text = sp_repr_css_property(css, "stop-color", nullptr);
+    // With the document's profiles, which a CMYK colour may be in ("#hex icc-color(...)").
+    auto const color = text ? stop->document->getDocumentCMS().parse(text) : std::nullopt;
+    if (color) {
+        SpotInk::follow_colour(stop->getRepr(), *color);
+    } else if (text) {
+        SpotInk::make_process(stop->getRepr());
+    }
+}
+
 void sp_item_gradient_stop_set_style(SPItem *item, GrPointType point_type, guint point_i, Inkscape::PaintTarget fill_or_stroke, SPCSSAttr *stop)
 {
 #ifdef SP_GR_VERBOSE
@@ -1054,6 +1093,7 @@ void sp_item_gradient_stop_set_style(SPItem *item, GrPointType point_type, guint
                 SPStop *first = vector->getFirstStop();
                 if (first) {
                     sp_repr_css_change(first->getRepr(), stop, "style");
+                    follow_stop_colour(first, stop);
                 }
             }
             break;
@@ -1065,6 +1105,7 @@ void sp_item_gradient_stop_set_style(SPItem *item, GrPointType point_type, guint
                 SPStop *last = sp_last_stop (vector);
                 if (last) {
                     sp_repr_css_change(last->getRepr(), stop, "style");
+                    follow_stop_colour(last, stop);
                 }
             }
             break;
@@ -1076,6 +1117,7 @@ void sp_item_gradient_stop_set_style(SPItem *item, GrPointType point_type, guint
                 SPStop *stopi = sp_get_stop_i (vector, point_i);
                 if (stopi) {
                     sp_repr_css_change(stopi->getRepr(), stop, "style");
+                    follow_stop_colour(stopi, stop);
                 }
             }
             break;
@@ -1142,33 +1184,26 @@ void sp_gradient_reverse_vector(SPGradient* gradient) {
     if (!vector) // orphan!
         return;
 
-    std::vector<SPObject *> child_objects;
-    std::vector<Inkscape::XML::Node *>child_reprs;
-    std::vector<double> offsets;
-    double offset;
-    for (auto& child: vector->children) {
-        child_reprs.push_back(child.getRepr());
-        child_objects.push_back(&child);
-        offset = child.getRepr()->getAttributeDouble("offset", 0);
-        offsets.push_back(offset);
+    // Keep each stop's identity and leave titles and other non-stop nodes alone.
+    // Its midpoint belongs to the interval after it. On reversal that interval
+    // starts at the next stop, and the midpoint is measured from the other end.
+    constexpr auto key = "proof:gradient-midpoint";
+    std::vector<SPStop *> stops;
+    for (auto &child : vector->children) {
+        if (auto *stop = cast<SPStop>(&child)) stops.push_back(stop);
     }
-
-    std::vector<Inkscape::XML::Node *> child_copies;
-    for (auto repr:child_reprs) {
-        Inkscape::XML::Document *xml_doc = vector->getRepr()->document();
-        child_copies.push_back(repr->duplicate(xml_doc));
-    }
-
-
-    for (auto i:child_objects) {
-        i->deleteObject();
-    }
-
-    std::vector<double>::reverse_iterator o_it = offsets.rbegin();
-    for (auto c_it = child_copies.rbegin(); c_it != child_copies.rend(); ++c_it, ++o_it) {
-        vector->appendChildRepr(*c_it);
-        (*c_it)->setAttributeSvgDouble("offset", 1 - *o_it);
-        Inkscape::GC::release(*c_it);
+    double previous = .5;
+    for (auto *stop : stops) {
+        auto *node = stop->getRepr();
+        double const m = Inkscape::PerceptualGradient::midpoint(*stop);
+        node->setAttributeSvgDouble("offset", 1 - std::clamp<double>(stop->offset, 0, 1));
+        if (previous == .5) {
+            node->removeAttribute(key);
+        } else {
+            node->setAttributeCssDouble(key, 1 - previous);
+        }
+        previous = m;
+        vector->getRepr()->changeOrder(node, nullptr);
     }
 }
 
@@ -1842,6 +1877,8 @@ void sp_gradient_reverse_selected_gradients(SPDesktop *desktop)
     DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Reverse gradient"), INKSCAPE_ICON("color-gradient"));
 }
 
+static std::unordered_set<SPGradient *> indirect_ink_swatches(SPDocument *document, bool only_last);
+
 void sp_gradient_unset_swatch(SPDesktop *desktop, std::string const &id)
 {
     SPDocument *doc = desktop ? desktop->doc() : nullptr;
@@ -1850,8 +1887,22 @@ void sp_gradient_unset_swatch(SPDesktop *desktop, std::string const &id)
         const std::vector<SPObject *> gradients = doc->getResourceList("gradient");
         for (auto gradient : gradients) {
             auto grad = cast<SPGradient>(gradient);
-            if ( id == grad->getId() ) {
-                grad->setSwatch(false);
+            if (grad && grad->getId() && id == grad->getId()) {
+                if (grad->getAttribute("proof:ink")) {
+                    if (indirect_ink_swatches(doc, true).contains(grad)) {
+                        desktop->showNotice(_("A gradient or picture still uses this ink. Keep its last swatch, "
+                                              "or turn off Spot ink to convert all uses of the ink to process colour."));
+                        return;
+                    }
+                    if (grad->isReferenced()) {
+                        desktop->showNotice(_("This swatch is still in use. Replace it first, or turn off Spot ink "
+                                              "to convert all uses of the ink to process colour."));
+                        return;
+                    }
+                    grad->collectOrphan();
+                } else {
+                    grad->setSwatch(false);
+                }
                 DocumentUndo::done(doc, RC_("Undo", "Delete swatch"), INKSCAPE_ICON("color-gradient"));
                 break;
             }
@@ -2015,6 +2066,65 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
     sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", mesh_gradient, is<SPText>(item));
 }
 
+// Pictures and gradient stops name an ink directly. They have no URL to keep the
+// swatch alive. On cleanup keep a swatch for editing each such ink, preferring
+// full strength. An explicit deletion may leave any other tint as the editor.
+static std::unordered_set<SPGradient *> indirect_ink_swatches(SPDocument *document, bool only_last)
+{
+    struct Choice {
+        Colors::Color alternate;
+        SPGradient *swatch;
+        double tint;
+        unsigned count = 1;
+    };
+    std::unordered_map<std::string, std::vector<Choice>> choices;
+    auto const &gradients = document->getResourceList("gradient");
+    for (auto *obj : gradients) {
+        auto *g = cast_unsafe<SPGradient>(obj);
+        if (!g->isSolid()) continue;
+        auto const ink = Inkscape::SpotInk::read(g->getRepr());
+        if (!ink) continue;
+        auto &same_name = choices[ink->name];
+        auto it = std::find_if(same_name.begin(), same_name.end(), [&](auto const &choice) {
+            return choice.alternate.isClose(ink->alternate, 1e-3);
+        });
+        if (it == same_name.end()) {
+            same_name.push_back({ink->alternate, g, ink->tint});
+        } else {
+            ++it->count;
+            if (ink->tint > it->tint) {
+                it->swatch = g;
+                it->tint = ink->tint;
+            }
+        }
+    }
+    std::unordered_set<SPGradient *> used;
+    if (choices.empty()) return used;
+    auto const note = [&](SPObject *object) {
+        auto const name = object->getAttribute("proof:ink");
+        if (!name) return;
+        auto const it = choices.find(name);
+        if (it == choices.end()) return;
+        if (auto const ink = Inkscape::SpotInk::read(object->getRepr())) {
+            for (auto const &choice : it->second) {
+                if ((!only_last || choice.count == 1) && choice.alternate.isClose(ink->alternate, 1e-3)) {
+                    used.insert(choice.swatch);
+                }
+            }
+        }
+    };
+    for (auto *image : document->getResourceList("image")) note(image);
+    for (auto *obj : gradients) {
+        auto *g = cast_unsafe<SPGradient>(obj);
+        if (!g->isSolid()) {
+            for (auto &child : g->children) {
+                if (is<SPStop>(&child)) note(&child);
+            }
+        }
+    }
+    return used;
+}
+
 void sp_delete_item_swatch(SPItem* item, FillOrStroke kind, SPGradient* to_delete, SPGradient* replacement) {
     if (!item || !item->style || !replacement) return;
 
@@ -2022,6 +2132,7 @@ void sp_delete_item_swatch(SPItem* item, FillOrStroke kind, SPGradient* to_delet
     if (!swatch) return;
 
     swatch = swatch->getVector();
+    if (swatch != to_delete) return;
 
     // apply replacement swatch
     sp_item_apply_gradient(item, replacement, nullptr, SP_GRADIENT_TYPE_LINEAR, true, kind);
@@ -2069,6 +2180,7 @@ bool sp_can_delete_swatch(SPGradient* swatch) {
 
 SPGradient* sp_find_replacement_swatch(SPDocument* document, SPGradient* swatch) {
     if (!document || !swatch) return nullptr;
+    if (swatch->getAttribute("proof:ink") && indirect_ink_swatches(document, true).contains(swatch)) return nullptr;
 
     auto&& list = document->getResourceList("gradient");
     for (auto obj : list) {
@@ -2166,9 +2278,10 @@ int sp_cleanup_document_swatches(SPDocument* document) {
         }
     }
 
+    auto const used = indirect_ink_swatches(document, false);
     int removed = 0;
     for (auto kv : swatches) {
-        if (kv.first && kv.second == 0) {
+        if (kv.first && kv.second == 0 && !used.contains(kv.first)) {
             // unused swatch, mark for collection
             // kv.first->setSwatch(false);
             // kv.first->removeAttribute("inkscape:swatch");

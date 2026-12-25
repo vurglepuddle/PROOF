@@ -18,6 +18,7 @@
 #include "style.h"
 
 #include "attributes.h"
+#include "spot-ink.h"
 #include "streq.h"
 #include "svg/svg.h"
 #include "svg/css-ostringstream.h"
@@ -56,6 +57,11 @@ void SPStop::set(SPAttr key, const gchar* value) {
         }
         default: {
             if (SP_ATTRIBUTE_IS_CSS(key)) {
+                // XML edits and undo can change the presentation attributes without
+                // touching style. Reread the cascade, including any inline override.
+                if (key == SPAttr::STOP_COLOR || key == SPAttr::STOP_OPACITY) {
+                    style->readFromObject(this);
+                }
                 this->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
             } else {
                 SPObject::set(key, value);
@@ -152,6 +158,7 @@ void SPStop::setColorRepr(Inkscape::XML::Node *node, Inkscape::Colors::Color con
     Inkscape::CSSOStringStream os;
     os << "stop-color:" << color.toString(false) << ";stop-opacity:" << color.getOpacity() <<";";
     node->setAttribute("style", os.str());
+    Inkscape::SpotInk::follow_colour(node, color);
 }
 
 /*

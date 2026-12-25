@@ -887,8 +887,10 @@ TEST(AiNativeReader, GreyPictureColouredBlackIsTheGreyPicture)
     ASSERT_EQ(doc.images.size(), 1u);
     EXPECT_EQ(doc.images[0].channels, 1);
     EXPECT_EQ(doc.images[0].samples, "\x10\x80\xf0"s);
-    // Another paint changes what it prints: named, not drawn as grey.
-    for (auto const &colour : {std::string("1 /DeviceGray"), std::string("0 0 0 1 /DeviceCMYK"),
+    EXPECT_FALSE(doc.images[0].paint);
+    // Registration, which Illustrator prints on the black plate only, and what isn't a paint.
+    for (auto const &colour : {std::string("1 [1 1 1 1 /DeviceCMYK ([Registration]) /Separation]"), std::string("2 /DeviceGray"),
+                               std::string("0 0 1 /DeviceCMYK"), std::string("0.5 [0 1 0 0 /DeviceCMYK () /Separation]"),
                                std::string("1 [/Separation (PROOF Spot) /DeviceCMYK]")}) {
         SCOPED_TRACE(colour);
         EXPECT_NE(read_error(records(layer("L", art(colour, 1, 7, "\x10\x80\xf0")))).find("pictures coloured with a paint"),
@@ -898,6 +900,88 @@ TEST(AiNativeReader, GreyPictureColouredBlackIsTheGreyPicture)
     EXPECT_NE(read_error(records(layer("L", art("0 /DeviceGray", 3, 13, "\x10\x80\xf0\x10\x80\xf0\x10\x80\xf0")))).find(
                   "pictures coloured with a paint"),
               std::string::npos);
+}
+
+TEST(AiNativeReader, GreyPictureKeepsThePaintItIsColouredWith)
+{
+    // As Illustrator 29.2.1 writes one (2026-12-25): kind 2, black is the full paint; kind 3, for a
+    // picture of a PDF's Separation, the samples are the amounts of the ink themselves.
+    auto art = [](std::string const &colour, int kind) {
+        auto const k = std::to_string(kind);
+        return "%AI5_BeginRaster\n() 1 XG\n" + colour + " XC\n[ 5 0 0 5 20 70 ] 3 1 " + k + " Xh\n[ 5 0 0 5 20 70 ] 0 0 3 1 3 1 8 1 0 0 1 " +
+               k + " 4 4 0 0\n%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n";
+    };
+    auto red = read_ok(records(layer("L", art("0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation]", 2))));
+    ASSERT_EQ(red.images.size(), 1u);
+    ASSERT_TRUE(red.images[0].paint);
+    EXPECT_EQ(red.images[0].samples, "\x10\x80\xf0"s);
+    ASSERT_GE(red.images[0].paint->ink, 0);
+    EXPECT_EQ(red.inks[red.images[0].paint->ink].name, "PROOF Red");
+    EXPECT_EQ(red.inks[red.images[0].paint->ink].kind, Ink::Kind::Spot);
+    EXPECT_NEAR(red.images[0].paint->tint, 0.4, 1e-9);
+    EXPECT_EQ(red.images[0].paint->color, Color::cmyk(0, 1, 0.8, 0.05));
+
+    auto lab = read_ok(records(layer("L", art("1 [50 70 -20 /Lab (PROOF Lab) /Separation]", 3))));
+    ASSERT_EQ(lab.images.size(), 1u);
+    ASSERT_TRUE(lab.images[0].paint);
+    EXPECT_EQ(lab.images[0].samples, "\xef\x7f\x0f"s);
+    EXPECT_EQ(lab.images[0].paint->color, Color::lab(50, 70, -20));
+
+    auto process = read_ok(records(layer("L", art("0.8 0.2 0 0 /DeviceCMYK", 2))));
+    ASSERT_EQ(process.images.size(), 1u);
+    ASSERT_TRUE(process.images[0].paint);
+    EXPECT_EQ(process.images[0].paint->ink, -1);
+    EXPECT_EQ(process.images[0].paint->color, Color::cmyk(0.8, 0.2, 0, 0));
+}
+
+TEST(AiNativeReader, IndexedSeparationKeepsInkAndSamplePolarity)
+{
+    // A single named ink saved with an indexed grey ramp by Illustrator 29.2.1.
+    std::string table;
+    constexpr char hex[] = "0123456789ABCDEF";
+    for (int i = 255; i >= 0; --i) {
+        if ((255 - i) % 30 == 0) table += "\n%";
+        table += hex[i >> 4];
+        table += hex[i & 15];
+    }
+    auto art = [](std::string const &ramp, std::string name = "Spot", std::string mode = "4 255 1") {
+        return records(layer("L", "%AI5_BeginRaster\n() 1 XG\n[0 1 0.8 0.05 /DeviceCMYK (" + name +
+                            ") /Separation] XN\n" + mode + " Xn" + ramp +
+                            "\n[ 5 0 0 5 20 70 ] 3 1 0 Xh\n[ 5 0 0 5 20 70 ] 0 0 3 1 3 1 8 1 0 6 1 0 4 4 0 0\n"
+                            "%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    };
+    auto const doc = read_ok(art(table));
+    ASSERT_EQ(doc.images.size(), 1u);
+    ASSERT_TRUE(doc.images[0].paint);
+    ASSERT_GE(doc.images[0].paint->ink, 0);
+    EXPECT_EQ(doc.inks[doc.images[0].paint->ink].name, "Spot");
+    EXPECT_EQ(doc.images[0].paint->tint, 1);
+    EXPECT_EQ(doc.images[0].samples, "\x10\x80\xf0"s);
+    EXPECT_FALSE(read_error(art("", "Spot")).empty());
+    EXPECT_FALSE(read_error(art(table.substr(0, table.size() - 2))).empty());
+    EXPECT_FALSE(read_error(art(table + "00")).empty());
+    EXPECT_FALSE(read_error(art(table, "[Registration]")).empty());
+    EXPECT_FALSE(read_error(art(table, "All")).empty());
+    EXPECT_FALSE(read_error(art(table, "None")).empty());
+    EXPECT_FALSE(read_error(art(table, "Spot", "4 255 2")).empty());
+    auto const source = art(table);
+    auto const matrix = source.find("[ 5 0 0 5 20 70 ] 0 0");
+    auto const end = source.find("XH\n%AI5_EndRaster");
+    ASSERT_LT(matrix, end);
+    ASSERT_NE(end, std::string::npos);
+    auto const data = source.substr(matrix, end - matrix);
+    EXPECT_FALSE(read_error(std::string(source).erase(matrix, data.size())).empty());
+    EXPECT_FALSE(read_error(std::string(source).insert(matrix, data)).empty());
+    EXPECT_FALSE(read_error(std::string(source).erase(matrix + 2, 2)).empty());
+    EXPECT_FALSE(read_error(std::string(source).replace(source.find("6 1 0 4 4"), 3, "6 2")).empty());
+    auto const space = source.find("[0 1 0.8");
+    auto const xn = source.find(" XN\n");
+    ASSERT_LT(space, xn);
+    ASSERT_NE(xn, std::string::npos);
+    EXPECT_FALSE(read_error(std::string(source).replace(space, xn - space, "/DeviceGray")).empty());
+    EXPECT_FALSE(read_error(std::string(source).replace(space, matrix - space, "/DeviceGray XN\n")).empty());
+    table[2] = 'A';
+    EXPECT_FALSE(read_error(art(table)).empty());
 }
 
 TEST(AiNativeReader, ImageOnHiddenLinesIsTheObjectBehindItsLook)

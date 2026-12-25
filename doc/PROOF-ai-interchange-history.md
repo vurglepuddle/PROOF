@@ -2339,6 +2339,10 @@ subset; type stays last (60 documents, 52 held by nothing else).
 
 ### Gradient stops of different colour models, and inks after the format (2026-10-22, after hard stops)
 
+**Update, 2026-12-25.** The midpoint samples and process-only PDF output
+below describe the October build. Import now keeps the midpoint on the
+original stop. See [the current gradient and plate rules](PROOF-ai-interchange.md#colour-and-rendering-contracts).
+
 The one document the census held for "mixed gradient colour spaces" alone
 (`c0a2cebfb7`) is an RGB document from Illustrator CS5 with one such gradient,
 used once, on art beside the artboard (its page leaves it out): radial, a spot

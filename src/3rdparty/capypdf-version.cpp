@@ -31,4 +31,26 @@ CapyPDF_SeparationId add_icc_separation(CapyPDF_Generator *generator, std::strin
     if (!made) fail(made.error());
     return made.value();
 }
+
+CapyPDF_IccColorSpaceId separation_space(CapyPDF_Generator *generator, CapyPDF_SeparationId plate)
+{
+    return static_cast<internal::PdfGen *>(generator)->separation_space(plate);
+}
+
+CapyPDF_IccColorSpaceId add_ink_space(CapyPDF_Generator *generator,
+                                      std::vector<std::pair<std::string, CapyPDF_SeparationId>> const &inks,
+                                      std::vector<std::string_view> const &process,
+                                      std::optional<CapyPDF_IccColorSpaceId> alternate, CapyPDF_FunctionId tint_transform)
+{
+    auto fail = [](internal::ErrorCode ec) { throw capypdf::PdfException(capy_error_message((CapyPDF_EC)ec)); };
+    std::vector<std::pair<internal::u8string, CapyPDF_SeparationId>> names;
+    for (auto const &[name, plate] : inks) {
+        auto text = internal::u8string::from_view(name);
+        if (!text) fail(text.error());
+        names.emplace_back(std::move(text.value()), plate);
+    }
+    auto made = static_cast<internal::PdfGen *>(generator)->create_ink_space(names, process, alternate, tint_transform);
+    if (!made) fail(made.error());
+    return made.value();
+}
 }

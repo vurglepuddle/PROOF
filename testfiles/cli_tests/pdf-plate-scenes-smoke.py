@@ -33,7 +33,7 @@ from PIL import Image
 
 PROCESS = ('Cyan', 'Magenta', 'Yellow', 'Black')
 INKS = {'Gold': '0 .2 .6 .2', 'Teal': '.8 0 .4 0', 'All': '1 1 1 1'}  # All is Registration
-WAITING = {'S14': 'gradients in inks'}  # take a page out when it passes
+WAITING = {}  # take a page out when it passes
 TEAL_BOX = dict(Cyan=100, Magenta=6, Yellow=41, Black=3)
 
 

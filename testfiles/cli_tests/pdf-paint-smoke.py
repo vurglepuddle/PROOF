@@ -249,6 +249,8 @@ CASES.update({
     "blend-clone-own": '<rect x="10" y="10" width="55" height="80" fill="#fc0"/><rect id="bo" x="35" y="5" width="30" height="20" fill="#29c"/><use xlink:href="#bo" x="5" y="40" style="mix-blend-mode:multiply"/>',
     "blend-image": f'<rect x="10" y="10" width="55" height="80" fill="#fc0"/><image x="20" y="20" width="70" height="35" style="image-rendering:pixelated;mix-blend-mode:multiply" xlink:href="{PNG}"/>',
     "blend-shadow-half": '<rect x="10" y="10" width="55" height="80" fill="#fc0"/><rect x="35" y="25" width="45" height="50" fill="#29c" opacity=".6" style="mix-blend-mode:multiply;filter:url(#shade)"/>',
+    "dash-offset-only": '<g fill="none" stroke="#d22" stroke-width="7" stroke-dasharray="12 8"><path d="M10 25H90"/><path d="M10 50H90" stroke-dashoffset="8"/><path d="M10 75H90" stroke-dashoffset="-8"/></g>',
+    "text-dash-offset": '<g stroke-dasharray="12 8"><text x="5" y="70" font-family="Arial" font-size="60" font-weight="bold" fill="none" stroke="#d22" stroke-width="4" stroke-dashoffset="8">H<tspan stroke-dashoffset="-4">H</tspan></text></g>',
 })
 
 # See-through letters of one run that overlap: PDF paints them once, but Poppler doesn't know that rule.

@@ -141,8 +141,8 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     set_name("SwatchEditor");
 
     // PROOF: Illustrator's "Color Type: Spot / Process", below the swatch name.
-    _spot_toggle.set_tooltip_text(_("A spot ink is a named ink that prints on its own plate (Pantone, RAL, "
-                                    "CutContour, white, varnish). Off: an ordinary process colour."));
+    _spot_toggle.set_tooltip_text(_("A spot ink prints on its own plate. Turning it off converts all its "
+                                    "tints, gradient stops and pictures in this document to process colour."));
     _spot_info.set_halign(Gtk::Align::START);
     _spot_info.set_ellipsize(Pango::EllipsizeMode::END);
     _spot_info.add_css_class("dim-label");
@@ -176,6 +176,9 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
         if (sp_can_delete_swatch(swatch)) {
             if (auto replacement = sp_find_replacement_swatch(swatch->document, swatch)) {
                 _signal_changed.emit(swatch, EditOperation::Delete, replacement);
+            } else if (_desktop) {
+                _desktop->showNotice(_("A gradient or picture still uses this ink. Keep its last swatch, "
+                                       "or turn off Spot ink to convert all uses of the ink to process colour."));
             }
         }
     });
@@ -379,6 +382,7 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
     _spot_toggle.set_active(ink.has_value());
     if (!ink) {
         _spot_info.set_text({});
+        _spot_info.set_tooltip_text({});
         return;
     }
     auto const space = ink->alternate.getSpace()->getName();
@@ -402,9 +406,13 @@ void SwatchEditor::toggle_spot() {
         if (Inkscape::SpotInk::make_spot(_document, swatch->getRepr(), name)) {
             DocumentUndo::done(_document, RC_("Undo", "Make swatch a spot ink"), "");
         }
-    } else {
-        Inkscape::SpotInk::make_process(swatch->getRepr());
-        DocumentUndo::done(_document, RC_("Undo", "Make swatch a process colour"), "");
+    } else if (auto ink = Inkscape::SpotInk::read(swatch->getRepr())) {
+        if (Inkscape::SpotInk::make_process(_document, *ink)) {
+            DocumentUndo::done(_document, RC_("Undo", "Convert spot ink to process colour"), "");
+        } else if (_desktop) {
+            _desktop->showNotice(_("A picture in this ink could not be converted from its original samples. "
+                                   "Nothing was changed."));
+        }
     }
     update_spot_ui(swatch);
 }
@@ -552,6 +560,8 @@ void SwatchEditor::update_store() {
     if (changed) {
         rebuild();
     }
+    // Undo and redo can change only the ink metadata, leaving the list colours and labels intact.
+    update_spot_ui(get_selected_vector());
 }
 
 bool SwatchEditor::is_item_visible(const Glib::RefPtr<Glib::ObjectBase>& item) const {

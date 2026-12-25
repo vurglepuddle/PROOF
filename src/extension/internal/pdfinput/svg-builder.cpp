@@ -21,7 +21,9 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -55,6 +57,7 @@
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
 #include "object/color-profile.h"
+#include "object/gradient-perceptual.h"
 #include "object/sp-defs.h"
 #include "object/sp-namedview.h"
 #include "object/sp-text.h"
@@ -439,7 +442,7 @@ std::string SvgBuilder::convertGfxColor(const GfxColor &color, GfxColorSpace *sp
     using Colors::Space::Type;
     // In a soft mask DeviceGray is coverage, not a print ink. Turning 50% mask
     // grey into 50K applies the working CMYK profile and changes the opacity.
-    if (!_mask_groups.empty() && space->getMode() == csDeviceGray) {
+    if (space->getMode() == csDeviceGray && _insideSoftMask()) {
         double const value = colToDbl(color.c[0]);
         return Colors::Color(Type::RGB, {value, value, value}).toString();
     }
@@ -535,6 +538,17 @@ std::string SvgBuilder::_convertSeparation(const GfxColor &color, GfxSeparationC
 
     // GfxColor is 16-bit fixed point: 30% arrives as 0.29998779. Keep four decimals.
     auto const tint = std::round(std::clamp(colToDbl(color.c[0]), 0.0, 1.0) * 1e4) / 1e4;
+    auto const ink = _separationInk(space, tint);
+    if (!as_paint) {
+        return SpotInk::display_color(ink.alternate, tint).toString();
+    }
+    return "url(#" + SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, ink) + ")";
+}
+
+/// The ink of a Separation space, at `tint`.
+SpotInk::Ink SvgBuilder::_separationInk(GfxSeparationColorSpace *space, double tint)
+{
+    using Colors::Space::Type;
     auto *alt = space->getAlt();
     double full[gfxColorMaxComps] = {};
     double const one = 1.0;
@@ -602,11 +616,7 @@ std::string SvgBuilder::_convertSeparation(const GfxColor &color, GfxSeparationC
     }
 
     auto const name = space->getName() ? space->getName()->toStr() : std::string("Unnamed ink");
-    SpotInk::Ink ink{name, *alternate, tint};
-    if (!as_paint) {
-        return SpotInk::display_color(ink.alternate, tint).toString();
-    }
-    return "url(#" + SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, ink) + ")";
+    return {name, *alternate, tint};
 }
 
 static void svgSetTransform(Inkscape::XML::Node *node, Geom::Affine matrix) {
@@ -914,6 +924,8 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
  */
 void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr)
 {
+    // A /None shading makes no mark, even over other artwork.
+    if (shading->getColorSpace()->isNonMarking()) return;
     auto path = _clip_history->getClipPath();
     if (_group_by == GroupBy::BY_OCGS) {
         path = _clip_history->getFlattenedClipPath();
@@ -1252,6 +1264,9 @@ gchar *SvgBuilder::_createPattern(GfxPattern *pattern, GfxState *state, bool is_
     if ( pattern != nullptr ) {
         if ( pattern->getType() == 2 ) {  // Shading pattern
             GfxShadingPattern *shading_pattern = static_cast<GfxShadingPattern *>(pattern);
+            if (shading_pattern->getShading()->getColorSpace()->isNonMarking()) {
+                return g_strdup("none");
+            }
             // construct a (pattern space) -> (current space) transform matrix
             auto grad_affine = ctmToAffine(shading_pattern->getMatrix());
             auto obj_affine = stateToAffine(state);
@@ -1260,7 +1275,7 @@ gchar *SvgBuilder::_createPattern(GfxPattern *pattern, GfxState *state, bool is_
             // The pattern is relative to this content stream's initial user space.
             // A form may have its own transform; a fixed page flip/scale loses it.
             auto affine = (grad_affine * _base_matrix) * obj_affine.inverse();
-            id = _createGradient(state, shading_pattern->getShading(), affine);
+            id = _createGradient(state, shading_pattern->getShading(), affine, is_stroke);
         } else if ( pattern->getType() == 1 ) {   // Tiling pattern
             id = _createTilingPattern(static_cast<GfxTilingPattern*>(pattern), state, is_stroke);
         }
@@ -1338,7 +1353,7 @@ gchar *SvgBuilder::_createTilingPattern(GfxTilingPattern *tiling_pattern,
  * \param matrix gradient transformation, can be null
  * \return id of the created object
  */
-gchar *SvgBuilder::_createGradient(GfxState *state, GfxShading *shading, const Geom::Affine pat_matrix)
+gchar *SvgBuilder::_createGradient(GfxState *state, GfxShading *shading, const Geom::Affine pat_matrix, bool stroke)
 {
     Inkscape::XML::Node *gradient;
     _POPPLER_CONST Function *func;
@@ -1386,7 +1401,7 @@ gchar *SvgBuilder::_createGradient(GfxState *state, GfxShading *shading, const G
         gradient->setAttribute("spreadMethod", "pad");
     }
 
-    if ( num_funcs > 1 || !_addGradientStops(gradient, state, shading, func) ) {
+    if ( num_funcs > 1 || !_addGradientStops(gradient, state, shading, func, pat_matrix, stroke) ) {
         Inkscape::GC::release(gradient);
         return nullptr;
     }
@@ -1398,132 +1413,527 @@ gchar *SvgBuilder::_createGradient(GfxState *state, GfxShading *shading, const G
     return id;
 }
 
-#define EPSILON 0.0001
-/**
- * \brief Adds a stop with the given properties to the gradient's representation
- */
-void SvgBuilder::_addStopToGradient(Inkscape::XML::Node *gradient, double offset, GfxColor &color, GfxColorSpace *space,
-                                    Colors::RenderingIntent intent, double opacity)
+/// The numbers of a CMYK colour as this file's process colours are read.
+std::string SvgBuilder::_processColor(std::array<double, 4> const &cmyk, Colors::RenderingIntent intent)
 {
-    Inkscape::XML::Node *stop = _xml_doc->createElement("svg:stop");
-    SPCSSAttr *css = sp_repr_css_attr_new();
-    Inkscape::CSSOStringStream os_opacity;
-    std::string color_text = "#ffffff";
-    if (space->getMode() == csDeviceGray) {
-        // This is a transparency mask.
-        GfxRGB rgb;
-        space->_POPPLER_GET_RGB(color, &rgb);
-        double gray = (double)rgb.r / 65535.0;
-        gray = CLAMP(gray, 0.0, 1.0);
-        os_opacity << gray;
-    } else {
-        os_opacity << opacity;
-        color_text = convertGfxColor(color, space, intent);
+    using Colors::Space::Type;
+    std::vector<double> values(cmyk.begin(), cmyk.end());
+    if (_icc_profile && _icc_profile->getColorSpace() == cmsSigCmykData) {
+        return Colors::Color(_getColorSpace(_icc_profile, intent), std::move(values)).toString();
     }
-    sp_repr_css_set_property(css, "stop-opacity", os_opacity.str().c_str());
-    sp_repr_css_set_property(css, "stop-color", color_text.c_str());
-
-    sp_repr_css_change(stop, css, "style");
-    sp_repr_css_attr_unref(css);
-    stop->setAttributeCssDouble("offset", offset);
-
-    gradient->appendChild(stop);
-    Inkscape::GC::release(stop);
+    return Colors::Color(Type::CMYK, std::move(values)).toString();
 }
 
-static bool svgGetShadingColor(GfxShading *shading, double offset, GfxColor *result)
+/// PROOF: what each number of a Separation's or a DeviceN's colours is an amount of: cyan, magenta,
+/// yellow or black, or a spot ink. Empty for other spaces, and for one with a number that is
+/// neither (/None, or the registration ink among others).
+std::vector<SvgBuilder::Colorant> SvgBuilder::_colorants(GfxColorSpace *space)
 {
-    if ( shading->getType() == 2 ) {  // Axial shading
-        (static_cast<GfxAxialShading *>(shading))->getColor(offset, result);
-    } else if ( shading->getType() == 3 ) { // Radial shading
-        (static_cast<GfxRadialShading *>(shading))->getColor(offset, result);
-    } else {
-        return false;
+    constexpr std::string_view PLATES[] = {"Cyan", "Magenta", "Yellow", "Black"};
+    auto const plate = [&](std::string const &name) {
+        auto const found = std::find(std::begin(PLATES), std::end(PLATES), name);
+        return found == std::end(PLATES) ? -1 : int(found - std::begin(PLATES));
+    };
+    std::vector<Colorant> result;
+    if (_convert_colors || space->isNonMarking()) {
+        return result;
     }
-    return true;
-}
-
-
-/// PROOF: the colour one piece of a stitching function gives for its own input `t`, or false when its
-/// output isn't the shading's colour.
-static bool svgGetPieceColor(GfxShading *shading, _POPPLER_CONST Function *piece, double t, GfxColor *result)
-{
-    int const n = shading->getColorSpace()->getNComps();
-    if (!piece || piece->getInputSize() != 1 || piece->getOutputSize() != n || n > gfxColorMaxComps) {
-        return false;
+    if (space->getMode() == csSeparation) {
+        auto *separation = static_cast<GfxSeparationColorSpace *>(space);
+        auto const process = plate(separation->getName() ? separation->getName()->toStr() : std::string());
+        result.push_back({process, process < 0 ? std::optional(_separationInk(separation, 1.0)) : std::nullopt});
+        return result;
     }
-    double out[gfxColorMaxComps] = {};
-    piece->transform(&t, out);
-    for (int i = 0; i < n; ++i) {
-        result->c[i] = dblToCol(out[i]);
-    }
-    return true;
-}
-
-#define INT_EPSILON 8
-bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *state, GfxShading *shading,
-                                   _POPPLER_CONST Function *func) {
-    auto type = func->getType();
-    auto space = shading->getColorSpace();
-    auto intent = _getIntent(state);
-    if (type == _POPPLER_FUNCTION_TYPE_SAMPLED || type == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) {
-        GfxColor stop1, stop2;
-        if (!svgGetShadingColor(shading, 0.0, &stop1) || !svgGetShadingColor(shading, 1.0, &stop2)) {
-            return false;
-        } else {
-            _addStopToGradient(gradient, 0.0, stop1, space, intent, 1.0);
-            _addStopToGradient(gradient, 1.0, stop2, space, intent, 1.0);
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+    if (space->getMode() == csDeviceN) {
+        auto *mixed = static_cast<GfxDeviceNColorSpace *>(space);
+        // The spot inks' own Separations, from the space's /Colorants: their definitions as the
+        // file has them, Lab ones too. Splash asks for them so.
+        std::vector<std::unique_ptr<GfxSeparationColorSpace>> own;
+        // Mapping changes the space's plate indices. Don't change the parser's copy.
+        auto mapped = mixed->copy();
+        mapped->createMapping(&own, gfxColorMaxComps);
+        for (int i = 0; i < mixed->getNComps(); ++i) {
+            auto const &name = mixed->getColorantName(i);
+            if (auto const process = plate(name); process >= 0) {
+                result.push_back({process, {}});
+                continue;
+            }
+            auto const ink = std::find_if(own.begin(), own.end(), [&](auto const &s) {
+                return s && s->getName() && s->getName()->toStr() == name;
+            });
+            // Without /Colorants a mapping can supply the whole DeviceN transform.
+            // It cannot be evaluated with a single tint.
+            if (ink == own.end() || name.empty() || name == "None" || name == "All" ||
+                !(*ink)->getFunc() || (*ink)->getFunc()->getInputSize() != 1 ||
+                (*ink)->getFunc()->getOutputSize() != (*ink)->getAlt()->getNComps()) {
+                return {};
+            }
+            result.push_back({-1, _separationInk(ink->get(), 1.0)});
         }
-    } else if (type == _POPPLER_FUNCTION_TYPE_STITCHING) {
-        auto stitchingFunc = static_cast<_POPPLER_CONST StitchingFunction*>(func);
-        const double *bounds = stitchingFunc->getBounds();
-        const double *encode = stitchingFunc->getEncode();
-        int num_funcs = stitchingFunc->getNumFuncs();
-        // Adjust gradient so it's always between 0.0 - 1.0
-        double max_bound = std::max({1.0, bounds[num_funcs]});
+    }
+#endif
+    return result;
+}
 
-        // Add stops from all the stitched functions. PROOF: each piece's own colours at its ends,
-        // not the whole function's at the bounds, where two equal ones (a hard stop, as Illustrator
-        // writes one) both took the colour after it. A piece that starts in another colour than
-        // the one before ended in starts with a stop of its own.
-        auto const comps = space->getNComps();
-        auto at = [&](int i, bool end, GfxColor *c) {
-            if (!svgGetPieceColor(shading, stitchingFunc->getFunc(i), encode[2 * i + (end ? 1 : 0)], c)) {
-                svgGetShadingColor(shading, bounds[i + (end ? 1 : 0)], c);
+bool SvgBuilder::_insideSoftMask() const
+{
+    // The graphics state still has a soft mask while we paint its target. Only
+    // the mask's own contents use DeviceGray as coverage instead of black ink.
+    return !_mask_groups.empty() && std::any_of(_node_stack.begin(), _node_stack.end(), [](auto node) {
+        return g_strcmp0(node->name(), "svg:mask") == 0;
+    });
+}
+
+namespace {
+
+/// PROOF: a stop of a shading: its colour, and where it is half way to the next one.
+struct ShadingStop
+{
+    double offset;
+    GfxColor color;
+    double midpoint = .5;
+};
+
+struct ShadingRange
+{
+    double lo = std::numeric_limits<double>::lowest();
+    double hi = std::numeric_limits<double>::max();
+
+    double clip(double value) const { return std::clamp(value, lo, hi); }
+};
+
+/// Reads a shading's function as stops. Each piece of a stitching function gives its own colours at
+/// its ends, not the whole function's at the bounds, where two equal ones (a hard stop, as
+/// Illustrator writes one) would both take the colour after it.
+class ShadingStops
+{
+    using Values = std::array<double, gfxColorMaxComps>;
+    using Ranges = std::array<ShadingRange, gfxColorMaxComps>;
+
+public:
+    explicit ShadingStops(int comps)
+        : _comps(comps)
+    {}
+
+    /// While the shading goes from offset `o0` to `o1`, the function's input goes from `x0` to `x1`.
+    bool read(_POPPLER_CONST Function *func, double x0, double x1, double o0, double o1, int depth = 0, Ranges range = {})
+    {
+        if (!func || depth > 8 || func->getInputSize() != 1 || func->getOutputSize() != _comps ||
+            _comps <= 0 || _comps > gfxColorMaxComps || !std::isfinite(x0) || !std::isfinite(x1) ||
+            !std::isfinite(o0) || !std::isfinite(o1) || !(o1 > o0) || ++_pieces > LIMIT) {
+            return false;
+        }
+        double const lo = func->getDomainMin(0), hi = func->getDomainMax(0);
+        if (!std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) return false;
+        // Each function clips its own output before any enclosing stitching
+        // function clips it again. Keep that order even for disjoint ranges.
+        if (func->getHasRange()) {
+            for (int i = 0; i < _comps; ++i) {
+                double const low = func->getRangeMin(i), high = func->getRangeMax(i);
+                if (!std::isfinite(low) || !std::isfinite(high) || high < low) return false;
+                range[i] = {range[i].clip(low), range[i].clip(high)};
             }
+        }
+        auto const evaluate = [&](double x) {
+            Values values{};
+            func->transform(&x, values.data());
+            for (int i = 0; i < _comps; ++i) values[i] = range[i].clip(values[i]);
+            return values;
         };
-        GfxColor prev_color, color;
-        at(0, false, &prev_color);
-        _addStopToGradient(gradient, bounds[0], prev_color, space, intent, 1.0);
-        for ( int i = 0 ; i < num_funcs ; i++ ) {
-            GfxColor start;
-            at(i, false, &start);
-            if (i > 0 && !std::equal(start.c, start.c + comps, prev_color.c)) {
-                _addStopToGradient(gradient, bounds[i] / max_bound, start, space, intent, 1.0);
+        auto const offset = [=](double x) {
+            return x == x0 ? o0 : x == x1 ? o1 : std::lerp(o0, o1, (x - x0) / (x1 - x0));
+        };
+        // A constant Encode can select a single point *inside a stitching function*.
+        // A clipped input also holds that endpoint colour for the whole clipped part.
+        auto const constant = [&](double x, double a, double b) {
+            auto const value = evaluate(x);
+            return add(a, value.data(), .5) && add(b, value.data(), .5);
+        };
+        double const from = std::clamp(x0, lo, hi), to = std::clamp(x1, lo, hi);
+        if (from == to) return constant(from, o0, o1);
+        if (from != x0 || to != x1) {
+            double const left = from == x0 ? o0 : offset(from);
+            double const right = to == x1 ? o1 : offset(to);
+            return (from == x0 || constant(from, o0, left)) &&
+                   read(func, from, to, left, right, depth, range) &&
+                   (to == x1 || constant(to, right, o1));
+        }
+        auto const type = func->getType();
+        if (type == _POPPLER_FUNCTION_TYPE_STITCHING) {
+            auto const *stitched = static_cast<_POPPLER_CONST StitchingFunction *>(func);
+            auto const *bounds = stitched->getBounds();
+            auto const *encode = stitched->getEncode();
+            int const count = stitched->getNumFuncs();
+            if (count <= 0 || count > _remaining) return false;
+            _remaining -= count;
+            bool const back = x1 < x0;
+            double const low = std::min(x0, x1), high = std::max(x0, x1);
+            bool covered = false;
+            for (int n = 0; n < count; ++n) {
+                int const i = back ? count - 1 - n : n;
+                if (!(bounds[i] <= bounds[i + 1])) return false;
+                double from = std::max(bounds[i], low), to = std::min(bounds[i + 1], high);
+                if (!(to > from)) {
+                    continue; // Outside what is shown, or no wider than a point.
+                }
+                if (back) std::swap(from, to);
+                auto const encoded = [&](double x) {
+                    if (x == bounds[i]) return encode[2 * i];
+                    if (x == bounds[i + 1]) return encode[2 * i + 1];
+                    return encode[2 * i] + (x - bounds[i]) * (encode[2 * i + 1] - encode[2 * i]) / (bounds[i + 1] - bounds[i]);
+                };
+                if (!read(stitched->getFunc(i), encoded(from), encoded(to), offset(from), offset(to), depth + 1, range)) {
+                    return false;
+                }
+                covered = true;
             }
-            prev_color = start;
-            at(i, true, &color);
-            // Add stops
-            if (stitchingFunc->getFunc(i)->getType() == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) {
-                double expE = (static_cast<_POPPLER_CONST ExponentialFunction*>(stitchingFunc->getFunc(i)))->getE();
-                if (expE > 1.0) {
-                    expE = (bounds[i + 1] - bounds[i])/expE;    // approximate exponential as a single straight line at x=1
-                    if (encode[2*i] == 0) {    // normal sequence
-                        auto offset = (bounds[i + 1] - expE) / max_bound;
-                        _addStopToGradient(gradient, offset, prev_color, space, intent, 1.0);
-                    } else {                   // reflected sequence
-                        auto offset = (bounds[i] + expE) / max_bound;
-                        _addStopToGradient(gradient, offset, color, space, intent, 1.0);
+            return covered;
+        }
+        // Follow an unrepresentable power or a clipped interval with extra stops. A range
+        // can clip both ends symmetrically, leaving the midpoint exactly on the
+        // chord. Test the quarters as well, including between sampled knots.
+        auto const follow = [&](auto const &self, double l, Values const &a, double r, Values const &b, int level) -> bool {
+            if (level < 20) {
+                double const mid = std::lerp(l, r, .5);
+                auto const m = evaluate(mid);
+                auto const bent = [&](Values const &values, double t) {
+                    for (int i = 0; i < _comps; ++i) {
+                        if (std::abs(values[i] - std::lerp(a[i], b[i], t)) > .001) return true;
                     }
+                    return false;
+                };
+                if (mid != l && mid != r && (bent(m, .5) || bent(evaluate(std::lerp(l, r, .25)), .25) ||
+                                              bent(evaluate(std::lerp(l, r, .75)), .75))) {
+                    return self(self, l, a, mid, m, level + 1) && self(self, mid, m, r, b, level + 1);
                 }
             }
-            _addStopToGradient(gradient, bounds[i + 1] / max_bound, color, space, intent, 1.0);
-            prev_color = color;
+            return add(offset(r), b.data(), .5);
+        };
+        if (type == _POPPLER_FUNCTION_TYPE_SAMPLED) {
+            // Type 0 can have a one-sample peak between two points of any fixed grid.
+            // Visit each sample boundary in traversal order, including a reversed Encode.
+            auto const *sampled = static_cast<_POPPLER_CONST SampledFunction *>(func);
+            auto const a = sampled->getEncodeMin(0), b = sampled->getEncodeMax(0);
+            int const size = sampled->getSampleSize(0);
+            if (size <= 0 || size > _remaining || !std::isfinite(a) || !std::isfinite(b)) return false;
+            _remaining -= size;
+            if (a == b || size == 1) return constant(x0, o0, o1);
+            bool clipped = false;
+            for (int i = 0; i < _comps; ++i) {
+                for (auto v : {sampled->getDecodeMin(i), sampled->getDecodeMax(i)}) {
+                    if (range[i].clip(v) != v) clipped = true;
+                }
+            }
+            double prev = x0;
+            auto value = evaluate(x0);
+            if (!add(o0, value.data(), .5)) return false;
+            auto const sample = [&](double x) {
+                auto const next = evaluate(x);
+                bool const ok = clipped ? follow(follow, prev, value, x, next, 0) : add(offset(x), next.data(), .5);
+                prev = x;
+                value = next;
+                return ok;
+            };
+            for (int n = 0; n < size; ++n) {
+                int const i = (x1 < x0) == (b < a) ? n : size - 1 - n;
+                double const x = lo + (hi - lo) * ((i - a) / (b - a));
+                if (x > std::min(x0, x1) && x < std::max(x0, x1) && !sample(x)) return false;
+            }
+            return sample(x1);
         }
-    } else { // Unsupported function type
+        double midpoint = .5;
+        bool straight = false;
+        if (type == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) {
+            // Illustrator writes a midpoint below half with the ends exchanged
+            // and Encode [1 0]. The forward and reversed exponents are both >= 1.
+            auto const *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
+            double const power = curve->getE();
+            straight = power == 1;
+            if (power > 1 && ((x0 == 0 && x1 == 1) || (x0 == 1 && x1 == 0))) {
+                midpoint = std::pow(.5, 1 / power);
+                if (x0 == 1) midpoint = 1 - midpoint;
+                // The PDF writer gives N six decimal places, including at 13% and 87%.
+                auto const limited = std::clamp(midpoint, PerceptualGradient::MIDPOINT_MIN, PerceptualGradient::MIDPOINT_MAX);
+                straight = std::abs(limited - midpoint) <= 1e-6;
+                midpoint = limited;
+            }
+            if (straight) {
+                for (int i = 0; i < _comps; ++i) {
+                    auto const clipped = [&](double x) {
+                        double const v = curve->getC0()[i] + std::pow(x, power) * (curve->getC1()[i] - curve->getC0()[i]);
+                        return range[i].clip(v) != v;
+                    };
+                    if (clipped(x0) || clipped(x1)) straight = false;
+                }
+            }
+            if (!straight) {
+                // A fractional exponent bends more sharply near zero than the
+                // editable midpoint model can represent, even with reversed ends.
+                auto const left = evaluate(x0);
+                return add(o0, left.data(), .5) && follow(follow, x0, left, x1, evaluate(x1), 0);
+            }
+        }
+        constexpr int STEPS = 64;
+        std::vector<Values> colors(straight ? 2 : STEPS + 1);
+        int const last = colors.size() - 1;
+        for (int k = 0; k <= last; ++k) {
+            colors[k] = evaluate(std::lerp(x0, x1, double(k) / last));
+        }
+        std::vector<bool> kept(colors.size());
+        kept[0] = kept[last] = true;
+        keep_bends(colors, kept, 0, last);
+        for (int k = 0; k <= last; ++k) {
+            if (kept[k] && !add(o0 + (o1 - o0) * k / last, colors[k].data(), straight && k == 0 ? midpoint : .5)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::vector<ShadingStop> stops;
+
+private:
+    /// Keep the colour furthest from a straight line between two others, while it is far enough to see.
+    void keep_bends(std::vector<Values> const &colors, std::vector<bool> &kept, int from, int to) const
+    {
+        double most = .004;
+        int at = -1;
+        for (int k = from + 1; k < to; ++k) {
+            double const t = double(k - from) / (to - from);
+            for (int c = 0; c < _comps; ++c) {
+                double const off = std::abs(colors[k][c] - (colors[from][c] + (colors[to][c] - colors[from][c]) * t));
+                if (off > most) {
+                    most = off;
+                    at = k;
+                }
+            }
+        }
+        if (at < 0) {
+            return;
+        }
+        kept[at] = true;
+        keep_bends(colors, kept, from, at);
+        keep_bends(colors, kept, at, to);
+    }
+
+    bool add(double offset, double const *values, double midpoint)
+    {
+        if (!std::isfinite(offset)) return false;
+        GfxColor color{};
+        for (int c = 0; c < _comps; ++c) {
+            if (!std::isfinite(values[c]) || std::abs(values[c]) >= 32768) return false;
+            color.c[c] = dblToCol(values[c]);
+        }
+        // A piece that starts in the colour the one before ended in goes on from its stop.
+        if (!stops.empty() && std::abs(stops.back().offset - offset) < 1e-9 &&
+            std::equal(color.c, color.c + _comps, stops.back().color.c)) {
+            stops.back().midpoint = midpoint;
+            return true;
+        }
+        if (stops.size() >= LIMIT) return false;
+        stops.push_back({offset, color, midpoint});
+        return true;
+    }
+
+    static constexpr int LIMIT = 65536;
+    int _remaining = LIMIT; // Count even skipped knots in clipped or nested functions.
+    int _pieces = 0;
+    int const _comps;
+};
+
+// The PDF writer repeats the very same ramp in alternating directions. Compare
+// the functions themselves: matching endpoints need not give matching interiors.
+bool same_ramp(_POPPLER_CONST Function *a, _POPPLER_CONST Function *b, int depth = 0)
+{
+    if (!a || !b || depth > 8 || a->getType() != b->getType() || a->getHasRange() || b->getHasRange() ||
+        a->getInputSize() != 1 || b->getInputSize() != 1 || a->getOutputSize() != b->getOutputSize() ||
+        a->getDomainMin(0) != 0 || b->getDomainMin(0) != 0 || a->getDomainMax(0) != 1 || b->getDomainMax(0) != 1) {
+        return false;
+    }
+    if (a->getType() == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) {
+        auto const *x = static_cast<_POPPLER_CONST ExponentialFunction *>(a);
+        auto const *y = static_cast<_POPPLER_CONST ExponentialFunction *>(b);
+        int const n = x->getOutputSize();
+        return x->getE() == y->getE() && std::equal(x->getC0(), x->getC0() + n, y->getC0()) &&
+               std::equal(x->getC1(), x->getC1() + n, y->getC1());
+    }
+    if (a->getType() != _POPPLER_FUNCTION_TYPE_STITCHING) return false;
+    auto const *x = static_cast<_POPPLER_CONST StitchingFunction *>(a);
+    auto const *y = static_cast<_POPPLER_CONST StitchingFunction *>(b);
+    int const n = x->getNumFuncs();
+    if (n != y->getNumFuncs() || !std::equal(x->getBounds(), x->getBounds() + n + 1, y->getBounds()) ||
+        !std::equal(x->getEncode(), x->getEncode() + 2 * n, y->getEncode())) return false;
+    for (int i = 0; i < n; ++i) {
+        if (!same_ramp(x->getFunc(i), y->getFunc(i), depth + 1)) return false;
+    }
+    return true;
+}
+
+// In a reflected DeviceN shading, sampling the return trip would give stops
+// containing both process and spot colour. Restore the original interval and
+// reflect it instead. Only do so where the finite PDF repeats cover the paint:
+// outside them the PDF can extend with a flat colour and SVG would keep repeating.
+bool restore_reflection(Inkscape::XML::Node *gradient, GfxShading *shading, GfxState *state,
+                        Geom::Affine const &matrix, bool stroke, _POPPLER_CONST Function *func, double start, double end)
+{
+    if (shading->getColorSpace()->getMode() != csDeviceN || func->getType() != _POPPLER_FUNCTION_TYPE_STITCHING ||
+        func->getHasRange() || matrix.isSingular() || std::floor(start) != start || std::abs(start) > 1e6) return false;
+    auto const *repeat = static_cast<_POPPLER_CONST StitchingFunction *>(func);
+    int const count = repeat->getNumFuncs();
+    if (count < 2 || count > 1000 || end - start != count || repeat->getBounds()[count] != end) return false;
+    for (int i = 0; i < count; ++i) {
+        bool const odd = (int(start) + i) % 2 != 0;
+        if (repeat->getBounds()[i] != start + i || repeat->getEncode()[2 * i] != int(odd) ||
+            repeat->getEncode()[2 * i + 1] != int(!odd) ||
+            !same_ramp(repeat->getFunc(0), repeat->getFunc(i))) return false;
+    }
+    double x0, y0, x1, y1, r0 = 0, r1 = 0;
+    bool const radial = shading->getType() == 3;
+    if (radial) {
+        static_cast<GfxRadialShading *>(shading)->getCoords(&x0, &y0, &r0, &x1, &y1, &r1);
+        if (start != 0 || r0 != 0 || !(std::hypot(x1 - x0, y1 - y0) < r1)) return false;
+    } else {
+        static_cast<GfxAxialShading *>(shading)->getCoords(&x0, &y0, &x1, &y1);
+        if (x0 == x1 && y0 == y1) return false;
+    }
+    auto const inverse = matrix.inverse();
+    double const dx = x1 - x0, dy = y1 - y0;
+    auto const inside = [&](Geom::Point p) {
+        p *= inverse;
+        if (radial) return std::hypot(p[0] - x1, p[1] - y1) <= r1;
+        double const t = ((p[0] - x0) * dx + (p[1] - y0) * dy) / (dx * dx + dy * dy);
+        return t >= -1e-9 && t <= 1 + 1e-9;
+    };
+    auto const path = state->getPath();
+    if (!path || !path->getNumSubpaths()) return false;
+    double const reach = stroke ? state->getLineWidth() * .5 *
+        (state->getLineJoin() == 0 ? std::max(1.5, state->getMiterLimit()) : 1.5) : 0;
+    for (int i = 0; i < path->getNumSubpaths(); ++i) {
+        auto const *sub = path->getSubpath(i);
+        for (int j = 0; j < sub->getNumPoints(); ++j) {
+            for (double x : {-reach, reach}) {
+                for (double y : {-reach, reach}) {
+                    if (!inside({sub->getX(j) + x, sub->getY(j) + y})) return false;
+                }
+            }
+        }
+    }
+    gradient->setAttribute("spreadMethod", "reflect");
+    if (radial) {
+        gradient->setAttributeSvgDouble("cx", x0 + dx / count);
+        gradient->setAttributeSvgDouble("cy", y0 + dy / count);
+        gradient->setAttributeSvgDouble("r", r1 / count);
+    } else {
+        gradient->setAttributeSvgDouble("x1", x0 - start * dx / count);
+        gradient->setAttributeSvgDouble("y1", y0 - start * dy / count);
+        gradient->setAttributeSvgDouble("x2", x0 + (1 - start) * dx / count);
+        gradient->setAttributeSvgDouble("y2", y0 + (1 - start) * dy / count);
+    }
+    return true;
+}
+
+} // namespace
+
+bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *state, GfxShading *shading,
+                                   _POPPLER_CONST Function *func, Geom::Affine const &matrix, bool stroke)
+{
+    auto space = shading->getColorSpace();
+    auto intent = _getIntent(state);
+    double start = 0, end = 1;
+    if (shading->getType() == 2) {
+        start = static_cast<GfxAxialShading *>(shading)->getDomain0();
+        end = static_cast<GfxAxialShading *>(shading)->getDomain1();
+    } else if (shading->getType() == 3) {
+        start = static_cast<GfxRadialShading *>(shading)->getDomain0();
+        end = static_cast<GfxRadialShading *>(shading)->getDomain1();
+    }
+    if (func && restore_reflection(gradient, shading, state, matrix, stroke, func, start, end)) {
+        func = static_cast<_POPPLER_CONST StitchingFunction *>(func)->getFunc(0);
+        start = 0;
+        end = 1;
+    }
+    ShadingStops ramp(space->getNComps());
+    if (!ramp.read(func, start, end, 0, 1)) {
         return false;
     }
 
+    // PROOF: a stop in one spot ink, or in process colour alone, keeps its plates. When one mixes
+    // them, all are converted, or the ink would end where the mixture starts.
+    struct Plates
+    {
+        SpotInk::Ink const *ink = nullptr;
+        double tint = 0;
+        std::array<double, 4> process{};
+    };
+    std::vector<Plates> plates;
+    auto const colorants = _colorants(space);
+    bool const only_inks = std::all_of(colorants.begin(), colorants.end(), [](auto const &c) { return c.ink.has_value(); });
+    for (auto const &stop : ramp.stops) {
+        if (colorants.empty()) {
+            break;
+        }
+        Plates mix;
+        int inks = 0;
+        bool process = false;
+        for (std::size_t i = 0; i < colorants.size(); ++i) {
+            // GfxColor is 16-bit fixed point: 30% arrives as 0.29998779. Keep four decimals.
+            auto const amount = std::round(std::clamp(colToDbl(stop.color.c[i]), 0.0, 1.0) * 1e4) / 1e4;
+            if (amount <= 0) continue;
+            if (colorants[i].ink) {
+                ++inks;
+                mix.ink = &*colorants[i].ink;
+                mix.tint = amount;
+            } else {
+                process = true;
+                mix.process[colorants[i].plate] = amount;
+            }
+        }
+        if (inks > 1 || (inks && process)) {
+            plates.clear();
+            break;
+        }
+        if (!inks && !process && only_inks) {
+            mix.ink = &*colorants.front().ink; // Bare paper: none of the ink.
+        }
+        plates.push_back(mix);
+    }
+
+    bool const coverage = space->getMode() == csDeviceGray && _insideSoftMask();
+    for (std::size_t i = 0; i < ramp.stops.size(); ++i) {
+        auto &stop = ramp.stops[i];
+        auto *node = _xml_doc->createElement("svg:stop");
+        std::string color;
+        double opacity = 1.0;
+        if (i < plates.size()) {
+            // Only convert a DeviceN colour to its fallback if plate recovery actually failed.
+            auto const &own = plates[i];
+            if (own.ink) {
+                SpotInk::write(node, {own.ink->name, own.ink->alternate, own.tint});
+                color = SpotInk::display_color(own.ink->alternate, own.tint).toString(false);
+            } else {
+                color = _processColor(own.process, intent);
+            }
+        } else if (coverage) {
+            color = "#ffffff";
+            opacity = std::clamp(colToDbl(stop.color.c[0]), 0.0, 1.0);
+        } else {
+            color = convertGfxColor(stop.color, space, intent);
+        }
+        Inkscape::CSSOStringStream os_opacity;
+        os_opacity << opacity;
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, "stop-opacity", os_opacity.str().c_str());
+        sp_repr_css_set_property_string(css, "stop-color", color);
+        sp_repr_css_change(node, css, "style");
+        sp_repr_css_attr_unref(css);
+        node->setAttributeCssDouble("offset", stop.offset);
+        if (stop.midpoint != .5) {
+            node->setAttributeCssDouble("proof:gradient-midpoint", stop.midpoint);
+        }
+        gradient->appendChild(node);
+        Inkscape::GC::release(node);
+    }
     return true;
 }
 
@@ -2244,11 +2654,41 @@ void png_write_vector(png_structp png_ptr, png_bytep data, png_size_t length)
     }
 }
 
-/// PROOF: how many channels a picture's own samples have when they are inks (4) or grey (1).
-static int own_channels(GfxImageColorMap *map)
+/// PROOF: the space of a picture's samples, or of the palette they choose from.
+static GfxColorSpace *picture_space(GfxImageColorMap *map)
 {
     auto *space = map->getColorSpace();
-    if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
+    return space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space)->getBase() : space;
+}
+
+/// The one ink a picture is printed in, or nothing.
+static GfxSeparationColorSpace *picture_ink(GfxImageColorMap *map)
+{
+    auto *space = picture_space(map);
+    auto *ink = space->getMode() == csSeparation ? static_cast<GfxSeparationColorSpace *>(space) : nullptr;
+    return ink && !ink->isNonMarking() ? ink : nullptr;
+}
+
+/// Which of cyan, magenta, yellow and black that ink is, or -1 for a spot ink.
+static int process_plate(GfxSeparationColorSpace *ink)
+{
+    auto const name = ink->getName() ? ink->getName()->toStr() : std::string();
+    std::string_view const names[] = {"Cyan", "Magenta", "Yellow", "Black"};
+    for (int i = 0; i < 4; ++i) {
+        if (name == names[i]) return i;
+    }
+    return -1;
+}
+
+/// How many channels a picture's own samples have when they are inks (4) or grey (1). A picture
+/// in one ink is a grey one, which is what prints when that ink is black.
+static int own_channels(GfxImageColorMap *map)
+{
+    if (auto *ink = picture_ink(map)) {
+        auto const plate = process_plate(ink);
+        return plate >= 0 && plate < 3 ? 4 : 1;
+    }
+    auto *space = picture_space(map);
     switch (space->getMode()) {
         case csDeviceCMYK:
             return 4;
@@ -2268,16 +2708,29 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
     auto *space = map->getColorSpace();
     auto *indexed = space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space) : nullptr;
     int const step = map->getNumPixelComps();
+    auto *ink = picture_ink(map);
+    int const plate = ink ? process_plate(ink) : -1;
+    auto add = [&](unsigned char const *samples) {
+        if (!ink) {
+            out.append(reinterpret_cast<char const *>(samples), channels);
+        } else if (channels == 1) {
+            out.push_back(char(255 - samples[0]));
+        } else {
+            for (int c = 0; c < channels; ++c) out.push_back(char(c == plate ? samples[0] : 0));
+        }
+    };
     for (int x = 0; x < width; ++x, row += step) {
         GfxColor color;
         map->getColor(row, &color);
         if (indexed) {
             // Every space with these channels runs from 0 to 1, so a palette byte is the sample.
             auto const entry = std::clamp(int(std::lround(colToDbl(color.c[0]))), 0, indexed->getIndexHigh());
-            out.append(reinterpret_cast<char const *>(indexed->getLookup()) + entry * channels, channels);
+            add(reinterpret_cast<unsigned char const *>(indexed->getLookup()) + entry * (ink ? 1 : channels));
             continue;
         }
-        for (int c = 0; c < channels; ++c) out.push_back(char(colToByte(color.c[c])));
+        unsigned char samples[4] = {};
+        for (int c = 0; c < (ink ? 1 : channels); ++c) samples[c] = colToByte(color.c[c]);
+        add(samples);
     }
 }
 
@@ -2300,6 +2753,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 
     // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
+    // So does the ink of a picture printed in one.
     std::string own, own_alpha;
     int const key_shift = color_map && color_map->getBits() > 8 ? color_map->getBits() - 8 : 0;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
@@ -2523,11 +2977,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         g_free(base64String);
         image_node->setAttributeOrRemoveIfEmpty("xlink:href", png_data);
         if (auto tiff = channels ? samples_tiff(width, height, own, channels, own_alpha) : std::nullopt) {
-            base64String = g_base64_encode(reinterpret_cast<guchar const *>(tiff->data()), tiff->size());
-            image_node->setAttribute("proof:samples", std::string("data:image/tiff;base64,") + base64String);
-            g_free(base64String);
-            image_node->setAttribute("proof:samples-for", RetainedSamples::fingerprint(
-                {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()}));
+            auto *space = picture_ink(color_map);
+            auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, 1.0)) : std::nullopt;
+            RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
+                                  ink ? &*ink : nullptr);
+            // The ink is in the Swatches panel, as those of the shapes are.
+            if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink);
         }
     } else {
         fclose(fp);
@@ -2682,9 +3137,14 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
 Inkscape::XML::Node *SvgBuilder::_getGradientNode(Inkscape::XML::Node *node, bool is_fill)
 {
     auto css = sp_repr_css_attr(node, "style");
-    if (auto id = try_extract_uri_id(css->attribute(is_fill ? "fill" : "stroke"))) {
+    auto const id = try_extract_uri_id(css->attribute(is_fill ? "fill" : "stroke"));
+    sp_repr_css_attr_unref(css);
+    if (id) {
         if (auto obj = _doc->getObjectById(*id)) {
-            return obj->getRepr();
+            auto const repr = obj->getRepr();
+            if (g_strcmp0(repr->name(), "svg:linearGradient") == 0 || g_strcmp0(repr->name(), "svg:radialGradient") == 0) {
+                return repr;
+            }
         }
     }
     return nullptr;
@@ -2692,7 +3152,7 @@ Inkscape::XML::Node *SvgBuilder::_getGradientNode(Inkscape::XML::Node *node, boo
 
 bool SvgBuilder::_attrEqual(Inkscape::XML::Node *a, Inkscape::XML::Node *b, char const *attr)
 {
-    return (!a->attribute(attr) && !b->attribute(attr)) || std::string(a->attribute(attr)) == b->attribute(attr);
+    return g_strcmp0(a->attribute(attr), b->attribute(attr)) == 0;
 }
 
 /**
@@ -2701,20 +3161,58 @@ bool SvgBuilder::_attrEqual(Inkscape::XML::Node *a, Inkscape::XML::Node *b, char
 void SvgBuilder::applyOptionalMask(Inkscape::XML::Node *mask, Inkscape::XML::Node *target)
 {
     // Merge transparency gradient back into real gradient if possible
-    if (mask->childCount() == 1) {
+    if (mask->childCount() == 1 && g_strcmp0(target->name(), "svg:path") == 0) {
         auto source = mask->firstChild();
         auto source_gr = _getGradientNode(source, true);
         auto target_gr = _getGradientNode(target, true);
         // Both objects have a gradient, try and merge them
         if (source_gr && target_gr && source_gr->childCount() == target_gr->childCount()) {
-            bool same_pos = _attrEqual(source_gr, target_gr, "x1") && _attrEqual(source_gr, target_gr, "x2")
-                         && _attrEqual(source_gr, target_gr, "y1") && _attrEqual(source_gr, target_gr, "y2");
+            // Equal gradient axes say nothing about the area the mask paints.
+            // Dropping a narrower mask would expose the rest of the target.
+            auto source_style = sp_repr_css_attr(source, "style");
+            auto target_style = sp_repr_css_attr(target, "style");
+            bool same_pos = g_strcmp0(source_gr->name(), target_gr->name()) == 0 &&
+                            _attrEqual(source, target, "d") && _attrEqual(source, target, "transform") &&
+                            _attrEqual(source_style, target_style, "fill-rule") && !source->attribute("mask") &&
+                            source->getAttributeDouble("opacity", 1.0) == 1.0 &&
+                            source_style->getAttributeDouble("fill-opacity", 1.0) == 1.0 &&
+                            g_strcmp0(source_style->attribute("stroke"), "none") == 0 &&
+                            g_strcmp0(target_style->attribute("stroke"), "none") == 0;
+            sp_repr_css_attr_unref(source_style);
+            sp_repr_css_attr_unref(target_style);
+            if (same_pos && source->attribute("clip-path") && !_attrEqual(source, target, "clip-path")) {
+                // A PDF form also clips to its BBox. Discard a separate clip
+                // only when that rectangle contains the entire painted path.
+                auto const id = try_extract_uri_id(source->attribute("clip-path"));
+                auto const object = id ? _doc->getObjectById(*id) : nullptr;
+                auto const clip = object ? object->getRepr() : nullptr;
+                auto const path = clip && clip->childCount() == 1 ? clip->firstChild() : nullptr;
+                same_pos = false;
+                if (path && path->attribute("d") && !path->attribute("transform") && source->attribute("d")) {
+                    auto const rect = check_simple_rect(sp_svg_read_pathv(path->attribute("d")));
+                    same_pos = rect && rect->contains(sp_svg_read_pathv(source->attribute("d")).boundsExact());
+                }
+            }
+            for (auto key : {"x1", "x2", "y1", "y2", "cx", "cy", "fx", "fy", "r", "fr",
+                             "gradientTransform", "gradientUnits", "spreadMethod"}) {
+                same_pos = same_pos && _attrEqual(source_gr, target_gr, key);
+            }
 
             bool white_mask = false;
+            auto colour_stop = target_gr->firstChild();
             for (auto source_st = source_gr->firstChild(); source_st != nullptr; source_st = source_st->next()) {
+                // An independent mask can have the same stop count but a different curve.
+                if (!_attrEqual(source_st, colour_stop, "offset") ||
+                    !_attrEqual(source_st, colour_stop, "proof:gradient-midpoint")) {
+                    same_pos = false;
+                    break;
+                }
+                colour_stop = colour_stop->next();
                 auto source_css = sp_repr_css_attr(source_st, "style");
                 white_mask = white_mask or source_css->getAttributeDouble("stop-opacity") != 1.0;
-                if (std::string(source_css->attribute("stop-color")) != "#ffffff") {
+                auto const white = g_strcmp0(source_css->attribute("stop-color"), "#ffffff") == 0;
+                sp_repr_css_attr_unref(source_css);
+                if (!white) {
                     white_mask = false;
                     break;
                 }
@@ -2728,6 +3226,8 @@ void SvgBuilder::applyOptionalMask(Inkscape::XML::Node *mask, Inkscape::XML::Nod
                     auto source_css = sp_repr_css_attr(source_st, "style");
                     sp_repr_css_set_property(target_css, "stop-opacity", source_css->attribute("stop-opacity"));
                     sp_repr_css_change(target_st, target_css, "style");
+                    sp_repr_css_attr_unref(source_css);
+                    sp_repr_css_attr_unref(target_css);
                     target_st = target_st->next();
                 }
                 // Remove mask and gradient xml objects

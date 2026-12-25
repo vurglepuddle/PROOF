@@ -44,8 +44,22 @@ struct Ink
 /// matching the PDF Separation convention of white at tint 0.
 Colors::Color display_color(Colors::Color const &alternate, double tint);
 
-/// Read the ink stored on a swatch element, if it is a PROOF spot swatch.
-std::optional<Ink> read(XML::Node const *swatch);
+/// Read the ink stored on an element, if it is in one: a PROOF spot swatch, a gradient stop or a
+/// picture. A stop given another colour than its ink shows prints that colour: it is in no ink.
+std::optional<Ink> read(XML::Node const *element);
+
+/// Whether a colour is the one the ink shows at its tint, opacity aside.
+bool shows(Ink const &ink, Colors::Color const &color);
+
+/// Whether a gradient stop still names an ink but has been given another colour.
+bool recoloured(XML::Node const *stop);
+
+/// Keep a stop's ink true to the colour it is being given: the ink's own (its opacity may have
+/// changed), or another, which takes the stop out of the ink.
+void follow_colour(XML::Node *stop, Colors::Color const &color);
+
+/// Note the ink on an element: a swatch, a gradient stop, or a picture printed in it.
+void write(XML::Node *node, Ink const &ink);
 
 /// Find a swatch in defs for this ink name, alternate and tint, or create one.
 /// Returns the swatch element's id.
@@ -63,20 +77,25 @@ std::string label_for(std::string const &name, double tint);
 /// clamped to the colour space. Used when a tint swatch's colour is edited.
 Colors::Color alternate_for(Colors::Color const &shown, double tint);
 
-// Editing an ink. An ink is every swatch with the same name and definition: its full-strength
-// swatch and its tint swatches. Each returns the number of swatches changed; callers record undo.
+// Editing an ink. An ink is everything with the same name and definition: its full-strength swatch
+// and its tint swatches, stops of gradients, and pictures. Each returns the number of elements
+// changed; callers record undo.
 
-/// Give the ink a new definition; every swatch of it recomputes its shown colour for its tint.
+/// Give the ink a new definition; everything in it recomputes its shown colour for its tint.
 int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate);
 
-/// Rename the ink on every swatch of it; tint swatches keep their "NN%" label suffix.
+/// Rename the ink wherever it is used; tint swatches keep their "NN%" label suffix.
 int rename(SPDocument *doc, Ink const &ink, std::string const &new_name);
+
+/// Release every member of the ink into process colour. Returns zero without changing the
+/// document if a picture cannot be converted from its original samples.
+int make_process(SPDocument *doc, Ink const &ink);
 
 /// Turn a solid swatch into a full-strength spot ink named `name`, defined by its current colour.
 bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name);
 
-/// Turn a spot swatch back into an ordinary (process) swatch; its shown colour is kept.
-void make_process(XML::Node *swatch);
+/// Clear only this node's ink attributes, e.g. when editing a single gradient stop.
+void make_process(XML::Node *node);
 
 } // namespace Inkscape::SpotInk
 

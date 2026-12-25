@@ -45,6 +45,7 @@ public:
     Inkscape::Colors::Color getColor() const;
     void setColor(Inkscape::Colors::Color const &color);
 
+    /// PROOF: on a stop in a spot ink, another colour than the ink's takes it out of the ink.
     static void setColorRepr(Inkscape::XML::Node *node, Inkscape::Colors::Color const &color);
 
 protected:

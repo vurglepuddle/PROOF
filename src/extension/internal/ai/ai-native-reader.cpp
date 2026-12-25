@@ -657,7 +657,15 @@ private:
     std::optional<Paint> _pending_fill, _pending_stroke;
     bool _raster = false;
     std::string _raster_space;
-    bool _raster_coloured = false; ///< `0 /DeviceGray XC`: a grey picture coloured black.
+    bool _raster_coloured = false;      ///< XC: a grey picture coloured with a paint.
+    bool _raster_amounts = false;       ///< Its samples are amounts of that paint.
+    struct IndexedInk {
+        enum Step { Table, Ramp, Samples, Complete } step = Table;
+        unsigned entries = 0;
+        double width = 0, height = 0;
+    };
+    std::optional<IndexedInk> _indexed; ///< XN with one named colour and an indexed grey ramp.
+    std::optional<Paint> _raster_paint; ///< That paint, when it isn't black.
     std::optional<Placing> _place;
     std::map<std::string, int> _pattern_index;
     /// While a pattern's tile is read: what it holds that isn't.
@@ -695,6 +703,7 @@ std::optional<Document> Reader::run(std::string &error)
             if (_done) break;
             token(*t, t->hidden);
         }
+        if (_indexed) unreadable("unfinished indexed pictures");
         if (_one_layer && _frames.size() == 1 && _frames.back().kind == FrameKind::Layer) end_layer();
         for (auto const &f : _frames) {
             if (f.kind == FrameKind::Layer) fail("it ends inside a layer");
@@ -729,13 +738,36 @@ void Reader::comment(std::string_view c, bool hidden, std::string_view data)
     auto const m = marker(c);
     // An image or a placed file is written with its markers wherever it is, on %_ lines too.
     if (m == "BeginRaster") {
+        if (_indexed) unreadable("unfinished indexed pictures");
         _raster = true;
         _raster_space.clear();
-        _raster_coloured = false;
+        _raster_coloured = _raster_amounts = false;
+        _indexed.reset();
+        _raster_paint.reset();
         return;
     }
     if (m == "EndRaster") {
+        if (_indexed && _indexed->step != IndexedInk::Complete) unreadable("unfinished indexed pictures");
+        _indexed.reset();
         _raster = false;
+        return;
+    }
+    if (_indexed && _indexed->step == IndexedInk::Ramp) {
+        // Illustrator's single-ink table is written as lines of % followed by hex pairs.
+        // Only the exact descending ramp is equivalent to the samples we already keep.
+        if (c.empty() || c.size() % 2 || c.size() / 2 > 256 - _indexed->entries) {
+            unreadable("indexed picture colour tables");
+            return;
+        }
+        for (std::size_t i = 0; i < c.size(); i += 2) {
+            auto const hi = g_ascii_xdigit_value(c[i]);
+            auto const lo = g_ascii_xdigit_value(c[i + 1]);
+            if (hi < 0 || lo < 0 || static_cast<unsigned>(hi * 16 + lo) != 255 - _indexed->entries) {
+                unreadable("indexed picture colour tables");
+                return;
+            }
+            ++_indexed->entries;
+        }
         return;
     }
     if (m == "BeginPlace") {
@@ -1091,6 +1123,8 @@ void Reader::end_layer()
 
 // ---- operators ---------------------------------------------------------------------------
 
+static std::optional<Named> picture_paint(std::vector<Value> const &vals);
+
 void Reader::op(std::string_view w, bool hidden)
 {
     if (_mesh && w != "[" && w != "]" && w != "X#" && w != "X!") {
@@ -1375,21 +1409,57 @@ void Reader::op(std::string_view w, bool hidden)
         }
     }
     // Images.
-    else if (w == "XN") {
+    else if (w == "XN" && (!_raster || (vals.size() == 1 && vals.front().kind == Value::Kind::Name))) {
+        if (_raster && _raster_coloured) unreadable("conflicting picture colours");
         if (_raster) _raster_space = last_text(vals).value_or("");
-    } else if (w == "XC" && _raster) {
-        // A grey picture coloured with a paint, the paint's numbers and then its space, as
-        // Illustrator 29 saves a grey picture it opened from a version 7 file:
-        // `0 /DeviceGray XC`. In black it prints as the grey picture it is; another paint,
-        // a spot ink in two of the owner's files, isn't drawn yet.
-        bool const black = vals.size() == 2 && vals[0].as_num() == 0.0 && vals[1].kind == Value::Kind::Name &&
-                           vals[1].str == "DeviceGray";
-        if (black) {
+    } else if ((w == "XC" || w == "XN") && _raster) {
+        if (_raster_coloured) unreadable("conflicting picture colours");
+        // One Separation colour space followed by Xn uses the full ink. Its descending
+        // table maps index 0 to full ink and 255 to paper, exactly like grey samples.
+        if (w == "XN") {
+            _indexed.emplace();
+            vals.insert(vals.begin(), Value::number(1));
+        }
+        // A grey picture coloured with a paint. In black, as Illustrator 29 saves a grey picture it
+        // opened from a version 7 file (`0 /DeviceGray XC`), it prints as the grey picture it is.
+        auto const paint = picture_paint(vals);
+        bool const black = paint && paint->name.empty() && paint->color == Color::gray(0);
+        if (paint && (!_indexed || (!paint->name.empty() && paint->name != "All" && paint->name != "None" &&
+                                    paint->kind == Ink::Kind::Spot))) {
             _raster_space = "DeviceGray";
             _raster_coloured = true;
+            if (!black) {
+                _raster_paint.emplace();
+                _raster_paint->color = paint->color;
+                _raster_paint->tint = paint->tint;
+                if (!paint->name.empty()) _raster_paint->ink = ink_index(*paint, false);
+            }
         } else {
             unreadable("pictures coloured with a paint");
         }
+    } else if (w == "Xn" && _raster) {
+        if (!_indexed || _indexed->step != IndexedInk::Table || vals.size() != 3 ||
+            vals[0].as_num() != 4 || vals[1].as_num() != 255 || vals[2].as_num() != 1) {
+            unreadable("indexed picture colour tables");
+        } else {
+            _indexed->step = IndexedInk::Ramp;
+        }
+    } else if (w == "Xh" && _raster) {
+        // `matrix width height kind Xh`: 0 as it is, 2 coloured, 3 coloured with samples that
+        // are amounts of the ink, 0 none, as those of a PDF are. Coloured ones are grey else.
+        auto const n = nums_of(vals);
+        if (_indexed) {
+            if (_indexed->step != IndexedInk::Ramp || _indexed->entries != 256 ||
+                vals.size() != 4 || vals[0].kind != Value::Kind::Arr || nums_of(*vals[0].arr).size() != 6 ||
+                n.size() != 3 || n[2] != 0) {
+                unreadable("indexed picture colour tables");
+            } else {
+                _indexed->step = IndexedInk::Samples;
+                _indexed->width = n[0];
+                _indexed->height = n[1];
+            }
+        }
+        _raster_amounts = n.size() >= 3 && n[2] == 3.0;
     } else if (w == "XI" && _raster) {
         // Counted XI data is one lexer Data token, never this operator. A legacy raster
         // without byte-count brackets would otherwise be skipped as comments, losing the
@@ -1875,6 +1945,53 @@ static std::optional<Color> process_swatch(std::vector<Value> const &vals)
         v[i] = a[i].num;
     }
     return n == 4 ? Color::cmyk(v[0], v[1], v[2], v[3]) : Color::rgb(v[0], v[1], v[2]);
+}
+
+/**
+ * The paint a grey picture is coloured with (XC), as Illustrator 29 writes one: numbers and their
+ * space, `0.8 0.2 0 0 /DeviceCMYK`, or a tint and a named colour, `0.4 [0 1 0.8 0.05 /DeviceCMYK
+ * (name) /Separation]`. A Lab ink has its L, a and b before /Lab. A picture in [Registration] isn't
+ * read: Illustrator prints one on the black plate only.
+ */
+static std::optional<Named> picture_paint(std::vector<Value> const &vals)
+{
+    auto colour = [](Values const &v, std::size_t from, std::size_t n, Value const &space) -> std::optional<Color> {
+        double c[4] = {};
+        bool const lab = space.str == "Lab";
+        if (space.kind != Value::Kind::Name || n > 4) return {};
+        for (std::size_t i = 0; i < n; ++i) {
+            if (v[from + i].kind != Value::Kind::Num || !std::isfinite(v[from + i].num)) return {};
+            c[i] = v[from + i].num;
+            if (!lab && (c[i] < 0 || c[i] > 1)) return {};
+        }
+        if (n == 4 && space.str == "DeviceCMYK") return Color::cmyk(c[0], c[1], c[2], c[3]);
+        if (n == 3 && space.str == "DeviceRGB") return Color::rgb(c[0], c[1], c[2]);
+        if (n == 1 && space.str == "DeviceGray") return Color::gray(c[0]);
+        if (n == 3 && lab && c[0] >= 0 && c[0] <= 100 && std::abs(c[1]) <= 128 && std::abs(c[2]) <= 128) return Color::lab(c[0], c[1], c[2]);
+        return {};
+    };
+    Named out;
+    if (vals.size() == 2 && vals[0].kind == Value::Kind::Num && vals[1].kind == Value::Kind::Arr) {
+        auto const &a = *vals[1].arr;
+        if (a.size() < 4 || !(vals[0].num >= 0 && vals[0].num <= 1)) return {};
+        auto const &kind = a.back();
+        auto const name = a[a.size() - 2].kind == Value::Kind::Str ? a[a.size() - 2].text() : std::nullopt;
+        if (kind.kind != Value::Kind::Name || (kind.str != "Separation" && kind.str != "Process") || !name || name->empty() ||
+            *name == "[Registration]") return {};
+        auto const c = colour(a, 0, a.size() - 3, a[a.size() - 3]);
+        if (!c) return {};
+        out.name = *name;
+        out.kind = kind.str == "Process" ? Ink::Kind::Process : Ink::Kind::Spot;
+        out.color = *c;
+        if (c->model == Color::Model::Cmyk) out.cmyk = {c->v[0], c->v[1], c->v[2], c->v[3]};
+        out.tint = vals[0].num;
+        return out;
+    }
+    if (vals.size() < 2) return {};
+    auto const c = colour(vals, 0, vals.size() - 1, vals.back());
+    if (!c || c->model == Color::Model::Lab) return {};
+    out.color = *c;
+    return out;
 }
 
 /** Mesh layout reference: VectorCraft ai/mesh.rs at 0d0ea352 (MIT, see the header).
@@ -2683,7 +2800,23 @@ void Reader::image(std::string_view data, bool hidden)
         }
     }
     auto const n = nums_of(vals);
-    if (m.size() < 6 || n.size() < 11) return;
+    if (!_indexed && _raster && n.size() > 9 && n[9] == 6) {
+        unreadable("indexed picture colour tables");
+        return;
+    }
+    if (_indexed && (_indexed->step != IndexedInk::Samples || m.size() != 6 || n.size() < 12 ||
+                     n[4] != _indexed->width || n[5] != _indexed->height ||
+                     !(n[4] >= 1 && n[5] >= 1 && n[4] * n[5] <= _limits.max_pixels) ||
+                     n[4] != std::floor(n[4]) || n[5] != std::floor(n[5]) ||
+                     n[6] != 8 || n[7] != 1 || n[8] != 0 || n[9] != 6 ||
+                     (n[10] != 0 && n[10] != 1) || n[11] != 0)) {
+        unreadable("indexed picture colour tables");
+        return;
+    }
+    if (m.size() < 6 || n.size() < 11) {
+        warn("an image with an incomplete header was left out");
+        return;
+    }
     auto const w = static_cast<std::uint64_t>(std::max(0.0, n[4]));
     auto const h = static_cast<std::uint64_t>(std::max(0.0, n[5]));
     double const bits = n[6], kind = n[7], alpha = n[8], binary = n[10];
@@ -2718,6 +2851,7 @@ void Reader::image(std::string_view data, bool hidden)
         warn("an image whose data is cut short was left out");
         return;
     }
+    if (_indexed) _indexed->step = IndexedInk::Complete;
     Image img;
     double const *a = m.data();
     img.matrix = Geom::Affine(a[0], a[1], a[2], a[3], a[4], a[5]);
@@ -2728,6 +2862,10 @@ void Reader::image(std::string_view data, bool hidden)
     img.space = _raster_space;
     img.samples.assign(bytes.substr(0, need));
     if (alpha_len && bytes.size() >= need + alpha_len) img.alpha.assign(bytes.substr(need, alpha_len));
+    if (_raster_coloured) {
+        img.paint = _raster_paint;
+        if (_raster_amounts) for (auto &sample : img.samples) sample = char(~sample);
+    }
     auto node = new_node(Node::Kind::Image, _gs);
     node.transparency = _gs.transparency;
     node.image = static_cast<int>(_doc.images.size());

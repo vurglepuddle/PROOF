@@ -42,7 +42,7 @@ bool rgb_like(Space::Type type) {
 void visit(SPObject *object, std::function<void(SPObject *)> const &fn) {
     if (!object) return;
     // A spot's alternate and tint are its ink definition, not process artwork.
-    if (object->getRepr()->attribute("proof:ink")) return;
+    if (object->getRepr()->attribute("proof:ink") && !is<SPImage>(object)) return;
     fn(object);
     for (auto &child : object->children) visit(&child, fn);
 }

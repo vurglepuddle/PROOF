@@ -2,7 +2,9 @@
 /** @file
  * PROOF spot inks: swatch storage, tint display and palette spot flags.
  */
+#include <algorithm>
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -11,16 +13,24 @@
 #include <vector>
 
 #include <glib.h>
+#include <glibmm/i18n.h>
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
+#include "colors/ink/ink-table.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
+#include "display/retained-samples.h"
+#include "display/tiff-pixels.h"
 #include "doc-per-case-test.h"
+#include "document-undo.h"
 #include "document.h"
+#include "fill-or-stroke.h"
 #include "gradient-chemistry.h"
+#include "object/gradient-rendering.h"
 #include "object/sp-defs.h"
 #include "object/sp-gradient.h"
+#include "object/sp-item.h"
 #include "object/sp-stop.h"
 #include "spot-ink.h"
 #include "ui/dialog/ai-palette.h"
@@ -81,11 +91,36 @@ Color without_opacity(Color color)
     return color;
 }
 
+std::string png_uri(std::string const &bytes)
+{
+    auto *text = g_base64_encode(reinterpret_cast<guchar const *>(bytes.data()), bytes.size());
+    std::string result = "data:image/png;base64," + std::string(text);
+    g_free(text);
+    return result;
+}
+
 class SpotInkTest : public DocPerCaseTest
 {
 protected:
     void SetUp() override { doc = SPDocument::createNewDocFromMem(EMPTY_SVG); }
     std::unique_ptr<SPDocument> doc;
+
+    XML::Node *picture(SpotInk::Ink const &ink, std::string &png, char const *href = "xlink:href")
+    {
+        auto const tiff = samples_tiff(3, 1, "\0\x3f\xff"sv, 1, "\xff\x7f\0"sv);
+        if (!tiff) return nullptr;
+        auto const pixels = read_tiff(*tiff);
+        if (!pixels) return nullptr;
+        png = RetainedSamples::ink_png(*pixels, ink, doc.get());
+        if (png.empty()) return nullptr;
+        auto image = doc->getReprDoc()->createElement("svg:image");
+        image->setAttribute(href, png_uri(png));
+        RetainedSamples::keep(*image, *tiff, png, &ink);
+        doc->getReprRoot()->appendChild(image);
+        GC::release(image);
+        doc->ensureUpToDate();
+        return image;
+    }
 };
 
 } // namespace
@@ -259,6 +294,66 @@ TEST_F(SpotInkTest, RenamingRenamesTheInkAndKeepsTintLabels)
     EXPECT_STREQ(doc->getObjectById(tint_id)->getRepr()->attribute("inkscape:label"), "CutContour 50%");
 }
 
+TEST_F(SpotInkTest, StopsAndPicturesFollowTheirInk)
+{
+    // A gradient from the ink to paper and a picture of three pixels in it: full ink, half, none.
+    SpotInk::Ink const red{"PROOF Red", Color(Type::CMYK, {0, 1, 0.8, 0}), 1.0};
+    auto const id = SpotInk::ensure(doc.get(), red);
+    auto xml = doc->getReprDoc();
+    auto gradient = xml->createElement("svg:linearGradient");
+    auto stop = xml->createElement("svg:stop");
+    gradient->appendChild(stop);
+    doc->getDefs()->getRepr()->appendChild(gradient);
+    SpotInk::write(stop, {red.name, red.alternate, 0.5});
+    auto image = xml->createElement("svg:image");
+    doc->getReprRoot()->appendChild(image);
+    std::string const samples("\0\x80\xff", 3);
+    auto const tiff = samples_tiff(3, 1, samples, 1);
+    ASSERT_TRUE(tiff);
+    auto const pixels = read_tiff(*tiff);
+    ASSERT_TRUE(pixels);
+    auto const png = RetainedSamples::ink_png(*pixels, red, doc.get());
+    ASSERT_FALSE(png.empty());
+    image->setAttribute("xlink:href", png_uri(png));
+    RetainedSamples::keep(*image, *tiff, png, &red);
+    std::string const kept = image->attribute("proof:samples");
+    EXPECT_EQ(RetainedSamples::read(*image, png, 3, 1).state, RetainedSamples::State::Valid);
+
+    auto swatch = cast<SPGradient>(doc->getObjectById(id));
+    sp_rename_swatch(swatch, "PROOF Blue");
+    EXPECT_STREQ(stop->attribute("proof:ink"), "PROOF Blue");
+    EXPECT_STREQ(image->attribute("proof:ink"), "PROOF Blue");
+    EXPECT_FALSE(image->attribute("inkscape:label"));
+
+    Color const blue(Type::CMYK, {1, 0.4, 0, 0});
+    sp_change_swatch_color(swatch, blue);
+    auto const now = SpotInk::read(image);
+    ASSERT_TRUE(now && SpotInk::read(stop));
+    EXPECT_TRUE(now->alternate.isClose(blue, 1e-6));
+    EXPECT_TRUE(SpotInk::read(stop)->alternate.isClose(blue, 1e-6));
+    EXPECT_NEAR(SpotInk::read(stop)->tint, 0.5, 1e-9);
+    EXPECT_NE(std::string(stop->attribute("style")).find("device-cmyk(0.5 0.2 0 0)"), std::string::npos)
+        << stop->attribute("style");
+    // The picture's own amounts stay; the RGB it is shown with is the new ink's, and is known as its own.
+    EXPECT_EQ(image->attribute("proof:samples"), kept);
+    auto const again = RetainedSamples::ink_png(*pixels, *now, doc.get());
+    EXPECT_NE(again, png);
+    EXPECT_EQ(image->attribute("xlink:href"), png_uri(again));
+    EXPECT_EQ(RetainedSamples::read(*image, again, 3, 1).state, RetainedSamples::State::Valid);
+    // A picture put in its place isn't in the ink any more.
+    EXPECT_EQ(RetainedSamples::read(*image, png, 3, 1).state, RetainedSamples::State::Stale);
+    // The colours of a swatch of each tint.
+    auto const shown = RetainedSamples::ink_colours(*now, doc.get());
+    EXPECT_EQ(shown[255], (std::array<std::uint8_t, 3>{255, 255, 255}));
+    EXPECT_GT(shown[0][2], shown[0][0]);
+    // As a version of PROOF that knows no ink reads it: not its picture, so not printed black.
+    image->removeAttribute("proof:ink");
+    EXPECT_EQ(RetainedSamples::read(*image, again, 3, 1).state, RetainedSamples::State::Stale);
+    GC::release(stop);
+    GC::release(gradient);
+    GC::release(image);
+}
+
 TEST_F(SpotInkTest, SpotSwitchTurnsSwatchesIntoInksAndBack)
 {
     auto swatch = sp_document_default_gradient_vector(doc.get(), Color(Type::CMYK, {0, 0, 0, 0.2}), 1, true);
@@ -271,10 +366,271 @@ TEST_F(SpotInkTest, SpotSwitchTurnsSwatchesIntoInksAndBack)
     EXPECT_NEAR(ink->tint, 1.0, 1e-9);
     EXPECT_TRUE(ink->alternate.isClose(Color(Type::CMYK, {0, 0, 0, 0.2}), 1e-6));
 
-    SpotInk::make_process(swatch->getRepr());
+    EXPECT_EQ(SpotInk::make_process(doc.get(), *ink), 1);
     EXPECT_FALSE(SpotInk::read(swatch->getRepr()));
     EXPECT_TRUE(without_opacity(swatch->getFirstStop()->getColor()).isClose(Color(Type::CMYK, {0, 0, 0, 0.2}), 1e-6))
         << swatch->getFirstStop()->getColor().toString();
+}
+
+TEST_F(SpotInkTest, TurningOffATintReleasesTheInkInOneUndoStep)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+          <defs><linearGradient id="ramp">
+            <stop offset="0" style="stop-color:device-cmyk(0 0 0 0.6);stop-opacity:0.4" proof:gradient-midpoint="0.25"/>
+            <stop offset=".5"/>
+            <stop offset="1" stop-color="#ff0000"/>
+          </linearGradient></defs>
+        </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const black{"Charcoal", Color(Type::CMYK, {0, 0, 0, 1})};
+    SpotInk::Ink const half{black.name, black.alternate, .5};
+    auto base = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), black)));
+    auto tint = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), half)));
+    auto ramp = cast<SPGradient>(doc->getObjectById("ramp"));
+    ASSERT_TRUE(base && tint && ramp);
+    auto first = ramp->getFirstStop();
+    auto middle = first->getNextStop();
+    auto last = middle->getNextStop();
+    SpotInk::write(first->getRepr(), {black.name, black.alternate, .6});
+    SpotInk::write(middle->getRepr(), half);
+    SpotInk::write(last->getRepr(), black); // An obsolete label on an already recoloured stop.
+    std::string png;
+    auto image = picture(half, png);
+    ASSERT_TRUE(image);
+    std::string const original = image->attribute("proof:samples");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    ASSERT_TRUE(GradientRendering::ink_ramp(ramp));
+    ASSERT_TRUE(Ink::InkTable::build(*doc)->find(black.name));
+    auto ink = SpotInk::read(tint->getRepr());
+    ASSERT_TRUE(ink);
+    bool refreshed = false;
+    auto connection = base->connectModified([&](SPObject *, unsigned flags) {
+        if (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) refreshed = true;
+    });
+    ASSERT_EQ(SpotInk::make_process(doc.get(), *ink), 6);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Convert spot ink to process colour"), "");
+    auto const check_process = [&] {
+        doc->ensureUpToDate();
+        EXPECT_TRUE(refreshed);
+        EXPECT_FALSE(Ink::InkTable::build(*doc)->find(black.name));
+        EXPECT_FALSE(GradientRendering::ink_ramp(ramp));
+        EXPECT_TRUE(base->isSolid() && tint->isSolid());
+        EXPECT_NEAR(tint->getFirstStop()->getColor()[3], .5, 1e-6);
+        EXPECT_NEAR(first->getColor()[3], .6, 1e-6);
+        EXPECT_NEAR(first->getColor().getOpacity(), .4, 1e-6);
+        EXPECT_STREQ(first->getRepr()->attribute("proof:gradient-midpoint"), "0.25");
+        EXPECT_NEAR(middle->getColor()[3], .5, 1e-6);
+        EXPECT_STREQ(last->getRepr()->attribute("stop-color"), "#ff0000");
+        EXPECT_FALSE(last->getRepr()->attribute("proof:ink"));
+        EXPECT_EQ(image->attribute("xlink:href"), png_uri(png));
+        auto const kept = RetainedSamples::read(*image, png, 3, 1);
+        ASSERT_EQ(kept.state, RetainedSamples::State::Valid);
+        EXPECT_FALSE(kept.ink);
+        EXPECT_EQ(kept.pixels->model, RasterPixels::Model::CMYK);
+        EXPECT_EQ(kept.pixels->colour, (std::vector<std::uint8_t>{0,0,0,128, 0,0,0,96, 0,0,0,0}));
+        EXPECT_EQ(kept.pixels->alpha, (std::vector<std::uint8_t>{255, 127, 0}));
+    };
+    check_process();
+    refreshed = false;
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(refreshed);
+    EXPECT_TRUE(SpotInk::read(base->getRepr()) && SpotInk::read(tint->getRepr()));
+    EXPECT_TRUE(GradientRendering::ink_ramp(ramp));
+    EXPECT_TRUE(SpotInk::recoloured(last->getRepr()));
+    EXPECT_EQ(image->attribute("proof:samples"), original);
+    auto const restored = RetainedSamples::read(*image, png, 3, 1);
+    ASSERT_EQ(restored.state, RetainedSamples::State::Valid);
+    ASSERT_TRUE(restored.ink);
+    EXPECT_EQ(restored.ink->tint, .5);
+    refreshed = false;
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check_process();
+    connection.disconnect();
+    auto saved = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_EQ(saved.find("proof:ink"), std::string::npos);
+    auto reopened = SPDocument::createNewDocFromMem(saved);
+    ASSERT_TRUE(reopened);
+    auto obj = reopened->getObjectById(image->attribute("id"));
+    ASSERT_TRUE(obj);
+    EXPECT_EQ(RetainedSamples::read(*obj->getRepr(), png, 3, 1).state, RetainedSamples::State::Valid);
+}
+
+TEST_F(SpotInkTest, SwitchingOnAgainTakesOnlyThisSwatchAndKeepsItsOpacity)
+{
+    // Read presentation attributes as on opening a file. Live stop edits use style instead.
+    doc = SPDocument::createNewDocFromMem(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:proof="urn:x-proof:document:1" width="100" height="100">
+          <defs><linearGradient id="half" inkscape:swatch="solid" proof:ink="Leaf"
+              proof:ink-alternate="device-cmyk(1 0 1 0)" proof:ink-tint="0.5">
+            <stop offset="0" stop-color="device-cmyk(0.5 0 0.5 0)" stop-opacity="0.375"/>
+          </linearGradient></defs>
+        </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const ink{"Leaf", Color(Type::CMYK, {1, 0, 1, 0})};
+    auto const id = SpotInk::ensure(doc.get(), ink);
+    auto tint = cast<SPGradient>(doc->getObjectById("half"));
+    ASSERT_TRUE(tint);
+    auto stop = tint->getFirstStop();
+    ASSERT_TRUE(stop);
+    ASSERT_NEAR(stop->getColor().getOpacity(), .375, 1e-6);
+    ASSERT_NEAR(stop->getColor()[0], .5, 1e-6);
+    ASSERT_EQ(SpotInk::make_process(doc.get(), ink), 2);
+    ASSERT_TRUE(SpotInk::make_spot(doc.get(), tint->getRepr(), "New leaf"));
+    auto const made = SpotInk::read(tint->getRepr());
+    ASSERT_TRUE(made);
+    EXPECT_EQ(made->name, "New leaf");
+    EXPECT_EQ(made->tint, 1);
+    EXPECT_TRUE(made->alternate.isClose(Color(Type::CMYK, {.5, 0, .5, 0}), 1e-6));
+    EXPECT_FALSE(SpotInk::read(doc->getObjectById(id)->getRepr()));
+    EXPECT_EQ(SpotInk::make_process(doc.get(), *made), 1);
+    doc->ensureUpToDate();
+    EXPECT_NEAR(stop->getColor().getOpacity(), .375, 1e-6);
+    EXPECT_NEAR(stop->getColor()[0], .5, 1e-6);
+}
+
+TEST_F(SpotInkTest, LiveStopPresentationAttributesFollowStylePrecedenceAndUndo)
+{
+    SpotInk::Ink const ink{"Leaf", Color(Type::CMYK, {1, 0, 1, 0})};
+    auto const id = SpotInk::ensure(doc.get(), ink);
+    auto swatch = cast<SPGradient>(doc->getObjectById(id));
+    ASSERT_TRUE(swatch);
+    auto stop = swatch->getFirstStop();
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(SpotInk::make_process(doc.get(), ink), 1);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Convert spot ink to process colour"), "");
+    auto const check = [&](double cyan, double opacity) {
+        doc->ensureUpToDate();
+        EXPECT_NEAR(stop->getColor()[0], cyan, 1e-6);
+        EXPECT_NEAR(stop->getColor().getOpacity(), opacity, 1e-6);
+    };
+    stop->setAttribute("stop-color", "device-cmyk(0.25 0 0.25 0)");
+    stop->setAttribute("stop-opacity", "0.625");
+    check(1, 1); // Inline style wins.
+    stop->removeAttribute("style");
+    check(.25, .625);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Edit stop"), "");
+    stop->setAttribute("stop-color", "device-cmyk(0.5 0 0.5 0)");
+    stop->setAttribute("stop-opacity", "0.375");
+    check(.5, .375);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Edit stop"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(.25, .625);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(.5, .375);
+}
+
+TEST_F(SpotInkTest, ConvertOnlyThisDefinitionAndKeepTheRGBPicture)
+{
+    SpotInk::Ink const green{"Leaf", Color(Type::RGB, {0, 1, 0})};
+    auto const id = SpotInk::ensure(doc.get(), green);
+    auto const other = SpotInk::ensure(doc.get(), {green.name, Color(Type::RGB, {0, 0, 1})});
+    auto const same = SpotInk::ensure(doc.get(), {"Forest", green.alternate});
+    std::string png;
+    auto image = picture(green, png, "href");
+    ASSERT_TRUE(image);
+    ASSERT_EQ(SpotInk::make_process(doc.get(), green), 2);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(SpotInk::read(doc->getObjectById(id)->getRepr()));
+    EXPECT_TRUE(SpotInk::read(doc->getObjectById(other)->getRepr()));
+    EXPECT_TRUE(SpotInk::read(doc->getObjectById(same)->getRepr()));
+    EXPECT_EQ(image->attribute("href"), png_uri(png));
+    EXPECT_FALSE(SpotInk::read(image));
+    EXPECT_FALSE(image->attribute("proof:samples-for"));
+    EXPECT_EQ(RetainedSamples::read(*image, png, 3, 1).state, RetainedSamples::State::Absent);
+}
+
+TEST_F(SpotInkTest, LabPictureUsesEachTintInACmykDocument)
+{
+    doc->getReprRoot()->setAttribute("proof:color-mode", "CMYK");
+    SpotInk::Ink const book{"Violet", Color(Type::LAB, {.4, 178. / 255, 68. / 255}), .75};
+    SpotInk::ensure(doc.get(), book);
+    std::string png;
+    auto image = picture(book, png);
+    ASSERT_TRUE(image);
+    auto const ink = SpotInk::read(image);
+    ASSERT_TRUE(ink);
+    ASSERT_EQ(SpotInk::make_process(doc.get(), *ink), 2);
+    auto const kept = RetainedSamples::read(*image, png, 3, 1);
+    ASSERT_EQ(kept.state, RetainedSamples::State::Valid);
+    ASSERT_EQ(kept.pixels->model, RasterPixels::Model::CMYK);
+    unsigned channel = 0;
+    for (int grey : {0, 63, 255}) {
+        auto const tint = SpotInk::display_color(ink->alternate, ink->tint * (255 - grey) / 255.);
+        auto const expected = tint.converted(Type::CMYK);
+        ASSERT_TRUE(expected);
+        for (unsigned i = 0; i < 4; ++i) {
+            EXPECT_EQ(kept.pixels->colour.at(channel++), std::lround(255 * std::clamp((*expected)[i], 0., 1.)));
+        }
+    }
+}
+
+TEST_F(SpotInkTest, StaleOrLinkedPictureLeavesEntireInkUnchanged)
+{
+    SpotInk::Ink const cyan{"Cyan ink", Color(Type::CMYK, {1, 0, 0, 0})};
+    SpotInk::ensure(doc.get(), cyan);
+    std::string png;
+    ASSERT_TRUE(picture(cyan, png));
+    auto second = picture(cyan, png);
+    ASSERT_TRUE(second);
+    auto const unchanged = [&] {
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        EXPECT_EQ(SpotInk::make_process(doc.get(), cyan), 0);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    };
+    second->setAttribute("proof:samples-for", "stale-ink");
+    unchanged();
+    second->setAttribute("proof:samples-for", RetainedSamples::binding(png, true));
+    second->setAttribute("xlink:href", "linked.png");
+    unchanged();
+}
+
+TEST_F(SpotInkTest, CleanupKeepsAnEditableSwatchForPicturesAndStops)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+          <defs><linearGradient id="ramp">
+            <stop offset="0" stop-color="device-cmyk(0.5 0 0.5 0)"/>
+            <stop offset="1" stop-color="#ff0000"/>
+          </linearGradient></defs>
+          <rect width="40" height="40" fill="url(#ramp)"/>
+          <rect id="flat" x="50" width="40" height="40"/>
+        </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const leaf{"Leaf", Color(Type::CMYK, {1, 0, 1, 0})};
+    SpotInk::Ink const half{leaf.name, leaf.alternate, .5};
+    SpotInk::Ink const old{"Old", Color(Type::CMYK, {1, 0, 0, 0})};
+    SpotInk::Ink const shadow{"Shadow", Color(Type::CMYK, {0, 0, 0, 1}), .4};
+    auto const base = SpotInk::ensure(doc.get(), leaf);
+    auto const tint = SpotInk::ensure(doc.get(), half);
+    auto const conflict = SpotInk::ensure(doc.get(), {leaf.name, old.alternate});
+    auto const former = SpotInk::ensure(doc.get(), old);
+    auto const picture_only = SpotInk::ensure(doc.get(), shadow);
+    auto const direct = SpotInk::ensure(doc.get(), {"Flat", old.alternate});
+    auto const swatch = [&](std::string const &id) { return cast<SPGradient>(doc->getObjectById(id)); };
+    auto stop = swatch("ramp")->getFirstStop();
+    SpotInk::write(stop->getRepr(), half);
+    SpotInk::write(stop->getNextStop()->getRepr(), old); // A recoloured stop no longer uses it.
+    auto rect = cast<SPItem>(doc->getObjectById("flat"));
+    rect->setAttribute("style", "fill:url(#" + direct + ")");
+    std::string png;
+    ASSERT_TRUE(picture(shadow, png));
+    EXPECT_TRUE(sp_find_replacement_swatch(doc.get(), swatch(base))) << "Another editable tint is available";
+    EXPECT_EQ(sp_cleanup_document_swatches(doc.get()), 3);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(swatch(base) && swatch(picture_only) && swatch(direct));
+    EXPECT_FALSE(swatch(tint) || swatch(conflict) || swatch(former));
+    EXPECT_FALSE(sp_find_replacement_swatch(doc.get(), swatch(base)));
+    EXPECT_FALSE(sp_find_replacement_swatch(doc.get(), swatch(picture_only)));
+    ASSERT_TRUE(sp_can_delete_swatch(swatch(direct)));
+    auto replacement = sp_find_replacement_swatch(doc.get(), swatch(direct));
+    ASSERT_TRUE(replacement);
+    sp_delete_item_swatch(rect, FILL, swatch(direct), replacement);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(swatch(direct));
+    EXPECT_EQ(sp_item_get_gradient(rect, true), replacement);
 }
 
 TEST(SpotPaletteTest, AseKeepsSpotFlag)

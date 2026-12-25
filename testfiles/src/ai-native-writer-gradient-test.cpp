@@ -1008,6 +1008,45 @@ std::string const spot_stops =
 
 } // namespace
 
+TEST_F(AiNativeWriterGradientTest, MidpointsAreWrittenWithTheirStops)
+{
+    // Between an ink and a process colour, and between process colours.
+    auto doc = spotted(R"x(<stop offset="0" style="stop-color:device-cmyk(0 1 0.8 0.1)" proof:gradient-midpoint="0.3" )x" + brand +
+                       R"x(/><stop offset="0.5" style="stop-color:device-cmyk(1 0 0 0)" proof:gradient-midpoint="0.72"/>)x"
+                       R"x(<stop offset="1" style="stop-color:device-cmyk(0 0 1 0)"/>)x");
+    ASSERT_TRUE(doc);
+    for (auto const version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+        SCOPED_TRACE(version == AN::RecordsVersion::Modern ? "modern" : "AI7");
+        auto const result = AN::write_records(doc.get(), version);
+        ASSERT_TRUE(result.refused.empty()) << result.refused.front();
+        EXPECT_NE(result.records.find("0 1 0.8 0.1 (Brand Red) 0 3 30 0 %_Bs\n"), std::string::npos);
+        EXPECT_NE(result.records.find("1 0 0 0 1 72 50 %_Bs\n"), std::string::npos);
+        EXPECT_NE(result.records.find("0 0 1 0 1 50 100 %_Bs\n"), std::string::npos);
+        std::string error;
+        auto ai = AN::read(result.records, error);
+        ASSERT_TRUE(ai) << error;
+        std::vector<double> midpoints;
+        for (auto const &g : ai->gradients) {
+            for (auto const &stop : g.stops) midpoints.push_back(stop.midpoint);
+        }
+        std::sort(midpoints.begin(), midpoints.end());
+        ASSERT_EQ(midpoints.size(), 3u);
+        EXPECT_NEAR(midpoints[0], 0.3, 1e-9);
+        EXPECT_NEAR(midpoints[2], 0.72, 1e-9);
+    }
+}
+
+TEST_F(AiNativeWriterGradientTest, ARecolouredInkStopIsWrittenAsItsColour)
+{
+    auto doc = spotted(R"x(<stop offset="0" style="stop-color:device-cmyk(0 0 1 0)" )x" + brand +
+                       R"x(/><stop offset="1" style="stop-color:device-cmyk(1 0 0 0)"/>)x");
+    ASSERT_TRUE(doc);
+    auto const result = AN::write_records(doc.get(), AN::RecordsVersion::Modern);
+    ASSERT_TRUE(result.refused.empty()) << result.refused.front();
+    EXPECT_NE(result.records.find("0 0 1 0 1 50 0 %_Bs\n"), std::string::npos);
+    EXPECT_EQ(result.records.find("(Brand Red) 0 3 50 0"), std::string::npos);
+}
+
 TEST_F(AiNativeWriterGradientTest, SpotStopsAreWrittenAsTintsOfTheirInk)
 {
     auto doc = spotted(spot_stops);
@@ -1265,7 +1304,11 @@ TEST_F(AiNativeWriterGradientTest, SpotStopsThatCannotBeWrittenAreRefusedByName)
 {
     struct Case { std::string stops, swatch, reason; bool legacy_only = false; };
     auto const ink = [](std::string const &attrs, std::string const &offset) {
-        return R"x(<stop offset=")x" + offset + R"x(" style="stop-color:device-cmyk(0 1 0.8 0.1)" )x" + attrs + "/>";
+        // Full tint. A different stop colour would be a user edit and release the ink.
+        std::string const key = "proof:ink-alternate=\"";
+        auto const begin = attrs.find(key) + key.size();
+        auto const colour = attrs.substr(begin, attrs.find('"', begin) - begin);
+        return R"x(<stop offset=")x" + offset + R"x(" style="stop-color:)x" + colour + "\" " + attrs + "/>";
     };
     std::string const process_end = R"x(<stop offset="1" style="stop-color:device-cmyk(1 0 0 0)"/>)x";
     std::string const cmyk_swatch = "device-cmyk(0 1 0.8 0.1)";

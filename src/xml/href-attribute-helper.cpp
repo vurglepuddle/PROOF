@@ -41,8 +41,9 @@ void setHrefAttribute(XML::Node &node, Util::const_char_ptr value)
     auto const replacement = value.data();
     if (std::strcmp(node.name(), "svg:image") == 0 &&
         ((!old != !replacement) || (old && replacement && std::strcmp(old, replacement) != 0))) {
-        node.removeAttribute("proof:samples");
-        node.removeAttribute("proof:samples-for");
+        for (auto name : {"proof:samples", "proof:samples-for", "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
+            node.removeAttribute(name);
+        }
     }
     if (node.attribute("href")) {
         node.setAttribute("href", value);

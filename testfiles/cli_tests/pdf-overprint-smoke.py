@@ -418,8 +418,9 @@ def main():
         paint = '<rect id="panel" width="300" height="40" fill="url(#ramp)"/>'
         for kind in ('pdf', 'ai'):
             _, log, _ = render('gradient-' + kind, text_document(paint, ramp), kind)
-            check('gradient ' + kind, log.count('Gradient ramp was converted') == 1 and
-                  '[panel]' in log and 'plates: Gold' in log, log[-160:])
+            with Image.open(out / f'gradient-{kind}(Gold).tif') as gold_plate:
+                half = 255 - gold_plate.convert('L').getpixel((150, 20))
+            check('gradient ' + kind, 'lost their plates' not in log and abs(half - 127) <= 2, (half, log[-160:]))
 
     print(f'{sum(results)}/{len(results)} checks passed.')
     raise SystemExit(0 if all(results) else 1)

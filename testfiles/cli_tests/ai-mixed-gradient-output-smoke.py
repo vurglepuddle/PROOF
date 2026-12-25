@@ -31,12 +31,6 @@ LEAF = ('PROOF Leaf', 'device-cmyk(0.306 0 0.6 0)')
 LAB_BLUE = ('PROOF Lab Blue', 'lab(30 20 -60)')
 RGB_GREEN = ('PROOF RGB Green', '#33cc66')
 
-# The import's reading of the owner's one such gradient, scaled: a spot ink at 0, RGB at 90% at
-# 0.68, the midpoint at 68.7% sampled in RGB between them.
-OWNERS = [(0, None, 1), (0.085, '#bbd483', 0.997853), (0.17, '#b6cc81', 0.992275), (0.255, '#aec07f', 0.983663),
-          (0.34, '#a4b07c', 0.972206), (0.425, '#979c79', 0.958028), (0.51, '#888474', 0.941222),
-          (0.595, '#76686f', 0.921859), (0.68, '#62496a', 0.9)]
-
 # The styles of each definition's stops: 1 CMYK, 2 RGB, 3 a spot ink, 4 its exact Lab or RGB.
 STYLES = sorted([[1, 2], [2, 3], [1, 2], [2, 3, 4], [2, 3], [1, 3, 4]])
 
@@ -63,7 +57,7 @@ def control(mode):
     # paint is then shown as CMYK in it (DocumentColors::interpret).
     red, blue, green = ('#ff0000', '#0040c0', RGB_GREEN) if mode == 'RGB' else \
         ('#c8503c', '#3c64a0', ('PROOF RGB Green', '#5a9a64'))
-    owners = [ink(0, LEAF) if colour is None else stop(o, colour, a) for o, colour, a in OWNERS]
+    owners = [ink(0, LEAF).replace('/>', ' proof:gradient-midpoint="0.687"/>'), stop(.68, '#62496a', .9)]
     defs = (linear('cr', 20, 140, [stop(0, 'device-cmyk(1 0 0 0)'), stop(1, red)]) +
             linear('sr', 180, 300, [ink(0, LEAF), stop(1, '#62496a')]) +
             linear('rcr', 340, 460, [stop(0, '#ffffff'), stop(0.5, 'device-cmyk(0 0.8 1 0)'), stop(1, blue)]) +
@@ -115,10 +109,10 @@ def shading_spaces(pdf):
         for pattern in (resources.get('/Pattern') or {}).values():
             pattern = pattern.get_object()
             if '/Shading' in pattern:
-                found.append(str(pattern['/Shading'].get_object()['/ColorSpace']))
+                found.append(pattern['/Shading'].get_object()['/ColorSpace'])
             walk(pattern.get('/Resources'), depth + 1)
         for shading in (resources.get('/Shading') or {}).values():
-            found.append(str(shading.get_object()['/ColorSpace']))
+            found.append(shading.get_object()['/ColorSpace'])
         for xobject in (resources.get('/XObject') or {}).values():
             xobject = xobject.get_object()
             if xobject.get('/Subtype') == '/Form':
@@ -217,8 +211,16 @@ def main():
         run(f'{stem}-pdf', exe, source, f'--export-filename={pdf}')
         for label, document in (('.ai page', ai), ('PDF', pdf)):
             spaces = shading_spaces(document)
-            check(f'{mode} {label}: every shading in the document\'s mode',
-                  len(spaces) == len(REGIONS) and set(spaces) == {f'/Device{mode}'}, str(spaces))
+            if mode == 'CMYK':
+                mixed = [cs for cs in spaces if isinstance(cs, list)]
+                correct = (spaces.count('/DeviceCMYK') == 2 and len(mixed) == 4 and
+                           all(cs[0] == '/DeviceN' and cs[2] == '/DeviceCMYK' and
+                               cs[4]['/Subtype'] == '/NChannel' and cs[4]['/Colorants'] and
+                               cs[4]['/Process']['/ColorSpace'] == '/DeviceCMYK' and
+                               cs[3].get_object()['/FunctionType'] == 4 for cs in mixed))
+            else:
+                correct = all(cs == '/DeviceRGB' for cs in spaces)
+            check(f'{mode} {label}: process and ink shading spaces', len(spaces) == len(REGIONS) and correct, str(spaces))
 
         # Reopened natively, and drawn as the canvas draws the control.
         reopened, log = png(f'{stem}-reopened', ai)

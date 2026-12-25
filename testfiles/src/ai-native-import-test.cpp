@@ -56,6 +56,7 @@
 #include "helper/geom.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
+#include "object/gradient-rendering.h"
 #include "extension/internal/ai/ai-native-fonts.h"
 #include "extension/internal/ai/ai-native-import.h"
 #include "extension/internal/ai/ai-native-text.h"
@@ -354,13 +355,15 @@ protected:
 std::string fixture(std::string const &native, std::vector<std::string> const &contents,
                     std::string const &boxes = "/MediaBox [0 0 200 100] /TrimBox [0 0 200 100]",
                     std::string const &font = {}, std::string const &profile = {}, std::string const &shading = {},
-                    std::string const &extra_resources = {}, std::string const &xobject = {})
+                    std::string const &extra_resources = {}, std::string const &xobject = {},
+                    std::string const &xobject_name = "Image", bool roundtrip = false)
 {
     std::map<int, std::string> objects;
     objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
     std::string kids;
     auto stream = [](std::string const &s) { return "<< /Length " + std::to_string(s.size()) + " >>\nstream\n" + s + "\nendstream"; };
-    objects[3] = "<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 >>";
+    objects[3] = std::string("<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 ") +
+                 (roundtrip ? "/RoundtripStreamType 2 " : "") + ">>";
     objects[4] = stream(native);
     std::string resources;
     int next = 5 + int(contents.size()) * 2;
@@ -383,7 +386,7 @@ std::string fixture(std::string const &native, std::vector<std::string> const &c
     if (!xobject.empty()) {
         int const id = next++;
         objects[id] = xobject;
-        resources += " /XObject << /Image " + std::to_string(id) + " 0 R >>";
+        resources += " /XObject << /" + xobject_name + " " + std::to_string(id) + " 0 R >>";
     }
     resources = "<<" + resources + extra_resources + " >>";
     for (std::size_t i = 0; i < contents.size(); ++i) {
@@ -920,6 +923,53 @@ TEST_F(AiNativeImportTest, MeshOutlineMatchesIndependentPdfAndDifferentPageIsRef
     EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
 }
 
+TEST_F(AiNativeImportTest, OnlyIllustratorsTiledWarningOpensWithoutAPageCheck)
+{
+    // Illustrator 29's text split across kerned strings and translated lines.
+    std::string const warning = "BT /F1 10 Tf [(This is an Adobe\\256)5( Illustrator\\256 File that was sa)8(ved without PDF Content.)]TJ "
+                                "0 -12 Td [(To Place or open this \\037le in other applications, it should be re-saved from)]TJ "
+                                "0 -12 Td [(Adobe Illustrator with the \"Create PDF)]TJ 0 -12 Td [(Compatible File\" option turned on. This)]TJ "
+                                "0 -12 Td [(option is in the Illustrator Native Format Options dialog box, which appears when)]TJ "
+                                "0 -12 Td [(saving an Adobe Illustrator \\037le using the)]TJ 0 -12 Td [(Save As command.)]TJ ET";
+    std::string const page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 80 cm 0 TL/Fm0 Do Q "
+                             "q 1 0 0 -1 180 80 cm 0 TL/Fm0 Do Q Q";
+    auto native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"));
+    auto const open = [&](std::string const &content, std::string const &body, bool roundtrip = false,
+                          std::string boxes = "/MediaBox [0 0 200 100]") {
+        std::string const form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+                                 "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
+                                 "/Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
+        auto const file = fixture(native, {content}, boxes, {}, {}, {}, {}, form, "Fm0", roundtrip);
+        std::string reason;
+        return Extension::Internal::open_ai_native(file, reason);
+    };
+    auto result = open(page, warning);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->differences.empty());
+    ASSERT_FALSE(result->notes.empty());
+    EXPECT_NE(result->notes.front().find("without PDF content"), std::string::npos);
+    auto const root = result->document->getReprRoot();
+    EXPECT_EQ(attr(root, Extension::Internal::AI_UNCHECKED_ATTRIBUTE), "no-pdf-content");
+    EXPECT_EQ(elements(root, "svg:path").size(), 1u);
+    // A normal page, even one containing the same words, still has to match.
+    EXPECT_FALSE(open(page, warning, true));
+    EXPECT_FALSE(open(page + " 1 0 0 rg 0 0 20 20 re f", warning));
+    EXPECT_FALSE(open(page, warning + " 0 0 20 20 re f"));
+    EXPECT_FALSE(open(page, std::string(warning).insert(warning.find("[(Save As"), "[(extra artwork)]TJ ")));
+    EXPECT_FALSE(open(page, "BT /F1 10 Tf [(Other text)]TJ ET"));
+    EXPECT_FALSE(open("", warning));
+    EXPECT_FALSE(open(page, warning, false, "/MediaBox [0 0 300 100]"));
+    EXPECT_FALSE(open(page, warning, false, "/MediaBox [0 0 200 100] /Rotate 90"));
+    native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"
+                           "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10 20] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
+                           "%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    EXPECT_FALSE(open(page, warning));
+    native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"
+                           "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
+                           "%%BeginData: 12\nXI\nabcdefgh\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
+    EXPECT_FALSE(open(page, warning));
+}
+
 TEST_F(AiNativeImportTest, APostScriptFileWithoutLayersOpensFromItsRecordsUnchecked)
 {
     // Photoshop's paths exported to Illustrator: Illustrator 3 PostScript, no layers, no PDF
@@ -1124,15 +1174,18 @@ TEST_F(AiNativeImportTest, GradientMidpointUsesPowerCurve)
     ASSERT_TRUE(b);
     auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
     ASSERT_EQ(vectors.size(), 2u);
+    // The two stops stay as they were made, the midpoint with the first.
     auto stops = elements(vectors[0], "svg:stop");
-    ASSERT_GT(stops.size(), 3u);
-    for (auto s : stops) {
-        if (attr(s, "proof:midpoint-sample") != "true") continue;
-        auto u = g_ascii_strtod(s->attribute("offset"), nullptr);
-        auto *obj = b->document->getObjectByRepr(s);
-        auto color = obj->style->stop_color.getColor().converted(Type::RGB);
+    ASSERT_EQ(stops.size(), 2u);
+    EXPECT_NEAR(g_ascii_strtod(attr(stops[0], "proof:gradient-midpoint").c_str(), nullptr), 0.8, 1e-9);
+    EXPECT_FALSE(stops[1]->attribute("proof:gradient-midpoint"));
+    b->document->ensureUpToDate();
+    auto const drawn = GradientRendering::canvas_vector(cast<SPGradient>(b->document->getObjectByRepr(vectors[0])));
+    ASSERT_GT(drawn.stops.size(), 10u);
+    for (auto const &stop : drawn.stops) {
+        auto color = stop.color->converted(Type::RGB);
         ASSERT_TRUE(color);
-        EXPECT_NEAR((*color)[0], std::pow(u, std::log(0.5) / std::log(0.8)), 0.005);
+        EXPECT_NEAR((*color)[0], std::pow(stop.offset, std::log(0.5) / std::log(0.8)), 0.005);
     }
 }
 
@@ -1152,7 +1205,7 @@ TEST_F(AiNativeImportTest, MidpointBetweenModelsBlendsInTheDocumentsMode)
         auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
         ASSERT_FALSE(vectors.empty());
         auto stops = elements(vectors[0], "svg:stop");
-        ASSERT_GT(stops.size(), 3u);
+        ASSERT_EQ(stops.size(), 2u);
         auto colour_of = [&](XML::Node *s) { return b->document->getObjectByRepr(s)->style->stop_color.getColor(); };
         auto const from = colour_of(stops.front()), to = colour_of(stops.back());
         auto const mode = cmyk ? Type::CMYK : Type::RGB;
@@ -1160,18 +1213,46 @@ TEST_F(AiNativeImportTest, MidpointBetweenModelsBlendsInTheDocumentsMode)
             return c.getSpace()->getComponentType() == mode ? c.getValues() : c.converted(mode)->getValues();
         };
         auto const a = values(from), z = values(to);
-        int samples = 0;
-        for (auto s : stops) {
-            if (attr(s, "proof:midpoint-sample") != "true") continue;
-            ++samples;
-            auto const u = g_ascii_strtod(s->attribute("offset"), nullptr);
-            auto const colour = colour_of(s);
+        b->document->ensureUpToDate();
+        auto const drawn = GradientRendering::canvas_vector(cast<SPGradient>(b->document->getObjectByRepr(vectors[0])));
+        ASSERT_GT(drawn.stops.size(), 10u);
+        for (std::size_t i = 1; i + 1 < drawn.stops.size(); ++i) {
+            auto const &colour = *drawn.stops[i].color;
             ASSERT_EQ(colour.getSpace()->getComponentType(), mode);
-            double const v = std::pow(u, n);
+            double const v = std::pow(drawn.stops[i].offset, n);
             for (std::size_t k = 0; k < (cmyk ? 4u : 3u); ++k) EXPECT_NEAR(colour[k], a[k] + (z[k] - a[k]) * v, 0.005);
         }
-        EXPECT_GT(samples, 2);
     }
+}
+
+TEST_F(AiNativeImportTest, AnInkKeepsItsPlateOnTheWayToAProcessColour)
+{
+    // 60% of a spot ink at 0 to cyan at 100, half way at 30%.
+    std::string setup = "%AI5_BeginGradient: (G)\n(G) 0 2 Bd\n[\n1 0 0 0 1 50 100 Bs\n"
+                        "0 0.6 1 0 (Clear Ink) 0.4 3 30 0 Bs\nBD\n%AI5_EndGradient\n";
+    auto b = make(records(layer("0 g\n10 20 m 90 20 L 90 60 L 10 60 L h\nBb\n0 (G) 10 20 0 80 1 0 0 1 0 0 Bg\nf\n0 BB\n"),
+                          setup, true));
+    ASSERT_TRUE(b);
+    auto vectors = elements(b->document->getDefs()->getRepr(), "svg:linearGradient");
+    // The ink's one-stop swatch can precede the ramp in defs.
+    auto const found = std::find_if(vectors.begin(), vectors.end(), [](auto *v) {
+        return elements(v, "svg:stop").size() == 2;
+    });
+    ASSERT_NE(found, vectors.end());
+    auto *vector = *found;
+    auto stops = elements(vector, "svg:stop");
+    ASSERT_EQ(stops.size(), 2u);
+    b->document->ensureUpToDate();
+    auto const ink = SpotInk::read(stops[0]);
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "Clear Ink");
+    EXPECT_NEAR(ink->tint, 0.6, 1e-6);
+    EXPECT_FALSE(SpotInk::read(stops[1]));
+    auto const ramp = GradientRendering::ink_ramp(cast<SPGradient>(b->document->getObjectByRepr(vector)));
+    ASSERT_TRUE(ramp);
+    auto const mix = ramp->stops.front().towards(ramp->stops.back(), 0.3);
+    EXPECT_NEAR(mix.tints[0], 0.3, 1e-6);
+    EXPECT_NEAR(mix.process[0], 0.5, 1e-6);
 }
 
 TEST_F(AiNativeImportTest, GradientMatricesPlaceTheWholeRamp)
@@ -6673,6 +6754,49 @@ TEST_F(AiNativeImportTest, WrittenRecordsReadBackAsTheDocument)
     EXPECT_EQ(attr(paths[3], "proof:overprint"), "fill");
 }
 
+TEST_F(AiNativeImportTest, WrittenProcessSwatchesKeepCmykOnShapesAndType)
+{
+    auto doc = svg_document(
+        R"x(<defs><linearGradient id="grey" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0 0 0 0.35)"/></linearGradient>)x"
+        R"x(<linearGradient id="mix" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0.2 0.4 0.6 0.8)"/></linearGradient></defs>)x"
+        R"x(<rect x="10" y="10" width="30" height="30" fill="url(#grey)" stroke="url(#mix)"/>)x"
+        R"x(<text x="50" y="30" style="font-family:Arial;font-size:16px;fill:url(#grey);stroke:url(#mix)">Print</text>)x");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_NE(written.records.find("\n0 0 0 0.35 k\n"), std::string::npos);
+    EXPECT_NE(written.records.find("\n0.2 0.4 0.6 0.8 K\n"), std::string::npos);
+    EXPECT_EQ(written.records.find("%%DocumentCustomColors:"), std::string::npos);
+    auto const texts = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(texts->error.empty()) << texts->error;
+    ASSERT_EQ(texts->stories.size(), 1u);
+    ASSERT_TRUE(texts->stories[0]) << texts->errors[0];
+    auto const &style = texts->stories[0]->lines.at(0).runs.at(0).style;
+    ASSERT_TRUE(style.fill && style.stroke);
+    EXPECT_EQ(*style.fill, AN::Color::cmyk(0, 0, 0, .35));
+    EXPECT_EQ(*style.stroke, AN::Color::cmyk(.2, .4, .6, .8));
+}
+
+TEST_F(AiNativeImportTest, WrittenSolidSwatchOpacityIsSeparateFromTint)
+{
+    auto doc = svg_document(
+        R"x(<defs><linearGradient id="sw" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0 0 0 0.5);stop-opacity:0.5"/></linearGradient></defs>)x"
+        R"x(<rect width="30" height="30" fill="url(#sw)" fill-opacity="0.5"/>)x");
+    ASSERT_TRUE(doc);
+    for (bool spot : {false, true}) {
+        SCOPED_TRACE(spot);
+        if (spot) SpotInk::write(doc->getObjectById("sw")->getRepr(), {"Dark", Colors::Color(Type::CMYK, {0, 0, 0, 1}), .5});
+        doc->ensureUpToDate();
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        EXPECT_NE(written.records.find(spot ? "0 0 0 1 (Dark) 0.5 0 Xx\n" : "0 0 0 0.5 k\n"), std::string::npos);
+        EXPECT_NE(written.records.find("0 0.25 0 0 0 Xy\n"), std::string::npos);
+        auto const legacy = AN::write_records(doc.get(), AN::RecordsVersion::Illustrator7);
+        EXPECT_EQ(legacy.refused, std::vector<std::string>{"transparency"});
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenRecordsKeepSpotInksClipsAndArtboards)
 {
     auto doc = svg_document(
@@ -10167,6 +10291,57 @@ void expect_same_box(SPDocument *a, XML::Node *x, SPDocument *b, XML::Node *y)
 
 } // namespace
 
+TEST_F(AiNativeImportTest, PicturesInASpotInkStayInIt)
+{
+    // Grey pictures coloured with an ink at 40 % and with a process colour, as Illustrator writes them.
+    auto const picture = [](std::string const &colour, int y) {
+        return "%AI5_BeginRaster\n() 1 XG\n" + colour + " XC\n[ 5 0 0 5 20 " + std::to_string(y) + " ] 3 1 2 Xh\n[ 5 0 0 5 20 " +
+               std::to_string(y) + " ] 0 0 3 1 3 1 8 1 0 0 1 2 4 4 0 0\n%%BeginData: 7\nXI\n" + std::string("\0\x80\xff", 3) +
+               "\n%%EndData\nXH\n%AI5_EndRaster\nF\n";
+    };
+    auto b = make(records(layer(picture("0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation]", 70) +
+                                picture("0.8 0.2 0 0 /DeviceCMYK", 40))));
+    ASSERT_TRUE(b);
+    auto const images = elements(b->document->getReprRoot(), "svg:image");
+    ASSERT_EQ(images.size(), 2u);
+    auto const kept = [](XML::Node *image) {
+        std::string const href = image->attribute("xlink:href");
+        gsize len = 0;
+        auto *data = g_base64_decode(href.substr(href.find(',') + 1).c_str(), &len);
+        auto result = RetainedSamples::read(*image, {reinterpret_cast<char const *>(data), len}, 3, 1);
+        g_free(data);
+        return result;
+    };
+    auto *const inked = images[0]->attribute("proof:ink") ? images[0] : images[1];
+    auto *const process = inked == images[0] ? images[1] : images[0];
+    auto const ink = SpotInk::read(inked);
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "PROOF Red");
+    EXPECT_NEAR(ink->tint, 0.4, 1e-9);
+    auto const grey = kept(inked);
+    ASSERT_EQ(grey.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(grey.pixels->colour, (std::vector<std::uint8_t>{0, 128, 255}));
+    // The process colour's numbers, by how dark the picture is.
+    EXPECT_FALSE(process->attribute("proof:ink"));
+    auto const cmyk = kept(process);
+    ASSERT_EQ(cmyk.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(cmyk.pixels->colour, (std::vector<std::uint8_t>{204, 51, 0, 0, 102, 25, 0, 0, 0, 0, 0, 0}));
+
+    auto const written = AN::write_records(b->document.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_NE(written.records.find("0 1 0.8 0.05 (PROOF Red) 0.6 0 Xx\n"), std::string::npos) << written.records;
+    EXPECT_NE(written.records.find("() 0 XG\n0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation] XC\n"), std::string::npos)
+        << written.records.substr(written.records.find("%AI5_BeginRaster"), 200);
+    std::string error;
+    auto ai = AN::read(written.records, error);
+    ASSERT_TRUE(ai) << error;
+    ASSERT_EQ(ai->images.size(), 2u);
+    auto const &again = ai->images[ai->images[0].paint ? 0 : 1];
+    ASSERT_TRUE(again.paint);
+    EXPECT_EQ(again.samples, std::string("\0\x80\xff", 3));
+    EXPECT_NEAR(again.paint->tint, 0.4, 1e-9);
+}
+
 TEST_F(AiNativeImportTest, WrittenPicturesKeepTheirCmykSamples)
 {
     // An Illustrator CMYK picture, read, written and read again: its inks as they were.
@@ -10232,8 +10407,8 @@ TEST_F(AiNativeImportTest, RetainedSamplesFailuresHaveFindingsAndRefuseNativeRep
             auto const href = attr(repr, "xlink:href");
             gsize len = 0;
             auto *data = g_base64_decode(href.substr(href.find(',') + 1).c_str(), &len);
-            EXPECT_EQ(RetainedSamples::read(repr->attribute("proof:samples"), repr->attribute("proof:samples-for"),
-                std::string_view(reinterpret_cast<char const *>(data), len), 3, 1).state, RetainedSamples::State::Unreadable);
+            EXPECT_EQ(RetainedSamples::read(*repr, std::string_view(reinterpret_cast<char const *>(data), len), 3, 1).state,
+                      RetainedSamples::State::Unreadable);
             g_free(data);
         }
         if (mode == "missing") repr->removeAttribute("proof:samples-for");

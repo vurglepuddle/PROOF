@@ -414,9 +414,13 @@ bool openedUnchecked(SPDocument *doc)
 }
 
 /// Says that the artwork couldn't be checked against the file's pages, as there are none.
-void showUnchecked(Gtk::Window &window)
+void showUnchecked(Gtk::Window &window, SPDocument *doc)
 {
-    Gtk::MessageDialog dialog(window, _("This file is in the format of Illustrator 8 or older"), false,
+    auto const *mark = doc->getReprRoot()->attribute(Inkscape::Extension::Internal::AI_UNCHECKED_ATTRIBUTE);
+    auto const title = g_strcmp0(mark, "no-pdf-content") == 0
+        ? _("This Illustrator file was saved without PDF content")
+        : _("This file is in the format of Illustrator 8 or older");
+    Gtk::MessageDialog dialog(window, title, false,
                               Gtk::MessageType::WARNING, Gtk::ButtonsType::OK, true);
     dialog.set_secondary_text(_("It has no PDF copy of its pages, so PROOF couldn't check that its artwork "
                                 "came in as it was drawn. Look it over before you use it for print."));
@@ -451,7 +455,7 @@ void checkFontSubstitutions(SPDesktop *desktop)
     auto const missing = prefs->getBool("/options/font/missingdlg", true) ? AiNative::missing_fonts(doc)
                                                                          : std::vector<AiNative::MissingFont>();
     // PROOF: and so are the linked pictures whose files can't be found, first, as there.
-    // Before them, that an Illustrator file of the oldest kind couldn't be checked.
+    // Before them, that an Illustrator file without a preview couldn't be checked.
     bool const unchecked = openedUnchecked(doc);
     if (!show_substituted && missing.empty() && !missingLinksToShow(doc) && !unchecked) {
         return;
@@ -482,7 +486,7 @@ void checkFontSubstitutions(SPDesktop *desktop)
             return true;
         }
         if (unchecked && window) {
-            showUnchecked(*desktop->getInkscapeWindow());
+            showUnchecked(*desktop->getInkscapeWindow(), document);
             document = shown();
             if (!document) {
                 return false;

@@ -339,6 +339,89 @@ TEST_F(TransformStrokeTest, DashesMatchRelease)
     }
 }
 
+TEST_F(TransformStrokeTest, TextDashLengthsAndPhaseScaleWithWidth)
+{
+    // A uniform scale can be folded into the font and pen. Comparing the
+    // preview to release alone let both of them keep the old dash lengths.
+    std::string const cases[] = {
+        "<text id='item' x='30' y='60' stroke-width='2' stroke-dasharray='8 3' stroke-dashoffset='-1'>ABC</text>",
+        "<text id='item' x='30' y='60' style='stroke-width:2;stroke-dasharray:8 3;stroke-dashoffset:-1'>ABC</text>",
+        "<text id='item' x='30' y='60' style='stroke-width:2' stroke-dasharray='8 3' stroke-dashoffset='-1'>ABC</text>",
+        "<text id='item' x='30' y='60' stroke-width='1.5pt' stroke-dasharray='6pt 2.25pt' stroke-dashoffset='-.75pt'>ABC</text>",
+        "<style>.pen {stroke-width:2;stroke-dasharray:8 3;stroke-dashoffset:-1}</style>"
+        "<text id='item' x='30' y='60' class='pen'>ABC</text><text id='other' x='30' y='200' class='pen'>D</text>",
+        "<style>.pen {stroke-width:2;stroke-dasharray:8 3;stroke-dashoffset:-1}</style>"
+        "<text id='item' x='30' y='60'><tspan id='run' class='pen'>ABC</tspan></text>",
+        "<text id='item' x='30' y='60'><tspan id='run' stroke-width='2' stroke-dasharray='8 3' "
+        "stroke-dashoffset='-1'>ABC</tspan></text>",
+        "<text id='item' x='30' y='60' stroke-width='2' stroke-dashoffset='-1'>"
+        "<tspan id='run' stroke-dasharray='8 3'>ABC</tspan></text>",
+        "<text id='item' x='30' y='60' stroke-width='2' stroke-dasharray='8 3' stroke-dashoffset='-1'>"
+        "<tspan id='run'>ABC</tspan></text>",
+        "<g stroke-width='2' stroke-dasharray='8 3' stroke-dashoffset='-1'>"
+        "<text id='item' x='30' y='60' stroke-width='inherit' stroke-dasharray='inherit' stroke-dashoffset='inherit'>ABC</text></g>",
+        "<g stroke-width='2' stroke-dasharray='8 3' stroke-dashoffset='-1'><text id='item' x='30' y='60'>ABC</text></g>"
+    };
+    for (auto const &body : cases) for (bool scale : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << body << " scale stroke " << scale);
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load(body, "font-size:30px;font-family:Arial");
+        doc->ensureUpToDate();
+        auto check = [](SPDocument &doc, double factor) {
+            auto item = cast<SPItem>(doc.getObjectById("item"));
+            ASSERT_TRUE(item);
+            auto run = doc.getObjectById("run");
+            auto style = (run ? run : item)->style;
+            double const frame = item->i2doc_affine().descrim();
+            EXPECT_NEAR(style->stroke_width.computed * frame, 2 * factor, 1e-5);
+            auto const &dashes = style->stroke_dasharray.values;
+            ASSERT_EQ(dashes.size(), 2u);
+            EXPECT_NEAR(dashes[0].computed * frame, 8 * factor, 1e-5);
+            EXPECT_NEAR(dashes[1].computed * frame, 3 * factor, 1e-5);
+            EXPECT_NEAR(style->stroke_dashoffset.computed * frame, -factor, 1e-5);
+            if (auto other = doc.getObjectById("other")) {
+                EXPECT_EQ(other->style->stroke_width.computed, 2);
+                ASSERT_EQ(other->style->stroke_dasharray.values.size(), 2u);
+                EXPECT_EQ(other->style->stroke_dasharray.values[0].computed, 8);
+                EXPECT_EQ(other->style->stroke_dashoffset.computed, -1);
+            }
+        };
+        check(*doc, 1);
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        Display display(*doc);
+        auto initial = display.pixels();
+        Selection selection(doc.get());
+        selection.set(item);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        ReprChanges watch(*doc->getReprRoot());
+        Geom::Affine const edit = Geom::Scale(2);
+        item->set_i2d_affine(item->i2dt_affine() * edit);
+        selection.setTransformPreview(edit, display.key);
+        doc->ensureUpToDate();
+        auto preview = display.pixels();
+        EXPECT_EQ(watch.count, 0u);
+        item->setTransformPreview(display.key, std::nullopt);
+        selection.applyAffine(edit, false);
+        doc->ensureUpToDate();
+        auto result = display.pixels();
+        same(preview, result);
+        check(*doc, scale ? 2 : 1);
+        auto saved = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(saved);
+        saved->ensureUpToDate();
+        check(*saved, scale ? 2 : 1);
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Scale type"), "");
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        check(*doc, 1);
+        same(initial, display.pixels());
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        doc->ensureUpToDate();
+        check(*doc, scale ? 2 : 1);
+        same(result, display.pixels());
+    }
+}
+
 TEST_F(TransformStrokeTest, ExplicitAndInheritedStrokePropertiesMatchRelease)
 {
     std::vector<std::string> const cases = {

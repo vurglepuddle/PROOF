@@ -27,6 +27,7 @@
 #include "document-undo.h"
 #include "gradient-chemistry.h"
 #include "inkscape.h"
+#include "spot-ink.h"
 #include "colors/color.h"
 #include "colors/spaces/base.h"
 #include "object/gradient-perceptual.h"
@@ -834,7 +835,8 @@ namespace {
 
 std::string ink_stop(char const *offset, char const *name, char const *alternate, char const *tint = nullptr)
 {
-    return std::string(R"S(<stop offset=")S") + offset + R"S(" style="stop-color:)S" + alternate +
+    auto const shown = SpotInk::display_color(*Colors::Color::parse(alternate), tint ? std::stod(tint) : 1.0);
+    return std::string(R"S(<stop offset=")S") + offset + R"S(" style="stop-color:)S" + shown.toString(false) +
            R"S(" proof:ink=")S" + name + R"S(" proof:ink-alternate=")S" + alternate + R"S(")S" +
            (tint ? std::string(R"S( proof:ink-tint=")S") + tint + R"S(")S" : std::string()) + "/>";
 }
@@ -846,6 +848,17 @@ Colors::Color const &at(SPGradientVector const &vector, double offset)
         if (std::abs(stop.offset - offset) < 1e-6) return *stop.color; // Stop offsets are floats.
     }
     throw std::runtime_error("no sample at that offset");
+}
+
+/// What is drawn at this offset, between two samples.
+Colors::Color between_samples(SPGradientVector const &vector, double offset)
+{
+    for (std::size_t i = 1; i < vector.stops.size(); ++i) {
+        auto const &a = vector.stops[i - 1], &b = vector.stops[i];
+        if (b.offset < offset - 1e-9 || b.offset <= a.offset) continue;
+        return a.color->averaged(*b.color, std::clamp((offset - a.offset) / (b.offset - a.offset), 0.0, 1.0));
+    }
+    return *vector.stops.back().color;
 }
 
 } // namespace
@@ -891,14 +904,303 @@ TEST_F(GradientRenderingTest, AnInkBesideProcessMultipliesOverItInAnRgbDocument)
     EXPECT_NEAR(middle.getOpacity(), 0.75, 1e-9);
 }
 
-TEST_F(GradientRenderingTest, OneInksTintsAreBlendedAsBefore)
+TEST_F(GradientRenderingTest, OneInksTintsAreDrawnAsSwatchesOfThemAre)
 {
-    // No process colour and no second ink: nothing overprints.
-    auto const stops = ink_stop("0", "Leaf", "device-cmyk(0.306 0 0.6 0)") +
-                       ink_stop("1", "Leaf", "device-cmyk(0.153 0 0.3 0)", "0.5");
-    auto rgb = blend_document("RGB", stops.c_str());
+    // No process colour and no second ink: nothing overprints, and every colour between the stops
+    // is the one a swatch of that tint shows, which its plate prints.
+    for (auto const mode : {"RGB", "CMYK"}) {
+        for (auto const full : {"device-cmyk(0.306 0 0.6 0)", "lab(45.3 22.1 -31.7)", "#33cc66"}) {
+            SCOPED_TRACE(std::string(mode) + " " + full);
+            auto const ink = *Colors::Color::parse(full);
+            auto const stops = ink_stop("0", "Leaf", full) + ink_stop("1", "Leaf", full, "0.5");
+            auto document = blend_document(mode, stops.c_str());
+            ASSERT_TRUE(document);
+            auto const vector = GradientRendering::canvas_vector(blend_gradient(*document));
+            auto const &middle = at(vector, 0.5);
+            auto const swatch = SpotInk::display_color(ink, 0.75).converted(middle.getSpace());
+            ASSERT_TRUE(swatch);
+            for (unsigned k = 0; k < middle.getSpace()->getComponentCount(); ++k) {
+                EXPECT_NEAR(middle.getValues()[k], swatch->getValues()[k], 2e-3) << k;
+            }
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, AMidpointBendsTheBlend)
+{
+    // Half way at 80%, along Illustrator's u^n. An RGB document samples the bent part only.
+    double const n = std::log(0.5) / std::log(0.8);
+    auto const stops = R"S(<stop offset="0" style="stop-color:#ff0000;stop-opacity:1" proof:gradient-midpoint="0.8"/>)S"
+                       R"S(<stop offset="0.5" style="stop-color:#0000ff;stop-opacity:0.5"/>)S"
+                       R"S(<stop offset="1" style="stop-color:#00ff00;stop-opacity:0.5"/>)S";
+    auto rgb = blend_document("RGB", stops);
     ASSERT_TRUE(rgb);
-    EXPECT_EQ(Inkscape::GradientRendering::canvas_vector(blend_gradient(*rgb)).stops.size(), 2u);
+    auto const vector = GradientRendering::canvas_vector(blend_gradient(*rgb));
+    ASSERT_EQ(vector.stops.size(), 64u + 2);
+    for (std::size_t i = 0; i < 65; ++i) {
+        double const v = std::pow(vector.stops[i].offset / 0.5, n);
+        EXPECT_NEAR(vector.stops[i].color->getValues()[0], 1 - v, 1e-6);
+        EXPECT_NEAR(vector.stops[i].color->getValues()[2], v, 1e-6);
+        EXPECT_NEAR(vector.stops[i].color->getOpacity(), 1 - 0.5 * v, 1e-6);
+    }
+    // PDF output takes the stops and the midpoints: its functions have an exponent.
+    std::vector<double> midpoints;
+    EXPECT_EQ(GradientRendering::pdf_vector(blend_gradient(*rgb), &midpoints).stops.size(), 3u);
+    EXPECT_EQ(midpoints, (std::vector<double>{0.8, 0.5, 0.5}));
+    EXPECT_NEAR(PerceptualGradient::midpoint_exponent(0.8), n, 1e-12);
+
+    auto const inks = R"S(<stop offset="0" style="stop-color:device-cmyk(1 0 0 0)" proof:gradient-midpoint="0.8"/>)S"
+                      R"S(<stop offset="1" style="stop-color:device-cmyk(0 0.5 0 0)"/>)S";
+    auto cmyk = blend_document("CMYK", inks);
+    ASSERT_TRUE(cmyk);
+    auto const blended = GradientRendering::canvas_vector(blend_gradient(*cmyk));
+    auto const &middle = at(blended, 0.5).getValues();
+    EXPECT_NEAR(middle[0], 1 - std::pow(0.5, n), 1e-6);
+    EXPECT_NEAR(middle[1], 0.5 * std::pow(0.5, n), 1e-6);
+}
+
+TEST_F(GradientRenderingTest, AnInksPlateFollowsTheMidpoint)
+{
+    // An ink to a process colour, half way at 30%, and on to another ink.
+    double const n = std::log(0.5) / std::log(0.7);
+    auto const stops = R"S(<stop offset="0" style="stop-color:device-cmyk(0.306 0 0.6 0)" proof:ink="Leaf" )S"
+                       R"S(proof:ink-alternate="device-cmyk(0.306 0 0.6 0)" proof:gradient-midpoint="0.3"/>)S"
+                       R"S(<stop offset="0.5" style="stop-color:device-cmyk(0 0.6 0 0)"/>)S" +
+                       ink_stop("1", "Plum", "device-cmyk(0.5 1 0 0)");
+    auto document = blend_document("CMYK", stops.c_str());
+    ASSERT_TRUE(document);
+    auto const ramp = GradientRendering::ink_ramp(blend_gradient(*document));
+    ASSERT_TRUE(ramp);
+    ASSERT_EQ(ramp->inks.size(), 2u);
+    ASSERT_EQ(ramp->stops.size(), 3u);
+    EXPECT_FALSE(ramp->one_ink());
+    EXPECT_EQ(ramp->process_used(), (std::array<bool, 4>{false, true, false, false}));
+    auto const mix = ramp->stops[0].towards(ramp->stops[1], 0.5);
+    double const v = 1 - std::pow(0.5, n);
+    EXPECT_NEAR(mix.offset, 0.25, 1e-9);
+    EXPECT_NEAR(mix.tints[0], 1 - v, 1e-9);
+    EXPECT_NEAR(mix.process[1], 0.6 * v, 1e-6);
+    auto const next = ramp->stops[1].towards(ramp->stops[2], 0.5);
+    EXPECT_NEAR(next.tints[0], 0, 1e-9);
+    EXPECT_NEAR(next.tints[1], 0.5, 1e-9);
+    EXPECT_NEAR(next.process[1], 0.3, 1e-6);
+    // The screen shows those plates printed over each other.
+    auto const drawn = GradientRendering::canvas_vector(blend_gradient(*document));
+    auto const &shown = at(drawn, 0.25).getValues();
+    EXPECT_NEAR(shown[2], 0.6 * (1 - v), 1e-6);
+    EXPECT_NEAR(shown[1], 0.6 * v, 1e-6);
+}
+
+TEST_F(GradientRenderingTest, ClassicMidpointsMatchIllustratorsReversedEncode)
+{
+    // Illustrator 29.2 PDF, two intervals with midpoints 70% and 20%.
+    // The second is encoded [1 0], N = 3.10628. A forward power also hits
+    // the midpoint, but misses the spot plate by up to 29 levels of 255.
+    EXPECT_NEAR(PerceptualGradient::midpoint_exponent(.7), 1.94336, 5e-6);
+    EXPECT_NEAR(PerceptualGradient::midpoint_exponent(.2), 3.10628, 5e-6);
+    for (double m : {.13, .2, .35, .5, .7, .87}) {
+        EXPECT_NEAR(PerceptualGradient::blend_at(m, m), .5, 1e-12);
+        for (double u : {0., .05, .25, .5, .75, .95, 1.}) {
+            auto const t = PerceptualGradient::blend_at(m, u);
+            EXPECT_NEAR(t, 1 - PerceptualGradient::blend_at(1 - m, 1 - u), 1e-12);
+            EXPECT_NEAR(PerceptualGradient::place_of(m, t), u, 1e-10);
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, AStopGivenAnotherColourLeavesItsInk)
+{
+    auto const stops = ink_stop("0", "Leaf", "device-cmyk(0.306 0 0.6 0)") +
+                       ink_stop("1", "Plum", "lab(45.3 22.1 -31.7)");
+    auto document = blend_document("CMYK", stops.c_str());
+    ASSERT_TRUE(document);
+    auto *gradient = blend_gradient(*document);
+    auto *first = gradient->getFirstStop();
+    auto *last = first->getNextStop();
+    ASSERT_TRUE(SpotInk::read(first->getRepr()));
+    ASSERT_TRUE(SpotInk::read(last->getRepr()));
+
+    // Another opacity is no other colour, however the picker spells the ink's own.
+    auto same = *Colors::Color::parse("device-cmyk(0.306 0 0.6 0)");
+    same.setOpacity(0.4);
+    first->setColor(same);
+    ASSERT_TRUE(SpotInk::read(first->getRepr()));
+    document->ensureUpToDate();
+    EXPECT_NEAR(first->getColor().getOpacity(), 0.4, 1e-6);
+    auto in_rgb = *last->getColor().converted(Colors::Space::Type::RGB);
+    last->setColor(in_rgb);
+    ASSERT_TRUE(SpotInk::read(last->getRepr()));
+
+    first->setColor(*Colors::Color::parse("device-cmyk(0 1 1 0)"));
+    document->ensureUpToDate();
+    EXPECT_FALSE(SpotInk::read(first->getRepr()));
+    EXPECT_FALSE(first->getAttribute("proof:ink"));
+    auto const ramp = GradientRendering::ink_ramp(gradient);
+    ASSERT_TRUE(ramp);
+    EXPECT_EQ(ramp->inks.size(), 1u);
+    EXPECT_NEAR(ramp->stops.front().process[1], 1, 1e-6);
+
+    // One written past PROOF's own commands counts as its colour too.
+    last->getRepr()->setAttribute("style", "stop-color:#00ff00;stop-opacity:1");
+    document->ensureUpToDate();
+    EXPECT_TRUE(SpotInk::recoloured(last->getRepr()));
+    EXPECT_FALSE(SpotInk::read(last->getRepr()));
+    EXPECT_FALSE(GradientRendering::ink_ramp(gradient));
+}
+
+TEST_F(GradientRenderingTest, AStopAddedBetweenTwoLeavesTheGradientAsItWas)
+{
+    auto const bent = [](std::string stop) {
+        return stop.replace(stop.rfind("/>"), 2, " proof:gradient-midpoint=\"0.7\"/>");
+    };
+    auto const leaf = std::string("device-cmyk(0.306 0 0.6 0)");
+    struct Case { char const *mode; std::string stops; bool ink; double most; };
+    for (auto const &c : {
+             // Two tints of an ink, an ink beside process colour, process colours, RGB.
+             Case{"CMYK", bent(ink_stop("0", "Leaf", leaf.c_str())) + ink_stop("1", "Leaf", leaf.c_str(), "0.2"), true, 0.004},
+             Case{"CMYK", bent(ink_stop("0", "Leaf", leaf.c_str())) + R"S(<stop offset="1" style="stop-color:device-cmyk(0 0.8 0 0)"/>)S", false, 0.06},
+             Case{"CMYK", bent(R"S(<stop offset="0" style="stop-color:device-cmyk(1 0 0 0)"/>)S") +
+                              R"S(<stop offset="1" style="stop-color:device-cmyk(0 0.8 0 0)"/>)S", false, 0.03},
+             Case{"RGB", bent(R"S(<stop offset="0" style="stop-color:#ff0000"/>)S") +
+                             R"S(<stop offset="1" style="stop-color:#0000ff;stop-opacity:0.5"/>)S", false, 0.03}}) {
+        SCOPED_TRACE(c.stops);
+        auto document = blend_document(c.mode, c.stops.c_str());
+        ASSERT_TRUE(document);
+        auto *gradient = blend_gradient(*document);
+        auto const before = GradientRendering::canvas_vector(gradient);
+        auto *stop = sp_gradient_add_stop_at(gradient, 0.5);
+        ASSERT_TRUE(stop);
+        document->ensureUpToDate();
+        EXPECT_EQ(SpotInk::read(stop->getRepr()).has_value(), c.ink);
+        if (c.ink) {
+            EXPECT_NEAR(SpotInk::read(stop->getRepr())->tint, 1 - 0.8 * PerceptualGradient::blend_at(0.7, 0.5), 1e-4);
+        }
+        auto const after = GradientRendering::canvas_vector(gradient);
+        for (double x : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+            auto const p = between_samples(before, x), q = between_samples(after, x);
+            ASSERT_EQ(p.getSpace(), q.getSpace());
+            for (unsigned k = 0; k < p.getSpace()->getComponentCount(); ++k) {
+                EXPECT_NEAR(p.getValues()[k], q.getValues()[k], c.most) << x << " " << k;
+            }
+            EXPECT_NEAR(p.getOpacity(), q.getOpacity(), 0.03) << x;
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, GradientInkEditsUndoAndRedoTogether)
+{
+    auto stops = ink_stop("0", "Leaf", "device-cmyk(1 0 0 0)");
+    stops.insert(stops.size() - 2, R"( proof:gradient-midpoint=".25" stop-opacity=".6")");
+    stops += ink_stop("100%", "Leaf", "device-cmyk(1 0 0 0)", "0.2");
+    auto doc = blend_document("CMYK", stops.c_str());
+    ASSERT_TRUE(doc);
+    auto *g = blend_gradient(*doc);
+    auto const second = [g] { return g->getFirstStop()->getNextStop(); };
+    auto const undo = [&] {
+        EXPECT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+    };
+    auto const redo = [&] {
+        EXPECT_TRUE(DocumentUndo::redo(doc.get()));
+        doc->ensureUpToDate();
+    };
+    ASSERT_TRUE(sp_gradient_add_stop_at(g, .25));
+    doc->ensureUpToDate();
+    // The right interval of the mirrored power retains its 25% midpoint.
+    // The left reaches one quarter of the original blend at this fraction.
+    double const left = (1 - std::pow(.75, std::log(.75) / std::log(.5))) / .25;
+    auto const restored = [&] {
+        auto const ink = SpotInk::read(second()->getRepr());
+        ASSERT_TRUE(ink);
+        EXPECT_NEAR(ink->tint, .6, 1e-5);
+        EXPECT_NEAR(second()->getColor().getOpacity(), .8, 1e-5);
+        EXPECT_NEAR(PerceptualGradient::midpoint(*g->getFirstStop()), left, 1e-5);
+        EXPECT_NEAR(PerceptualGradient::midpoint(*second()), .25, 1e-5);
+    };
+    restored();
+    undo();
+    ASSERT_FALSE(second()->getNextStop());
+    EXPECT_DOUBLE_EQ(PerceptualGradient::midpoint(*g->getFirstStop()), .25);
+    redo();
+    restored();
+
+    sp_set_gradient_stop_color(doc.get(), second(), *Colors::Color::parse("#ff0000"));
+    EXPECT_FALSE(SpotInk::read(second()->getRepr()));
+    undo();
+    restored();
+    redo();
+    EXPECT_FALSE(second()->getRepr()->attribute("proof:ink"));
+    undo();
+    auto const ink = SpotInk::read(g->getFirstStop()->getRepr());
+    ASSERT_TRUE(ink);
+    auto const new_colour = *Colors::Color::parse("device-cmyk(0 1 0 0)");
+    EXPECT_EQ(SpotInk::redefine(doc.get(), *ink, new_colour), 3);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Edit ink"), "");
+    doc->ensureUpToDate();
+    restored();
+    EXPECT_NEAR(second()->getColor()[1], .6, 1e-5);
+    undo();
+    restored();
+    EXPECT_NEAR(second()->getColor()[0], .6, 1e-5);
+    redo();
+    EXPECT_NEAR(second()->getColor()[1], .6, 1e-5);
+
+    sp_gradient_reverse_vector(g);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Reverse"), "");
+    doc->ensureUpToDate();
+    auto const reversed = [&] {
+        auto const ramp = GradientRendering::ink_ramp(g);
+        ASSERT_TRUE(ramp);
+        ASSERT_EQ(ramp->stops.size(), 3u);
+        EXPECT_DOUBLE_EQ(ramp->stops[0].offset, 0);
+        EXPECT_NEAR(ramp->stops[0].tints[0], .2, 1e-5);
+        EXPECT_NEAR(ramp->stops[0].midpoint, .75, 1e-5);
+        EXPECT_NEAR(ramp->stops[1].offset, .75, 1e-5);
+        EXPECT_NEAR(ramp->stops[1].midpoint, 1 - left, 1e-5);
+    };
+    reversed();
+    undo();
+    restored();
+    redo();
+    reversed();
+}
+
+TEST_F(GradientRenderingTest, PerceptualInsertionUsesTheRenderedColourAndOpacity)
+{
+    auto doc = blend_document("RGB",
+        R"(<stop offset="0" stop-color="red" proof:gradient-midpoint=".25"/>)"
+        R"(<stop offset="1" stop-color="blue" stop-opacity=".5"/>)", R"(proof:gradient-method="oklab")");
+    ASSERT_TRUE(doc);
+    auto *g = blend_gradient(*doc);
+    auto const before = PerceptualGradient::rendering_vector(g);
+    auto *added = sp_gradient_add_stop_at(g, .5);
+    ASSERT_TRUE(added);
+    doc->ensureUpToDate();
+    auto const expected = at(before, .5);
+    // The SVG stop can be written as hex even when the input was a named colour.
+    auto const actual = added->getColor().converted(Colors::Space::Type::RGB);
+    auto const rgb = expected.converted(Colors::Space::Type::RGB);
+    ASSERT_TRUE(actual && rgb);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR((*actual)[c], (*rgb)[c], .005) << added->getColor().toString() << " vs " << expected.toString();
+    }
+    EXPECT_NEAR(added->getColor().getOpacity(), expected.getOpacity(), 1e-5);
+}
+
+TEST_F(GradientRenderingTest, ReversingAGradientTurnsItsMidpointsRound)
+{
+    auto document = blend_document("RGB",
+        R"S(<stop offset="0" style="stop-color:#ff0000" proof:gradient-midpoint="0.8"/>)S"
+        R"S(<stop offset="0.4" style="stop-color:#00ff00"/>)S"
+        R"S(<stop offset="1" style="stop-color:#0000ff"/>)S");
+    ASSERT_TRUE(document);
+    sp_gradient_reverse_vector(blend_gradient(*document));
+    document->ensureUpToDate();
+    auto const midpoints = PerceptualGradient::midpoints(blend_gradient(*document));
+    ASSERT_EQ(midpoints.size(), 3u);
+    EXPECT_NEAR(midpoints[0], 0.5, 1e-9);
+    EXPECT_NEAR(midpoints[1], 0.2, 1e-9);
+    EXPECT_NEAR(blend_gradient(*document)->getFirstStop()->getNextStop()->offset, 0.6, 1e-6);
 }
 
 TEST_F(GradientRenderingTest, InksAreFoundWhenTheStopsDoNotReachTheEnds)
@@ -960,8 +1262,8 @@ TEST(GradientPaintTest, SmoothMeshKeepsItsInks)
 
 TEST_F(GradientRenderingTest, PdfOutputDrawsAnInkBesideProcessAsTheCanvasDoes)
 {
-    // An ink beside process colour: the same overprinted samples, so the page looks as the
-    // canvas does (in process colour; the ink's own plate is the separations work).
+    // An ink beside process colour: the same overprinted samples, so a page that has no plate for
+    // the ink looks as the canvas does.
     auto const stops = ink_stop("0", "Leaf", "device-cmyk(0.306 0 0.6 0)") +
                        R"S(<stop offset="1" style="stop-color:device-cmyk(0 0.666 0.743 0.321)"/>)S";
     auto document = blend_document("CMYK", stops.c_str());

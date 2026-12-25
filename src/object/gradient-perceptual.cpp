@@ -80,6 +80,16 @@ bool enabled(SPGradient const *gradient)
     return method && !std::strcmp(method, "oklab");
 }
 
+double midpoint(SPStop const &stop)
+{
+    if (auto const *text = stop.getRepr()->attribute("proof:gradient-midpoint")) {
+        char *end = nullptr;
+        double const m = g_ascii_strtod(text, &end);
+        if (!*end && m >= MIDPOINT_MIN && m <= MIDPOINT_MAX) return m;
+    }
+    return .5;
+}
+
 std::vector<double> midpoints(SPGradient const *gradient)
 {
     auto const *vector = gradient->getGradientVector();
@@ -93,13 +103,43 @@ std::vector<double> midpoints(SPGradient const *gradient)
         if (first && stop->offset > 0) ++index; // The implicit start cap.
         first = false;
         if (index >= result.size()) break;
-        if (auto const *value = stop->getRepr()->attribute("proof:gradient-midpoint")) {
-            double const midpoint = g_ascii_strtod(value, nullptr);
-            if (std::isfinite(midpoint) && midpoint >= .13 && midpoint <= .87) result[index] = midpoint;
-        }
+        result[index] = midpoint(*stop);
         ++index;
     }
     return result;
+}
+
+double midpoint_exponent(double midpoint)
+{
+    return midpoint == .5 ? 1 : std::log(.5) / std::log(std::max(midpoint, 1 - midpoint));
+}
+
+double blend_at(double midpoint, double u)
+{
+    if (midpoint == .5) return u;
+    auto const n = midpoint_exponent(midpoint);
+    return midpoint < .5 ? 1 - std::pow(1 - u, n) : std::pow(u, n);
+}
+
+double place_of(double midpoint, double amount)
+{
+    if (midpoint == .5) return amount;
+    auto const n = 1 / midpoint_exponent(midpoint);
+    return midpoint < .5 ? 1 - std::pow(1 - amount, n) : std::pow(amount, n);
+}
+
+static auto interpolate(Triple const &a, Triple const &b, double t, Colors::Color const &target)
+{
+    Triple mix;
+    for (unsigned c = 0; c < 3; ++c) mix[c] = a[c] + (b[c] - a[c]) * t;
+    return from_oklab(mix, target);
+}
+
+std::optional<Colors::Color> interpolate(Colors::Color const &a, Colors::Color const &b, double t)
+{
+    auto const from = to_oklab(a), to = to_oklab(b);
+    if (!from || !to) return {};
+    return interpolate(*from, *to, t, a);
 }
 
 SPGradientVector rendering_vector(SPGradient const *gradient)
@@ -125,19 +165,12 @@ SPGradientVector rendering_vector(SPGradient const *gradient)
         if (!a.color || !b.color || b.offset <= a.offset) continue;
         auto cb = to_oklab(*b.color);
         if (!ca || !cb) continue;
-        double const midpoint = points[i];
-        bool const mirrored = midpoint < .5;
-        double const power = std::log(.5) / std::log(mirrored ? 1 - midpoint : midpoint);
         // Bounded vector approximation. Sampling stays out of the document and
         // native definitions, and is recomputed after edits to any real stop.
         for (unsigned k = 1; k < divisions; ++k) {
             double const u = double(k) / divisions;
-            // Illustrator 30.6 mirrors the power curve for midpoints below 50%.
-            // This preserves the curve when reversing stops and their midpoint.
-            double const t = mirrored ? 1 - std::pow(1 - u, power) : std::pow(u, power);
-            Triple mix;
-            for (unsigned c = 0; c < 3; ++c) mix[c] = (*ca)[c] + ((*cb)[c] - (*ca)[c]) * t;
-            auto color = from_oklab(mix, *a.color);
+            double const t = blend_at(points[i], u);
+            auto color = interpolate(*ca, *cb, t, *a.color);
             if (!color) continue;
             color->setOpacity(a.color->getOpacity() + (b.color->getOpacity() - a.color->getOpacity()) * t);
             result.stops.push_back({std::move(color), a.offset + (b.offset - a.offset) * u});

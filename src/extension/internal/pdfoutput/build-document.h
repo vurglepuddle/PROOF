@@ -15,6 +15,8 @@
 
 #include <2geom/2geom.h>
 #include <array>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -26,6 +28,7 @@
 #include "colors/ink/ink-source.h"
 #include "extension/export-report.h"
 #include "capypdf.hpp"
+#include "display/retained-samples.h"
 #include "placed-pages.h"
 #include "remember-styles.h"
 #include "static-font.h"
@@ -126,7 +129,14 @@ public:
     /// PROOF: a Separation colour space, the plate of the ink `name` (UTF-8), with its tint transform.
     CapyPDF_SeparationId add_ink(std::string_view name, CapyPDF_FunctionId tint_transform,
                                  CapyPDF_Device_Colorspace alternate);
-    /// PROOF: the same with an ICC-based alternate; nothing with a CapyPDF without PROOF's overlay.
+    /// PROOF: the colour spaces of a shading in inks: a Separation's own, and a DeviceN
+    /// (3rdparty/capypdf-version.h); nothing with a CapyPDF that has none.
+    std::optional<CapyPDF_IccColorSpaceId> separation_space(CapyPDF_SeparationId plate);
+    std::optional<CapyPDF_IccColorSpaceId> add_ink_space(std::vector<std::pair<std::string, CapyPDF_SeparationId>> const &inks,
+                                                         std::vector<std::string_view> const &process,
+                                                         std::optional<CapyPDF_IccColorSpaceId> alternate,
+                                                         CapyPDF_FunctionId tint_transform);
+    /// A Separation with an ICC-based alternate, available with PROOF's overlay.
     std::optional<CapyPDF_SeparationId> add_icc_ink(std::string_view name, CapyPDF_FunctionId tint_transform,
                                                     CapyPDF_IccColorSpaceId alternate);
 };
@@ -203,6 +213,10 @@ public:
     /// drawn where it is placed and replaced by the page itself once the file is written
     /// (placed-pages.h), and that page's crop box (PDF units). Nothing otherwise.
     std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> placed_page(std::string const &filename, int index = 1);
+    /// PROOF: the stand-in of a picture printed in a spot ink, on the unit square, replaced by the picture
+    /// once the file is written (placed-pages.h). Nothing when PDF has no plate for the ink.
+    std::optional<CapyPDF_TransparencyGroupId> ink_picture(RetainedSamples::Checked const &kept,
+                                                           std::optional<bool> interpolate, SPDocument *document);
 private:
     std::optional<CapyPDF_PatternId> get_linear_pattern(SPLinearGradient const *linear, std::optional<double> opacity,
                                                         PaintFrame const &frame);
@@ -214,11 +228,28 @@ private:
                                                         PaintFrame const &frame);
     std::optional<CapyPDF_PatternId> get_hatch_pattern(SPHatch const *hatch, PaintFrame const &frame);
     std::optional<CapyPDF_FunctionId> get_gradient_function(SPGradientVector const &vector,
+                                                            std::vector<double> const &midpoints,
                                                             std::optional<double> opacity,
                                                             CapyPDF_Device_Colorspace *space, SPDocument *document,
                                                             std::optional<CapyPDF_IccColorSpaceId> &icc);
     std::optional<CapyPDF_FunctionId> get_repeat_function(CapyPDF_FunctionId gradient, bool reflected, int from,
                                                           int to);
+    std::optional<CapyPDF_FunctionId> get_ramp_function(std::vector<double> const &offsets,
+                                                        std::vector<double> const &midpoints,
+                                                        std::function<capypdf::Color(std::size_t)> const &color);
+    std::optional<CapyPDF_FunctionId> gradient_function(SPGradient const *gradient, std::optional<double> opacity,
+                                                        CapyPDF_Device_Colorspace &color_space,
+                                                        std::optional<CapyPDF_IccColorSpaceId> &icc);
+    /// PROOF: a gradient on its inks' plates: the colour space of its shading, and what each stop has of
+    /// every colorant in it.
+    struct InkShading
+    {
+        CapyPDF_IccColorSpaceId space;
+        std::vector<double> offsets, midpoints;
+        std::vector<std::vector<double>> values;
+    };
+    std::optional<InkShading> ink_shading(SPGradient const *gradient);
+    std::map<std::string, CapyPDF_IccColorSpaceId> _ink_spaces;
 
 public:
     CapyPDF_Device_Colorspace get_default_colorspace() const;
@@ -230,6 +261,9 @@ public:
     /// its alternate has no colour: it is then drawn as its display colour, as before.
     std::optional<CapyPDF_SeparationId> spot_plate(std::string const &name, Colors::Color const &alternate,
                                                    SPDocument *document);
+
+    /// PROOF: the plate that prints this ink: Registration's (the ink All), or spot_plate()'s.
+    std::optional<CapyPDF_SeparationId> ink_plate(SpotInk::Ink const &ink, SPDocument *document);
 
 protected:
     friend class DrawContext;
@@ -285,6 +319,10 @@ private:
     std::string _filename;
     std::map<std::pair<std::string, int>, std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>>> _placed_cache;
     std::vector<PlacedPage> _placed;
+    std::vector<InkPicture> _ink_pictures;
+    std::map<std::string, CapyPDF_TransparencyGroupId> _ink_picture_cache;
+    /// An empty form that names itself, for something that goes in once the file is written.
+    CapyPDF_TransparencyGroupId stand_in(Geom::Rect const &box, std::string &marker);
     std::string _placed_error; ///< A selected page that must fail the export at write(), before keeping a PDF.
 
     // Anchors are post-processed into pages

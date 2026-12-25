@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -98,6 +99,50 @@ struct Source
 
 } // namespace
 
+std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height)
+{
+    // Each row in the way that leaves the smallest differences: from its left neighbour, the row
+    // above, or both (PNG's Sub, Up and Paeth).
+    std::string rows;
+    rows.reserve((std::size_t(width) + 1) * height);
+    std::vector<std::uint8_t> const paper(width);
+    std::string best, row(width, '\0');
+    for (unsigned y = 0; y < height; ++y) {
+        auto const *now = samples.data() + std::size_t(y) * width;
+        auto const *up = y ? now - width : paper.data();
+        auto least = std::numeric_limits<std::uint64_t>::max();
+        char kind = 0;
+        for (char k : {1, 2, 4}) {
+            std::uint64_t sum = 0;
+            for (unsigned x = 0; x < width; ++x) {
+                int const a = x ? now[x - 1] : 0, b = up[x], c = x ? up[x - 1] : 0;
+                int guess = k == 1 ? a : b;
+                if (k == 4) {
+                    int const p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+                    guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+                }
+                auto const d = std::uint8_t(now[x] - guess);
+                row[x] = char(d);
+                sum += d < 128 ? d : 256 - d;
+            }
+            if (sum < least) {
+                least = sum;
+                kind = k;
+                best.swap(row);
+                row.resize(width);
+            }
+        }
+        rows += kind;
+        rows += best;
+    }
+    uLongf size = compressBound(uLong(rows.size()));
+    std::string out(size, '\0');
+    if (compress2(reinterpret_cast<Bytef *>(out.data()), &size, reinterpret_cast<Bytef const *>(rows.data()),
+                  uLong(rows.size()), 6) != Z_OK) return {};
+    out.resize(size);
+    return out;
+}
+
 bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::string &error)
 {
     error.clear();
@@ -133,10 +178,11 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
     return true;
 }
 
-bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages, std::string &error, bool pdf17)
+bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
+                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17)
 {
     error.clear();
-    if (pages.empty()) return true;
+    if (pages.empty() && pictures.empty()) return true;
     if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
     auto out = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
     if (!out || !out->isOk()) {
@@ -145,18 +191,33 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
     }
     XRef *xref = out->getXRef();
 
-    // The stand-ins, by their marker.
+    // The stand-ins, by their marker, and the plates, by the name of their ink.
     std::map<std::string, Ref> stand_ins;
+    std::map<std::string, Ref> plates;
     for (int num = 1; num < xref->getNumObjects(); ++num) {
         auto *entry = xref->getEntry(num, false);
-        if (!entry || entry->type != xrefEntryUncompressed) continue;
-        Object o = xref->fetch(num, entry->gen);
+        if (!entry || entry->type == xrefEntryFree) continue;
+        int const gen = entry->type == xrefEntryUncompressed ? entry->gen : 0;
+        Object o = xref->fetch(num, gen);
+        if (o.isArray() && o.arrayGetLength() == 4 && o.arrayGet(0).isName("Separation")) {
+            if (auto const name = o.arrayGet(1); name.isName()) plates.try_emplace(std::string(name.getNameString()), Ref{num, gen});
+        }
+        if (entry->type != xrefEntryUncompressed) continue;
         if (!o.isStream() || !o.getStream()->getDict()->lookup("Subtype").isName("Form")) continue;
         auto const length = o.getStream()->getDict()->lookup("Length");
         if (length.isInt() && length.getInt() > 4096) continue;
         auto const content = decoded(o);
         for (auto const &p : pages) {
             if (content.find(p.marker) != std::string::npos) stand_ins[p.marker] = {num, entry->gen};
+        }
+        for (auto const &p : pictures) {
+            if (content.find(p.marker) != std::string::npos) stand_ins[p.marker] = {num, entry->gen};
+        }
+    }
+    for (auto const &p : pictures) {
+        if (!stand_ins.count(p.marker) || !plates.count(p.ink)) {
+            error = "the place or the plate of a picture in a spot ink wasn't found in the PDF";
+            return false;
         }
     }
     for (auto const &p : pages) {
@@ -267,11 +328,34 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         update.end();
     }
 
+    // Each stand-in of a picture, now the picture.
+    for (auto const &p : pictures) {
+        auto image = [&](Ref const &at, std::string const &space, std::string const &data, std::string const &more) {
+            update.begin(at);
+            text << "<< /Type /XObject /Subtype /Image /Width " << std::to_string(p.width) << " /Height "
+                 << std::to_string(p.height) << " /BitsPerComponent 8 /ColorSpace " << space << more;
+            if (p.interpolate) text << " /Interpolate " << (*p.interpolate ? "true" : "false");
+            text << " /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns "
+                 << std::to_string(p.width) << " >> /Length " << std::to_string(data.size()) << " >>\nstream\n"
+                 << data << "\nendstream";
+            update.end();
+        };
+        std::string more;
+        if (p.tint < 1.0) more += " /Decode [0 " + number(p.tint) + "]";
+        if (!p.alpha.empty()) {
+            Ref const mask{next++, 0};
+            image(mask, "/DeviceGray", p.alpha, "");
+            more += " /SMask " + std::to_string(mask.num) + " 0 R";
+        }
+        auto const plate = plates.at(p.ink);
+        image(stand_ins.at(p.marker), std::to_string(plate.num) + " " + std::to_string(plate.gen) + " R", p.samples, more);
+    }
+
     update.finish(next);
     out.reset();
     sources.clear();
     if (!update.write()) {
-        error = "the placed pages couldn't be written into the PDF";
+        error = "the placed pages and pictures couldn't be written into the PDF";
         return false;
     }
     return true;
@@ -284,9 +368,12 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
     return false;
 }
 
-bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pages, std::string &error, bool)
+std::string packed_samples(std::vector<std::uint8_t> const &, unsigned, unsigned) { return {}; }
+
+bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pages, std::vector<InkPicture> const &pictures,
+                         std::string &error, bool)
 {
-    if (pages.empty()) return true;
+    if (pages.empty() && pictures.empty()) return true;
     error = "this build can't put placed pages into a PDF";
     return false;
 }

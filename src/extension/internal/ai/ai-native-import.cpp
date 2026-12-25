@@ -404,18 +404,6 @@ std::optional<std::string> png(std::vector<std::uint8_t> const &pixels, int w, i
     return out;
 }
 
-/// Interior points u (0-1) where u^n is sampled so that the blend between them stays within
-/// half a percent of the curve.
-void curve_samples(double n, double u0, double u1, int depth, std::vector<double> &out)
-{
-    double const um = (u0 + u1) / 2;
-    double const chord = (std::pow(u0, n) + std::pow(u1, n)) / 2;
-    if (depth >= 7 || std::abs(std::pow(um, n) - chord) < 0.005) return;
-    curve_samples(n, u0, um, depth + 1, out);
-    out.push_back(um);
-    curve_samples(n, um, u1, depth + 1, out);
-}
-
 int lcms_intent(Colors::RenderingIntent intent)
 {
     using Colors::RenderingIntent;
@@ -559,8 +547,7 @@ private:
     std::string pattern(Paint const &p);
     std::string pattern_tile(int index);
     Colors::Color shown(StopPaint const &s) const;
-    void add_stop(XML::Node *vector, double offset, StopPaint const *paint, Colors::Color const &color, double opacity,
-                  bool sample);
+    void add_stop(XML::Node *vector, double offset, StopPaint const &paint, double opacity);
 
     std::vector<std::uint8_t> screen_pixels(Image const &img, std::string &eight, int &channels);
 
@@ -581,6 +568,7 @@ private:
     {
         int image = -1; ///< The first image that had these samples.
         std::string screen, samples, samples_for;
+        std::optional<SpotInk::Ink> ink; ///< The spot ink it is coloured with.
     };
     std::unordered_multimap<std::size_t, Encoded> _encoded; ///< By a digest of the samples.
     std::map<std::string, int> _counters;
@@ -1750,23 +1738,20 @@ Colors::Color Builder::shown(StopPaint const &s) const
     return process(s.color);
 }
 
-void Builder::add_stop(XML::Node *vector, double offset, StopPaint const *paint, Colors::Color const &color,
-                       double opacity, bool sample)
+void Builder::add_stop(XML::Node *vector, double offset, StopPaint const &paint, double opacity)
 {
     auto stop = create("svg:stop");
     stop->setAttribute("offset", num(std::clamp(offset, 0.0, 1.0)));
-    stop->setAttribute("style", "stop-color:" + color.toString(false) + ";stop-opacity:" + num(std::clamp(opacity, 0.0, 1.0)));
-    if (paint && paint->ink >= 0 && paint->ink < static_cast<int>(_ai.inks.size())) {
-        auto const &ink = _ai.inks[paint->ink];
+    stop->setAttribute("style", "stop-color:" + shown(paint).toString(false) + ";stop-opacity:" + num(std::clamp(opacity, 0.0, 1.0)));
+    if (paint.ink >= 0 && paint.ink < static_cast<int>(_ai.inks.size())) {
+        auto const &ink = _ai.inks[paint.ink];
         if (ink.kind != Ink::Kind::Process) {
             // The stop is a tint of a spot ink: keep which, as a swatch does.
             stop->setAttribute("proof:ink", ink.kind == Ink::Kind::Registration ? REGISTRATION_INK : ink.name.c_str());
             stop->setAttribute("proof:ink-alternate", definition(ink.color).toString(false));
-            if (paint->tint < 1.0 - 1e-4) stop->setAttribute("proof:ink-tint", num(paint->tint));
+            if (paint.tint < 1.0 - 1e-4) stop->setAttribute("proof:ink-tint", num(paint.tint));
         }
     }
-    // A stop that only follows Illustrator's blend between two of its stops.
-    if (sample) stop->setAttribute("proof:midpoint-sample", "true");
     append(vector, stop);
 }
 
@@ -1792,60 +1777,11 @@ std::string Builder::gradient_vector(int index)
             continue;
         }
         StopPaint const pa{a.color, a.ink, a.tint};
-        auto const ca = shown(pa);
-        add_stop(vec, a.offset, &pa, ca, a.opacity, false);
-        if (perceptual) {
+        add_stop(vec, a.offset, pa, a.opacity);
+        // Where it is half way to the next stop. Drawing, PDF output and the writer follow
+        // Illustrator's curve from there (gradient-rendering.h); the stops stay the designer's own.
+        if (perceptual || std::abs(a.midpoint - 0.5) > 1e-6) {
             vec->lastChild()->setAttribute("proof:gradient-midpoint", num(a.midpoint));
-            continue; // Rendering samples are computed from the editable originals.
-        }
-        if (i + 1 == stops.size() || std::abs(a.midpoint - 0.5) < 0.005) continue;
-        // Illustrator's blend between two stops follows u^n, half-way at the midpoint.
-        auto const &b = stops[i + 1];
-        // Two stops at one place have nothing between them to blend.
-        if (b.offset <= a.offset) continue;
-        StopPaint const pb{b.color, b.ink, b.tint};
-        auto const cb = shown(pb);
-        double const n = std::log(0.5) / std::log(a.midpoint);
-        std::vector<double> us;
-        curve_samples(n, 0.0, 1.0, 0, us);
-        for (double u : us) {
-            double const v = std::pow(u, n);
-            double const offset = a.offset + (b.offset - a.offset) * u;
-            double const opacity = a.opacity + (b.opacity - a.opacity) * v;
-            if (pa.ink >= 0 && pa.ink == pb.ink) {
-                // Two tints of one ink blend as tints of it.
-                StopPaint const mid{pa.color, pa.ink, pa.tint + (pb.tint - pa.tint) * v};
-                add_stop(vec, offset, &mid, shown(mid), opacity, true);
-            } else if (pa.ink < 0 && pb.ink < 0 && pa.color.model == pb.color.model) {
-                StopPaint mid{pa.color};
-                for (int k = 0; k < 4; ++k) mid.color.v[k] = pa.color.v[k] + (pb.color.v[k] - pa.color.v[k]) * v;
-                add_stop(vec, offset, &mid, shown(mid), opacity, true);
-            } else {
-                // Different models (a spot ink and a process colour, RGB and CMYK): blend what they
-                // show in the document's colour mode. Illustrator 29.2.1 blends process colours of
-                // two models so (within 1 level in an RGB document), and its ramp of the owner's one
-                // ink-to-RGB gradient follows one curve in R, G and B; an ink beside a process
-                // colour it draws overprinting the process ramp, lighter mid-ramp than this
-                // (PROOF-ai-interchange.md, "Gradient stops of different colour models").
-                auto const mode = _ai.cmyk ? Type::CMYK : Type::RGB;
-                auto const values = [&](Colors::Color const &c) -> std::optional<std::vector<double>> {
-                    auto const space = c.getSpace();
-                    if (space && space->getComponentType() == mode) return c.getValues();
-                    // Into the document's CMYK profile, as an RGB end is read there (interpret).
-                    auto converted = mode == Type::CMYK && _cmyk_space ? c.converted(_cmyk_space) : c.converted(mode);
-                    if (!converted) return {};
-                    return converted->getValues();
-                };
-                auto ra = values(ca), rb = values(cb);
-                std::size_t const count = mode == Type::CMYK ? 4 : 3;
-                if (!ra || !rb || ra->size() < count || rb->size() < count) continue;
-                std::vector<double> mix(count);
-                for (std::size_t k = 0; k < count; ++k) mix[k] = (*ra)[k] + ((*rb)[k] - (*ra)[k]) * v;
-                auto const sample = mode == Type::CMYK ? (_cmyk_space ? Colors::Color(_cmyk_space, std::move(mix))
-                                                                      : Colors::Color(Type::CMYK, std::move(mix)))
-                                                       : Colors::Color(Type::RGB, std::move(mix));
-                add_stop(vec, offset, nullptr, sample, opacity, true);
-            }
         }
     }
     append(_defs, vec);
@@ -2028,6 +1964,29 @@ std::vector<std::uint8_t> Builder::screen_pixels(Image const &img, std::string &
     return rgb;
 }
 
+/// A grey picture coloured with process colour, as a picture of that colour.
+static Image coloured(Image const &grey, std::string const &eight, Color const &paint, double tint)
+{
+    Image out = grey;
+    out.bits = 8;
+    out.paint.reset();
+    auto colour = paint;
+    if (colour.model == Color::Model::Lab) {
+        auto const rgb = definition(colour).converted(Type::RGB);
+        colour = rgb ? Color::rgb((*rgb)[0], (*rgb)[1], (*rgb)[2]) : Color::gray(0);
+    }
+    out.channels = colour.model == Color::Model::Cmyk ? 4 : colour.model == Color::Model::Rgb ? 3 : 1;
+    out.samples.clear();
+    out.samples.reserve(eight.size() * out.channels);
+    for (auto const sample : eight) {
+        double const amount = tint * (255 - static_cast<unsigned char>(sample));
+        for (int c = 0; c < out.channels; ++c) {
+            out.samples += char(std::lround(out.channels == 4 ? amount * colour.v[c] : 255 - amount * (1 - colour.v[c])));
+        }
+    }
+    return out;
+}
+
 XML::Node *Builder::image(Node const &n)
 {
     if (n.image < 0 || n.image >= static_cast<int>(_ai.images.size())) {
@@ -2049,7 +2008,9 @@ XML::Node *Builder::image(Node const &n)
     auto const same = [&](int other) {
         auto const &o = _ai.images[other];
         return o.width == img.width && o.height == img.height && o.bits == img.bits && o.channels == img.channels &&
-               o.samples == img.samples && o.alpha == img.alpha;
+               o.samples == img.samples && o.alpha == img.alpha &&
+               o.paint.has_value() == img.paint.has_value() &&
+               (!o.paint || (o.paint->ink == img.paint->ink && o.paint->tint == img.paint->tint && o.paint->color == img.paint->color));
     };
     auto const digest = std::hash<std::string_view>{}(img.samples) ^ (std::hash<std::string_view>{}(img.alpha) << 1) ^
                         (std::size_t(img.width) << 32) ^ std::size_t(img.height);
@@ -2061,22 +2022,41 @@ XML::Node *Builder::image(Node const &n)
     if (!encoded) {
         std::string eight;
         int channels = 3;
-        auto const pixels = screen_pixels(img, eight, channels);
-        auto const data = png(pixels, img.width, img.height, channels);
-        if (!data) {
+        auto pixels = screen_pixels(img, eight, channels);
+        Encoded made;
+        made.image = n.image;
+        auto const *own = &img;
+        std::optional<Image> mixed;
+        if (img.paint) {
+            auto const *named = img.paint->ink >= 0 ? &_ai.inks[img.paint->ink] : nullptr;
+            auto const &colour = named ? named->color : img.paint->color;
+            if (named && named->kind == Ink::Kind::Spot) {
+                made.ink = SpotInk::Ink{named->name, definition(colour), img.paint->tint};
+                ink(img.paint->ink, 1.0); // In the Swatches panel, as Illustrator has it.
+            } else {
+                mixed = coloured(img, eight, colour, img.paint->tint);
+                own = &*mixed;
+                pixels = screen_pixels(*own, eight, channels);
+            }
+        }
+        // The screen sees RGB; the CMYK or grey samples stay for print, a grey picture on the
+        // black plate alone or in its ink, and Illustrator keeps it grey.
+        auto const tiff = own->channels == 4 || own->channels == 1
+                              ? samples_tiff(own->width, own->height, eight, own->channels, own->alpha) : std::nullopt;
+        std::optional<std::string> data;
+        if (made.ink && tiff) {
+            if (auto const grey = read_tiff(*tiff)) data = RetainedSamples::ink_png(*grey, *made.ink, _doc);
+        } else {
+            data = png(pixels, img.width, img.height, channels);
+        }
+        if (!data || data->empty()) {
             ++images_left_out;
             return nullptr;
         }
-        Encoded made;
-        made.image = n.image;
         made.screen = "data:image/png;base64," + base64(*data);
-        if (img.channels == 4 || img.channels == 1) {
-            // The screen sees RGB; the CMYK or grey samples stay for print, a grey picture on
-            // the black plate alone, and Illustrator keeps it grey.
-            if (auto tiff = samples_tiff(img.width, img.height, eight, img.channels, img.alpha)) {
-                made.samples = "data:image/tiff;base64," + base64(*tiff);
-                made.samples_for = RetainedSamples::fingerprint(*data);
-            }
+        if (tiff) {
+            made.samples = "data:image/tiff;base64," + base64(*tiff);
+            made.samples_for = RetainedSamples::binding(*data, made.ink.has_value());
         }
         encoded = &_encoded.emplace(digest, std::move(made))->second;
     }
@@ -2089,6 +2069,7 @@ XML::Node *Builder::image(Node const &n)
     e->setAttribute("transform", sp_svg_transform_write(m));
     e->setAttribute("xlink:href", encoded->screen);
     if (!encoded->samples.empty()) {
+        if (encoded->ink) SpotInk::write(e, *encoded->ink);
         e->setAttribute("proof:samples", encoded->samples);
         e->setAttribute("proof:samples-for", encoded->samples_for);
     }

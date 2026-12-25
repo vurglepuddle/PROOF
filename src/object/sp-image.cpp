@@ -45,6 +45,7 @@
 #include "print.h"
 #include "snap-candidate.h"
 #include "snap-preferences.h"
+#include "util/uri.h"
 #include "xml/href-attribute-helper.h"
 #include "xml/quote.h"
 
@@ -240,7 +241,31 @@ void SPImage::set(SPAttr key, const gchar* value) {
     sp_image_set_curve(this); //creates a curve at the image's boundary for snapping
 }
 
-// BLIP
+namespace {
+
+using Picture = std::shared_ptr<Inkscape::Pixbuf const>;
+cairo_user_data_key_t grey_preview;
+
+// A grey picture prints on the black plate. Keep its preview separate from
+// the original pixels used by embedding, editing and print. The display and
+// its preview are both replaced on a change of source or document profile.
+void show_black_plate(Inkscape::Pixbuf &original, Inkscape::RasterPixels const &grey, SPDocument *document)
+{
+    using namespace Inkscape;
+    if (grey.model != RasterPixels::Model::Gray || grey.bits != 8 || !grey.profile.empty() ||
+        grey.width != unsigned(original.width()) || grey.height != unsigned(original.height())) return;
+
+    SpotInk::Ink const black{"", Colors::Color(Colors::Space::Type::CMYK, {0, 0, 0, 1})};
+    if (auto surface = RetainedSamples::ink_surface(grey, black, document)) {
+        auto preview = new Picture(std::make_shared<Pixbuf>(surface));
+        auto const status = cairo_surface_set_user_data(original.getSurfaceRaw(), &grey_preview, preview,
+                                                        [](void *p) { delete static_cast<Picture *>(p); });
+        if (status != CAIRO_STATUS_SUCCESS) delete preview;
+    }
+}
+
+} // namespace
+
 void SPImage::update(SPCtx *ctx, unsigned int flags) {
     SPItem::update(ctx, flags);
 
@@ -281,23 +306,40 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
             }
 
             if (pb) {
+                bool const black_plate = !missing && !color_profile && !isInMask() &&
+                    Inkscape::Colors::DocumentColors::mode(document) == Inkscape::Colors::Space::Type::CMYK;
+                // Only the original TIFF knows whether this was actually grey.
+                auto raw = static_cast<GBytes *>(g_object_steal_data(G_OBJECT(pb->getPixbufRaw(false)),
+                                                                     Inkscape::GRAY_TIFF_BYTES));
+                if (raw) {
+                    if (black_plate && !getRepr()->attribute("proof:samples")) {
+                        gsize len = 0;
+                        auto const data = static_cast<char const *>(g_bytes_get_data(raw, &len));
+                        if (auto grey = Inkscape::read_tiff({data, len})) show_black_plate(*pb, *grey, document);
+                    }
+                    g_bytes_unref(raw);
+                }
                 // An embedded native picture can have a separate PNG preview.
                 // Reinterpret only samples still bound to these exact bytes,
                 // including after a change of the document's press profile.
-                if (auto samples = getRepr()->attribute("proof:samples"); samples && !missing) {
+                if (getRepr()->attribute("proof:samples") && !missing) {
                     gsize len = 0;
                     std::string mime;
                     if (auto bytes = pb->getMimeData(len, mime)) {
-                        auto kept = Inkscape::RetainedSamples::read(samples, getRepr()->attribute("proof:samples-for"),
+                        auto kept = Inkscape::RetainedSamples::read(*getRepr(),
                             {reinterpret_cast<char const *>(bytes), len}, pb->width(), pb->height());
                         if (kept.state == Inkscape::RetainedSamples::State::Valid &&
-                            kept.pixels->model == Inkscape::RasterPixels::Model::CMYK) {
-                            if (auto surface = Inkscape::raster_surface(*kept.pixels, cmyk)) {
+                            (kept.ink || kept.pixels->model == Inkscape::RasterPixels::Model::CMYK)) {
+                            auto surface = kept.ink ? Inkscape::RetainedSamples::ink_surface(*kept.pixels, *kept.ink, document)
+                                                    : Inkscape::raster_surface(*kept.pixels, cmyk);
+                            if (surface) {
                                 auto data = static_cast<guchar *>(g_memdup2(bytes, len));
                                 cairo_surface_set_mime_data(surface, mime.c_str(), data, len, g_free, data);
                                 delete pb;
                                 pb = new Inkscape::Pixbuf(surface);
                             }
+                        } else if (black_plate && kept.state == Inkscape::RetainedSamples::State::Valid) {
+                            show_black_plate(*pb, *kept.pixels, document);
                         }
                     }
                 }
@@ -785,7 +827,10 @@ static void
 sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai)
 {
     ai->setStyle(image->style);
-    ai->setPixbuf(image->pixbuf);
+    auto const &source = image->pixbuf;
+    auto preview = source ? static_cast<Picture *>(cairo_surface_get_user_data(source->getSurfaceRaw(), &grey_preview))
+                          : nullptr;
+    ai->setPixbuf(preview ? *preview : source);
     ai->setOrigin(Geom::Point(image->ox, image->oy));
     ai->setScale(image->sx, image->sy);
     ai->setClipbox(image->clipbox);
@@ -949,10 +994,7 @@ void sp_embed_image(Inkscape::XML::Node *image_node, Inkscape::Pixbuf *pb)
     // It would be better to only keep the binary data around,
     // and base64 encode on the fly when saving the XML.
     // Re-embedding unchanged file bytes may change only the base64 whitespace.
-    auto const *old = image_node->attribute("proof:samples-for");
-    std::string const binding = old ? old : "";
-    bool unchanged = !binding.empty() && binding == Inkscape::RetainedSamples::fingerprint(
-        std::string_view(reinterpret_cast<char const *>(data), len));
+    bool unchanged = Inkscape::RetainedSamples::belongs(*image_node, {reinterpret_cast<char const *>(data), len});
     auto const [href_key, href] = Inkscape::getHrefAttribute(*image_node);
     auto const [old_base64, old_type] = extract_uri_data(href ? href : "");
     if (old_type == Base64Data::RASTER) {

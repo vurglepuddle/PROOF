@@ -59,6 +59,7 @@
 #include "object/sp-root.h"
 #include "object/even-stroke.h"
 #include "object/sp-shape.h"
+#include "object/sp-stop.h"
 #include "object/sp-string.h"
 #include "object/sp-symbol.h"
 #include "object/sp-text.h"
@@ -208,6 +209,7 @@ private:
     void path_data(Geom::Path const &path, std::string_view types);
     void state(std::string &cache, std::string const &line);
     std::optional<std::string> paint(SPIPaint const &p, SPStyle const *style, bool fill, Geom::Affine const &affine);
+    std::optional<std::string> ink_paint(SpotInk::Ink const &ink, bool fill);
     std::optional<std::string> pattern_paint(SPPattern const *pattern, Geom::Affine const &affine, bool fill);
     std::optional<std::string> define_pattern(SPPattern const *root, double width, double height);
     std::optional<std::string> colour(Colors::Color const &c, bool fill);
@@ -367,12 +369,14 @@ std::optional<std::string> Writer::paint(SPIPaint const &p, SPStyle const *style
                 refuse("malformed Registration ink definitions");
                 return {};
             }
-            return colour(const_cast<SPGradient *>(swatch)->getPreviewAverageColor(), fill);
+            return colour(_masks.empty() ? process_swatch_colour(*swatch) : swatch->getPreviewAverageColor(), fill);
         }
         if (!_masks.empty()) {
             refuse("spot inks in opacity masks");
             return {};
         }
+        // The swatch's own opacity is separate from its ink tint, as for a process swatch.
+        _alpha = swatch->getFirstStop()->getColor().getOpacity();
         // All is the document's reserved PDF Registration ink. A literal
         // [Registration] spot has a different PDF meaning, so do not silently
         // promote it to Registration in the private artwork.
@@ -426,35 +430,41 @@ std::optional<std::string> Writer::paint(SPIPaint const &p, SPStyle const *style
             _registration_rgb = true;
             return operands + " ([Registration]) " + num(1.0 - ink->tint) + " 1" + (fill ? " Xz" : " XZ");
         }
-        auto const definition = ink_definition(a, _doc);
-        if (auto const *why = std::get_if<std::string>(&definition)) {
-            refuse(*why);
-            return {};
-        }
-        auto const &defined = std::get<InkDefinition>(definition);
-        bool const process = defined.model == InkDefinition::Model::CMYK;
-        if (_legacy && !process) {
-            refuse("spot inks defined in RGB or Lab (Illustrator 7)");
-            return {};
-        }
-        auto const operands = ink_operands(defined, a, ink->tint, _doc);
-        if (operands.empty()) {
-            refuse("spot inks without a CMYK equivalent");
-            return {};
-        }
-        if (!declare_ink(ink->name, defined)) return {};
-        auto const head = operands + " " + encoded_name(ink->name, "ink names");
-        // The operand is the tint taken from 1: 0 is the ink at full strength.
-        // Illustrator 7 uses x/X for CMYK spots at every tint. Its Xx/XX form is RGB only.
-        if (_legacy) return head + " " + num(1.0 - ink->tint) + " " + (fill ? "x" : "X");
-        // x knows only CMYK: an RGB or Lab ink is Xx with its type at full strength too.
-        if (process && ink->tint >= 1.0 - 1e-6) return head + " 0 " + (fill ? "x" : "X");
-        return head + " " + num(1.0 - ink->tint) + " " + std::to_string(static_cast<int>(defined.model)) +
-               (fill ? " Xx" : " XX");
+        return ink_paint(*ink, fill);
     }
     if (auto pattern = cast<SPPattern>(server)) return pattern_paint(pattern, affine, fill);
     refuse(is<SPMeshGradient>(server) ? "mesh gradients" : "gradients");
     return {};
+}
+
+/// The operator that sets a spot ink other than Registration, or nothing for one that is refused.
+std::optional<std::string> Writer::ink_paint(SpotInk::Ink const &ink, bool fill)
+{
+    auto const definition = ink_definition(ink.alternate, _doc);
+    if (auto const *why = std::get_if<std::string>(&definition)) {
+        refuse(*why);
+        return {};
+    }
+    auto const &defined = std::get<InkDefinition>(definition);
+    bool const process = defined.model == InkDefinition::Model::CMYK;
+    if (_legacy && !process) {
+        refuse("spot inks defined in RGB or Lab (Illustrator 7)");
+        return {};
+    }
+    auto const operands = ink_operands(defined, ink.alternate, ink.tint, _doc);
+    if (operands.empty()) {
+        refuse("spot inks without a CMYK equivalent");
+        return {};
+    }
+    if (!declare_ink(ink.name, defined)) return {};
+    auto const head = operands + " " + encoded_name(ink.name, "ink names");
+    // The operand is the tint taken from 1: 0 is the ink at full strength.
+    // Illustrator 7 uses x/X for CMYK spots at every tint. Its Xx/XX form is RGB only.
+    if (_legacy) return head + " " + num(1.0 - ink.tint) + " " + (fill ? "x" : "X");
+    // x knows only CMYK: an RGB or Lab ink is Xx with its type at full strength too.
+    if (process && ink.tint >= 1.0 - 1e-6) return head + " 0 " + (fill ? "x" : "X");
+    return head + " " + num(1.0 - ink.tint) + " " + std::to_string(static_cast<int>(defined.model)) +
+           (fill ? " Xx" : " XX");
 }
 
 /**
@@ -1368,6 +1378,17 @@ void Writer::item(SPItem const *it)
     } else if (image) {
         auto const written = write_picture(image, image->i2doc_affine() * _to_art, _legacy, _report);
         for (auto const &why : written.refused) refuse(why);
+        if (written.ink) {
+            // The ink is the picture's fill.
+            if (!_masks.empty()) {
+                refuse("spot inks in opacity masks");
+            } else if (written.ink->name == "All" || written.ink->name == "[Registration]") {
+                refuse("pictures in Registration");
+            } else if (auto const colour = ink_paint(*written.ink, true)) {
+                state(_fill_over, "0 O");
+                state(_fill, *colour);
+            }
+        }
         if (!_legacy && !written.records.empty()) state(_transparency, clipped ? std::string(OPAQUE) : own);
         // A picture cropped to its viewport is in a clipping group, whose mask comes before its
         // end as a group's does.
