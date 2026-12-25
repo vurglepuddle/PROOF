@@ -352,15 +352,16 @@ struct Member {
     double tint;
 };
 
-std::vector<Member> family(SPDocument *doc, Ink const &ink)
+std::vector<Member> family(SPDocument *doc, Ink const &ink, bool include_recoloured = false)
 {
     // Read tints before editing. Updating a swatch also writes its first stop,
     // which can temporarily disagree with that stop's old ink definition.
     std::vector<Member> members;
     auto const root = doc->getReprRoot();
     for (auto node = root; node;) {
-        if (auto member = node->attribute(ATTR_INK) ? read(node) : std::nullopt) {
-            if (member->name == ink.name && member->alternate.isClose(ink.alternate, 1e-3)) {
+        if (node->attribute(ATTR_INK)) {
+            auto const member = include_recoloured ? named(node) : read(node);
+            if (member && member->name == ink.name && member->alternate.isClose(ink.alternate, 1e-3)) {
                 members.push_back({node, member->tint});
             }
         }
@@ -445,11 +446,9 @@ bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name)
         return false;
     }
     for (auto child = swatch->firstChild(); child; child = child->next()) {
-        if (child->name() && std::string_view(child->name()) == "svg:stop") {
-            auto css = sp_repr_css_attr(child, "style");
-            auto const shown = sp_repr_css_property(css, "stop-color", "");
-            auto color = Colors::Color::parse(shown);
-            sp_repr_css_attr_unref(css);
+        if (is_element(child, "svg:stop")) {
+            auto const shown = own_stop_color(child);
+            auto const color = shown ? Colors::Color::parse(*shown) : std::nullopt;
             if (!color) {
                 return false;
             }
@@ -463,14 +462,34 @@ bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name)
     return false;
 }
 
-void make_process(XML::Node *swatch)
+int make_process(SPDocument *doc, Ink const &ink)
 {
-    if (!swatch) {
+    // Release even obsolete ink labels on recoloured stops without changing their colours.
+    auto const members = family(doc, ink, true);
+    std::vector<XML::Node *> images;
+    for (auto const &member : members) {
+        if (is_element(member.node, "svg:image")) images.push_back(member.node);
+    }
+    if (!RetainedSamples::make_process(doc, images)) return 0;
+
+    for (auto [member, tint] : members) {
+        if (is_element(member, "svg:image")) continue;
+        if (is_element(member, "svg:stop") && !own_stop_color(member)) {
+            set_stop_color(member, display_color(ink.alternate, tint));
+        }
+        make_process(member);
+    }
+    return static_cast<int>(members.size());
+}
+
+void make_process(XML::Node *node)
+{
+    if (!node) {
         return;
     }
-    swatch->removeAttribute(ATTR_INK);
-    swatch->removeAttribute(ATTR_ALTERNATE);
-    swatch->removeAttribute(ATTR_TINT);
+    node->removeAttribute(ATTR_INK);
+    node->removeAttribute(ATTR_ALTERNATE);
+    node->removeAttribute(ATTR_TINT);
 }
 
 } // namespace Inkscape::SpotInk

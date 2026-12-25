@@ -1189,6 +1189,13 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
     if (!std::strcmp(key, "proof:gradient-method") || !std::strcmp(key, "proof:gradient-midpoint")) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
+    // Switching an ink to process and undoing it can leave the stop colour and image href
+    // unchanged. Refresh the swatch marker, gradient rendering and retained image pixels.
+    if (!std::strcmp(key, "proof:ink") || !std::strcmp(key, "proof:ink-tint") ||
+        !std::strcmp(key, "proof:ink-alternate")) {
+        requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG |
+                             (is<SPImage>(this) ? SP_IMAGE_HREF_MODIFIED_FLAG : SP_OBJECT_STYLE_MODIFIED_FLAG));
+    }
     if (document && document->getReprRoot() == getRepr() &&
         (!std::strcmp(key, "proof:color-mode") || !std::strcmp(key, "proof:color-profile"))) {
         Inkscape::Colors::DocumentColors::assignmentChanged(document);

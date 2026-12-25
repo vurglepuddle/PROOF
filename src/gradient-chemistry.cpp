@@ -38,6 +38,8 @@
 #include "spot-ink.h"
 
 #include <numeric>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "fill-or-stroke.h"
 #include "gradient-drag.h"
@@ -1875,6 +1877,8 @@ void sp_gradient_reverse_selected_gradients(SPDesktop *desktop)
     DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Reverse gradient"), INKSCAPE_ICON("color-gradient"));
 }
 
+static std::unordered_set<SPGradient *> indirect_ink_swatches(SPDocument *document, bool only_last);
+
 void sp_gradient_unset_swatch(SPDesktop *desktop, std::string const &id)
 {
     SPDocument *doc = desktop ? desktop->doc() : nullptr;
@@ -1883,8 +1887,22 @@ void sp_gradient_unset_swatch(SPDesktop *desktop, std::string const &id)
         const std::vector<SPObject *> gradients = doc->getResourceList("gradient");
         for (auto gradient : gradients) {
             auto grad = cast<SPGradient>(gradient);
-            if ( id == grad->getId() ) {
-                grad->setSwatch(false);
+            if (grad && grad->getId() && id == grad->getId()) {
+                if (grad->getAttribute("proof:ink")) {
+                    if (indirect_ink_swatches(doc, true).contains(grad)) {
+                        desktop->showNotice(_("A gradient or picture still uses this ink. Keep its last swatch, "
+                                              "or turn off Spot ink to convert all uses of the ink to process colour."));
+                        return;
+                    }
+                    if (grad->isReferenced()) {
+                        desktop->showNotice(_("This swatch is still in use. Replace it first, or turn off Spot ink "
+                                              "to convert all uses of the ink to process colour."));
+                        return;
+                    }
+                    grad->collectOrphan();
+                } else {
+                    grad->setSwatch(false);
+                }
                 DocumentUndo::done(doc, RC_("Undo", "Delete swatch"), INKSCAPE_ICON("color-gradient"));
                 break;
             }
@@ -2048,6 +2066,65 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
     sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", mesh_gradient, is<SPText>(item));
 }
 
+// Pictures and gradient stops name an ink directly. They have no URL to keep the
+// swatch alive. On cleanup keep a swatch for editing each such ink, preferring
+// full strength. An explicit deletion may leave any other tint as the editor.
+static std::unordered_set<SPGradient *> indirect_ink_swatches(SPDocument *document, bool only_last)
+{
+    struct Choice {
+        Colors::Color alternate;
+        SPGradient *swatch;
+        double tint;
+        unsigned count = 1;
+    };
+    std::unordered_map<std::string, std::vector<Choice>> choices;
+    auto const &gradients = document->getResourceList("gradient");
+    for (auto *obj : gradients) {
+        auto *g = cast_unsafe<SPGradient>(obj);
+        if (!g->isSolid()) continue;
+        auto const ink = Inkscape::SpotInk::read(g->getRepr());
+        if (!ink) continue;
+        auto &same_name = choices[ink->name];
+        auto it = std::find_if(same_name.begin(), same_name.end(), [&](auto const &choice) {
+            return choice.alternate.isClose(ink->alternate, 1e-3);
+        });
+        if (it == same_name.end()) {
+            same_name.push_back({ink->alternate, g, ink->tint});
+        } else {
+            ++it->count;
+            if (ink->tint > it->tint) {
+                it->swatch = g;
+                it->tint = ink->tint;
+            }
+        }
+    }
+    std::unordered_set<SPGradient *> used;
+    if (choices.empty()) return used;
+    auto const note = [&](SPObject *object) {
+        auto const name = object->getAttribute("proof:ink");
+        if (!name) return;
+        auto const it = choices.find(name);
+        if (it == choices.end()) return;
+        if (auto const ink = Inkscape::SpotInk::read(object->getRepr())) {
+            for (auto const &choice : it->second) {
+                if ((!only_last || choice.count == 1) && choice.alternate.isClose(ink->alternate, 1e-3)) {
+                    used.insert(choice.swatch);
+                }
+            }
+        }
+    };
+    for (auto *image : document->getResourceList("image")) note(image);
+    for (auto *obj : gradients) {
+        auto *g = cast_unsafe<SPGradient>(obj);
+        if (!g->isSolid()) {
+            for (auto &child : g->children) {
+                if (is<SPStop>(&child)) note(&child);
+            }
+        }
+    }
+    return used;
+}
+
 void sp_delete_item_swatch(SPItem* item, FillOrStroke kind, SPGradient* to_delete, SPGradient* replacement) {
     if (!item || !item->style || !replacement) return;
 
@@ -2055,6 +2132,7 @@ void sp_delete_item_swatch(SPItem* item, FillOrStroke kind, SPGradient* to_delet
     if (!swatch) return;
 
     swatch = swatch->getVector();
+    if (swatch != to_delete) return;
 
     // apply replacement swatch
     sp_item_apply_gradient(item, replacement, nullptr, SP_GRADIENT_TYPE_LINEAR, true, kind);
@@ -2102,6 +2180,7 @@ bool sp_can_delete_swatch(SPGradient* swatch) {
 
 SPGradient* sp_find_replacement_swatch(SPDocument* document, SPGradient* swatch) {
     if (!document || !swatch) return nullptr;
+    if (swatch->getAttribute("proof:ink") && indirect_ink_swatches(document, true).contains(swatch)) return nullptr;
 
     auto&& list = document->getResourceList("gradient");
     for (auto obj : list) {
@@ -2199,9 +2278,10 @@ int sp_cleanup_document_swatches(SPDocument* document) {
         }
     }
 
+    auto const used = indirect_ink_swatches(document, false);
     int removed = 0;
     for (auto kv : swatches) {
-        if (kv.first && kv.second == 0) {
+        if (kv.first && kv.second == 0 && !used.contains(kv.first)) {
             // unused swatch, mark for collection
             // kv.first->setSwatch(false);
             // kv.first->removeAttribute("inkscape:swatch");

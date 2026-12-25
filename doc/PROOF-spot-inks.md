@@ -254,3 +254,48 @@ tint. Thirty-two copied documents with CMYK, Lab and RGB inks, tints and
 transparency keep their import, writer, complete-save page counts and both gate
 measures from the v1 qualification; 31 of their saved pages carry ink plates, and
 the other's inks are all in a hidden layer.
+
+## Turning a spot ink into process colour
+
+Switch **Spot ink** off on any tint to convert every swatch, gradient stop
+and picture with that ink's name and definition in this document. A different
+definition under the same name stays separate. The swatches keep their links
+to objects, their labels and their individual colours. Stops keep their
+opacity and midpoint. A gradient now blends its process colours, which can
+change how the middle looks where two inks used to overprint.
+
+A picture's 8-bit grey samples become CMYK when the document or the ink is
+CMYK. Each grey takes the press numbers of that tint. A black-only ink stays
+on K, and the picture keeps its transparency. In RGB, pictures in other inks
+become ordinary RGB pictures of their current colours. If any ink picture is
+linked, unreadable, no longer matches its samples or cannot be converted,
+the switch stays on and nothing changes.
+
+**Undo** restores the whole ink in one step. Turning the switch on again
+creates a full-strength ink from the selected swatch alone. Editing the
+colour of a single gradient stop still releases just that stop.
+
+The `test_spot-ink` cases cover the whole edit, undo and redo, saving and
+reopening, the picture samples and the result when a picture cannot be used.
+
+When a picture or a gradient stop still uses an ink, cleaning the document
+keeps an editable swatch for it. If several tints are available, cleanup
+keeps the strongest one. The last editable swatch for that ink is protected
+from deletion while it is in use.
+
+## Solid swatches in native Illustrator records
+
+On shapes and live type, a CMYK process swatch now writes the four numbers
+of its single stop. This includes a swatch converted from a spot ink. The
+old writer averaged the screen preview in RGB, so a black-only swatch could
+return on four plates.
+
+On a shape, the opacity of a spot swatch multiplies the fill or stroke
+opacity. The ink tint stays separate. For example, a 50% tint at 50%
+swatch opacity and 50% fill opacity writes the ink at 50% and the object
+at 25% when it has only a fill. Separate fill and stroke transparency,
+translucent paints on live type and transparency in Illustrator 7 retain
+their existing refusals.
+
+`test_ai-native-import` checks the path operators and the fill and stroke
+read back from live type, and checks the opacity and tint independently.

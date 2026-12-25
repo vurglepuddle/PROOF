@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "display/tiff-pixels.h"
 #include "spot-ink.h"
@@ -68,6 +69,10 @@ std::string ink_png(RasterPixels const &grey, SpotInk::Ink const &ink, SPDocumen
 
 /// After its ink was given another colour: makes the PNG of an embedded picture anew.
 void redraw(XML::Node &image, SPDocument *document);
+
+/// Turn the supplied ink pictures into process pictures together. If any picture cannot
+/// be converted from its own samples, leave them all unchanged.
+bool make_process(SPDocument *document, std::vector<XML::Node *> const &images);
 
 } // namespace Inkscape::RetainedSamples
 

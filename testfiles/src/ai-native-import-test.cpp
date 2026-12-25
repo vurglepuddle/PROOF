@@ -6705,6 +6705,49 @@ TEST_F(AiNativeImportTest, WrittenRecordsReadBackAsTheDocument)
     EXPECT_EQ(attr(paths[3], "proof:overprint"), "fill");
 }
 
+TEST_F(AiNativeImportTest, WrittenProcessSwatchesKeepCmykOnShapesAndType)
+{
+    auto doc = svg_document(
+        R"x(<defs><linearGradient id="grey" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0 0 0 0.35)"/></linearGradient>)x"
+        R"x(<linearGradient id="mix" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0.2 0.4 0.6 0.8)"/></linearGradient></defs>)x"
+        R"x(<rect x="10" y="10" width="30" height="30" fill="url(#grey)" stroke="url(#mix)"/>)x"
+        R"x(<text x="50" y="30" style="font-family:Arial;font-size:16px;fill:url(#grey);stroke:url(#mix)">Print</text>)x");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_NE(written.records.find("\n0 0 0 0.35 k\n"), std::string::npos);
+    EXPECT_NE(written.records.find("\n0.2 0.4 0.6 0.8 K\n"), std::string::npos);
+    EXPECT_EQ(written.records.find("%%DocumentCustomColors:"), std::string::npos);
+    auto const texts = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(texts->error.empty()) << texts->error;
+    ASSERT_EQ(texts->stories.size(), 1u);
+    ASSERT_TRUE(texts->stories[0]) << texts->errors[0];
+    auto const &style = texts->stories[0]->lines.at(0).runs.at(0).style;
+    ASSERT_TRUE(style.fill && style.stroke);
+    EXPECT_EQ(*style.fill, AN::Color::cmyk(0, 0, 0, .35));
+    EXPECT_EQ(*style.stroke, AN::Color::cmyk(.2, .4, .6, .8));
+}
+
+TEST_F(AiNativeImportTest, WrittenSolidSwatchOpacityIsSeparateFromTint)
+{
+    auto doc = svg_document(
+        R"x(<defs><linearGradient id="sw" inkscape:swatch="solid"><stop style="stop-color:device-cmyk(0 0 0 0.5);stop-opacity:0.5"/></linearGradient></defs>)x"
+        R"x(<rect width="30" height="30" fill="url(#sw)" fill-opacity="0.5"/>)x");
+    ASSERT_TRUE(doc);
+    for (bool spot : {false, true}) {
+        SCOPED_TRACE(spot);
+        if (spot) SpotInk::write(doc->getObjectById("sw")->getRepr(), {"Dark", Colors::Color(Type::CMYK, {0, 0, 0, 1}), .5});
+        doc->ensureUpToDate();
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        EXPECT_NE(written.records.find(spot ? "0 0 0 1 (Dark) 0.5 0 Xx\n" : "0 0 0 0.5 k\n"), std::string::npos);
+        EXPECT_NE(written.records.find("0 0.25 0 0 0 Xy\n"), std::string::npos);
+        auto const legacy = AN::write_records(doc.get(), AN::RecordsVersion::Illustrator7);
+        EXPECT_EQ(legacy.refused, std::vector<std::string>{"transparency"});
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenRecordsKeepSpotInksClipsAndArtboards)
 {
     auto doc = svg_document(

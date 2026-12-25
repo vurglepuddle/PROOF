@@ -10,6 +10,7 @@
 #include "ai-native-fonts.h"
 #include "ai-native-import.h"
 #include "ai-native-text.h"
+#include "ai-native-writer-ink.h"
 
 #include <algorithm>
 #include <array>
@@ -226,10 +227,10 @@ std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, d
         auto *server = p.isPaintserver() && p.href ? p.href->getObject() : nullptr;
         auto *swatch = cast<SPGradient>(server);
         if (swatch && swatch->isSolid()) {
-            c = swatch->getPreviewAverageColor();
             // Illustrator's type takes an ink by an art style that paints with it, and keeps
             // what it looks like beside the style's name (Illustrator 29.2.1, 2026-10-24).
             if (SpotInk::read(swatch->getRepr()) || (swatch->getVector() && SpotInk::read(swatch->getVector()->getRepr()))) {
+                c = swatch->getPreviewAverageColor();
                 if (c->getOpacity() * opacity < 1.0 - 1e-6) {
                     why.insert("translucent fills or strokes on type");
                     return {};
@@ -243,6 +244,7 @@ std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, d
                 if (!name) return {};
                 return "<< /99 /CAITextPaint /5 " + utf16(*name) + " /0 " + *shown + " >>";
             }
+            c = process_swatch_colour(*swatch);
         } else if (is<SPPattern>(server)) {
             why.insert("patterns on type");
             return {};

@@ -87,11 +87,15 @@ int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate
 /// Rename the ink wherever it is used; tint swatches keep their "NN%" label suffix.
 int rename(SPDocument *doc, Ink const &ink, std::string const &new_name);
 
+/// Release every member of the ink into process colour. Returns zero without changing the
+/// document if a picture cannot be converted from its original samples.
+int make_process(SPDocument *doc, Ink const &ink);
+
 /// Turn a solid swatch into a full-strength spot ink named `name`, defined by its current colour.
 bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name);
 
-/// Turn a spot swatch back into an ordinary (process) swatch; its shown colour is kept.
-void make_process(XML::Node *swatch);
+/// Clear only this node's ink attributes, e.g. when editing a single gradient stop.
+void make_process(XML::Node *node);
 
 } // namespace Inkscape::SpotInk
 

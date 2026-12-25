@@ -59,6 +59,7 @@
 #include "object/sp-root.h"
 #include "object/even-stroke.h"
 #include "object/sp-shape.h"
+#include "object/sp-stop.h"
 #include "object/sp-string.h"
 #include "object/sp-symbol.h"
 #include "object/sp-text.h"
@@ -368,12 +369,14 @@ std::optional<std::string> Writer::paint(SPIPaint const &p, SPStyle const *style
                 refuse("malformed Registration ink definitions");
                 return {};
             }
-            return colour(const_cast<SPGradient *>(swatch)->getPreviewAverageColor(), fill);
+            return colour(_masks.empty() ? process_swatch_colour(*swatch) : swatch->getPreviewAverageColor(), fill);
         }
         if (!_masks.empty()) {
             refuse("spot inks in opacity masks");
             return {};
         }
+        // The swatch's own opacity is separate from its ink tint, as for a process swatch.
+        _alpha = swatch->getFirstStop()->getColor().getOpacity();
         // All is the document's reserved PDF Registration ink. A literal
         // [Registration] spot has a different PDF meaning, so do not silently
         // promote it to Registration in the private artwork.

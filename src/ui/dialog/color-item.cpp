@@ -24,6 +24,7 @@
 #include "desktop-style.h"
 #include "document.h"
 #include "document-undo.h"
+#include "gradient-chemistry.h"
 #include "message-context.h"
 #include "preferences.h"
 #include "selection.h"
@@ -468,10 +469,10 @@ void ColorItem::action_set_stroke()
 void ColorItem::action_delete()
 {
     auto const grad = std::get<GradientData>(data).gradient;
-    if (!grad) return;
-
-    grad->setSwatch(false);
-    DocumentUndo::done(grad->document, RC_("Undo", "Delete swatch"), INKSCAPE_ICON("color-gradient"));
+    auto const desktop = dialog ? dialog->getDesktop() : nullptr;
+    if (grad && grad->getId() && desktop && desktop->doc() == grad->document) {
+        sp_gradient_unset_swatch(desktop, grad->getId());
+    }
 }
 
 void ColorItem::action_edit()

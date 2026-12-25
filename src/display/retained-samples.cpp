@@ -4,13 +4,19 @@
  */
 #include "display/retained-samples.h"
 
+#include <algorithm>
 #include <cairo.h>
+#include <cmath>
 #include <glib.h>
 #include <glibmm/i18n.h>
 
 #include "colors/document-colors.h"
+#include "colors/spaces/base.h"
 #include "colors/utils.h"
+#include "display/cairo-utils.h"
+#include "document.h"
 #include "object/gradient-rendering.h"
+#include "object/sp-image.h"
 #include "util/uri.h"
 #include "xml/href-attribute-helper.h"
 #include "xml/node.h"
@@ -104,14 +110,19 @@ Checked read(XML::Node const &image, std::string_view display, int w, int h)
     return result;
 }
 
-std::array<std::array<std::uint8_t, 3>, 256> ink_colours(SpotInk::Ink const &ink, SPDocument *document)
+static SPGradientVector ink_tints(SpotInk::Ink const &ink, SPDocument *document)
 {
     // As a swatch of each tint shows, which draws as a gradient's stop does.
     SPGradientVector tints{};
     for (int grey = 0; grey < 256; ++grey) {
         tints.stops.push_back({SpotInk::display_color(ink.alternate, ink.tint * (255 - grey) / 255.0), 0.0});
     }
-    auto const shown = GradientRendering::cmyk_blend(document, tints);
+    return GradientRendering::cmyk_blend(document, tints);
+}
+
+std::array<std::array<std::uint8_t, 3>, 256> ink_colours(SpotInk::Ink const &ink, SPDocument *document)
+{
+    auto const shown = ink_tints(ink, document);
     std::array<std::array<std::uint8_t, 3>, 256> result;
     for (int grey = 0; grey < 256; ++grey) {
         auto const rgb = Colors::DocumentColors::interpret(document, *shown.stops[grey].color).toRGBA();
@@ -172,6 +183,78 @@ void redraw(XML::Node &image, SPDocument *document)
     // Not through setHrefAttribute(), which takes a new picture for another one.
     image.setAttribute(key, data_uri("image/png", png));
     image.setAttribute(BINDING, binding(png, true));
+}
+
+namespace {
+
+struct ProcessPicture {
+    XML::Node *image;
+    std::string display;
+    std::string tiff;
+};
+
+std::optional<ProcessPicture> as_process(SPDocument *document, XML::Node *image)
+{
+    auto const *item = cast<SPImage>(document->getObjectByRepr(image));
+    auto const href = getHrefAttribute(*image).second;
+    if (!item || item->missing || !item->pixbuf || !href || g_ascii_strncasecmp(href, "data:", 5)) return {};
+    auto const [base64, type] = extract_uri_data(href);
+    if (type != Base64Data::RASTER) return {};
+    auto display = decoded(base64);
+    auto const kept = read(*image, display, item->pixbuf->width(), item->pixbuf->height());
+    if (kept.state != State::Valid || !kept.ink || kept.pixels->bits != 8) return {};
+    auto const &grey = *kept.pixels;
+
+    // A CMYK definition keeps its own numbers even in an RGB document. Other definitions
+    // in RGB become the picture as it looks now (the imported PNG may use another profile).
+    using Colors::Space::Type;
+    if (Colors::DocumentColors::mode(document) != Type::CMYK &&
+        kept.ink->alternate.getSpace()->getComponentType() != Type::CMYK) {
+        auto png = ink_png(grey, *kept.ink, document);
+        if (png.empty()) return {};
+        return ProcessPicture{image, std::move(png), {}};
+    }
+
+    // Take the press amounts before converting to screen RGB. In particular a K-only ink
+    // stays K-only, and a Lab ink goes through the document profile at each tint.
+    auto const tints = ink_tints(*kept.ink, document);
+    std::array<std::array<char, 4>, 256> table;
+    for (unsigned i = 0; i < table.size(); ++i) {
+        auto const &colour = *tints.stops[i].color;
+        if (colour.getSpace()->getComponentType() != Type::CMYK) return {};
+        for (unsigned c = 0; c < 4; ++c) {
+            table[i][c] = static_cast<char>(std::lround(255 * std::clamp(colour[c], 0., 1.)));
+        }
+    }
+    std::string cmyk;
+    cmyk.reserve(grey.colour.size() * 4);
+    for (auto value : grey.colour) cmyk.append(table[value].data(), 4);
+    std::string_view alpha;
+    if (!grey.alpha.empty()) alpha = {reinterpret_cast<char const *>(grey.alpha.data()), grey.alpha.size()};
+    auto tiff = samples_tiff(grey.width, grey.height, cmyk, 4, alpha);
+    if (!tiff) return {};
+    return ProcessPicture{image, std::move(display), std::move(*tiff)};
+}
+
+} // namespace
+
+bool make_process(SPDocument *document, std::vector<XML::Node *> const &images)
+{
+    std::vector<ProcessPicture> ready;
+    for (auto *image : images) {
+        auto picture = as_process(document, image);
+        if (!picture) return false;
+        ready.push_back(std::move(*picture));
+    }
+    for (auto const &[image, display, tiff] : ready) {
+        if (tiff.empty()) {
+            drop(*image);
+            setHrefAttribute(*image, data_uri("image/png", display));
+        } else {
+            keep(*image, tiff, display);
+        }
+    }
+    return true;
 }
 
 } // namespace Inkscape::RetainedSamples

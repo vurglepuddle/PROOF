@@ -18,12 +18,16 @@
 #include <variant>
 
 class SPDocument;
+class SPGradient;
 
 namespace Inkscape::Colors {
 class Color;
 }
 
 namespace Inkscape::Extension::Internal::AiNative {
+
+/// A solid process swatch on a shape or on type. Keep CMYK numbers out of the RGB preview.
+Colors::Color process_swatch_colour(SPGradient &swatch);
 
 struct InkDefinition
 {
