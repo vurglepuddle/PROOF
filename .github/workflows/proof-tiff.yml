@@ -1,0 +1,37 @@
+name: PROOF retained TIFF samples
+
+on:
+  push:
+    branches: [ci/proof-tiff]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof-tiff-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  retained-samples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            src/display
+            src/colors/spaces
+            testfiles/standalone
+      - name: Install the TIFF and Cairo development headers
+        run: |
+          if ! pkg-config --exists libtiff-4 cairo zlib; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libtiff-dev libcairo2-dev zlib1g-dev
+          fi
+      - name: Compile the production reader and writer and check the samples
+        run: |
+          g++ -std=c++20 -O1 -Isrc testfiles/standalone/retained-tiff.cpp src/display/tiff-pixels.cpp \
+            $(pkg-config --cflags --libs libtiff-4 cairo zlib) -o "$RUNNER_TEMP/check-tiff"
+          "$RUNNER_TEMP/check-tiff"
