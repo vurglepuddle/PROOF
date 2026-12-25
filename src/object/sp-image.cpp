@@ -45,6 +45,7 @@
 #include "print.h"
 #include "snap-candidate.h"
 #include "snap-preferences.h"
+#include "util/uri.h"
 #include "xml/href-attribute-helper.h"
 #include "xml/quote.h"
 
@@ -284,15 +285,17 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                 // An embedded native picture can have a separate PNG preview.
                 // Reinterpret only samples still bound to these exact bytes,
                 // including after a change of the document's press profile.
-                if (auto samples = getRepr()->attribute("proof:samples"); samples && !missing) {
+                if (getRepr()->attribute("proof:samples") && !missing) {
                     gsize len = 0;
                     std::string mime;
                     if (auto bytes = pb->getMimeData(len, mime)) {
-                        auto kept = Inkscape::RetainedSamples::read(samples, getRepr()->attribute("proof:samples-for"),
+                        auto kept = Inkscape::RetainedSamples::read(*getRepr(),
                             {reinterpret_cast<char const *>(bytes), len}, pb->width(), pb->height());
                         if (kept.state == Inkscape::RetainedSamples::State::Valid &&
-                            kept.pixels->model == Inkscape::RasterPixels::Model::CMYK) {
-                            if (auto surface = Inkscape::raster_surface(*kept.pixels, cmyk)) {
+                            (kept.ink || kept.pixels->model == Inkscape::RasterPixels::Model::CMYK)) {
+                            auto surface = kept.ink ? Inkscape::RetainedSamples::ink_surface(*kept.pixels, *kept.ink, document)
+                                                    : Inkscape::raster_surface(*kept.pixels, cmyk);
+                            if (surface) {
                                 auto data = static_cast<guchar *>(g_memdup2(bytes, len));
                                 cairo_surface_set_mime_data(surface, mime.c_str(), data, len, g_free, data);
                                 delete pb;
@@ -949,10 +952,7 @@ void sp_embed_image(Inkscape::XML::Node *image_node, Inkscape::Pixbuf *pb)
     // It would be better to only keep the binary data around,
     // and base64 encode on the fly when saving the XML.
     // Re-embedding unchanged file bytes may change only the base64 whitespace.
-    auto const *old = image_node->attribute("proof:samples-for");
-    std::string const binding = old ? old : "";
-    bool unchanged = !binding.empty() && binding == Inkscape::RetainedSamples::fingerprint(
-        std::string_view(reinterpret_cast<char const *>(data), len));
+    bool unchanged = Inkscape::RetainedSamples::belongs(*image_node, {reinterpret_cast<char const *>(data), len});
     auto const [href_key, href] = Inkscape::getHrefAttribute(*image_node);
     auto const [old_base64, old_type] = extract_uri_data(href ? href : "");
     if (old_type == Base64Data::RASTER) {

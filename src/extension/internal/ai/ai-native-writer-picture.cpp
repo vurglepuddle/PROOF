@@ -26,6 +26,7 @@
  * space: PROOF's reader turns the rows over before it (ai-native-import.cpp, Builder::image).
  */
 #include "ai-native-writer-picture.h"
+#include "ai-native-writer-ink.h"
 
 #include <cmath>
 #include <array>
@@ -349,10 +350,10 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     auto const sized = [&](std::optional<RasterPixels> const &p) {
         return p && int(p->width) == w && int(p->height) == h;
     };
-    auto const kept = RetainedSamples::read(image->getRepr()->attribute("proof:samples"),
-        image->getRepr()->attribute("proof:samples-for"), *bytes, w, h);
+    auto const kept = RetainedSamples::read(*image->getRepr(), *bytes, w, h);
     if (kept.state == RetainedSamples::State::Valid) {
         samples = from_raster(*kept.pixels);
+        if (kept.ink && legacy) return refused("pictures in a spot ink (Illustrator 7)");
     } else if (kept.state != RetainedSamples::State::Absent) {
         if (!report) return refused(kept.reason());
         report->error(image->getId() ? image->getId() : "(unnamed)", kept.reason());
@@ -398,13 +399,31 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     int const kind = (samples->type == 4 ? 2 : samples->type == 3 ? 1 : 0) + (alpha ? 16 : 0);
     char const *space = samples->type == 4 ? "/DeviceCMYK" : samples->type == 3 ? "/DeviceRGB" : "/DeviceGray";
     WrittenPicture out;
-    out.records = std::format("%AI5_File:\n%AI5_BeginRaster\n() 0 XG\n{} XN\n{} {} {} 0 Xh\n"
-                              "{} 0 0 {} {} {} {} 8 {} {} {} 1 0 4 4 0 0\n%%BeginData: {}\nXI\n",
-                              space, matrix, w, h, matrix, w, h, w, h, samples->type, alpha ? 1 : 0, kind,
+    // A picture in a spot ink is a grey one coloured with it (Illustrator 29.2.1's own records,
+    // 2026-12-25): the ink's tint and definition instead of the space, 2 where a picture that
+    // isn't coloured has 0, and F at the end, since the paint before it is the picture's fill.
+    auto colour = std::string(space) + " XN";
+    int coloured = 0;
+    if (kept.ink) {
+        auto const definition = ink_definition(kept.ink->alternate, image->document);
+        if (auto const *why = std::get_if<std::string>(&definition)) return refused(*why);
+        auto const &ink = std::get<InkDefinition>(definition);
+        bool const process = ink.model == InkDefinition::Model::CMYK;
+        std::string values;
+        for (int i = 0; i < (process ? 4 : 3); ++i) values += fine(process ? ink.cmyk[i] : ink.values[i]) + " ";
+        colour = std::format("{} [{}{} {} /Separation] XC", fine(kept.ink->tint), values,
+                             process ? "/DeviceCMYK" : ink.model == InkDefinition::Model::Lab ? "/Lab" : "/DeviceRGB",
+                             ps_string(kept.ink->name));
+        coloured = 2;
+        out.ink = kept.ink;
+    }
+    out.records = std::format("%AI5_File:\n%AI5_BeginRaster\n() 0 XG\n{}\n{} {} {} {} Xh\n"
+                              "{} 0 0 {} {} {} {} 8 {} {} {} 1 {} 4 4 0 0\n%%BeginData: {}\nXI\n",
+                              colour, matrix, w, h, coloured, matrix, w, h, w, h, samples->type, alpha ? 1 : 0, kind, coloured,
                               3 + samples->colour.size());
     out.records += samples->colour;
     out.records += samples->alpha;
-    out.records += "\n%%EndData\nXH\n%AI5_EndRaster\nN\n";
+    out.records += std::format("\n%%EndData\nXH\n%AI5_EndRaster\n{}\n", coloured ? "F" : "N");
     return with_crop(std::move(out));
 }
 

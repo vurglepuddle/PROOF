@@ -26,6 +26,7 @@
 #include "colors/ink/ink-source.h"
 #include "extension/export-report.h"
 #include "capypdf.hpp"
+#include "display/retained-samples.h"
 #include "placed-pages.h"
 #include "remember-styles.h"
 #include "static-font.h"
@@ -203,6 +204,10 @@ public:
     /// drawn where it is placed and replaced by the page itself once the file is written
     /// (placed-pages.h), and that page's crop box (PDF units). Nothing otherwise.
     std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> placed_page(std::string const &filename, int index = 1);
+    /// PROOF: the stand-in of a picture printed in a spot ink, on the unit square, replaced by the picture
+    /// once the file is written (placed-pages.h). Nothing when PDF has no plate for the ink.
+    std::optional<CapyPDF_TransparencyGroupId> ink_picture(RetainedSamples::Checked const &kept,
+                                                           std::optional<bool> interpolate, SPDocument *document);
 private:
     std::optional<CapyPDF_PatternId> get_linear_pattern(SPLinearGradient const *linear, std::optional<double> opacity,
                                                         PaintFrame const &frame);
@@ -230,6 +235,9 @@ public:
     /// its alternate has no colour: it is then drawn as its display colour, as before.
     std::optional<CapyPDF_SeparationId> spot_plate(std::string const &name, Colors::Color const &alternate,
                                                    SPDocument *document);
+
+    /// PROOF: the plate that prints this ink: Registration's (the ink All), or spot_plate()'s.
+    std::optional<CapyPDF_SeparationId> ink_plate(SpotInk::Ink const &ink, SPDocument *document);
 
 protected:
     friend class DrawContext;
@@ -285,6 +293,10 @@ private:
     std::string _filename;
     std::map<std::pair<std::string, int>, std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>>> _placed_cache;
     std::vector<PlacedPage> _placed;
+    std::vector<InkPicture> _ink_pictures;
+    std::map<std::string, CapyPDF_TransparencyGroupId> _ink_picture_cache;
+    /// An empty form that names itself, for something that goes in once the file is written.
+    CapyPDF_TransparencyGroupId stand_in(Geom::Rect const &box, std::string &marker);
     std::string _placed_error; ///< A selected page that must fail the export at write(), before keeping a PDF.
 
     // Anchors are post-processed into pages

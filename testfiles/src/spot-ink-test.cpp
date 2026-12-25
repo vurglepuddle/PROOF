@@ -16,6 +16,8 @@
 #include "colors/color.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
+#include "display/retained-samples.h"
+#include "display/tiff-pixels.h"
 #include "doc-per-case-test.h"
 #include "document.h"
 #include "gradient-chemistry.h"
@@ -257,6 +259,72 @@ TEST_F(SpotInkTest, RenamingRenamesTheInkAndKeepsTintLabels)
     EXPECT_STREQ(doc->getObjectById(base_id)->getRepr()->attribute("inkscape:label"), "CutContour");
     EXPECT_EQ(SpotInk::read(doc->getObjectById(tint_id)->getRepr())->name, "CutContour");
     EXPECT_STREQ(doc->getObjectById(tint_id)->getRepr()->attribute("inkscape:label"), "CutContour 50%");
+}
+
+TEST_F(SpotInkTest, StopsAndPicturesFollowTheirInk)
+{
+    // A gradient from the ink to paper and a picture of three pixels in it: full ink, half, none.
+    SpotInk::Ink const red{"PROOF Red", Color(Type::CMYK, {0, 1, 0.8, 0}), 1.0};
+    auto const id = SpotInk::ensure(doc.get(), red);
+    auto xml = doc->getReprDoc();
+    auto gradient = xml->createElement("svg:linearGradient");
+    auto stop = xml->createElement("svg:stop");
+    gradient->appendChild(stop);
+    doc->getDefs()->getRepr()->appendChild(gradient);
+    SpotInk::write(stop, {red.name, red.alternate, 0.5});
+    auto image = xml->createElement("svg:image");
+    doc->getReprRoot()->appendChild(image);
+    std::string const samples("\0\x80\xff", 3);
+    auto const tiff = samples_tiff(3, 1, samples, 1);
+    ASSERT_TRUE(tiff);
+    auto const pixels = read_tiff(*tiff);
+    ASSERT_TRUE(pixels);
+    auto const png = RetainedSamples::ink_png(*pixels, red, doc.get());
+    auto const uri = [](std::string const &bytes) {
+        auto *text = g_base64_encode(reinterpret_cast<guchar const *>(bytes.data()), bytes.size());
+        std::string result = "data:image/png;base64," + std::string(text);
+        g_free(text);
+        return result;
+    };
+    ASSERT_FALSE(png.empty());
+    image->setAttribute("xlink:href", uri(png));
+    RetainedSamples::keep(*image, *tiff, png, &red);
+    std::string const kept = image->attribute("proof:samples");
+    EXPECT_EQ(RetainedSamples::read(*image, png, 3, 1).state, RetainedSamples::State::Valid);
+
+    auto swatch = cast<SPGradient>(doc->getObjectById(id));
+    sp_rename_swatch(swatch, "PROOF Blue");
+    EXPECT_STREQ(stop->attribute("proof:ink"), "PROOF Blue");
+    EXPECT_STREQ(image->attribute("proof:ink"), "PROOF Blue");
+    EXPECT_FALSE(image->attribute("inkscape:label"));
+
+    Color const blue(Type::CMYK, {1, 0.4, 0, 0});
+    sp_change_swatch_color(swatch, blue);
+    auto const now = SpotInk::read(image);
+    ASSERT_TRUE(now && SpotInk::read(stop));
+    EXPECT_TRUE(now->alternate.isClose(blue, 1e-6));
+    EXPECT_TRUE(SpotInk::read(stop)->alternate.isClose(blue, 1e-6));
+    EXPECT_NEAR(SpotInk::read(stop)->tint, 0.5, 1e-9);
+    EXPECT_NE(std::string(stop->attribute("style")).find("device-cmyk(0.5 0.2 0 0)"), std::string::npos)
+        << stop->attribute("style");
+    // The picture's own amounts stay; the RGB it is shown with is the new ink's, and is known as its own.
+    EXPECT_EQ(image->attribute("proof:samples"), kept);
+    auto const again = RetainedSamples::ink_png(*pixels, *now, doc.get());
+    EXPECT_NE(again, png);
+    EXPECT_EQ(image->attribute("xlink:href"), uri(again));
+    EXPECT_EQ(RetainedSamples::read(*image, again, 3, 1).state, RetainedSamples::State::Valid);
+    // A picture put in its place isn't in the ink any more.
+    EXPECT_EQ(RetainedSamples::read(*image, png, 3, 1).state, RetainedSamples::State::Stale);
+    // The colours of a swatch of each tint.
+    auto const shown = RetainedSamples::ink_colours(*now, doc.get());
+    EXPECT_EQ(shown[255], (std::array<std::uint8_t, 3>{255, 255, 255}));
+    EXPECT_GT(shown[0][2], shown[0][0]);
+    // As a version of PROOF that knows no ink reads it: not its picture, so not printed black.
+    image->removeAttribute("proof:ink");
+    EXPECT_EQ(RetainedSamples::read(*image, again, 3, 1).state, RetainedSamples::State::Stale);
+    GC::release(stop);
+    GC::release(gradient);
+    GC::release(image);
 }
 
 TEST_F(SpotInkTest, SpotSwitchTurnsSwatchesIntoInksAndBack)

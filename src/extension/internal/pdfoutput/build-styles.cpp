@@ -155,6 +155,37 @@ static std::optional<SpotInk::Ink> pdf_ink(SPGradient const &swatch)
     return SpotInk::read(swatch.getRepr());
 }
 
+std::optional<CapyPDF_SeparationId> Document::ink_plate(SpotInk::Ink const &ink, SPDocument *document)
+{
+    using Colors::Space::Type;
+    auto const &alternate = ink.alternate;
+    if (!std::isfinite(ink.tint) || ink.tint < 0.0 || ink.tint > 1.0 || alternate.getOpacity() != 1.0) return {};
+    if (ink.name != "All") return spot_plate(ink.name, alternate, document);
+
+    // The imported Registration swatch is the reserved ink All. Its canonical CMYK definition
+    // prints on every plate, rather than becoming four process inks or an ordinary spot.
+    auto const space = alternate.getSpace();
+    auto const type = space ? space->getComponentType() : Type::NONE;
+    bool const cmyk = type == Type::CMYK && alternate[0] == 1.0 && alternate[1] == 1.0 && alternate[2] == 1.0 &&
+                      alternate[3] == 1.0;
+    // An RGB document's Registration is RGB black, and Illustrator's pages draw it
+    // /Separation /All /DeviceRGB.
+    bool const rgb = type == Type::RGB && alternate[0] == 0.0 && alternate[1] == 0.0 && alternate[2] == 0.0;
+    if (!cmyk && !rgb) return {};
+    auto &registration = cmyk ? _registration_ink : _registration_rgb_ink;
+    if (!registration) {
+        // CapyPDF accepts only calculator functions for Separation tint transforms. This maps t to
+        // the CMYK alternate t,t,t,t, or to the RGB alternate 1-t,1-t,1-t.
+        double domain[]{0, 1};
+        double range[]{0, 1, 0, 1, 0, 1, 0, 1};
+        capypdf::Type4Function tint_transform(domain, 2, range, cmyk ? 8 : 6,
+                                              cmyk ? "{ dup dup dup }" : "{ 1 exch sub dup dup }", -1);
+        auto const function = _gen.add_function(tint_transform);
+        registration = _gen.add_registration_ink(function, cmyk ? CAPY_DEVICE_CS_CMYK : CAPY_DEVICE_CS_RGB);
+    }
+    return registration;
+}
+
 /**
  * A spot ink's plate, its tint transform taking a tint to the colour the ink shows at it
  * (SpotInk::display_color) as the document prints colour. In a CMYK document that is the
@@ -744,46 +775,13 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
         auto swatch = cast<SPGradient>(paint.href ? paint.href->getObject() : nullptr);
         if (swatch) note_gradient(swatch, opacity);
         if (swatch && swatch->isSolid()) {
-            // PROOF: the imported Registration swatch is the reserved ink All. Its
-            // canonical CMYK definition prints on every plate, rather than becoming
-            // four process inks or an ordinary spot. A mask still needs its preview
-            // luminosity; do not introduce an ink into that rendering pass.
+            // A mask still needs its preview luminosity; do not introduce an ink into that
+            // rendering pass.
             auto ink = pdf_ink(*swatch);
             if (!ink && swatch->getVector()) ink = pdf_ink(*swatch->getVector());
-            if (!opacity && ink && ink->name == "All") {
-                auto const &alternate = ink->alternate;
-                auto const space = alternate.getSpace();
-                auto const type = space ? space->getComponentType() : Colors::Space::Type::NONE;
-                bool const valid = alternate.getOpacity() == 1.0 && std::isfinite(ink->tint) &&
-                    ink->tint >= 0.0 && ink->tint <= 1.0;
-                bool const cmyk = valid && type == Colors::Space::Type::CMYK && alternate[0] == 1.0 &&
-                    alternate[1] == 1.0 && alternate[2] == 1.0 && alternate[3] == 1.0;
-                // An RGB document's Registration is RGB black, and Illustrator's pages draw it
-                // /Separation /All /DeviceRGB.
-                bool const rgb = valid && type == Colors::Space::Type::RGB && alternate[0] == 0.0 &&
-                    alternate[1] == 0.0 && alternate[2] == 0.0;
-                if (cmyk || rgb) {
-                    auto &registration = cmyk ? _registration_ink : _registration_rgb_ink;
-                    if (!registration) {
-                        // CapyPDF accepts only calculator functions for Separation tint
-                        // transforms. This maps t to the CMYK alternate t,t,t,t, or to the
-                        // RGB alternate 1-t,1-t,1-t.
-                        double domain[]{0, 1};
-                        double range[]{0, 1, 0, 1, 0, 1, 0, 1};
-                        capypdf::Type4Function tint_transform(domain, 2, range, cmyk ? 8 : 6,
-                                                              cmyk ? "{ dup dup dup }" : "{ 1 exch sub dup dup }", -1);
-                        auto const function = _gen.add_function(tint_transform);
-                        registration = _gen.add_registration_ink(function, cmyk ? CAPY_DEVICE_CS_CMYK : CAPY_DEVICE_CS_RGB);
-                    }
-                    return capypdf::Color{SeparationColor(*registration, ink->tint)};
-                }
-            }
-            // PROOF: any other ink on its own plate. A mask's rendering pass takes its luminosity.
-            if (!opacity && ink && ink->name != "All" && std::isfinite(ink->tint) && ink->tint >= 0.0 && ink->tint <= 1.0 &&
-                ink->alternate.getOpacity() == 1.0) {
-                if (auto const plate = spot_plate(ink->name, ink->alternate, swatch->document)) {
-                    return capypdf::Color{SeparationColor(*plate, ink->tint)};
-                }
+            // PROOF: any other ink goes on its own plate.
+            if (auto const plate = !opacity && ink ? ink_plate(*ink, swatch->document) : std::nullopt) {
+                return capypdf::Color{SeparationColor(*plate, ink->tint)};
             }
             // A plain swatch is flat paint. Its RGB preview loses Lab and press numbers.
             auto const *vector = swatch->getGradientVector();

@@ -44,6 +44,9 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   ink's numbers times the tint; a Lab or RGB ink converted as the canvas converts
   it), so pages look as they did; in an RGB document a CMYK ink keeps its numbers
   and the others are RGB. See "PDF plates" below.
+- **A picture in a spot ink stays in it** (2026-12-25): a grey picture coloured
+  with a Pantone in Illustrator, or a picture in a PDF's `/Separation`. It shows in
+  the ink, goes to its plate, and is saved in it in `.ai`. See "Pictures in an ink".
 
 Not yet:
 - **Gradients with ink stops in PDF** still blend as process colour (a shading
@@ -153,6 +156,38 @@ swatch files that Illustrator opens is future writer work.
    for it yet. The CutContour workflow needs it.
 5. Tint picking in the UI, and Illustrator-style global process swatches (ASE
    type 0) as linked swatches.
+
+## Pictures in an ink (2026-12-25)
+
+An `<image>` can be printed in an ink. It carries the three attributes of an ink's
+swatch (`proof:ink`, `proof:ink-alternate`, `proof:ink-tint`), and beside the RGB
+PNG it shows with it keeps a grey TIFF of what prints (`proof:samples`): black is
+the ink at the tint, white is paper, the way Illustrator keeps one. The checksum
+that ties the samples to the PNG ends in `-ink` then, so a version of PROOF that
+knows no ink takes them for another picture's instead of printing them black.
+
+| Where | What happens |
+|---|---|
+| PDF `/Separation` picture | Kept, also through a palette, a `Decode` array, 1 to 8 bits, a soft mask or a colour key. The ink gets its swatch. `/Black` is an ordinary grey picture, `/Cyan`, `/Magenta` and `/Yellow` a CMYK one with that one channel |
+| `.ai`, a grey picture coloured with a paint (`XC`) | An ink: as above. A process colour: a CMYK (RGB) picture of that colour's numbers, scaled by how dark the picture is. `[Registration]` isn't read, and the file opens from its PDF page: Illustrator prints such a picture on the black plate only |
+| Screen | Every grey as a swatch of that tint shows (a Lab ink in a CMYK document through the press profile), drawn anew when the ink or the profile changes |
+| PDF output | One `/Separation` image on the ink's own plate, with its soft mask. CapyPDF knows only grey, RGB and CMYK pictures, so an empty form stands in for it until the file is written and is replaced in the same update as placed PDF pages (`pdfoutput/placed-pages.cpp`) |
+| `.ai` | A grey picture coloured with the ink, as Illustrator 29.2.1 writes it. Not in Registration, in an opacity mask, or in version 7's format: those are refused by name |
+| Renaming or redefining the ink | Pictures and gradient stops in it follow (stops didn't before) |
+| In an opacity mask | By its lightness on the screen, as any paint there |
+
+Not yet: colouring a grey picture by applying a swatch, a picture in several inks,
+and showing which ink a selected picture is in.
+
+Checks: `testfiles/cli_tests/spot-pictures-smoke.py`, 14 controls. Beside each picture are
+squares painted with the same amounts of the ink; the two must look the same on the screen and lie
+on the same plates in the same amounts (`tiffsep`, within one level of 255), from the PDF
+PROOF writes and from the one it writes of the `.ai` saved in between. Illustrator 29.2.1 opened
+one `.ai` with seven of them (CMYK, Lab and RGB inks, tints, transparency, a turned one, an
+accented name) as pictures in those inks, and the plates of the PDF it saved were PROOF's within
+one level of 255. Two of the owner's files with pictures in a Lab-defined ink, which had opened from
+their PDF page for this reason, now open from their own art, the pictures on the plate as in
+Illustrator's page.
 
 ## PDF plates (2026-10-24)
 

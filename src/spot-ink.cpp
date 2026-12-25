@@ -14,6 +14,7 @@
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
 #include "colors/spaces/lab.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "object/sp-defs.h"
 #include "svg/css-ostringstream.h"
@@ -143,6 +144,18 @@ std::optional<Ink> read(XML::Node const *swatch)
     return Ink{name, *alternate, tint};
 }
 
+void write(XML::Node *node, Ink const &ink)
+{
+    auto const tint = clamp01(ink.tint);
+    node->setAttribute(ATTR_INK, ink.name);
+    node->setAttribute(ATTR_ALTERNATE, ink.alternate.toString(false));
+    if (tint < 1.0 - TINT_EPSILON) {
+        node->setAttribute(ATTR_TINT, tint_text(tint));
+    } else {
+        node->removeAttribute(ATTR_TINT);
+    }
+}
+
 std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink)
 {
     auto const tint = clamp01(ink.tint);
@@ -170,11 +183,7 @@ std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink
     grad->setAttribute("id", id);
     grad->setAttribute("inkscape:swatch", "solid");
     grad->setAttribute("inkscape:label", label);
-    grad->setAttribute(ATTR_INK, ink.name);
-    grad->setAttribute(ATTR_ALTERNATE, ink.alternate.toString(false));
-    if (tint < 1.0 - TINT_EPSILON) {
-        grad->setAttribute(ATTR_TINT, tint_text(tint));
-    }
+    write(grad, ink);
 
     auto stop = xml_doc->createElement("svg:stop");
     stop->setAttribute("offset", "0");
@@ -250,31 +259,48 @@ Colors::Color alternate_for(Colors::Color const &shown, double tint)
 
 namespace {
 
-/// Every swatch in defs belonging to this ink (same name and definition).
-std::vector<XML::Node *> family(XML::Node *defs, Ink const &ink)
+bool is_element(XML::Node const *node, char const *name)
+{
+    return node->name() && std::string_view(node->name()) == name;
+}
+
+/// Everything in this ink (same name and definition): swatches, stops of gradients, pictures.
+std::vector<XML::Node *> family(SPDocument *doc, Ink const &ink)
 {
     std::vector<XML::Node *> members;
-    for (auto child = defs->firstChild(); child; child = child->next()) {
-        if (auto member = read(child)) {
+    auto const root = doc->getReprRoot();
+    for (auto node = root; node;) {
+        if (auto member = node->attribute(ATTR_INK) ? read(node) : std::nullopt) {
             if (member->name == ink.name && member->alternate.isClose(ink.alternate, 1e-3)) {
-                members.push_back(child);
+                members.push_back(node);
             }
+        }
+        if (node->firstChild()) {
+            node = node->firstChild();
+        } else {
+            while (node != root && !node->next()) node = node->parent();
+            node = node == root ? nullptr : node->next();
         }
     }
     return members;
 }
 
-void set_stop_color(XML::Node *swatch, Colors::Color const &color)
+/// The colour of a stop, or of a swatch's first.
+void set_stop_color(XML::Node *node, Colors::Color const &color)
 {
-    for (auto child = swatch->firstChild(); child; child = child->next()) {
-        if (child->name() && std::string_view(child->name()) == "svg:stop") {
-            auto css = sp_repr_css_attr(child, "style");
-            sp_repr_css_set_property_string(css, "stop-color", color.toString(false));
-            sp_repr_css_change(child, css, "style");
-            sp_repr_css_attr_unref(css);
+    if (!is_element(node, "svg:stop")) {
+        node = node->firstChild();
+        while (node && !is_element(node, "svg:stop")) {
+            node = node->next();
+        }
+        if (!node) {
             return;
         }
     }
+    auto css = sp_repr_css_attr(node, "style");
+    sp_repr_css_set_property_string(css, "stop-color", color.toString(false));
+    sp_repr_css_change(node, css, "style");
+    sp_repr_css_attr_unref(css);
 }
 
 } // namespace
@@ -283,10 +309,14 @@ int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate
 {
     auto const text = new_alternate.toString(false);
     int changed = 0;
-    for (auto member : family(doc->getDefs()->getRepr(), ink)) {
+    for (auto member : family(doc, ink)) {
         auto const tint = read(member)->tint;
         member->setAttribute(ATTR_ALTERNATE, text);
-        set_stop_color(member, display_color(new_alternate, tint));
+        if (is_element(member, "svg:image")) {
+            RetainedSamples::redraw(*member, doc);
+        } else {
+            set_stop_color(member, display_color(new_alternate, tint));
+        }
         ++changed;
     }
     return changed;
@@ -298,9 +328,11 @@ int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
         return 0;
     }
     int changed = 0;
-    for (auto member : family(doc->getDefs()->getRepr(), ink)) {
+    for (auto member : family(doc, ink)) {
         member->setAttribute(ATTR_INK, new_name);
-        member->setAttribute("inkscape:label", label_for(new_name, read(member)->tint));
+        if (!is_element(member, "svg:stop") && !is_element(member, "svg:image")) {
+            member->setAttribute("inkscape:label", label_for(new_name, read(member)->tint));
+        }
         ++changed;
     }
     return changed;

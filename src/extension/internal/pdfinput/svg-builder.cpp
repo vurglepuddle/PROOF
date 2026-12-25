@@ -535,6 +535,17 @@ std::string SvgBuilder::_convertSeparation(const GfxColor &color, GfxSeparationC
 
     // GfxColor is 16-bit fixed point: 30% arrives as 0.29998779. Keep four decimals.
     auto const tint = std::round(std::clamp(colToDbl(color.c[0]), 0.0, 1.0) * 1e4) / 1e4;
+    auto const ink = _separationInk(space, tint);
+    if (!as_paint) {
+        return SpotInk::display_color(ink.alternate, tint).toString();
+    }
+    return "url(#" + SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, ink) + ")";
+}
+
+/// The ink of a Separation space, at `tint`.
+SpotInk::Ink SvgBuilder::_separationInk(GfxSeparationColorSpace *space, double tint)
+{
+    using Colors::Space::Type;
     auto *alt = space->getAlt();
     double full[gfxColorMaxComps] = {};
     double const one = 1.0;
@@ -602,11 +613,7 @@ std::string SvgBuilder::_convertSeparation(const GfxColor &color, GfxSeparationC
     }
 
     auto const name = space->getName() ? space->getName()->toStr() : std::string("Unnamed ink");
-    SpotInk::Ink ink{name, *alternate, tint};
-    if (!as_paint) {
-        return SpotInk::display_color(ink.alternate, tint).toString();
-    }
-    return "url(#" + SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, ink) + ")";
+    return {name, *alternate, tint};
 }
 
 static void svgSetTransform(Inkscape::XML::Node *node, Geom::Affine matrix) {
@@ -2244,11 +2251,41 @@ void png_write_vector(png_structp png_ptr, png_bytep data, png_size_t length)
     }
 }
 
-/// PROOF: how many channels a picture's own samples have when they are inks (4) or grey (1).
-static int own_channels(GfxImageColorMap *map)
+/// PROOF: the space of a picture's samples, or of the palette they choose from.
+static GfxColorSpace *picture_space(GfxImageColorMap *map)
 {
     auto *space = map->getColorSpace();
-    if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
+    return space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space)->getBase() : space;
+}
+
+/// The one ink a picture is printed in, or nothing.
+static GfxSeparationColorSpace *picture_ink(GfxImageColorMap *map)
+{
+    auto *space = picture_space(map);
+    auto *ink = space->getMode() == csSeparation ? static_cast<GfxSeparationColorSpace *>(space) : nullptr;
+    return ink && !ink->isNonMarking() ? ink : nullptr;
+}
+
+/// Which of cyan, magenta, yellow and black that ink is, or -1 for a spot ink.
+static int process_plate(GfxSeparationColorSpace *ink)
+{
+    auto const name = ink->getName() ? ink->getName()->toStr() : std::string();
+    std::string_view const names[] = {"Cyan", "Magenta", "Yellow", "Black"};
+    for (int i = 0; i < 4; ++i) {
+        if (name == names[i]) return i;
+    }
+    return -1;
+}
+
+/// How many channels a picture's own samples have when they are inks (4) or grey (1). A picture
+/// in one ink is a grey one, which is what prints when that ink is black.
+static int own_channels(GfxImageColorMap *map)
+{
+    if (auto *ink = picture_ink(map)) {
+        auto const plate = process_plate(ink);
+        return plate >= 0 && plate < 3 ? 4 : 1;
+    }
+    auto *space = picture_space(map);
     switch (space->getMode()) {
         case csDeviceCMYK:
             return 4;
@@ -2268,16 +2305,29 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
     auto *space = map->getColorSpace();
     auto *indexed = space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space) : nullptr;
     int const step = map->getNumPixelComps();
+    auto *ink = picture_ink(map);
+    int const plate = ink ? process_plate(ink) : -1;
+    auto add = [&](unsigned char const *samples) {
+        if (!ink) {
+            out.append(reinterpret_cast<char const *>(samples), channels);
+        } else if (channels == 1) {
+            out.push_back(char(255 - samples[0]));
+        } else {
+            for (int c = 0; c < channels; ++c) out.push_back(char(c == plate ? samples[0] : 0));
+        }
+    };
     for (int x = 0; x < width; ++x, row += step) {
         GfxColor color;
         map->getColor(row, &color);
         if (indexed) {
             // Every space with these channels runs from 0 to 1, so a palette byte is the sample.
             auto const entry = std::clamp(int(std::lround(colToDbl(color.c[0]))), 0, indexed->getIndexHigh());
-            out.append(reinterpret_cast<char const *>(indexed->getLookup()) + entry * channels, channels);
+            add(reinterpret_cast<unsigned char const *>(indexed->getLookup()) + entry * (ink ? 1 : channels));
             continue;
         }
-        for (int c = 0; c < channels; ++c) out.push_back(char(colToByte(color.c[c])));
+        unsigned char samples[4] = {};
+        for (int c = 0; c < (ink ? 1 : channels); ++c) samples[c] = colToByte(color.c[c]);
+        add(samples);
     }
 }
 
@@ -2300,6 +2350,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 
     // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
+    // So does the ink of a picture printed in one.
     std::string own, own_alpha;
     int const key_shift = color_map && color_map->getBits() > 8 ? color_map->getBits() - 8 : 0;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
@@ -2523,11 +2574,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         g_free(base64String);
         image_node->setAttributeOrRemoveIfEmpty("xlink:href", png_data);
         if (auto tiff = channels ? samples_tiff(width, height, own, channels, own_alpha) : std::nullopt) {
-            base64String = g_base64_encode(reinterpret_cast<guchar const *>(tiff->data()), tiff->size());
-            image_node->setAttribute("proof:samples", std::string("data:image/tiff;base64,") + base64String);
-            g_free(base64String);
-            image_node->setAttribute("proof:samples-for", RetainedSamples::fingerprint(
-                {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()}));
+            auto *space = picture_ink(color_map);
+            auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, 1.0)) : std::nullopt;
+            RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
+                                  ink ? &*ink : nullptr);
+            // The ink is in the Swatches panel, as those of the shapes are.
+            if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink);
         }
     } else {
         fclose(fp);

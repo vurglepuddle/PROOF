@@ -364,17 +364,52 @@ std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> Document::plac
         g_warning("A placed page can't go into the PDF: %s (%s)", why.c_str(), filename.c_str());
         return placed;
     }
-    // A stand-in that names itself, to be found and replaced once the file is written: a path
-    // drawn with nothing, where no page draws (CapyPDF's C++ side has no marked content).
-    double const name = 7'700'000.0 + double(_placed.size() + 1);
-    auto const marker = std::format("{:f} {:f} {:f} {:f} re", name, name, 1.0, 1.0);
-    GroupContext stand_in(*this, *crop, false, false);
-    stand_in._ctx.cmd_re(name, name, 1.0, 1.0);
-    stand_in._ctx.cmd_n();
-    placed = std::pair(_gen.add_transparency_group(stand_in._ctx), *crop);
+    std::string marker;
+    placed = std::pair(stand_in(*crop, marker), *crop);
     _placed.push_back({filename, marker, index});
 #endif
     return placed;
+}
+
+CapyPDF_TransparencyGroupId Document::stand_in(Geom::Rect const &box, std::string &marker)
+{
+    // It names itself, to be found and replaced once the file is written: a path drawn with
+    // nothing, where no page draws (CapyPDF's C++ side has no marked content).
+    double const name = 7'700'000.0 + double(_placed.size() + _ink_pictures.size() + 1);
+    marker = std::format("{:f} {:f} {:f} {:f} re", name, name, 1.0, 1.0);
+    GroupContext form(*this, box, false, false);
+    form._ctx.cmd_re(name, name, 1.0, 1.0);
+    form._ctx.cmd_n();
+    return _gen.add_transparency_group(form._ctx);
+}
+
+std::optional<CapyPDF_TransparencyGroupId> Document::ink_picture(RetainedSamples::Checked const &kept,
+                                                                 std::optional<bool> interpolate, SPDocument *document)
+{
+#ifdef WITH_POPPLER
+    if (!kept.ink || !kept.pixels || kept.pixels->model != RasterPixels::Model::Gray || kept.pixels->bits != 8 ||
+        !ink_plate(*kept.ink, document)) return {};
+    auto const key = std::format("{} {} {} {}", RetainedSamples::fingerprint(kept.tiff), kept.ink->tint,
+                                 interpolate ? int(*interpolate) : 2, kept.ink->name);
+    if (auto const known = _ink_picture_cache.find(key); known != _ink_picture_cache.end()) return known->second;
+    InkPicture picture;
+    picture.ink = kept.ink->name;
+    picture.tint = kept.ink->tint;
+    picture.width = kept.pixels->width;
+    picture.height = kept.pixels->height;
+    picture.interpolate = interpolate;
+    // Kept as grey, black where the ink is full.
+    auto amounts = kept.pixels->colour;
+    for (auto &sample : amounts) sample = std::uint8_t(255 - sample);
+    picture.samples = packed_samples(amounts, picture.width, picture.height);
+    if (!kept.pixels->alpha.empty()) picture.alpha = packed_samples(kept.pixels->alpha, picture.width, picture.height);
+    if (picture.samples.empty() || (picture.alpha.empty() && !kept.pixels->alpha.empty())) return {};
+    auto const group = stand_in(Geom::Rect(0, 0, 1, 1), picture.marker);
+    _ink_pictures.push_back(std::move(picture));
+    return _ink_picture_cache[key] = group;
+#else
+    return {};
+#endif
 }
 
 void Document::write()
@@ -385,7 +420,7 @@ void Document::write()
         throw PlacedPagesFailed(error, false);
     }
     _gen.write();
-    if (!splice_placed_pages(_filename, _placed, error, _pdf17)) {
+    if (!splice_placed_pages(_filename, _placed, _ink_pictures, error, _pdf17)) {
         throw PlacedPagesFailed(error);
     }
 }

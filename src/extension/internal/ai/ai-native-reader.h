@@ -172,6 +172,8 @@ struct Image
     std::string space; ///< The XN colour space name ("DeviceCMYK"...), if given.
     std::string samples; ///< Rows of width * channels samples (bits per sample), top row first.
     std::string alpha;   ///< One byte a pixel, or empty.
+    /// A grey picture coloured with this paint: black is the paint, white is paper.
+    std::optional<Paint> paint;
 };
 
 /**

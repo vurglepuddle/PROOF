@@ -70,8 +70,7 @@ void DrawContext::paint_raster(SPImage const *image)
         // The existing PDF route omits absent links, including those with a canvas preview.
         // Ignoring a link must never hide an independently stale retained-samples error.
         if (image->getRepr()->attribute("proof:samples")) {
-            auto const kept = RetainedSamples::read(image->getRepr()->attribute("proof:samples"),
-                image->getRepr()->attribute("proof:samples-for"), {}, 0, 0);
+            auto const kept = RetainedSamples::read(*image->getRepr(), {}, 0, 0);
             _doc.report.error(get_id(image), kept.reason());
         }
         return;
@@ -148,10 +147,23 @@ void DrawContext::paint_raster(SPImage const *image)
 
     // PROOF: an Illustrator picture of CMYK or grey keeps its samples apart from the RGB it
     // shows with (proof:samples, a TIFF); they go to print, while the picture is still theirs.
-    auto const kept = RetainedSamples::read(image->getRepr()->attribute("proof:samples"),
-        image->getRepr()->attribute("proof:samples-for"),
+    auto const kept = RetainedSamples::read(*image->getRepr(),
         decoded ? std::string_view(decoded, decoded_len) : std::string_view{}, img_width, img_height);
-    if (kept.state == RetainedSamples::State::Valid) {
+    // A picture in a spot ink prints on its plate. An opacity mask reads how it shows instead.
+    std::optional<CapyPDF_TransparencyGroupId> inked;
+    if (kept.state == RetainedSamples::State::Valid && kept.ink) {
+        if (!_soft_mask) {
+            auto const smooth = get_interpolation(image->style->image_rendering.computed);
+            inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
+                                                                             : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
+                                     image->document);
+            if (!inked) {
+                _doc.report.add(get_id(image), Glib::ustring::compose(
+                    _("The picture's ink %1 could not be named in the PDF. It was converted to RGB."), kept.ink->name).raw(),
+                    Severity::Warning);
+            }
+        }
+    } else if (kept.state == RetainedSamples::State::Valid) {
         try {
             auto const id = _doc.add_own_pixels(kept.tiff, props, true);
             if (id) raster_id = id;
@@ -163,7 +175,7 @@ void DrawContext::paint_raster(SPImage const *image)
         _doc.report.error(get_id(image), kept.reason());
     }
 
-    if (decoded && base64_type == Base64Data::RASTER && !raster_id) {
+    if (decoded && base64_type == Base64Data::RASTER && !raster_id && !inked) {
         try {
             raster_id = _doc.add_own_pixels(std::string_view(decoded, decoded_len), props);
             if (!raster_id) {
@@ -222,8 +234,8 @@ void DrawContext::paint_raster(SPImage const *image)
         transform(Geom::Affine(sx, 0, 0, -sy, paint_box->left() - crop.left() * sx, paint_box->bottom() + crop.top() * sy));
         _ctx.cmd_Do(group);
         restore_state();
-    } else if (raster_id) {
-        _doc.report_picture(*raster_id);
+    } else if (raster_id || inked) {
+        if (raster_id) _doc.report_picture(*raster_id);
         // Format the width and height into a transformation matrix, the image is a unit square painted
         // from the bottom upwards so must be scaled out and flipped. A slice's paint box
         // can be larger than its viewport: clip before applying the pixel transform, as
@@ -235,7 +247,8 @@ void DrawContext::paint_raster(SPImage const *image)
         save_state();
         set_clip_rectangle(image_box);
         transform(outside);
-        _ctx.cmd_Do(*raster_id);
+        if (inked) _ctx.cmd_Do(*inked);
+        else _ctx.cmd_Do(*raster_id);
         restore_state();
     } else {
         _doc.report.error(get_id(image), picture_error);

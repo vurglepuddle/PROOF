@@ -47,6 +47,9 @@ Colors::Color display_color(Colors::Color const &alternate, double tint);
 /// Read the ink stored on a swatch element, if it is a PROOF spot swatch.
 std::optional<Ink> read(XML::Node const *swatch);
 
+/// Note the ink on an element: a swatch, a gradient stop, or a picture printed in it.
+void write(XML::Node *node, Ink const &ink);
+
 /// Find a swatch in defs for this ink name, alternate and tint, or create one.
 /// Returns the swatch element's id.
 std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink);
@@ -63,13 +66,14 @@ std::string label_for(std::string const &name, double tint);
 /// clamped to the colour space. Used when a tint swatch's colour is edited.
 Colors::Color alternate_for(Colors::Color const &shown, double tint);
 
-// Editing an ink. An ink is every swatch with the same name and definition: its full-strength
-// swatch and its tint swatches. Each returns the number of swatches changed; callers record undo.
+// Editing an ink. An ink is everything with the same name and definition: its full-strength swatch
+// and its tint swatches, stops of gradients, and pictures. Each returns the number of elements
+// changed; callers record undo.
 
-/// Give the ink a new definition; every swatch of it recomputes its shown colour for its tint.
+/// Give the ink a new definition; everything in it recomputes its shown colour for its tint.
 int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate);
 
-/// Rename the ink on every swatch of it; tint swatches keep their "NN%" label suffix.
+/// Rename the ink wherever it is used; tint swatches keep their "NN%" label suffix.
 int rename(SPDocument *doc, Ink const &ink, std::string const &new_name);
 
 /// Turn a solid swatch into a full-strength spot ink named `name`, defined by its current colour.

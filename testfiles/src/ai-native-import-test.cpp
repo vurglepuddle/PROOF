@@ -10167,6 +10167,57 @@ void expect_same_box(SPDocument *a, XML::Node *x, SPDocument *b, XML::Node *y)
 
 } // namespace
 
+TEST_F(AiNativeImportTest, PicturesInASpotInkStayInIt)
+{
+    // Grey pictures coloured with an ink at 40 % and with a process colour, as Illustrator writes them.
+    auto const picture = [](std::string const &colour, int y) {
+        return "%AI5_BeginRaster\n() 1 XG\n" + colour + " XC\n[ 5 0 0 5 20 " + std::to_string(y) + " ] 3 1 2 Xh\n[ 5 0 0 5 20 " +
+               std::to_string(y) + " ] 0 0 3 1 3 1 8 1 0 0 1 2 4 4 0 0\n%%BeginData: 7\nXI\n" + std::string("\0\x80\xff", 3) +
+               "\n%%EndData\nXH\n%AI5_EndRaster\nF\n";
+    };
+    auto b = make(records(layer(picture("0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation]", 70) +
+                                picture("0.8 0.2 0 0 /DeviceCMYK", 40))));
+    ASSERT_TRUE(b);
+    auto const images = elements(b->document->getReprRoot(), "svg:image");
+    ASSERT_EQ(images.size(), 2u);
+    auto const kept = [](XML::Node *image) {
+        std::string const href = image->attribute("xlink:href");
+        gsize len = 0;
+        auto *data = g_base64_decode(href.substr(href.find(',') + 1).c_str(), &len);
+        auto result = RetainedSamples::read(*image, {reinterpret_cast<char const *>(data), len}, 3, 1);
+        g_free(data);
+        return result;
+    };
+    auto *const inked = images[0]->attribute("proof:ink") ? images[0] : images[1];
+    auto *const process = inked == images[0] ? images[1] : images[0];
+    auto const ink = SpotInk::read(inked);
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "PROOF Red");
+    EXPECT_NEAR(ink->tint, 0.4, 1e-9);
+    auto const grey = kept(inked);
+    ASSERT_EQ(grey.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(grey.pixels->colour, (std::vector<std::uint8_t>{0, 128, 255}));
+    // The process colour's numbers, by how dark the picture is.
+    EXPECT_FALSE(process->attribute("proof:ink"));
+    auto const cmyk = kept(process);
+    ASSERT_EQ(cmyk.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(cmyk.pixels->colour, (std::vector<std::uint8_t>{204, 51, 0, 0, 102, 25, 0, 0, 0, 0, 0, 0}));
+
+    auto const written = AN::write_records(b->document.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_NE(written.records.find("0 1 0.8 0.05 (PROOF Red) 0.6 0 Xx\n"), std::string::npos) << written.records;
+    EXPECT_NE(written.records.find("() 0 XG\n0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation] XC\n"), std::string::npos)
+        << written.records.substr(written.records.find("%AI5_BeginRaster"), 200);
+    std::string error;
+    auto ai = AN::read(written.records, error);
+    ASSERT_TRUE(ai) << error;
+    ASSERT_EQ(ai->images.size(), 2u);
+    auto const &again = ai->images[ai->images[0].paint ? 0 : 1];
+    ASSERT_TRUE(again.paint);
+    EXPECT_EQ(again.samples, std::string("\0\x80\xff", 3));
+    EXPECT_NEAR(again.paint->tint, 0.4, 1e-9);
+}
+
 TEST_F(AiNativeImportTest, WrittenPicturesKeepTheirCmykSamples)
 {
     // An Illustrator CMYK picture, read, written and read again: its inks as they were.
@@ -10232,8 +10283,8 @@ TEST_F(AiNativeImportTest, RetainedSamplesFailuresHaveFindingsAndRefuseNativeRep
             auto const href = attr(repr, "xlink:href");
             gsize len = 0;
             auto *data = g_base64_decode(href.substr(href.find(',') + 1).c_str(), &len);
-            EXPECT_EQ(RetainedSamples::read(repr->attribute("proof:samples"), repr->attribute("proof:samples-for"),
-                std::string_view(reinterpret_cast<char const *>(data), len), 3, 1).state, RetainedSamples::State::Unreadable);
+            EXPECT_EQ(RetainedSamples::read(*repr, std::string_view(reinterpret_cast<char const *>(data), len), 3, 1).state,
+                      RetainedSamples::State::Unreadable);
             g_free(data);
         }
         if (mode == "missing") repr->removeAttribute("proof:samples-for");

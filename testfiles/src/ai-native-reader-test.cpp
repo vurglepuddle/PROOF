@@ -887,8 +887,10 @@ TEST(AiNativeReader, GreyPictureColouredBlackIsTheGreyPicture)
     ASSERT_EQ(doc.images.size(), 1u);
     EXPECT_EQ(doc.images[0].channels, 1);
     EXPECT_EQ(doc.images[0].samples, "\x10\x80\xf0"s);
-    // Another paint changes what it prints: named, not drawn as grey.
-    for (auto const &colour : {std::string("1 /DeviceGray"), std::string("0 0 0 1 /DeviceCMYK"),
+    EXPECT_FALSE(doc.images[0].paint);
+    // Registration, which Illustrator prints on the black plate only, and what isn't a paint.
+    for (auto const &colour : {std::string("1 [1 1 1 1 /DeviceCMYK ([Registration]) /Separation]"), std::string("2 /DeviceGray"),
+                               std::string("0 0 1 /DeviceCMYK"), std::string("0.5 [0 1 0 0 /DeviceCMYK () /Separation]"),
                                std::string("1 [/Separation (PROOF Spot) /DeviceCMYK]")}) {
         SCOPED_TRACE(colour);
         EXPECT_NE(read_error(records(layer("L", art(colour, 1, 7, "\x10\x80\xf0")))).find("pictures coloured with a paint"),
@@ -898,6 +900,38 @@ TEST(AiNativeReader, GreyPictureColouredBlackIsTheGreyPicture)
     EXPECT_NE(read_error(records(layer("L", art("0 /DeviceGray", 3, 13, "\x10\x80\xf0\x10\x80\xf0\x10\x80\xf0")))).find(
                   "pictures coloured with a paint"),
               std::string::npos);
+}
+
+TEST(AiNativeReader, GreyPictureKeepsThePaintItIsColouredWith)
+{
+    // As Illustrator 29.2.1 writes one (2026-12-25): kind 2, black is the full paint; kind 3, for a
+    // picture of a PDF's Separation, the samples are the amounts of the ink themselves.
+    auto art = [](std::string const &colour, int kind) {
+        auto const k = std::to_string(kind);
+        return "%AI5_BeginRaster\n() 1 XG\n" + colour + " XC\n[ 5 0 0 5 20 70 ] 3 1 " + k + " Xh\n[ 5 0 0 5 20 70 ] 0 0 3 1 3 1 8 1 0 0 1 " +
+               k + " 4 4 0 0\n%%BeginData: 7\nXI\n\x10\x80\xf0\n%%EndData\nXH\n%AI5_EndRaster\nF\n";
+    };
+    auto red = read_ok(records(layer("L", art("0.4 [0 1 0.8 0.05 /DeviceCMYK (PROOF Red) /Separation]", 2))));
+    ASSERT_EQ(red.images.size(), 1u);
+    ASSERT_TRUE(red.images[0].paint);
+    EXPECT_EQ(red.images[0].samples, "\x10\x80\xf0"s);
+    ASSERT_GE(red.images[0].paint->ink, 0);
+    EXPECT_EQ(red.inks[red.images[0].paint->ink].name, "PROOF Red");
+    EXPECT_EQ(red.inks[red.images[0].paint->ink].kind, Ink::Kind::Spot);
+    EXPECT_NEAR(red.images[0].paint->tint, 0.4, 1e-9);
+    EXPECT_EQ(red.images[0].paint->color, Color::cmyk(0, 1, 0.8, 0.05));
+
+    auto lab = read_ok(records(layer("L", art("1 [50 70 -20 /Lab (PROOF Lab) /Separation]", 3))));
+    ASSERT_EQ(lab.images.size(), 1u);
+    ASSERT_TRUE(lab.images[0].paint);
+    EXPECT_EQ(lab.images[0].samples, "\xef\x7f\x0f"s);
+    EXPECT_EQ(lab.images[0].paint->color, Color::lab(50, 70, -20));
+
+    auto process = read_ok(records(layer("L", art("0.8 0.2 0 0 /DeviceCMYK", 2))));
+    ASSERT_EQ(process.images.size(), 1u);
+    ASSERT_TRUE(process.images[0].paint);
+    EXPECT_EQ(process.images[0].paint->ink, -1);
+    EXPECT_EQ(process.images[0].paint->color, Color::cmyk(0.8, 0.2, 0, 0));
 }
 
 TEST(AiNativeReader, ImageOnHiddenLinesIsTheObjectBehindItsLook)

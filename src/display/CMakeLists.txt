@@ -41,6 +41,7 @@ target_sources(inkscape_base PRIVATE
     nr-svgfonts.cpp
     psd-pixels.cpp
     raster-pixels.cpp
+    retained-samples.cpp
     threading.cpp
     tiff-pixels.cpp
     translucency-group.cpp
@@ -116,6 +117,7 @@ target_sources(inkscape_base PRIVATE
     nr-svgfonts.h
     psd-pixels.h
     raster-pixels.h
+    retained-samples.h
     rendermode.h
     tags.h
     threading.h

@@ -12,10 +12,15 @@
  * becomes its form's content, and its resources are copied from its file with every object
  * they use, renumbered and otherwise as they are. Spot inks, DeviceN pictures, type and
  * transparency go to print untouched. See pdfinput/placed-page.h for the screen.
+ *
+ * A picture printed in a spot ink goes in the same way, since CapyPDF knows only grey, RGB and
+ * CMYK pictures: its stand-in becomes the picture itself, in the colour space of the ink's plate.
  */
 #ifndef SEEN_EXTENSION_INTERNAL_PDFOUTPUT_PLACED_PAGES_H
 #define SEEN_EXTENSION_INTERNAL_PDFOUTPUT_PLACED_PAGES_H
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,12 +33,27 @@ struct PlacedPage
     int index = 1;     ///< The selected page, from 1.
 };
 
+/// A picture in a spot ink, its samples as PDF keeps them: 0 paper, 255 the full ink.
+struct InkPicture
+{
+    std::string marker; ///< As a placed page's.
+    std::string ink;    ///< The name of its plate, which the PDF has as a /Separation.
+    double tint = 1.0;  ///< How much ink 255 stands for.
+    unsigned width = 0, height = 0;
+    std::string samples; ///< A byte a pixel, packed (packed_samples()).
+    std::string alpha;   ///< The same for its transparency, or empty.
+    std::optional<bool> interpolate;
+};
+
+/// Rows of `width` bytes, deflated with the PNG predictors.
+std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height);
+
 bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::string &error);
 
-/// The stand-ins in the PDF at `path` replaced by their pages. When that fails the file is left
-/// as it was written and `error` says why.
-bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages, std::string &error,
-                         bool pdf17 = false);
+/// The stand-ins in the PDF at `path` replaced by their pages and pictures. When that fails the
+/// file is left as it was written and `error` says why.
+bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
+                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17 = false);
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder
 

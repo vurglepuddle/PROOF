@@ -657,7 +657,9 @@ private:
     std::optional<Paint> _pending_fill, _pending_stroke;
     bool _raster = false;
     std::string _raster_space;
-    bool _raster_coloured = false; ///< `0 /DeviceGray XC`: a grey picture coloured black.
+    bool _raster_coloured = false;      ///< XC: a grey picture coloured with a paint.
+    bool _raster_amounts = false;       ///< Its samples are amounts of that paint.
+    std::optional<Paint> _raster_paint; ///< That paint, when it isn't black.
     std::optional<Placing> _place;
     std::map<std::string, int> _pattern_index;
     /// While a pattern's tile is read: what it holds that isn't.
@@ -731,7 +733,8 @@ void Reader::comment(std::string_view c, bool hidden, std::string_view data)
     if (m == "BeginRaster") {
         _raster = true;
         _raster_space.clear();
-        _raster_coloured = false;
+        _raster_coloured = _raster_amounts = false;
+        _raster_paint.reset();
         return;
     }
     if (m == "EndRaster") {
@@ -1091,6 +1094,8 @@ void Reader::end_layer()
 
 // ---- operators ---------------------------------------------------------------------------
 
+static std::optional<Named> picture_paint(std::vector<Value> const &vals);
+
 void Reader::op(std::string_view w, bool hidden)
 {
     if (_mesh && w != "[" && w != "]" && w != "X#" && w != "X!") {
@@ -1378,18 +1383,27 @@ void Reader::op(std::string_view w, bool hidden)
     else if (w == "XN") {
         if (_raster) _raster_space = last_text(vals).value_or("");
     } else if (w == "XC" && _raster) {
-        // A grey picture coloured with a paint, the paint's numbers and then its space, as
-        // Illustrator 29 saves a grey picture it opened from a version 7 file:
-        // `0 /DeviceGray XC`. In black it prints as the grey picture it is; another paint,
-        // a spot ink in two of the owner's files, isn't drawn yet.
-        bool const black = vals.size() == 2 && vals[0].as_num() == 0.0 && vals[1].kind == Value::Kind::Name &&
-                           vals[1].str == "DeviceGray";
-        if (black) {
+        // A grey picture coloured with a paint. In black, as Illustrator 29 saves a grey picture it
+        // opened from a version 7 file (`0 /DeviceGray XC`), it prints as the grey picture it is.
+        auto const paint = picture_paint(vals);
+        bool const black = paint && paint->name.empty() && paint->color == Color::gray(0);
+        if (paint) {
             _raster_space = "DeviceGray";
             _raster_coloured = true;
+            if (!black) {
+                _raster_paint.emplace();
+                _raster_paint->color = paint->color;
+                _raster_paint->tint = paint->tint;
+                if (!paint->name.empty()) _raster_paint->ink = ink_index(*paint, false);
+            }
         } else {
             unreadable("pictures coloured with a paint");
         }
+    } else if (w == "Xh" && _raster) {
+        // `matrix width height kind Xh`: 0 as it is, 2 coloured, 3 coloured with samples that
+        // are amounts of the ink, 0 none, as those of a PDF are. Coloured ones are grey else.
+        auto const n = nums_of(vals);
+        _raster_amounts = n.size() >= 3 && n[2] == 3.0;
     } else if (w == "XI" && _raster) {
         // Counted XI data is one lexer Data token, never this operator. A legacy raster
         // without byte-count brackets would otherwise be skipped as comments, losing the
@@ -1875,6 +1889,53 @@ static std::optional<Color> process_swatch(std::vector<Value> const &vals)
         v[i] = a[i].num;
     }
     return n == 4 ? Color::cmyk(v[0], v[1], v[2], v[3]) : Color::rgb(v[0], v[1], v[2]);
+}
+
+/**
+ * The paint a grey picture is coloured with (XC), as Illustrator 29 writes one: numbers and their
+ * space, `0.8 0.2 0 0 /DeviceCMYK`, or a tint and a named colour, `0.4 [0 1 0.8 0.05 /DeviceCMYK
+ * (name) /Separation]`. A Lab ink has its L, a and b before /Lab. A picture in [Registration] isn't
+ * read: Illustrator prints one on the black plate only.
+ */
+static std::optional<Named> picture_paint(std::vector<Value> const &vals)
+{
+    auto colour = [](Values const &v, std::size_t from, std::size_t n, Value const &space) -> std::optional<Color> {
+        double c[4] = {};
+        bool const lab = space.str == "Lab";
+        if (space.kind != Value::Kind::Name || n > 4) return {};
+        for (std::size_t i = 0; i < n; ++i) {
+            if (v[from + i].kind != Value::Kind::Num || !std::isfinite(v[from + i].num)) return {};
+            c[i] = v[from + i].num;
+            if (!lab && (c[i] < 0 || c[i] > 1)) return {};
+        }
+        if (n == 4 && space.str == "DeviceCMYK") return Color::cmyk(c[0], c[1], c[2], c[3]);
+        if (n == 3 && space.str == "DeviceRGB") return Color::rgb(c[0], c[1], c[2]);
+        if (n == 1 && space.str == "DeviceGray") return Color::gray(c[0]);
+        if (n == 3 && lab && c[0] >= 0 && c[0] <= 100 && std::abs(c[1]) <= 128 && std::abs(c[2]) <= 128) return Color::lab(c[0], c[1], c[2]);
+        return {};
+    };
+    Named out;
+    if (vals.size() == 2 && vals[0].kind == Value::Kind::Num && vals[1].kind == Value::Kind::Arr) {
+        auto const &a = *vals[1].arr;
+        if (a.size() < 4 || !(vals[0].num >= 0 && vals[0].num <= 1)) return {};
+        auto const &kind = a.back();
+        auto const name = a[a.size() - 2].kind == Value::Kind::Str ? a[a.size() - 2].text() : std::nullopt;
+        if (kind.kind != Value::Kind::Name || (kind.str != "Separation" && kind.str != "Process") || !name || name->empty() ||
+            *name == "[Registration]") return {};
+        auto const c = colour(a, 0, a.size() - 3, a[a.size() - 3]);
+        if (!c) return {};
+        out.name = *name;
+        out.kind = kind.str == "Process" ? Ink::Kind::Process : Ink::Kind::Spot;
+        out.color = *c;
+        if (c->model == Color::Model::Cmyk) out.cmyk = {c->v[0], c->v[1], c->v[2], c->v[3]};
+        out.tint = vals[0].num;
+        return out;
+    }
+    if (vals.size() < 2) return {};
+    auto const c = colour(vals, 0, vals.size() - 1, vals.back());
+    if (!c || c->model == Color::Model::Lab) return {};
+    out.color = *c;
+    return out;
 }
 
 /** Mesh layout reference: VectorCraft ai/mesh.rs at 0d0ea352 (MIT, see the header).
@@ -2728,6 +2789,10 @@ void Reader::image(std::string_view data, bool hidden)
     img.space = _raster_space;
     img.samples.assign(bytes.substr(0, need));
     if (alpha_len && bytes.size() >= need + alpha_len) img.alpha.assign(bytes.substr(need, alpha_len));
+    if (_raster_coloured) {
+        img.paint = _raster_paint;
+        if (_raster_amounts) for (auto &sample : img.samples) sample = char(~sample);
+    }
     auto node = new_node(Node::Kind::Image, _gs);
     node.transparency = _gs.transparency;
     node.image = static_cast<int>(_doc.images.size());

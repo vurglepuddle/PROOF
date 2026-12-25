@@ -49,6 +49,7 @@ class AnySpace;
 #include <CharTypes.h>
 #include "enums.h"
 #include "poppler-utils.h"
+#include "spot-ink.h"
 class Function;
 class GfxState;
 struct GfxColor;
@@ -264,6 +265,7 @@ private:
     std::string convertGfxColor(const GfxColor *color, GfxColorSpace *space, Colors::RenderingIntent intent,
                                 bool as_paint = false);
     std::string _convertSeparation(const GfxColor &color, GfxSeparationColorSpace *space, bool as_paint);
+    SpotInk::Ink _separationInk(GfxSeparationColorSpace *space, double tint);
     std::string _getColorSpace(cmsHPROFILE hp, Colors::RenderingIntent intent);
     std::shared_ptr<Colors::Space::AnySpace> _getColorSpace(std::shared_ptr<Colors::CMS::Profile> const &profile, Colors::RenderingIntent intent);
 
