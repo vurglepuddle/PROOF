@@ -202,7 +202,10 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     bool const per_span = (is<SPText>(item) || is<SPFlowtext>(item)) && splits_text(*item);
     // Set dashes inside the span's q/Q. Otherwise an explicitly solid
     // span inherits the text's dash array, which CapyPDF cannot clear.
-    if (per_span) style_map.erase(SPAttr::STROKE_DASHARRAY);
+    if (per_span) {
+        style_map.erase(SPAttr::STROKE_DASHARRAY);
+        style_map.erase(SPAttr::STROKE_DASHOFFSET);
+    }
     auto style_scope = _doc.paint_memory().remember(style_map);
 
     bool isolate = tr != Geom::identity() || !style_map.empty() || true; // has_pattern || has_opacity etc etc

@@ -1008,7 +1008,9 @@ void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
     if (map.contains(SPAttr::STROKE_LINEJOIN)) {
         _ctx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
     }
-    if (map.contains(SPAttr::STROKE_DASHARRAY)) {
+    // PDF's d operator sets both lengths and phase, even when SVG only
+    // changes the phase of an inherited dash pattern.
+    if (map.contains(SPAttr::STROKE_DASHARRAY) || map.contains(SPAttr::STROKE_DASHOFFSET)) {
         set_dashes(style);
     }
 }

@@ -129,7 +129,7 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
     if (map.contains(SPAttr::STROKE_LINEJOIN)) {
         _tx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
     }
-    if (map.contains(SPAttr::STROKE_DASHARRAY)) {
+    if (map.contains(SPAttr::STROKE_DASHARRAY) || map.contains(SPAttr::STROKE_DASHOFFSET)) {
         auto values = style->stroke_dasharray.get_computed();
         if (!values.empty()) {
             _tx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
@@ -395,6 +395,7 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
     auto &memory = _doc.paint_memory();
     auto style_map = _soft_mask ? memory.get_all(style) : memory.get_changes(style);
     style_map.erase(SPAttr::STROKE_DASHARRAY);
+    style_map.erase(SPAttr::STROKE_DASHOFFSET);
     style_map.erase(SPAttr::STROKE_MITERLIMIT);
     if (scoped) {
         // set_operation selects the actual colour, including the reset

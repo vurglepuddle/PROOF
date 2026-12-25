@@ -176,6 +176,11 @@ than toggling it. `test_select-duplicate`.
 The drag preview uses the same stroke plan as the finished edit. It writes
 nothing to the document. Escape cancels it. Releasing makes one undo step.
 
+For dashed type, **Scale stroke width** controls the lengths of the dashes,
+the gaps and the dash offset together with the pen width. PROOF reads these
+values from SVG attributes as well as CSS, including a value inherited by
+an inner span. Preview, release and PDF output use the same lengths.
+
 An ordinary group stays together. Its shapes take the stretch into their
 points where they can. Type stays editable. When a shape needs its transform
 for an effect, or **Preserve transforms** is on, PROOF records how to draw
