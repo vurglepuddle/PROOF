@@ -41,6 +41,13 @@ Point tangent(Segment const &s,double t)
 
 std::optional<Cross> crossing(Pieces const &p,Range a,Range b,int sign,Work &w)
 {
+    // First two source ends that meet. A curve with a handle pulled in stands
+    // still there, and the solve below then only halves its error each time.
+    for (double t:{a.a,a.b}) for (double u:{b.a,b.b}) {
+        if ((t!=0 && t!=1) || (u!=0 && u!=1)) continue;
+        auto eta=take(norm(take(evaluate(p,a.segment,t,w))-take(evaluate(p,b.segment,u,w)))).hi;
+        if (eta<=p.eps/64) return Cross{t,u,eta,sign};
+    }
     double t=std::midpoint(a.a,a.b),u=std::midpoint(b.a,b.b);
     for (int i=0;i<8;++i) {
         auto x=take(evaluate(p,a.segment,t,w)),y=take(evaluate(p,b.segment,u,w));
@@ -321,7 +328,10 @@ std::optional<Match> band(Pieces const &p,Piece const &a,Piece const &b,Work &w)
             auto tip=[](Piece const &v,bool at_end) {
                 Range r=v.range;
                 double s=at_end?r.b:r.a;
-                double t=std::nextafter(s,at_end?r.a:r.b);
+                // Next to zero the nearest number is so small that the square in
+                // a derivative vanishes, and then no direction can be certified.
+                double t=s+(at_end?-0x1p-52:0x1p-52);
+                if (!(r.a<t && t<r.b)) t=std::nextafter(s,at_end?r.a:r.b);
                 if (at_end) r.a=t; else r.b=t;
                 return r;
             };
@@ -430,6 +440,35 @@ Result<Cover> pair_cover(Pieces const &p,Work &w,bool replay)
     return checked([&] {
         Cover result;
         result.index=take(plan_pairs(p,w));
+        // Exact shared anchors with many rays. Do not materialize O(n²)
+        // subdivisions and contacts for a single node. The thresholds
+        // enable an optimization only. All other pairs take the usual path.
+        auto n=p.segments.size();
+        if (result.index.pending.size()>=4096 && result.index.pending.size()>12*n) {
+            std::vector<size_t> ends;
+            auto point=[&](size_t i){return p.segments[i/2].controls[i%2];};
+            for (size_t i=0;i<2*n;++i) {
+                poll(w);
+                auto &s=p.segments[i/2];
+                if (s.arc || s.degree!=1 || s.point) continue;
+                auto q=point(i);
+                if (q.x.width()==0 && q.y.width()==0) append(ends,i,w);
+            }
+            auto key=[&](size_t i){auto q=point(i);return std::pair{q.x.lo,q.y.lo};};
+            std::sort(ends.begin(),ends.end(),[&](auto a,auto b){
+                poll(w);
+                return std::pair{key(a),a}<std::pair{key(b),b};
+            });
+            for (size_t i=0,j;i<ends.size();i=j) {
+                for (j=i+1;j<ends.size() && key(ends[i])==key(ends[j]);++j) poll(w);
+                if (j-i<32) continue;
+                if (result.centres.empty()) {
+                    take(w.reserve(2*n,sizeof(size_t)));
+                    result.centres.assign(2*n,SIZE_MAX);
+                }
+                for (size_t k=i;k<j;++k) result.centres[ends[k]]=ends[i];
+            }
+        }
         tile(p,result.index,result.leaves,p.eps/16,terminal,w,&result,replay);
         return result;
     });

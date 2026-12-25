@@ -395,7 +395,7 @@ struct Index {
         for (auto e:from.edges) {
             Query q(e,width);
             if ((!tree.empty() && visit(q,0)) || q.complete()) continue;
-            why<<" at "<<std::setprecision(11)<<q.a.x*grid.unit<<","<<q.a.y*grid.unit;
+            why<<" at "<<std::setprecision(11)<<q.a.x*grid.unit<<","<<q.a.y*grid.unit<<" -> "<<(q.a.x+q.d.x)*grid.unit<<","<<(q.a.y+q.d.y)*grid.unit;
             return false;
         }
         return true;
@@ -1017,6 +1017,72 @@ TEST(GKJudge, Findings)
     }
 }
 
+// The rectangle oracle does not apply to 8681. In page coordinates
+// ellipses 0 and 2 overlap inside ellipse 1, away from ellipse 3.
+// At each cusp of the intersection boundary solve right(0)=left(2)
+// independently of both the polygon grid and the GK parameter cuts.
+void ellipse_cusps(Trial const &trial)
+{
+    auto side=[](Real y,Real x,Real cy,Real a,Real b) {
+        auto t=(y-cy)/b;
+        return x+a*sqrtl(1-t*t);
+    };
+    auto right=[&](Real y){return side(y,.1318359375L,.66015625L,2.36435546875L,2.50537109375L);};
+    auto gap=[&](Real y){return right(y)-side(y,5.56484375L,.822265625L,-3.071484375L,3.283203125L);};
+    Grid grid;
+    Paths src[2];
+    for (int i=0;i<2;++i) {
+        auto &o=trial.in.operands[i];
+        src[i]=clip(Flatten{grid,o.to_kernel}.source(o),{},cl::ClipType::Union,o.rule);
+    }
+    auto external=clip(src[0],src[1],cl::ClipType::Intersection);
+    auto result=Flatten{grid,{}}.result(trial.out[1]);
+    // The two bracketed roots are the only ones here: the gap is
+    // strictly concave (sum of two positive ellipse half-widths
+    // minus the distance of the centres). Between them the intervals
+    // overlap. In x=[2.49,2.50] ellipse 1 covers this entire y range
+    // and ellipse 3 misses it, by substitution of the rectangle ends.
+    Real roots[2]{};
+    int k=0;
+    for (auto [a,b]:{std::pair{.68L,.69L},std::pair{.77L,.78L}}) {
+        ASSERT_LT(gap(a)*gap(b),0);
+        for (int i=0;i<48;++i) {
+            auto m=(a+b)/2;
+            if (gap(a)*gap(m)>0) a=m; else b=m;
+        }
+        roots[k++]=a;
+        V q{right(a),a};
+        Real nearest=100;
+        for (auto &r:result) for (auto p:r)
+            nearest=std::min(nearest,length(q-vec(p)*grid.unit));
+        EXPECT_LT(nearest,1.e-6L);
+    }
+    // A false cusp can lie almost on one ellipse, but on its buried
+    // side. A small implicit residual would not detect it. Distance
+    // inside this open rectangle bounds distance to the boundary below.
+    auto intrusion=[&](Paths const &v) {
+        Real depth=0;
+        for (auto &r:v) for (auto p:r) {
+            auto [x,y]=vec(p)*grid.unit;
+            depth=std::max(depth,std::min({x-2.49L,2.50L-x,y-roots[0],roots[1]-y}));
+        }
+        return depth;
+    };
+    std::cout<<std::setprecision(16)<<"cusp "<<roots[0]<<","<<roots[1]
+             <<" interior kernel "<<intrusion(result)<<" external "<<intrusion(external)<<std::endl;
+    EXPECT_LT(intrusion(result),1.e-6L);
+    EXPECT_GT(intrusion(external),2.e-5L);
+}
+
+TEST(GKJudge, BuriedCusp)
+{
+    Trial t{};
+    t.in=drawing(8681,5);
+    t.in.operands[1].paths.resize(1); // fourth ellipse is irrelevant
+    ASSERT_TRUE(t.solve().empty());
+    ellipse_cusps(t);
+}
+
 void judge(int seed,int variant,bool piles=false)
 {
     auto start=std::chrono::steady_clock::now();
@@ -1072,7 +1138,11 @@ void judge(int seed,int variant,bool piles=false)
     if (box=="unsure" && seed==345) reason+=" cell-reference fault="+second_judge(trial);
     bool retained=seed!=3173 && std::any_of(findings.begin(),findings.end(),[&](auto &r){ return r.seed==seed; });
     if (box=="disagree") {
-        auto bad=second_judge(trial,piles || seed%10==0);
+        std::string bad;
+        if (seed==8681 && !piles) {
+            ellipse_cusps(trial);
+            bad="I,";
+        } else bad=second_judge(trial,piles || seed%10==0);
         EXPECT_NE(bad.find(first.problem.substr(0,first.problem.find(' '))+","),std::string::npos);
         reason+=" external boundary differs from independent answer="+bad;
     }
@@ -1090,7 +1160,11 @@ void judge(int seed,int variant,bool piles=false)
     }
     line<<" neck="<<first.neck<<" drops="<<trial.drops.str()<<" reason="<<reason;
     std::cout<<line.str()<<std::endl;
-    if (known(seed)) EXPECT_EQ(box,"disagree")<<line.str();
+    // These reproduce the retained seam/spur failures and the cusp
+    // above. Require the second oracle's proof on every run, including
+    // the operation that first failed. Leave the disagreement visible.
+    if (known(seed) || (!piles && (seed==8364 || seed==8395 || seed==8504 || seed==8535 || seed==8681)))
+        EXPECT_EQ(box,"disagree")<<line.str();
     else if (!retained) EXPECT_NE(box,"disagree")<<line.str();
 }
 void run(int seed) {judge(seed,(seed/10+seed%10)%9);}

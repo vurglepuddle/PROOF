@@ -18,6 +18,12 @@ struct Segment {
     std::optional<size_t> next; // Only a declared consecutive, bit-identical source join.
     std::optional<size_t> previous;
     bool path_start=false,path_end=false;
+    // A zero first difference is stored exactly only for equal controls.
+    // The cubic then traces the same oriented segment via t²(3-2t).
+    bool line_image() const {
+        auto zero=[](IPoint d) { return d.x.lo==0 && d.x.hi==0 && d.y.lo==0 && d.y.hi==0; };
+        return !arc && (degree==1 || (degree==3 && zero(first[0]) && zero(first[2])));
+    }
 };
 struct Range {
     size_t segment;

@@ -181,7 +181,7 @@ GapLink isolate(Graph const &g,Interval r,int side,bool left)
 
 Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r,Work &w)
 {
-    require(l.side && l.side==r.side);
+    require(l.side && r.side);
     auto line=[&](Traversal r) { auto &s=p.segments[r.segment]; return !s.arc && s.degree==1; };
     require(!line(m.a) || !line(m.b)); // identically zero second derivative
     require(l.a.segment==m.a.segment && r.a.segment==m.a.segment &&
@@ -196,6 +196,22 @@ Gap classify(Pieces const &p,Correspondence const &m,Fork const &l,Fork const &r
         require(g.x(range,range.from).lo>=X.lo && g.x(range,range.to).hi<=X.hi);
     }
     int s=l.side;
+    if (l.side!=r.side) {
+        // A shallow crossing can occupy many overlapping locator boxes.
+        // Prove one root on their hull, including both probe tails.
+        require(sign(g.difference(Interval(X.lo)))==s && sign(g.difference(Interval(X.hi)))==-s);
+        auto slope=[&](Piece const &q) {
+            return attempt(divide(g.y(q.first),dot(g.d,q.first)));
+        };
+        require(sign(slope(v)-slope(u))==-s);
+        Gap out;
+        out.axis=*axis;
+        out.side=-s;
+        out.domain=X;
+        out.links[0]=isolate(g,X,-s,false);
+        out.decision=Gap::Decision::OneRoot;
+        return out;
+    }
     require(sign(g.difference(Interval(X.lo)))==s && sign(g.difference(Interval(X.hi)))==s);
     auto curvature=(g.second(b)-g.second(a))*Interval(s);
     require(curvature.positive() && curvature.finite());

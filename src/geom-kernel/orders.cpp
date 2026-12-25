@@ -108,11 +108,17 @@ struct Replay {
         auto last=dot(endpoint(part,!reverse),axis);
         return back?last.hi<x.lo:last.lo>x.hi;
     }
+    // A fan has only the side away from its common point.
+    bool viewed(bool back) const {
+        auto &g=s.contacts.stretches[id].gap;
+        return g.decision!=Gap::Decision::Fan || back==g.at_end;
+    }
     void trace(Trace &out,size_t at,bool reversed) {
         out.vertices.clear(); out.parts.clear();
         auto v=s.v.vertex[at];
         if (included(v)) append(out.vertices,v,w);
         for (bool back:{false,true}) {
+            if (!viewed(back)) continue;
             auto pos=projection(v);
             if (back?pos.hi<x.lo:pos.lo>x.hi) continue;
             auto start=at;
@@ -165,7 +171,8 @@ struct Replay {
         auto n=take(norm(u));
         axis={take(divide(u.x,n)),take(divide(u.y,n))};
         bool reverse=z.map->b.from>z.map->b.to;
-        size_t roots=z.contact==Contact::Touch || g.decision==Gap::Decision::OneRoot?1:z.contact==Contact::TwoRoots?2:0;
+        bool fan=g.decision==Gap::Decision::Fan;
+        size_t roots=z.contact==Contact::Touch || fan || g.decision==Gap::Decision::OneRoot?1:z.contact==Contact::TwoRoots?2:0;
         if (links.size()!=roots) reject("wrong root count");
         trace(a,roots?links[0]->a:before(z.map->a),false);
         trace(b,roots?links[0]->b:before(z.map->b),reverse);
@@ -191,7 +198,8 @@ struct Replay {
             for (bool back:{false,true}) {
                 // At a single crossing the graph order swaps across
                 // the root, cancelling the reverse viewing direction.
-                int side=g.decision==Gap::Decision::OneRoot?g.side:g.side*((roots==1?back:i==0)?-1:1);
+                if (!viewed(back)) continue;
+                int side=fan || g.decision==Gap::Decision::OneRoot?g.side:g.side*((roots==1?back:i==0)?-1:1);
                 local(strand(l->a,back),strand(l->b,back!=reverse),side,back);
             }
         }
@@ -202,8 +210,32 @@ struct Replay {
 void orders(Scene const &s,Work &w)
 {
     auto &e=s.v.events;
-    if (e.conditional.empty()) return;
+    if (e.conditional.empty() && !s.cover.radial_pairs) return;
     Replay r(s,w);
+    if (s.cover.radial_pairs) {
+        auto used=storage<unsigned char>(s.cover.centres.size(),w);
+        for (auto &edge:s.b.edges) for (size_t j=edge.begin;j<edge.end;++j) {
+            poll(w);
+            auto &m=s.b.members[j];
+            auto id=e.cuts[m.first].at.segment;
+            for (size_t h:{2*id,2*id+1}) if (s.cover.centres[h]!=absent) {
+                auto &v=s.p.segments[id].controls;
+                auto d=v[1-h%2]-v[h%2];
+                auto k=&edge-s.b.edges.data();
+                for (size_t i=s.e.begin[k];i<s.e.begin[k+1];++i) {
+                    step<Cost::Interval>(w);
+                    auto &z=r.p.segments[i];
+                    auto u=z.controls[z.degree]-z.controls[0];
+                    if (m.source.reversed!=bool(h%2)) u={-u.x,-u.y};
+                    if (!z.line_image() || !((abs(cross(u,d))*Interval(16384)).hi<dot(u,d).lo))
+                        fail(Status::Unsupported,"shared ray order");
+                    used[h]=1;
+                }
+            }
+        }
+        for (size_t i=0;i<used.size();++i)
+            if (s.cover.centres[i]!=absent && !used[i]) fail(Status::Unsupported,"collapsed shared ray");
+    }
     size_t next=0;
     for (size_t i:e.conditional) {
         poll(w);

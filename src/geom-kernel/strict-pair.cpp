@@ -4,6 +4,7 @@
 #include "pair-detail.h"
 #include "checked.h"
 #include <bit>
+#include <limits>
 
 namespace Proof::GK {
 namespace {
@@ -32,7 +33,10 @@ double outward(Segment const &g,Range r,bool rev,IPoint at,IPoint axis,double re
     // possibly negative leading term by n*min(0,h1). For a cubic
     // the rest is t*(3*(1-t)*h2+t*h3), with t >= reach.
     auto h=[&](unsigned i){return dot(g.controls[rev?g.degree-i:i]-at,axis);};
-    if (g.degree<2) return 0;
+    if (g.line_image()) {
+        auto z=h(g.degree);
+        return std::min(0.,z.lo);
+    }
     auto z=g.degree==2?h(2):min(I(3)*h(2),h(3));
     if (!z.positive()) return 0;
     I t(reach);
@@ -65,15 +69,27 @@ double local_gap(Pieces const &p,Range a,Range b,Work &w)
         auto reach=[](Range r,bool rev){return rev?down(1-r.b):r.a;};
         auto l=reach(a,x),r=reach(b,y);
         if (l<=0 || r<=0) continue;
-        if ((s.arc && t.arc) || (s.degree>1 && t.degree>1)) {
+        // One member may contribute a nonpositive, certified hull bound.
+        if (s.arc || t.arc || s.degree>1 || t.degree>1) {
             step<Cost::Interval>(w);
-            auto dir=tangent(s,x);
+            auto dir=t.line_image()?centre(t.controls[t.degree]-t.controls[0]):
+                     s.line_image()?centre(s.controls[s.degree]-s.controls[0]):tangent(s,x);
             for (double sign:{1.,-1.}) {
                 auto d=vector_box(Point(-dir[1],dir[0])*sign);
-                auto h=outward(s,a,x,o,d,l);
-                if (!(h>0)) continue;
-                auto k=outward(t,b,y,o,{-d.x,-d.y},r);
-                if (!(k>0)) continue;
+                auto bound=[&](Segment const &v,Range z,bool reverse,IPoint axis,double start) {
+                    auto h=outward(v,z,reverse,o,axis,start);
+                    if (h>0 || v.line_image()) return h;
+                    if (v.arc) return -std::numeric_limits<double>::infinity();
+                    // Zero from outward() can mean unknown. Recompute
+                    // a signed hull bound, including for a split straight cubic.
+                    h=0;
+                    for (unsigned i=0;i<=v.degree;++i)
+                        h=std::min(h,dot(v.controls[i]-o,axis).lo);
+                    return h;
+                };
+                auto h=bound(s,a,x,d,l);
+                auto k=bound(t,b,y,{-d.x,-d.y},r);
+                if (!(Interval(h)+Interval(k)).positive()) continue;
                 auto length=take(norm(d));
                 if (length.positive())
                     return take(divide(Interval(h)+Interval(k),length)).lo;

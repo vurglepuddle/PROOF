@@ -39,6 +39,19 @@ I sector(Prefix const &p,Disk const &disk)
     return hull_angle;
 }
 
+// Strict projection has already been proved on the prefix. An axial
+// control polygon stays on that line even after splitting a cubic.
+bool straight(Emission const &e,size_t id)
+{
+    auto &g=e.parts[id/2].geometry;
+    auto h=std::get_if<std::array<Point,2>>(&g.command.controls);
+    if (!h) return false;
+    if ((*h)[0]==g.start && (*h)[1]==g.command.end) return true;
+    for (int i:{0,1})
+        if ((*h)[0][i]==g.start[i] && (*h)[1][i]==g.start[i] && g.command.end[i]==g.start[i]) return true;
+    return false;
+}
+
 // A scaled exact direction suffices here. Use only exact binary differences.
 // For an axis-aligned quarter ellipse, the normalized chord components
 // are +/-1, so its midpoint plus a signed quarter turn of the half-chord
@@ -50,7 +63,11 @@ std::optional<Point> exact_ray(Emission const &e,size_t id)
     bool reverse=id%2;
     Point a=reverse?g.command.end:g.start,b=reverse?g.start:g.command.end;
     if (auto h=std::get_if<Point>(&g.command.controls)) b=*h;
-    if (auto h=std::get_if<std::array<Point,2>>(&g.command.controls)) b=(*h)[reverse?1:0];
+    if (auto h=std::get_if<std::array<Point,2>>(&g.command.controls)) {
+        // First nonzero Bernstein difference, including stationary ends.
+        if ((*h)[reverse?1:0]!=a) b=(*h)[reverse?1:0];
+        else if ((*h)[reverse?0:1]!=a) b=(*h)[reverse?0:1];
+    }
     auto dx=take(two_sum(b[0],-a[0])),dy=take(two_sum(b[1],-a[1]));
     if (dx.lo || dy.lo) return {};
     if (auto r=std::get_if<ArcTo>(&g.command.controls)) {
@@ -108,7 +125,10 @@ void cluster(Disks &out,Disk &disk,std::span<Prefix> p,Emission const &e,Work &w
         auto &b=p[i],&a=p[j];
         if (b.sector.hi<a.sector.lo) { ++rank[j]; continue; }
         int sign=orientation(e,b,a,disk);
-        auto first=second(b,d,disk),last=second(a,d,disk);
+        // A retracted straight cubic has stationary parameter ends but
+        // its graph on the common strict projection is affine.
+        auto first=straight(e,b.id)?I(0):second(b,d,disk);
+        auto last=straight(e,a.id)?I(0):second(a,d,disk);
         if (sign>=0 && first.hi<last.lo) {
             ++rank[j];
             append(out.proofs,OrderProof{b.id,a.id,d,first,last,!sign},w);

@@ -166,6 +166,34 @@ void tile(Pieces const &p,PairPlan const &plan,std::vector<Terminal> &out,double
             ++*strict_separated;
             continue;
         }
+        // At an exact common point the complete oriented rays are
+        // separated by more than twice the half angle of the cones
+        // independently checked by orders(). This is neither a Cross
+        // nor a proximity exit. The index retains each product.
+        if (cover && !cover->centres.empty()) {
+            auto separated=[&] {
+                auto i=2*root.first.segment,j=2*root.second.segment;
+                if (i==j) return false;
+                for (size_t a:{i,i+1}) {
+                    auto origin=cover->centres[a];
+                    if (origin==SIZE_MAX) continue;
+                    for (size_t b:{j,j+1}) if (origin==cover->centres[b]) {
+                        auto ray=[&](size_t k) {
+                            auto &v=p.segments[k/2].controls;
+                            return v[1-k%2]-v[k%2];
+                        };
+                        auto u=ray(a),v=ray(b);
+                        return (abs(cross(u,v))*Interval(4096)).lo>dot(u,v).hi;
+                    }
+                }
+                return false;
+            };
+            if (separated()) {
+                step<Cost::Pair>(w);
+                ++cover->radial_pairs;
+                continue;
+            }
+        }
         auto a=part(p,root.first,w),b=part(p,root.second,w);
         bool line=false;
         auto process=[&] {

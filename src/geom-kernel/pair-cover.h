@@ -30,6 +30,10 @@ struct Terminal {
     std::variant<Apart,Joint,Cross,Match> witness;
 };
 struct Cover {
+    // For a large star of straight sides, endpoint 2*i+end -> exact
+    // common endpoint or SIZE_MAX. Recheck every spoke on emission.
+    std::vector<size_t> centres;
+    size_t radial_pairs=0;
     PairPlan index; // pending lists the roots of the completed tiling
     std::vector<Terminal> leaves;
     size_t apart=0; // includes the ones retained for replay

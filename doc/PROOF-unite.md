@@ -17,14 +17,18 @@
 They keep the original curves, check the outline they save and undo in one step.
 What they have in common is in
 [What goes into the outline?](#what-goes-into-the-outline) Illustrator's tenth
-command, Outline, isn't here yet: it makes lines with no width, which PROOF would
-not show.
+command, Outline, is left out: it makes lines with no width, which PROOF would
+not show. To turn a stroke into a shape, use **Path › Stroke to Path**.
 
 ## Union
 
 Select the shapes and choose **Path › Union** (Ctrl++). Shapes that overlap
 or share a side become one path, and the inside edge disappears. You can undo
 the whole change in one step.
+
+Two shapes that overlap by a hair, less than a thousandth of a millimetre, do
+overlap: Divide gives you the thin piece between them. Nothing is widened or
+closed to hide it.
 
 Shapes that don't touch, or touch only at a point, stay separate paths. They
 come back as one group. To join them later, add the shape that connects them

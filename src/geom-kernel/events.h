@@ -22,7 +22,9 @@ struct Link {
     LinkKind kind;
     size_t a,b; // occurrence indices, in the order of the original pair
     double residual;
-    size_t evidence; // source segment for Anchor, leaf for Joint/X, otherwise stretch
+    // Anchor uses a segment, X and ordinary Joint a leaf, radial Joint
+    // uses SIZE_MAX (see Cover::centres). The remaining links use a stretch.
+    size_t evidence;
     Interval image{}; // B only, original image including pauses
     bool inverse=false; // B starts at b
 };

@@ -12,6 +12,33 @@ Pieces input(std::vector<Subpath> paths,Work &w)
 {
     return std::move(*make_pieces({{{std::move(paths),{},FillRule::NonZero,true,1}}},eps,w).value);
 }
+TEST(GKMaps, SharedQuadraticWithSecondRoot)
+{
+    // g(x)=x(x-h). A positive lower bound beyond an unresolved
+    // zone is not a proof that the common end is the only root.
+    for (double h:{0.,eps/32,eps/4}) {
+        CancelToken c;
+        Work w({},c);
+        Subpath q{{0,0},{{{1,1-h},Point(.5,-h/2)}},false,{}};
+        InputSet in{{{{line(0,1),q},{},FillRule::NonZero,true,1}}};
+        auto p=make_pieces(in,eps,w);
+        ASSERT_TRUE(p);
+        auto cover=pair_cover(*p.value,w);
+        ASSERT_TRUE(cover);
+        auto runs=contacts(*p.value,*cover.value,w);
+        ASSERT_TRUE(runs);
+        ASSERT_TRUE(source_seams(in,*p.value,*runs.value,w));
+        bool fan=false;
+        for (auto &s:runs.value->stretches) if (s.gap.decision==Gap::Decision::Fan) {
+            fan=true;
+            EXPECT_TRUE(s.gap.minimum.contains(-h*h/4));
+            EXPECT_LE(s.gap.links[0].residual,eps/16);
+        }
+        if (h==0) EXPECT_TRUE(fan);
+        if (h>eps/16) EXPECT_FALSE(fan);
+    }
+}
+
 TEST(GKMaps, ProjectBothWaysAndCompose)
 {
     CancelToken c;

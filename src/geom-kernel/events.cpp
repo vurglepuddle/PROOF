@@ -58,6 +58,12 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
         if (auto n=p.segments[i].next)
             append(e.links,Link{LinkKind::Anchor,end,cut({*n,0}),0,i},w);
     }
+    if (cover.radial_pairs) for (size_t i=0;i<cover.centres.size();++i) {
+        auto j=cover.centres[i];
+        if (j==SIZE_MAX || j==i) continue;
+        auto endpoint=[&](size_t k){return cut({k/2,double(k%2)});};
+        append(e.links,Link{LinkKind::Joint,endpoint(i),endpoint(j),0,SIZE_MAX},w);
+    }
     for (auto i:contacts.joint) {
         auto &r=cover.leaves[i];
         bool end=std::get<Joint>(r.witness).first_ends;
@@ -93,10 +99,15 @@ void BuilderEvents::seed(Cover const &cover,std::span<size_t const> revoke)
         if (conditional && !restore) {
             append(e.conditional,i,w);
             bool touch=s.contact==Contact::Touch;
-            for (int j=0;j<(touch || s.gap.decision==Gap::Decision::OneRoot?1:s.contact==Contact::TwoRoots?2:0);++j) {
+            for (int j=0;j<(touch || s.gap.decision==Gap::Decision::OneRoot || s.gap.decision==Gap::Decision::Fan?1:s.contact==Contact::TwoRoots?2:0);++j) {
                 auto g=s.gap.links[j];
                 link(touch?LinkKind::T:LinkKind::R,{a.segment,g.t},{b.segment,g.u},i,p.eps/(touch?2:16));
             }
+            continue;
+        }
+        if (s.opposed) {
+            auto &g=s.gap.links[0];
+            link(LinkKind::S,{a.segment,g.t},{b.segment,g.u},i,p.eps/16);
             continue;
         }
         auto first=link(LinkKind::S,{a.segment,a.from},{b.segment,b.from},i,p.eps);

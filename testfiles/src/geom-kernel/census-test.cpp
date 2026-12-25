@@ -178,6 +178,32 @@ Set packing(int columns,int rows,bool cubic,bool ring=false)
     return v;
 }
 
+TEST(GKAvailability, CommonCentre)
+{
+    // 96 disjoint triangles, all tips meeting. The determinant beyond
+    // the centre has the sign of the difference of the two slopes.
+    Set paths;
+    for (int i=0;i<96;++i) {
+        double y=2*i-96;
+        paths.push_back(F::polygon({{0,0},{100,y},{100,y+1}}));
+    }
+    InputSet in{{{paths,{},FillRule::NonZero,false,0}}};
+    CancelToken token;
+    Work w({},token);
+    auto p=make_pieces(in,0x1p-24,w);
+    ASSERT_TRUE(p);
+    auto c=pair_cover(*p.value,w,true);
+    ASSERT_TRUE(c);
+    EXPECT_EQ(c.value->radial_pairs,192*191/2);
+    for (bool flipped:{false,true}) {
+        if (flipped) std::reverse(in.operands[0].paths.begin(),in.operands[0].paths.end());
+        auto z=assess(in);
+        ASSERT_STREQ(z.stage,"2c")<<z.reason;
+        EXPECT_EQ(z.faces,97u);
+        EXPECT_EQ(z.edges,288u);
+    }
+}
+
 TEST(GKCost, Packed)
 {
     if (!std::getenv("GK_PACKED")) GTEST_SKIP() << "Separate packing measurement";

@@ -255,6 +255,14 @@ bool parsed(std::string const &d, std::vector<GK::Subpath> const &paths)
         for (size_t j = 0; j < p.size(); ++j) {
             auto x = command(p[j]);
             auto &c = paths[i].commands[j];
+            // Path::close folds a final straight Bezier into Z. With
+            // both handles retracted the parameter is 3t²-2t³, strictly
+            // increasing. Its oriented image is exactly the closing line.
+            if (x && !x->controls.index() && x->end == c.end && j + 1 == p.size()) {
+                auto start = j ? paths[i].commands[j-1].end : paths[i].start;
+                if (auto h = std::get_if<Handles>(&c.controls); h && (*h)[0] == start && (*h)[1] == c.end)
+                    continue;
+            }
             if (!x || x->end != c.end || x->controls.index() != c.controls.index()) return false;
             if (auto b = std::get_if<Handles>(&c.controls); b && *b != std::get<Handles>(x->controls)) return false;
             if (auto q = std::get_if<Point>(&c.controls); q && *q != std::get<Point>(x->controls)) return false;
@@ -404,6 +412,30 @@ std::vector<Piece> separate(GK::InputSet const &in, GK::Shape const &shape,
     return pieces;
 }
 
+// Whether the chord is shorter than a micrometre on the page.
+bool short_chord(Point a, Point b, Geom::Affine const &page)
+{
+    auto v = b - a;
+    return std::hypot(v[0]*page[0] + v[1]*page[2], v[0]*page[1] + v[1]*page[3]) < 96. / 25400.;
+}
+
+// Whether rounding brought two neighbouring anchors together. A side that is this short
+// by itself is real, a sliver where two shapes overlap by a hair, and is written as it is.
+bool rounding_joins(std::vector<GK::Subpath> const &exact, std::vector<GK::Subpath> const &rounded,
+                    Geom::Affine const &page)
+{
+    for (size_t i = 0; i < rounded.size(); ++i) {
+        auto a = exact[i].start, b = rounded[i].start;
+        for (size_t j = 0; j < rounded[i].commands.size(); ++j) {
+            auto c = exact[i].commands[j].end, d = rounded[i].commands[j].end;
+            if (short_chord(b, d, page) && !short_chord(a, c, page)) return true;
+            a = c;
+            b = d;
+        }
+    }
+    return false;
+}
+
 // A boundary in the coordinates of one shape, written and read back. "sigma" is the
 // size on the page of a unit of the plan's own coordinates, in micrometres.
 std::optional<std::string> written(Plan const &plan, UniteReport &report, GK::Shape const &shape,
@@ -456,6 +488,7 @@ std::optional<std::string> written(Plan const &plan, UniteReport &report, GK::Sh
             report.detail = "SVG parser changed the commands";
             continue;
         }
+        if (precision < 17 && rounding_joins(intent, rounded, page)) continue;
         auto check = GK::check_written(paths, rounded, report.epsilon, GK::down(allowance / sigma), work, there);
         if (check) {
             report.detail.clear();

@@ -15,7 +15,11 @@ struct Fork {
 };
 struct GapLink { double t,u,residual; Interval root; };
 struct Gap {
-    enum class Decision { Bundle, Distinct, TwoRoots, Touch, OneRoot } decision=Decision::Bundle;
+    // Fan: one outgoing side at a common point, possibly inside a line.
+    // Curvature proves order only beyond the unresolved zone (<= eps/16).
+    // The domain includes a lookup pad at the joint. side is the turn A to B.
+    enum class Decision { Bundle, Distinct, TwoRoots, Touch, OneRoot, Fan } decision=Decision::Bundle;
+    bool at_end=false; // Fan only: follow A backwards from the incidence
     Point axis{};
     int side=0;
     Interval domain,minimum;

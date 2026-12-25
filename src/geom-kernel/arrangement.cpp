@@ -225,6 +225,7 @@ Map Detail::build(std::shared_ptr<InputSet const> in,Tolerances const &t,Diagnos
     auto disable=[&] {
         for (auto &s:a->contacts.stretches) {
             poll(w);
+            if (s.opposed) continue;
             s.gap={};
             s.contact=Contact::Bundle;
         }

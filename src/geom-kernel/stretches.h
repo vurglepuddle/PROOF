@@ -12,6 +12,7 @@ struct Stretch {
     Contact contact=Contact::Bundle;
     bool short_pair=false,ambiguous=false,needs_disk=false;
     Gap gap;
+    bool opposed=false; // Exact end-to-start contact under a common strict projection.
 };
 // Keep the cover alive. Joint and Cross entries are indices, not a second
 // mutable copy of their evidence. All replacements are conditional until

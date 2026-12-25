@@ -124,6 +124,190 @@ bool straight_root(Pieces const &p,Traversal a,Traversal b,Gap &g,Work &w)
     return false;
 }
 
+// The same point of the page, exactly: equal numbers under one affine, or equal sums
+// of a coordinate and a shift. Equal rounded results alone could conceal a real crossing.
+bool same_anchor(InputSet const &in,Segment const &u,bool u_end,Segment const &v,bool v_end)
+{
+    auto anchor=[&](Segment const &z,bool last) {
+        auto &path=in.operands[z.source.operand].paths[z.source.path];
+        size_t t=z.source.segment+last;
+        return !t || t>path.commands.size()?path.start:path.commands[t-1].end;
+    };
+    auto &ma=in.operands[u.source.operand].to_kernel;
+    auto &mb=in.operands[v.source.operand].to_kernel;
+    auto aa=anchor(u,u_end),ab=anchor(v,v_end);
+    if (aa==ab && ma==mb) return true;
+    // Two instances of the same shape often have different local anchors.
+    for (auto &m:{ma,mb})
+        if (m[0]!=1 || m[1]!=0 || m[2]!=0 || m[3]!=1) return false;
+    for (unsigned k:{0,1}) {
+        auto lhs=two_sum(aa[k],ma[k+4]),rhs=two_sum(ab[k],mb[k+4]);
+        if (!lhs || !rhs || lhs.value->hi!=rhs.value->hi || lhs.value->lo!=rhs.value->lo) return false;
+    }
+    return true;
+}
+
+// Exact incidence on the interior of a straight segment. The common
+// affine preserves it. The double parameter is a hint, checked by the
+// same residual test as an endpoint. Zero determinant by equality of
+// the two exact products of exactly represented differences.
+bool on_line(InputSet const &in,Segment const &s,Segment const &t,bool last,double &parameter)
+{
+    if (s.arc || (s.degree!=1 && s.degree!=3) || in.operands[s.source.operand].to_kernel!=in.operands[t.source.operand].to_kernel)
+        return false;
+    auto at=[&](Segment const &z,bool end) {
+        auto &path=in.operands[z.source.operand].paths[z.source.path];
+        size_t n=z.source.segment+end;
+        return !n || n>path.commands.size()?path.start:path.commands[n-1].end;
+    };
+    auto a=at(s,false),b=at(s,true),q=at(t,last);
+    if (s.degree==3) {
+        auto &c=in.operands[s.source.operand].paths[s.source.path].commands[s.source.segment];
+        auto h=std::get_if<std::array<Point,2>>(&c.controls);
+        if (!h || (*h)[0]!=a || (*h)[1]!=b) return false;
+    }
+    for (auto v:{b,q}) for (int i:{0,1}) {
+        auto d=two_sum(v[i],-a[i]);
+        if (!d || d.value->lo!=0) return false;
+    }
+    auto d=b-a,h=q-a;
+    auto x=two_product(d[0],h[1]),y=two_product(d[1],h[0]);
+    if (!x || !y || x.value->hi!=y.value->hi || x.value->lo!=y.value->lo) return false;
+    unsigned i=std::abs(d[0])>=std::abs(d[1])?0:1;
+    if (d[i]==0) return false;
+    parameter=h[i]/d[i];
+    if (!(parameter>0 && parameter<1)) return false;
+    if (s.degree==3 && parameter!=.5) {
+        // The same oriented line, with both handles pulled in.
+        double lo=0,hi=1;
+        for (int k=0;k<56;++k) {
+            double m=std::midpoint(lo,hi);
+            (m*m*(3-2*m)<parameter?lo:hi)=m;
+        }
+        parameter=std::midpoint(lo,hi);
+    }
+    return parameter>0 && parameter<1;
+}
+
+// Two ends going in opposite directions. The matched tail is an
+// artefact of the locator, not an interval to weld. Along this axis
+// both lengths added together cost at most twice the separation.
+bool opposed(InputSet const &in,Pieces const &p,Traversal a,Traversal b,Work &w)
+{
+    bool end=a.from!=0;
+    double t=end?b.from:b.to;
+    if ((end && a.to!=1) || (t!=0 && t!=1) || a.segment==b.segment ||
+        !same_anchor(in,p.segments[a.segment],end,p.segments[b.segment],t!=0)) return false;
+    auto x=restrict_piece(p,{a.segment,a.from,a.to},w);
+    auto y=restrict_piece(p,{b.segment,b.domain().lo,b.domain().hi},w);
+    if (!x || !y) {
+        for (auto z:{&x,&y}) if (!*z && z->status!=Status::Unsupported && z->status!=Status::NumericalFailure)
+            throw Failure{z->status,z->detail};
+        return false;
+    }
+    auto axis=find_axis(x.value->directions,Projection::HalfLength);
+    return axis && projects(y.value->directions,b.from>b.to?-*axis:*axis,Projection::HalfLength);
+}
+
+// Edges that meet in a common end at a small angle, as slices of a pie do, or that leave it
+// together, as a side and the round corner that follows it. Bands of several such edges pull cuts
+// too far apart into one class, are wider than a bundle may be, or never close. But if every
+// tangent of B turns the same way from every tangent of A, the difference g of the two graphs, zero
+// at the common point, changes strictly in one direction (the first two tangents may be parallel).
+// Or let X be the distance from there: with |g'(0)| <= H and g'' >= m > 0, g >= m X^2/2 - H X, so
+// g is positive beyond 2H/m, and that is no farther than a contact may be moved. Either way they
+// have a fixed order beyond that zone. A second root inside it is unresolved. Replayed on the emitted
+// map, like the other proofs.
+bool fan(InputSet const &in,Pieces const &p,Fork const &far,Traversal a,Traversal b,bool end,Gap &g,Work &w)
+{
+    double x=end?a.to:a.from,y=end?b.to:b.from;
+    bool back=b.from>b.to;
+    if (a.segment==b.segment) return false;
+    if (!far.side || far.a.segment!=a.segment || far.b.segment!=b.segment) return false;
+    auto &A=p.segments[a.segment],&B=p.segments[b.segment];
+    bool anchored=x==double(end);
+    if (anchored && y==double(end!=back)) {
+        if (!same_anchor(in,A,end,B,y!=0)) return false;
+    } else if (x==double(end)) {
+        if (!on_line(in,B,A,end,y)) return false;
+        y=std::clamp(y,b.domain().lo,b.domain().hi);
+    } else if (y==double(end!=back)) {
+        if (!on_line(in,A,B,y!=0,x)) return false;
+        x=std::clamp(x,a.domain().lo,a.domain().hi);
+    } else return false;
+    auto restricted=[&](Traversal r,Traversal probe)->std::optional<Piece> {
+        auto t=hull(r.domain(),probe.domain());
+        auto z=restrict_piece(p,{r.segment,t.lo,t.hi},w);
+        if (z) return std::move(*z.value);
+        if (z.status!=Status::Unsupported && z.status!=Status::NumericalFailure) throw Failure{z.status,z.detail};
+        return {};
+    };
+    auto m=restricted(a,far.a),n=restricted(b,far.b);
+    if (!m || !n || m->point || n->point) return false;
+    if (!projects(m->directions,far.axis,Projection::HalfLength) ||
+        !projects(n->directions,back?-far.axis:far.axis,Projection::HalfLength)) return false;
+    auto length=take(norm(vector_box(far.axis)));
+    if (!length.positive()) return false;
+    IPoint d{take(divide(Interval(far.axis[0]),length)),take(divide(Interval(far.axis[1]),length))};
+    int side=end?-far.side:far.side;
+    auto &u=m->directions,&v=n->directions;
+    unsigned first=end?u.count-1:0,second=(y!=0)?v.count-1:0;
+    bool strict=true,turned=false;
+    for (unsigned i=0;i<u.count;++i) for (unsigned j=0;j<v.count;++j) {
+        auto det=cross(u.generators[i],v.generators[j])*Interval(back?-side:side);
+        turned|=det.positive();
+        strict&=det.positive() || (i==first && j==second && det.lo==0 && det.hi==0);
+    }
+    double zone=0;
+    if (!strict || !turned) {
+        // Two arcs that go on together on the other side as well are one touch, see seam().
+        if (p.segments[a.segment].arc && p.segments[b.segment].arc) return false;
+        auto f=u.generators[first],h=v.generators[second];
+        auto line=[](Segment const &s) { return s.line_image(); };
+        auto dx=dot(d,line(A)?f:m->first),dy=dot(d,line(B)?h:n->first),divisor=dot(d,f)*dot(d,h);
+        if (dx.contains(0) || dy.contains(0) || divisor.contains(0)) return false;
+        auto bend=[](Piece const &q,Interval speed) { return divide(q.curvature_numerator,speed*square(speed)); };
+        auto zero=Result<Interval>::success(Interval(0));
+        auto ka=line(A)?zero:bend(*m,dx),kb=line(B)?zero:bend(*n,dy),slope=divide(cross(f,h),divisor);
+        if (!ka || !kb || !slope) return false;
+        auto more=(*kb.value-*ka.value)*Interval(far.side);
+        if (!more.positive()) return false;
+        // The slope away from the common point, positive on the far side.
+        auto away=*slope.value*Interval(end?-far.side:far.side);
+        if (away.lo<0) {
+            auto blur=divide(Interval(-away.lo)*Interval(2),Interval(more.lo));
+            if (!blur || !(blur.value->hi<=p.eps/16)) return false;
+            zone=blur.value->hi;
+        }
+        g.curvature_lower=more.lo;
+    }
+    auto l=take(evaluate(p,a.segment,x,w)),r=take(evaluate(p,b.segment,y,w));
+    auto eta=take(norm(l-r)).hi;
+    if (eta>p.eps/16) return false;
+    auto at=dot(anchored?l:r,d);
+    // Measured outwards from the common point.
+    auto out=[&](Interval v) { return end?at-v:v-at; };
+    auto reach=min(out(dot(endpoint(*m,!end),d)),out(dot(endpoint(*n,!end==!back),d)));
+    auto matched=Interval(0);
+    for (auto q:{a,b}) matched=max(matched,out(dot(take(evaluate(p,q.segment,end?q.from:q.to,w)),d)));
+    if (!(matched.hi<reach.lo)) return false;
+    double stop=std::midpoint(std::max(matched.hi,zone),reach.lo);
+    auto limit=end?(at-Interval(stop)).hi:(at+Interval(stop)).lo;
+    auto extent=out(Interval(limit));
+    if (!(extent.lo>std::max(matched.hi,zone) && extent.hi<reach.lo)) return false;
+    g.decision=Gap::Decision::Fan;
+    g.at_end=end;
+    g.axis=far.axis;
+    g.side=side;
+    // Slopes in these cones are <2 in magnitude. The negative
+    // excursion is at most H^2/(2m) = H*zone/4 <= zone.
+    g.minimum=Interval(-zone,0);
+    // The common vertex may move a little. Nothing else is looked at on that side.
+    g.domain=end?Interval(limit,(at+Interval(p.eps*2)).hi):Interval((at-Interval(p.eps*2)).lo,limit);
+    g.links[0]={x,y,eta,at};
+    return true;
+}
+
 // A shared bitwise anchor under the same affine gives g=0 exactly.
 // Test each one-sided derivative independently. Nearly circular arcs
 // need not be exact quarters after translation in binary64.
@@ -135,26 +319,7 @@ void seam(InputSet const &in,Pieces const &p,Stretch &s,Traversal a,Traversal b,
     auto i=end?u.next:u.previous,j=y?v.next:v.previous;
     if (!i || !j) return;
     if (!u.arc || !v.arc || !p.segments[*i].arc || !p.segments[*j].arc) return;
-    auto anchor=[&](Segment const &z,bool last) {
-        auto &r=z.source;
-        auto &path=in.operands[r.operand].paths[r.path];
-        size_t t=r.segment+last;
-        return t?path.commands[t-1].end:path.start;
-    };
-    auto &ma=in.operands[u.source.operand].to_kernel;
-    auto &mb=in.operands[v.source.operand].to_kernel;
-    auto aa=anchor(u,end),ab=anchor(v,y!=0);
-    if (aa!=ab || ma!=mb) {
-        // Two instances of the same circle often have different local
-        // anchors. For a pure translation prove the page point exactly.
-        // Equal rounded coordinates alone could conceal a real crossing.
-        for (auto &m:{ma,mb})
-            if (m[0]!=1 || m[1]!=0 || m[2]!=0 || m[3]!=1) return;
-        for (unsigned k:{0,1}) {
-            auto lhs=two_sum(aa[k],ma[k+4]),rhs=two_sum(ab[k],mb[k+4]);
-            if (!lhs || !rhs || lhs.value->hi!=rhs.value->hi || lhs.value->lo!=rhs.value->lo) return;
-        }
-    }
+    if (!same_anchor(in,u,end,v,y!=0)) return;
     auto &far=end?s.entry:s.exit;
     if (!far.side || far.a.segment!=a.segment || far.b.segment!=b.segment) return;
     auto axis=far.axis;
@@ -259,6 +424,59 @@ Result<bool> source_seams(InputSet const &in,Pieces const &p,Contacts &c,Work &w
                 }
                 continue;
             }
+            // The ranges near a common end, each connected run by itself.
+            bool fanned=false;
+            for (size_t h=i,k;h<j;h=k) {
+                auto &s=v[h];
+                auto x=s.map->a,y=s.map->b;
+                bool usable=!s.ambiguous && s.gap.decision!=Gap::Decision::TwoRoots;
+                for (k=h+1;k<j && v[k].map->a.from<=x.to;++k) {
+                    poll(w);
+                    auto &q=*v[k].map;
+                    usable &= !v[k].ambiguous && v[k].gap.decision!=Gap::Decision::TwoRoots;
+                    x.to=std::max(q.a.to,x.to);
+                    y.from=back?std::max(q.b.from,y.from):std::min(q.b.from,y.from);
+                    y.to=back?std::min(q.b.to,y.to):std::max(q.b.to,y.to);
+                }
+                if (!usable) continue;
+                if (s.gap.decision==Gap::Decision::Bundle && opposed(in,p,x,y,w)) {
+                    bool end=x.from!=0;
+                    for (size_t z=h;z<k;++z) {
+                        v[z].gap={};
+                        v[z].opposed=true;
+                        v[z].gap.links[0]={double(end),end?y.from:y.to,0,{}};
+                    }
+                    continue;
+                }
+                Correspondence domain{};
+                domain.a=x; domain.b=y;
+                if (x.from>0 && x.to<1 && y.domain().lo>0 && y.domain().hi<1) {
+                    if (k==h+1 && s.short_pair) continue;
+                    auto l=k==h+1?s.entry:take(probe_fork(p,domain,false,w));
+                    auto r=k==h+1?s.exit:take(probe_fork(p,domain,true,w));
+                    if (l.side && r.side && (l.side!=r.side || k>h+1)) {
+                        auto order=take(convex_gap(p,domain,l,r,w));
+                        if (order.decision!=Gap::Decision::Bundle) {
+                            Contact kind=order.decision==Gap::Decision::OneRoot?Contact::Crossing:
+                                order.decision==Gap::Decision::Touch?Contact::Touch:
+                                order.decision==Gap::Decision::TwoRoots?Contact::TwoRoots:Contact::Distinct;
+                            for (size_t z=h;z<k;++z) { v[z].contact=kind; v[z].gap=order; }
+                            fanned=true;
+                        }
+                    }
+                    continue;
+                }
+                for (bool end:{false,true}) {
+                    if ((end?x.to:x.from)!=double(end) && (end?y.to:y.from)!=double(back!=end)) continue;
+                    Gap g;
+                    auto far=k==h+1?(end?s.entry:s.exit):take(probe_fork(p,domain,!end,w));
+                    if (!fan(in,p,far,x,y,end,g,w)) continue;
+                    for (size_t z=h;z<k;++z) { v[z].contact=Contact::End; v[z].gap=g; }
+                    fanned=true;
+                    break;
+                }
+            }
+            if (fanned) continue;
             if (!ok || !long_band || !p.segments[a.segment].arc || !p.segments[b.segment].arc) continue;
             Stretch proof=v[i];
             if (j!=i+1) {

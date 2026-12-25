@@ -191,10 +191,15 @@ struct Builder {
         for (size_t i=0;i<b.edges.size();++i) {
             poll(w);
             auto &edge=b.edges[i];
-            if (edge.end-edge.begin!=1) continue;
-            auto &m=b.members[edge.begin];
-            strand[2*m.first]=2*out.begin[i];
-            strand[2*m.last+1]=2*out.begin[i+1]-1;
+            // A shared side has just one emitted tangent. Every
+            // occurrence requests its order on that same end, with
+            // reversed uses mapped to the opposite traversal.
+            for (size_t j=edge.begin;j<edge.end;++j) {
+                auto &m=b.members[j];
+                auto rev=m.source.reversed;
+                strand[2*m.first+rev]=2*out.begin[i];
+                strand[2*m.last+!rev]=2*out.begin[i+1]-1;
+            }
         }
         for (auto const &drop:v.dropped) strand[2*drop.last+1]=strand[2*drop.first+1];
         for (auto i=v.dropped.rbegin();i!=v.dropped.rend();++i) strand[2*i->first]=strand[2*i->last];
@@ -204,16 +209,19 @@ struct Builder {
         auto pairs=[&](auto visit) {
             for (auto &l:v.events.links) {
                 poll(w);
-                if (l.kind!=LinkKind::T) continue;
+                if (l.kind!=LinkKind::T && l.kind!=LinkKind::R) continue;
                 auto &s=contacts.stretches[l.evidence];
                 auto &g=s.gap;
-                if (g.decision!=Gap::Decision::Touch || !g.side || !(g.curvature_lower>0))
+                bool fan=g.decision==Gap::Decision::Fan;
+                if (l.kind==LinkKind::R && !(fan && g.curvature_lower>0)) continue;
+                if ((!fan && g.decision!=Gap::Decision::Touch) || !g.side || !(g.curvature_lower>0))
                     fail(Status::InvalidInput,"missing touch proof");
                 for (bool back:{false,true}) {
+                    if (fan && back!=g.at_end) continue;
                     size_t a=strand[2*l.a+back],z=strand[2*l.b+(back!=(s.map->b.from>s.map->b.to))];
                     if (a==none || z==none) continue;
                     Point axis=back?-g.axis:g.axis;
-                    if (back!=(g.side<0)) std::swap(a,z);
+                    if ((!fan && back)!=(g.side<0)) std::swap(a,z);
                     visit(a,z,vector_box(axis),g);
                 }
             }
@@ -230,10 +238,13 @@ struct Builder {
                     direction*=arc.sweep!=(id%2!=0)?1:-1;
                 } else if (!handle(id)) continue;
                 auto &q=bias[part.arc?2*(id/2):id];
-                if (q && q!=direction) fail(Status::Unsupported,"conflicting source touch orders");
-                q=direction;
+                // The middle ray of three ordered rays is requested in
+                // both directions. Hold it fixed and move the outer rays.
+                // The final pair pass must still prove every affected order.
+                q=q && q!=direction?2:direction;
             }
         });
+        for (auto &x:bias) if (x==2) x=0;
         auto changed=[&](size_t i) { return bias[2*i] || bias[2*i+1]; };
         for (size_t i=0;i<out.parts.size();++i) {
             poll(w);

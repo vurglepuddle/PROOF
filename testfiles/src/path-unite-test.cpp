@@ -132,6 +132,81 @@ TEST_F(UniteTest, FrontStyleStackReferencesUndo)
     EXPECT_STREQ(doc->getObjectById("b")->getAttribute("d"), data.c_str());
 }
 
+// Two shapes that share an edge, drawn the opposite way round in the second, as the pieces of a Divide are.
+// A handle that is pulled in makes the curve start or stop at a standstill, at either end.
+TEST_F(UniteTest, SharedEdgeWithHandlesPulledIn)
+{
+    struct { char const *there, *back; } const edges[] = {
+        {"L100 120", "L100 20"},
+        {"C100 20 100 120 100 120", "C100 120 100 20 100 20"},
+        {"C100 20 100 90 100 120", "C100 90 100 20 100 20"},
+        {"C100 50 100 120 100 120", "C100 120 100 50 100 20"},
+        {"C130 50 80 90 100 120", "C80 90 130 50 100 20"},
+        {"C100 20 130 90 100 120", "C130 90 100 20 100 20"},
+        {"C130 50 100 120 100 120", "C100 120 130 50 100 20"},
+        {"C100 20 160 120 100 120", "C160 120 100 20 100 20"},
+        {"C100 50 160 120 100 120", "C160 120 100 50 100 20"},
+        {"C100 20 40 120 100 120", "C40 120 100 20 100 20"},
+        {"C120 50 160 119 100 120", "C160 119 120 50 100 20"},
+        {"C120 50 160 110 100 120", "C160 110 120 50 100 20"},
+    };
+    for (auto &edge : edges) {
+        for (bool swapped : {false, true}) {
+            SCOPED_TRACE(std::string(edge.there) + (swapped ? " behind" : ""));
+            open("<path id='a' d='M100 20" + std::string(edge.there) + "L20 120L20 20Z'/><path id='b' d='M100 120" + edge.back
+                 + "L180 20L180 120Z'/>", {"a", "b"});
+            if (swapped) {
+                auto a = doc->getObjectById("a")->getRepr();
+                a->parent()->changeOrder(a, doc->getObjectById("b")->getRepr());
+            }
+            auto path = result(swapped ? "a" : "b");
+            ASSERT_TRUE(path);
+            auto box = path->documentGeometricBounds();
+            EXPECT_NEAR(box->width(), 160, 1e-6);
+            EXPECT_EQ(path->curve()->size(), 1);
+            EXPECT_LE(path->curve()->front().size_default(), 6) << path->getAttribute("d");
+        }
+    }
+}
+
+// Optional tab-separated synthetic matrix: label, then paths separated by |.
+// A fallback or a no-op is a failed case, even when its geometry looks plausible.
+TEST_F(UniteTest, SharedPointProbeFile)
+{
+    auto name = std::getenv("PROBE_FILE");
+    if (!name) GTEST_SKIP();
+    std::ifstream in(name);
+    ASSERT_TRUE(in.good());
+    std::ofstream out(std::string(name) + ".out");
+    ASSERT_TRUE(out.good());
+    for (std::string line; std::getline(in, line);) {
+        auto tab = line.find('\t');
+        ASSERT_NE(tab, std::string::npos);
+        auto label = line.substr(0, tab);
+        SCOPED_TRACE(label);
+        std::string body;
+        std::vector<std::string> ids;
+        std::istringstream rest(line.substr(tab + 1));
+        for (std::string d; std::getline(rest, d, '|');) {
+            ids.push_back("p" + std::to_string(ids.size()));
+            body += "<path id='" + ids.back() + "' d='" + d + "'/>";
+        }
+        open(body, ids);
+        auto start = std::chrono::steady_clock::now();
+        auto report = unite_paths(*sel);
+        auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        size_t n = 0;
+        std::string d;
+        EXPECT_TRUE(report.changed && !report.legacy) << report.message << report.detail;
+        if (report.changed) for (auto p : pieces()) {
+            for (auto &c : *p->curve()) n += c.size_default();
+            d += p->getAttribute("d");
+            d += '|';
+        }
+        out << label << '\t' << (!report.changed || report.legacy ? "REFUSED" : "exact") << '\t' << n << '\t' << int(ms) << '\t' << report.detail.substr(0, 400) << '\t' << d << '\n';
+    }
+}
+
 TEST_F(UniteTest, ContactAndContainment)
 {
     for (auto [x, y, count] : {std::tuple{40,0,1}, {40,40,2}, {70,0,2}, {0,0,1}, {10,10,1}}) {
@@ -925,6 +1000,132 @@ struct PiecesTest : CommandTest {
 };
 auto const Divide = PathCommand::Divide, Trim = PathCommand::Trim, Merge = PathCommand::Merge, Crop = PathCommand::Crop;
 std::string const penned = "fill:red;stroke:#000;stroke-width:2", thick = "stroke:lime;stroke-width:5";
+
+TEST_F(PiecesTest, ReuniteSavedPieces)
+{
+    // The editor chooses the precision. Save and reparse the actual XML.
+    // No access to contact records or to the pre-save control points on reload.
+    unsigned state=74231;
+    auto next=[&]() { state=1664525*state+1013904223; return int(state>>24)%15; };
+    for (int i=0;i<32;++i) {
+        int x=38+next(), y=38+next();
+        std::string curve;
+        switch (i%4) {
+            case 0: curve="L94 "+std::to_string(10+next()); break;
+            case 1: curve="C10 15 94 20 94 20"; break;
+            case 2: curve="C28 "+std::to_string(next())+" 65 32 94 20"; break;
+            default: curve="A110 85 0 0 1 94 20"; break;
+        }
+        auto body="<path id='a' fill='blue' d='M10 15"+curve+"L92 76L10 75Z'/>"
+                  "<path id='b' fill='red' d='M"+std::to_string(x)+" 1L72 0L70 94L"+std::to_string(y)+" 94Z'/>";
+        auto sample=[&] {
+            Geom::PathVector paths;
+            for (auto p:pieces()) for (auto &c:*p->curve()) paths.push_back(c);
+            return paths;
+        };
+        open(body);
+        ASSERT_TRUE(result());
+        auto direct=sample();
+        for (auto op:{Divide,Trim}) {
+            SCOPED_TRACE(body+(op==Divide?" divide":" trim"));
+            auto separate=cut(op,body);
+            ASSERT_GE(separate.size(),2);
+            auto id=std::string(sel->single()->getId());
+            auto saved=sp_repr_save_buf(doc->getReprDoc());
+            sel.reset();
+            doc=SPDocument::createNewDocFromMem(saved.raw());
+            ASSERT_TRUE(doc);
+            doc->ensureUpToDate();
+            sel=std::make_unique<ObjectSet>(doc.get());
+            auto group=doc->getObjectById(id);
+            ASSERT_TRUE(group);
+            sel->add(group);
+            auto u=unite_paths(*sel);
+            EXPECT_TRUE(u.changed && !u.legacy) << u.message << u.detail;
+            if (!u.changed || u.legacy) continue;
+            auto joined=sample();
+            EXPECT_EQ(joined.size(),direct.size());
+            for (double a=3.31;a<100;a+=7) for (double b=4.13;b<100;b+=7)
+                EXPECT_EQ(bool(joined.winding({a,b})),bool(direct.winding({a,b})));
+            auto check=[](auto const &a,auto const &b) {
+                for (auto &p:a) for (size_t j=0;j<p.size();++j) for (int k=0;k<12;++k) {
+                    double d=0;
+                    ASSERT_TRUE(b.nearestTime(p[j].pointAt(k/12.),&d));
+                    ASSERT_LE(d,.00378);
+                }
+            };
+            check(direct,joined);
+            check(joined,direct);
+        }
+    }
+}
+
+TEST_F(PiecesTest, OverlapByAHairIsKept)
+{
+    // The boxes overlap by half a micrometre on the page. That is real: neither a reason to
+    // refuse nor to join them.
+    for (auto &[hair, x, y] : {std::tuple(.002, "49.998", ".002"), std::tuple(.0008, "49.9992", ".0008")}) {
+        for (auto group : {"<g>", "<g transform='scale(4)'>"}) {
+            auto out = cut(Divide, group + std::string("<rect id='a' width='50' height='30'/><rect id='b' x='") + x +
+                                       "' width='50' height='30'/></g>");
+            ASSERT_EQ(out.size(), 3);
+            double narrow = 100;
+            for (auto p : out) narrow = std::min(narrow, p->curve()->boundsExact()->width());
+            EXPECT_NEAR(narrow, hair, 1e-6);
+        }
+        // A step of that height in the outline of both.
+        auto joined = cut(PathCommand::Unite, "<rect id='a' width='50' height='30'/><rect id='b' x='40' y='" + std::string(y) +
+                                                  "' width='50' height='30'/>");
+        ASSERT_EQ(joined.size(), 1);
+        EXPECT_EQ(joined[0]->curve()->front().size_default(), 8);
+    }
+}
+
+TEST_F(PiecesTest, EndpointOnSideAndSeveralTips)
+{
+    for (auto side:{"M0 0H200V60H0Z","M0 0C0 0 200 0 200 0V60H0Z"}) {
+        auto base="<path id='a' d='"+std::string(side)+"'/>";
+        open(base+"<path id='b' d='M100 0L180 -1L180 -12Z'/>"
+                  "<path id='c' d='M100 0L20 -1L30 -25Z'/>"
+                  "<path id='d' d='M100 0L80 -40L115 -40Z'/>",{"a","b","c","d"});
+        auto out=apart("d");
+        ASSERT_EQ(out.size(),4);
+        size_t n=0;
+        for (auto p:out) n+=p->curve()->front().size_default();
+        EXPECT_LE(n,14);
+    }
+}
+
+TEST_F(PiecesTest, RoundedEndsOnlyMeetAtOnePoint)
+{
+    std::string body="<path id='a' d='M60 30C60 46.568542 46.568542 60 30 60C13.431458 60 0 46.568542 0 30"
+                     "C0 13.431458 13.431458 0 30 0C46.568542 0 60 13.431458 60 30Z'/>"
+                     "<path id='b' d='M120 30C120 46.568542 106.568542 60 90 60C73.431458 60 60 46.568542 60 30"
+                     "C60 13.431458 73.431458 0 90 0C106.568542 0 120 13.431458 120 30Z'/>";
+    for (auto op:{PathCommand::Unite,PathCommand::Exclude}) {
+        auto out=cut(op,body);
+        ASSERT_EQ(out.size(),2);
+        for (auto p:out) EXPECT_EQ(p->curve()->front().size_default(),4);
+    }
+}
+
+TEST_F(PiecesTest, ThreeBoxesRetractedHandles)
+{
+    auto box=[](std::string id, int x, int y, int width, std::string color) {
+        auto p=std::to_string(x), q=std::to_string(x+width);
+        auto r=std::to_string(y), s=std::to_string(y+50);
+        std::string a=p+" "+r,b=q+" "+r,c=q+" "+s,d=p+" "+s;
+        auto side=[](auto u,auto v){return "C"+u+" "+v+" "+v;};
+        return "<path id='"+id+"' fill='"+color+"' d='M"+a+side(a,b)+side(b,c)+side(c,d)+side(d,a)+"Z'/>";
+    };
+    auto body=box("a",465,470,50,"red")+box("b",515,470,50,"blue")+box("c",465,520,100,"lime");
+    for (auto which:{Divide, Trim, Merge}) {
+        ASSERT_EQ(cut(which,body,{"a","b","c"}).size(),3);
+        EXPECT_EQ(at(475,480),"r");
+        EXPECT_EQ(at(525,480),"b");
+        EXPECT_EQ(at(525,530),"g");
+    }
+}
 
 TEST_F(PiecesTest, DivideGivesEachAreaThePaintOnTop)
 {
