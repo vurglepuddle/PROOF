@@ -3224,6 +3224,21 @@ the modern writer reads it back and its complete save reopens natively; 31 more
 copies with type, through complete saves, keep their v1 results, one gate measure
 a little closer (lightness 0.004969 to 0.004961), and the lite set holds.
 
+## Rotated boxes on saved paths (2026-12-26)
+
+Modern saves write the full box angle in `BBAccumRotation` after an
+ordinary shape or compound path. The angle includes rotation by parent
+groups. Illustrator measures counterclockwise in radians, so the writer
+changes the sign of the document angle before writing it. A path in a
+clipping group keeps its own angle. Its name and opacity mask stay on
+the group.
+
+Upright, sheared and collapsed boxes get no rotation entry. This also
+leaves pattern and mask definitions and Illustrator 7 output alone.
+`AiNativeImportTest.WrittenBoxRotation*` checks the records and reopens
+them in PROOF, including a second save. A separate check in Illustrator
+is still due.
+
 ## Object names (2026-10-25)
 
 Illustrator keeps an object's name as an XML id in the `/ArtDictionary` written

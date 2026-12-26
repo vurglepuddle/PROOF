@@ -38,6 +38,7 @@
 #include <2geom/path.h>
 #include <2geom/pathvector.h>
 
+#include "box-frame.h"
 #include "colors/color.h"
 #include "colors/document-colors.h"
 #include "colors/spaces/base.h"
@@ -194,7 +195,7 @@ private:
     void layer(SPGroup const *group);
     void item(SPItem const *item);
     void contents(SPObject const *parent);
-    void shape(SPShape const *shape, bool clipped);
+    void shape(SPShape const *shape, bool clipped, std::string const &name, SPItem const *mask_owner);
     void painted_path(SPObject const *owner, Geom::PathVector const &path, Geom::Affine const &affine, bool clipped);
     void outlined_type(SPText const *text, bool clipped, std::string const &own, std::function<void()> const &attach);
     void mesh_shape(SPShape const *shape, SPMeshGradient const *mesh, bool clipped, std::function<void()> const &attach);
@@ -205,7 +206,7 @@ private:
     void end_group(std::string_view own);
     bool open_clip(SPItem const *item);
     std::string opacity_mask(SPItem const *owner);
-    std::string art_dictionary(std::string const &name, SPItem const *mask_owner);
+    std::string art_dictionary(std::string const &name, SPItem const *mask_owner, double box_turn = 0);
     void clear_state();
     std::vector<std::string> path_types(SPShape const *shape, Geom::PathVector const &paths, Geom::Affine const &affine);
     void path_data(Geom::Path const &path, std::string_view types);
@@ -768,11 +769,21 @@ bool Writer::open_clip(SPItem const *item)
 
 /// `clipped`: the shape is the only content of its own clipping group, which carries the
 /// shape's transparency (Writer::item); the shape itself has only its paint's.
-void Writer::shape(SPShape const *s, bool clipped)
+void Writer::shape(SPShape const *s, bool clipped, std::string const &name, SPItem const *mask_owner)
 {
     if (!s->curve() || s->curve()->empty()) return;
     if (s->hasMarkers()) refuse("markers");
-    painted_path(s, *s->curve(), s->i2doc_affine() * _to_art, clipped);
+    auto const to_document = s->i2doc_affine();
+    auto const before = _body.tellp();
+    painted_path(s, *s->curve(), to_document * _to_art, clipped);
+    if (_legacy || _body.tellp() == before) return;
+
+    // Flattening the path also turns its local box. Measure before the art-space
+    // y reversal, which only changes the coordinate system.
+    auto const turn = _in_pattern || !_masks.empty() ? 0 : shape_box_rotation(*s, to_document);
+    // A clipping group takes the name and mask, but the box belongs to the path.
+    if (!clipped) _body << art_dictionary(name, mask_owner, turn);
+    else if (turn != 0) _body << art_dictionary({}, nullptr, turn);
 }
 
 // An ordinary shape, or a run of outlined glyphs. A run's geometry
@@ -1322,12 +1333,12 @@ std::string Writer::opacity_mask(SPItem const *owner)
 
 /**
  * What Illustrator writes after an object, on hidden lines: its ArtDictionary, with the object's
- * name, then the opacity mask of `mask_owner`; nothing when it has neither. The name is the XML id
+ * name, box rotation and the opacity mask of `mask_owner`, when present. The name is the XML id
  * Illustrator keeps it by (xml_id()), unique in the document as Illustrator makes it: a second
  * "Twin" is `Twin_` and fifty digits `_`, which its reader drops (Illustrator 29.2.1's control,
- * 2026-10-24). Illustrator 7 has neither.
+ * 2026-10-24). Illustrator 7 has no such dictionary.
  */
-std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_owner)
+std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_owner, double box_turn)
 {
     if (_legacy) return {};
     std::string out;
@@ -1336,6 +1347,8 @@ std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_o
         for (std::size_t n = 1; !_ids.insert(id).second; ++n) id = base + std::format("_{:050}_", n);
         out += "%_/XMLUID : " + ps_string(id) + " ; (AI10_ArtUID) ,\n";
     }
+    // BBAccumRotation is counterclockwise in radians. Document y points down.
+    if (box_turn != 0) out += "%_(" + precise(-box_turn) + ") /String (BBAccumRotation) ,\n";
     if (mask_owner) out += opacity_mask(mask_owner);
     return out.empty() ? out : "%_/ArtDictionary :\n" + out + "%_;\n%_\n";
 }
@@ -1361,7 +1374,8 @@ void Writer::item(SPItem const *it)
     }
     bool const masked = mask_owner && !_legacy && !_in_pattern && !is<SPUse>(it);
     // Its dictionary, its name and mask, goes straight after it, before a group's own state.
-    auto const attach = [&] { _body << art_dictionary(name, masked ? mask_owner : nullptr); };
+    auto const *attached_mask = masked ? mask_owner : nullptr;
+    auto const attach = [&] { _body << art_dictionary(name, attached_mask); };
     check_effects(it);
     // Only the object's own: a locked layer's objects aren't each locked.
     bool const hidden = it->isHidden();
@@ -1428,10 +1442,7 @@ void Writer::item(SPItem const *it)
         if (auto const *mesh = cast<SPMeshGradient>(fill.isPaintserver() && fill.href ? fill.href->getObject() : nullptr)) {
             mesh_shape(s, mesh, clipped, attach);
         } else {
-            auto const before = _body.tellp();
-            shape(s, clipped);
-            // A shape without a path writes nothing, and has nothing to mask.
-            if (!clipped && _body.tellp() != before) attach();
+            shape(s, clipped, name, attached_mask);
         }
     } else if (auto image = cast<SPImage>(it); image && _in_pattern) {
         refuse("pictures in patterns");

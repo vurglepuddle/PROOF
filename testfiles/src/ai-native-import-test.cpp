@@ -7639,6 +7639,114 @@ std::multiset<std::string> object_labels(XML::Node *root)
     return out;
 }
 
+TEST_F(AiNativeImportTest, WrittenBoxRotationFollowsFlattenedPathsAndSurvivesResave)
+{
+    // The box turns with the path through both groups. Its angle is not a length
+    // in points, and 120 degrees must not collapse to the equivalent 30-degree box.
+    auto doc = svg_document(
+        R"x(<g transform="translate(60 8) rotate(90)"><g transform="scale(2)">)x"
+        R"(<path inkscape:label="Turned path" proof:box-angle="30" d="M4 2 H24 V16 H4 Z M8 6 V12 H20 V6 Z"/>)"
+        R"(</g></g>)"
+        R"x(<g transform="translate(100 60) rotate(-90)">)x"
+        R"(<path proof:box-angle="-30" d="M4 2 H24 V16 Z"/></g>)"
+        R"x(<rect transform="translate(150 50) rotate(-90)" width="20" height="10"/>)x");
+    ASSERT_TRUE(doc);
+    auto const originals = elements(doc->getReprRoot(), "svg:path");
+    ASSERT_EQ(originals.size(), 2u);
+    auto written = AN::write_records(doc.get());
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        EXPECT_EQ(occurrences(written.records, "/String (BBAccumRotation) ,"), 3u);
+        std::string error;
+        auto const read = AN::read(written.records, error);
+        ASSERT_TRUE(read) << error;
+        ASSERT_EQ(read->layers.size(), 1u);
+        auto const &nodes = read->layers[0].children;
+        ASSERT_EQ(nodes.size(), 3u);
+        ASSERT_EQ(nodes[0].children.size(), 1u);
+        ASSERT_EQ(nodes[0].children[0].children.size(), 1u);
+        ASSERT_EQ(nodes[1].children.size(), 1u);
+        auto const &named = nodes[0].children[0].children[0];
+        EXPECT_EQ(named.name, "Turned path");
+        EXPECT_FALSE(nodes[0].box_rotation || nodes[0].children[0].box_rotation || nodes[1].box_rotation);
+        ASSERT_TRUE(named.box_rotation);
+        ASSERT_TRUE(nodes[1].children[0].box_rotation);
+        ASSERT_TRUE(nodes[2].box_rotation);
+        EXPECT_NEAR(*named.box_rotation, -2 * M_PI / 3, 1e-7);
+        EXPECT_NEAR(*nodes[1].children[0].box_rotation, 2 * M_PI / 3, 1e-7);
+        // A live rectangle already carries its full box turn in its transform alone.
+        EXPECT_NEAR(*nodes[2].box_rotation, M_PI / 2, 1e-7);
+        auto b = make(written.records);
+        ASSERT_TRUE(b);
+        auto const paths = elements(b->document->getReprRoot(), "svg:path");
+        ASSERT_EQ(paths.size(), 3u);
+        EXPECT_EQ(attr(paths[0], "inkscape:label"), "Turned path");
+        EXPECT_NEAR(paths[0]->getAttributeDouble("proof:box-angle", 0), 120, 1e-5);
+        EXPECT_NEAR(paths[1]->getAttributeDouble("proof:box-angle", 0), -120, 1e-5);
+        EXPECT_NEAR(paths[2]->getAttributeDouble("proof:box-angle", 0), -90, 1e-5);
+        for (std::size_t i = 0; i < originals.size(); ++i) {
+            expect_writer_geometry(doc.get(), originals[i], b->document.get(), paths[i]);
+        }
+        if (!pass) written = AN::write_records(b->document.get());
+    }
+}
+
+TEST_F(AiNativeImportTest, WrittenBoxRotationStaysOnThePathWithClipsAndMasks)
+{
+    auto doc = svg_document(
+        R"(<defs><clipPath id="c"><rect width="30" height="30"/></clipPath>)"
+        R"(<mask id="m" maskUnits="userSpaceOnUse"><rect proof:box-angle="15" width="80" height="30" fill="#808080"/></mask></defs>)"
+        R"x(<path inkscape:label="Clipped" clip-path="url(#c)" proof:box-angle="45" d="M5 5 H40 V40 H5 Z"/>)x"
+        R"x(<path inkscape:label="Masked" mask="url(#m)" proof:box-angle="-30" d="M50 5 H90 V40 H50 Z"/>)x");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_EQ(occurrences(written.records, "/String (BBAccumRotation) ,"), 2u);
+    std::string error;
+    auto const read = AN::read(written.records, error);
+    ASSERT_TRUE(read) << error;
+    ASSERT_EQ(read->layers.size(), 1u);
+    auto const &nodes = read->layers[0].children;
+    ASSERT_EQ(nodes.size(), 2u);
+    EXPECT_TRUE(nodes[0].clipped);
+    EXPECT_EQ(nodes[0].name, "Clipped");
+    EXPECT_FALSE(nodes[0].box_rotation);
+    ASSERT_EQ(nodes[0].children.size(), 2u);
+    EXPECT_FALSE(nodes[0].children[0].box_rotation);
+    ASSERT_TRUE(nodes[0].children[1].box_rotation);
+    EXPECT_NEAR(*nodes[0].children[1].box_rotation, -M_PI / 4, 1e-7);
+    EXPECT_EQ(nodes[1].name, "Masked");
+    EXPECT_TRUE(nodes[1].opacity_mask);
+    ASSERT_TRUE(nodes[1].box_rotation);
+    EXPECT_NEAR(*nodes[1].box_rotation, M_PI / 6, 1e-7);
+}
+
+TEST_F(AiNativeImportTest, WrittenBoxRotationOmitsUprightShearedAndLegacyBoxes)
+{
+    auto doc = svg_document(
+        R"(<path d="M2 5 L15 30 L30 12 Z"/>)"
+        R"x(<path proof:box-angle="0" transform="translate(25 0) scale(2 1)" d="M2 5 H12 V15 Z"/>)x"
+        R"x(<path proof:box-angle="-30" transform="translate(65 10) rotate(30)" d="M2 5 H12 V15 Z"/>)x"
+        R"x(<path proof:box-angle="30" transform="translate(90 10) scale(2 1)" d="M2 5 H12 V15 Z"/>)x"
+        R"x(<path transform="translate(135 0) skewX(25)" d="M2 5 H12 V15 Z"/>)x");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_EQ(written.records.find("BBAccumRotation"), std::string::npos);
+    auto b = make(written.records);
+    ASSERT_TRUE(b);
+    auto const paths = elements(b->document->getReprRoot(), "svg:path");
+    ASSERT_EQ(paths.size(), 5u);
+    for (auto path : paths) EXPECT_FALSE(path->attribute("proof:box-angle"));
+
+    auto turned = svg_document(R"(<path proof:box-angle="30" d="M2 5 H12 V15 Z"/>)");
+    ASSERT_TRUE(turned);
+    auto const legacy = AN::write_records(turned.get(), AN::RecordsVersion::Illustrator7);
+    ASSERT_TRUE(legacy.refused.empty()) << legacy.refused.front();
+    EXPECT_EQ(legacy.records.find("BBAccumRotation"), std::string::npos);
+}
+
 TEST_F(AiNativeImportTest, WrittenObjectNamesAreIllustratorsAndReadBack)
 {
     // Each kind of object, named as Illustrator 29.2.1's control names them (2026-10-24): paths,

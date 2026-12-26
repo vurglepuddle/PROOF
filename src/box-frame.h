@@ -42,6 +42,10 @@ double box_angle(std::vector<SPItem *> const &items);
 /// angles differ.
 std::optional<double> box_rotation(std::vector<SPItem *> const &items);
 
+/// Full box rotation in radians after flattening a shape into document coordinates.
+/// An upright, sheared or collapsed box has no turn to preserve.
+double shape_box_rotation(SPShape const &shape, Geom::Affine const &to_document);
+
 /// The middle of the box these objects share, in desktop coordinates.
 std::optional<Geom::Point> box_middle(std::vector<SPItem *> const &items, SPItem::BBoxType type);
 

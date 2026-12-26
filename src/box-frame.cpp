@@ -174,6 +174,15 @@ std::optional<double> box_rotation(std::vector<SPItem *> const &items)
     return first;
 }
 
+double shape_box_rotation(SPShape const &shape, Geom::Affine const &to_document)
+{
+    auto const angle = local_angle(shape);
+    auto const det = to_document.det();
+    if (!std::isfinite(angle) || !std::isfinite(det) || det == 0) return 0;
+    auto const turn = map_angle(angle, to_document);
+    return turn && std::isfinite(*turn) && std::abs(*turn) >= SAME_ANGLE ? *turn : 0;
+}
+
 std::optional<Geom::Point> box_middle(std::vector<SPItem *> const &items, SPItem::BBoxType type)
 {
     double const angle = box_angle(items);
