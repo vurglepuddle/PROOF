@@ -214,6 +214,8 @@ if(WITH_CAPYPDF)
 	    internal/pdfoutput/build-styles.cpp
 	    internal/pdfoutput/build-text.cpp
 	    internal/pdfoutput/export-outlines.cpp
+        internal/pdfoutput/rgb-downsample.cpp
+        internal/pdfoutput/rgb-downsample.h
         internal/pdfoutput/static-font.cpp
         internal/pdfoutput/static-font.h
         internal/pdfoutput/page-bleed.h

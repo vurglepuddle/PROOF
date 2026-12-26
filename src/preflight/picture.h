@@ -17,6 +17,12 @@ struct PictureResolution {
     double ppi_max;
 };
 
+/// Measure only the geometry of the fitted pixels. The caller supplies an
+/// up-to-date image and its full transform including the document viewBox.
+/// No source file or retained sample data is read.
+std::optional<PictureResolution> measure_picture(SPImage const &image, Geom::Affine const &local_to_document_px,
+                                                 double output_scale = 1);
+
 enum class PictureModel { Unknown, Gray, RGB, CMYK, Spot, Registration };
 enum class PictureIssue {
     MissingLink,

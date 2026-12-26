@@ -32,14 +32,10 @@
 #endif
 
 namespace Inkscape::Preflight {
-namespace {
 
-using State = SPImage::RetainedState;
-using Issue = PictureIssue;
-using Model = PictureModel;
-
-std::optional<PictureResolution> measure(SPImage const &image, Geom::Affine const &tr, double output_scale)
+std::optional<PictureResolution> measure_picture(SPImage const &image, Geom::Affine const &tr, double output_scale)
 {
+    if (!image.pixbuf) return {};
     auto const w = image.pixbuf->width(), h = image.pixbuf->height();
     if (w <= 0 || h <= 0 || !std::isfinite(output_scale) || output_scale <= 0) return {};
     for (unsigned i = 0; i < 6; ++i) if (!std::isfinite(tr[i])) return {};
@@ -75,6 +71,12 @@ std::optional<PictureResolution> measure(SPImage const &image, Geom::Affine cons
     if (!std::isfinite(low) || !std::isfinite(high) || low <= 0 || high <= 0) return {};
     return PictureResolution{w, h, low, high};
 }
+
+namespace {
+
+using State = SPImage::RetainedState;
+using Issue = PictureIssue;
+using Model = PictureModel;
 
 // These are headers of pictures already decoded by SPImage. Never infer
 // a print model from the RGB values of the displayed pixels.
@@ -296,7 +298,7 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
         case State::Unassessed: result.issues.push_back(Issue::UnassessedContent); break;
         default: break; // Stale or unreadable samples leave the print colour unknown.
     }
-    result.resolution = measure(image, tr, output_scale);
+    result.resolution = measure_picture(image, tr, output_scale);
     if (!result.resolution) result.issues.push_back(Issue::InvalidPlacement);
     return result;
 }

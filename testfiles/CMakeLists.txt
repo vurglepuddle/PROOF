@@ -68,6 +68,7 @@ set(TEST_SOURCES
     async_progress-test
     boolop-attr-test
     path-print-settings-test
+    flat-ink-tint-test
     spot-ink-test
     ink-model-test
     preflight-bleed-test
@@ -166,6 +167,7 @@ if(WITH_CAPYPDF)
         extensions-pdfoutput-test
         pdf-export-settings-test
         pdf-outline-test
+        pdf-rgb-downsample-test
     )
 endif()
 
