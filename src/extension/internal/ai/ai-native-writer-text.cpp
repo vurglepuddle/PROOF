@@ -1366,14 +1366,22 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // Only the supported spacing mode is an instruction. Source caches remain
         // provenance in SVG; Illustrator recomputes its font-dependent values itself.
         std::string const options = on_path->getAttribute("proof:path-spacing") ? " /11 << /6 false >>" : "";
-        // SVG path coordinates and bracket distances round independently. On an
-        // open path the layout clips a tolerated overrun at the last endpoint.
-        double const end = path->closed() ? to : std::min(to, path_length);
-        double const last = end > path_length ? segments.size() + bracket(segments, end - path_length)
-                                              : bracket(segments, end);
+        // SVG coordinates and distances round independently. Match layout:
+        // clip a tolerated overrun at the endpoint or at one full turn.
+        bool const loop = path->closed();
+        double const limit = (loop ? from : 0) + path_length;
+        double const end = std::min(to, limit);
+        double const shift = loop && from >= path_length ? path_length : 0;
+        double const first_time = bracket(segments, from - shift);
+        double const stop = end - shift;
+        // Invert the distance once for a whole turn. The two times must
+        // differ by exactly the number of segments, even near a cusp.
+        double const last = loop && end == limit ? segments.size() + first_time
+                          : stop > path_length ? segments.size() + bracket(segments, stop - path_length)
+                          : bracket(segments, stop);
         // These are cubic times, not distances. Five decimal places can
         // move letters on a long segment or collapse a short editable span.
-        auto const start_time = std::format("{:.9f}", bracket(segments, from));
+        auto const start_time = std::format("{:.9f}", first_time);
         auto const end_time = std::format("{:.9f}", last);
         // Even distinct times can round to less than the reader's
         // minimum distance. Measure the actual serialized cubics and

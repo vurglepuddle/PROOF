@@ -362,6 +362,9 @@ Rounding the SVG path and its end distance separately can leave the end
 just past the last point. On an open path, an overrun within the 0.01
 layout tolerance stops at the endpoint. Larger overruns and intervals
 starting at or beyond the end are refused. Only closed paths can wrap.
+On a closed path a tolerated overrun stops after one full turn. A tiny
+interval across the seam stays short. The turn is identified from the
+cubic positions before calculating their distances.
 
 Each bracket is stored as a segment number and a position on that cubic
 with nine decimal places. This keeps the placement of type on a long

@@ -2132,6 +2132,37 @@ std::string loop_text_document(std::string const &characters, int units, std::st
     return data;
 }
 
+TEST_F(AiNativeImportTest, PathBracketsSeparateTinySeamCrossingFromFullTurn)
+{
+    // Four 300 pt cubics with constant speed. Each end is 4e-9 of a
+    // segment from the seam, or 1.2e-6 pt. Reversing the bracket order
+    // changes a tiny active interval to an almost complete turn.
+    auto read = [](std::string const &bounds) {
+        auto const data = path_text_document("(HO\\r)", 3, "ArialMT", {}, {}, bounds,
+            "0 0 100 0 200 0 300 0   300 0 300 100 300 200 300 300 "
+            "300 300 200 300 100 300 0 300   0 300 0 200 0 100 0 0");
+        return AN::read_text_document(text_setup(data), Geom::Point(150, 150));
+    };
+    for (auto const &[bounds, start, end] : {
+             std::tuple{"3.999999996 0.000000004", 1199.9999988, 1200.0000012},
+             std::tuple{"0.000000004 3.999999996", 0.0000012, 1199.9999988},
+             std::tuple{"4 0", 0.0, 1200.0},
+             std::tuple{"4.5 0.5", 150.0, 1350.0}}) {
+        SCOPED_TRACE(bounds);
+        auto const text = read(bounds);
+        ASSERT_EQ(text->stories.size(), 1u) << text->error;
+        ASSERT_TRUE(text->stories[0]) << text->errors[0];
+        auto const &path = text->stories[0]->path;
+        ASSERT_TRUE(path);
+        EXPECT_NEAR(path->start, start, 1e-7);
+        EXPECT_NEAR(path->end, end, 1e-7);
+    }
+    // Below the minimum editable distance, do not reveal a whole loop of text.
+    auto const tiny = read("3.999999999 0.000000001");
+    ASSERT_EQ(tiny->stories.size(), 1u) << tiny->error;
+    EXPECT_FALSE(tiny->stories[0]);
+}
+
 TEST_F(AiNativeImportTest, PathTypeOnAClosedPathRunsOnPastItsStart)
 {
     auto read = [](std::string const &bounds) {
@@ -10176,6 +10207,49 @@ TEST_F(AiNativeImportTest, PathBracketsCheckDistanceAfterRounding)
     auto const out = AN::write_records(doc.get());
     ASSERT_FALSE(out.refused.empty());
     EXPECT_NE(out.refused.front().find("brackets"), std::string::npos) << out.refused.front();
+}
+
+TEST_F(AiNativeImportTest, PathBracketsLimitClosedOverrunToOneTurn)
+{
+    // The layout shows at most one turn, even when a rounded end distance
+    // extends just past it. A shorter wrap must keep its real endpoint.
+    auto check = [&](std::string const &side, std::string const &end, double expected) {
+        SCOPED_TRACE(side + " end=" + end);
+        auto doc = svg_document("<defs><path id='p' d='M10 80 H110 V180 H10 Z'/></defs>"
+                                "<text id='t' font-family='Arial' font-size='12'><textPath href='#p' side='" + side +
+                                "' startOffset='50' proof:path-start='50' proof:path-end='" + end + "'>HO</textPath></text>",
+                                "width='220pt' height='220pt' viewBox='0 0 220 220'");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const out = AN::write_records(doc.get());
+        if (expected < 0) {
+            EXPECT_TRUE(out.records.empty());
+            ASSERT_FALSE(out.refused.empty());
+            EXPECT_NE(out.refused.front().find("brackets"), std::string::npos) << out.refused.front();
+            return;
+        }
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const read = AN::read_text_document(out.records, {});
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        ASSERT_TRUE(read->stories[0]) << read->errors[0];
+        auto const &path = read->stories[0]->path;
+        ASSERT_TRUE(path);
+        EXPECT_TRUE(path->outline.front().closed());
+        EXPECT_NEAR(path->start, 50, .00001);
+        EXPECT_NEAR(path->end, expected, .00001);
+        auto again = make(out.records);
+        ASSERT_TRUE(again);
+        expect_drawn_alike(doc.get(), doc->getObjectById("t")->getRepr(), again->document.get(),
+                           elements(again->document->getReprRoot(), "svg:text").at(0), .01);
+    };
+    for (auto side : {"left", "right"}) {
+        check(side, "450", 450);
+        check(side, "450.0001", 450);
+        check(side, "450.001", 450);
+        check(side, "450.011", -1);
+        check(side, "449.9999", 449.9999);
+        check(side, "425", 425);
+    }
 }
 
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)

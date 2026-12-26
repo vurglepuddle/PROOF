@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -56,7 +57,12 @@ char const *PathText::set_brackets(std::vector<Geom::CubicBezier> const &segment
     };
     if (closed && bounds[0] != bounds[1] &&
         std::abs(bounds[1] - bounds[0]) <= n + 1e-6 && std::abs(bounds[0]) <= 2 * n && std::abs(bounds[1]) <= 2 * n) {
-        bool const whole_turn = std::abs(std::abs(bounds[1] - bounds[0]) - n) < 1e-8;
+        // Decimal positions exactly one loop apart can differ by a few
+        // ulps. A wider tolerance would reveal the entire story for a
+        // tiny interval crossing the seam in the opposite order.
+        auto const span = bounds[1] - bounds[0];
+        double const rounding = 4 * n * std::numeric_limits<double>::epsilon();
+        bool const whole_turn = span >= n - rounding || std::abs(span + n) <= rounding;
         // Round a closed path both brackets are places on the loop: the end can be written past
         // the last segment (the start plus the run) or before the start (VectorCraft
         // `1abc5d40`). The type runs on from the start, round past the path's own start when
@@ -65,7 +71,7 @@ char const *PathText::set_brackets(std::vector<Geom::CubicBezier> const &segment
         start = length_to(bounds[0]);
         end = length_to(bounds[1]);
         if (whole_turn) end = start + length_to(n);
-        else if (end <= start) end += length_to(n);
+        else if (bounds[1] < bounds[0]) end += length_to(n);
     } else {
         if (bounds[0] < 0 || bounds[1] <= bounds[0] || bounds[1] > n) return "invalid or wrapped path type interval";
         start = length_to(bounds[0]);
