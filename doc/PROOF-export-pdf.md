@@ -163,7 +163,14 @@ box and printed outline use that same order. The native writer also applies the 
 transform to the supported single user-space path. It still refuses box-relative clips.
 `clip-definition-transform-smoke.py` compares both coordinate systems with hand-placed rectangles.
 
-A `clip-path` on the `clipPath` itself is still ignored on screen and in print.
+A `clip-path` on a `clipPath` intersects the combined outlines of its children.
+This follows the [SVG clipping rules](https://www.w3.org/TR/css-masking-1/#elementdef-clippath).
+For a box-relative second clip its reference box encloses the children in the
+first definition's own coordinates. Moving a clipped object carries both clips
+with it. The native writer refuses this combination. The eleven rows in
+`clip-definition-intersection-smoke.py` compare canvas, SVG reload, PDF and
+PostScript with exact rectangles, including an empty result, a pair of
+siblings, a CSS reference and invalid references.
 
 In EPS and from Print, masks were drawn at 72 ppi. They take the resolution of filter effects now, and that is
 300 ppi for Print (it was 72) and the default for EPS and PostScript (it was 96), as for PDF.

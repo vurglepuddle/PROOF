@@ -861,6 +861,61 @@ TEST_F(TransformStrokeTest, SharedClipDefinitionTransformSurvivesMoveAndUndo)
     check(41, 78);
 }
 
+TEST_F(TransformStrokeTest, SharedClipIntersectionSurvivesMoveAndUndo)
+{
+    constexpr auto style = "fill:#036;stroke:none;";
+    auto doc = load("<defs><clipPath id='outer' clip-path='url(#limit)'>"
+                    "<rect x='10' y='10' width='90' height='60'/></clipPath>"
+                    "<clipPath id='limit'><rect x='20' y='20' width='40' height='35'/></clipPath>"
+                    "<clipPath id='alternate'><rect x='40' y='30' width='20' height='10'/></clipPath></defs>"
+                    "<path id='item' clip-path='url(#outer)' d='M0 0H130V100H0Z'/>"
+                    "<path id='other' transform='translate(180 0)' clip-path='url(#outer)' d='M0 0H130V100H0Z'/>",
+                    style);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    Display view(*doc);
+    auto check = [&](int x, int y, int width, int height, int dx = 0, int dy = 0) {
+        auto rect = [&](int left, int top) {
+            return "<rect x='" + std::to_string(left) + "' y='" + std::to_string(top) + "' width='" +
+                   std::to_string(width) + "' height='" + std::to_string(height) + "'/>";
+        };
+        doc->ensureUpToDate();
+        auto expected = load(rect(x + dx, y + dy) + rect(x + 180, y), style);
+        expected->ensureUpToDate();
+        same(Display(*expected).pixels(), view.pixels());
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        ASSERT_TRUE(item);
+        auto const box = item->visualBounds(item->transform);
+        ASSERT_TRUE(box);
+        EXPECT_NEAR(box->left(), x + dx, 1e-7);
+        EXPECT_NEAR(box->top(), y + dy, 1e-7);
+        EXPECT_NEAR(box->width(), width, 1e-7);
+        EXPECT_NEAR(box->height(), height, 1e-7);
+    };
+    check(20, 20, 40, 35);
+    auto outer = doc->getObjectById("outer");
+    auto limit = doc->getObjectById("limit");
+    ASSERT_TRUE(outer && limit);
+    limit->setAttribute("transform", "translate(7 3)");
+    check(27, 23, 40, 35);
+    outer->setAttribute("clip-path", "url(#alternate)");
+    check(40, 30, 20, 10);
+    outer->removeAttribute("clip-path");
+    check(10, 10, 90, 60);
+    outer->setAttribute("clip-path", "url(#limit)");
+    check(27, 23, 40, 35);
+    DocumentUndo::done(doc.get(), Util::Internal::ContextString("Change clip"), "");
+    ObjectSet objects(doc.get());
+    objects.set(cast<SPItem>(doc->getObjectById("item")));
+    objects.applyAffine(Geom::Translate(16, 54));
+    check(27, 23, 40, 35, 16, 54);
+    DocumentUndo::done(doc.get(), Util::Internal::ContextString("Move clipped path"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(27, 23, 40, 35);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(27, 23, 40, 35, 16, 54);
+}
+
 TEST_F(TransformStrokeTest, ResourceAndTypeDiagnostics)
 {
     auto doc = load("<defs><pattern id='p' patternUnits='userSpaceOnUse' width='20' height='20'>"

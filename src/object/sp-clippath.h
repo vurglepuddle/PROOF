@@ -16,6 +16,7 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <memory>
 #include <vector>
 #include <2geom/pathvector.h>
 #include <2geom/rect.h>
@@ -30,6 +31,8 @@ class DrawingItem;
 class DrawingGroup;
 } // namespace Inkscape
 
+class SPClipPathReference;
+
 class SPClipPath final
     : public SPObjectGroup
 {
@@ -39,6 +42,7 @@ public:
     int tag() const override { return tag_of<decltype(*this)>; }
 
     bool clippath_units() const { return clipPathUnits; }
+    SPClipPath *getClipObject() const;
 
     static char const *create(std::vector<Inkscape::XML::Node*> &reprs, SPDocument *document);
 
@@ -87,6 +91,10 @@ private:
 
     using View = ObjectView<Inkscape::DrawingGroup>;
     std::vector<View> views;
+    std::unique_ptr<SPClipPathReference> _clip;
+    Geom::OptRect content_bounds(Geom::Affine const &transform = Geom::identity()) const;
+    void show_clip(View &v, SPClipPath &clip);
+    void clip_changed(SPObject *old_clip, SPObject *new_clip);
     void update_view(View &v);
 };
 

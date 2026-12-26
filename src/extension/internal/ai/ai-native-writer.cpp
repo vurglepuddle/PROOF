@@ -678,6 +678,10 @@ bool Writer::open_clip(SPItem const *item)
 {
     auto clip = item->getClipObject();
     if (!clip) return false;
+    if (clip->getClipObject()) {
+        refuse("clipping on a clipping path definition");
+        return false;
+    }
     std::vector<SPShape const *> shapes;
     for (auto const &child : clip->children) {
         if (auto item = cast<SPItem>(&child); item && item->isHidden()) continue;

@@ -23,6 +23,7 @@
 #include "attributes.h"
 #include "document.h"
 #include "style.h"
+#include "util/uri.h"
 
 #include "sp-item.h"
 #include "clip-transform.h"
@@ -52,6 +53,7 @@ void SPClipPath::build(SPDocument *doc, Inkscape::XML::Node *repr)
 
     readAttr(SPAttr::STYLE);
     readAttr(SPAttr::CLIPPATHUNITS);
+    readAttr(SPAttr::CLIP_PATH);
 
     doc->addResource("clipPath", this);
 }
@@ -62,6 +64,11 @@ void SPClipPath::release()
         document->removeResource("clipPath", this);
     }
 
+    // Detach while both the reference and every drawing view still exist.
+    if (_clip) {
+        _clip->detach();
+        _clip.reset();
+    }
     views.clear();
 
     SPObjectGroup::release();
@@ -70,6 +77,15 @@ void SPClipPath::release()
 void SPClipPath::set(SPAttr key, char const *value)
 {
     switch (key) {
+        case SPAttr::CLIP_PATH: {
+            auto const uri = extract_uri(value);
+            if (!_clip && !uri.empty()) {
+                _clip = std::make_unique<SPClipPathReference>(this);
+                _clip->changedSignal().connect([this](auto before, auto after) { clip_changed(before, after); });
+            }
+            if (_clip) _clip->try_attach(uri.c_str());
+            break;
+        }
         case SPAttr::TRANSFORM:
             requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
             break;
@@ -130,13 +146,48 @@ void SPClipPath::update(SPCtx *ctx, unsigned flags)
     }
 }
 
+SPClipPath *SPClipPath::getClipObject() const
+{
+    return _clip ? _clip->getObject() : nullptr;
+}
+
+void SPClipPath::show_clip(View &v, SPClipPath &clip)
+{
+    auto root = v.drawingitem.get();
+    auto const key = SPItem::ensure_key(root) + ITEM_KEY_CLIP;
+    auto const box = clip.clippath_units() ? content_bounds() : Geom::OptRect{};
+    root->setClip(clip.show(root->drawing(), key, box));
+}
+
+void SPClipPath::clip_changed(SPObject *old_clip, SPObject *new_clip)
+{
+    _clip->modified_connection.disconnect();
+    if (auto previous = cast<SPClipPath>(old_clip)) {
+        for (auto &v : views) previous->hide(v.drawingitem->key() + ITEM_KEY_CLIP);
+    }
+    if (auto clip = cast<SPClipPath>(new_clip)) {
+        for (auto &v : views) show_clip(v, *clip);
+        _clip->modified_connection = clip->connectModified([this](auto, unsigned flags) {
+            if (flags & (SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_CHILD_MODIFIED_FLAG)) {
+                requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
+            }
+        });
+    }
+    requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
+}
+
 void SPClipPath::update_view(View &v)
 {
     auto tr = Inkscape::clip_transform(*this);
     if (clipPathUnits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && v.bbox) {
         tr *= Geom::Scale(v.bbox->dimensions()) * Geom::Translate(v.bbox->min());
     }
-    v.drawingitem->setChildTransform(tr);
+    // The clip on the definition intersects its combined children in the
+    // same local coordinates. The transform belongs to the entire group.
+    v.drawingitem->setTransform(tr);
+    if (auto clip = getClipObject(); clip && clip->clippath_units()) {
+        clip->setBBox(v.drawingitem->key() + ITEM_KEY_CLIP, content_bounds());
+    }
 }
 
 void SPClipPath::modified(unsigned flags)
@@ -161,6 +212,7 @@ Inkscape::XML::Node *SPClipPath::write(Inkscape::XML::Document *xml_doc, Inkscap
     if (repr != getRepr()) {
         repr->setAttribute("transform", getAttribute("transform"));
         repr->setAttribute("clipPathUnits", getAttribute("clipPathUnits"));
+        repr->setAttribute("clip-path", getAttribute("clip-path"));
     }
 
     return repr;
@@ -183,6 +235,7 @@ Inkscape::DrawingItem *SPClipPath::show(Inkscape::Drawing &drawing, unsigned key
     }
 
     root->setStyle(style);
+    if (auto clip = getClipObject()) show_clip(v, *clip);
 
     update_view(v);
 
@@ -205,6 +258,7 @@ void SPClipPath::hide(unsigned key)
         return;
     }
 
+    if (auto clip = getClipObject()) clip->hide(it->drawingitem->key() + ITEM_KEY_CLIP);
     views.erase(it);
 }
 
@@ -222,11 +276,15 @@ void SPClipPath::setBBox(unsigned key, Geom::OptRect const &bbox)
 
 Geom::OptRect SPClipPath::geometricBounds(Geom::Affine const &transform) const
 {
+    return content_bounds(Inkscape::clip_transform(*this) * transform);
+}
+
+Geom::OptRect SPClipPath::content_bounds(Geom::Affine const &transform) const
+{
     Geom::OptRect bbox;
-    auto const tr = Inkscape::clip_transform(*this) * transform;
     for (auto &child : children) {
         if (auto item = cast<SPItem>(&child)) {
-            bbox.unionWith(item->geometricBounds(item->transform * tr));
+            bbox.unionWith(item->geometricBounds(item->transform * transform));
         }
     }
     return bbox;
@@ -234,8 +292,17 @@ Geom::OptRect SPClipPath::geometricBounds(Geom::Affine const &transform) const
 
 Geom::OptRect SPClipPath::visualBounds(Geom::Affine const &transform) const
 {
-    // Clips don't support visual modifiers like filters (unlike say, masks), so just provide the geometric bounds
-    return geometricBounds(transform);
+    auto bounds = geometricBounds(transform);
+    if (auto clip = getClipObject(); clip && bounds) {
+        auto tr = Inkscape::clip_transform(*this) * transform;
+        if (clip->clippath_units()) {
+            auto const box = content_bounds();
+            if (!box) return {};
+            tr = Geom::Scale(box->dimensions()) * Geom::Translate(box->min()) * tr;
+        }
+        bounds.intersectWith(clip->visualBounds(tr));
+    }
+    return bounds;
 }
 
 void SPClipPath::transform_multiply(Geom::Affine postmul, bool set)
@@ -244,7 +311,7 @@ void SPClipPath::transform_multiply(Geom::Affine postmul, bool set)
     // the existing clip transform. In particular a translation must not
     // be scaled a second time by the clip definition.
     auto const tr = Inkscape::clip_transform(*this);
-    if (!tr.isIdentity()) {
+    if (!tr.isIdentity() || getClipObject()) {
         if (set) {
             getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(tr * postmul));
             return;
@@ -285,6 +352,7 @@ Part common(std::vector<Part> const &parts)
 {
     auto result = parts.front();
     for (std::size_t i = 1; i < parts.size() && !result.path.empty(); ++i) {
+        if (parts[i].path.empty()) return {};
         result = {sp_pathvector_boolop(result.path, parts[i].path, bool_op_inters, rule(result), rule(parts[i]))};
     }
     return result;
@@ -387,13 +455,23 @@ std::vector<SPClipPath::Part> SPClipPath::getParts(Geom::OptRect const &bbox, Ge
     }
 
     if (shapes.empty()) return {Part{}};
-    if (shapes.size() == 1) return std::move(shapes.front());
-
-    std::vector<Part> all;
-    for (auto const &shape : shapes) {
-        if (auto part = common(shape); !part.path.empty()) all.push_back(std::move(part));
+    std::vector<Part> result;
+    if (shapes.size() == 1) {
+        result = std::move(shapes.front());
+    } else {
+        std::vector<Part> all;
+        for (auto const &shape : shapes) {
+            if (auto part = common(shape); !part.path.empty()) all.push_back(std::move(part));
+        }
+        result.push_back(together(std::move(all)));
     }
-    return {together(std::move(all))};
+    // A clip on a child applies only to that shape. A clip on the
+    // definition is an additional intersection after the union.
+    if (auto clip = getClipObject()) {
+        auto const box = clip->clippath_units() ? content_bounds() : Geom::OptRect{};
+        for (auto &part : clip->getParts(box, tr)) result.push_back(std::move(part));
+    }
+    return result;
 }
 
 Geom::PathVector SPClipPath::getPathVector(Geom::OptRect const &bbox, Geom::Affine const &transform) const

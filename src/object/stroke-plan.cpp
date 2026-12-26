@@ -316,7 +316,7 @@ void move_resource(SPItem &item, SPObject *resource, bool clip, bool bbox, Geom:
     if (bbox) resource->setAttribute(clip ? "clipPathUnits" : "maskContentUnits", "userSpaceOnUse");
     if (auto definition = cast<SPClipPath>(resource)) {
         auto const tr = Inkscape::clip_transform(*definition);
-        if (!tr.isIdentity()) {
+        if (!tr.isIdentity() || definition->getClipObject()) {
             definition->getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(tr * move));
             return;
         }
