@@ -3515,7 +3515,6 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
     };
     if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
     bool const profiled = picture_profile(map->getColorSpace(), 4);
-    if (profiled && depth != mask_depth) return {};
     bool const cmyk = profiled || map->getColorSpace()->getMode() == csDeviceCMYK;
     bool const wide_spot = wide && map->getColorSpace()->getMode() == csSeparation;
     if (wide_spot) {

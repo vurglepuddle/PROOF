@@ -251,8 +251,8 @@ For a 16-bit spot with a matched soft mask, only a straight CMYK tint
 from zero is eligible. See [Spot inks](PROOF-spot-inks.md) for the two
 accepted functions and the checks on the five printed plates.
 
-For otherwise matching DeviceGray or DeviceCMYK pictures with different
-image and mask depths, the SVG keeps the mask separate. The 16-bit
+For otherwise matching DeviceGray, DeviceCMYK or profiled CMYK pictures
+with different image and mask depths, the SVG keeps the mask separate. The 16-bit
 plane can be the colour image or the coverage. A 16-bit mask has its
 own retained grey TIFF and uses the high byte for the screen preview.
 The printed PDF uses the original colour samples and the original
@@ -260,6 +260,8 @@ coverage in a luminosity mask. Editable Illustrator export still refuses
 the separate mask. Use `pdf-mask16-smoke.py --only mixed` for 16-bit
 colour or `--only coverage` for a 16-bit mask. Both check the association
 between image and mask and compare interior pixels.
+`--only icc-mixed` checks both combinations with a CMYK profile against
+the same ink amounts in DeviceCMYK.
 
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A

@@ -341,6 +341,7 @@ case "$scope" in
         run_pdf_check cmyk-mask 3
         run_pdf_check mask16 5
         run_pdf_check mask16 3 --only icc
+        run_pdf_check mask16 2 --only icc-mixed
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
         run_pdf_check device16-fallback 1

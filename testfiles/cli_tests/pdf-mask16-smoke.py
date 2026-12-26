@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Verify exact gray and CMYK samples with matching 16-bit PDF soft masks."""
+"""Verify exact gray and CMYK samples with matching and mixed-depth PDF soft masks."""
 import argparse
 import base64
 import io
@@ -21,6 +21,8 @@ W, H = 128, 24
 LEVELS = (0, 1, 128, 129, 255, 256, 257, 0x1234, 0x7fff, 0x8000, 0x8080, 0x8081, 0xabcd, 0xfeff, 65534, 65535)
 ROWS = ('gray', 'gray-flate', 'process', 'black-flate')
 ICC = ('process-icc-8bit', 'black-icc-8bit-flate', 'process-icc-flate', 'black-icc')
+ICC_MIXED = ('process-icc-8-mask', 'black-icc-flate-8-mask')
+ICC_COVERAGE = ('process-icc-8-colour', 'black-icc-flate-8-colour')
 ICC_KEEP = ('process-icc-range', 'process-icc-broken', 'process-icc-8bit-broken', 'process-icc-8-mask',
             'process-icc-8-colour', 'process-icc-inverted', 'process-icc-matte', 'process-icc-mask-smooth')
 MIXED = ('gray-8-mask', 'gray-flate-8-mask', 'process-8-mask', 'black-flate-8-mask')
@@ -38,14 +40,14 @@ def planes(name, editable=False):
     # adjacent values that differ only in the discarded low byte.
     indices = [(x // 8 + 3 * (y // 8)) % 16 for y in range(H) for x in range(W)]
     # Distinct masks catch a correct coverage plane applied to the wrong picture.
-    mixed = ICC if name in ICC else COVERAGE if name.endswith('-8-colour') else MIXED
-    shift = 3 * mixed.index(name) if name in mixed else 0
+    shift = next((3 * group.index(name) for group in (ICC, ICC_MIXED, ICC_COVERAGE, MIXED, COVERAGE)
+                  if name in group), 0)
     alpha = [LEVELS[(i + shift) % 16] for i in indices]
     gray = name.startswith('gray')
     black = name.startswith('black')
     n = 1 if gray else 4
     ink = [0 if black and c < 3 else LEVELS[(i + 5 * c + 7) % 16] for i in indices for c in range(n)]
-    if name in ICC and not black:
+    if name in ICC + ICC_MIXED + ICC_COVERAGE and not black:
         # Full red under zero coverage and green under partial coverage.
         ink[:8] = [0, 65535, 65535, 0, 65535, 0, 65535, 0]
         alpha[:2] = [0, 0x8001]
@@ -58,7 +60,7 @@ def planes(name, editable=False):
     return n, plane(ink), plane(alpha)
 
 
-def generate(path, rows):
+def generate(path, rows, *, device_reference=False):
     writer = PdfWriter()
     writer.pdf_header = '%PDF-1.7'
     page = writer.add_blank_page(W, H * len(rows))
@@ -99,7 +101,7 @@ def generate(path, rows):
         depth = 8 if '-8bit' in name else 16
         obj = stream(colour, n, 8 if name.endswith('-8-colour') else depth)
         mask = stream(alpha, 1, 8 if name.endswith('-8-mask') else depth)
-        if '-icc' in name:
+        if '-icc' in name and not device_reference:
             obj[N('/ColorSpace')] = icc_space(name)
         if '-flate' in name:
             obj[N('/Decode')] = A([I(0), I(1)] * n)
@@ -181,10 +183,13 @@ def check_pdf(path, editable=False, rows=ROWS):
             assert image.get_data() == data, (name, path)
 
 
-def check_mixed(out, dll, export, wide_mask):
+def check_mixed(out, dll, export, wide_mask, *, icc=False):
     """Keep both planes of different depths editable separately."""
     prefix = 'coverage' if wide_mask else 'mixed'
     rows = COVERAGE if wide_mask else MIXED
+    if icc:
+        prefix = 'icc-' + prefix
+        rows = ICC_COVERAGE if wide_mask else ICC_MIXED
     source, svg, printed = prefix + '.pdf', prefix + '.svg', prefix + '-print.pdf'
     generate(out / source, rows)
     export(source, svg)
@@ -226,8 +231,8 @@ def check_mixed(out, dll, export, wide_mask):
     if wide_mask:
         # A mask is neutral coverage even in a CMYK document. A retained
         # gray picture outside a mask may instead preview as black ink.
-        export(svg, 'coverage.png', f'--export-width={4 * W}', '--export-background-opacity=0')
-        with Image.open(out / 'coverage.png') as picture:
+        export(svg, prefix + '.png', f'--export-width={4 * W}', '--export-background-opacity=0')
+        with Image.open(out / (prefix + '.png')) as picture:
             assert picture.size == (4 * W, 4 * H * len(rows))
             shown = picture.getchannel('A')
             target = b''.join(planes(name)[2][::2] for name in rows)
@@ -280,9 +285,15 @@ def check_mixed(out, dll, export, wide_mask):
             assert result.size == (W * 4, H * len(rows) * 4)
             return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(rows)) for x in range(W)]
 
-    assert centres(source) == centres(printed)
+    reference = source
+    if icc:
+        # Print keeps the original ink amounts. Render those exact samples as
+        # DeviceCMYK so the viewer does not convert the source profile first.
+        reference = prefix + '-device.pdf'
+        generate(out / reference, rows, device_reference=True)
+    assert centres(reference) == centres(printed)
     export(svg, prefix + '.ai', NATIVE, refusal='pictures in opacity masks')
-    print('PASS separate 16-bit', 'coverage' if wide_mask else 'inks',
+    print('PASS' + (' ICCBased CMYK' if icc else ''), 'separate 16-bit', 'coverage' if wide_mask else 'inks',
           'with exact printed sample centres and native refusal', flush=True)
 
 
@@ -290,7 +301,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc'))
+    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc', 'icc-mixed'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -313,8 +324,8 @@ def main():
         return log
 
     for group in ('mixed', 'coverage'):
-        if args.only in (None, group):
-            check_mixed(out, args.dll_dir.resolve(), export, group == 'coverage')
+        if args.only in (None, group, 'icc-mixed'):
+            check_mixed(out, args.dll_dir.resolve(), export, group == 'coverage', icc=args.only == 'icc-mixed')
     if args.only not in (None, 'matched', 'icc'):
         return
     icc = args.only == 'icc'
@@ -352,7 +363,7 @@ def main():
     for name, node in zip(keep, nodes):
         ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
         cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
-        assert (PROOF + 'samples' in cover.attrib) == (name in COVERAGE), name
+        assert (PROOF + 'samples' in cover.attrib) == (name in COVERAGE + ICC_COVERAGE), name
     export('separate.svg', 'limits.ai', NATIVE, refusal='pictures in opacity masks')
     print('PASS', len(keep), 'unsupported or malformed pairs stay separate and refuse native output')
 
