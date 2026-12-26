@@ -9,13 +9,14 @@ on:
       - ci/proof-clones
       - ci/proof-pictures
       - ci/proof-plates
+      - ci/proof-preflight
   workflow_dispatch:
     inputs:
       scope:
         description: Choose one set of checks
         required: true
         type: choice
-        options: [configure, inks, clones, pictures, plates]
+        options: [configure, inks, clones, pictures, plates, preflight]
         default: configure
 
 permissions:
@@ -40,7 +41,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $scope = $env:GITHUB_REF_NAME -replace '^ci/proof-', ''
           }
-          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures', 'plates')) { throw 'Unknown scope' }
+          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures', 'plates', 'preflight')) { throw 'Unknown scope' }
           "scope=$scope" >> $env:GITHUB_OUTPUT
           git config --global core.autocrlf input
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -66,6 +67,18 @@ jobs:
         if: steps.select.outputs.scope == 'plates'
         shell: msys2 {0}
         run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{ghostscript,python-pillow}
+      - name: Stage the pure Python PDF reader in the runner temporary directory
+        if: steps.select.outputs.scope == 'plates'
+        shell: pwsh
+        run: |
+          $reader = Join-Path $env:RUNNER_TEMP 'proof-pdf-reader'
+          python -I -m pip install --disable-pip-version-check --only-binary=:all: --no-deps --no-compile --require-hashes -r buildtools/proof-ci-pdf.txt --target $reader
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PROOF_PDF_READER=$reader" >> $env:GITHUB_ENV
+      - name: Install the synthetic image fixture dependency
+        if: steps.select.outputs.scope == 'preflight'
+        shell: msys2 {0}
+        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-python-pillow
       - name: Identify the compiler and library versions
         shell: msys2 {0}
         run: pacman -Q > proof-packages.txt

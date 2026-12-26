@@ -9,9 +9,10 @@ them. Only committed code in the public PROOF repository is tested.
 | `ci/proof-tiff` | Ubuntu compiles the production TIFF reader and writer. It checks grey and CMYK samples with and without transparency, and rejects short input. |
 | `ci/proof-configure` | Windows installs MSYS2 UCRT64, configures the project, generates the CapyPDF header and compiles one C++ test file. It stops before linking the editor. |
 | `ci/proof-inks` | Five gradient stop checks and seven picture and ink label checks, including a three-megapixel picture in Object Attributes. |
-| `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, two shared clip checks and four checks for colours when unlinking. |
+| `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, three shared clip checks, two marker checks and four checks for colours when unlinking. |
 | `ci/proof-pictures` | Four checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. |
-| `ci/proof-plates` | Eleven mixed RGB and spot gradient cases cover linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. Ghostscript measures the printed amounts on each plate. |
+| `ci/proof-plates` | Thirteen mixed RGB and spot gradient cases cover plain RGB outlines, linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. Ghostscript measures the amounts on each plate. A [pinned PDF reader](https://pypi.org/project/pypdf/7.4.2/#files) checks profile bytes and colour values. |
+| `ci/proof-preflight` | Twenty-six checks of the print report, paint, pictures, stroke widths and type, plus six command-line groups including multiple inputs and strict mode. The window and physical input stay out of this job. |
 
 ## Starting a check
 

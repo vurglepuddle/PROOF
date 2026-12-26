@@ -3,8 +3,8 @@
 # Run in an MSYS2 UCRT64 login shell with the repository's pinned submodules.
 set -euo pipefail
 
-if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates)$ ]]; then
-    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates}" >&2
+if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates|preflight)$ ]]; then
+    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates|preflight}" >&2
     exit 2
 fi
 scope=$1
@@ -14,6 +14,11 @@ if [[ ${MSYSTEM:-} != UCRT64 || ${MINGW_PREFIX:-} != /ucrt64 ]]; then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ $scope == plates ]]; then
+    # The runner supplies just the checked wheel. Verify the two readers
+    # before paying for a cold editor build. Ignore user and project paths.
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB -c 'from PIL import Image; from pypdf import PdfReader; from pypdf.generic import ContentStream'
+fi
 for input in src/3rdparty/{2geom,libcroco,libdepixelize,libuemf}/CMakeLists.txt \
              src/3rdparty/capypdf/include/capypdf.h.in share/themes/CMakeLists.txt share/extensions/inkex; do
     if [[ ! -e $input ]]; then
@@ -106,6 +111,7 @@ case "$scope" in
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
+    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text}) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -122,11 +128,11 @@ if [[ $scope == plates ]]; then
     export XDG_CONFIG_HOME="$(cygpath -am "$run/config")"
     export XDG_DATA_HOME="$(cygpath -am "$run/data")"
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
-    cases=(rgb-document-mixed{,-reverse,-fading} rgb-document-boundaries
-           rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits}
+    cases=(rgb-document-mixed{,-reverse,-fading,-outline} rgb-document-boundaries
+           rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated})
     selection=$(IFS='|'; echo "${cases[*]}")
-    python -I -B testfiles/cli_tests/ink-gradients-smoke.py \
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/results")" --jobs 1 \
@@ -168,6 +174,47 @@ PY
 }
 
 case "$scope" in
+    preflight)
+        run_suite test_preflight-paint \
+            PreflightPaintTest.FlatPaintAndInheritedText \
+            PreflightPaintTest.SpotAlternateAndFallbackAreNotProcessPaint \
+            PreflightPaintTest.StopsBeforeInterpolation \
+            PreflightPaintTest.InvisibleRampsAndTransparentEndpoints \
+            PreflightPaintTest.AssignedPressKeepsSourceModel
+        run_suite test_preflight-picture \
+            PreflightPicture.FittedRectanglesAndViewBox \
+            PreflightPicture.WorstDirectionAndSingular \
+            PreflightPicture.RetainedPrintModelAndEdits \
+            PreflightPicture.LinkedFileAndCachedPreview \
+            PreflightPicture.UnreadableAndVector
+        run_suite test_preflight-report \
+            PreflightReportTest.RechecksLeaveDrawingAndPagesAlone \
+            PreflightReportTest.PageIntersectionsAndClips \
+            PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
+            PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
+            PreflightReportTest.MissingSourcesAndIncompleteChecksStayDistinct \
+            PreflightReportTest.BadPolicyAndDepthLimit
+        run_suite test_preflight-stroke \
+            PreflightStrokeTest.DirectionScaleShearAndClosingEdge \
+            PreflightStrokeTest.PrincipalTangentInEitherDirectionAndCusp \
+            PreflightStrokeTest.DashesDoNotSupplyWitnesses \
+            PreflightStrokeTest.DeviceHairlineVersusAbsentAndDegenerate \
+            PreflightStrokeTest.EachCloneHasItsOwnPen
+        run_suite test_preflight-text \
+            PreflightTextTest.MeasuresRenderedSpansAtFinalSizeWithoutChangingTheSource \
+            PreflightTextTest.MeasuresShapedEmIncludingLengthAdjustment \
+            PreflightTextTest.DistinguishesMissingFontFromFallbackAndAnOverriddenFamily \
+            PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
+            PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
+        run=$(mktemp -d "$build/preflight.XXXXXXXX")
+        groups=(scale paint pages links limits invalid)
+        python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"
+        for name in "${groups[@]}"; do
+            grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
+        done
+        ;;
     inks)
         run_suite test_sp-gradient \
             GradientRenderingTest.AssignStopInkIsolatesSharedPaintAndUndoesInOneStep \
@@ -189,6 +236,9 @@ case "$scope" in
         run_suite test_transform-stroke \
             TransformStrokeTest.SharedClipForkAndRetainedSibling \
             TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
+            TransformStrokeTest.SharedClipIntersectionSurvivesMoveAndUndo \
+            TransformStrokeTest.MarkerPatternFollowsEachOwner \
+            TransformStrokeTest.SplitMarkerBounds \
             TransformStrokeTest.UnlinkKeepsInstanceContextPaint \
             TransformStrokeTest.UnlinkKeepsGradientWithNoneFallback \
             TransformStrokeTest.UnlinkLeavesInheritedPaintOpenToDependentUses \
