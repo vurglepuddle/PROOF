@@ -171,8 +171,8 @@ struct Source
     /// keeps it in the file's PDF part, as the colour space of its process colours. One of
     /// another colour model than the document's is passed over.
     std::string profile;
-    /// A PROOF page explicitly requests nearest-neighbour for every matched CMYK picture.
-    bool nearest_cmyk = false;
+    /// A PROOF page explicitly requests nearest-neighbour for every matched process picture.
+    bool nearest_process_pictures = false;
 };
 
 /**

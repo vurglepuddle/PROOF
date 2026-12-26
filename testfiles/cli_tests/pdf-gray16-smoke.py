@@ -20,13 +20,15 @@ PROOF = '{urn:x-proof:document:1}'
 LEVELS = (0, 1, 128, 129, 255, 256, 257, 0x3f80, 0x3f81, 0x7fff, 0x8000, 0x80ff, 0xabcd, 0xfeff, 65534, 65535)
 W, H = 64, 4
 RAMP = tuple(value for value in LEVELS for _ in range(4)) * H
+# Shift each scanline so that smoothing the enlarged picture changes visible edges.
+STEPPED = tuple(LEVELS[(x // 4 + 3 * y) % len(LEVELS)] for y in range(H) for x in range(W))
 ROWS = ('raw', 'inverted-flate', 'black', 'eight')
 HEIGHT = 20 * (len(ROWS) + 1)
 WARNING = 'Editable Illustrator pictures were reduced from 16-bit to 8-bit grey.'
 
 
-def expected(name, editable=False):
-    values = (0,) * (W * H) if name == 'black' else RAMP
+def expected(name, editable=False, ramp=RAMP):
+    values = (0,) * (W * H) if name == 'black' else ramp
     if name == 'eight':
         return 8, bytes(v >> 8 for v in values)
     if editable:
@@ -34,14 +36,14 @@ def expected(name, editable=False):
     return 16, struct.pack(f'>{W * H}H', *values)
 
 
-def generate(path, controls=False):
+def generate(path, controls=False, pictures_only=False):
     writer = PdfWriter()
     writer.pdf_header = '%PDF-1.7'
     page = writer.add_blank_page(320, HEIGHT)
     objects = D()
     commands = []
     for i, name in enumerate(('short', 'overlong', 'scaled') if controls else ROWS):
-        depth, data = expected(name)
+        depth, data = expected(name, ramp=STEPPED if pictures_only else RAMP)
         obj = DecodedStreamObject()
         obj.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/ColorSpace'): N('/DeviceGray'),
                     N('/Width'): I(W), N('/Height'): I(H), N('/BitsPerComponent'): I(depth)})
@@ -59,8 +61,9 @@ def generate(path, controls=False):
             obj = obj.flate_encode()
         objects[N(f'/P{i}')] = writer._add_object(obj)
         commands.append(f'q 320 0 0 20 0 {HEIGHT - 20 * (i + 1)} cm /P{i} Do Q')
-    for i, v in enumerate(LEVELS):
-        commands.append(f'0 0 0 {1 - (v >> 8) / 255:.8f} k {20 * i} 0 20 20 re f')
+    if not pictures_only:
+        for i, v in enumerate(LEVELS):
+            commands.append(f'0 0 0 {1 - (v >> 8) / 255:.8f} k {20 * i} 0 20 20 re f')
     content = DecodedStreamObject()
     content.set_data(('\n'.join(commands) + '\n').encode('ascii'))
     page[N('/Resources')] = D({N('/XObject'): objects})
@@ -78,7 +81,7 @@ def retained(node):
         return depth, image.tobytes('raw', 'I;16B') if depth == 16 else image.tobytes()
 
 
-def check_print(path):
+def check_print(path, ramp=RAMP, editable=False, smooth=False):
     pdf_images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page = reader.pages[0]
@@ -86,8 +89,43 @@ def check_print(path):
     assert len(painted) == len(ROWS), (path, len(painted))
     for name, image in zip(ROWS, painted):
         assert image['/ColorSpace'] == '/DeviceGray' and '/SMask' not in image
+        assert image['/Interpolate'] == smooth
         assert list(image.get('/Decode', [0, 1])) == [0, 1]
-        assert (image['/BitsPerComponent'], image.get_data()) == expected(name), (path, name)
+        assert (image['/BitsPerComponent'], image.get_data()) == expected(name, editable, ramp), (path, name)
+
+
+def interpolation_controls(out, export, images):
+    generate(out / 'stepped.pdf', pictures_only=True)
+    export('stepped.pdf', 'stepped.svg')
+    xml = (out / 'stepped.svg').read_text(encoding='utf-8')
+    assert xml.count('image-rendering:optimizeSpeed') == len(ROWS)
+    (out / 'smooth.svg').write_text(xml.replace('image-rendering:optimizeSpeed', 'image-rendering:optimizeQuality'),
+                                    encoding='utf-8')
+    wanted = [expected(name, editable=True, ramp=STEPPED) for name in ROWS]
+    for kind, src in (('nearest', 'stepped.svg'), ('eight', 'nearest-open.svg'), ('smooth', 'smooth.svg')):
+        ai, dst = kind + '.ai', kind + '-open.svg'
+        log = export(src, ai, '--export-extension=org.inkscape.output.ai.native')
+        assert log.count(WARNING) == (0 if kind == 'eight' else 1), log[-1000:]
+        check_print(out / ai, ramp=STEPPED, editable=kind == 'eight', smooth=kind == 'smooth')
+        log = export(ai, dst)
+        assert 'opens from its PDF page' not in log, log[-1000:]
+        nodes = images(dst)
+        assert [retained(node) for node in nodes] == wanted
+        for node in nodes:
+            assert PROOF + 'ink' not in node.attrib
+            assert ('image-rendering:optimizeSpeed' in node.get('style', '')) == (kind != 'smooth')
+        print('PASS enlarged unpainted DeviceGray native reopen', kind, flush=True)
+
+    # Even an identity Decode is outside the exact writer layout. The page
+    # draws as before but cannot supply a hint to the editable pictures.
+    writer = PdfWriter(clone_from=out / 'nearest.ai')
+    group, = writer.pages[0]['/Resources']['/XObject'].values()
+    picture = next(iter(group.get_object()['/Resources']['/XObject'].values())).get_object()
+    picture[N('/Decode')] = A([I(0), I(1)])
+    writer.write(out / 'extra-decode.ai')
+    log = export('extra-decode.ai', 'extra-decode.svg')
+    assert 'opens from its PDF page: its own art draws differently' in log, log[-1000:]
+    print('PASS explicit Decode leaves ordinary native comparison in force')
 
 
 def main():
@@ -95,6 +133,7 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--illustrator-copies', action='store_true')
+    parser.add_argument('--interpolation-controls', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -114,6 +153,11 @@ def main():
 
     def images(path):
         return ET.parse(out / path).findall('.//{http://www.w3.org/2000/svg}image')
+
+    if args.interpolation_controls:
+        interpolation_controls(out, export, images)
+        if not args.illustrator_copies:
+            return
 
     generate(out / 'source.pdf')
     export('source.pdf', 'working.svg')

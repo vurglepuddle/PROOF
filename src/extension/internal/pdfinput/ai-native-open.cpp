@@ -1109,7 +1109,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     // Do not substitute a plain colour for an absent gradient or drop a damaged
     // image when there is no independent page to catch the difference.
     bool const intact = ai->warnings.empty();
-    source.nearest_cmyk = proof && intact && proof_nearest_cmyk(*pdf, *ai);
+    source.nearest_process_pictures = proof && intact && proof_nearest_process_pictures(*pdf, *ai);
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
     if (!built) {

@@ -96,20 +96,28 @@ bool placements(PDFDoc &pdf, Object &content, std::string_view prefix, std::set<
     }
 }
 
-bool match(Object &image, Pictures &remaining, std::size_t &budget)
+// Accept one model throughout. Plain DeviceGray and the matching unpainted
+// XI raster both have black at zero. A spot tint has different semantics.
+struct ProcessSpace
+{
+    int channels;
+    char const *name;
+};
+
+bool match(Object &image, ProcessSpace space, Pictures &remaining, std::size_t &budget)
 {
     if (!image.isStream()) return false;
     auto *dict = image.getStream()->getDict();
     // Exactly the seven entries below plus Filter and Length. Any Decode,
     // mask, alternate or other extra entry leaves normal rendering in place.
     if (!dict || dict->getLength() != 9 || !dict->lookup("Type").isName("XObject") ||
-        !dict->lookup("Subtype").isName("Image") || !dict->lookup("ColorSpace").isName("DeviceCMYK")) return false;
+        !dict->lookup("Subtype").isName("Image") || !dict->lookup("ColorSpace").isName(space.name)) return false;
     auto hint = dict->lookup("Interpolate");
     auto w = dict->lookup("Width"), h = dict->lookup("Height"), b = dict->lookup("BitsPerComponent");
     if (!hint.isBool() || hint.getBool() || !w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1 ||
         !b.isInt() || (b.getInt() != 8 && b.getInt() != 16)) return false;
     auto const pixels = std::uint64_t(w.getInt()) * h.getInt();
-    auto const stride = b.getInt() / 2; // Four components.
+    auto const stride = space.channels * (b.getInt() / 8);
     if (pixels > budget / stride) return false;
     std::string bytes;
     if (!flate(image, pixels * stride, &bytes)) return false;
@@ -131,7 +139,7 @@ bool match(Object &image, Pictures &remaining, std::size_t &budget)
 
 } // namespace
 
-bool proof_nearest_cmyk(PDFDoc &pdf, AiNative::Document const &art)
+bool proof_nearest_process_pictures(PDFDoc &pdf, AiNative::Document const &art)
 {
     if (art.images.empty() || art.images.size() > MAX_PICTURES || !art.placed.empty() || !art.patterns.empty() ||
         !art.foreign.empty() || !art.left_out.empty() || art.artboards.size() != 1 || pdf.getNumPages() != 1) return false;
@@ -140,8 +148,11 @@ bool proof_nearest_cmyk(PDFDoc &pdf, AiNative::Document const &art)
     // make the order of native records and the PDF's XObject names immaterial.
     Pictures remaining;
     std::size_t budget = MAX_SAMPLES;
+    int const channels = art.images.front().channels;
+    if (channels != 1 && channels != 4) return false;
+    ProcessSpace const space{channels, channels == 1 ? "DeviceGray" : "DeviceCMYK"};
     for (auto const &img : art.images) {
-        if (img.channels != 4 || img.space != "DeviceCMYK" || img.bits != 8 || img.paint || !img.alpha.empty() ||
+        if (img.channels != space.channels || img.space != space.name || img.bits != 8 || img.paint || !img.alpha.empty() ||
             img.samples.size() > budget) return false;
         budget -= img.samples.size();
         remaining.emplace(img.width, img.height, img.samples);
@@ -165,7 +176,7 @@ bool proof_nearest_cmyk(PDFDoc &pdf, AiNative::Document const &art)
     budget = MAX_SAMPLES;
     for (auto const &name : names) {
         auto image = images.getDict()->lookup(name.c_str());
-        if (!match(image, remaining, budget)) return false;
+        if (!match(image, space, remaining, budget)) return false;
     }
     return remaining.empty();
 }

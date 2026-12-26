@@ -130,14 +130,19 @@ interpolation flag and both kinds of editable picture record.
 PROOF's editable picture record lacks an interpolation flag. When reopening
 one of its own single-page files, PROOF can recover nearest-neighbour
 sampling from the PDF. This requires one simple transparency group, one
-explicit `/Interpolate false` per opaque DeviceCMYK picture and a complete
-match of dimensions, rounded samples and multiplicities. The limit is 64
+explicit `/Interpolate false` per opaque picture and a complete match of
+dimensions, rounded samples and multiplicities. The pictures must all be
+DeviceCMYK or all be plain DeviceGray. A grey image painted with a spot ink
+is ineligible. The limit is 64
 pictures and 16 MiB of samples. The regular visual comparison still runs.
 
 `pdf-cmyk16-smoke.py --interpolation-controls` checks native reopening at
 both depths and verifies fallback for absent, malformed or conflicting
 hints, another creator, different samples, an extra off-page copy and a
 moved native picture with identical samples.
+`pdf-gray16-smoke.py --interpolation-controls` checks the same reopen path
+for grey, including inverted inputs, a black-only image and an ambiguous
+PDF decode instruction.
 
 ## A grey or spot picture with its own soft mask
 
