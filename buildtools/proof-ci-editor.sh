@@ -114,7 +114,7 @@ PY
 fi
 
 case "$scope" in
-    inks)      targets=(test_sp-gradient test_spot-ink) ;;
+    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
@@ -196,9 +196,10 @@ if [[ $scope == plates ]]; then
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/spot-pictures-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
-        --output "$(cygpath -am "$run/reprint")" --jobs 1 --only '^spot-mask-reprint$' \
+        --output "$(cygpath -am "$run/reprint")" --jobs 1 --only '^spot-(mask|opaque-tint)-reprint$' \
         | tr -d '\r' | tee "$run/reprint.log"
     grep -Fxq 'PASS spot-mask-reprint' "$run/reprint.log"
+    grep -Fxq 'PASS spot-opaque-tint-reprint' "$run/reprint.log"
     exit 0
 fi
 cd "$build"
@@ -272,6 +273,12 @@ case "$scope" in
             PdfJobOptions.UnsupportedValuesDoNotReconfigureTheWriter \
             PdfJobOptions.MissingOptionsHonourWhatTheWriterDoesWithoutThem \
             PdfJobOptions.RequestedBleedMarksAreReportedAsLeftOut \
+            PdfJobOptions.ColorSamplingNeedsADirectLiteralName \
+            PdfJobOptions.ColorSamplingMatchesOnlyReviewedRgbSizes \
+            PdfJobOptions.ColorSamplingOffClearsASavedReduction \
+            PdfJobOptions.UnsupportedSamplingLeavesTheDraftAlone \
+            PdfJobOptions.InvalidSamplingRejectsTheEntireDraft \
+            PdfJobOptions.MissingOrPartialSamplingWarnsWithTheActiveSizeAndThreshold \
             PdfJobOptions.BadValueDiscardsTheWholeDraft
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
@@ -438,7 +445,17 @@ case "$scope" in
             SpotInkTest.InspectorUsesValidatedPictureUntilSamplesChange \
             SpotInkTest.InspectorResolvesImageHrefAfterFallbackEdits \
             SpotInkTest.InspectorWidgetsRefreshWithoutChangingArt \
+            SpotInkTest.TintLabelsKeepFourDecimals \
+            SpotInkTest.RenamingRenamesTheInkAndKeepsTintLabels \
+            SpotInkTest.RenamingKeepsFractionalTintLabels \
+            SpotInkTest.RenamingKeepsRoundedLabelsAndPercentNames \
+            SpotInkTest.TintDialogSyncsSliderAndNumber \
             SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity
+        run_suite test_flat-ink-tint \
+            FlatInkTintTest.OnlyOnePaintAndOneUndo \
+            FlatInkTintTest.ExactReuseAndReload \
+            FlatInkTintTest.RefusalsLeaveTheDocumentAlone \
+            FlatInkTintTest.RejectsRecolouredOrConflictingTarget
         ;;
     clones)
         run_suite test_transform-stroke \
@@ -463,6 +480,11 @@ case "$scope" in
         ;;
     pictures)
         run_suite test_ai-native-import \
+            AiNativeImportTest.SolidSpotTintsKeepFourDecimalPercent \
+            AiNativeImportTest.GradientSpotTintsKeepFourDecimalPercent \
+            AiNativeImportTest.StrokeDashLimitRoundTripsOrRefuses \
+            AiNativeImportTest.StrokeDashLimitChecksWhatRoundsToZero \
+            AiNativeImportTest.StrokeDashLimitPreservesFileAndUndo \
             AiNativeImportTest.PicturesInASpotInkStayInIt \
             AiNativeImportTest.CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples \
             AiNativeImportTest.GrayCalibrationWarningsFollowOnlyWrittenPictures \
@@ -489,6 +511,7 @@ case "$scope" in
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
         run_pdf_check png-depth 1 --only-interpolation
+        run_pdf_check png-depth 1 --only native-gray8
         run_pdf_check png-depth 1 --only native-gray16
         run_pdf_check png-depth 1 --only native-gray16-opaque
         run_pdf_check png-depth 1 --only native-gray16-exclusions
