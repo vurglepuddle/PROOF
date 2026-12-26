@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <limits>
 #include <map>
 #include <memory>
@@ -99,8 +100,21 @@ struct Source
 
 } // namespace
 
-std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height)
+std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height, unsigned bits)
 {
+    if (!width || !height || (bits != 8 && bits != 16) || samples.size() % (bits / 8) ||
+        samples.size() / (bits / 8) != std::uint64_t(width) * height) return {};
+    auto deflate_bytes = [](char const *bytes, std::size_t length) -> std::string {
+        if (length > std::numeric_limits<uLong>::max()) return {};
+        uLongf size = compressBound(uLong(length));
+        std::string out(size, '\0');
+        if (compress2(reinterpret_cast<Bytef *>(out.data()), &size, reinterpret_cast<Bytef const *>(bytes),
+                      uLong(length), 6) != Z_OK) return {};
+        out.resize(size);
+        return out;
+    };
+    // The exact 16-bit reader accepts plain Flate with no predictor.
+    if (bits == 16) return deflate_bytes(reinterpret_cast<char const *>(samples.data()), samples.size());
     // Each row in the way that leaves the smallest differences: from its left neighbour, the row
     // above, or both (PNG's Sub, Up and Paeth).
     std::string rows;
@@ -135,12 +149,7 @@ std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned wi
         rows += kind;
         rows += best;
     }
-    uLongf size = compressBound(uLong(rows.size()));
-    std::string out(size, '\0');
-    if (compress2(reinterpret_cast<Bytef *>(out.data()), &size, reinterpret_cast<Bytef const *>(rows.data()),
-                  uLong(rows.size()), 6) != Z_OK) return {};
-    out.resize(size);
-    return out;
+    return deflate_bytes(rows.data(), rows.size());
 }
 
 bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::string &error)
@@ -333,15 +342,19 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         auto image = [&](Ref const &at, std::string const &space, std::string const &data, std::string const &more) {
             update.begin(at);
             text << "<< /Type /XObject /Subtype /Image /Width " << std::to_string(p.width) << " /Height "
-                 << std::to_string(p.height) << " /BitsPerComponent 8 /ColorSpace " << space << more;
+                 << std::to_string(p.height) << " /BitsPerComponent " << std::to_string(p.bits) << " /ColorSpace " << space << more;
             if (p.interpolate) text << " /Interpolate " << (*p.interpolate ? "true" : "false");
-            text << " /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns "
-                 << std::to_string(p.width) << " >> /Length " << std::to_string(data.size()) << " >>\nstream\n"
-                 << data << "\nendstream";
+            text << " /Filter /FlateDecode";
+            if (p.bits == 8) {
+                text << " /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns "
+                     << std::to_string(p.width) << " >>";
+            }
+            text << " /Length " << std::to_string(data.size()) << " >>\nstream\n" << data << "\nendstream";
             update.end();
         };
         std::string more;
-        if (p.tint < 1.0) more += " /Decode [0 " + number(p.tint) + "]";
+        // Very light tints must not use exponent notation in a PDF number.
+        if (p.tint < 1.0) more += std::format(" /Decode [0 {:.12f}]", p.tint);
         if (!p.alpha.empty()) {
             Ref const mask{next++, 0};
             image(mask, "/DeviceGray", p.alpha, "");
@@ -368,7 +381,7 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
     return false;
 }
 
-std::string packed_samples(std::vector<std::uint8_t> const &, unsigned, unsigned) { return {}; }
+std::string packed_samples(std::vector<std::uint8_t> const &, unsigned, unsigned, unsigned) { return {}; }
 
 bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pages, std::vector<InkPicture> const &pictures,
                          std::string &error, bool)

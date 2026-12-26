@@ -2741,6 +2741,16 @@ static int process_plate(GfxSeparationColorSpace *ink)
     return -1;
 }
 
+static GfxSeparationColorSpace *named_picture_ink(GfxImageColorMap *map)
+{
+    if (map->getColorSpace()->getMode() != csSeparation) return nullptr;
+    auto *ink = picture_ink(map);
+    if (!ink || process_plate(ink) >= 0 || !ink->getName()) return nullptr;
+    auto const &name = ink->getName()->toStr();
+    if (name.empty() || name == "All" || name == "None" || name == "[Registration]") return nullptr;
+    return ink;
+}
+
 /// How many channels a picture's own samples have when they are inks (4) or grey (1). A picture
 /// in one ink is a grey one, which is what prints when that ink is black.
 static int own_channels(GfxImageColorMap *map)
@@ -2763,8 +2773,11 @@ static int own_channels(GfxImageColorMap *map)
     }
 }
 
+using ReducedDecode = std::array<std::array<unsigned char, 256>, 4>;
+
 /// Those samples for one row, through the picture's Decode array and its palette.
-static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, int width, int channels, std::string &out)
+static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, int width, int channels,
+                             std::optional<ReducedDecode> const &reduced, std::string &out)
 {
     auto *space = map->getColorSpace();
     auto *indexed = space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space) : nullptr;
@@ -2781,6 +2794,14 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
         }
     };
     for (int x = 0; x < width; ++x, row += step) {
+        unsigned char samples[4] = {};
+        if (reduced) {
+            // A Separation has one input component, even when its process
+            // plate expands to four channels in the retained TIFF.
+            for (int c = 0; c < step; ++c) samples[c] = (*reduced)[c][row[c]];
+            add(samples);
+            continue;
+        }
         GfxColor color;
         map->getColor(row, &color);
         if (indexed) {
@@ -2789,7 +2810,6 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
             add(reinterpret_cast<unsigned char const *>(indexed->getLookup()) + entry * (ink ? 1 : channels));
             continue;
         }
-        unsigned char samples[4] = {};
         for (int c = 0; c < (ink ? 1 : channels); ++c) samples[c] = colToByte(color.c[c]);
         add(samples);
     }
@@ -2822,45 +2842,72 @@ static bool read_picture_plane(Stream *stream, std::size_t size, std::string &by
     return complete;
 }
 
-static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColorMap *map, int channels, std::size_t pixels)
+struct Picture16Decode {
+    unsigned inverted = 0;
+    double tint = 1.0;
+};
+
+static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageColorMap *map, int channels,
+                                                       std::size_t pixels)
 {
     // An inline image shares its stream with the next drawing command. Only
     // read to EOF for a separate image XObject, up to 64 MiB of samples.
     if (map->getBits() != 16 || map->getNumPixelComps() != channels || (channels != 1 && channels != 4) ||
         pixels > (1u << 25) / channels || dynamic_cast<EmbedStream *>(stream->getBaseStream())) return {};
     auto const mode = map->getColorSpace()->getMode();
-    if (mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
+    bool const spot = channels == 1 && named_picture_ink(map);
+    if (!spot && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
     if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
         dict->hasKey("Matte") || dict->hasKey("ImageMask") || dict->hasKey("IM") || dict->hasKey("SMaskInData") ||
         dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return {};
     if (dict->hasKey("Filter") &&
         (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) return {};
+    if (spot) {
+        if (dict->hasKey("D") || dict->hasKey("CS") || dict->hasKey("BPC") ||
+            dict->hasKey("W") || dict->hasKey("H") || dict->hasKey("I")) return {};
+        auto decode = dict->lookup("Decode");
+        if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != 2 ||
+                                       !decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
+
+        // Zero tint means paper, but zero grey means full ink. Keep the
+        // strength as the picture's tint so changing it never costs a level.
+        auto const low = map->getDecodeLow(0), high = map->getDecodeHigh(0);
+        if (low == 0 && 0 <= high && high <= 1) return Picture16Decode{1, high};
+        if (high == 0 && 0 <= low && low <= 1) return Picture16Decode{0, low};
+        return {};
+    }
     unsigned inverted = 0;
     for (int c = 0; c < channels; ++c) {
         auto const low = map->getDecodeLow(c), high = map->getDecodeHigh(c);
         if (low == 1 && high == 0) inverted |= 1u << c;
         else if (low != 0 || high != 1) return {};
     }
-    return inverted;
+    return Picture16Decode{inverted};
 }
 
 // ImageStream gives the preview path the high byte of each 16-bit sample.
 // A 16-bit colour map's getColor() would decode it as a value in 0..65535,
 // turning full ink into 1/255. Use the same 0..255 domain as an eight-bit
 // image with these Decode endpoints. Leave the row intact for Poppler.
-using DeviceDecode = std::array<std::array<unsigned char, 256>, 4>;
-static std::optional<DeviceDecode> reduced_device16_decode(GfxImageColorMap *map, int channels)
+static std::optional<ReducedDecode> reduced_picture16_decode(GfxImageColorMap *map, int channels)
 {
-    if (!map || map->getBits() != 16 || map->getNumPixelComps() != channels) return {};
+    if (!map || map->getBits() != 16) return {};
     auto const mode = map->getColorSpace()->getMode();
-    if (!((mode == csDeviceGray && channels == 1) || (mode == csDeviceCMYK && channels == 4))) return {};
-    DeviceDecode table{};
-    for (int c = 0; c < channels; ++c) {
+    int const components = map->getNumPixelComps();
+    if (mode == csSeparation) {
+        if (components != 1 || !picture_ink(map)) return {};
+    } else if (components != channels ||
+               !((mode == csDeviceGray && channels == 1) || (mode == csDeviceCMYK && channels == 4))) return {};
+    ReducedDecode table{};
+    for (int c = 0; c < components; ++c) {
         auto const low = map->getDecodeLow(c), high = map->getDecodeHigh(c);
-        if (!(0 <= low && low <= 1 && 0 <= high && high <= 1)) return {};
+        if (mode == csSeparation) {
+            if (!std::isfinite(low) || !std::isfinite(high)) return {};
+        } else if (!(0 <= low && low <= 1 && 0 <= high && high <= 1)) return {};
         for (unsigned i = 0; i < 256; ++i) {
-            table[c][i] = colToByte(dblToCol(low + (high - low) * i / 255.0));
+            auto const v = mode == csSeparation ? std::lerp(low, high, i / 255.0) : low + (high - low) * i / 255.0;
+            table[c][i] = colToByte(dblToCol(std::clamp(v, 0.0, 1.0)));
         }
     }
     return table;
@@ -2929,10 +2976,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     bool const folded = !alpha_only && !own_alpha.empty();
     if (folded && !supplied) return nullptr;
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
-    auto const inverted = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
-                              ? device16_inversions(str, color_map, channels, pixels) : std::nullopt;
+    auto const exact = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
+                           ? picture16_decode(str, color_map, channels, pixels) : std::nullopt;
     bool const wide = supplied ? color_map->getBits() == 16
-                               : inverted && read_picture_plane(str, 2 * pixels * channels, own);
+                               : exact && read_picture_plane(str, 2 * pixels * channels, own);
     if (supplied) {
         auto const plane = pixels * (wide ? 2 : 1);
         if ((channels != 1 && channels != 4) || channels != components || mask_colors || invert_alpha ||
@@ -2943,7 +2990,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         own.reserve(pixels * channels);
         if (mask_colors) own_alpha.reserve(pixels);
     }
-    auto const reduced = channels && !wide && !supplied ? reduced_device16_decode(color_map, channels) : std::nullopt;
+    auto const reduced = channels && !wide && !supplied ? reduced_picture16_decode(color_map, channels) : std::nullopt;
 
     // All streams and C++ buffers stay outside libpng's error jump. Pictures
     // already read in full use the retained bytes below.
@@ -3061,12 +3108,8 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 continue;
             }
 
-            if (reduced) {
-                for (int x = 0; x < width; ++x) {
-                    for (int c = 0; c < channels; ++c) own.push_back(char((*reduced)[c][row[x * channels + c]]));
-                }
-            } else if (channels && !supplied && !wide) {
-                keep_own_samples(color_map, row, width, channels, own);
+            if (channels && !supplied && !wide) {
+                keep_own_samples(color_map, row, width, channels, reduced, own);
             }
             if (mask_colors && !keyed16) {
                 // ISO 32000, 8.9.6.4. Test the input samples before getRGBLine applies Decode.
@@ -3126,7 +3169,8 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         if (wide_coverage) {
             tiff = device16_tiff(width, height, std::move(own_alpha), 1, 0);
         } else if (wide) {
-            tiff = device16_tiff(width, height, std::move(own), channels, inverted.value_or(0), std::move(own_alpha));
+            tiff = device16_tiff(width, height, std::move(own), channels, exact ? exact->inverted : 0,
+                                 std::move(own_alpha));
         } else if (calibrated) {
             auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
             tiff = gray_profile_tiff(width, height, own, own_alpha, profile);
@@ -3134,7 +3178,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
             tiff = samples_tiff(width, height, own, channels, own_alpha);
         }
         if (tiff) {
-            auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, 1.0)) : std::nullopt;
+            // A truncated or overlong plane used the reduced path and its
+            // samples already include the Decode scale.
+            double const strength = wide && exact ? exact->tint : 1.0;
+            auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, strength)) : std::nullopt;
             RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
                                   ink ? &*ink : nullptr);
             if (calibrated) {
@@ -3273,11 +3320,8 @@ void SvgBuilder::addMaskedImage(GfxState *state, Stream *str, int width, int hei
 
 static bool straight_spot_picture(GfxImageColorMap *map)
 {
-    if (map->getColorSpace()->getMode() != csSeparation) return false;
-    auto *ink = picture_ink(map);
-    if (!ink || process_plate(ink) >= 0 || !ink->getName()) return false;
-    auto const &name = ink->getName()->toStr();
-    if (name.empty() || name == "All" || name == "None" || name == "[Registration]") return false;
+    auto *ink = named_picture_ink(map);
+    if (!ink) return false;
 
     // The retained swatch describes a straight tint from paper to the full ink.
     auto *func = ink->getFunc();

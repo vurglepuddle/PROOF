@@ -33,20 +33,21 @@ struct PlacedPage
     int index = 1;     ///< The selected page, from 1.
 };
 
-/// A picture in a spot ink, its samples as PDF keeps them: 0 paper, 255 the full ink.
+/// A picture in a spot ink. Zero is paper and the maximum is the chosen tint.
 struct InkPicture
 {
     std::string marker; ///< As a placed page's.
     std::string ink;    ///< The name of its plate, which the PDF has as a /Separation.
-    double tint = 1.0;  ///< How much ink 255 stands for.
+    double tint = 1.0;
     unsigned width = 0, height = 0;
-    std::string samples; ///< A byte a pixel, packed (packed_samples()).
+    unsigned bits = 8;
+    std::string samples; ///< One sample per pixel, packed (packed_samples()).
     std::string alpha;   ///< The same for its transparency, or empty.
     std::optional<bool> interpolate;
 };
 
-/// Rows of `width` bytes, deflated with the PNG predictors.
-std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height);
+/// Deflate a single channel. Only the 8-bit path uses PNG predictors.
+std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height, unsigned bits = 8);
 
 bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::string &error);
 

@@ -58,6 +58,8 @@ struct Checked {
     std::optional<RasterPixels> pixels;
     std::optional<SpotInk::Ink> ink; ///< What the picture prints in, when that is a spot ink.
     char const *reason() const;
+    /// Pictures that the spot plate writer can preserve without reducing their samples.
+    bool can_take_ink() const;
 };
 
 /// The samples of `image`, whose image file has the bytes `display` and w by h pixels.

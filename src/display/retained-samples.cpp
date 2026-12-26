@@ -95,6 +95,12 @@ char const *Checked::reason() const
     return state == State::Stale ? _("Retained samples are stale.") : _("Retained samples are unreadable.");
 }
 
+bool Checked::can_take_ink() const
+{
+    return state == State::Valid && pixels && pixels->model == RasterPixels::Model::Gray &&
+           (pixels->bits == 8 || (pixels->bits == 16 && pixels->alpha.empty()));
+}
+
 bool belongs(XML::Node const &image, std::string_view display)
 {
     auto const bound = image.attribute(BINDING);
@@ -198,9 +204,7 @@ Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink)
     if (type != Base64Data::RASTER) return Assignment::InvalidSamples;
     // Never infer a grey plate from the RGB preview, even if all its pixels look neutral.
     auto const kept = read(*node, decoded(base64), image.pixbuf->width(), image.pixbuf->height());
-    if (kept.state != State::Valid || kept.pixels->model != RasterPixels::Model::Gray || kept.pixels->bits != 8) {
-        return Assignment::InvalidSamples;
-    }
+    if (!kept.can_take_ink()) return Assignment::InvalidSamples;
     if (SpotInk::conflicts(doc, ink)) return Assignment::Conflict;
     if (kept.ink && kept.ink->name == ink.name && std::abs(kept.ink->tint - ink.tint) < 1e-6) {
         return Assignment::Unchanged;

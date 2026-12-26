@@ -123,7 +123,7 @@ bool assign_selected_picture(SPDesktop *desktop, SpotInk::Ink const &ink)
             desktop->showNotice(_("Spot inks require an embedded picture. The linked picture was left unchanged."));
             break;
         case Result::InvalidSamples:
-            desktop->showNotice(_("Choose a picture with its original 8-bit grey samples intact."));
+            desktop->showNotice(_("Choose a picture with original 8-bit grey samples or opaque 16-bit grey samples."));
             break;
         case Result::UnsupportedInk:
             desktop->showNotice(_("Choose a named spot ink for the picture."));

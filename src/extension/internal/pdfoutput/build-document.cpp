@@ -16,6 +16,7 @@
 #include "3rdparty/capypdf-version.h"
 #endif
 
+#include <bit>
 #include <cstdio>
 #include <format>
 #include <glib/gstdio.h>
@@ -425,8 +426,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::ink_picture(RetainedSamples
                                                                  std::optional<bool> interpolate, SPDocument *document)
 {
 #ifdef WITH_POPPLER
-    if (!kept.ink || !kept.pixels || kept.pixels->model != RasterPixels::Model::Gray || kept.pixels->bits != 8 ||
-        !ink_plate(*kept.ink, document)) return {};
+    if (!kept.ink || !kept.can_take_ink() || !ink_plate(*kept.ink, document)) return {};
     auto const key = std::format("{} {} {} {}", RetainedSamples::fingerprint(kept.tiff), kept.ink->tint,
                                  interpolate ? int(*interpolate) : 2, kept.ink->name);
     if (auto const known = _ink_picture_cache.find(key); known != _ink_picture_cache.end()) return known->second;
@@ -435,11 +435,15 @@ std::optional<CapyPDF_TransparencyGroupId> Document::ink_picture(RetainedSamples
     picture.tint = kept.ink->tint;
     picture.width = kept.pixels->width;
     picture.height = kept.pixels->height;
+    picture.bits = kept.pixels->bits;
     picture.interpolate = interpolate;
-    // Kept as grey, black where the ink is full.
+    // Complement both bytes of each word. RasterPixels is native-endian, PDF is big-endian.
     auto amounts = kept.pixels->colour;
     for (auto &sample : amounts) sample = std::uint8_t(255 - sample);
-    picture.samples = packed_samples(amounts, picture.width, picture.height);
+    if (picture.bits == 16 && std::endian::native == std::endian::little) {
+        for (std::size_t i = 1; i < amounts.size(); i += 2) std::swap(amounts[i - 1], amounts[i]);
+    }
+    picture.samples = packed_samples(amounts, picture.width, picture.height, picture.bits);
     if (!kept.pixels->alpha.empty()) picture.alpha = packed_samples(kept.pixels->alpha, picture.width, picture.height);
     if (picture.samples.empty() || (picture.alpha.empty() && !kept.pixels->alpha.empty())) return {};
     auto const group = stand_in(Geom::Rect(0, 0, 1, 1), picture.marker);

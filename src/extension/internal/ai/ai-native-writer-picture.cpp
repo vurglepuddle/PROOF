@@ -362,7 +362,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     if (kept.state == RetainedSamples::State::Valid) {
         samples = from_raster(*kept.pixels);
         if (kept.ink && legacy) return refused("pictures in a spot ink (Illustrator 7)");
-        reduced_depth = samples && !kept.ink && kept.pixels->bits == 16;
+        reduced_depth = samples && kept.pixels->bits == 16;
     } else if (kept.state != RetainedSamples::State::Absent) {
         if (!report) return refused(kept.reason());
         report->error(object, kept.reason());
@@ -404,7 +404,10 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     }
     if (report && reduced_depth) {
         char const *warning;
-        if (samples->type == 1) {
+        if (kept.ink) {
+            warning = _("Editable Illustrator spot pictures were reduced from 16-bit to 8-bit tint. "
+                        "Keep an SVG copy to preserve all ink levels.");
+        } else if (samples->type == 1) {
             warning = _("Editable Illustrator pictures were reduced from 16-bit to 8-bit grey. "
                         "Keep an SVG copy to preserve all grey levels.");
         } else if (samples->type == 4) {

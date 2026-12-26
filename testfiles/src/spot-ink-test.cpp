@@ -22,6 +22,7 @@
 #include "colors/ink/ink-table.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
+#include "display/gray-profile-tiff.h"
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
 #include "doc-per-case-test.h"
@@ -1265,6 +1266,56 @@ TEST_F(SpotInkTest, AssignPictureInkKeepsSamplesAndUndoesOnce)
     EXPECT_STREQ(node->attribute("href"), png_uri(png).c_str());
     EXPECT_TRUE(RetainedSamples::calibrated_gray(*node));
     EXPECT_FALSE(Ink::InkTable::build(*doc)->find(lake.name));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(SpotInkTest, OpaqueGray16TakesAPictureInkWithoutLosingLevels)
+{
+    using Result = RetainedSamples::Assignment;
+    SpotInk::Ink const shadow{"Shadow", Color(Type::CMYK, {0, 0, 0, 1})};
+    SpotInk::Ink const lake{"Lake", Color(Type::CMYK, {1, .15, 0, 0}), .99995};
+    std::string png;
+    auto node = picture(shadow, png);
+    ASSERT_TRUE(node);
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    std::string const gray{"\0\x01\x7f\x01\xff\xfe", 6};
+    auto const masked = device16_tiff(3, 1, gray, 1, 0, std::string("\xff\xff\x7f\x80\0\0", 6));
+    ASSERT_TRUE(masked);
+    RetainedSamples::keep(*node, *masked, png);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_EQ(RetainedSamples::assign_ink(*image, lake), Result::InvalidSamples);
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+
+    auto const opaque = device16_tiff(3, 1, gray, 1, 0);
+    ASSERT_TRUE(opaque);
+    RetainedSamples::keep(*node, *opaque, png);
+    node->setAttribute("id", "gray16");
+    doc->ensureUpToDate();
+    auto const samples = std::string(node->attribute("proof:samples"));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    ASSERT_EQ(RetainedSamples::assign_ink(*image, lake), Result::Changed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Assign spot ink to picture"), "");
+    auto check = [&](SPDocument &document) {
+        document.ensureUpToDate();
+        auto painted = cast<SPImage>(document.getObjectById("gray16"));
+        ASSERT_TRUE(painted);
+        auto ink = Inkscape::UI::Widget::picture_ink(painted);
+        ASSERT_TRUE(ink);
+        EXPECT_EQ(ink->name, lake.name);
+        EXPECT_DOUBLE_EQ(ink->tint, lake.tint);
+        EXPECT_STREQ(painted->getAttribute("proof:samples"), samples.c_str());
+    };
+    check(*doc);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_FALSE(SpotInk::read(node));
+    EXPECT_STREQ(node->attribute("proof:samples"), samples.c_str());
+    EXPECT_STREQ(node->attribute("xlink:href"), png_uri(png).c_str());
     ASSERT_TRUE(DocumentUndo::redo(doc.get()));
     check(*doc);
     auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
