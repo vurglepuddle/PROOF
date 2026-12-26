@@ -520,6 +520,13 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
 #ifdef WITH_CAPYPDF
             bool const area_only = obj || export_area_type == ExportAreaType::Drawing ||
                                    export_area_type == ExportAreaType::Area;
+            if (area_only && std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf") {
+                // fit_to_export_area set this copy's viewport. Explicit SVG
+                // views would make the PDF writer use all the old artboards
+                // instead. Keep the artwork and the fitted viewport intact.
+                auto &pm = copy_doc->getPageManager();
+                while (pm.hasPages()) pm.getLastPage()->deleteObject();
+            }
             Inkscape::Extension::Internal::PdfOutput::AreaExport area(extension, area_only);
 #endif
             extension.set_gui(false);

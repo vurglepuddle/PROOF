@@ -132,6 +132,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', choices=['fitted'])
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -166,6 +167,36 @@ def main():
             f'--export-filename={target}')
         return target, (root / (label + '.log')).read_bytes()
 
+    def check_fitted():
+        # The target lives on the second artboard. The first page and
+        # its bleed must not replace a fitted object or custom rectangle.
+        for label, options in [('id', ['--export-id=destination']),
+                               ('only', ['--export-id=destination', '--export-id-only']),
+                               ('box', ['--export-area=248:24:292:48']),
+                               ('all-art', ['--export-area-drawing'])]:
+            marked = label != 'only'
+            target, log = export(label, source, {'trimMarks': marked}, *options)
+            assert (LEFT_OUT in log) == marked, (label, log[-400:])
+            reader = PdfReader(target)
+            assert len(reader.pages) == 1, (label, len(reader.pages))
+            page = reader.pages[0]
+            assert not strokes(page, reader)
+            w, h = (340, 142) if label == 'all-art' else (44, 24)
+            check_box(label, page.mediabox, (0, 0, w, h))
+            check_box(label, page.trimbox, (0, 0, w, h))
+            run(label + '-render', args.pdftocairo.resolve(), '-png', '-singlefile', '-r', '96',
+                target, root / (label + '-render'))
+            with Image.open(root / (label + '-render.png')) as image:
+                assert image.size == (w, h), (label, image.size)
+                area = (266, 18, 306, 38) if label == 'all-art' else (2, 2, 42, 22)
+                pixel = image.convert('RGB').crop(area)
+                assert pixel.getextrema() == ((34, 34), (85, 85), (204, 204)), (label, pixel.getextrema())
+            assert (source.read_bytes(), source.stat().st_mtime_ns) == original
+        print('PASS fitted object, area and drawing from multiple artboards', flush=True)
+
+    check_fitted()
+    if args.only:
+        return
     interiors = []
     for label, setting, marks in [('default', None, None), ('include', True, False), ('trim', False, None),
                                   ('marks', None, True), ('marks-trim', False, True)]:
@@ -230,16 +261,14 @@ def main():
 
     # A fitted area must stay unmarked even if the source has explicit
     # pages with bleed, or the user supplied the exact size of the page.
-    for label, drawing, option in [('drawing', plain, '--export-area-drawing'),
-                                   ('object', plain, '--export-id=mark'),
-                                   ('area', plain, '--export-area=0:0:192:96'),
-                                   ('with-views', source, '--export-id=destination')]:
+    for label, option in [('drawing', '--export-area-drawing'), ('object', '--export-id=mark'),
+                          ('area', '--export-area=0:0:192:96')]:
         pages = []
         for marks in (False, True):
-            target, log = export(f'{label}-{"on" if marks else "off"}', drawing, {'trimMarks': marks}, option)
+            target, log = export(f'{label}-{"on" if marks else "off"}', plain, {'trimMarks': marks}, option)
             assert (LEFT_OUT in log) == marks, (label, marks, log[-500:])
             reader = PdfReader(target)
-            assert reader.pages and all(not strokes(p, reader) for p in reader.pages), (label, 'marks without a page')
+            assert len(reader.pages) == 1 and not strokes(reader.pages[0], reader), (label, 'marks without a page')
             pages.append([{key: tuple(map(float, p[key])) for key in
                            ('/MediaBox', '/BleedBox', '/TrimBox') if key in p} for p in reader.pages])
         assert pages[0] == pages[1], (label, pages)

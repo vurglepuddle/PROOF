@@ -56,6 +56,9 @@ has no trim marks, and neither has a native Illustrator file or a PDF with a LaT
 For a drawing without named artboards, choose **Artboards** in Export to mark the root page.
 The default page export on the command line also uses the saved option. Area exports report
 when they leave out requested marks. They keep the saved choice for the next page export.
+For a standalone PDF of a drawing with several artboards, `--export-id`, `--export-area`
+and `--export-area-drawing` fit one page to the requested extent. Use `--export-id-only`
+to hide other artwork within the rectangle. Use `--export-page` to select artboards.
 
 `pdf-page-bleed-smoke.py` covers the page boxes, the marks and their ink, hidden artwork around the bleed
 and exports without a page. `test_pdf-export-settings` covers the setting and where the marks go.
