@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file
- * PROOF: where the trim marks, registration marks and colour bar of a PDF page go.
+ * PROOF: layout of printer's marks outside an exported page.
  */
 
 #ifndef EXTENSION_INTERNAL_PDFOUTPUT_TRIM_MARKS_H
@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
+#include <string>
 
 namespace Inkscape::Extension::Internal::PdfBuilder::TrimMarks {
 
@@ -53,10 +55,19 @@ struct Settings {
     bool trim = true;
     bool registration = false;
     bool colour_bar = false;
+    unsigned info_pages = 0; ///< Final page count when printing information, zero otherwise.
 };
 
 /// Document pixels in a point. The boxes below are in document pixels, with y pointing down.
 inline constexpr double PX_PER_PT = 96.0 / 72.0;
+
+// The page information uses only output geometry and numbering.
+inline constexpr double INFO_ADVANCE = 6;
+inline std::string page_information(Geom::Rect const &trim, unsigned page, unsigned total)
+{
+    return std::format("{}/{}  {:.2f} x {:.2f} pt", page, total,
+                       trim.width() / PX_PER_PT, trim.height() / PX_PER_PT);
+}
 
 /// The box the marks start from. Each side is at the bleed where that is wider than the offset.
 inline Geom::Rect inner_box(Geom::Rect const &trim, Geom::Rect const &bleed, double gap = OFFSET)
@@ -134,10 +145,23 @@ inline Geom::Rect colour_bar(Geom::Rect const &trim, Geom::Rect const &bleed, Se
     return Geom::Rect(middle - half, top, middle + half, top + PATCH * PX_PER_PT);
 }
 
-/// The sheet with room for all that is turned on. A colour bar makes one wider that is too narrow for it.
+/// Room above the marks for the longest page number in this file.
+/// A link to another page can then use its sheet without looking up the index.
+inline Geom::Rect information_strip(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    auto const count = settings.info_pages;
+    auto const chars = page_information(trim, count, count).size();
+    double const half = (INFO_ADVANCE * chars / 2 + CLEARANCE) * PX_PER_PT;
+    double const middle = trim.midpoint().x();
+    double const bottom = marks_box(trim, bleed, settings).top();
+    return {middle - half, bottom - LENGTH * PX_PER_PT, middle + half, bottom};
+}
+
+/// The sheet with room for all requested marks, including on very narrow pages.
 inline Geom::Rect sheet(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
 {
     auto box = marks_box(trim, bleed, settings);
+    if (settings.info_pages) box.unionWith(information_strip(trim, bleed, settings));
     if (settings.colour_bar) {
         auto bar = colour_bar(trim, bleed, settings);
         bar.expandBy(CLEARANCE * PX_PER_PT);

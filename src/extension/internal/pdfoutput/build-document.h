@@ -185,10 +185,10 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
-    void set_printer_marks(bool trim, bool registration, bool colour_bar, double gap, double width)
+    void set_printer_marks(bool trim, bool registration, bool colour_bar, unsigned info_pages, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration,
-                                             colour_bar};
+                                             colour_bar, info_pages};
     }
     /// How far the artwork of a page goes, its bleed when that is included and its trim otherwise.
     Geom::Rect page_bleed(SPPage const &page) const;
