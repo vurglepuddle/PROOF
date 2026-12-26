@@ -501,6 +501,77 @@ TEST_F(ExportWindow, SelectedPdfPageBleed)
     check("separate", 1, false, true);
 }
 
+#ifdef HAVE_POPPLER_CAIRO
+TEST_F(ExportWindow, CustomPdfPageBleed)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(ext);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    auto const options = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
+    ext->set_gui(false);
+    // Trim is 72 x 36 pt. The custom sheet is 100 x 50 pt. Both coloured
+    // rectangles are entirely outside even the saved two-pixel bleed.
+    apply_options(*ext, {{"usePageBleed", "false"}, {"bleedTop", "6"}, {"bleedRight", "10"},
+                         {"bleedBottom", "8"}, {"bleedLeft", "18"}});
+    doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="96" height="48" viewBox="0 0 96 48">
+  <defs>
+    <view id="front" viewBox="0 0 96 48"/>
+    <view id="back" viewBox="160 32 96 48" inkscape:bleed="2"/>
+    <view id="detail" viewBox="-176 100 96 48" inkscape:bleed="2"/>
+  </defs>
+  <g inkscape:groupmode="layer" id="inks">
+    <rect id="left" x="142" y="40" width="10" height="8" fill="#f40"/>
+    <rect id="right" x="-76" y="108" width="6" height="8" fill="#06c"/>
+    <rect x="196" y="40" width="16" height="8"/>
+    <rect x="-140" y="108" width="16" height="8"/>
+  </g>
+</svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    auto check = [&](char const *name, unsigned count, bool selected) {
+        SCOPED_TRACE(name);
+        auto in = boards();
+        ASSERT_EQ(in.pages.size(), 3u);
+        in.pages.erase(in.pages.begin());
+        in.pages.resize(count);
+        in.hide = selected;
+        for (auto id : {"left", "right"}) {
+            auto item = cast<SPItem>(doc->getObjectById(id));
+            ASSERT_TRUE(item && item->documentVisualBounds());
+            in.selection.push_back({id, id, *item->documentVisualBounds(), {}});
+        }
+        auto plan = plan_files(in, {pdf}, 96, folder, name);
+        ASSERT_EQ(plan.outputs.size(), 1u);
+        auto const &file = plan.outputs.front();
+        ASSERT_EQ(file.pages, count);
+        auto result = write_file(*doc, file, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        auto data = Glib::file_get_contents(Glib::filename_from_utf8(file.file.filename));
+        for (unsigned i = 0; i < count; ++i) {
+            SCOPED_TRACE(i);
+            auto image = Extension::Internal::placed_page_surface(data, i + 1);
+            ASSERT_TRUE(image);
+            auto cleanup = scope_exit([&] { cairo_surface_destroy(image); });
+            EXPECT_NE(placement_rgb(image, i ? 95 : 8), 0xffffffu);
+            EXPECT_EQ(placement_rgb(image, i ? 8 : 95), 0xffffffu);
+            EXPECT_EQ(placement_rgb(image, 50) == 0xffffffu, selected);
+        }
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    };
+    check("single", 1, false);
+    check("selected", 1, true);
+    check("combined", 2, false);
+    check("selected-combined", 2, true);
+}
+#endif
+
 TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
 {
     if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();

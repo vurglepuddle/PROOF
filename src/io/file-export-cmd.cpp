@@ -19,7 +19,9 @@
 #include "config.h"
 #endif
 #ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/internal/pdfoutput/pdf-output.h"
+#include "ui/dialog/export-file.h"
 #endif
 
 #include <exception>
@@ -431,6 +433,28 @@ int InkFileExportCmd::do_export_svg(SPDocument *doc, std::string const &export_f
     }
     return do_export_vector(doc, export_filename, *oext);
 }
+static void select_export_page(SPDocument &copy, int number, [[maybe_unused]] Inkscape::Extension::Output const &extension)
+{
+#ifdef WITH_CAPYPDF
+    namespace Bleed = Inkscape::Extension::Internal::PdfBuilder::PageBleed;
+    if (std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf" &&
+        !extension.get_param_optiongroup_is("textToPath", "LaTeX")) {
+        copy.ensureUpToDate();
+        auto page = copy.getPageManager().getPage(number - 1);
+        if (page && Bleed::bounds(*page, Bleed::read(extension)) != page->getDocumentRect()) {
+            // Pruning an adjacent artboard also deletes objects in its trim.
+            // Select from the retained page's full bleed before removing pages.
+            Inkscape::UI::Dialog::ExportPlanning::prepare_vector(&copy, {}, {page}, &extension);
+            copy.ensureUpToDate();
+            return;
+        }
+    }
+#endif
+    copy.prunePages(std::to_string(number), true);
+    copy.ensureUpToDate();
+    copy.vacuumDocument();
+}
+
 /**
  *  Perform a vector file export (SVG, PDF, or PS)
  *
@@ -465,9 +489,7 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
             std::string filename_out = base + (pages.size() > 1 ? "_p" + std::to_string(page_num) : "") + "." + ext;
 
             auto copy_doc = doc->copy();
-            copy_doc->prunePages(std::to_string(page_num), true);
-            copy_doc->ensureUpToDate();
-            copy_doc->vacuumDocument();
+            select_export_page(*copy_doc, page_num, extension);
 
             try {
                 extension.set_gui(false);

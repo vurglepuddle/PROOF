@@ -20,6 +20,7 @@
 #include "document.h"
 #include "extension/output.h"
 #ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/internal/pdfoutput/pdf-output.h"
 #endif
 #include "helper/png-write.h"
@@ -266,17 +267,29 @@ static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> const 
 }
 
 void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
-                    std::vector<SPPage const *> const &pages)
+                    std::vector<SPPage const *> const &pages, [[maybe_unused]] Extension::Output const *page_output)
 {
     copy_doc->ensureUpToDate();
 
+#ifdef WITH_CAPYPDF
+    namespace Bleed = Extension::Internal::PdfBuilder::PageBleed;
+    auto const choice = page_output ? Bleed::read(*page_output) : Bleed::Choice{};
+#endif
     std::vector<SPObject *> objects;
     std::set<SPItem *> seen;
     std::set<std::string> page_ids;
+    std::vector<Geom::Rect> areas;
     for (auto page : pages) {
         if (auto id = page->getId()) page_ids.emplace(id);
+#ifdef WITH_CAPYPDF
+        areas.push_back(Bleed::bounds(*page, choice));
+#else
+        areas.push_back(page->getDocumentBleed());
+#endif
         if (selected_ids.empty()) {
-            for (auto hit : page->getOverlappingItems(true, true)) {
+            // Same query as getOverlappingItems(true, true), with the
+            // output bleed in document coordinates, after fitting the copy.
+            for (auto hit : copy_doc->getItemsPartiallyInBox(0, areas.back(), true, true)) {
                 if (seen.insert(hit).second) objects.push_back(hit);
             }
         }
@@ -288,8 +301,8 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
         auto *obj = cast<SPItem>(copy_doc->getObjectById(id));
         if (!obj) throw std::runtime_error(_("An export object is no longer available."));
         auto const box = obj->documentVisualBounds();
-        if (pages.empty() || (box && std::any_of(pages.begin(), pages.end(), [&](auto page) {
-                return page->getDocumentBleed().intersects(*box);
+        if (areas.empty() || (box && std::any_of(areas.begin(), areas.end(), [&](auto const &area) {
+                return area.intersects(*box);
             }))) objects.push_back(obj);
     }
 
@@ -364,12 +377,17 @@ std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item)
     return pages;
 }
 
-std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item)
+static std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item, Extension::Output const *page_output)
 {
     auto copy = source.copy();
     auto pages = export_pages(*copy, item);
-    prepare_vector(copy.get(), item.objects, pages);
+    prepare_vector(copy.get(), item.objects, pages, page_output);
     return copy;
+}
+
+std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item)
+{
+    return vector_copy(source, item, nullptr);
 }
 
 namespace {
@@ -449,7 +467,7 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
             Progress p{progress};
             render_raster(source, output, ext, background, stage, p);
         } else {
-            auto copy = vector_copy(source, file.item);
+            auto copy = vector_copy(source, file.item, output.area_only ? nullptr : &ext);
 #ifdef WITH_CAPYPDF
             Extension::Internal::PdfOutput::AreaExport area(ext, output.area_only);
 #endif

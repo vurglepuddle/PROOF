@@ -69,7 +69,7 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
 // Operates on the export copy. Pages must belong to that copy.
 std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item);
 void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
-                    std::vector<SPPage const *> const &pages);
+                    std::vector<SPPage const *> const &pages, Extension::Output const *page_output = nullptr);
 std::unique_ptr<SPDocument> vector_copy(SPDocument &source, Item const &item);
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning
