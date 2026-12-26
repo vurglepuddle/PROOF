@@ -1372,12 +1372,20 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         // SVG path coordinates and bracket distances round independently. On an
         // open path the layout clips a tolerated overrun at the last endpoint.
-        double const last = path->closed() && to > path_length
-                              ? segments.size() + bracket(segments, to - path_length)
-                              : bracket(segments, std::min(to, path_length));
+        double const end = path->closed() ? to : std::min(to, path_length);
+        double const last = end > path_length ? segments.size() + bracket(segments, end - path_length)
+                                              : bracket(segments, end);
+        // These are cubic times, not distances. Five decimal places can
+        // move letters on a long segment or collapse a short editable span.
+        auto const start_time = std::format("{:.9f}", bracket(segments, from));
+        auto const end_time = std::format("{:.9f}", last);
+        if (start_time == end_time || (end - from) * horizontal < 1e-6) {
+            why.insert("type on a path with brackets that can't be written");
+            return finish();
+        }
         _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 2 /2 [ {} {} {} {} {} {} ] /6 [ {} {} ]{} >> >>", points,
                                       axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
-                                      real(matrix[5]), parameter(bracket(segments, from)), parameter(last), options));
+                                      real(matrix[5]), start_time, end_time, options));
         out.frame = *path;
     } else {
         _frames.push_back(std::format("<< /0 {} /2 << /2 [ {} {} {} {} {} {} ] >> >>", pair(first.x() * horizontal, first.y() * s),

@@ -362,6 +362,14 @@ Rounding the SVG path and its end distance separately can leave the end
 just past the last point. On an open path, an overrun within the 0.01
 layout tolerance stops at the endpoint. Larger overruns and intervals
 starting at or beyond the end are refused. Only closed paths can wrap.
+
+Each bracket is stored as a segment number and a position on that cubic
+with nine decimal places. This keeps the placement of type on a long
+reversed line and preserves narrow editable intervals, even when all
+their letters are currently clipped. If the brackets would coincide
+at that precision the writer refuses the story. The controls
+`AiNativeImportTest.PathBrackets*` check reopening and editing.
+
 With character scale, the supported path is a single straight horizontal
 segment in the story's own coordinates. Its brackets move with the line.
 The handles of a cubic can be anywhere in order along the segment, in

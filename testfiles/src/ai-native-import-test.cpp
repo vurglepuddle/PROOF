@@ -10091,6 +10091,78 @@ TEST_F(AiNativeImportTest, OpenPathEndRoundingDoesNotWrap)
     }
 }
 
+TEST_F(AiNativeImportTest, PathBracketsKeepNarrowEditableInterval)
+{
+    // At half length these brackets are only 0.000003333... apart in cubic
+    // time. Rounding both to 0.5 makes the entire story unreadable.
+    auto doc = svg_document("<defs><path id='p' d='M210 80 H10'/></defs>"
+                            "<text id='t' font-family='Arial' font-size='12'><textPath href='#p' startOffset='100' "
+                            "proof:path-start='100' proof:path-end='100.001'>HO</textPath></text>",
+                            "width='220pt' height='160pt' viewBox='0 0 220 160'");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const out = AN::write_records(doc.get());
+    ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+    auto const read = AN::read_text_document(out.records, {});
+    ASSERT_EQ(read->stories.size(), 1u) << read->error;
+    ASSERT_TRUE(read->stories[0]) << read->errors[0];
+    auto const &story = *read->stories[0];
+    ASSERT_TRUE(story.path);
+    EXPECT_NEAR(story.path->start, 100, .00001);
+    EXPECT_NEAR(story.path->end, 100.001, .00001);
+    EXPECT_EQ(story.lines.at(0).runs.at(0).text, "HO");
+
+    auto again = make(out.records);
+    ASSERT_TRUE(again);
+    auto &reopened = *again->document;
+    auto *text = cast<SPText>(reopened.getObjectByRepr(elements(reopened.getReprRoot(), "svg:text").at(0)));
+    ASSERT_TRUE(text);
+    reopened.ensureUpToDate();
+    EXPECT_TRUE(text->layout.convertToCurves().empty());
+    elements(text->getRepr(), "svg:textPath").at(0)->setAttribute("proof:path-end", "175");
+    reopened.ensureUpToDate();
+    EXPECT_FALSE(text->layout.inputTruncated());
+    EXPECT_FALSE(text->layout.convertToCurves().empty());
+}
+
+TEST_F(AiNativeImportTest, PathBracketsPreserveLongReverseOffset)
+{
+    // A five-decimal parameter would move both letters 0.02 pt along this line.
+    auto doc = svg_document("<defs><path id='p' d='M3010 80 H10'/></defs>"
+                            "<text id='t' font-family='Arial' font-size='12'>"
+                            "<textPath href='#p' startOffset='1500.02'>HO</textPath></text>",
+                            "width='3200pt' height='160pt' viewBox='0 0 3200 160'");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const out = AN::write_records(doc.get());
+    ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+    auto const read = AN::read_text_document(out.records, {});
+    ASSERT_EQ(read->stories.size(), 1u) << read->error;
+    ASSERT_TRUE(read->stories[0]) << read->errors[0];
+    auto const &story = *read->stories[0];
+    ASSERT_TRUE(story.path);
+    EXPECT_NEAR(story.path->start, 1500.02, .001);
+    EXPECT_NEAR(story.path->end, 3000, .001);
+    auto again = make(out.records);
+    ASSERT_TRUE(again);
+    expect_drawn_alike(doc.get(), doc->getObjectById("t")->getRepr(), again->document.get(),
+                       elements(again->document->getReprRoot(), "svg:text").at(0), .01);
+}
+
+TEST_F(AiNativeImportTest, PathBracketsRefuseCollapsedRecord)
+{
+    // A very long line can still collapse both brackets at nine places.
+    auto doc = svg_document("<defs><path id='p' d='M3010 80 H10'/></defs>"
+                            "<text id='t' font-family='Arial' font-size='12'><textPath href='#p' startOffset='1500' "
+                            "proof:path-start='1500' proof:path-end='1500.000002'>HO</textPath></text>",
+                            "width='3200pt' height='160pt' viewBox='0 0 3200 160'");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const out = AN::write_records(doc.get());
+    ASSERT_FALSE(out.refused.empty());
+    EXPECT_NE(out.refused.front().find("brackets"), std::string::npos) << out.refused.front();
+}
+
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)
 {
     auto const font = available_text_font();
