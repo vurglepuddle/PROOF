@@ -360,6 +360,13 @@ bounds and cursor follow those wrapped intervals too. Unsupported shifts,
 decorations, character placement and multi-path forms refuse by name.
 With character scale, the supported path is a single straight horizontal
 segment in the story's own coordinates. Its brackets move with the line.
+The handles of a cubic can be anywhere in order along the segment, in
+either direction. PROOF evaluates the bracket parameters on that cubic
+before deriving the distances. For example, on a line with control
+coordinates 0, 40, 160 and 200 pt, the quarter and three-quarter parameters
+are at 42.5 and 157.5 pt. Saving checks the original SVG handles after
+the path transform, before simplification can hide a bend or a reversal.
+A straight quadratic qualifies when its handle lies on the segment.
 For other paths the reader uses the PDF page and the writer refuses a
 live stretched story.
 

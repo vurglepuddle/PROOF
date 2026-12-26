@@ -26,9 +26,14 @@ bool horizontal_baseline(Geom::Path const &path)
 {
     if (path.closed() || path.size() != 1 || path.initialPoint().y() != path.finalPoint().y()) return false;
     auto const &segment = path[0];
-    if (auto c = dynamic_cast<Geom::CubicBezier const *>(&segment)) {
-        // Illustrator stores a straight segment with these two handles.
-        return (*c)[1] == (*c)[0] && (*c)[2] == (*c)[3];
+    if (auto const *c = dynamic_cast<Geom::CubicBezier const *>(&segment)) {
+        // Ordered horizontal handles keep a constant tangent direction, including
+        // Illustrator's usual handles at the endpoints. Keep the cubic itself:
+        // its parameter, and hence a bracket's distance, depends on both handles.
+        if ((*c)[1].y() != (*c)[0].y() || (*c)[2].y() != (*c)[0].y()) return false;
+        auto const x0 = (*c)[0].x(), x1 = (*c)[1].x(), x2 = (*c)[2].x(), x3 = (*c)[3].x();
+        return x0 < x3 ? x0 <= x1 && x1 <= x2 && x2 <= x3
+                       : x0 > x3 && x0 >= x1 && x1 >= x2 && x2 >= x3;
     }
     return segment.isLineSegment();
 }

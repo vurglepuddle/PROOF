@@ -376,6 +376,18 @@ std::string ruler(Text::LeftTabStops const &tabs, double scale)
     return out;
 }
 
+/// SVG can also supply a straight quadratic. Its one handle must lie on the
+/// segment itself, or the curve turns back before reaching an endpoint.
+bool horizontal_svg_baseline(Geom::Path const &path)
+{
+    if (path.closed() || path.size() != 1) return false;
+    if (auto const *q = dynamic_cast<Geom::QuadraticBezier const *>(&path[0])) {
+        auto const a = path.initialPoint(), b = path.finalPoint();
+        return a.y() == b.y() && Geom::Rect(a, b).contains((*q)[1]);
+    }
+    return horizontal_baseline(path);
+}
+
 /// A path as Illustrator's frames have one: each segment a cubic, a line's handles at its ends.
 /// Path type's brackets are places on these by each segment's own time, which for such a line
 /// isn't its share of the length.
@@ -514,6 +526,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     // out, with the path's own transform and turned round for the other side (side="right").
     SPTextPath const *on_path = nullptr;
     std::optional<Geom::Path> path;
+    bool horizontal_source = false;
     for (auto const &child : text->children) {
         auto const *tp = cast<SPTextPath>(&child);
         if (!tp) continue;
@@ -526,7 +539,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (!shape || !shape->curve()) {
             why.insert("type on a path that isn't there");
         } else {
-            auto pv = pathv_to_linear_and_cubic_beziers(*shape->curve() * shape->transform, QUARTER_ARCS);
+            // Conversion can straighten a shallow bend or discard collinear
+            // handles that turn back. Check the original in text layout space.
+            auto const source = *shape->curve() * shape->transform;
+            horizontal_source = source.size() == 1 && horizontal_svg_baseline(source.front());
+            auto pv = pathv_to_linear_and_cubic_beziers(source, QUARTER_ARCS);
             if (on_path->side == SP_TEXT_PATH_SIDE_RIGHT) pv.reverse();
             if (pv.size() != 1 || pv[0].empty() || pv[0].length() < 0.01) {
                 why.insert("type on a path of several pieces, or none");
@@ -598,7 +615,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     };
     auto axis = [&](unsigned i) { return parameter(matrix[i]); };
     std::optional<Geom::Path> outline;
-    if (path && stretched && (skewed || !horizontal_baseline(*path))) {
+    if (path && stretched && (skewed || !horizontal_source || !horizontal_baseline(*path))) {
         why.insert("type on a path stretched or skewed (only a straight horizontal baseline can take character scale)");
         return finish();
     }

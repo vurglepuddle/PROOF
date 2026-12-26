@@ -1894,11 +1894,12 @@ TEST_F(AiNativeImportTest, ParagraphTabsKeepLetterSpaceKerningAndConsecutiveStop
 // line. The path's parameter bounds must be converted before any straightening.
 std::string path_text_document(std::string const &characters = "(ABCD\\r)", int units = 5,
                                std::string const &font = "ArialMT", std::string const &style = {},
-                               std::string const &options = {}, std::string const &bounds = "0 0.99")
+                               std::string const &options = {}, std::string const &bounds = "0 0.99",
+                               std::string const &points = "8191.5 8191.5 8191.5 8191.5 8391.5 8191.5 8391.5 8191.5")
 {
     auto data = text_document(characters, units, font, style, "/0 2 /6 [" + bounds + "] " + options);
     auto at = data.find("/2 << /0 2");
-    data.insert(at, "/1 << /0 [8191.5 8191.5 8191.5 8191.5 8391.5 8191.5 8391.5 8191.5] >> ");
+    data.insert(at, "/1 << /0 [" + points + "] >> ");
     at = data.find("/99 /F /0 << /0 [8191.5 8191.5] >>");
     data.replace(at, std::string("/99 /F /0 << /0 [8191.5 8191.5] >>").size(),
                  "/99 /F /1 [0 0 200 0] /5 2 /10 0");
@@ -1926,6 +1927,25 @@ TEST_F(AiNativeImportTest, PathTypeUsesCubicParametersAndKeepsFullGeometry)
         auto invalid = read(bounds);
         ASSERT_EQ(invalid->stories.size(), 1u);
         EXPECT_FALSE(invalid->stories[0]) << bounds;
+    }
+}
+
+TEST_F(AiNativeImportTest, ScaledPathTypeRequiresOneMonotoneHorizontalSegment)
+{
+    for (auto const *points : {
+        "0 0 40 0.000001 160 0 200 0", // even a shallow bend changes the tangent
+        "0 0 40 0 160 -30 200 0",
+        "0 0 300 0 -100 0 200 0",      // collinear, but doubles back
+        "200 0 180 0 -10 0 0 0",       // overshoots a reversed endpoint
+        "0 0 40 0 160 0 0 0",          // closed
+        "0 0 40 0 60 0 100 0 100 0 140 0 160 0 200 0"
+    }) {
+        SCOPED_TRACE(points);
+        auto const data = path_text_document("(HO\\r)", 3, "ArialMT", "/6 0.99412", {}, "0 0.75", points);
+        auto const read = AN::read_text_document(text_setup(data), Geom::Point(100, 50));
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        EXPECT_FALSE(read->stories[0]);
+        EXPECT_NE(read->errors[0].find("straight horizontal baseline"), std::string::npos) << read->errors[0];
     }
 }
 
@@ -9919,6 +9939,104 @@ TEST_F(AiNativeImportTest, SkewedStretchedTypeKeepsItsNameOrderAndPagePenAsPaths
             ASSERT_TRUE(again.refused.empty()) << again.refused.front();
         }
     }
+}
+
+TEST_F(AiNativeImportTest, ScaledStraightCubicKeepsBracketDistancesAndPen)
+{
+    auto const font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    for (bool reverse : {false, true}) {
+        SCOPED_TRACE(reverse);
+        std::string const style = std::string(reverse ? "/7 2" : "/6 2") +
+                                  " /57 true /63 2 /54 << /0 << /0 0 /1 [1 0] >> >>";
+        auto const source = [&](std::string const &brackets, std::string const &points) {
+            auto const data = path_text_document("(HO\\r)", 3, font, style, {}, brackets, points);
+            return records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"), text_setup(data));
+        };
+        // B(t) with x offsets [0,40,160,200] travels 42.5 pt by t=.25 and 157.5 by t=.75.
+        auto const input = source("0.25 0.75", reverse ? "8391.5 8191.5 8351.5 8191.5 8231.5 8191.5 8191.5 8191.5"
+                                                     : "8191.5 8191.5 8231.5 8191.5 8351.5 8191.5 8391.5 8191.5");
+        auto original = make(input);
+        ASSERT_TRUE(original);
+        // Same distances on the usual endpoint-handle line, where x(t) = 200 (3t² - 2t³).
+        auto line = make(source("0.297214799985375 0.702785200014625",
+                                reverse ? "8391.5 8191.5 8391.5 8191.5 8191.5 8191.5 8191.5 8191.5"
+                                        : "8191.5 8191.5 8191.5 8191.5 8391.5 8191.5 8391.5 8191.5"));
+        ASSERT_TRUE(line);
+        auto const text = elements(original->document->getReprRoot(), "svg:text").at(0);
+        expect_drawn_alike(original->document.get(), text, line->document.get(),
+                           elements(line->document->getReprRoot(), "svg:text").at(0), .01);
+        auto const written = AN::write_records(original->document.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        for (auto const *raw : {&input, &written.records}) {
+            auto const read = AN::read_text_document(*raw, Geom::Point(100, 50));
+            ASSERT_EQ(read->stories.size(), 1u) << read->error;
+            ASSERT_TRUE(read->stories.at(0)) << read->errors[0];
+            auto const &story = *read->stories[0];
+            ASSERT_TRUE(story.path);
+            auto const &path = *story.path;
+            auto const scale = story.to_art.expansionX();
+            EXPECT_NEAR(path.start * scale, 42.5, .001);
+            EXPECT_NEAR(path.end * scale, 157.5, .001);
+            EXPECT_NEAR(path.outline.front().length() * scale, 200, .001);
+            EXPECT_EQ(path.outline.front().initialPoint().x() > path.outline.front().finalPoint().x(), reverse);
+            auto const &run = story.lines.at(0).runs.at(0);
+            EXPECT_EQ(run.text, "HO");
+            EXPECT_NEAR(run.style.stroke_width, 2, .0001);
+            EXPECT_NEAR(run.style.horizontal_scale / run.style.vertical_scale, reverse ? .5 : 2, .0001);
+        }
+        auto again = make(written.records);
+        ASSERT_TRUE(again);
+        expect_drawn_alike(original->document.get(), text, again->document.get(),
+                           elements(again->document->getReprRoot(), "svg:text").at(0), .01);
+    }
+}
+
+TEST_F(AiNativeImportTest, StretchedPathWriterRejectsFoldedOrBentControls)
+{
+    // Keep both letters before the fold. Comparing only the visible glyphs cannot
+    // catch a loss of the editable path beyond them.
+    auto const write = [](std::string const &d, std::string const &transform = "", bool stretch = true) {
+        auto doc = svg_document("<defs><path id='p' d='" + d + "' " + transform + "/></defs>"
+                                "<text id='t' font-family='Arial' font-size='12' " +
+                                (stretch ? "transform='scale(2 1)'" : "") + ">"
+                                "<textPath href='#p' startOffset='10'>HO</textPath></text>",
+                                "width='600pt' height='160pt' viewBox='0 0 600 160'");
+        doc->ensureUpToDate();
+        return AN::write_records(doc.get());
+    };
+    for (auto const *d : {
+        "M10 80 C310 80 -90 80 210 80",      // doubles back
+        "M10 80 C170 80 50 80 210 80",       // crossed handles
+        "M210 80 C170 80 -10 80 10 80",      // overshoots in reverse
+        "M10 80 Q310 80 210 80",
+        "M10 80 C50 80.00000001 170 80 210 80",
+        "M10 80 Q110 79.99999999 210 80"
+    }) {
+        SCOPED_TRACE(d);
+        auto const out = write(d);
+        EXPECT_TRUE(out.records.empty());
+        EXPECT_TRUE(std::any_of(out.refused.begin(), out.refused.end(), [](auto const &reason) {
+            return reason.find("straight horizontal baseline") != std::string::npos;
+        }));
+    }
+    auto const check_straight = [&](std::string const &d, std::string const &transform = "") {
+        SCOPED_TRACE(d);
+        auto const out = write(d, transform);
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const read = AN::read_text_document(out.records, {});
+        ASSERT_TRUE(read->stories.at(0)) << read->errors[0];
+        auto const &story = *read->stories[0];
+        ASSERT_TRUE(story.path);
+        EXPECT_NEAR(story.path->start * story.to_art.expansionX(), 20, .001);
+        EXPECT_NEAR(story.path->end * story.to_art.expansionX(), 400, .001);
+    };
+    for (auto const *d : {"M10 80 H210", "M210 80 H10", "M10 80 C50 80 170 80 210 80",
+                          "M210 80 Q90 80 10 80", "M10 80 Q90 80 210 80"}) check_straight(d);
+    check_straight("M80 -10 C80 -50 80 -170 80 -210", "transform='matrix(0 1 -1 0 0 0)'");
+    auto const unscaled = write("M10 80 C50 60 170 60 210 80", "", false);
+    ASSERT_TRUE(unscaled.refused.empty()) << unscaled.refused.front();
+    EXPECT_FALSE(unscaled.records.empty());
 }
 
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)
