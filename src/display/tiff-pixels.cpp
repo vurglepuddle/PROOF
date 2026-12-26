@@ -4,6 +4,7 @@
  */
 
 #include "tiff-pixels.h"
+#include "gray-profile-tiff.h"
 
 #include <algorithm>
 #include <cmath>
@@ -295,8 +296,8 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
     return out;
 }
 
-std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
-                                        std::string_view alpha)
+static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
+                                                  std::string_view alpha, std::string_view profile)
 {
     std::uint64_t const pixels = std::uint64_t(w) * h;
     if ((channels != 1 && channels != 4) || colour.size() < pixels * channels) return {};
@@ -334,9 +335,13 @@ std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::s
                             {279, LONG, 1, std::uint32_t(z.size())}, {284, SHORT, 1, 1}};
     if (cmyk) e.push_back({332, SHORT, 1, 1});                            // InkSet: CMYK
     if (with_alpha) e.push_back({338, SHORT, 1, 2});                      // unassociated alpha
+    if (!profile.empty()) e.push_back({TIFFTAG_ICCPROFILE, TIFF_UNDEFINED, std::uint32_t(profile.size()), 0});
     std::uint32_t const ifd = 8;
     std::uint32_t const bits = ifd + 2 + 12 * std::uint32_t(e.size()) + 4;
-    std::uint32_t const strip = bits + (spp > 2 ? 2 * spp : 0);
+    std::uint32_t const after_bits = bits + (spp > 2 ? 2 * spp : 0);
+    if (!profile.empty()) e.back().value = after_bits;
+    std::uint32_t const strip = after_bits + std::uint32_t(profile.size());
+    if (z.size() > std::numeric_limits<std::uint32_t>::max() - strip) return {};
     // Up to two shorts fit in the entry itself (TIFF 6.0, section 2).
     e[2].value = spp > 2 ? bits : spp == 1 ? 8u : 8u | (8u << 16);
     e[5].value = strip;
@@ -365,8 +370,29 @@ std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::s
     }
     put32(0);
     if (spp > 2) for (int i = 0; i < spp; ++i) put16(8);
+    out += profile;
     out += z;
     return out;
+}
+
+std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
+                                        std::string_view alpha)
+{
+    return encode_samples(w, h, colour, channels, alpha, {});
+}
+
+std::optional<std::string> gray_profile_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour,
+                                             std::string_view alpha, std::string_view profile)
+{
+    // A PDF stream can be longer than the ICC profile declared in its header.
+    // Never pass through trailing data, an incomplete profile or a different model.
+    if (profile.size() >= 132 && profile.size() <= MAX_GRAY_PROFILE_BYTES && profile.size() % 4 == 0 &&
+        profile.substr(16, 4) == "GRAY" && profile.substr(36, 4) == "acsp") {
+        std::uint32_t length = 0;
+        for (unsigned char byte : profile.substr(0, 4)) length = (length << 8) | byte;
+        if (length == profile.size()) return encode_samples(w, h, colour, 1, alpha, profile);
+    }
+    return samples_tiff(w, h, colour, 1, alpha);
 }
 
 } // namespace Inkscape
