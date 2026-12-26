@@ -335,6 +335,8 @@ For linked and embedded 16-bit PNGs, the print PDF and the PDF page in
 an Illustrator save keep the full gray or RGB samples and the picture’s
 profile. Straight alpha stays in a separate 16-bit mask. A transparency
 key must match every bit of the pixel to make it transparent.
+Gray PNGs at 1, 2 or 4 bits expand across the full range from black to
+white. The same mask rule applies to those grays and to 8-bit gray or RGB.
 `pdf-png-depth-smoke.py` compares the colour and mask bytes with the input
 and checks 8-bit images and a tagged palette alongside them.
 

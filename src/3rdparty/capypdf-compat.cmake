@@ -543,6 +543,25 @@ void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view pr
 }
 }]==])
 
+# PACKING unpacks 1/2/4-bit grey to 0..1/3/15 instead of 0..255. Select
+# EXPAND only for direct grey or RGB up to 8 bits, where it also resolves
+# tRNS to straight alpha. Expanding every PNG would lose the palette indices
+# and change the 16-bit colour keys. Both input paths start at byte zero of
+# a file or a temporary file. libpng still reads and validates the entire PNG.
+proof_capypdf_overlay(imagefileops.cpp
+    [==[    png_init_io(pclose.p, f);
+    png_read_png(pclose.p, pclose.i, PNG_TRANSFORM_PACKING, nullptr);]==]
+    [==[    unsigned char prefix[26];
+    if(fread(prefix, 1, sizeof prefix, f) != sizeof prefix || fseek(f, 0, SEEK_SET) != 0 ||
+       png_sig_cmp(prefix, 0, 8) || png_get_uint_32(prefix + 8) != 13 || std::memcmp(prefix + 12, "IHDR", 4))
+        RETERR(UnsupportedFormat);
+    const auto bits = prefix[24];
+    const auto type = prefix[25];
+    const bool expand = (type == PNG_COLOR_TYPE_GRAY && (bits == 1 || bits == 2 || bits == 4 || bits == 8)) ||
+                        (type == PNG_COLOR_TYPE_RGB && bits == 8);
+    png_init_io(pclose.p, f);
+    png_read_png(pclose.p, pclose.i, expand ? PNG_TRANSFORM_EXPAND : PNG_TRANSFORM_PACKING, nullptr);]==])
+
 # The ordinary PNG loaders take one byte per component, which would consume
 # only half of a 16-bit row. libpng leaves these words in PDF byte order.
 # Keep the existing ICC bytes and separate straight alpha without resampling.
