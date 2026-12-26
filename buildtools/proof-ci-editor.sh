@@ -138,7 +138,7 @@ if [[ $scope == plates ]]; then
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
-           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,boundaries})
+           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -179,6 +179,11 @@ if [[ $scope == plates ]]; then
     for name in area latex native; do
         grep -Fxq "PASS $name has no bar" "$run/bars.log"
     done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-page-information-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/page-info")" | tr -d '\r' | tee "$run/page-info.log"
+    [[ $(grep -c '^PASS ' "$run/page-info.log") == 4 ]]
     exit 0
 fi
 cd "$build"
@@ -240,6 +245,8 @@ case "$scope" in
             PdfExportSettingsTest.ColourBarIsOffByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.ColourBarIsOffInPresetsFromBeforeTheOption \
             PdfExportSettingsTest.ColourBarStaysWithItsExportRow \
+            PdfExportSettingsTest.PageInformationStaysWithItsPresetAndExportRow \
+            PdfExportSettingsTest.ContentCompressionDefaultsOnForOlderPresetsAndRows \
             PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
             PdfExportSettingsTest.PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17 \
@@ -331,6 +338,7 @@ case "$scope" in
         run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
