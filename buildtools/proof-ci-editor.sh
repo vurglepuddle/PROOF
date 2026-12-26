@@ -219,6 +219,7 @@ case "$scope" in
             PdfExportSettingsTest.AcceptanceAppliesAllOptionsWithoutMigration \
             PdfExportSettingsTest.IncludeDocumentBleedByDefaultAndWarnAtTrim \
             PdfExportSettingsTest.TrimMarksAreOffByDefaultAndKeptOnceAccepted \
+            PdfExportSettingsTest.TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff \
             PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
@@ -244,6 +245,8 @@ case "$scope" in
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
             PreflightReportTest.RechecksLeaveDrawingAndPagesAlone \
+            PreflightReportTest.DocumentInksAreGroupedWithoutCountingUnusedPlates \
+            PreflightReportTest.InvalidAndRecolouredStopsDoNotMakeAnExtraPlate \
             PreflightReportTest.PageIntersectionsAndClips \
             PreflightReportTest.InnerViewportHidesOverhangs \
             PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
@@ -264,14 +267,14 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages links limits invalid)
+        groups=(scale paint pages links limits invalid inks)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"
         for name in "${groups[@]}"; do
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
-        run_pdf_check page-bleed 10 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 12 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
