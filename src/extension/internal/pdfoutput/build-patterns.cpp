@@ -402,14 +402,48 @@ static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUni
     return m.inverse().isIdentity() && !m.isIdentity() ? Geom::identity() : m;
 }
 
+static bool geometric_clip(SPClipPath::Part const &clip)
+{
+    auto const bounds = clip.path.boundsFast();
+    return !clip.text && bounds && !bounds->hasZeroArea(0) && std::isfinite(bounds->area());
+}
+
+// A clipped shape saved as native artwork reopens with its opacity on
+// the clipping group. Its one opaque child paints into an empty backdrop
+// just as before. The group's clip and opacity still apply to the result
+// once. Don't infer this equivalence for a group with any other children.
+static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
+{
+    auto const style = group.style;
+    auto const clip = group.getClipObject();
+    if (!style || !clip || group.isLayer() || group.cloned ||
+        group.firstChild() != &shape || group.lastChild() != &shape ||
+        shape.style->opacity.as_double() != 1 || shape.getClipObject() ||
+        !(style->opacity.as_double() > 0 && style->opacity.as_double() < 1) ||
+        style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL || style->isolation.value == SP_CSS_ISOLATION_ISOLATE ||
+        group.getMaskObject() || group.isFiltered() || group.getAttribute("proof:knockout") ||
+        group.getAttribute("proof:knockout-shape") || group.getAttribute("proof:overprint") ||
+        group.getAttribute("proof:overprint-fill") || group.getAttribute("proof:overprint-stroke")) {
+        return false;
+    }
+    // The native clip is a single path in user space. As on a directly
+    // clipped shape, verify the resolved geometry before registering ink.
+    auto const path = cast<SPShape>(clip->firstChild());
+    if (!path || path != clip->lastChild() || clip->clippath_units() || clip->getClipObject() ||
+        path->getClipObject() || path->getMaskObject() || path->isFiltered()) return false;
+    auto const parts = clip->getParts({});
+    return parts.size() == 1 && geometric_clip(parts.front());
+}
+
 /**
  * A Classic fill with opaque stops and one spot beside RGB. Illustrator paints the
  * Separation first, then a DeviceRGB shading over it with overprint enabled.
  * In the shape's isolated Form the first pass knocks out the backdrop. The
  * second can therefore also use Multiply to show the same two ramps in
  * readers that ignore overprint, without multiplying against artwork below.
- * The object's own opacity applies once to that Form. Allow it on a
- * fill alone. Keep other shapes on the ordinary gradient path with its warnings.
+ * The object's own opacity applies once to that Form after the geometric
+ * clip, both opaque shadings and any opaque outline. Partial paint or stop
+ * opacity would need separate compositing and stays on the ordinary path.
  */
 bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPath::Part> const &clips)
 {
@@ -423,7 +457,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
         !style.fill.isPaintserver() || style.fill_opacity.as_double() != 1 ||
-        !(opacity > 0 && opacity <= 1) || (opacity != 1 && (outline || !clips.empty())) ||
+        !(opacity > 0 && opacity <= 1) ||
         style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
         shape.cloned || shape.hasMarkers() || shape.getMaskObject() || shape.isFiltered() ||
         shape.getAttribute("proof:overprint") || shape.getAttribute("proof:overprint-fill") ||
@@ -455,7 +489,8 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     auto parent = shape.parent;
     while (parent && !is<SPRoot>(parent)) {
         auto group = cast<SPGroup>(parent);
-        if (!group || group->tag() != tag_of<SPGroup> || is_isolated(group)) return false;
+        if (!group || group->tag() != tag_of<SPGroup> ||
+            (is_isolated(group) && !single_clipped_shape(*group, shape))) return false;
         parent = parent->parent;
     }
     if (!parent || parent->parent || is_isolated(cast<SPRoot>(parent))) return false;
@@ -474,10 +509,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     // Check the entire intersection before registering an ink or changing
     // the graphics state. Leave live text and degenerate clips to the
     // ordinary writer, even if the other parts are simple paths.
-    for (auto const &clip : clips) {
-        auto const bounds = clip.path.boundsFast();
-        if (clip.text || !bounds || bounds->hasZeroArea(0) || !std::isfinite(bounds->area())) return false;
-    }
+    if (!std::ranges::all_of(clips, geometric_clip)) return false;
     auto const cm = gradient_to_object(gradient, gradient->getUnits(), *box);
     // One transform for both paints, including when it makes a circle elliptical.
     // Use the actual point focus only where the ordinary radial PDF writer

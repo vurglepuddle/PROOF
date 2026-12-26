@@ -304,13 +304,19 @@ PROOF also uses Multiply for the second pass so a viewer that ignores
 overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
-A shape with this fill alone can have partial object opacity. It must
-have opaque stops, full fill opacity and no stroke or clip. The PDF
-applies the object's opacity once to the completed pair of shadings.
-This lets the underlying artwork show through both the process and
-spot plates. `ink-gradients-smoke.py --only '^rgb-document-opacity-'`
-checks a linear gradient, a radial gradient in a stretched ellipse
-and the warnings for unsupported combinations.
+The shape can have partial object opacity, including with a geometric
+clip and a solid RGB outline. The stops, fill and outline must each be
+opaque. The PDF applies the object's opacity once to the clipped result,
+including both shadings and the outline. The underlying artwork shows
+through on process and spot plates.
+
+On reopening a native Illustrator copy, a single path can carry the
+fill and outline inside a clipping group that carries the opacity.
+PROOF accepts this arrangement for a single geometric clip in user space
+and one opaque child. Multiple children, blends and masks still take the
+ordinary output path. `ink-gradients-smoke.py --only '^rgb-document-opacity-'`
+checks both kinds of gradient, clips and outlines in combination, and the
+warnings for unsupported combinations.
 
 Extend the end colours and use ordinary paths or shapes in plain groups
 or layers. The fill can have a solid, opaque RGB outline painted after

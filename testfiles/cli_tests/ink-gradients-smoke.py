@@ -137,6 +137,14 @@ OPACITY_CASES = {
     'rgb-document-opacity-radial': ([(0, '#996633'), (1, (LEAF, .65))],
                                     dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                          aspect=.25, backdrop=.25, opacity=.5)),
+    'rgb-document-opacity-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                     dict(mode='RGB', paired=True, opacity=.5, outline='#46bfe4')),
+    'rgb-document-opacity-clip': ([(0, (RED, 1)), (1, '#3366cc')],
+                                  dict(mode='RGB', paired=True, opacity=.5, clip=(60, 180))),
+    'rgb-document-opacity-clip-outline': ([(0, '#996633'), (1, (LEAF, .65))],
+                                          dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                               aspect=.25, backdrop=.25, opacity=.5,
+                                               clip=(60, 180), outline='#f5b756')),
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
 }
 
@@ -178,6 +186,11 @@ def svg(stops, options):
                          f'proof:ink-tint="{tint}"><stop offset="0" style="stop-color:{shown(ink, tint)}"/></linearGradient>')
             squares += f'<rect x="{X0 + i * LENGTH / SAMPLES}" y="100" width="{LENGTH / SAMPLES}" height="20" fill="url(#s{i})"/>'
     alpha = f' opacity="{options["opacity"]}"' if 'opacity' in options else ''
+    clip = ''
+    if limits := options.get('clip'):
+        left, right = limits
+        gradient += f'<clipPath id="cut"><rect x="{left}" y="20" width="{right - left}" height="70"/></clipPath>'
+        clip = ' clip-path="url(#cut)"'
     if options.get('stroke'):
         art = f'<path d="M {X0} 60 h {LENGTH}" fill="none" stroke="url(#g)" stroke-width="40"/>'
     elif outline := options.get('outline'):
@@ -188,12 +201,12 @@ def svg(stops, options):
         # Use the CSS name only on the stroke. Keep the reference patch
         # and the expected native stroke channels independent of the name.
         stroke = options.get('outline_css', outline)
-        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"/>'
-               f'<rect y="100" width="12" height="20" fill="{outline}"/>')
+        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{clip}/>'
+               f'<rect y="100" width="12" height="20" fill="{outline}"{alpha}/>')
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     else:
-        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}/>'
+        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}{clip}/>'
     if options.get('paired'):
         # A process-only reference from exactly the same RGB colour to white.
         # Keep it on the same page so the RIP uses identical colour management.
@@ -262,17 +275,38 @@ def boundaries():
 
 def opacity_limits():
     cases = {
-        'object-stroke': ('opacity=".5" stroke="#3366cc"', 1, 1),
+        'stroke-fade': ('opacity=".5" stroke="#3366cc" stroke-opacity=".6"', 1, 1),
+        'stroke-dash': ('opacity=".5" stroke="#3366cc" stroke-dasharray="2 1"', 1, 1),
+        'clip-fade': ('opacity=".5" clip-path="url(#cut)" fill-opacity=".5"', 1, 1),
+        'clip-type': ('opacity=".5" clip-path="url(#type)"', 1, 1),
         'fill-only': ('fill-opacity=".5"', 1, 1),
         'object-fill': ('opacity=".5" fill-opacity=".5"', 1, 1),
         'object-fade': ('opacity=".5"', 1, .4),
         'uniform-stops': ('', .5, .5),
     }
-    defs = art = ''
+    # Only a single opaque child in an otherwise plain clipping group
+    # matches the native save/reopen of a clipped translucent object.
+    groups = {
+        'hidden-sibling': ('cut', '', '', '<path d="M2 2h8v8H2Z" display="none"/>'),
+        'overlapping': ('cut', '', '', '<path d="M2 2h8v8H2Z"/>'),
+        'box-relative': ('box', '', '', ''),
+        'two-opacities': ('cut', '', 'opacity=".5"', ''),
+        'blended': ('cut', 'style="mix-blend-mode:multiply"', '', ''),
+        'group-type': ('type', '', '', ''),
+    }
+    defs = ('<clipPath id="cut"><rect width="10" height="14"/></clipPath>'
+            '<clipPath id="box" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>'
+            '<clipPath id="type"><text x="1" y="11" font-size="12" font-family="sans-serif">T</text></clipPath>')
+    art = ''
+    cases.update({name: (attrs, 1, 1) for name, (_, _, attrs, _) in groups.items()})
     for i, (name, (attrs, first, last)) in enumerate(cases.items()):
         ink = stop(0, (RED, 1), opacity=first).replace(RED, 'Edge ' + name)
         defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc", opacity=last)}</linearGradient>'
-        art += f'<rect x="{i * 20 + 2}" y="2" width="14" height="14" fill="url(#g{i})" {attrs}/>'
+        item = f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/>'
+        if name in groups:
+            clip, effects, _, sibling = groups[name]
+            item = f'<g opacity=".5" clip-path="url(#{clip})" {effects}>{item}{sibling}</g>'
+        art += f'<g transform="translate({i * 20 + 2} 2)">{item}</g>'
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
@@ -434,6 +468,9 @@ def main():
         rows = (-8, 0, 8) if radial_pair else (0,)
         samples = [(i, dy) for dy in rows for i in range(SAMPLES)]
 
+        def inside(i):
+            return 'clip' not in options or options['clip'][0] < position(i) < options['clip'][1]
+
         def place(i, dy):
             """Where along the stops that sample is, or None too near where they start again."""
             x, y = position(i) - X0, dy / options.get('aspect', 1)
@@ -462,9 +499,9 @@ def main():
             def pixel(x, y):
                 p = im.getpixel((round(x * scale), round(y * scale)))
                 return p if isinstance(p, tuple) else (p,)
-            solid = pixel(6, 110)
+            solid, backdrop = pixel(6, 110), pixel(6, 60)
             far = max(abs(a - b) for i in range(SAMPLES) for y in (38, 42, 78, 82)
-                      for a, b in zip(solid, pixel(position(i), y)))
+                      for a, b in zip(solid if inside(i) else backdrop, pixel(position(i), y)))
             expect(far <= 2, label, 'outline unlike the solid patch by', far)
 
         def plates(pdf, label, near=2):
@@ -497,14 +534,22 @@ def main():
                     found = amounts(60)
                     if options.get('paired'):
                         reference = amounts(110)
+                        # The control ramp isn't clipped. Outside the vertical
+                        # cuts both inks and the outline must leave the bare
+                        # backdrop, also when it is partially transparent.
+                        backdrop = 255 - im.getpixel((6 * resolution, 60 * resolution))
+                        outside = [a for (i, _), a in zip(samples, found) if not inside(i)]
+                        if outside:
+                            expect(all(a == (backdrop if plate in PROCESS else 0) for a in outside),
+                                   label, plate, 'paint outside clip', min(outside), max(outside), backdrop)
                         if plate in PROCESS:
-                            far = max(abs(a - b) for a, b in zip(found, reference))
+                            far = max(abs(a - b) for (i, _), a, b in zip(samples, found, reference) if inside(i))
                             expect(far <= near, label, plate, 'unlike the process-only ramp by', far)
                             continue
                         expect(max(reference) == 0, label, 'spot ink on the process-only ramp', plate)
                 worst = (0, None)
                 for (i, dy), amount in zip(samples, found):
-                    if (t := place(i, dy)) is None or any(abs(t - s[0]) < 0.02 for s in stops if name == 'hard-edge'):
+                    if not inside(i) or (t := place(i, dy)) is None or any(abs(t - s[0]) < 0.02 for s in stops if name == 'hard-edge'):
                         continue
                     here = ramp(stops, t)
                     want = 255 * (here.get('All', 0) if 'All' in inks else here.get(plate, 0))
@@ -524,6 +569,10 @@ def main():
                 scale = im.width / 240
                 check_outline(im, scale, label)
                 row = [im.getpixel((round(position(i) * scale), round((60 + dy) * scale))) for i, dy in samples]
+                if 'clip' in options:
+                    backdrop = im.getpixel((round(6 * scale), round(60 * scale)))
+                    expect(all(p == backdrop for (i, _), p in zip(samples, row) if not inside(i)),
+                           label, 'paint outside clip')
                 if swatch_control(stops, options):
                     under = [im.getpixel((round(position(i) * scale), round(110 * scale))) for i in range(SAMPLES)]
                     far = max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(row, under))
@@ -600,6 +649,9 @@ def main():
             expect(b'PDF page' not in text, 'the .ai opened as its PDF page')
             if want and name != 'inside':
                 expect(kept(back) == want, 'stops from the .ai', kept(back), 'not', want)
+            if 'clip' in options:
+                expect(sum('clip-path' in n.attrib for n in ElementTree.parse(back).iter()) == 1,
+                       'native gradient lost its editable clip')
             if outline := options.get('outline'):
                 # A split path could print the right plates but lose the
                 # editable outline on the native gradient object.
@@ -610,7 +662,9 @@ def main():
                        'native gradient path lost its outline')
             alike(looks(back, 'reopened'), first, 'the .ai')
             last = home / 'last.pdf'
-            run('print-ai', args.inkscape, back, f'--export-filename={last}')
+            printed = run('print-ai', args.inkscape, back, f'--export-filename={last}')
+            if 'opacity' in options:
+                expect(b'lost their plates' not in printed, 'reopened native gradient lost its plate')
             if options.get('outline'):
                 expect(profiled_outline(back, last, options['outline']), 'native RGB stroke lost its channels or profile')
             if want:
