@@ -85,7 +85,10 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True)
     raw, profile, gray, deep = fixtures(out)
-    sources = {p: p.read_bytes() for p in out.iterdir()}
+    # Use the same six input paths for the snapshots and the later byte checks.
+    # On the Windows runner a key from iterdir() did not match the joined path.
+    names = ('rgb.png', 'jpeg.jpg', 'tagged.png', 'gray.png', 'alpha.png', 'deep.png')
+    sources = {out / name: (out / name).read_bytes() for name in names}
     link = (out / 'rgb.png').as_uri()
     embedded = 'data:image/png;base64,' + b64encode(sources[out / 'rgb.png']).decode('ascii')
 
