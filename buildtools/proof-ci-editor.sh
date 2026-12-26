@@ -14,7 +14,7 @@ if [[ ${MSYSTEM:-} != UCRT64 || ${MINGW_PREFIX:-} != /ucrt64 ]]; then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-if [[ $scope == plates ]]; then
+if [[ $scope == plates || $scope == pictures || $scope == preflight ]]; then
     # The runner supplies just the checked wheel. Verify the two readers
     # before paying for a cold editor build. Ignore user and project paths.
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB -c 'from PIL import Image; from pypdf import PdfReader; from pypdf.generic import ContentStream'
@@ -32,6 +32,11 @@ pkg-config --print-errors --exists 'gtk4 >= 4.14' 'gtkmm-4.0 >= 4.13.3' \
     'glibmm-2.68 >= 2.78.1' giomm-2.68 'harfbuzz-subset >= 13.0' poppler poppler-glib
 
 prefix=$(cygpath -am "$MINGW_PREFIX")
+if [[ $scope == pictures ]]; then
+    test -f "$prefix/bin/zstd.exe" || { echo "Missing zstd for picture records." >&2; exit 1; }
+elif [[ $scope == preflight ]]; then
+    test -f "$prefix/bin/pdftocairo.exe" || { echo "Missing pdftocairo for page checks." >&2; exit 1; }
+fi
 build=$PWD/build/proof-ci
 mkdir -p "$build/compat"
 out=$(cygpath -am "$build")
@@ -109,9 +114,10 @@ fi
 case "$scope" in
     inks)      targets=(test_sp-gradient test_spot-ink) ;;
     clones)    targets=(test_transform-stroke) ;;
-    pictures)  targets=(test_ai-native-import) ;;
+    pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
-    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}) ;;
+    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
+                        test_pdf-export-settings test_export-window) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -144,6 +150,21 @@ if [[ $scope == plates ]]; then
 fi
 cd "$build"
 
+run_pdf_check() {
+    local name=$1 expected=$2 folder
+    shift 2
+    folder=$(mktemp -d "$build/$name.XXXXXXXX")
+    # All fixtures and profiles are generated under this fresh directory.
+    # These checks write Illustrator copies using PROOF's own file writers.
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB "../../testfiles/cli_tests/pdf-$name-smoke.py" \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$folder/results")" "$@" | tr -d '\r' | tee "$folder/cases.log"
+    if [[ $(grep -c '^PASS ' "$folder/cases.log") != "$expected" ]]; then
+        echo "Expected $expected results from $name" >&2
+        exit 1
+    fi
+}
+
 run_suite() {
     local suite=$1 IFS=: filter run var
     shift
@@ -175,6 +196,12 @@ PY
 
 case "$scope" in
     preflight)
+        run_suite test_pdf-export-settings \
+            PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
+            PdfExportSettingsTest.AcceptanceAppliesAllOptionsWithoutMigration \
+            PdfExportSettingsTest.IncludeDocumentBleedByDefaultAndWarnAtTrim
+        run_suite test_export-window \
+            ExportWindow.SelectedPdfPageBleed
         run_suite test_preflight-bleed \
             PreflightBleedTest.OpenEdgesAfterRotationReflectionAndShear \
             PreflightBleedTest.BoundingBoxesAndGrazingAreInsufficient \
@@ -196,6 +223,7 @@ case "$scope" in
         run_suite test_preflight-report \
             PreflightReportTest.RechecksLeaveDrawingAndPagesAlone \
             PreflightReportTest.PageIntersectionsAndClips \
+            PreflightReportTest.InnerViewportHidesOverhangs \
             PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
@@ -221,6 +249,7 @@ case "$scope" in
         for name in "${groups[@]}"; do
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
+        run_pdf_check page-bleed 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
@@ -248,6 +277,7 @@ case "$scope" in
             TransformStrokeTest.SplitMarkerBounds \
             TransformStrokeTest.MarkerAttachedDuringSnapshot \
             TransformStrokeTest.PrintMarkerSiblingsWithoutNestedMarkers \
+            TransformStrokeTest.NestedViewportPickingAndUpdates \
             TransformStrokeTest.UnlinkKeepsInstanceContextPaint \
             TransformStrokeTest.UnlinkKeepsGradientWithNoneFallback \
             TransformStrokeTest.UnlinkLeavesInheritedPaintOpenToDependentUses \
@@ -265,5 +295,9 @@ case "$scope" in
             AiNativeImportTest.CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples \
             AiNativeImportTest.GrayCalibrationWarningsFollowOnlyWrittenPictures \
             AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits
+        run_pdf_check gray16 9 --illustrator-copies --interpolation-controls
+        run_pdf_check cmyk16 13 --interpolation-controls
+        run_pdf_check colour-key 2
+        run_pdf_check cmyk-mask 3
         ;;
 esac

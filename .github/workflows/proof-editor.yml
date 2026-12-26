@@ -68,7 +68,7 @@ jobs:
         shell: msys2 {0}
         run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{ghostscript,python-pillow}
       - name: Stage the pure Python PDF reader in the runner temporary directory
-        if: steps.select.outputs.scope == 'plates'
+        if: contains(fromJSON('["plates","pictures","preflight"]'), steps.select.outputs.scope)
         shell: pwsh
         run: |
           $reader = Join-Path $env:RUNNER_TEMP 'proof-pdf-reader'
@@ -76,7 +76,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "PROOF_PDF_READER=$reader" >> $env:GITHUB_ENV
       - name: Install the synthetic image fixture dependency
-        if: steps.select.outputs.scope == 'preflight'
+        if: steps.select.outputs.scope == 'preflight' || steps.select.outputs.scope == 'pictures'
         shell: msys2 {0}
         run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-python-pillow
       - name: Identify the compiler and library versions
