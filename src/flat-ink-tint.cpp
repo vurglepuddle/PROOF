@@ -75,10 +75,8 @@ SPGradient *new_swatch(SPDocument *doc, SPGradient *source, SpotInk::Ink const &
     if (ink.tint < 1) {
         char number[G_ASCII_DTOSTR_BUF_SIZE];
         node->setAttribute("proof:ink-tint", g_ascii_dtostr(number, sizeof number, ink.tint));
-        std::string percent = g_ascii_formatd(number, sizeof number, "%.4f", ink.tint * 100);
-        while (percent.back() == '0') percent.pop_back();
-        if (percent.back() == '.') percent.pop_back();
-        node->setAttribute("inkscape:label", ink.name + " " + percent + "%");
+        // ensure() labels a tint just below full strength as full ink.
+        node->setAttribute("inkscape:label", SpotInk::label_for(ink.name, ink.tint));
     }
 
     auto defs = doc->getDefs()->getRepr();

@@ -3,7 +3,7 @@
 #ifndef INKSCAPE_UI_WIDGET_INK_TINT_H
 #define INKSCAPE_UI_WIDGET_INK_TINT_H
 
-#include <cmath>
+#include <clocale>
 #include <cstring>
 #include <functional>
 #include <optional>
@@ -138,7 +138,7 @@ public:
         _value.signal_changed().connect([this] {
             if (_sync.pending()) return;
             auto scoped(_sync.block());
-            if (auto const percent = typed()) _slider.set_value(*percent);
+            if (auto const number = typed()) _slider.set_value(*number / 1e4);
             check();
         });
         signal_response().connect([this](int response) { answer(response); });
@@ -198,27 +198,49 @@ private:
     Gtk::Button *_cancel = nullptr;
     Gtk::Button *_apply = nullptr;
 
-    std::optional<double> typed() const
+    /// The number typed, in ten-thousandths of a percent. It is read digit by digit, because a double
+    /// would round 99.9999999999999999 to full-strength ink before that could be refused.
+    std::optional<unsigned> typed() const
     {
         auto const text = _value.get_text();
-        char *end = nullptr;
-        double const percent = g_strtod(text.c_str(), &end);
-        if (end == text.c_str() || text.raw().find_first_of("eExX") != std::string::npos) return {};
-        end += std::strspn(end, " ");
-        if (*end == '%') ++end;
-        end += std::strspn(end, " ");
-        if (*end || !(percent >= 0 && percent <= 100)) return {};
-        // Don't silently turn 99.99999% into full-strength ink.
-        if (percent != std::round(percent * 1e4) / 1e4) return {};
-        return std::abs(percent); // Not a negative zero.
+        auto at = text.c_str();
+        at += std::strspn(at, " \t\n\v\f\r");
+        bool const negative = *at == '-';
+        if (negative || *at == '+') ++at;
+
+        bool digits = false;
+        unsigned number = 0;
+        for (; g_ascii_isdigit(*at); ++at) {
+            digits = true;
+            number = number * 10 + (*at - '0');
+            if (number > 100) return {};
+        }
+        number *= 10000;
+        auto const point = *at == '.' ? "." : std::localeconv()->decimal_point;
+        if (g_str_has_prefix(at, point)) {
+            at += std::strlen(point);
+            for (unsigned place = 1000; g_ascii_isdigit(*at); ++at, place /= 10) {
+                digits = true;
+                if (!place && *at != '0') return {}; // Only zeros may follow the fourth decimal.
+                number += (*at - '0') * place;
+            }
+        }
+        // Zero may have a minus sign.
+        if (!digits || number > 100 * 10000 || (negative && number)) return {};
+
+        at += std::strspn(at, " ");
+        if (*at == '%') ++at;
+        at += std::strspn(at, " ");
+        if (*at) return {};
+        return number;
     }
 
     std::optional<double> tint() const
     {
         if (_value.get_text().raw() == _text) return _ink.tint;
-        auto const percent = typed();
-        if (!percent) return {};
-        return std::round(*percent * 1e4) / 1e6;
+        auto const number = typed();
+        if (!number) return {};
+        return *number / 1e6;
     }
 
     void check()

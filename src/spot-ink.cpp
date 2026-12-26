@@ -58,6 +58,47 @@ std::string unique_id(SPDocument *doc, std::string const &stem)
     }
 }
 
+/// An ink's name as people see it. PDF's registration ink, which prints on every plate, is
+/// Illustrator's [Registration].
+std::string shown_name(std::string const &name)
+{
+    return name == "All" ? "[Registration]" : name;
+}
+
+/// The end of a tint's label, such as " 62.5%", and nothing for full ink. It is stored in the
+/// document, so it has a decimal point in every locale.
+std::string tint_suffix(double tint)
+{
+    tint = std::fabs(clamp01(tint)); // Not a negative zero.
+    if (!(tint < 1.0)) {
+        return {};
+    }
+    char number[G_ASCII_DTOSTR_BUF_SIZE];
+    std::string percent = g_ascii_formatd(number, sizeof number, "%.4f", tint * 100);
+    while (percent.back() == '0') {
+        percent.pop_back();
+    }
+    if (percent.back() == '.') {
+        percent.pop_back();
+    }
+    return " " + percent + "%";
+}
+
+/// The suffix this swatch's label has, or is due. Labels were once rounded to whole percentages.
+/// One that was stays so: the panel renames with each key typed, and its text still ends in the
+/// rounded number then.
+std::string label_suffix(XML::Node const *swatch, std::string const &name, double tint)
+{
+    auto const exact = tint_suffix(tint);
+    auto const label = swatch->attribute("inkscape:label");
+    if (exact.empty() || !label) {
+        return exact;
+    }
+    auto const rounded = " " + std::to_string(static_cast<int>(std::lround(clamp01(tint) * 100))) + "%";
+    // The name itself can end in the same number.
+    return std::string_view(label).ends_with(rounded) && label != shown_name(name) ? rounded : exact;
+}
+
 } // namespace
 
 std::string id_stem(std::string const &name)
@@ -267,8 +308,9 @@ std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink
     }
 
     auto stem = id_stem(ink.name);
-    auto const label = label_for(ink.name, tint);
-    if (tint < 1.0 - TINT_EPSILON) {
+    bool const tinted = tint < 1.0 - TINT_EPSILON; // write() stores anything closer as full ink.
+    auto const label = label_for(ink.name, tinted ? tint : 1.0);
+    if (tinted) {
         stem += "-t" + std::to_string(static_cast<int>(std::lround(tint * 100)));
     }
     auto const id = unique_id(doc, stem);
@@ -298,13 +340,22 @@ std::string ensure(SPDocument *doc, Ink const &ink)
 
 std::string label_for(std::string const &name, double tint)
 {
-    tint = clamp01(tint);
-    // PDF's registration ink, which prints on every plate, is Illustrator's [Registration].
-    auto const shown = name == "All" ? std::string("[Registration]") : name;
-    if (tint < 1.0 - TINT_EPSILON) {
-        return shown + " " + std::to_string(static_cast<int>(std::lround(tint * 100))) + "%";
+    return shown_name(name) + tint_suffix(tint);
+}
+
+std::string name_from_label(XML::Node const *swatch, std::string const &label)
+{
+    auto const ink = read(swatch);
+    // The ink's own name is no new one, even if it ends in a percentage.
+    if (!ink || label == ink->name) {
+        return label;
     }
-    return shown;
+    for (auto const &suffix : {tint_suffix(ink->tint), label_suffix(swatch, ink->name, ink->tint)}) {
+        if (label.ends_with(suffix)) {
+            return label.substr(0, label.size() - suffix.size());
+        }
+    }
+    return label;
 }
 
 Colors::Color alternate_for(Colors::Color const &shown, double tint)
@@ -451,7 +502,7 @@ int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
     for (auto [member, tint] : family(doc, ink)) {
         member->setAttribute(ATTR_INK, new_name);
         if (!is_element(member, "svg:stop") && !is_element(member, "svg:image")) {
-            member->setAttribute("inkscape:label", label_for(new_name, tint));
+            member->setAttribute("inkscape:label", shown_name(new_name) + label_suffix(member, ink.name, tint));
         }
         ++changed;
     }

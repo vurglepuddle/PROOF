@@ -37,6 +37,7 @@
 #include "document-undo.h"
 #include "document.h"
 #include "fill-or-stroke.h"
+#include "flat-ink-tint.h"
 #include "gradient-chemistry.h"
 #include "object/gradient-rendering.h"
 #include "object/sp-defs.h"
@@ -331,6 +332,148 @@ TEST_F(SpotInkTest, RenamingRenamesTheInkAndKeepsTintLabels)
     EXPECT_STREQ(doc->getObjectById(base_id)->getRepr()->attribute("inkscape:label"), "CutContour");
     EXPECT_EQ(SpotInk::read(doc->getObjectById(tint_id)->getRepr())->name, "CutContour");
     EXPECT_STREQ(doc->getObjectById(tint_id)->getRepr()->attribute("inkscape:label"), "CutContour 50%");
+}
+
+TEST_F(SpotInkTest, TintLabelsKeepFourDecimals)
+{
+    auto const check = [] {
+        EXPECT_EQ(SpotInk::label_for("Lake", 1), "Lake");
+        EXPECT_EQ(SpotInk::label_for("Lake", .5), "Lake 50%");
+        EXPECT_EQ(SpotInk::label_for("Lake", .07), "Lake 7%");
+        EXPECT_EQ(SpotInk::label_for("Lake", .625), "Lake 62.5%");
+        EXPECT_EQ(SpotInk::label_for("Lake", .123456), "Lake 12.3456%");
+        EXPECT_EQ(SpotInk::label_for("Lake", .000001), "Lake 0.0001%");
+        EXPECT_EQ(SpotInk::label_for("Lake", .999999), "Lake 99.9999%");
+        EXPECT_EQ(SpotInk::label_for("Lake", 0), "Lake 0%");
+        EXPECT_EQ(SpotInk::label_for("Lake", -0.), "Lake 0%");
+        EXPECT_EQ(SpotInk::label_for("All", .625), "[Registration] 62.5%");
+    };
+    check();
+    // The label is saved with the document. A decimal comma must not get into it.
+    std::string const was = std::setlocale(LC_ALL, nullptr);
+    if (std::setlocale(LC_ALL, "de_DE.UTF-8") || std::setlocale(LC_ALL, "German")) check();
+    std::setlocale(LC_ALL, was.c_str());
+
+    // Ids and the reuse of swatches are as they were. So is a tint that ensure() stores as full ink.
+    SpotInk::Ink ink{"Lake", Color(Type::CMYK, {1, .2, 0, 0}), .99995};
+    auto const full = SpotInk::ensure(doc.get(), ink);
+    EXPECT_EQ(full, "ink-lake");
+    EXPECT_STREQ(doc->getObjectById(full)->getAttribute("inkscape:label"), "Lake");
+    EXPECT_FALSE(doc->getObjectById(full)->getAttribute("proof:ink-tint"));
+    ink.tint = .625;
+    auto const tinted = SpotInk::ensure(doc.get(), ink);
+    EXPECT_EQ(tinted, "ink-lake-t63");
+    EXPECT_STREQ(doc->getObjectById(tinted)->getAttribute("inkscape:label"), "Lake 62.5%");
+    EXPECT_EQ(SpotInk::ensure(doc.get(), ink), tinted);
+}
+
+TEST_F(SpotInkTest, RenamingKeepsFractionalTintLabels)
+{
+    SpotInk::Ink const lake{"Lake", Color(Type::CMYK, {1, .2, 0, 0})};
+    auto const id = SpotInk::ensure(doc.get(), lake);
+    auto rect = doc->getReprDoc()->createElement("svg:rect");
+    rect->setAttribute("id", "item");
+    rect->setAttribute("width", "10");
+    rect->setAttribute("height", "10");
+    rect->setAttribute("style", "fill:url(#" + id + ")");
+    doc->getReprRoot()->appendChild(rect);
+    GC::release(rect);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+
+    // As Tint… makes them, also closer to paper and to full ink than ensure() tells apart.
+    struct Swatch { SPGradient *gradient; std::string suffix; std::string tint; };
+    std::vector<Swatch> swatches{{getGradient(item, FOR_FILL), "", ""}};
+    ASSERT_TRUE(swatches[0].gradient);
+    std::pair<double, char const *> const tints[]{
+        {.625, " 62.5%"}, {.000001, " 0.0001%"}, {.999999, " 99.9999%"}, {.3, " 30%"}};
+    for (auto const &[tint, suffix] : tints) {
+        auto const before = getGradient(item, FOR_FILL);
+        auto const ink = FlatInkTint::inspect(item, true, before);
+        ASSERT_TRUE(ink);
+        ASSERT_EQ(FlatInkTint::apply(item, true, before, *ink, tint), FlatInkTint::Result::Changed);
+        doc->ensureUpToDate();
+        auto const made = getGradient(item, FOR_FILL);
+        ASSERT_TRUE(made && made != before && made->getAttribute("proof:ink-tint"));
+        swatches.push_back({made, suffix, made->getAttribute("proof:ink-tint")});
+    }
+    auto const check = [&](std::string const &name) {
+        for (auto const &[gradient, suffix, tint] : swatches) {
+            EXPECT_STREQ(gradient->getAttribute("proof:ink"), name.c_str());
+            EXPECT_EQ(gradient->getAttribute("inkscape:label"), name + suffix);
+            auto const now = gradient->getAttribute("proof:ink-tint");
+            EXPECT_EQ(now ? now : "", tint);
+        }
+    };
+    check("Lake");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+
+    // From every swatch, one key after another, as the panel does. The whole ink follows each time.
+    for (auto const &[gradient, suffix, tint] : swatches) {
+        for (std::string const name : {"M", "Mi", "Mist", "Mist 2"}) {
+            sp_rename_swatch(gradient, name + suffix);
+            check(name);
+        }
+    }
+    // Nothing but the tint is no name.
+    sp_rename_swatch(swatches[1].gradient, " 62.5%");
+    check("Mist 2");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Rename swatch"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check("Mist 2");
+}
+
+TEST_F(SpotInkTest, RenamingKeepsRoundedLabelsAndPercentNames)
+{
+    SpotInk::Ink ink{"Lake", Color(Type::CMYK, {1, .2, 0, 0})};
+    auto const swatch = [&](double tint) {
+        ink.tint = tint;
+        return cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), ink)));
+    };
+    auto const full = swatch(1);
+    auto const half = swatch(.5);
+    auto const exact = swatch(.625);
+    auto const rounded = swatch(.375);
+    ASSERT_TRUE(full && half && exact && rounded);
+    rounded->getRepr()->setAttribute("inkscape:label", "Lake 38%"); // From before labels had decimals.
+    std::pair<SPGradient *, char const *> const suffixes[]{
+        {full, ""}, {half, " 50%"}, {exact, " 62.5%"}, {rounded, " 38%"}};
+    auto const check = [&](std::string const &name) {
+        for (auto const &[gradient, suffix] : suffixes) {
+            EXPECT_STREQ(gradient->getAttribute("proof:ink"), name.c_str());
+            EXPECT_EQ(gradient->getAttribute("inkscape:label"), name + suffix);
+        }
+    };
+    check("Lake");
+    for (auto name : {"Lakes", "Lakeside"}) {
+        sp_rename_swatch(rounded, std::string(name) + " 38%");
+        check(name);
+    }
+    sp_rename_swatch(rounded, "Mist 37.5%"); // Its tint too, as the panel's description has it.
+    check("Mist");
+
+    // Numbers that the swatch's own label doesn't end in belong to the name.
+    sp_rename_swatch(half, "PANTONE 185");
+    check("PANTONE 185");
+    sp_rename_swatch(exact, "Mist 63%");
+    check("Mist 63%");
+    sp_rename_swatch(exact, "Reef 63% 62.5%");
+    check("Reef 63%");
+    sp_rename_swatch(full, "Reef 62.5%");
+    check("Reef 62.5%");
+    sp_rename_swatch(full, "Blue 50%");
+    check("Blue 50%");
+    sp_rename_swatch(half, "Navy 50% 50%");
+    check("Navy 50%");
+    sp_rename_swatch(half, "Navy 50%"); // Only its suffix was removed.
+    check("Navy 50%");
 }
 
 TEST_F(SpotInkTest, StopsAndPicturesFollowTheirInk)
@@ -1604,14 +1747,47 @@ TEST_F(SpotInkTest, TintDialogSyncsSliderAndNumber)
     EXPECT_DOUBLE_EQ(slider->get_value(), 62);
     EXPECT_EQ(value->get_text().raw(), "62 %");
     EXPECT_TRUE(message->get_text().empty());
-    for (auto text : {"", "ink", "-1", "101", "5x", "nan", "99.99999", "0.00001%", "1e-8", "0x10"}) {
+    auto const reject = [&](char const *text) {
+        auto const before = slider->get_value();
         value->set_text(text);
         EXPECT_FALSE(apply->get_sensitive()) << text;
         EXPECT_FALSE(message->get_text().empty()) << text;
-        EXPECT_DOUBLE_EQ(slider->get_value(), 62) << text;
+        EXPECT_DOUBLE_EQ(slider->get_value(), before) << text;
         dialog->response(Gtk::ResponseType::APPLY);
         EXPECT_TRUE(dialog->waiting()) << text;
+    };
+    // Each corrects a refused number.
+    auto const accept = [&](char const *text, double percent) {
+        reject("-1");
+        value->set_text(text);
+        EXPECT_TRUE(apply->get_sensitive()) << text;
+        EXPECT_TRUE(message->get_text().empty()) << text;
+        EXPECT_DOUBLE_EQ(slider->get_value(), percent) << text;
+        EXPECT_EQ(value->get_text().raw(), text);
+    };
+    for (auto text : {"", "ink", "-1", "101", "5x", "nan", "inf", "99.99999", "0.00001%", "1e-8", "1e1", "0x10",
+                      ".", "+", "%", "+-5", "- 0", "6 2", "62%%", "62.5.5", "-0.0001", "100.0001",
+                      "0.00000000000000000001", "-0.00000000000000000001",
+                      // A double takes these for 100 or 62.5.
+                      "99.9999999999999999%", "100.00000000000000001", "62.50000000000000001",
+                      // These could wrap around to 100 or 0.
+                      "4294967396", "18446744073709551616", "0.18446744073709551616"}) {
+        reject(text);
     }
+    std::pair<char const *, double> const numbers[]{
+        {"0", 0}, {"-0", 0}, {"-0.0 %", 0}, {"0.0001", .0001}, {".5", .5}, {"5.", 5}, {"37.1234", 37.1234},
+        {"+62.5", 62.5}, {"  62.5  % ", 62.5}, {"0000000000062.5", 62.5}, {"62.5000000000000000000000", 62.5},
+        {"99.9999", 99.9999}, {"100", 100}, {"100.000000%", 100}};
+    for (auto const &[text, percent] : numbers) accept(text, percent);
+    std::string const locale = std::setlocale(LC_NUMERIC, nullptr);
+    if (std::setlocale(LC_NUMERIC, "de_DE.UTF-8") || std::setlocale(LC_NUMERIC, "German")) {
+        accept("62,5", 62.5);
+        accept("62.5", 62.5);
+        accept(",0001", .0001);
+        reject("99,9999999999999999");
+        reject("6.2,5");
+    }
+    std::setlocale(LC_NUMERIC, locale.c_str());
     value->set_text("0");
     EXPECT_TRUE(apply->get_sensitive());
     EXPECT_EQ(assigned, 0);
@@ -1634,6 +1810,28 @@ TEST_F(SpotInkTest, TintDialogSyncsSliderAndNumber)
     EXPECT_EQ(last->name, foil.name);
     EXPECT_DOUBLE_EQ(last->tint, .62);
     EXPECT_FALSE(dialog->waiting());
+
+    // The tint is the very number typed. Untouched, it isn't the 100 that this one shows.
+    SpotInk::Ink const nearly{foil.name, foil.alternate, .9999999999};
+    auto const apply_text = [&](char const *text) {
+        last.reset();
+        InkTintDialog typed(nearly, "", [&](SpotInk::Ink const &chosen) {
+            last = chosen;
+            return Glib::ustring{};
+        });
+        auto entry = part<Gtk::Entry>(typed, "InkTintValue");
+        EXPECT_EQ(entry->get_text().raw(), "100");
+        if (text) entry->set_text(text);
+        typed.response(Gtk::ResponseType::APPLY);
+        return last ? last->tint : -1;
+    };
+    EXPECT_EQ(apply_text(nullptr), nearly.tint);
+    EXPECT_EQ(apply_text("99.9999"), .999999);
+    EXPECT_EQ(apply_text("37.1234"), .371234);
+    EXPECT_EQ(apply_text("0.0001%"), .000001);
+    EXPECT_EQ(apply_text("100.00000"), 1);
+    EXPECT_EQ(apply_text("-0"), 0);
+    EXPECT_FALSE(std::signbit(apply_text("-0")));
 
     // A refusal stays to be read, and can't be tried again on something that may have changed.
     refusal = "It can't.";

@@ -2332,11 +2332,7 @@ void sp_rename_swatch(SPGradient* swatch, Glib::ustring const& label) {
 
     // PROOF: renaming a spot swatch renames its ink; a tint swatch's "NN%" suffix is not part of it.
     if (auto ink = Inkscape::SpotInk::read(swatch->getRepr())) {
-        std::string name = label.raw();
-        auto const suffix = " " + std::to_string(static_cast<int>(std::lround(ink->tint * 100))) + "%";
-        if (ink->tint < 1.0 && name.size() > suffix.size() && name.ends_with(suffix)) {
-            name.resize(name.size() - suffix.size());
-        }
+        auto const name = Inkscape::SpotInk::name_from_label(swatch->getRepr(), label.raw());
         Inkscape::SpotInk::rename(swatch->document, *ink, name);
         return;
     }

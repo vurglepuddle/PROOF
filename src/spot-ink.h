@@ -72,9 +72,13 @@ std::string ensure(SPDocument *doc, Ink const &ink);
 /// Lower-case, hyphenated id stem for an ink name ("PANTONE 185 C" -> "pantone-185-c").
 std::string id_stem(std::string const &name);
 
-/// Swatch label for an ink at a tint: "PANTONE 185 C" or "PANTONE 185 C 30%". PDF's
-/// registration ink "All" shows as Illustrator's "[Registration]".
+/// Swatch label for an ink at a tint: "PANTONE 185 C", "PANTONE 185 C 30%" or "PANTONE 185 C 62.5%",
+/// with up to four decimals. PDF's registration ink "All" shows as Illustrator's "[Registration]".
 std::string label_for(std::string const &name, double tint);
+
+/// The ink name in a new label for this swatch, without the tint that ends the label. It is empty
+/// if the label has nothing else.
+std::string name_from_label(XML::Node const *swatch, std::string const &label);
 
 /// The full-strength alternate that shows `shown` at `tint` (inverse of display_color),
 /// clamped to the colour space. Used when a tint swatch's colour is edited.
@@ -87,7 +91,8 @@ Colors::Color alternate_for(Colors::Color const &shown, double tint);
 /// Give the ink a new definition; everything in it recomputes its shown colour for its tint.
 int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate);
 
-/// Rename the ink wherever it is used; tint swatches keep their "NN%" label suffix.
+/// Rename the ink wherever it is used; tint swatches keep their "NN%" label suffix, also one that
+/// was rounded to a whole percentage.
 int rename(SPDocument *doc, Ink const &ink, std::string const &new_name);
 
 /// Release every member of the ink into process colour. Returns zero without changing the
