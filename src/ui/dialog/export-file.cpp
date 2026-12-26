@@ -225,8 +225,7 @@ std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item)
         copy.fitToRect(pages.front()->getDocumentRect(), false);
     } else if (pages.empty()) {
         auto &pm = copy.getPageManager();
-        // Avoid deletePage's automatic fit to the last remaining artboard.
-        while (pm.hasPages()) pm.getLastPage()->deleteObject();
+        SPPage::discardForExport(copy);
         copy.fitToRect(item.area, false);
         pm.enablePages();
         pages.push_back(pm.getFirstPage());

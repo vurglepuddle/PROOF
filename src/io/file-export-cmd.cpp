@@ -512,6 +512,11 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
                 std::cerr << "InkFileExportCmd::do_export_vector: Object " << object.raw() << " not found in document, nothing to export." << std::endl;
                 return 1;
             }
+            if (!is<SPItem>(obj)) {
+                std::cerr << "InkFileExportCmd::do_export_vector: Object " << object.raw()
+                          << " is not a drawable item, nothing to export." << std::endl;
+                return 1;
+            }
         }
 
         fit_to_export_area(copy_doc.get(), obj);
@@ -524,8 +529,7 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
                 // fit_to_export_area set this copy's viewport. Explicit SVG
                 // views would make the PDF writer use all the old artboards
                 // instead. Keep the artwork and the fitted viewport intact.
-                auto &pm = copy_doc->getPageManager();
-                while (pm.hasPages()) pm.getLastPage()->deleteObject();
+                SPPage::discardForExport(*copy_doc);
             }
             Inkscape::Extension::Internal::PdfOutput::AreaExport area(extension, area_only);
 #endif

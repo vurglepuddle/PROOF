@@ -414,6 +414,19 @@ bool SPPage::isViewportPage() const
     return _can_be_viewport && getDocumentRect().corner(0).floor() == rect->corner(0).floor();
 }
 
+void SPPage::discardForExport(SPDocument &copy)
+{
+    auto &pages = copy.getPageManager();
+    while (pages.hasPages()) {
+        auto *page = pages.getLastPage();
+        // Removing the view at (0,0) normally fits the canvas to a remaining
+        // page. A fitted rectangle can put any view there, including several
+        // with the same origin. The export copy must keep the requested area.
+        page->_can_be_viewport = false;
+        page->deleteObject();
+    }
+}
+
 /**
  * Shows the page in the given canvas item group.
  */

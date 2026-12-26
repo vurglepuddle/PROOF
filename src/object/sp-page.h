@@ -38,6 +38,8 @@ public:
     void movePage(Geom::Affine translate, bool with_objects);
     void swapPage(SPPage *other, bool with_objects);
     static void moveItems(Geom::Affine translate, std::vector<SPItem *> const &objects);
+    /// Remove explicit views on an export copy without changing its viewport or moving artwork.
+    static void discardForExport(SPDocument &copy);
 
     // Canvas visualisation
     void showPage(Inkscape::CanvasItemGroup *fg, Inkscape::CanvasItemGroup *bg);
