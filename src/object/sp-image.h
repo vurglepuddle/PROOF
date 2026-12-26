@@ -50,6 +50,10 @@ public:
     std::shared_ptr<Inkscape::Pixbuf const> pixbuf;
     bool missing = true;
 
+    /// The displayed picture passed the retained grey sample and ink checks.
+    /// A pending reload makes that answer obsolete, even before the next frame.
+    bool hasVerifiedInk() const { return _verified_ink && !(uflags & SP_IMAGE_HREF_MODIFIED_FLAG); }
+
     /// PROOF: on a linked picture, the small picture its document keeps of it, as a data:
     /// address. It shows while the file can't be found, as it does in Illustrator.
     static constexpr char const *LINK_PREVIEW_ATTRIBUTE = "proof:link-preview";
@@ -91,6 +95,8 @@ public:
 
     Inkscape::URI getURI() const;
 private:
+    bool _verified_ink = false;
+
     /// PROOF: `cmyk` is the document's CMYK profile, for a CMYK TIFF (cairo-utils.h).
     static Inkscape::Pixbuf *readImage(gchar const *href, gchar const *absref, gchar const *base, double svgdpi = 0,
                                        std::shared_ptr<Inkscape::Colors::CMS::Profile> const &cmyk = {}, int pdf_page = 1);

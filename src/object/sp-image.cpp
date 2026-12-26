@@ -270,6 +270,7 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
     SPItem::update(ctx, flags);
 
     if (flags & SP_IMAGE_HREF_MODIFIED_FLAG) {
+        _verified_ink = false;
         pixbuf.reset();
         if (href) {
             Inkscape::Pixbuf *pb = nullptr;
@@ -330,6 +331,7 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                             {reinterpret_cast<char const *>(bytes), len}, pb->width(), pb->height());
                         if (kept.state == Inkscape::RetainedSamples::State::Valid &&
                             (kept.ink || kept.pixels->model == Inkscape::RasterPixels::Model::CMYK)) {
+                            _verified_ink = kept.ink.has_value();
                             auto surface = kept.ink ? Inkscape::RetainedSamples::ink_surface(*kept.pixels, *kept.ink, document)
                                                     : Inkscape::raster_surface(*kept.pixels, cmyk);
                             if (surface) {

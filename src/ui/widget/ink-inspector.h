@@ -24,6 +24,12 @@ namespace Inkscape::UI::Widget {
 inline std::optional<SpotInk::Ink> picture_ink(SPImage const *image)
 {
     if (!image || image->missing || !image->pixbuf || !image->getAttribute("proof:ink")) return {};
+    // The canvas has already checked the binding and decoded the TIFF. Do not
+    // allocate and decode a second copy of a large picture to show its name.
+    if (image->hasVerifiedInk()) return SpotInk::read(image->getRepr());
+    // During an edit the display update may still be queued. Check the current
+    // attributes against the displayed bytes before showing anything.
+    if (!(image->uflags & SP_IMAGE_HREF_MODIFIED_FLAG)) return {};
     gsize size = 0;
     std::string mime;
     auto const *data = image->pixbuf->getMimeData(size, mime);

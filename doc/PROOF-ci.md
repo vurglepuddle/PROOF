@@ -8,7 +8,7 @@ them. Only committed code in the public PROOF repository is tested.
 | --- | --- |
 | `ci/proof-tiff` | Ubuntu compiles the production TIFF reader and writer. It checks grey and CMYK samples with and without transparency, and rejects short input. |
 | `ci/proof-configure` | Windows installs MSYS2 UCRT64, configures the project, generates the CapyPDF header and compiles one C++ test file. It stops before linking the editor. |
-| `ci/proof-inks` | Five gradient stop checks and four picture and ink label checks. |
+| `ci/proof-inks` | Five gradient stop checks and six picture and ink label checks, including a three-megapixel picture in Object Attributes. |
 | `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone. |
 | `ci/proof-pictures` | Three checks for spot pictures, calibrated grey previews and edits to retained samples. |
 

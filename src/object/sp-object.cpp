@@ -1184,7 +1184,11 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
 {
     auto const key = g_quark_to_string(key_);
     readAttr(key);
-    if (!std::strcmp(key, SPImage::PDF_PAGE_ATTRIBUTE) && is<SPImage>(this)) {
+    // An XML edit or undo can change print samples without replacing the PNG.
+    // The canvas and Object Attributes must both revalidate that binding.
+    if (is<SPImage>(this) && (!std::strcmp(key, SPImage::PDF_PAGE_ATTRIBUTE) ||
+        !std::strcmp(key, "proof:samples") || !std::strcmp(key, "proof:samples-for") ||
+        !std::strcmp(key, "proof:calibrated-gray"))) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_IMAGE_HREF_MODIFIED_FLAG);
     }
     if (!std::strcmp(key, "proof:gradient-method") || !std::strcmp(key, "proof:gradient-midpoint")) {

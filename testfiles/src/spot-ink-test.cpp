@@ -101,12 +101,17 @@ Color without_opacity(Color color)
     return color;
 }
 
-std::string png_uri(std::string const &bytes)
+std::string picture_uri(std::string const &bytes, char const *mime)
 {
     auto *text = g_base64_encode(reinterpret_cast<guchar const *>(bytes.data()), bytes.size());
-    std::string result = "data:image/png;base64," + std::string(text);
+    std::string result = std::string("data:") + mime + ";base64," + text;
     g_free(text);
     return result;
+}
+
+std::string png_uri(std::string const &bytes)
+{
+    return picture_uri(bytes, "image/png");
 }
 
 class SpotInkTest : public DocPerCaseTest
@@ -119,13 +124,19 @@ protected:
     {
         auto const tiff = samples_tiff(3, 1, "\0\x3f\xff"sv, 1, "\xff\x7f\0"sv);
         if (!tiff) return nullptr;
-        auto const pixels = read_tiff(*tiff);
+        return picture_from_tiff(ink, png, *tiff, href);
+    }
+
+    XML::Node *picture_from_tiff(SpotInk::Ink const &ink, std::string &png, std::string const &tiff,
+                                 char const *href = "xlink:href")
+    {
+        auto const pixels = read_tiff(tiff);
         if (!pixels) return nullptr;
         png = RetainedSamples::ink_png(*pixels, ink, doc.get());
         if (png.empty()) return nullptr;
         auto image = doc->getReprDoc()->createElement("svg:image");
         image->setAttribute(href, png_uri(png));
-        RetainedSamples::keep(*image, *tiff, png, &ink);
+        RetainedSamples::keep(*image, tiff, png, &ink);
         doc->getReprRoot()->appendChild(image);
         GC::release(image);
         doc->ensureUpToDate();
@@ -388,6 +399,47 @@ TEST_F(SpotInkTest, InspectorOnlyNamesThePicturesOwnInk)
     node->setAttribute("proof:samples-for", RetainedSamples::binding(png, true));
     ASSERT_EQ(SpotInk::make_process(doc.get(), ink), 1);
     doc->ensureUpToDate();
+    EXPECT_FALSE(picture_ink(image));
+}
+
+TEST_F(SpotInkTest, InspectorUsesValidatedPictureUntilSamplesChange)
+{
+    using UI::Widget::picture_ink;
+    SpotInk::Ink const ink{"Violet", Color(Type::CMYK, {.5, 1, 0, 0}), .5};
+    std::string png;
+    auto node = picture(ink, png);
+    ASSERT_TRUE(node);
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    ASSERT_TRUE(image->hasVerifiedInk());
+    auto const display = image->pixbuf;
+    node->setAttribute("x", "25");
+    doc->ensureUpToDate();
+    EXPECT_EQ(image->pixbuf, display);
+    EXPECT_TRUE(image->hasVerifiedInk());
+    ASSERT_TRUE(picture_ink(image));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+
+    // A different, well-formed TIFF with the wrong dimensions must not be
+    // trusted merely because the PNG and its binding are still identical.
+    auto smaller = samples_tiff(2, 1, "\0\xff"sv, 1);
+    ASSERT_TRUE(smaller);
+    node->setAttribute("proof:samples", picture_uri(*smaller, "image/tiff"));
+    EXPECT_FALSE(image->hasVerifiedInk());
+    EXPECT_FALSE(picture_ink(image));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(image->hasVerifiedInk());
+    EXPECT_FALSE(picture_ink(image));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Edit samples"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(image->hasVerifiedInk());
+    auto shown = picture_ink(image);
+    ASSERT_TRUE(shown);
+    EXPECT_EQ(shown->name, ink.name);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(image->hasVerifiedInk());
     EXPECT_FALSE(picture_ink(image));
 }
 
@@ -993,6 +1045,32 @@ TEST_F(SpotInkTest, InspectorWidgetsRefreshWithoutChangingArt)
     node->setAttribute("proof:samples-for", "stale");
     panel.update(image);
     EXPECT_FALSE(readout->get_visible());
+    panel.update(nullptr);
+
+    // Feed the actual panel a three-megapixel picture. Moving and reselecting
+    // it should only require the small thumbnail and ink metadata.
+    constexpr int width = 2048, height = 1536;
+    std::string ramp(width * height, '\0');
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) ramp[y * width + x] = static_cast<char>((x / 8 + y / 4) & 255);
+    }
+    auto large_tiff = samples_tiff(width, height, ramp, 1);
+    ASSERT_TRUE(large_tiff);
+    auto large_node = picture_from_tiff(ink, png, *large_tiff);
+    ASSERT_TRUE(large_node);
+    auto large = cast<SPImage>(doc->getObjectByRepr(large_node));
+    ASSERT_TRUE(large);
+    ASSERT_TRUE(large->hasVerifiedInk());
+    auto const original_display = large->pixbuf;
+    for (int x = 0; x < 4; ++x) {
+        large_node->setAttribute("x", std::to_string(x));
+        doc->ensureUpToDate();
+        panel.update(large);
+        EXPECT_TRUE(readout->get_visible());
+        EXPECT_EQ(readout->get_text().raw(), ink_description(ink).raw());
+        EXPECT_EQ(large->pixbuf, original_display);
+        if (x == 1) panel.update(nullptr);
+    }
     panel.update(nullptr);
 
     SpotInk::Ink const other{"Copper", Color(Type::RGB, {1, 0, 0})};

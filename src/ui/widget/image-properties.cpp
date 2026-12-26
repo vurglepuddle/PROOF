@@ -43,16 +43,13 @@ namespace Inkscape::UI::Widget {
 
 namespace {
 
-Cairo::RefPtr<Cairo::Surface> draw_preview(SPImage* image, double width, double height, int device_scale, uint32_t frame_color, uint32_t background) {
+Cairo::RefPtr<Cairo::Surface> draw_preview(SPImage* image, double width, double height, int device_scale, uint32_t frame_color, uint32_t background, double opacity) {
     if (!image || !image->pixbuf) return Cairo::RefPtr<Cairo::Surface>();
 
     object_renderer r;
     object_renderer::options opt;
     opt.frame(frame_color);
-    auto s = image->style;
-    // here for preview purposes using image's own opacity only
-    double alpha = s && s->opacity.set && !s->opacity.inherit ? s->opacity.as_double() : 1.0;
-    opt.image_opacity(alpha);
+    opt.image_opacity(opacity);
     opt.checkerboard(background);
     return r.render(*image, width, height, device_scale, opt);
 }
@@ -170,7 +167,8 @@ void ImageProperties::update(SPImage* image) {
 
     // The same selected object can acquire a new pixbuf on relink, ink
     // edits and undo. Avoid decoding its retained TIFF on every move.
-    if (_image != image || !image || !image->pixbuf || _preview_source.lock() != image->pixbuf) {
+    bool const new_source = _image != image || !image || !image->pixbuf || _preview_source.lock() != image->pixbuf;
+    if (new_source) {
         reset_preview();
         _preview_source.reset();
         if (image) _preview_source = image->pixbuf;
@@ -180,6 +178,14 @@ void ImageProperties::update(SPImage* image) {
     }
 
     _image = image;
+
+    // An opacity change affects the thumbnail without replacing the picture.
+    auto const style = image ? image->style : nullptr;
+    auto const opacity = style && style->opacity.set && !style->opacity.inherit ? style->opacity.as_double() : 1.0;
+    if (opacity != _preview_opacity) {
+        _preview_opacity = opacity;
+        reset_preview();
+    }
 
     auto scoped(_update.block());
 
@@ -215,7 +221,11 @@ void ImageProperties::update(SPImage* image) {
 
                 if (embedded) {
                     ost << _("Embedded");
-                    ost << " (" << Util::format_file_size(std::strlen(href)) << ")\n";
+                    // Avoid scanning a multi-megabyte data URI for every move.
+                    if (new_source || (image->uflags & SP_IMAGE_HREF_MODIFIED_FLAG)) {
+                        _embedded_size = std::strlen(href);
+                    }
+                    ost << " (" << Util::format_file_size(_embedded_size) << ")\n";
                 }
                 if (linked) {
                     ost << _("Linked");
@@ -288,7 +298,7 @@ void ImageProperties::update(SPImage* image) {
         auto const fg = _preview.get_color();
         auto foreground = conv_gdk_color_to_rgba(fg, 0.30);
         update_bg_color();
-        _preview_image = draw_preview(_image, width, height, device_scale, foreground, _background_color);
+        _preview_image = draw_preview(_image, width, height, device_scale, foreground, _background_color, opacity);
     }
 }
 

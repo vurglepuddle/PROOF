@@ -153,10 +153,13 @@ case "$scope" in
             GradientRenderingTest.AssignStopInkKeepsIdStyledStopsWhenForking \
             GradientRenderingTest.AssignStopInkHonoursImportantRulesWithoutWrites \
             GradientRenderingTest.AssignStopInkRefusesAmbiguityAndConflictsWithoutWrites
-        run_suite test_spot-ink \
+        # The widget case constructs Object Attributes without desktop input.
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_spot-ink \
             SpotInkTest.AssignPictureInkKeepsSamplesAndUndoesOnce \
             SpotInkTest.AssignPictureInkRejectsInvalidInputBeforeEditing \
             SpotInkTest.InspectorOnlyNamesThePicturesOwnInk \
+            SpotInkTest.InspectorUsesValidatedPictureUntilSamplesChange \
+            SpotInkTest.InspectorWidgetsRefreshWithoutChangingArt \
             SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity
         ;;
     clones)

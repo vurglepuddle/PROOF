@@ -66,6 +66,8 @@ private:
     SPImage* _image = nullptr;
     InkInspector *_ink = nullptr;
     std::weak_ptr<Inkscape::Pixbuf const> _preview_source;
+    std::size_t _embedded_size = 0;
+    double _preview_opacity = 1.0;
     OperationBlocker _update;
     Cairo::RefPtr<Cairo::Surface> _preview_image;
     uint32_t _background_color = 0;
