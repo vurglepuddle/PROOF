@@ -14,6 +14,7 @@
 
 #include "build-drawing.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "libnrtype/Layout-TNG.h"
@@ -200,6 +201,15 @@ void TextContext::finalize()
     _ctx.render_text_obj(_tx);
 }
 
+// Layout::Calculator::_outputLine appends glyphs in span order, as Layout::show also relies on.
+// Bidirectional layout changes positions while keeping this order. All callers pass a reference into layout.spans().
+static auto span_glyphs(Text::Layout const &layout, Text::Layout::Span const &span)
+{
+    return std::ranges::equal_range(layout.glyphs(), &span, {}, [&layout](Text::Layout::Glyph const &glyph) {
+        return &glyph.span(&layout);
+    });
+}
+
 /**
  * Render the text span into the text context.
  */
@@ -212,13 +222,8 @@ void TextContext::render_text(Text::Layout const &layout, Text::Layout::Span con
     Geom::Affine prev_Tm;
     std::unique_ptr<capypdf::TextSequence> seq;
 
-    for (auto &glyph : layout.glyphs()) {
-        if (glyph.hidden) {
-            continue;
-        }
-
-        // If this glyph is in this span (this is bad)
-        if (&glyph.span(&layout) == &span) {
+    for (auto const &glyph : span_glyphs(layout, span)) {
+        if (!glyph.hidden) {
             auto Tm = glyph.transform(layout);
             auto delta = Tm * prev_Tm.inverse();
             auto tr = delta.translation();
@@ -385,8 +390,8 @@ static bool live_stroke(Text::Layout const &layout, Text::Layout::Span const &sp
     }
 
     std::optional<unsigned> previous;
-    for (auto const &glyph : layout.glyphs()) {
-        if (glyph.hidden || &glyph.span(&layout) != &span) continue;
+    for (auto const &glyph : span_glyphs(layout, span)) {
+        if (glyph.hidden) continue;
         auto const chars = glyph.characters(&layout);
         if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
         if (glyph.vertical_scale != 1 || !glyph.glyph || glyph.glyph > 0xffff || chars.empty() ||
@@ -456,8 +461,8 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
         auto const pen = !shows_even_stroke(item) || style->vector_effect.stroke || style->stroke_extensions.hairline
                        ? Geom::identity() : pen_space(item);
         Geom::PathVector letters;
-        for (auto const &glyph : layout.glyphs()) {
-            if (glyph.hidden || &glyph.span(&layout) != &span) continue;
+        for (auto const &glyph : span_glyphs(layout, span)) {
+            if (glyph.hidden) continue;
             auto chars = glyph.characters(&layout);
             if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
             if (auto path = span.font->PathVector(glyph.glyph)) {
