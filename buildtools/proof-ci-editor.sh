@@ -138,7 +138,7 @@ if [[ $scope == plates ]]; then
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
-           rgb-document-pair-{shared,unrelated})
+           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,boundaries})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -327,8 +327,10 @@ case "$scope" in
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
         run_pdf_check page-bleed 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 2 --only bleed-links --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
@@ -387,6 +389,7 @@ case "$scope" in
         run_pdf_check mask16 3 --only calibrated
         run_pdf_check mask16 2 --only calibrated-mixed
         run_pdf_check mask16 2 --only calibrated-luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check mask16 2 --only cmyk-luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check mask16 9 --only calibrated-comparison
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
