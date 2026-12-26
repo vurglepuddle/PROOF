@@ -1172,6 +1172,12 @@ void SPObject::readAttr(gchar const *key)
     g_assert(this->getRepr() != nullptr);
 
     auto keyid = sp_attribute_lookup(key);
+    if (keyid == SPAttr::XLINK_HREF && is<SPImage>(this)) {
+        // Either spelling can be edited or removed. Resolve the surviving
+        // primary href before updating the image that will be written back.
+        readAttr(keyid);
+        return;
+    }
     if (keyid != SPAttr::INVALID) {
         /* Retrieve the 'key' attribute from the object's XML representation */
         gchar const *value = getRepr()->attribute(key);

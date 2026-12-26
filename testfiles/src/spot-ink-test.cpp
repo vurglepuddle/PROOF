@@ -420,6 +420,23 @@ TEST_F(SpotInkTest, InspectorUsesValidatedPictureUntilSamplesChange)
     ASSERT_TRUE(picture_ink(image));
     DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
 
+    // A raw XML edit bypasses setHrefAttribute. Until the next update the
+    // previous pixbuf still matches the old samples, but no longer the href.
+    auto const other = samples_tiff(3, 1, "\xff\x3f\0"sv, 1);
+    ASSERT_TRUE(other);
+    auto const pixels = read_tiff(*other);
+    ASSERT_TRUE(pixels);
+    auto const changed = RetainedSamples::ink_png(*pixels, ink, doc.get());
+    ASSERT_FALSE(changed.empty());
+    node->setAttribute("xlink:href", png_uri(changed));
+    EXPECT_FALSE(picture_ink(image));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(picture_ink(image));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Replace picture"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    ASSERT_TRUE(picture_ink(image));
+
     // A different, well-formed TIFF with the wrong dimensions must not be
     // trusted merely because the PNG and its binding are still identical.
     auto smaller = samples_tiff(2, 1, "\0\xff"sv, 1);
@@ -441,6 +458,40 @@ TEST_F(SpotInkTest, InspectorUsesValidatedPictureUntilSamplesChange)
     doc->ensureUpToDate();
     EXPECT_FALSE(image->hasVerifiedInk());
     EXPECT_FALSE(picture_ink(image));
+}
+
+TEST_F(SpotInkTest, InspectorResolvesImageHrefAfterFallbackEdits)
+{
+    using UI::Widget::picture_ink;
+    SpotInk::Ink const ink{"Copper", Color(Type::RGB, {1, 0, 0})};
+    std::string png;
+    auto node = picture(ink, png, "href");
+    ASSERT_TRUE(node);
+    node->setAttribute("id", "photo");
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    auto const primary = png_uri(png);
+    auto const check = [&](char const *name) {
+        doc->ensureUpToDate();
+        ASSERT_TRUE(picture_ink(image));
+        ASSERT_STREQ(image->href, primary.c_str());
+        image->updateRepr();
+        EXPECT_STREQ(node->attribute(name), primary.c_str());
+        auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(reopened);
+        reopened->ensureUpToDate();
+        auto const kept = picture_ink(cast<SPImage>(reopened->getObjectById("photo")));
+        ASSERT_TRUE(kept);
+        EXPECT_EQ(kept->name, ink.name);
+    };
+    // The fallback is unused while the primary attribute is present.
+    node->setAttribute("xlink:href", "data:image/png;base64,QUJD");
+    check("href");
+    node->removeAttribute("xlink:href");
+    check("href");
+    node->setAttribute("xlink:href", primary);
+    node->removeAttribute("href");
+    check("xlink:href");
 }
 
 TEST_F(SpotInkTest, InspectorShowsStopTintIndependentlyOfOpacity)
@@ -1025,6 +1076,7 @@ TEST_F(SpotInkTest, InspectorWidgetsRefreshWithoutChangingArt)
     auto renamed = ink;
     renamed.name = "A new <green> & colour";
     ASSERT_EQ(SpotInk::rename(doc.get(), ink, renamed.name), 1);
+    doc->ensureUpToDate();
     for (int i = 0; i < 200 && readout->pending(); ++i) g_main_context_iteration(nullptr, false);
     EXPECT_FALSE(readout->pending());
     EXPECT_EQ(readout->get_text().raw(), ink_description(renamed).raw());
@@ -1040,6 +1092,10 @@ TEST_F(SpotInkTest, InspectorWidgetsRefreshWithoutChangingArt)
     EXPECT_FALSE(readout->get_visible());
     node->setAttribute("proof:samples", original_samples);
     panel.update(image);
+    EXPECT_FALSE(readout->get_visible());
+    // The image's display notification must restore the label without
+    // requiring the user to reselect the picture.
+    doc->ensureUpToDate();
     EXPECT_TRUE(readout->get_visible());
     EXPECT_EQ(readout->get_text().raw(), ink_description(ink).raw());
     node->setAttribute("proof:samples-for", "stale");

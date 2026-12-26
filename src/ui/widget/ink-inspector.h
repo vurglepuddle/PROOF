@@ -10,8 +10,6 @@
 #include <glibmm/i18n.h>
 #include <gtkmm/label.h>
 
-#include "display/cairo-utils.h"
-#include "display/retained-samples.h"
 #include "object/sp-image.h"
 #include "object/sp-stop.h"
 #include "spot-ink.h"
@@ -26,17 +24,9 @@ inline std::optional<SpotInk::Ink> picture_ink(SPImage const *image)
     if (!image || image->missing || !image->pixbuf || !image->getAttribute("proof:ink")) return {};
     // The canvas has already checked the binding and decoded the TIFF. Do not
     // allocate and decode a second copy of a large picture to show its name.
-    if (image->hasVerifiedInk()) return SpotInk::read(image->getRepr());
-    // During an edit the display update may still be queued. Check the current
-    // attributes against the displayed bytes before showing anything.
-    if (!(image->uflags & SP_IMAGE_HREF_MODIFIED_FLAG)) return {};
-    gsize size = 0;
-    std::string mime;
-    auto const *data = image->pixbuf->getMimeData(size, mime);
-    if (!data) return {};
-    auto const kept = RetainedSamples::read(*image->getRepr(), {reinterpret_cast<char const *>(data), size},
-                                           image->pixbuf->width(), image->pixbuf->height());
-    return kept.state == RetainedSamples::State::Valid ? kept.ink : std::nullopt;
+    // Until the display update completes the pixbuf may still describe the
+    // previous href. Never verify a replacement against those old bytes.
+    return image->hasVerifiedInk() ? SpotInk::read(image->getRepr()) : std::nullopt;
 }
 
 inline std::optional<SpotInk::Ink> stop_ink(SPStop const *stop)
@@ -71,7 +61,8 @@ public:
             if (change != XML::SignalObserver::Attribute || !key) return;
             auto const name = std::string_view(key);
             if (name != "proof:ink" && name != "proof:ink-tint" && name != "proof:ink-alternate" &&
-                name != "proof:samples" && name != "proof:samples-for") return;
+                name != "proof:samples" && name != "proof:samples-for" &&
+                name != "href" && name != "xlink:href") return;
             if (!_idle.connected()) {
                 _idle = Glib::signal_idle().connect([this] {
                     refresh();
@@ -86,6 +77,15 @@ public:
         if (source != _source) {
             _changes.set(source);
             _source = source;
+            _picture_change.disconnect();
+            if (auto image = cast<SPImage>(source)) {
+                _picture_change = image->connectModified([this](SPObject *, unsigned flags) {
+                    if (flags & SP_IMAGE_HREF_MODIFIED_FLAG) {
+                        _idle.disconnect();
+                        refresh();
+                    }
+                });
+            }
             _release = source ? source->connectRelease([this](SPObject*) { set_source(nullptr); })
                               : sigc::connection{};
         }
@@ -99,6 +99,7 @@ private:
     SPObject *_source = nullptr;
     XML::SignalObserver _changes;
     sigc::scoped_connection _release;
+    sigc::scoped_connection _picture_change;
     sigc::scoped_connection _idle;
 
     void refresh()
