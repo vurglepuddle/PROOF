@@ -3,8 +3,8 @@
 # Run in an MSYS2 UCRT64 login shell with the repository's pinned submodules.
 set -euo pipefail
 
-if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates|preflight)$ ]]; then
-    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates|preflight}" >&2
+if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates|preflight|baselines)$ ]]; then
+    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates|preflight|baselines}" >&2
     exit 2
 fi
 scope=$1
@@ -36,6 +36,10 @@ if [[ $scope == pictures ]]; then
     test -f "$prefix/bin/zstd.exe" || { echo "Missing zstd for picture records." >&2; exit 1; }
 elif [[ $scope == preflight ]]; then
     test -f "$prefix/bin/pdftocairo.exe" || { echo "Missing pdftocairo for page checks." >&2; exit 1; }
+elif [[ $scope == baselines ]]; then
+    for tool in png2pnm pdftoppm; do
+        test -f "$prefix/bin/$tool.exe" || { echo "Missing $tool for baseline checks." >&2; exit 1; }
+    done
 fi
 build=$PWD/build/proof-ci
 mkdir -p "$build/compat"
@@ -116,6 +120,7 @@ case "$scope" in
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
+    baselines) targets=(inkscape inkscape_com test_text-baselines test_ai-native-import) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
                         test_pdf-export-settings test_export-window) ;;
 esac
@@ -195,6 +200,24 @@ PY
 }
 
 case "$scope" in
+    baselines)
+        run_suite test_text-baselines \
+            TextBaselines.BaselineShiftWrappersDoNotMoveTheLetters \
+            TextBaselines.BaselineShiftLocalLengthsSurviveAnotherCascade \
+            TextBaselines.BaselineShiftStaysPutAcrossUnderlineAndUndo \
+            TextBaselines.StyledSpansShareTheLineBaseline
+        run_suite test_ai-native-import \
+            AiNativeImportTest.WrittenTypeSumsNestedBaselineShiftsOnce \
+            AiNativeImportTest.WrittenTypeKeepsItsFeaturesInTheStory \
+            AiNativeImportTest.BaselineShiftMovesOnlyItsOwnCharacters
+        run=$(mktemp -d "$build/baselines.XXXXXXXX")
+        python -I -B ../../testfiles/cli_tests/type-baseline-shift-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --output "$(cygpath -am "$run/results")" | tr -d '\r' | tee "$run/cases.log"
+        for check in 'canvas 11' 'PDF 11' 'native stories 9' 'native reopen 9'; do
+            grep -Fxq "PASS $check" "$run/cases.log" || { echo "Missing result for $check" >&2; exit 1; }
+        done
+        ;;
     preflight)
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \

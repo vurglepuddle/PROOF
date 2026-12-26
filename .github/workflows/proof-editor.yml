@@ -10,13 +10,14 @@ on:
       - ci/proof-pictures
       - ci/proof-plates
       - ci/proof-preflight
+      - ci/proof-baselines
   workflow_dispatch:
     inputs:
       scope:
         description: Choose one set of checks
         required: true
         type: choice
-        options: [configure, inks, clones, pictures, plates, preflight]
+        options: [configure, inks, clones, pictures, plates, preflight, baselines]
         default: configure
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $scope = $env:GITHUB_REF_NAME -replace '^ci/proof-', ''
           }
-          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures', 'plates', 'preflight')) { throw 'Unknown scope' }
+          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures', 'plates', 'preflight', 'baselines')) { throw 'Unknown scope' }
           "scope=$scope" >> $env:GITHUB_OUTPUT
           git config --global core.autocrlf input
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

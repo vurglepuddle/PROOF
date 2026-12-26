@@ -13,6 +13,7 @@ them. Only committed code in the public PROOF repository is tested.
 | `ci/proof-pictures` | Four unit checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. Four synthetic PDF groups check 16-bit grey and CMYK, nearest sampling, colour keys and matching CMYK soft masks. |
 | `ci/proof-plates` | Thirteen mixed RGB and spot gradient cases cover plain RGB outlines, linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. Ghostscript measures the amounts on each plate. A [pinned PDF reader](https://pypi.org/project/pypdf/7.4.2/#files) checks profile bytes and colour values. |
 | `ci/proof-preflight` | Thirty-three source checks, four PDF option and page selection checks, six command-line groups and three rendered bleed choices. The window and physical input stay out of this job. |
+| `ci/proof-baselines` | Seven layout and native type checks. Compare vertical offsets on eleven synthetic lines of type in the drawing and PDF, then check the nine numeric examples in the native story and after reopening. |
 
 ## Starting a check
 
