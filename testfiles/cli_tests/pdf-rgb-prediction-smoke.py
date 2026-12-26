@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check lossless TIFF prediction on eligible RGB images in standalone PDFs."""
 import argparse
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from io import BytesIO
 import os
 from pathlib import Path
@@ -49,8 +49,9 @@ def fixtures(out):
             picture = picture.convert('RGB')
         expected[name] = (picture.size, bits, icc, alpha, data if name == 'jpeg' else raw or picture.tobytes())
 
-    for name in PREDICTED:
-        add(name, image)
+    # Distinguish the two placements and catch swapped or inverted rows on reopen.
+    add('ramp', image)
+    add('embedded', Image.frombytes('RGB', image.size, bytes(255 - v for v in rgb)))
     add('noise', Image.frombytes('RGB', image.size, random.Random(907).randbytes(len(rgb))))
     add('solid', Image.new('RGB', image.size, (24, 177, 203)))
     add('tiny', image.crop((0, 0, 3, 2)))
@@ -115,6 +116,29 @@ def inspect(path, expected, enabled):
     return streams
 
 
+def check_reopened(path, expected):
+    # The alpha control's separate mask can precede all artwork in defs.
+    # Follow the drawing groups in paint order, excluding definition trees.
+    def painted(parent):
+        for child in parent:
+            if child.tag == '{http://www.w3.org/2000/svg}image':
+                yield child
+            elif child.tag == '{http://www.w3.org/2000/svg}g':
+                yield from painted(child)
+
+    images = list(painted(ET.parse(path).getroot()))
+    assert len(images) == len(expected), (path, 'painted image count', len(images), len(expected))
+    for name, node in zip(PREDICTED, images):
+        href = node.get('href') or node.get('{http://www.w3.org/1999/xlink}href', '')
+        assert href.startswith('data:image/png;base64,'), (name, 'missing embedded PNG')
+        with Image.open(BytesIO(b64decode(href.split(',', 1)[1]))) as png:
+            assert png.format == 'PNG' and png.size == (W, H), (name, png.format, png.size)
+            rgba = png.convert('RGBA')
+            assert rgba.getchannel('A').getextrema() == (255, 255), (name, 'unexpected transparency')
+            # The PDF coordinate flip belongs to the placement, never the sample rows.
+            assert rgba.convert('RGB').tobytes() == expected[name][-1], (name, 'reopened RGB samples changed')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
@@ -167,6 +191,11 @@ def main():
             else:
                 assert plain[name] == packed[name], (version, name, 'stream changed')
         print('PASS', version, len(expected), 'placements, exact samples and render, bytes', size, 'to', smaller, flush=True)
+
+    reopened = out / 'reopened.svg'
+    run('reopen', args.inkscape.resolve(), out / '2.0-on.pdf', f'--export-filename={reopened}')
+    check_reopened(reopened, expected)
+    print('PASS linked and embedded RGB ramps reopen as exact opaque PNGs in PROOF', flush=True)
 
 
 if __name__ == '__main__':

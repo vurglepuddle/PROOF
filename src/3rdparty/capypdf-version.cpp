@@ -8,6 +8,21 @@
 #include <new>
 
 namespace capypdf::internal {
+namespace {
+
+constexpr bool fits_rgb_prediction(std::uint32_t width, std::uint32_t height, std::size_t bytes)
+{
+    auto const pixels = std::uint64_t(width) * height;
+    return width >= 2 && height && pixels <= (16u << 20) / 3 && bytes == pixels * 3;
+}
+
+// The last complete RGB triple below 16 MiB and the next one.
+static_assert(fits_rgb_prediction(5'592'405, 1, 16'777'215));
+static_assert(!fits_rgb_prediction(5'592'406, 1, 16'777'218));
+static_assert(!fits_rgb_prediction(2, 1, 5));
+static_assert(!fits_rgb_prediction(65'537, 65'536, 3 * 65'536)); // A 32-bit pixel count would wrap.
+
+} // namespace
 
 bool ImageObjectMetadata::try_rgb_prediction(std::span<const std::byte> samples,
                                              std::vector<std::byte> &compressed) const
@@ -16,9 +31,8 @@ bool ImageObjectMetadata::try_rgb_prediction(std::span<const std::byte> samples,
     // scratch plane and check the entire row layout before indexing it.
     constexpr std::size_t saving = 128;
     auto const *space = std::get_if<CapyPDF_Image_Colorspace>(&cs);
-    auto const pixels = std::uint64_t(w) * h;
     if (!space || *space != CAPY_IMAGE_CS_RGB || depth != 8 || (decode && !decode->empty()) ||
-        w < 2 || !h || pixels > (16u << 20) / 3 || samples.size() != pixels * 3 || compressed.size() <= saving) {
+        !fits_rgb_prediction(w, h, samples.size()) || compressed.size() <= saving) {
         return false;
     }
     try {
