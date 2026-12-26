@@ -2792,6 +2792,17 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
     }
 }
 
+static bool read_picture_bytes(Stream *stream, unsigned char *bytes, std::size_t size)
+{
+    std::size_t count = 0;
+    while (count < size) {
+        int const n = stream->doGetChars(static_cast<int>(std::min<std::size_t>(16384, size - count)), bytes + count);
+        if (n <= 0) return false;
+        count += n;
+    }
+    return true;
+}
+
 // Require exactly the expected number of decoded bytes. ImageStream can
 // pad a short row or discard the low byte of a 16-bit sample.
 static bool read_picture_plane(Stream *stream, std::size_t size, std::string &bytes)
@@ -2802,14 +2813,8 @@ static bool read_picture_plane(Stream *stream, std::size_t size, std::string &by
     stream->reset();
 #endif
     bytes.resize(size);
-    std::size_t count = 0;
-    while (count < size) {
-        int const n = stream->doGetChars(static_cast<int>(std::min<std::size_t>(16384, size - count)),
-                                         reinterpret_cast<unsigned char *>(bytes.data() + count));
-        if (n <= 0) break;
-        count += n;
-    }
-    bool const complete = count == size && stream->getChar() == EOF;
+    bool const complete = read_picture_bytes(stream, reinterpret_cast<unsigned char *>(bytes.data()), size) &&
+                          stream->getChar() == EOF;
     stream->close();
     return complete;
 }
@@ -2905,7 +2910,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
     // So does the ink of a picture printed in one.
     std::string own;
-    int const key_shift = color_map && color_map->getBits() > 8 ? color_map->getBits() - 8 : 0;
+    bool const keyed16 = mask_colors && color_map && color_map->getBits() == 16;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
                                  _mask_groups.empty()
                              ? own_channels(color_map)
@@ -2929,7 +2934,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // All streams and C++ buffers stay outside libpng's error jump. Pictures
     // already read in full use the retained bytes below.
     std::optional<ImageStream> image_stream;
-    if (!folded && !wide) {
+    if (keyed16) {
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+        if (!str->rewind()) return nullptr;
+#else
+        str->reset();
+#endif
+    } else if (!folded && !wide) {
         image_stream.emplace(str, width, components, color_map ? color_map->getBits() : 1);
 #if POPPLER_CHECK_VERSION(26, 0, 0)
         if (!image_stream->rewind()) {
@@ -2941,6 +2952,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 #endif
     }
 
+    auto close = scope_exit([&] {
+        if (keyed16) str->close();
+        if (image_stream) image_stream->close();
+    });
     std::vector<guchar> png_buffer;
     std::unique_ptr<FILE, decltype(&std::fclose)> fp(nullptr, &std::fclose);
     std::unique_ptr<gchar, decltype(&g_free)> file_name(nullptr, &g_free);
@@ -2948,13 +2963,11 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         static int counter = 0;
         file_name.reset(g_strdup_printf("%s_img%d.png", _docname, counter++));
         fp.reset(fopen(file_name.get(), "wb"));
-        if (!fp) {
-            if (image_stream) image_stream->close();
-            return nullptr;
-        }
+        if (!fp) return nullptr;
     }
 
-    std::vector<unsigned char> single(wide ? width * channels : alpha_only || folded ? width : 0);
+    std::vector<unsigned char> single(keyed16 ? 2 * std::size_t(width) * components :
+                                      wide ? width * channels : alpha_only || folded ? width : 0);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -2976,7 +2989,24 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         for (int y = 0; y < height; ++y) {
             auto const start = std::size_t(y) * width;
             unsigned char *row;
-            if (wide) {
+            if (keyed16) {
+                // Compare the original big-endian words. ImageStream drops the
+                // low byte, which can turn a one-level key into 256 levels.
+                // Compact the same row to its high bytes for the usual preview
+                // and retained eight-bit colour, without reading past this row.
+                row = single.data();
+                if (!read_picture_bytes(str, row, single.size())) return false;
+                for (int x = 0; x < width; ++x) {
+                    bool in_range = true;
+                    for (int c = 0; c < components; ++c) {
+                        auto const i = std::size_t(x) * components + c;
+                        int const v = 256 * row[2 * i] + row[2 * i + 1];
+                        in_range = in_range && v >= mask_colors[2 * c] && v <= mask_colors[2 * c + 1];
+                        row[i] = row[2 * i];
+                    }
+                    keyed[x] = in_range;
+                }
+            } else if (wide) {
                 // Give Poppler the same high byte as ImageStream. It applies
                 // Decode to the preview, leaving the print values untouched.
                 row = single.data();
@@ -3012,9 +3042,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
             } else if (channels && !folded && !wide) {
                 keep_own_samples(color_map, row, width, channels, own);
             }
-            if (mask_colors) {
+            if (mask_colors && !keyed16) {
                 // ISO 32000, 8.9.6.4. Test the input samples before getRGBLine applies Decode.
                 int const step = color_map->getNumPixelComps();
+                int const key_shift = std::max(0, color_map->getBits() - 8);
                 for (int x = 0; x < width; ++x) {
                     bool in_range = true;
                     for (int i = 0; i < step && in_range; ++i) {
@@ -3039,7 +3070,6 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         png_write_end(png_ptr, info_ptr);
         return true;
     });
-    if (image_stream) image_stream->close();
     if (!written) return nullptr;
 
     // Create repr

@@ -184,6 +184,14 @@ a picture inside a transparency group.
 A picture cut out by a **colour key** in a PDF now opens as the PDF means it. Before 2026-12-24 the wrong
 pixels were transparent, often all of them.
 
+Each component has an inclusive range in the original samples, before
+`Decode`. The image reader now compares all 16 bits before reducing a
+sample for display. Two neighbouring levels can therefore have the same
+display colour and different transparency. An invalid key gives a syntax
+warning and leaves the image visible. `pdf-colour-key-smoke.py` checks
+grey, RGB and CMYK, both ends of a range, other depths and malformed
+arrays against the actual pixels in the preview and the printed PDF.
+
 ## What it was before (measured 2026-10-16)
 
 - **Screen**: gdk-pixbuf's TIFF loader turned CMYK into RGB by plain

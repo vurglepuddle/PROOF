@@ -2649,7 +2649,7 @@ void PdfParser::doImage(Object * /*ref*/, Stream *str, GBool inlineImg)
         }
         
         // get the mask
-        int maskColors[2*gfxColorMaxComps];
+        int maskColors[2 * gfxColorMaxComps] = {};
         haveColorKeyMask = haveExplicitMask = haveSoftMask = gFalse;
         Stream *maskStr = nullptr;
         int maskWidth = 0;
@@ -2729,14 +2729,22 @@ void PdfParser::doImage(Object * /*ref*/, Stream *str, GBool inlineImg)
             //~ handle the Matte entry
             haveSoftMask = gTrue;
         } else if (maskObj.isArray()) {
-            // color key mask
-            int i;
-            for (i = 0; i < maskObj.getArray()->getLength() && i < 2*gfxColorMaxComps; ++i) {
+            // One inclusive pair per input component, before Decode. A partial
+            // or invalid key must not cut pixels out of an otherwise usable image.
+            int const count = colorMap->getNumPixelComps();
+            bool valid = count > 0 && count <= gfxColorMaxComps && bits > 0 && bits <= 16 &&
+                         maskObj.getArray()->getLength() == 2 * count;
+            for (int i = 0; valid && i < 2 * count; ++i) {
                 _POPPLER_CALL_ARGS(obj1, maskObj.getArray()->get, i);
-                maskColors[i] = obj1.getInt();
+                valid = obj1.isInt() && obj1.getInt() >= 0 && obj1.getInt() < (1 << bits);
+                if (valid) {
+                    maskColors[i] = obj1.getInt();
+                    if (i % 2 && maskColors[i] < maskColors[i - 1]) valid = false;
+                }
                 _POPPLER_FREE(obj1);
             }
-              haveColorKeyMask = gTrue;
+            if (!valid) error(errSyntaxWarning, getPos(), "Ignoring invalid image color key");
+            haveColorKeyMask = valid;
         } else if (maskObj.isStream()) {
             // explicit mask
             if (inlineImg) {
