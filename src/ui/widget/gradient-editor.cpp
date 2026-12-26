@@ -13,6 +13,7 @@
 #include "gradient-editor.h"
 
 #include <glibmm/i18n.h>
+#include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/togglebutton.h>
@@ -26,6 +27,7 @@
 #include "gradient-drag.h"
 #include "gradient-selector.h"
 #include "ink-inspector.h"
+#include "ink-tint.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-stop.h"
 #include "selection.h"
@@ -108,11 +110,24 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
     });
     gradBox.append(_gradient_image);
 
-    auto ink = Gtk::make_managed<InkInspector>();
-    _main_box.append(*ink);
-    _gradient_image.signal_stop_info().connect(sigc::track_object([ink](SPStop *stop) {
+    _ink_info = Gtk::make_managed<InkInspector>();
+    _main_box.append(*_ink_info);
+    _gradient_image.signal_stop_info().connect(sigc::track_object([ink = _ink_info](SPStop *stop) {
         ink->set_source(stop);
-    }, *ink));
+    }, *_ink_info));
+    _tint = make_tint_button(_("Change the ink's tint at this gradient stop only. Enter on the stop does the same."));
+    _main_box.append(*_tint);
+    _tint->signal_clicked().connect(sigc::track_object([this] { edit_tint(); }, *this));
+    _ink_info->signal_refreshed().connect(sigc::track_object(
+        [this](SPObject *, std::optional<SpotInk::Ink> const &) { show_tint_button(); }, *this));
+    // Tab visits each stop before it leaves the strip. By then the button would only ever get the last.
+    auto const key = Gtk::EventControllerKey::create();
+    key->signal_key_pressed().connect([this](unsigned keyval, unsigned, Gdk::ModifierType) {
+        if ((keyval != GDK_KEY_Return && keyval != GDK_KEY_KP_Enter) || !_tint->get_visible()) return false;
+        edit_tint();
+        return true;
+    }, true);
+    _gradient_image.add_controller(key);
 
     if (show_colorwheel_expander) {
         auto expander = Gtk::make_managed<Gtk::Expander>();
@@ -172,6 +187,8 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
 
     append(_main_box);
 }
+
+GradientEditor::~GradientEditor() noexcept = default;
 
 void GradientEditor::set_stop_color(Inkscape::Colors::Color const &color)
 {
@@ -377,9 +394,14 @@ void GradientEditor::setGradient(SPGradient* gradient) {
 
 void GradientEditor::set_ink_target(SPDesktop *desktop, PaintTarget paint)
 {
-    if (_ink_desktop != desktop || _ink_paint != paint) forget_ink_stop();
+    if (_ink_desktop != desktop || _ink_paint != paint) {
+        forget_ink_stop();
+        _tint_selection.disconnect();
+        if (_tint_dialog) _tint_dialog->expire();
+    }
     _ink_desktop = desktop;
     _ink_paint = paint;
+    show_tint_button();
 }
 
 void GradientEditor::forget_ink_stop()
@@ -468,6 +490,110 @@ GradientStopInkResult GradientEditor::assign_stop_ink(SpotInk::Ink const &ink)
         pick_ink_stop(_current_stop_index);
     }
     return result;
+}
+
+/// Why a stop didn't take the ink, in the words of a click on a swatch.
+static char const *tint_refusal(GradientStopInkResult result)
+{
+    using Result = GradientStopInkResult;
+    switch (result) {
+        case Result::Changed:
+        case Result::Unchanged:
+            return "";
+        case Result::Unsupported:
+            return _("This ink cannot be applied to the selected gradient stop.");
+        case Result::Conflict:
+            return _("This document already uses the same ink name with a different colour.");
+        case Result::NotApplicable:
+        case Result::Ambiguous:
+            break;
+    }
+    return _("Select a single gradient stop to apply a spot ink.");
+}
+
+void GradientEditor::show_tint_button()
+{
+    _tint->set_visible(_ink_desktop && can_choose_tint(_ink_info->ink(), false));
+}
+
+/// The stop whose ink the label shows, if nothing else is selected with it.
+SPStop *GradientEditor::tint_stop()
+{
+    auto const item = _ink_desktop ? _ink_desktop->getSelection()->singleItem() : nullptr;
+    auto const stop = current_stop();
+    if (!item || !stop || _ink_info->source() != stop || item->document != _document ||
+        getGradient(item, _ink_paint) != _gradient) return nullptr;
+    // Handles on the canvas take priority. All of them have to be this stop's.
+    auto const tool = _ink_desktop->getTool();
+    if (auto const drag = tool ? tool->get_drag() : nullptr) {
+        for (auto const knot : drag->selected) {
+            for (auto const d : knot->draggables) {
+                if (d->item != item || d->fill_or_stroke != _ink_paint ||
+                    sp_item_gradient_get_stop(item, d->point_type, d->point_i, _ink_paint) != stop) return nullptr;
+            }
+        }
+    }
+    return stop;
+}
+
+/// Unlike a swatch, the button is beside the stop it is for. That needs no pick, and leaves none behind.
+GradientStopInkResult GradientEditor::assign_shown_stop(SPStop *stop, SpotInk::Ink const &ink)
+{
+    using Result = GradientStopInkResult;
+    if (!stop || tint_stop() != stop) return Result::Ambiguous;
+    bool const picked = _ink_stop == stop;
+    if (!picked) {
+        forget_ink_stop();
+        _ink_stop = stop;
+    }
+    // Selected handles stay selected, as they do for a swatch.
+    auto const tool = _ink_desktop->getTool();
+    auto drag = tool ? tool->get_drag() : nullptr;
+    if (drag && !drag->hasSelection()) drag = nullptr;
+    bool const previous = drag && drag->local_change;
+    if (drag) drag->local_change = true;
+    auto const result = assign_stop_ink(ink);
+    if (drag && result != Result::Changed) drag->local_change = previous;
+    if (!picked) forget_ink_stop();
+    return result;
+}
+
+void GradientEditor::edit_tint()
+{
+    // Take up a change of the ink that the label is still waiting to show.
+    _ink_info->set_source(_ink_info->source());
+    if (!_tint->get_visible()) return;
+    auto const ink = *_ink_info->ink();
+    auto const stop = tint_stop();
+
+    // The tint it already has goes through the same checks and changes nothing. Say it now rather than
+    // after a tint was chosen.
+    if (auto const result = assign_shown_stop(stop, ink); result != GradientStopInkResult::Unchanged) {
+        _ink_desktop->showNotice(tint_refusal(result));
+        return;
+    }
+
+    auto const selection = _ink_desktop->getSelection();
+    auto const item = selection->singleItem();
+    _tint_dialog = std::make_unique<InkTintDialog>(*_ink_info, _("Only this gradient stop changes. Other uses of the ink stay as they are."),
+        [this, stop, item, ink](SpotInk::Ink const &chosen) -> Glib::ustring {
+            // Either may be gone. They are only compared until tint_stop() finds the same one again.
+            if (!_ink_desktop || _ink_desktop->getSelection()->singleItem() != item || tint_stop() != stop ||
+                !same_ink(stop_ink(stop), ink)) {
+                return InkTintDialog::changed();
+            }
+            auto const document = _ink_desktop->getDocument();
+            auto const result = assign_shown_stop(stop, chosen);
+            if (result == GradientStopInkResult::Changed) {
+                DocumentUndo::done(document, RC_("Undo", "Change ink tint of gradient stop"), INKSCAPE_ICON("swatches"));
+            }
+            return tint_refusal(result);
+        });
+    // Another object can share this very stop, and the label wouldn't notice.
+    _tint_selection = selection->connectChanged([this](auto) {
+        if (_tint_dialog) _tint_dialog->expire();
+    });
+    _tint_dialog->show_over(*_tint);
 }
 
 SPGradient* GradientEditor::getVector() {
@@ -567,6 +693,12 @@ void GradientEditor::set_gradient(SPGradient* gradient) {
 
 void GradientEditor::set_stop_offset(size_t index, double offset) {
     if (_update.pending()) return;
+
+    // A vertical drag or a pointer beyond the endpoint can report the
+    // existing offset. Check it before get_nth_stop forks a shared ramp.
+    auto const vector = _gradient ? _gradient->getVector() : nullptr;
+    auto const current = vector ? sp_get_nth_stop(vector, index) : nullptr;
+    if (!current || current->offset == offset) return;
 
     // adjust stop's offset after the user edits it in offset spin button or drags stop handle
     if (auto stop = get_nth_stop(index)) {

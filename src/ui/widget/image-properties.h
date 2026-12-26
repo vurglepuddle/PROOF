@@ -7,6 +7,7 @@
 
 #include <gtkmm/box.h>
 #include <gtkmm/sizegroup.h>
+#include <sigc++/scoped_connection.h>
 
 #include "object/sp-image.h"
 #include "ui/operation-blocker.h"
@@ -30,6 +31,7 @@ class Entry;
 namespace Inkscape::UI::Widget {
 class InkSpinButton;
 class InkInspector;
+class InkTintDialog;
 class TextEntry;
 
 class ImageProperties final
@@ -49,6 +51,7 @@ private:
     void update_bg_color();
     void reset_preview();
     void link_image();
+    void edit_tint();
     void set_href(Glib::ustring const &href);
 
     Glib::RefPtr<Gtk::Builder> _builder;
@@ -64,7 +67,10 @@ private:
     int _preview_max_height;
     int _preview_max_width;
     SPImage* _image = nullptr;
+    sigc::scoped_connection _image_release;
     InkInspector *_ink = nullptr;
+    Gtk::Button *_tint = nullptr;
+    std::unique_ptr<InkTintDialog> _tint_dialog;
     std::weak_ptr<Inkscape::Pixbuf const> _preview_source;
     std::size_t _embedded_size = 0;
     double _preview_opacity = 1.0;

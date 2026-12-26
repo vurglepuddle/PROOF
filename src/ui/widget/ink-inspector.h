@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <glibmm/main.h>
 #include <glibmm/i18n.h>
 #include <gtkmm/label.h>
@@ -95,8 +96,16 @@ public:
 
     bool pending() const { return _idle.connected(); }
 
+    SPObject *source() const { return _source; }
+    std::optional<SpotInk::Ink> const &ink() const { return _ink; }
+
+    /// After every refresh, with the object and the ink shown. Both are empty as soon as the object is released.
+    sigc::signal<void (SPObject *, std::optional<SpotInk::Ink> const &)> &signal_refreshed() { return _refreshed; }
+
 private:
     SPObject *_source = nullptr;
+    std::optional<SpotInk::Ink> _ink;
+    sigc::signal<void (SPObject *, std::optional<SpotInk::Ink> const &)> _refreshed;
     XML::SignalObserver _changes;
     sigc::scoped_connection _release;
     sigc::scoped_connection _picture_change;
@@ -109,12 +118,14 @@ private:
         set_ink(stop_ink(cast<SPStop>(_source)));
     }
 
-    void set_ink(std::optional<SpotInk::Ink> const &ink)
+    void set_ink(std::optional<SpotInk::Ink> ink)
     {
+        _ink = std::move(ink);
         // Ink names are user data, including literal '&' and '<' characters.
-        auto const text = ink ? ink_description(*ink) : Glib::ustring{};
+        auto const text = _ink ? ink_description(*_ink) : Glib::ustring{};
         if (text.raw() != get_text().raw()) set_text(text);
-        set_visible(ink.has_value());
+        set_visible(_ink.has_value());
+        _refreshed.emit(_source, _ink);
     }
 };
 

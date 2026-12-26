@@ -627,6 +627,8 @@ target_sources(inkscape_base PRIVATE
         widget/generic/icon-combobox.h
 	widget/handle-preview.h
 	widget/image-properties.h
+	widget/ink-inspector.h
+	widget/ink-tint.h
 	widget/imagetoggler.h
 	widget/ink-color-wheel.h
 	widget/ink-ruler.h

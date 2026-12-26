@@ -14,14 +14,22 @@
 
 #include <glib.h>
 #include <glibmm/i18n.h>
+#include <gtkmm/box.h>
+#include <gtkmm/button.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/init.h>
+#include <gtkmm/menubutton.h>
+#include <gtkmm/popover.h>
+#include <gtkmm/scale.h>
+#include <gtkmm/window.h>
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
 #include "colors/ink/ink-table.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
+#include "desktop.h"
 #include "display/gray-profile-tiff.h"
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
@@ -34,18 +42,27 @@
 #include "object/sp-defs.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
+#include "object/sp-namedview.h"
 #include "object/sp-stop.h"
+#include "preferences.h"
+#include "selection.h"
 #include "spot-ink.h"
 #include "ui/dialog/ai-palette.h"
 #include "ui/dialog/global-palettes.h"
 #include "extension/init.h"
 #include "inkscape.h"
 #include "ui/themes.h"
+#include "ui/util.h"
+#include "ui/widget/generic/spin-button.h"
+#include "ui/widget/generic/text-entry.h"
 #include "ui/widget/gradient-editor.h"
 #include "ui/widget/gradient-with-stops.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/image-properties.h"
 #include "ui/widget/ink-inspector.h"
+#include "ui/widget/ink-property-grid.h"
+#include "ui/widget/ink-tint.h"
+#include "util/scope_exit.h"
 #include "xml/repr.h"
 
 using namespace Inkscape;
@@ -1487,4 +1504,643 @@ TEST_F(SpotInkTest, AssignPictureInkRejectsInvalidInputBeforeEditing)
     refused(lake, Result::InvalidSamples);
     node->setAttribute("xlink:href", "linked.png");
     refused(lake, Result::Linked);
+}
+
+namespace {
+
+/// Get GTK ready for widgets that no window shows. Returns why it can't be, or null.
+char const *widgets_unavailable()
+{
+    if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1") != 0) return "GUI test: set INKSCAPE_TEST_GUI=1";
+    if (!gtk_init_check()) return "GTK unavailable";
+    Gtk::init_gtkmm_internals();
+    UI::Widget::register_all();
+    Extension::init();
+    return nullptr;
+}
+
+/// Click the button and get the dialog it opened, if it did. Without a window that one isn't shown.
+UI::Widget::InkTintDialog *open_tint(Gtk::Button &button)
+{
+    g_signal_emit_by_name(button.gobj(), "clicked");
+    for (auto window : Gtk::Window::list_toplevels()) {
+        auto dialog = dynamic_cast<UI::Widget::InkTintDialog *>(window);
+        if (dialog && dialog->waiting()) return dialog;
+    }
+    return nullptr;
+}
+
+template <typename T>
+T *part(Gtk::Widget &dialog, char const *name)
+{
+    return dynamic_cast<T *>(UI::find_widget_by_name(dialog, name, false));
+}
+
+} // namespace
+
+TEST_F(SpotInkTest, TintDialogSyncsSliderAndNumber)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+
+    Color const red(Type::RGB, {1, 0, 0});
+    for (auto name : {"All", "None", "[Registration]"}) {
+        EXPECT_FALSE(can_choose_tint(SpotInk::Ink{name, red}, false)) << name;
+        EXPECT_FALSE(can_choose_tint(SpotInk::Ink{name, red}, true)) << name;
+    }
+    for (auto name : {"Cyan", "Magenta", "Yellow", "Black"}) {
+        EXPECT_FALSE(can_choose_tint(SpotInk::Ink{name, red}, true)) << name;
+    }
+    EXPECT_FALSE(can_choose_tint({}, true));
+    EXPECT_TRUE(can_choose_tint(SpotInk::Ink{"Foil", red}, true));
+    EXPECT_TRUE(can_choose_tint(SpotInk::Ink{"Foil", red}, false));
+
+    EXPECT_EQ(InkTintDialog::percent_text(0), "0");
+    EXPECT_EQ(InkTintDialog::percent_text(100), "100");
+    EXPECT_EQ(InkTintDialog::percent_text(37.5).size(), 4u);
+
+    // A swatch of the ink stands in for what a panel shows. A third has more digits than the number.
+    SpotInk::Ink const foil{"Blue & <Foil>", Color(Type::CMYK, {1, 0, 0, 0}), 1. / 3};
+    auto swatch = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), foil)));
+    ASSERT_TRUE(swatch);
+    InkInspector label;
+    label.set_source(swatch->getFirstStop());
+    if (!label.ink()) {
+        // The swatch itself carries the ink. Give its stop the same.
+        auto node = swatch->getFirstStop()->getRepr();
+        SpotInk::write(node, foil);
+        auto const colour = SpotInk::display_color(foil.alternate, foil.tint).toString(false);
+        node->setAttribute("style", "stop-color:" + colour);
+        label.set_source(label.source());
+    }
+    ASSERT_TRUE(label.ink());
+    auto const was = *label.ink();
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+
+    int assigned = 0;
+    std::optional<SpotInk::Ink> last;
+    Glib::ustring refusal;
+    auto const open = [&] {
+        return std::make_unique<InkTintDialog>(label, "Only this one changes.", [&](SpotInk::Ink const &chosen) {
+            ++assigned;
+            last = chosen;
+            return refusal;
+        });
+    };
+
+    auto dialog = open();
+    auto value = part<Gtk::Entry>(*dialog, "InkTintValue");
+    auto slider = part<Gtk::Scale>(*dialog, "InkTintSlider");
+    auto apply = part<Gtk::Button>(*dialog, "InkTintApply");
+    auto message = part<Gtk::Label>(*dialog, "InkTintMessage");
+    ASSERT_TRUE(value && slider && apply && message);
+    EXPECT_EQ(value->get_text().raw(), InkTintDialog::percent_text(was.tint * 100));
+    EXPECT_NEAR(slider->get_value(), was.tint * 100, 1e-9);
+    EXPECT_TRUE(apply->get_sensitive());
+
+    slider->set_value(80);
+    EXPECT_EQ(value->get_text().raw(), "80");
+    value->set_text("62 %");
+    EXPECT_DOUBLE_EQ(slider->get_value(), 62);
+    EXPECT_EQ(value->get_text().raw(), "62 %");
+    EXPECT_TRUE(message->get_text().empty());
+    for (auto text : {"", "ink", "-1", "101", "5x", "nan", "99.99999", "0.00001%", "1e-8", "0x10"}) {
+        value->set_text(text);
+        EXPECT_FALSE(apply->get_sensitive()) << text;
+        EXPECT_FALSE(message->get_text().empty()) << text;
+        EXPECT_DOUBLE_EQ(slider->get_value(), 62) << text;
+        dialog->response(Gtk::ResponseType::APPLY);
+        EXPECT_TRUE(dialog->waiting()) << text;
+    }
+    value->set_text("0");
+    EXPECT_TRUE(apply->get_sensitive());
+    EXPECT_EQ(assigned, 0);
+    dialog->response(Gtk::ResponseType::CANCEL);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(assigned, 0);
+
+    // Untouched, the number stands for the exact tint. The assignment then finds nothing to change.
+    dialog = open();
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_EQ(assigned, 1);
+    ASSERT_TRUE(last);
+    EXPECT_EQ(last->tint, was.tint);
+
+    dialog = open();
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("62");
+    dialog->response(Gtk::ResponseType::APPLY);
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_EQ(assigned, 2);
+    EXPECT_EQ(last->name, foil.name);
+    EXPECT_DOUBLE_EQ(last->tint, .62);
+    EXPECT_FALSE(dialog->waiting());
+
+    // A refusal stays to be read, and can't be tried again on something that may have changed.
+    refusal = "It can't.";
+    dialog = open();
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_EQ(assigned, 3);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(part<Gtk::Label>(*dialog, "InkTintMessage")->get_text().raw(), refusal.raw());
+    EXPECT_FALSE(part<Gtk::Button>(*dialog, "InkTintApply")->get_sensitive());
+    EXPECT_TRUE(part<Gtk::Button>(*dialog, "InkTintCancel")->get_sensitive());
+
+    // Showing the same ink again is no change. Showing something else is.
+    dialog = open();
+    label.set_source(label.source());
+    EXPECT_TRUE(dialog->waiting());
+    label.set_source(nullptr);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(part<Gtk::Label>(*dialog, "InkTintMessage")->get_text().raw(), InkTintDialog::changed().raw());
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_EQ(assigned, 3);
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+}
+
+TEST_F(SpotInkTest, TintDialogClosesPaintPopoverBeforePresenting)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+
+    SpotInk::Ink const ink{"Copper", Color(Type::RGB, {1, 0, 0})};
+    auto swatch = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), ink)));
+    ASSERT_TRUE(swatch && swatch->getFirstStop());
+    auto stop = swatch->getFirstStop();
+    SpotInk::write(stop->getRepr(), ink);
+    stop->setAttribute("style", "stop-color:#ff0000");
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+
+    Gtk::Window window;
+    Gtk::MenuButton launcher;
+    Gtk::Popover popover;
+    Gtk::Box content(Gtk::Orientation::VERTICAL);
+    InkInspector label;
+    label.set_source(stop);
+    ASSERT_TRUE(label.ink());
+    auto button = make_tint_button("Tint");
+    button->set_visible();
+    content.append(label);
+    content.append(*button);
+    popover.set_child(content);
+    launcher.set_popover(popover);
+    window.set_child(launcher);
+    window.set_default_size(260, 120);
+    auto detach = scope_exit([&] {
+        popover.popdown();
+        launcher.unset_popover();
+        popover.unset_child();
+        window.unset_child();
+    });
+    auto const pump = [] {
+        for (int i = 0; i < 500 && g_main_context_pending(nullptr); ++i) g_main_context_iteration(nullptr, false);
+    };
+    int assigned = 0;
+    std::unique_ptr<InkTintDialog> dialog;
+    sigc::scoped_connection clicked = button->signal_clicked().connect([&] {
+        dialog = std::make_unique<InkTintDialog>(label, "One stop.", [&](SpotInk::Ink const &chosen) {
+            ++assigned;
+            EXPECT_DOUBLE_EQ(chosen.tint, .37);
+            return Glib::ustring{};
+        });
+        dialog->signal_map().connect([&] { EXPECT_FALSE(popover.get_visible()); });
+        dialog->show_over(*button);
+    });
+    window.present();
+    pump();
+    for (auto response : {Gtk::ResponseType::CANCEL, Gtk::ResponseType::APPLY}) {
+        launcher.popup();
+        pump();
+        ASSERT_TRUE(button->get_mapped());
+        ASSERT_TRUE(open_tint(*button));
+        pump(); // Closing the paint popover must leave the dialog's own assignment live.
+        EXPECT_FALSE(popover.get_visible());
+        ASSERT_TRUE(dialog->get_visible() && dialog->waiting());
+        EXPECT_EQ(dialog->get_transient_for(), &window);
+        auto entry = part<Gtk::Entry>(*dialog, "InkTintValue");
+        ASSERT_TRUE(entry);
+        auto focus = dialog->get_focus();
+        EXPECT_TRUE(focus && (focus == entry || focus->is_ancestor(*entry)));
+        entry->set_text("37");
+        EXPECT_EQ(assigned, 0);
+        dialog->response(response);
+        pump();
+        EXPECT_FALSE(dialog->get_visible() || dialog->waiting());
+        EXPECT_EQ(assigned, response == Gtk::ResponseType::APPLY ? 1 : 0);
+        EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    }
+}
+
+TEST_F(SpotInkTest, PictureTintKeepsSamplesAndUndoesOnce)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+    // ImageProperties subscribes to the theme. The headless fixture has none.
+    struct TestTheme {
+        Inkscape::UI::ThemeContext context;
+        Inkscape::UI::ThemeContext *previous = INKSCAPE.themecontext;
+        TestTheme() { INKSCAPE.themecontext = &context; }
+        ~TestTheme() { INKSCAPE.themecontext = previous; }
+    } theme;
+
+    SpotInk::Ink const lake{"Lake", Color(Type::CMYK, {1, .2, 0, 0}), .375};
+    std::string png, sibling_png, linked_png;
+    auto node = picture(lake, png);
+    auto sibling = picture(lake, sibling_png);
+    auto linked = picture(lake, linked_png);
+    ASSERT_TRUE(node && sibling && linked);
+    node->setAttribute("opacity", "0.75");
+    doc->ensureUpToDate();
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    auto sibling_image = cast<SPImage>(doc->getObjectByRepr(sibling));
+    auto linked_image = cast<SPImage>(doc->getObjectByRepr(linked));
+    ASSERT_TRUE(image && sibling_image && linked_image);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+
+    ImageProperties panel;
+    auto readout = dynamic_cast<InkInspector *>(panel.get_main().get_child_at(2, 1));
+    auto button = dynamic_cast<Gtk::Button *>(panel.get_main().get_child_at(2, 2));
+    ASSERT_TRUE(readout && button);
+    EXPECT_FALSE(button->get_visible());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    panel.update(image);
+    EXPECT_TRUE(button->get_visible());
+
+    auto dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Scale>(*dialog, "InkTintSlider")->set_value(10);
+    dialog->response(Gtk::ResponseType::CANCEL);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    EXPECT_EQ(part<Gtk::Entry>(*dialog, "InkTintValue")->get_text().raw(), InkTintDialog::percent_text(37.5));
+    dialog->response(Gtk::ResponseType::APPLY); // The tint it already has.
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    std::string const samples = node->attribute("proof:samples");
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("62");
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    dialog->response(Gtk::ResponseType::APPLY);
+    auto const check = [&](double tint) {
+        doc->ensureUpToDate();
+        panel.update(image);
+        auto const ink = picture_ink(image);
+        ASSERT_TRUE(ink);
+        EXPECT_EQ(ink->name, lake.name);
+        EXPECT_DOUBLE_EQ(ink->tint, tint);
+        EXPECT_EQ(readout->get_text().raw(), ink_description(*ink).raw());
+        EXPECT_TRUE(button->get_visible());
+        EXPECT_EQ(png_uri(png) == node->attribute("xlink:href"), tint == lake.tint);
+        EXPECT_STREQ(node->attribute("proof:samples"), samples.c_str());
+        EXPECT_STREQ(node->attribute("opacity"), "0.75");
+        auto const other = picture_ink(sibling_image);
+        ASSERT_TRUE(other);
+        EXPECT_DOUBLE_EQ(other->tint, lake.tint);
+        EXPECT_STREQ(sibling->attribute("xlink:href"), png_uri(sibling_png).c_str());
+    };
+    check(.62);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(lake.tint);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(.62);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("62.0002");
+    dialog->response(Gtk::ResponseType::APPLY);
+    check(.620002);
+    // These adjacent four-place percentages differ by slightly less
+    // than 1e-6 when represented as fractions in binary.
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("62.0003");
+    dialog->response(Gtk::ResponseType::APPLY);
+    check(.620003);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(.620002);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(.62);
+
+    // The preview no longer belongs to the samples by the time Apply is chosen.
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("20");
+    node->setAttribute("proof:samples-for", "stale");
+    auto const stale = sp_repr_save_buf(doc->getReprDoc());
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(part<Gtk::Label>(*dialog, "InkTintMessage")->get_text().raw(), InkTintDialog::changed().raw());
+    EXPECT_EQ(stale, sp_repr_save_buf(doc->getReprDoc()));
+
+    // A picture that was relinked, before the canvas or the label took it up.
+    panel.update(linked_image);
+    EXPECT_TRUE(button->get_visible());
+    linked->setAttribute("xlink:href", "linked.png");
+    EXPECT_FALSE(open_tint(*button));
+    EXPECT_FALSE(button->get_visible());
+
+    // Selecting another picture, and deleting the one that is shown.
+    panel.update(sibling_image);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    panel.update(nullptr);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_FALSE(button->get_visible());
+    panel.update(sibling_image);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    sibling_image->deleteObject();
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_FALSE(open_tint(*button));
+    panel.update(nullptr);
+}
+
+TEST_F(SpotInkTest, PictureTintReleasesReparentedPanelTarget)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+    UI::ThemeContext theme;
+    auto previous = INKSCAPE.themecontext;
+    auto restore = scope_exit([&] { INKSCAPE.themecontext = previous; });
+    INKSCAPE.themecontext = &theme;
+
+    SpotInk::Ink const ink{"Lake", Color(Type::CMYK, {1, .2, 0, 0}), .375};
+    std::string png;
+    auto first = picture(ink, png);
+    auto second = picture(ink, png);
+    ASSERT_TRUE(first && second);
+    auto image = cast<SPImage>(doc->getObjectByRepr(first));
+    auto other = cast<SPImage>(doc->getObjectByRepr(second));
+    ASSERT_TRUE(image && other);
+
+    // Object Attributes moves the controls out of ImageProperties. The grid outlives the panel.
+    InkPropertyGrid grid;
+    auto panel = std::make_unique<ImageProperties>();
+    auto &source = panel->get_main();
+    auto summary = source.get_child_at(2, 0);
+    auto link = source.get_child_at(2, 3);
+    ASSERT_TRUE(summary && link);
+    auto info = dynamic_cast<Gtk::Label *>(summary->get_last_child());
+    auto url = dynamic_cast<TextEntry *>(link->get_first_child());
+    auto dpi = dynamic_cast<InkSpinButton *>(source.get_child_at(3, 6));
+    auto button = dynamic_cast<Gtk::Button *>(source.get_child_at(2, 2));
+    ASSERT_TRUE(info && url && dpi && button);
+    reparent_properties(source, grid, true, false);
+    ASSERT_TRUE(button->is_ancestor(grid) && url->is_ancestor(grid) && dpi->is_ancestor(grid));
+    panel->update(image);
+    ASSERT_NE(info->get_text().raw(), "-");
+    auto dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("20");
+
+    // A hidden panel may receive the selection change much later than release.
+    image->deleteObject();
+    ASSERT_EQ(info->get_text().raw(), "-");
+    EXPECT_FALSE(button->get_visible());
+    EXPECT_FALSE(dialog->waiting());
+    auto const after = sp_repr_save_buf(doc->getReprDoc());
+    theme.getChangeThemeSignal().emit();
+    url->signal_commit().emit();
+    dpi->signal_value_changed().emit(300.);
+    EXPECT_FALSE(open_tint(*button));
+    panel->update(other);
+    EXPECT_TRUE(button->get_visible());
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_EQ(after, sp_repr_save_buf(doc->getReprDoc()));
+
+    panel.reset();
+    url->signal_commit().emit();
+    dpi->signal_value_changed().emit(150.);
+    EXPECT_FALSE(open_tint(*button));
+    EXPECT_EQ(after, sp_repr_save_buf(doc->getReprDoc()));
+}
+
+TEST_F(SpotInkTest, UnmovedStopKeepsSharedGradient)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/options/forkgradientvectors/value", true);
+
+    doc = SPDocument::createNewDocFromMem(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:proof="urn:x-proof:document:1">
+          <defs>
+            <linearGradient id="ramp">
+              <stop offset="0" stop-color="#fff"/>
+              <stop offset="100%" stop-color="#f00" proof:ink="Copper" proof:ink-alternate="#ff0000"/>
+            </linearGradient>
+            <linearGradient id="one" xlink:href="#ramp"/>
+            <linearGradient id="two" xlink:href="#ramp"/>
+          </defs>
+          <rect width="20" height="10" fill="url(#one)"/>
+          <rect y="10" width="20" height="10" fill="url(#two)"/>
+        </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto one = cast<SPGradient>(doc->getObjectById("one"));
+    auto two = cast<SPGradient>(doc->getObjectById("two"));
+    ASSERT_TRUE(one && two);
+    auto ramp = one->getVector();
+    ASSERT_TRUE(ramp && ramp == two->getVector() && ramp->hrefcount > 1);
+    auto stop = sp_last_stop(ramp);
+    ASSERT_TRUE(stop && stop_ink(stop));
+    GradientEditor editor("/gradient-editor", Type::HSL, true, false);
+    auto strip = part<GradientWithStops>(editor, "GradientEdit");
+    ASSERT_TRUE(strip);
+    editor.setGradient(one);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Open"), "");
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+
+    // A vertical pointer motion or a drag against the end sends the original offset.
+    strip->set_focused_stop(1);
+    strip->signal_stop_offset_changed().emit(1, 1.);
+    EXPECT_EQ(one->getVector(), ramp);
+    EXPECT_EQ(two->getVector(), ramp);
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    ASSERT_FALSE(DocumentUndo::undo(doc.get()));
+
+    // The first real movement must still split the shared ramp.
+    strip->signal_stop_offset_changed().emit(1, .75);
+    EXPECT_NE(one->getVector(), ramp);
+    ASSERT_TRUE(sp_last_stop(one->getVector()));
+    EXPECT_DOUBLE_EQ(sp_last_stop(one->getVector())->offset, .75);
+    EXPECT_EQ(two->getVector(), ramp);
+    EXPECT_DOUBLE_EQ(stop->offset, 1.);
+    editor.setGradient(nullptr);
+}
+
+TEST_F(SpotInkTest, StopTintChangesOnlyTheShownPaint)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+
+    // Two objects share both of their paints, and both paints share their stops.
+    constexpr auto svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:proof="urn:x-proof:document:1">
+          <defs><linearGradient id="ramp">
+            <stop id="left" offset="0" stop-color="#ffffff"/>
+            <stop id="right" offset="1" stop-color="#ff0000" stop-opacity=".25"
+                  proof:ink="Copper" proof:ink-alternate="#ff0000"/>
+          </linearGradient>
+          <radialGradient id="stroke" xlink:href="#ramp"/></defs>
+          <rect id="one" width="20" height="10" fill="url(#ramp)" stroke="url(#stroke)"/>
+          <rect id="two" width="20" height="10" fill="url(#ramp)" stroke="url(#stroke)"/>
+        </svg>)svg"sv;
+    auto shared = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(shared);
+    shared->ensureUpToDate();
+    auto one = cast<SPItem>(shared->getObjectById("one"));
+    auto two = cast<SPItem>(shared->getObjectById("two"));
+    ASSERT_TRUE(one && two);
+    auto const paint = getGradient(one, FOR_STROKE);
+    ASSERT_TRUE(paint);
+
+    SPDesktop desktop(shared->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    desktop.getSelection()->set(one);
+    GradientEditor editor("/gradient-editor", Type::HSL, true, false);
+    InkInspector *info = nullptr;
+    for (auto widget = editor.getColorBox().get_first_child(); widget; widget = widget->get_next_sibling()) {
+        if (auto child = dynamic_cast<InkInspector *>(widget)) info = child;
+    }
+    ASSERT_TRUE(info);
+    auto button = dynamic_cast<Gtk::Button *>(info->get_next_sibling());
+    ASSERT_TRUE(button);
+    ASSERT_EQ(button->get_name().raw(), "InkTintButton");
+    auto const show_last = [&] {
+        shared->ensureUpToDate();
+        auto stroke = getGradient(one, FOR_STROKE);
+        ASSERT_TRUE(stroke);
+        editor.setGradient(stroke);
+        editor.selectStop(sp_last_stop(stroke->getVector()));
+    };
+    show_last();
+    EXPECT_TRUE(info->get_visible());
+    EXPECT_FALSE(button->get_visible()); // There is no desktop to change it in.
+    editor.set_ink_target(&desktop, FOR_STROKE);
+    EXPECT_TRUE(button->get_visible());
+    editor.selectStop(paint->getVector()->getFirstStop());
+    EXPECT_FALSE(button->get_visible()); // This stop is in no ink.
+    show_last();
+    EXPECT_TRUE(button->get_visible());
+    DocumentUndo::done(shared.get(), RC_("Undo", "Open"), "");
+    DocumentUndo::clearUndo(shared.get());
+
+    auto const original = sp_repr_save_buf(shared->getReprDoc());
+    auto dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Scale>(*dialog, "InkTintSlider")->set_value(10);
+    dialog->response(Gtk::ResponseType::CANCEL);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    dialog->response(Gtk::ResponseType::APPLY); // The tint it already has.
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(original, sp_repr_save_buf(shared->getReprDoc()));
+    EXPECT_FALSE(DocumentUndo::undo(shared.get()));
+
+    // Another object selected with it, although it has the very same stop.
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    desktop.getSelection()->add(two);
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(part<Gtk::Label>(*dialog, "InkTintMessage")->get_text().raw(), InkTintDialog::changed().raw());
+    desktop.getSelection()->set(one);
+
+    // Another paint shown, and another ink in the stop before its label took that up.
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    editor.set_ink_target(&desktop, FOR_FILL);
+    EXPECT_FALSE(dialog->waiting());
+    editor.set_ink_target(&desktop, FOR_STROKE);
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("42");
+    auto stop = sp_last_stop(paint->getVector())->getRepr();
+    stop->setAttribute("proof:ink", "Silver");
+    auto const renamed = sp_repr_save_buf(shared->getReprDoc());
+    dialog->response(Gtk::ResponseType::APPLY);
+    EXPECT_FALSE(dialog->waiting());
+    EXPECT_EQ(renamed, sp_repr_save_buf(shared->getReprDoc()));
+    stop->setAttribute("proof:ink", "Copper");
+    show_last();
+    EXPECT_EQ(original, sp_repr_save_buf(shared->getReprDoc()));
+    DocumentUndo::done(shared.get(), RC_("Undo", "Rename"), "");
+    DocumentUndo::clearUndo(shared.get());
+
+    // Enter on the stop opens it too: with Tab the strip always ends on its last stop.
+    auto strip = UI::find_widget_by_name(editor, "GradientEdit", false);
+    ASSERT_TRUE(strip);
+    gboolean handled = FALSE;
+    auto controllers = gtk_widget_observe_controllers(strip->gobj());
+    for (guint i = 0; !handled && i < g_list_model_get_n_items(controllers); ++i) {
+        auto controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_EVENT_CONTROLLER_KEY(controller)) {
+            g_signal_emit_by_name(controller, "key-pressed", GDK_KEY_Return, 0u, 0u, &handled);
+        }
+        g_object_unref(controller);
+    }
+    g_object_unref(controllers);
+    EXPECT_TRUE(handled);
+
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("42");
+    EXPECT_EQ(original, sp_repr_save_buf(shared->getReprDoc()));
+    dialog->response(Gtk::ResponseType::APPLY);
+    auto const check = [&](double tint) {
+        show_last();
+        auto const last = [](SPItem *item, PaintTarget target) {
+            return sp_last_stop(getGradient(item, target)->getVector());
+        };
+        auto const ink = stop_ink(last(one, FOR_STROKE));
+        ASSERT_TRUE(ink);
+        EXPECT_EQ(ink->name, "Copper");
+        EXPECT_NEAR(ink->tint, tint, 1e-9);
+        EXPECT_NEAR(last(one, FOR_STROKE)->getColor().getOpacity(), .25, 1e-5);
+        EXPECT_EQ(info->get_text().raw(), ink_description(*ink).raw());
+        EXPECT_TRUE(button->get_visible());
+        EXPECT_EQ(getGradient(one, FOR_STROKE) == paint, tint == 1);
+        EXPECT_EQ(getGradient(two, FOR_STROKE), paint);
+        for (auto kept : {last(one, FOR_FILL), last(two, FOR_FILL), last(two, FOR_STROKE)}) {
+            auto const other = stop_ink(kept);
+            ASSERT_TRUE(other);
+            EXPECT_EQ(other->tint, 1);
+        }
+        // The next swatch still goes where it would have gone without the button.
+        EXPECT_FALSE(editor.ink_paint());
+    };
+    check(.42);
+    ASSERT_TRUE(DocumentUndo::undo(shared.get()));
+    check(1);
+    EXPECT_FALSE(DocumentUndo::undo(shared.get()));
+    ASSERT_TRUE(DocumentUndo::redo(shared.get()));
+    check(.42);
+    // A stop's own tint must survive the tolerance used to group palette entries.
+    dialog = open_tint(*button);
+    ASSERT_TRUE(dialog);
+    part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("99.9999");
+    dialog->response(Gtk::ResponseType::APPLY);
+    check(.999999);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(shared->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    reopened->ensureUpToDate();
+    auto const saved = getGradient(cast<SPItem>(reopened->getObjectById("one")), FOR_STROKE);
+    ASSERT_TRUE(saved && saved->getVector());
+    auto const kept = stop_ink(sp_last_stop(saved->getVector()));
+    ASSERT_TRUE(kept);
+    EXPECT_DOUBLE_EQ(kept->tint, .999999);
+    ASSERT_TRUE(DocumentUndo::undo(shared.get()));
+    check(.42);
+    editor.setGradient(nullptr);
+    EXPECT_FALSE(button->get_visible());
+    editor.set_ink_target(nullptr, FOR_STROKE);
 }

@@ -13,6 +13,7 @@
 #ifndef SEEN_GRADIENT_EDITOR_H
 #define SEEN_GRADIENT_EDITOR_H
 
+#include <memory>
 #include <gtkmm/menubutton.h>
 #include <sigc++/scoped_connection.h>
 
@@ -46,11 +47,13 @@ class TreeView;
 namespace Inkscape::UI::Widget {
 class ColorPage;
 class GradientSelector;
+class InkInspector;
+class InkTintDialog;
 
 class GradientEditor final : public Gtk::Box, public GradientSelectorInterface {
 public:
     GradientEditor(const char* prefs, Space::Type space, bool show_type_selector, bool show_colorwheel_expander);
-    ~GradientEditor() noexcept override = default;
+    ~GradientEditor() noexcept override;
 
 private:
     sigc::signal<void ()> _signal_grabbed;
@@ -88,6 +91,10 @@ private:
     void stop_selected();
     void pick_ink_stop(int index);
     void forget_ink_stop();
+    void show_tint_button();
+    void edit_tint();
+    SPStop *tint_stop();
+    GradientStopInkResult assign_shown_stop(SPStop *stop, SpotInk::Ink const &ink);
     void insert_stop_at(double offset);
     void add_stop(int index);
     void delete_stop(int index);
@@ -123,6 +130,10 @@ private:
     PaintTarget _ink_paint = FOR_FILL;
     SPStop *_ink_stop = nullptr;
     sigc::scoped_connection _stop_release, _selection_change, _tool_change, _canvas_change, _focus_change;
+    InkInspector *_ink_info = nullptr;
+    Gtk::Button *_tint = nullptr;
+    std::unique_ptr<InkTintDialog> _tint_dialog;
+    sigc::scoped_connection _tint_selection;
     SPDocument* _document = nullptr;
     OperationBlocker _update;
     OperationBlocker _notification;
