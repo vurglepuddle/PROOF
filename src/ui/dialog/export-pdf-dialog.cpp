@@ -39,6 +39,9 @@
 
 #include "desktop.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
+#ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/pdf-output.h"
+#endif
 #include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
 #include "inkscape.h"
@@ -561,14 +564,58 @@ private:
     bool _unfinished = false;
 };
 
+struct IntentGuidance {
+    Glib::ustring summary;
+    Glib::ustring detail;
+    bool warning = false;
+};
+
+// Snapshot this drawing once. Changing a preset cannot change its press.
+IntentGuidance intent_guidance([[maybe_unused]] SPDocument *document)
+{
+#ifdef WITH_CAPYPDF
+    if (document) {
+        using Writer = Extension::Internal::PdfOutput;
+        using Kind = Writer::OutputIntent::Kind;
+        auto const intent = Writer::output_intent(*document);
+        switch (intent.kind) {
+            case Kind::RGB:
+                return {_("RGB document. No CMYK output intent."),
+                        _("This PDF writer includes a press profile only for a CMYK document.")};
+            case Kind::NoPress:
+                return {_("CMYK document. No output intent."),
+                        _("This document has no usable CMYK print profile. To assign one, open Document Properties "
+                          "and choose Color, then Document Color."), true};
+            case Kind::Unsupported:
+                return {_("This PDF writer cannot embed the assigned CMYK print profile."),
+                        _("Saving with the current profile requires a PDF writer that supports output intents."), true};
+            case Kind::Press: {
+                // Only the ICC description is for display. Keep path-like
+                // metadata and embedded line breaks out of the summary.
+                auto const &name = intent.name;
+                bool const show = name.size() <= 256 && g_utf8_validate(name.c_str(), -1, nullptr) &&
+                                  name.find_first_of("/\\\r\n") == std::string::npos;
+                return {show ? Glib::ustring::compose(_("CMYK output intent with %1"), name)
+                             : Glib::ustring(_("CMYK output intent with the assigned print profile")),
+                        _("The PDF embeds the assigned profile to identify the intended printing conditions. "
+                          "Individual colors and pictures can still use other profiles.")};
+            }
+        }
+    }
+#endif
+    return {_("Output intent depends on the document."),
+            _("Check the document mode and assigned print profile in Document Properties under Color.")};
+}
+
 class ExportPdfDialog : public Gtk::Dialog
 {
 public:
-    ExportPdfDialog(Extension::Output &output, bool settings, bool offer_view)
+    ExportPdfDialog(Extension::Output &output, bool settings, bool offer_view, SPDocument *document)
         : Gtk::Dialog(_("Export PDF"), true)
         , _settings(PdfExportSettings::load(output))
         , _defaults(PdfExportSettings::defaults(output))
         , _presets(PdfPresets::load(output))
+        , _intent(intent_guidance(document))
         , _accept(settings ? _("OK") : _("Save PDF"))
         , _can_embed_thumbnails(PdfExportSettings::can_embed_thumbnails(output))
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
@@ -850,7 +897,16 @@ public:
         _marks_detail.set_xalign(0);
         _marks_detail.set_wrap();
         marks.append(_marks_detail);
-        pages[3]->append(*label(_("Color conversion, profiles and output intent options will come in later versions.")));
+        auto intent = label(_intent.summary);
+        intent->set_name("PdfOutputIntent");
+        intent->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+        intent->set_selectable();
+        intent->add_css_class("heading");
+        pages[3]->append(*intent);
+        auto detail = label(_intent.detail);
+        detail->set_name("PdfOutputIntentDetail");
+        pages[3]->append(*detail);
+        pages[3]->append(*label(_("Changing the PDF preset leaves the document’s color mode and profile unchanged.")));
 
         auto text_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         text_row->append(*label(_("Text:")));
@@ -891,6 +947,7 @@ public:
         _summary.set_xalign(0);
         _summary.set_yalign(0);
         _summary.set_wrap();
+        _summary.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
         pages[6]->append(_summary);
 
         _sections.signal_row_selected().connect([this](Gtk::ListBoxRow *row) {
@@ -1233,6 +1290,7 @@ private:
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
         text += Glib::ustring("\n") + bleed_description;
+        text += Glib::ustring("\n") + _intent.summary;
         if (trim) {
             text += "\n" + Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
                                                   _settings.trim_mark_offset, _settings.trim_mark_weight);
@@ -1258,13 +1316,14 @@ private:
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
         if (_settings.strokes) text += "\n\n" + Glib::ustring(_("Strokes will be converted to outlines."));
         _summary.set_text(text);
-        _summary_title->set_text(_settings.has_warnings() ? _("Summary!") : _("Summary"));
+        _summary_title->set_text(_settings.has_warnings() || _intent.warning ? _("Summary!") : _("Summary"));
         show_preset();
     }
 
     PdfExportSettings _settings;
     PdfExportSettings const _defaults;
     PdfPresets _presets;
+    IntentGuidance const _intent;
     Glib::ustring const _accept; ///< What the button says that stores everything.
     bool const _can_embed_thumbnails;
     bool const _can_choose_compression;
@@ -1316,10 +1375,10 @@ private:
 
 } // namespace
 
-bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save)
+bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save, SPDocument *document)
 {
     if (view_this_save) *view_this_save = false;
-    ExportPdfDialog dialog(output, settings, view_this_save && !settings);
+    ExportPdfDialog dialog(output, settings, view_this_save && !settings, document);
     if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return false;
     dialog.store(output);
     if (view_this_save && !settings) *view_this_save = dialog.view_requested();

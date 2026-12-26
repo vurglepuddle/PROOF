@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <glib/gstdio.h>
 #include <glibmm/i18n.h>
@@ -24,6 +25,10 @@
 #include <gtkmm/listboxrow.h>
 #include <gtkmm/spinbutton.h>
 
+#include "colors/cms/profile.h"
+#include "colors/document-cms.h"
+#include "colors/spaces/enum.h"
+#include "document.h"
 #include "extension/db.h"
 #include "extension/implementation/implementation.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
@@ -38,6 +43,7 @@
 #include "ui/dialog/export-window/state.h"
 #include "ui/util.h"
 #include "util/scope_exit.h"
+#include "xml/repr.h"
 
 namespace {
 using namespace Inkscape;
@@ -139,9 +145,7 @@ bool click(Gtk::Dialog &dialog, char const *name)
 using Work = std::function<void(Gtk::Dialog &)>;
 
 /// Open the PDF options, work in them and close them with a button. Tells whether they were accepted.
-/// @arg settings - As from the Export window. Otherwise the button says that it saves the PDF.
-bool run_options(Extension::Output &out, char const *finish, Work const &work, bool settings = true,
-                 bool *view_this_save = nullptr)
+bool run_dialog(char const *finish, Work const &work, std::function<bool()> const &open)
 {
     bool done = false;
     auto callback = Glib::signal_timeout().connect([&] {
@@ -156,10 +160,17 @@ bool run_options(Extension::Output &out, char const *finish, Work const &work, b
         if (!responded) dialog->response(Gtk::ResponseType::CANCEL);
         return false;
     }, 250);
-    bool const accepted = UI::Dialog::export_pdf_dialog(out, settings, view_this_save);
+    bool const accepted = open();
     callback.disconnect();
     EXPECT_TRUE(done);
     return accepted;
+}
+
+/// @arg settings - As from the Export window. Otherwise the button says that it saves the PDF.
+bool run_options(Extension::Output &out, char const *finish, Work const &work, bool settings = true,
+                 bool *view_this_save = nullptr)
+{
+    return run_dialog(finish, work, [&] { return UI::Dialog::export_pdf_dialog(out, settings, view_this_save); });
 }
 
 /// Press Save Preset and work in the window that asks for the name. It's cancelled if it is left open.
@@ -1461,6 +1472,71 @@ TEST_F(PdfExportSettingsTest, ViewerRequiresPublishedLocalPdf)
     EXPECT_TRUE(can_view_pdf(path));
     ASSERT_TRUE(g_file_set_contents(path.c_str(), "", 0, nullptr));
     EXPECT_FALSE(can_view_pdf(path));
+}
+
+TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    using Extension::Internal::PdfOutput;
+    auto restore = Preferences::get()->temporaryPreferences();
+    PdfOutput::init();
+    auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(out);
+    auto writer = dynamic_cast<PdfOutput *>(out->get_imp());
+    ASSERT_TRUE(writer);
+    auto const defaults = PdfExportSettings::defaults(*out);
+    defaults.apply(*out);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:proof='urn:x-proof:document:1' "
+        "width='100' height='100' proof:color-mode='CMYK'/>"));
+    ASSERT_TRUE(doc);
+    auto profile = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(profile);
+    doc->getDocumentCMS().addProfile(profile, "Press", Colors::RenderingIntent::RELATIVE_COLORIMETRIC);
+    auto show = [&](bool settings, Glib::ustring const &expected) {
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        auto const accepted = run_dialog("PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+            auto intent = control<Gtk::Label>(dialog, "PdfOutputIntent");
+            auto detail = control<Gtk::Label>(dialog, "PdfOutputIntentDetail");
+            auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+            auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+            ASSERT_TRUE(sections && intent && detail && summary && mode);
+            sections->select_row(*sections->get_row_at_index(3));
+            EXPECT_TRUE(intent->get_mapped() && intent->get_selectable() && intent->get_wrap());
+            EXPECT_EQ(intent->get_text(), expected);
+            EXPECT_FALSE(detail->get_text().empty());
+            EXPECT_EQ(intent->get_text().raw().find("default_cmyk.icc"), std::string::npos);
+            EXPECT_NE(summary->get_text().raw().find(expected.raw()), std::string::npos);
+            // The PDF under the overlay gets the same press.
+            mode->set_active_id("LaTeX");
+            EXPECT_NE(summary->get_text().raw().find(expected.raw()), std::string::npos);
+        }, [&] { return writer->output_prefs(out, settings).value_or(false); });
+        EXPECT_FALSE(accepted);
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        expect_settings(PdfExportSettings::load(*out), defaults);
+    };
+    {
+        // A profile available to individual colors is not the assigned press.
+        PdfOutput::DialogDocument scope(out, doc.get());
+        show(true, _("CMYK document. No output intent."));
+    }
+    doc->getReprRoot()->setAttribute("proof:color-profile", "Press");
+    {
+        PdfOutput::DialogDocument scope(out, doc.get());
+        if (PdfOutput::supports_pdf17()) {
+            show(false, Glib::ustring::compose(_("CMYK output intent with %1"), profile->getName()));
+        } else {
+            show(false, _("This PDF writer cannot embed the assigned CMYK print profile."));
+        }
+        // A second dialog cannot borrow the first caller's document.
+        show(true, _("Output intent depends on the document."));
+    }
+    doc->getReprRoot()->setAttribute("proof:color-mode", "RGB");
+    PdfOutput::DialogDocument scope(out, doc.get());
+    show(true, _("RGB document. No CMYK output intent."));
 }
 
 TEST_F(PdfExportSettingsTest, ViewPdfOnlyForThisAcceptedSave)

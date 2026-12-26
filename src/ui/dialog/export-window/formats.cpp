@@ -10,6 +10,9 @@
 #include <glibmm/main.h>
 
 #include "extension/db.h"
+#ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/pdf-output.h"
+#endif
 #include "extension/output.h"
 #include "util/scope_exit.h"
 #include "views.h"
@@ -255,6 +258,9 @@ private:
         });
         ext->set_gui(true);
         apply_options(*ext, _recipe.options);
+#ifdef WITH_CAPYPDF
+        Extension::Internal::PdfOutput::DialogDocument context(ext, _owner.document ? _owner.document() : nullptr);
+#endif
         if (ext->prefs(true)) {
             _recipe.options = read_options(*ext);
             changed();

@@ -104,17 +104,38 @@ void PdfBuilder::DocumentGenerator::set_press_intent(Ink::ProfileRef const &byte
 #endif
 }
 
+// The dialog uses its own short-lived snapshot. The writer reuses the
+// bytes captured by prepare_overprint for this particular document.
+static PdfOutput::OutputIntent inspect_output_intent(SPDocument &doc, Ink::Detail::Sources &profiles)
+{
+    using Kind = PdfOutput::OutputIntent::Kind;
+    if (Colors::DocumentColors::mode(&doc) != Colors::Space::Type::CMYK) return {Kind::RGB, {}};
+    auto space = Colors::DocumentColors::assignedSpace(&doc);
+    if (!space || space->getComponentType() != Colors::Space::Type::CMYK ||
+        space->getProfile()->getProfileClass() != cmsSigOutputClass || !profiles.freeze(space->getProfile())) {
+        return {Kind::NoPress, {}};
+    }
+    auto name = space->getProfile()->getName();
+    return {PdfOutput::supports_pdf17() ? Kind::Press : Kind::Unsupported, name.empty() ? "Custom" : name};
+}
+
+PdfOutput::OutputIntent PdfOutput::output_intent(SPDocument &doc)
+{
+    Ink::Detail::Sources profiles;
+    return inspect_output_intent(doc, profiles);
+}
+
 void PdfBuilder::Document::add_output_intent(SPDocument &doc)
 {
-    if (Colors::DocumentColors::mode(&doc) != Colors::Space::Type::CMYK) return;
-    auto space = Colors::DocumentColors::assignedSpace(&doc);
-    if (!space || !_press || space->getProfile()->getProfileClass() != cmsSigOutputClass) {
+    using Kind = PdfOutput::OutputIntent::Kind;
+    auto const intent = inspect_output_intent(doc, _profiles);
+    if (intent.kind == Kind::RGB) return;
+    if (intent.kind == Kind::NoPress || !_press) {
         report.add("(document)", _("No press is specified. Assign a CMYK print profile to include it in the PDF."),
                    Severity::Warning);
         return;
     }
-    auto label = space->getProfile()->getName();
-    _gen.set_press_intent(_press, label.empty() ? "Custom" : label);
+    _gen.set_press_intent(_press, intent.name);
 }
 
 bool PdfOutput::supports_pdf17()
@@ -134,7 +155,19 @@ bool PdfOutput::check(Inkscape::Extension::Extension *)
 std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module, bool settings)
 {
     auto const view = settings ? nullptr : std::exchange(_view_choice, nullptr);
-    return UI::Dialog::export_pdf_dialog(*module, settings, view);
+    return UI::Dialog::export_pdf_dialog(*module, settings, view, std::exchange(_dialog_document, nullptr));
+}
+
+PdfOutput::DialogDocument::DialogDocument(Inkscape::Extension::Output *output, SPDocument *document)
+{
+    if (!output) return;
+    _pdf = dynamic_cast<PdfOutput *>(output->get_imp());
+    if (_pdf) _previous = std::exchange(_pdf->_dialog_document, document);
+}
+
+PdfOutput::DialogDocument::~DialogDocument()
+{
+    if (_pdf) _pdf->_dialog_document = _previous;
 }
 
 PdfOutput::ViewAfterSaving::ViewAfterSaving(Inkscape::Extension::Output *output)

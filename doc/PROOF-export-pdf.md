@@ -32,9 +32,16 @@ The command line never opens it.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers and page thumbnails. Compression controls
-  the size of the drawing commands. Image and output options are pending.
+  the size of the drawing commands. Image compression options are pending.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
+- **Output** and **Summary** describe the current document’s PDF output
+  intent. A CMYK document with an assigned, usable CMYK print profile
+  includes that profile so the recipient knows the intended press
+  conditions. Without a usable assignment the dialog flags the omission.
+  RGB documents have no CMYK output intent. Changing a preset leaves the
+  document profile in place. The output intent alone neither converts
+  all artwork to CMYK nor establishes PDF/X compliance.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Clear **Use document bleed** to enter
   amounts for this PDF. With all four sides at zero the PDF stops

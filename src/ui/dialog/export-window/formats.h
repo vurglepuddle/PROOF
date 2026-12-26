@@ -24,6 +24,7 @@ public:
     void defaults_action(bool restore, bool available);
     Gtk::Button defaults;
     std::function<void()> changed;
+    std::function<SPDocument *()> document;
 private:
     class Line;
     void append_row(Recipe recipe);

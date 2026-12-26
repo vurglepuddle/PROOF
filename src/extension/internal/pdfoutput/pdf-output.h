@@ -13,6 +13,7 @@
 #ifndef EXTENSION_INTERNAL_PDFOUTPUT_H
 #define EXTENSION_INTERNAL_PDFOUTPUT_H
 
+#include <string>
 #include "extension/implementation/implementation.h"
 #include "extension/export-report.h"
 
@@ -28,6 +29,26 @@ public:
     void save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename) override;
     static void init();
     static bool supports_pdf17();
+
+    struct OutputIntent {
+        enum class Kind { RGB, NoPress, Press, Unsupported };
+        Kind kind;
+        std::string name;
+    };
+    static OutputIntent output_intent(SPDocument &doc);
+
+    // Supply the actual drawing for one call to Output::prefs. Consume
+    // it before the dialog opens, including for Export row settings.
+    class DialogDocument {
+    public:
+        DialogDocument(Inkscape::Extension::Output *output, SPDocument *document);
+        ~DialogDocument();
+        DialogDocument(DialogDocument const &) = delete;
+        DialogDocument &operator=(DialogDocument const &) = delete;
+    private:
+        PdfOutput *_pdf = nullptr;
+        SPDocument *_previous = nullptr;
+    };
 
     // The file chooser can offer to view this PDF. Consent is consumed
     // by one dialog and belongs to its caller, never to a saved option.
@@ -63,6 +84,7 @@ private:
     void write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails);
 
     bool _area_export = false;
+    SPDocument *_dialog_document = nullptr;
     bool *_view_choice = nullptr;
 };
 

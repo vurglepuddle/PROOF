@@ -9,6 +9,7 @@
 #include <vector>
 #include <glibmm/ustring.h>
 
+class SPDocument;
 namespace Inkscape::Extension { class Output; }
 
 namespace Inkscape::UI::Dialog {
@@ -106,7 +107,9 @@ private:
 
 /// Only an interactive save supplies view_this_save. It receives this save's
 /// choice on acceptance, or false on cancellation and for settings alone.
-bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save = nullptr);
+/// The document supplies the Output page at the time the dialog opens.
+bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save = nullptr,
+                       SPDocument *document = nullptr);
 
 } // namespace Inkscape::UI::Dialog
 

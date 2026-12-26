@@ -285,6 +285,7 @@ void ExportWindow::build_right()
     append(_sizes);
     append(_formats);
     _formats.defaults.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::toggle_defaults));
+    _formats.document = [this] { return _doc; };
     _formats.changed = [this] {
         if (!_updating) {
             if (!_rows_edited || !_restore_rows.empty()) {

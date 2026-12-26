@@ -198,6 +198,7 @@ file_save(Gtk::Window &parentWindow,
     }
 #ifdef WITH_CAPYPDF
     using Inkscape::Extension::Internal::PdfOutput;
+    PdfOutput::DialogDocument dialog_document(save_output, doc);
     PdfOutput::ViewAfterSaving view(from_chooser && save_output &&
                                   std::string_view(save_output->get_id()) == "org.inkscape.output.pdf.capypdf" &&
                                   Inkscape::UI::Dialog::local_pdf_destination(path) ? save_output : nullptr);
