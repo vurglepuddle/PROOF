@@ -104,7 +104,9 @@ private:
     std::vector<std::string> _unreadable;
 };
 
-bool export_pdf_dialog(Extension::Output &output, bool settings);
+/// Only an interactive save supplies view_this_save. It receives this save's
+/// choice on acceptance, or false on cancellation and for settings alone.
+bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save = nullptr);
 
 } // namespace Inkscape::UI::Dialog
 

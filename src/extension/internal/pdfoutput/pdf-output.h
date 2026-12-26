@@ -29,6 +29,21 @@ public:
     static void init();
     static bool supports_pdf17();
 
+    // The file chooser can offer to view this PDF. Consent is consumed
+    // by one dialog and belongs to its caller, never to a saved option.
+    class ViewAfterSaving {
+    public:
+        explicit ViewAfterSaving(Inkscape::Extension::Output *output);
+        ~ViewAfterSaving();
+        ViewAfterSaving(ViewAfterSaving const &) = delete;
+        ViewAfterSaving &operator=(ViewAfterSaving const &) = delete;
+        bool requested() const { return _requested; }
+    private:
+        PdfOutput *_pdf = nullptr;
+        bool *_previous = nullptr;
+        bool _requested = false;
+    };
+
     // The Export window and the command line can fit an artificial
     // page to a selection or a drawing. Only the caller knows its origin.
     class AreaExport {
@@ -48,6 +63,7 @@ private:
     void write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails);
 
     bool _area_export = false;
+    bool *_view_choice = nullptr;
 };
 
 } // namespace Inkscape::Extension::Internal

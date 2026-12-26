@@ -133,7 +133,20 @@ bool PdfOutput::check(Inkscape::Extension::Extension *)
 
 std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module, bool settings)
 {
-    return UI::Dialog::export_pdf_dialog(*module, settings);
+    auto const view = settings ? nullptr : std::exchange(_view_choice, nullptr);
+    return UI::Dialog::export_pdf_dialog(*module, settings, view);
+}
+
+PdfOutput::ViewAfterSaving::ViewAfterSaving(Inkscape::Extension::Output *output)
+{
+    if (!output || std::string_view(output->get_id()) != "org.inkscape.output.pdf.capypdf") return;
+    _pdf = dynamic_cast<PdfOutput *>(output->get_imp());
+    if (_pdf) _previous = std::exchange(_pdf->_view_choice, &_requested);
+}
+
+PdfOutput::ViewAfterSaving::~ViewAfterSaving()
+{
+    if (_pdf) _pdf->_view_choice = _previous;
 }
 
 PdfOutput::AreaExport::AreaExport(Inkscape::Extension::Output &output, bool area)

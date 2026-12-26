@@ -150,6 +150,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/views.cpp
 	dialog/preflight-window.cpp
 	dialog/export-pdf-dialog.cpp
+	dialog/pdf-viewer.cpp
 	dialog/extensions-gallery.cpp
 	dialog/fill-and-stroke.cpp
 	dialog/filter-effects-dialog.cpp
@@ -401,6 +402,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/views.h
 	dialog/preflight-window.h
 	dialog/export-pdf-dialog.h
+	dialog/pdf-viewer.h
 	dialog/export-panel-plan.h
 	dialog/export-page-plan.h
 	dialog/extensions-gallery.h

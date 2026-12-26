@@ -564,7 +564,7 @@ private:
 class ExportPdfDialog : public Gtk::Dialog
 {
 public:
-    ExportPdfDialog(Extension::Output &output, bool settings)
+    ExportPdfDialog(Extension::Output &output, bool settings, bool offer_view)
         : Gtk::Dialog(_("Export PDF"), true)
         , _settings(PdfExportSettings::load(output))
         , _defaults(PdfExportSettings::defaults(output))
@@ -716,6 +716,14 @@ public:
         kept->append(_hyperlinks);
         kept->append(_layers);
         options.append(*kept);
+        if (offer_view) {
+            _view.set_name("PdfViewAfterSaving");
+            _view.set_label(_("_View PDF after Saving"));
+            _view.set_use_underline();
+            _view.set_tooltip_text(_("Open this PDF in the system viewer after a successful save. "
+                                     "This choice applies only to this save."));
+            options.append(_view);
+        }
         _thumbnails.set_name("PdfEmbedThumbnails");
         _thumbnails.set_label(_("_Embed page thumbnails"));
         _thumbnails.set_use_underline();
@@ -728,7 +736,7 @@ public:
         _thumbnails_detail.set_xalign(0);
         _thumbnails_detail.set_wrap();
         options.append(_thumbnails_detail);
-        options.append(*label(_("Editing capabilities, viewing after saving and Fast Web View options will come in later versions.")));
+        options.append(*label(_("Editing capabilities and Fast Web View options will come in later versions.")));
         _compress_content.set_name("PdfCompressContent");
         _compress_content.set_label(_("Co_mpress text and line art"));
         _compress_content.set_use_underline();
@@ -985,6 +993,8 @@ public:
         _presets.commit();
     }
 
+    bool view_requested() const { return _settings.text != "LaTeX" && _view.get_active(); }
+
 private:
     /// Put every option in its control, also in those that are hidden just now.
     void set_controls(PdfExportSettings const &settings)
@@ -1129,6 +1139,8 @@ private:
             _settings.custom_bleed[i] = _bleed_amounts[i].get_value();
         }
         bool const latex = _settings.text == "LaTeX";
+        _view.set_sensitive(!latex);
+        if (latex) _view.set_active(false);
         // The choice is kept for when the text goes into the PDF again.
         _thumbnails.set_visible(_can_embed_thumbnails && !latex);
         _thumbnails_detail.set_visible(_can_embed_thumbnails && latex);
@@ -1269,6 +1281,7 @@ private:
     Gtk::CheckButton _strokes;
     Gtk::CheckButton _hyperlinks;
     Gtk::CheckButton _layers;
+    Gtk::CheckButton _view;
     Gtk::CheckButton _thumbnails;
     Gtk::Label _thumbnails_detail;
     Gtk::CheckButton _compress_content;
@@ -1303,11 +1316,13 @@ private:
 
 } // namespace
 
-bool export_pdf_dialog(Extension::Output &output, bool settings)
+bool export_pdf_dialog(Extension::Output &output, bool settings, bool *view_this_save)
 {
-    ExportPdfDialog dialog(output, settings);
+    if (view_this_save) *view_this_save = false;
+    ExportPdfDialog dialog(output, settings, view_this_save && !settings);
     if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return false;
     dialog.store(output);
+    if (view_this_save && !settings) *view_this_save = dialog.view_requested();
     return true;
 }
 

@@ -40,6 +40,11 @@ The command line never opens it.
   amounts for this PDF. With all four sides at zero the PDF stops
   at trim. General then offers **Include bleed** to restore the document
   setting before saving.
+- In **Save As** or **Save a Copy** for a local PDF, choose **View PDF
+  after Saving** in General to open the finished file in the system
+  viewer. The choice starts off each time and stays out of presets.
+  It clears when choosing a LaTeX overlay. If saving fails, the viewer
+  stays closed. A viewer error leaves the saved PDF in place.
 - The page boxes, art and links all use the same choice, including links
   between pages with different amounts of bleed. A native Illustrator
   file's PDF page and the LaTeX text overlay always use document bleed.
@@ -158,7 +163,11 @@ An export fitted to an area omits the override. The PDF inside a native
 Illustrator file and the PDF used with a LaTeX overlay keep the document
 bleed. The tests in `pdf-custom-bleed-smoke.py` compare the page boxes,
 art, links, printer’s marks and thumbnails. Its `--only selected` case
-checks a band that also lies inside an omitted artboard.
+checks a band that also lies inside an omitted artboard. With
+`--only shifted` it also checks single and combined PDF exports from
+scaled drawings with a nonzero SVG origin. Explicit views locate each
+artboard in SVG coordinates. Without them the original viewport still
+frames the drawing.
 
 ## Printer’s marks
 
@@ -470,6 +479,11 @@ follow the transforms before it. Each fill and stroke is a layer with its own op
 
 Two pens look different on screen at every zoom and are left alone: `vector-effect: non-scaling-stroke` and
 `-inkscape-stroke: hairline`. An enlarged low-resolution picture is smoothed on screen and shows its pixels in print.
+
+A fading gradient can be reused with several fill or stroke opacities.
+The PDF keeps a distinct mask for each amount, even when two values
+differ by less than a percentage point. `pdf-gradient-opacity-smoke.py`
+compares both paint orders on the spot plate.
 
 A marker can take a patterned fill or stroke from its line. Each display of the marker
 uses its own tiles, including for text inside the marker. A second line using the same

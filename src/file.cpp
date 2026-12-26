@@ -43,6 +43,10 @@
 #include "extension/effect.h"
 #include "extension/input.h"
 #include "extension/output.h"
+#ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/pdf-output.h"
+#include "ui/dialog/pdf-viewer.h"
+#endif
 #include "file.h"
 #include <glibmm/markup.h>
 #include "id-clash.h"
@@ -176,7 +180,8 @@ file_save(Gtk::Window &parentWindow,
           Inkscape::Extension::Extension *key,
           bool checkoverwrite,
           bool official,
-          Inkscape::Extension::FileSaveMethod save_method)
+          Inkscape::Extension::FileSaveMethod save_method,
+          [[maybe_unused]] bool from_chooser = false)
 {
     if (!doc) { //Safety check
         return false;
@@ -191,6 +196,12 @@ file_save(Gtk::Window &parentWindow,
         links = Inkscape::UI::Dialog::resolveMissingLinksForSave(SP_ACTIVE_DESKTOP, doc);
         if (links == Inkscape::Extension::MissingLinkAction::Cancel) return false;
     }
+#ifdef WITH_CAPYPDF
+    using Inkscape::Extension::Internal::PdfOutput;
+    PdfOutput::ViewAfterSaving view(from_chooser && save_output &&
+                                  std::string_view(save_output->get_id()) == "org.inkscape.output.pdf.capypdf" &&
+                                  Inkscape::UI::Dialog::local_pdf_destination(path) ? save_output : nullptr);
+#endif
     try {
         Inkscape::Extension::save(key, doc, file->get_path().c_str(),
                                   checkoverwrite, official,
@@ -237,6 +248,16 @@ file_save(Gtk::Window &parentWindow,
     } else {
         g_message("file_save: SP_ACTIVE_DESKTOP == NULL. please report to bug #967416");
     }
+
+#ifdef WITH_CAPYPDF
+    // Only the save that wrote this file can open it. A refused overwrite
+    // returns through a new chooser above with a separate request.
+    if (view.requested() && save_output && save_output->export_report.written &&
+        !save_output->export_report.has_errors() && !save_output->get_param_optiongroup_is("textToPath", "LaTeX") &&
+        !Inkscape::UI::Dialog::view_pdf(path)) {
+        sp_ui_error_dialog(_("The PDF was saved, but the system viewer could not open it."));
+    }
+#endif
 
     auto font_lister = Inkscape::FontLister::get_instance();
     auto recently_used = Inkscape::RecentlyUsedFonts::get();
@@ -386,7 +407,7 @@ sp_file_save_dialog(Gtk::Window &parentWindow, SPDocument *doc, Inkscape::Extens
         return false;
     }
 
-    if (file_save(parentWindow, doc, file, extension, true, !is_copy, save_method)) {
+    if (file_save(parentWindow, doc, file, extension, true, !is_copy, save_method, true)) {
         if (doc->getDocumentFilename()) {
             Glib::RefPtr<Gtk::RecentManager> recent = Gtk::RecentManager::get_default();
             recent->add_item(file->get_uri()); // Gtk4 add_item(file)

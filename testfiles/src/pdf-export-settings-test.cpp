@@ -8,7 +8,9 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <glib/gstdio.h>
 #include <glibmm/i18n.h>
+#include <glibmm/miscutils.h>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/cellrenderertext.h>
@@ -32,6 +34,7 @@
 #include "inkscape.h"
 #include "preferences.h"
 #include "ui/dialog/export-pdf-dialog.h"
+#include "ui/dialog/pdf-viewer.h"
 #include "ui/dialog/export-window/state.h"
 #include "ui/util.h"
 #include "util/scope_exit.h"
@@ -137,7 +140,8 @@ using Work = std::function<void(Gtk::Dialog &)>;
 
 /// Open the PDF options, work in them and close them with a button. Tells whether they were accepted.
 /// @arg settings - As from the Export window. Otherwise the button says that it saves the PDF.
-bool run_options(Extension::Output &out, char const *finish, Work const &work, bool settings = true)
+bool run_options(Extension::Output &out, char const *finish, Work const &work, bool settings = true,
+                 bool *view_this_save = nullptr)
 {
     bool done = false;
     auto callback = Glib::signal_timeout().connect([&] {
@@ -152,7 +156,7 @@ bool run_options(Extension::Output &out, char const *finish, Work const &work, b
         if (!responded) dialog->response(Gtk::ResponseType::CANCEL);
         return false;
     }, 250);
-    bool const accepted = UI::Dialog::export_pdf_dialog(out, settings);
+    bool const accepted = UI::Dialog::export_pdf_dialog(out, settings, view_this_save);
     callback.disconnect();
     EXPECT_TRUE(done);
     return accepted;
@@ -1426,6 +1430,89 @@ TEST_F(PdfExportSettingsTest, ContentCompressionIsStagedAndInactiveForLatex)
     ASSERT_TRUE(accepted);
     settings.compress_content = false;
     expect_settings(PdfExportSettings::load(*out), settings);
+}
+
+TEST_F(PdfExportSettingsTest, ViewerRequiresPublishedLocalPdf)
+{
+    using UI::Dialog::can_view_pdf;
+    using UI::Dialog::local_pdf_destination;
+    for (auto const name : {"preview.pdf", "file:///tmp/book.pdf", "http://example.invalid/book.pdf",
+                            "//example.invalid/share/book.pdf", R"(\\.\pipe\file.pdf)"}) {
+        EXPECT_FALSE(local_pdf_destination(name)) << name;
+    }
+    auto *tmp = g_dir_make_tmp("proof-pdf-view-XXXXXX", nullptr);
+    ASSERT_TRUE(tmp);
+    auto const path = Glib::build_filename(tmp, "Art #2 %23.PDF");
+    auto cleanup = scope_exit([&] {
+        g_remove(path.c_str());
+        g_rmdir(tmp);
+        g_free(tmp);
+    });
+    ASSERT_TRUE(local_pdf_destination(path));
+    EXPECT_FALSE(local_pdf_destination(path + ".exe"));
+    EXPECT_FALSE(local_pdf_destination(path + ".pdf~"));
+    EXPECT_FALSE(local_pdf_destination(path + std::string("\0.pdf", 5)));
+    EXPECT_FALSE(can_view_pdf(path));
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "", 0, nullptr));
+    EXPECT_FALSE(can_view_pdf(path));
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "another format", -1, nullptr));
+    EXPECT_FALSE(can_view_pdf(path));
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "%PDF-1.7\n", -1, nullptr));
+    EXPECT_TRUE(can_view_pdf(path));
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "", 0, nullptr));
+    EXPECT_FALSE(can_view_pdf(path));
+}
+
+TEST_F(PdfExportSettingsTest, ViewPdfOnlyForThisAcceptedSave)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto const defaults = PdfExportSettings::defaults(*out);
+    defaults.apply(*out);
+
+    enum class Case { Checked, Unchecked, Cancel, Settings, NoRequest, Latex };
+    for (auto test : {Case::Checked, Case::Unchecked, Case::Cancel, Case::Settings, Case::NoRequest, Case::Latex}) {
+        SCOPED_TRACE(static_cast<int>(test));
+        bool view = true; // Even on cancellation an earlier request must not survive.
+        auto const finish = test == Case::Cancel ? "PdfCancel" : "PdfSave";
+        auto const accepted = run_options(*out, finish, [&](Gtk::Dialog &dialog) {
+            if (test != Case::NoRequest) EXPECT_FALSE(view);
+            auto choice = control<Gtk::CheckButton>(dialog, "PdfViewAfterSaving");
+            if (test == Case::Settings || test == Case::NoRequest) {
+                EXPECT_FALSE(choice);
+                return;
+            }
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+            ASSERT_TRUE(choice && preset && mode);
+            EXPECT_TRUE(choice->get_mapped() && choice->is_sensitive() && !choice->get_active());
+            EXPECT_TRUE(choice->get_use_underline() && !choice->get_tooltip_text().empty());
+            if (test == Case::Unchecked) return;
+            ASSERT_TRUE(choice->grab_focus() && UI::contains_focus(*choice));
+            ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(choice->gobj())));
+            EXPECT_TRUE(choice->get_active());
+            EXPECT_EQ(preset->get_active_text(), _("[PROOF Default]"));
+            EXPECT_FALSE(view);
+            if (test == Case::Latex) {
+                mode->set_active_id("LaTeX");
+                EXPECT_FALSE(choice->is_sensitive() || choice->get_active());
+            }
+            int minimum, natural;
+            gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nullptr, nullptr);
+            EXPECT_LE(minimum, 665);
+            gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_VERTICAL, 665, &minimum, &natural, nullptr, nullptr);
+            EXPECT_LE(minimum, 563);
+        }, test == Case::Settings, test == Case::NoRequest ? nullptr : &view);
+        EXPECT_EQ(accepted, test != Case::Cancel);
+        if (test != Case::NoRequest) EXPECT_EQ(view, test == Case::Checked);
+        if (test != Case::Latex) expect_settings(PdfExportSettings::load(*out), defaults);
+    }
 }
 
 TEST_F(PdfExportSettingsTest, ThumbnailsAreOfferedForPdfTextAndLeftOutWithLatex)
