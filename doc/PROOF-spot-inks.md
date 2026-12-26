@@ -66,9 +66,42 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   with a Pantone in Illustrator, or a picture in a PDF's `/Separation`. It shows in
   the ink, goes to its plate, and is saved in it in `.ai`. See "Pictures in an ink".
 
-Not yet:
-- An ink named `None` cannot have a plate. Accents and non-Latin names are supported.
-- **Choosing a new tint of a spot ink from a slider.**
+An ink named `None` cannot have a plate. Accents and non-Latin names are supported.
+
+## Change one tint
+
+Select one shape whose fill or stroke uses a solid spot swatch.
+In **Fill and Stroke**, open the tab for the paint you want. Choose
+**Tint…** under **Spot ink**. The dialog names the paint it will change.
+For a Classic gradient, select one stop in the gradient editor and
+choose **Tint…** under the ink label. Pressing Enter on the focused
+stop also opens it. For an embedded greyscale picture already coloured
+with an ink, look in **Object Attributes**.
+
+Use the slider for whole percentages or type a value between 0 and
+100 with up to four decimal places. At 0% the ink contributes no colour.
+At 100% it prints at full strength. A 50% tint on an object at 25%
+opacity still has that same 25% opacity. Apply makes one undoable edit.
+Cancel leaves the drawing alone. If the target changes while the
+dialog is open, close it and select the intended paint again.
+
+Searching the swatches or resizing their tiles keeps the active paint.
+If a search hides that swatch, the list shows no selection. The name,
+colour and **Spot ink** controls still refer to the current paint. Pick
+another visible swatch to assign it. A new tint label can show up to four
+decimal places. Renaming an ink keeps each swatch's own tint suffix,
+including an older rounded suffix already in use.
+
+Other users keep their own tints. A solid fill or stroke links to a
+matching tint swatch. A shared gradient can split so only the chosen
+paint changes. A picture keeps its original grey samples. Editing the
+definition of the ink itself still updates all linked users.
+
+Choose an individual, unlocked shape with a direct solid swatch for
+a flat tint. Text ranges, inherited paint, groups and extra Appearance
+paints are outside that control. Registration has no separate tint.
+A conflicting ink definition, an unsupported stop or a picture with
+changed sample data can prevent an edit.
 
 ## How a spot ink is stored
 
@@ -167,8 +200,7 @@ swatch files that Illustrator opens is future writer work.
    PROOF cannot use it as one plate among others in a gradient.
 4. **Overprint** can be imported from PDF on paths and text. Keeping a
    gradient on its plates does not by itself turn on overprint.
-5. Tint picking in the UI, and Illustrator-style global process swatches (ASE
-   type 0) as linked swatches.
+5. Illustrator-style global process swatches (ASE type 0) as linked swatches.
 
 ## Pictures in an ink (2026-12-25)
 
@@ -192,6 +224,14 @@ knows no ink takes them for another picture's instead of printing them black.
 Each picture can use one spot ink. See
 [Assigning an ink to a picture](#assigning-an-ink-to-a-picture) to change it
 or check the current ink and tint.
+
+A simple opaque 8-bit picture in one spot ink can also keep the original
+grey samples separate from its strength when you reopen a PDF. This
+requires the straight CMYK alternate and PNG predictor used by PROOF,
+with a `Decode` range from zero to the tint. A colour key or a different
+range still takes the existing decoded path. The `spot-opaque-tint-reprint`
+check compares the samples, two nearly full tints, half strength and paper
+before and after a second print.
 
 A 16-bit picture with a single named spot plate can keep every level
 in SVG, PDF and the PDF page of an Illustrator save. The PDF input must
@@ -355,7 +395,14 @@ rectangle, a box-relative clip on a radial fill, even-odd holes, a
 quarter-turn and up to three intersecting clips. The checks compare
 plates after reopening the PDF as well. An editable Illustrator save still requires a supported
 native clip and a supported stroke transform.
-Other strokes, dashed or even strokes, hairlines, markers,
+An ordinary dashed RGB outline can also keep the gradient's plates.
+Use up to 64 positive entries, an angle-preserving transform and
+lengths, gaps and an offset that fit the editable file's 0.0001 pt
+precision. The PDF writes even very small offsets in decimal notation.
+The `rgb-document-dashed-` cases check both sides of the line and the
+gaps after saving, opening and printing again.
+
+Other strokes, including even strokes, hairlines, markers,
 clones, masks, a live text clip anywhere in the intersection, fades,
 explicit overprint, a focal circle,
 reflecting and repeating gradients, and blends of several spot inks

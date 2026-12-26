@@ -3000,6 +3000,8 @@ static bool write_picture_png(Write const &write)
     return ok;
 }
 
+static bool read_opaque_spot_plane(Stream *stream, GfxImageColorMap *map, int width, int height, std::string &bytes);
+
 /**
  * \brief Creates an <image> element containing the given ImageStream as a PNG
  *
@@ -3025,15 +3027,17 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
     // So does the ink of a picture printed in one.
-    // A verified pair arrives here once, together for like depths or
-    // separately as a colour image and a coverage image for unlike depths.
-    bool const supplied = !own.empty();
-    if (supplied && alpha_only) return nullptr;
+    if (!own.empty() && alpha_only) return nullptr;
     bool const keyed16 = mask_colors && color_map && color_map->getBits() == 16;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
                                  _mask_groups.empty()
                              ? own_channels(color_map)
                              : 0;
+    // Keep the unscaled eight-bit ink just as for a verified pair of ink
+    // and coverage planes. Poppler still applies Decode to the preview.
+    bool const opaque_spot = own.empty() && channels == 1 && !mask_colors && !invert_alpha && _is_top_level &&
+                             read_opaque_spot_plane(str, color_map, width, height, own);
+    bool const supplied = !own.empty();
     bool const coverage = alpha_only && !own_alpha.empty();
     bool const wide_coverage = coverage && color_map && color_map->getBits() == 16;
     if (coverage && (!color_map || components != 1 || own_alpha.size() != pixels * (wide_coverage ? 2 : 1))) {
@@ -3041,13 +3045,11 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     }
     bool const folded = !alpha_only && !own_alpha.empty();
     if (folded && !supplied) return nullptr;
-    bool const folded_spot = folded && color_map->getColorSpace()->getMode() == csSeparation;
-    // The verified pair has unscaled ink and straight coverage. Poppler
-    // applies Decode to the preview. Keep the tint separate for printing.
-    double const folded_tint = folded_spot ? color_map->getDecodeHigh(0) : 1.0;
+    bool const straight_spot = opaque_spot || (folded && color_map->getColorSpace()->getMode() == csSeparation);
+    double const spot_tint = straight_spot ? color_map->getDecodeHigh(0) : 1.0;
     auto exact = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
                      ? picture16_decode(str, color_map, channels, pixels) : std::nullopt;
-    if (folded_spot && color_map->getBits() == 16) exact = Picture16Decode{1, folded_tint};
+    if (straight_spot && color_map->getBits() == 16) exact = Picture16Decode{1, spot_tint};
     bool const wide = supplied ? color_map->getBits() == 16
                                : exact && read_picture_plane(str, 2 * pixels * components, own);
     if (supplied) {
@@ -3161,7 +3163,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 // zero alpha. Only a separation tint runs opposite to TIFF grey.
                 row = single.data();
                 std::copy_n(own.data() + start * channels, width * channels, row);
-                if (folded_spot) {
+                if (straight_spot) {
                     for (int x = 0; x < width; ++x) own[start + x] = char(255 - row[x]);
                 }
             } else {
@@ -3259,7 +3261,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         if (tiff) {
             // A truncated or overlong plane used the reduced path and its
             // samples already include the Decode scale.
-            double const strength = wide && exact ? exact->tint : folded_tint;
+            double const strength = wide && exact ? exact->tint : spot_tint;
             auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, strength)) : std::nullopt;
             RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
                                   ink ? &*ink : nullptr);
@@ -3480,11 +3482,17 @@ static bool straight_direct_spot_picture(GfxImageColorMap *map, Dict *dict)
 }
 
 // The eight-bit pictures spliced into PROOF's PDF by placed-pages.cpp
-// use a PNG predictor on both planes. Match just those two dictionaries.
-static bool printed_spot_plane(Stream *stream, int width, int height, bool mask, bool decoded_tint)
+// use a PNG predictor on the ink and optional coverage planes.
+enum class SpotPlane { Opaque, Masked, Coverage };
+
+static bool printed_spot_plane(Stream *stream, int width, int height, SpotPlane plane, bool decoded_tint)
 {
     auto *dict = stream->getDict();
-    if (!dict || dict->getLength() != (mask ? 10 : 11 + int(decoded_tint)) || dict->hasKey("Decode") != decoded_tint ||
+    if (!dict) return false;
+    bool const hint_present = dict->hasKey("Interpolate");
+    bool const masked = plane == SpotPlane::Masked;
+    if (dict->getLength() != 9 + int(hint_present) + int(masked) + int(decoded_tint) ||
+        dict->hasKey("Decode") != decoded_tint || dict->hasKey("SMask") != masked ||
         dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
         stream->getKind() != strFlate || !dict->lookup("Filter").isName("FlateDecode") ||
         !dict->lookup("Type").isName("XObject") || !dict->lookup("Subtype").isName("Image")) return false;
@@ -3493,13 +3501,15 @@ static bool printed_spot_plane(Stream *stream, int width, int height, bool mask,
         return value.isInt() && value.getInt() == expected;
     };
     auto hint = dict->lookup("Interpolate"), length = dict->lookup("Length"), params = dict->lookup("DecodeParms");
-    if (!hint.isBool() || hint.getBool() || !length.isInt() || length.getInt() <= 0 ||
+    // Only a standalone plane is independent of a coverage grid. A pair
+    // still requires explicit nearest sampling on both its members.
+    if ((hint_present && !hint.isBool()) || (plane != SpotPlane::Opaque && (!hint_present || hint.getBool())) ||
+        !length.isInt() || length.getInt() <= 0 ||
         !integer(dict, "Width", width) || !integer(dict, "Height", height) || !integer(dict, "BitsPerComponent", 8) ||
         !params.isDict() || params.dictGetLength() != 4 || !integer(params.getDict(), "Predictor", 15) ||
         !integer(params.getDict(), "Colors", 1) || !integer(params.getDict(), "Columns", width) ||
         !integer(params.getDict(), "BitsPerComponent", 8)) return false;
-    return mask ? dict->lookup("ColorSpace").isName("DeviceGray")
-                : dict->hasKey("SMask") && dict->hasKey("ColorSpace");
+    return plane == SpotPlane::Coverage ? dict->lookup("ColorSpace").isName("DeviceGray") : dict->hasKey("ColorSpace");
 }
 
 // Read after Flate but before predictor expansion. A predictor can pad
@@ -3534,11 +3544,30 @@ static bool read_printed_spot_plane(Stream *stream, int width, int height, std::
     return stream->getRawChar() == EOF;
 }
 
+static bool read_opaque_spot_plane(Stream *stream, GfxImageColorMap *map, int width, int height, std::string &bytes)
+{
+    if (map->getBits() != 8 || map->getNumPixelComps() != 1 || map->getColorSpace()->getMode() != csSeparation ||
+        width > (1 << 25) / height || map->getDecodeLow(0) != 0 ||
+        !(0 <= map->getDecodeHigh(0) && map->getDecodeHigh(0) < 1) ||
+        !printed_spot_plane(stream, width, height, SpotPlane::Opaque, true)) return false;
+    auto *dict = stream->getDict();
+    if (straight_spot_picture(map) || !straight_direct_spot_picture(map, dict)) return false;
+    auto decode = dict->lookup("Decode");
+    if (!decode.isArray() || decode.arrayGetLength() != 2) return false;
+    auto low = decode.arrayGet(0), high = decode.arrayGet(1);
+    if (!low.isNum() || low.getNum() != 0 || !high.isNum() || high.getNum() != map->getDecodeHigh(0)) return false;
+
+    std::string plane;
+    if (!read_printed_spot_plane(stream, width, height, plane)) return false;
+    bytes = std::move(plane);
+    return true;
+}
+
 bool read_printed_spot_planes(Stream *picture, Stream *mask, int width, int height,
                               std::string &colour, std::string &alpha, bool decoded_tint)
 {
-    return printed_spot_plane(picture, width, height, false, decoded_tint) &&
-           printed_spot_plane(mask, width, height, true, false) &&
+    return printed_spot_plane(picture, width, height, SpotPlane::Masked, decoded_tint) &&
+           printed_spot_plane(mask, width, height, SpotPlane::Coverage, false) &&
            read_printed_spot_plane(mask, width, height, alpha) &&
            read_printed_spot_plane(picture, width, height, colour);
 }

@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from math import ulp
 from pathlib import Path
 from urllib.parse import quote
 
@@ -156,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'gs', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', help='a regular expression, including the opt-in ^spot-mask-reprint$ control')
+    parser.add_argument('--only', help='a regular expression, including the opt-in spot-*-reprint controls')
     parser.add_argument('--jobs', type=int, default=6, help='number of concurrent cases (use 1 for a serial run)')
     args = parser.parse_args()
     if args.jobs < 1:
@@ -212,6 +213,8 @@ def main():
     cases['soft-mask-keep-size'][1]['opacity'] = .5
     if args.only and re.search(args.only, 'spot-mask-reprint'):
         cases['spot-mask-reprint'] = ('PROOF Red', dict(data=AMOUNTS, mask=partial, mask_variant='flate', block=25))
+    if args.only and re.search(args.only, 'spot-opaque-tint-reprint'):
+        cases['spot-opaque-tint-reprint'] = ('PROOF Red', dict(data=AMOUNTS))
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -386,8 +389,76 @@ def main():
             expect(failed.returncode != 0 and not target.exists() and b'pictures in opacity masks' in failed.stderr,
                    'separate masks must still prevent native saving')
 
+        def opaque_tints(attrs):
+            # Reuse exactly the same linked preview and grey samples. The
+            # first two tints cannot be distinguished by an 8-bit rendering.
+            tints = (.999998, .999999, .5, 0)
+            href = attrs.get('xlink:href') or attrs['href']
+            shared = ' '.join(f'{key}="{attrs[key]}"' for key in
+                              ('proof:samples', 'proof:samples-for', 'proof:ink', 'proof:ink-alternate'))
+            pictures = ''.join(f'<image y="{40 * i}" width="64" height="32" xlink:href="{href}" {shared} '
+                               f'proof:ink-tint="{tint}" style="image-rendering:optimizeSpeed"/>'
+                               for i, tint in enumerate(tints))
+            source = home / 'tints.svg'
+            source.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                              'xmlns:proof="urn:x-proof:document:1" width="64" height="160" proof:color-mode="CMYK">'
+                              f'{pictures}</svg>', encoding='utf-8')
+
+            def printed(path):
+                images = list(walk(PdfReader(path).pages[0]))
+                assert len(images) == len(tints), (path, 'distinct spot pictures', len(images))
+                assert sorted(float(im['/Decode'][1]) for im in images) == sorted(tints), (path, 'printed tints')
+                for im in images:
+                    assert im['/Decode'][0] == 0 and '/SMask' not in im and '/Mask' not in im
+                    assert im['/ColorSpace'][:3] == ['/Separation', '/' + ink, '/DeviceCMYK']
+                    assert im['/DecodeParms']['/Predictor'] == 15 and im.get_data() == blocks(AMOUNTS)
+
+            first = home / 'tints.pdf'
+            ai = home / 'tints.ai'
+            run('print', args.inkscape, source, f'--export-filename={first}')
+            run('save', args.inkscape, source, NATIVE, f'--export-filename={ai}')
+            printed(first)
+            printed(ai)
+            reopened = home / 'reopened.svg'
+            run('read-print', args.inkscape, first, f'--export-filename={reopened}')
+            tags = [tag for tag in re.findall(r'<image[^>]*>', reopened.read_text(encoding='utf-8')) if 'proof:ink=' in tag]
+            assert len(tags) == len(tints), ('reopened pictures', len(tags))
+            for tag, tint in zip(tags, tints):
+                attr = dict(re.findall(r'([\w:-]+)="([^"]*)"', tag))
+                # Poppler and Python can parse the same decimal one binary step apart.
+                # The /Decode numbers on both printed pages must still agree exactly.
+                expect(abs(float(attr.get('proof:ink-tint', 1)) - tint) <= ulp(tint),
+                       'reopened tint', tint, attr.get('proof:ink-tint'))
+                with Image.open(io.BytesIO(base64.b64decode(attr['proof:samples'].split(',', 1)[1]))) as im:
+                    expect(im.mode == 'L' and im.tobytes() == blocks(flipped), 'reopened straight samples at', tint)
+            again = home / 'again.pdf'
+            run('reprint', args.inkscape, reopened, f'--export-filename={again}')
+            printed(again)
+
+            # No promotion for a nonzero Decode floor, a colour key or
+            # another prediction scheme, even on an otherwise matching page.
+            writer = PdfWriter()
+            page = writer.add_page(PdfReader(first).pages[0])
+            images = {float(im['/Decode'][1]): im for im in walk(page)}
+            images[.999998][NameObject('/Decode')] = numbers((.25, .75))
+            images[.999999][NameObject('/Mask')] = ArrayObject([NumberObject(0), NumberObject(1)])
+            images[.5]['/DecodeParms'][NameObject('/Predictor')] = NumberObject(12)
+            src, dest = home / 'guards.pdf', home / 'guards.svg'
+            writer.write(src)
+            run('guard-open', args.inkscape, src, f'--export-filename={dest}')
+            tags = [tag for tag in re.findall(r'<image[^>]*>', dest.read_text(encoding='utf-8')) if 'proof:ink=' in tag]
+            expect(len(tags) == 4 and all('proof:ink-tint=' not in tag for tag in tags[:3]) and
+                   'proof:ink-tint="0"' in tags[3], 'unsupported picture promoted or unaffected neighbour lost')
+
         original = home / 'original.pdf'
         make(original, ink, **spec)
+        if name == 'spot-opaque-tint-reprint':
+            base = home / 'base.svg'
+            run('open', args.inkscape, original, f'--export-filename={base}')
+            opaque_tints(kept(base)[1])
+            if wrong:
+                raise AssertionError(' | '.join(wrong))
+            return
         if not separate_mask:
             plates(original, 'original')
         svg = home / 'opened.svg'
