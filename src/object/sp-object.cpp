@@ -34,6 +34,7 @@
 #include "preferences.h"
 #include "style.h"
 #include "live_effects/lpeobject.h"
+#include "sp-anchor.h"
 #include "sp-factory.h"
 #include "sp-font.h"
 #include "sp-glyph.h"
@@ -1172,9 +1173,9 @@ void SPObject::readAttr(gchar const *key)
     g_assert(this->getRepr() != nullptr);
 
     auto keyid = sp_attribute_lookup(key);
-    if (keyid == SPAttr::XLINK_HREF && is<SPImage>(this)) {
+    if (keyid == SPAttr::XLINK_HREF && (is<SPImage>(this) || is<SPAnchor>(this))) {
         // Either spelling can be edited or removed. Resolve the surviving
-        // primary href before updating the image that will be written back.
+        // primary href before updating the image or anchor written back.
         readAttr(keyid);
         return;
     }

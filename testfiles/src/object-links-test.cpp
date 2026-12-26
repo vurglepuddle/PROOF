@@ -14,6 +14,7 @@
 
 #include <src/document.h>
 #include <src/inkscape.h>
+#include <src/object/sp-anchor.h>
 #include <src/object/sp-root.h>
 #include <src/object/sp-object.h>
 
@@ -142,6 +143,34 @@ TEST_F(ObjectLinksTest, getLinked)
         ASSERT_TRUE(ObjectListEq(i, objects, test.second));
         i++;
     }
+}
+
+TEST_F(ObjectLinksTest, AnchorFollowsOnlyTheCurrentLocalFragment)
+{
+    auto const object = doc->getObjectById("boat");
+    auto anchor = cast<SPAnchor>(object);
+    ASSERT_TRUE(anchor);
+    auto const destination = doc->getObjectById("linked_to");
+    ASSERT_TRUE(destination);
+    auto linked = [&] { return object->getLinked(Nature::DEPENDENCY); };
+    EXPECT_EQ(linked(), std::vector<SPObject *>{destination});
+    anchor->setAttribute("xlink:href", "other.svg#linked_to");
+    EXPECT_STREQ(anchor->href, "#linked_to");
+    EXPECT_EQ(linked(), std::vector<SPObject *>{destination});
+    anchor->setAttribute("href", nullptr);
+    EXPECT_STREQ(anchor->href, "other.svg#linked_to");
+    EXPECT_FALSE(anchor->local_link);
+    EXPECT_TRUE(linked().empty());
+    anchor->setAttribute("href", "#linked_to");
+    EXPECT_EQ(linked(), std::vector<SPObject *>{destination});
+    anchor->setAttribute("href", "https://example.invalid/guide#linked_to");
+    EXPECT_FALSE(anchor->local_link);
+    EXPECT_TRUE(linked().empty());
+    anchor->setAttribute("xlink:href", nullptr);
+    EXPECT_STREQ(anchor->href, "https://example.invalid/guide#linked_to");
+    anchor->setAttribute("href", nullptr);
+    EXPECT_FALSE(anchor->href);
+    EXPECT_TRUE(linked().empty());
 }
 
 TEST_F(ObjectLinksTest, getLinkedRecursive)

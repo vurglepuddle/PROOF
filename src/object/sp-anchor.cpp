@@ -97,14 +97,17 @@ void SPAnchor::set(SPAttr key, const gchar* value) {
  * the new page document to this document.
  */
 void SPAnchor::updatePageAnchor() {
+    local_link.reset();
     if (this->type && !strcmp(this->type, "page")) {
-        local_link.reset();
         if (this->href && !this->page) {
              this->page = this->document->createChildDoc(this->href);
         }
-    } else if (this->href) {
+    } else if (href && href[0] == '#' && href[1]) {
+        // An ordinary hyperlink is a destination, not artwork to load.
+        // Attach only a fragment in this document. Trying to resolve a
+        // relative path here would open it as a child SVG during export.
         local_link = std::make_unique<Inkscape::URIReference>(this);
-        local_link->try_attach(this->href);
+        local_link->try_attach(href);
     }
 }
 
