@@ -139,7 +139,8 @@ if [[ $scope == plates ]]; then
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
-           rgb-document-opacity-fill{,-inherited,-joint,-clip})
+           rgb-document-opacity-fill{,-inherited,-joint,-clip}
+           rgb-document-inherited-{transform,explicit,alpha,boundaries})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -185,6 +186,17 @@ if [[ $scope == plates ]]; then
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/page-info")" | tr -d '\r' | tee "$run/page-info.log"
     [[ $(grep -c '^PASS ' "$run/page-info.log") == 4 ]]
+    python -sPB testfiles/cli_tests/pdf-gradient-opacity-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/opacity")" | tr -d '\r' | tee "$run/opacity.log"
+    grep -Fxq 'PASS gradient-opacity' "$run/opacity.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/spot-pictures-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/reprint")" --jobs 1 --only '^spot-mask-reprint$' \
+        | tr -d '\r' | tee "$run/reprint.log"
+    grep -Fxq 'PASS spot-mask-reprint' "$run/reprint.log"
     exit 0
 fi
 cd "$build"
@@ -248,6 +260,7 @@ case "$scope" in
             PdfExportSettingsTest.ColourBarStaysWithItsExportRow \
             PdfExportSettingsTest.PageInformationStaysWithItsPresetAndExportRow \
             PdfExportSettingsTest.ContentCompressionDefaultsOnForOlderPresetsAndRows \
+            PdfExportSettingsTest.ViewerRequiresPublishedLocalPdf \
             PdfExportSettingsTest.CustomBleedKeepsOlderTrimOnlyPresetsAndRowsAtZero \
             PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
@@ -282,6 +295,8 @@ case "$scope" in
             ExportWindow.CloneSelectionStylesheet \
             ExportWindow.CloneSelectionClippedUse \
             ExportWindow.CloneSelectionPdf \
+            ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
+            ExportWindow.ShiftedViewport \
             ExportWindow.SelectedPdfPageBleed \
             ExportWindow.CustomPdfPageBleed \
             ExportWindow.TrimMarksOnlyOnArtboards
@@ -296,6 +311,7 @@ case "$scope" in
             PreflightPaintTest.SpotAlternateAndFallbackAreNotProcessPaint \
             PreflightPaintTest.StopsBeforeInterpolation \
             PreflightPaintTest.InvisibleRampsAndTransparentEndpoints \
+            PreflightPaintTest.ZeroLengthGradientsUseOnlyTheLastStop \
             PreflightPaintTest.AssignedPressKeepsSourceModel
         run_suite test_preflight-picture \
             PreflightPicture.FittedRectanglesAndViewBox \
@@ -318,6 +334,9 @@ case "$scope" in
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
             PreflightReportTest.MissingSourcesAndIncompleteChecksStayDistinct \
+            PreflightReportTest.UnresolvedPaintServersAreNotNone \
+            PreflightReportTest.SuppressedPaintDoesNotNeedAServer \
+            PreflightReportTest.TypeAtMinimumSurvivesLayoutRounding \
             PreflightReportTest.BadPolicyAndDepthLimit
         run_suite test_preflight-stroke \
             PreflightStrokeTest.DirectionScaleShearAndClosingEdge \
@@ -347,6 +366,7 @@ case "$scope" in
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
@@ -393,7 +413,12 @@ case "$scope" in
             AiNativeImportTest.PicturesInASpotInkStayInIt \
             AiNativeImportTest.CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples \
             AiNativeImportTest.GrayCalibrationWarningsFollowOnlyWrittenPictures \
-            AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits
+            AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits \
+            AiNativeImportTest.ProcessLabWarningsFollowWrittenPaint \
+            AiNativeImportTest.ProcessLabWarningsRequireAcceptedRecords \
+            AiNativeImportTest.WrittenRecordsKeepInksDefinedInLabAndRgb \
+            AiNativeImportTest.WrittenTypeInInksNamesTheirArtStylesAndReadsBack
+        run_pdf_check prepress-colors 33
         run_pdf_check gray16 9 --illustrator-copies --interpolation-controls
         run_pdf_check cmyk16 13 --interpolation-controls --no-press
         run_pdf_check cmyk16 1 --only-icc
