@@ -30,8 +30,9 @@ The command line never opens it.
   it and PDF 2.0 otherwise. Standard is currently fixed at None. These
   are PROOF preferences. Importing Adobe `.joboptions` is separate work.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
-  Security and Summary. General describes compatibility and includes a choice
-  for hyperlinks. Compression, output options, colour bars and page
+  Security and Summary. General describes compatibility and offers choices
+  for hyperlinks, visible layers and page thumbnails. Compression, output
+  options, colour bars and page
   information are pending. Security
   explains the absence of passwords and permissions. Summary flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
@@ -88,6 +89,27 @@ Presets saved before the option was added keep the previous default.
 The PDF page in a native Illustrator copy keeps its layers independently.
 `pdf-page-bleed-smoke.py --only layers` reads the marked content around
 each painted shape, checks the catalogue and compares two rendered pages.
+
+## Page thumbnails
+
+Choose **Embed page thumbnails** in General to add a small picture of each
+exported page. Some PDF viewers use these pictures. Others draw their own.
+They take extra time to generate. The factory setting is off, as it is for
+older named presets and Export rows. The option requires Poppler with Cairo.
+A native Illustrator copy and a PDF under a LaTeX overlay omit thumbnails.
+
+PROOF draws each finished page after adding placed PDF pages and spot
+pictures. Each preview has an opaque white background and measures 128
+pixels on the longer side. It shows the bleed and marks on that sheet.
+Use the full PDF for inspecting print colour, separations and overprint.
+
+For this option PROOF writes a temporary file beside the destination.
+It replaces the destination only after adding every preview. The previews
+and the PDF update are each limited to 64 MiB. If the limit is reached,
+choose fewer pages or turn off the option. On failure the old file stays
+in place. The checks in `pdf-thumbnails-smoke.py` compare the previews
+against rendered pages and verify links, page objects, content, file
+replacement and error handling for generated documents.
 
 ## Trim and registration marks
 

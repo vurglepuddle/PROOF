@@ -47,6 +47,16 @@ namespace Inkscape::UI::Dialog {
 
 namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
 
+bool PdfExportSettings::can_embed_thumbnails(Extension::Output const &output)
+{
+    try {
+        output.get_param_bool("embedThumbnails");
+        return true;
+    } catch (Extension::Extension::param_not_exist const &) {
+        return false;
+    }
+}
+
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
 {
     PdfExportSettings settings;
@@ -71,6 +81,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
     settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
     settings.layers = output.get_param_bool("preserveLayers", true);
+    settings.thumbnails = output.get_param_bool("embedThumbnails", false);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -88,6 +99,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_bool("registrationMarks", registration_marks);
     output.set_param_bool("preserveHyperlinks", hyperlinks);
     output.set_param_bool("preserveLayers", layers);
+    if (can_embed_thumbnails(output)) output.set_param_bool("embedThumbnails", thumbnails);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -100,6 +112,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     return version != preset.version || text != preset.text || strokes != preset.strokes ||
            rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
            page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks || layers != preset.layers ||
+           (text != "LaTeX" && thumbnails != preset.thumbnails) ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            ((trim_marks || registration_marks) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
            (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
@@ -199,6 +212,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     flag("registrationMarks", settings.registration_marks);
     flag("preserveHyperlinks", settings.hyperlinks);
     if (record.contains("preserveLayers")) flag("preserveLayers", settings.layers);
+    if (record.contains("embedThumbnails")) flag("embedThumbnails", settings.thumbnails);
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
     if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
@@ -229,6 +243,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!output.get_param_optiongroup_contains("PDFversion", settings->version.c_str())) {
             settings->version = PdfExportSettings::defaults(output).version;
         }
+        if (!PdfExportSettings::can_embed_thumbnails(output)) settings->thumbnails = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
     }
     return presets;
@@ -302,6 +317,7 @@ void PdfPresets::commit()
         prefs->setBool(key("registrationMarks"), settings.registration_marks);
         prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
         prefs->setBool(key("preserveLayers"), settings.layers);
+        prefs->setBool(key("embedThumbnails"), settings.thumbnails);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
         preset.staged = false;
@@ -446,6 +462,7 @@ public:
         , _defaults(PdfExportSettings::defaults(output))
         , _presets(PdfPresets::load(output))
         , _accept(settings ? _("OK") : _("Save PDF"))
+        , _can_embed_thumbnails(PdfExportSettings::can_embed_thumbnails(output))
     {
         set_name("ExportPdfDialog");
         _css = Gtk::CssProvider::create();
@@ -579,7 +596,19 @@ public:
         kept->append(_hyperlinks);
         kept->append(_layers);
         options.append(*kept);
-        options.append(*label(_("Editing capabilities, viewing after saving, thumbnails and Fast Web View options will come in later versions.")));
+        _thumbnails.set_name("PdfEmbedThumbnails");
+        _thumbnails.set_label(_("_Embed page thumbnails"));
+        _thumbnails.set_use_underline();
+        _thumbnails.set_tooltip_text(_("Adds a small picture of each page for PDF viewers that show them. Many viewers draw "
+                                       "their own. Exporting takes a little longer, and the pages themselves stay the same."));
+        options.append(_thumbnails);
+        // Takes the place of the box, so that nothing looks chosen that the PDF won't have.
+        _thumbnails_detail.set_name("PdfThumbnailsDetail");
+        _thumbnails_detail.set_text(_("A PDF with a LaTeX text overlay has no page thumbnails."));
+        _thumbnails_detail.set_xalign(0);
+        _thumbnails_detail.set_wrap();
+        options.append(_thumbnails_detail);
+        options.append(*label(_("Editing capabilities, viewing after saving and Fast Web View options will come in later versions.")));
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
@@ -688,6 +717,7 @@ public:
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _hyperlinks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _layers.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _thumbnails.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -740,6 +770,7 @@ private:
         _strokes.set_active(settings.strokes);
         _hyperlinks.set_active(settings.hyperlinks);
         _layers.set_active(settings.layers);
+        _thumbnails.set_active(settings.thumbnails);
         _bleed.set_active(settings.page_bleed);
         _marks.set_active(settings.trim_marks);
         _registration.set_active(settings.registration_marks);
@@ -838,8 +869,12 @@ private:
         _settings.strokes = _strokes.get_active();
         _settings.hyperlinks = _hyperlinks.get_active();
         _settings.layers = _layers.get_active();
+        _settings.thumbnails = _thumbnails.get_active();
         _settings.page_bleed = _bleed.get_active();
         bool const latex = _settings.text == "LaTeX";
+        // The choice is kept for when the text goes into the PDF again.
+        _thumbnails.set_visible(_can_embed_thumbnails && !latex);
+        _thumbnails_detail.set_visible(_can_embed_thumbnails && latex);
         _bleed.set_visible(!latex);
         _trim_warning.set_visible(!latex && !_settings.page_bleed);
         auto const bleed_description = latex
@@ -893,6 +928,10 @@ private:
         if (!trim && !registration) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
+        if (_can_embed_thumbnails) {
+            text += "\n" + Glib::ustring(_settings.thumbnails && !latex ? _("Embed page thumbnails")
+                                                                        : _("Do not embed page thumbnails"));
+        }
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -906,6 +945,7 @@ private:
     PdfExportSettings const _defaults;
     PdfPresets _presets;
     Glib::ustring const _accept; ///< What the button says that stores everything.
+    bool const _can_embed_thumbnails;
     int _base = 0; ///< The row of the preset that the settings come from.
     Glib::ustring _modified_text;
     bool _restoring = false;
@@ -917,6 +957,8 @@ private:
     Gtk::CheckButton _strokes;
     Gtk::CheckButton _hyperlinks;
     Gtk::CheckButton _layers;
+    Gtk::CheckButton _thumbnails;
+    Gtk::Label _thumbnails_detail;
     Gtk::CheckButton _bleed;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;

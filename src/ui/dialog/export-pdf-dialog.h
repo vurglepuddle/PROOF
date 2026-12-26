@@ -26,12 +26,17 @@ struct PdfExportSettings
     bool registration_marks = false;
     bool hyperlinks = true;
     bool layers = true; ///< Visible layers with a name become layers of the PDF. Their artwork is there either way.
+    /// Each page gets a small picture of itself. This is kept but does nothing with a LaTeX overlay.
+    bool thumbnails = false;
 
+    /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
+    static bool can_embed_thumbnails(Extension::Output const &output);
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;
-    /// Whether these give another PDF than the preset. Sizes don't count while their marks are off.
+    /// Whether these give another PDF than the preset. Sizes don't count while their marks are off, nor
+    /// do thumbnails with a LaTeX overlay.
     bool is_modified(PdfExportSettings const &preset) const;
     bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
 };
@@ -66,8 +71,9 @@ public:
 
     static constexpr std::size_t MAX_NAME = 60; ///< In characters.
 
-    /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it. One from
-    /// before there was a choice about layers keeps them.
+    /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it, and
+    /// thumbnails are off for a writer that has none. One from before there was a choice about layers
+    /// keeps them, and one from before thumbnails has none.
     static PdfPresets load(Extension::Output const &output);
     /// What to call a preset whose settings have been changed.
     static Glib::ustring modified_label(Glib::ustring const &name);

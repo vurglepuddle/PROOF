@@ -59,6 +59,7 @@ PdfExportSettings changed_settings()
     settings.registration_marks = true;
     settings.hyperlinks = false;
     settings.layers = false;
+    settings.thumbnails = true;
     return settings;
 }
 
@@ -76,6 +77,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.registration_marks, expected.registration_marks);
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
     EXPECT_EQ(actual.layers, expected.layers);
+    EXPECT_EQ(actual.thumbnails, expected.thumbnails);
 }
 
 /// Every value in the preferences below a path, as it is stored.
@@ -124,7 +126,8 @@ bool click(Gtk::Dialog &dialog, char const *name)
 using Work = std::function<void(Gtk::Dialog &)>;
 
 /// Open the PDF options, work in them and close them with a button. Tells whether they were accepted.
-bool run_options(Extension::Output &out, char const *finish, Work const &work)
+/// @arg settings - As from the Export window. Otherwise the button says that it saves the PDF.
+bool run_options(Extension::Output &out, char const *finish, Work const &work, bool settings = true)
 {
     bool done = false;
     auto callback = Glib::signal_timeout().connect([&] {
@@ -135,7 +138,7 @@ bool run_options(Extension::Output &out, char const *finish, Work const &work)
         if (!done) dialog->response(Gtk::ResponseType::CANCEL);
         return false;
     }, 250);
-    bool const accepted = UI::Dialog::export_pdf_dialog(out, true);
+    bool const accepted = UI::Dialog::export_pdf_dialog(out, settings);
     callback.disconnect();
     EXPECT_TRUE(done);
     return accepted;
@@ -190,7 +193,8 @@ protected:
         Preferences::get()->setBool(MIGRATED, _migrated);
     }
 
-    Extension::Output *output(bool pdf17 = true)
+    /// @arg thumbnails - Whether there is an option for them, which some builds don't have.
+    Extension::Output *output(bool pdf17 = true, bool thumbnails = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -209,8 +213,9 @@ protected:
             "<param name='trimMarkWeight' gui-text='Weight' type='float' min='0.1' max='2' precision='2'>0.25</param>"
             "<param name='registrationMarks' gui-text='Registration marks' type='bool'>false</param>"
             "<param name='preserveHyperlinks' gui-text='Hyperlinks' type='bool'>true</param>"
-            "<param name='preserveLayers' gui-text='Layers' type='bool'>true</param>"
-            "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
+            "<param name='preserveLayers' gui-text='Layers' type='bool'>true</param>";
+        if (thumbnails) xml += "<param name='embedThumbnails' gui-text='Thumbnails' type='bool'>false</param>";
+        xml += "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
             "<filetypename>PDF options test</filetypename></output></inkscape-extension>";
@@ -814,6 +819,13 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::registration_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
     EXPECT_TRUE(modified(&PdfExportSettings::layers));
+    EXPECT_TRUE(modified(&PdfExportSettings::thumbnails));
+    // A PDF with a LaTeX overlay has no thumbnails, so there the choice makes no difference.
+    PdfExportSettings overlay;
+    overlay.text = "LaTeX";
+    auto chosen = overlay;
+    chosen.thumbnails = true;
+    EXPECT_FALSE(chosen.is_modified(overlay));
 }
 
 TEST_F(PdfExportSettingsTest, PresetCountsMarkSizesOnlyWithTheirMarks)
@@ -843,8 +855,8 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
-                      "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "blurToBitmap",
-                      "resolution"}) {
+                      "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
+                      "blurToBitmap", "resolution"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1003,7 +1015,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
     // What becomes of one value of each preset. Nothing means that it's missing.
     std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
         {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
-        {"preserveLayers", "maybe"},
+        {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"},
         {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"}, {"trimMarkOffset", "6,5"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
@@ -1179,7 +1191,10 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         ASSERT_TRUE(options.contains("preserveLayers"));
         auto const rows = decode_rows(encode(options, id));
         ASSERT_EQ(rows.size(), 1u);
-        EXPECT_EQ(rows[0].options, options);
+        // A build without thumbnails has no option for them, and the row then says that they are off.
+        auto expected = options;
+        expected.emplace("embedThumbnails", "false");
+        EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
         out->set_param_bool("preserveLayers", !keep);
         apply_options(*out, rows[0].options);
@@ -1200,6 +1215,253 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
     rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
     ASSERT_EQ(rows.size(), 1u);
     EXPECT_EQ(rows[0].options, old);
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsAreOfferedForPdfTextAndLeftOutWithLatex)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output(), bare = output(true, false);
+    ASSERT_TRUE(out && bare);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto says = [](Gtk::Label const &summary, char const *choice) {
+        return summary.get_text().find("\n" + Glib::ustring(choice)) != Glib::ustring::npos;
+    };
+    // Without the page bleed there is a reminder too, which makes the General page as tall as it gets.
+    PdfExportSettings opened;
+    opened.page_bleed = false;
+
+    // A writer without the option shows nothing of it and can still be saved.
+    int width = 0, height = 0;
+    opened.apply(*bare);
+    bool accepted = run_options(*bare, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto thumbnails = control<Gtk::CheckButton>(dialog, "PdfEmbedThumbnails");
+        auto detail = control<Gtk::Label>(dialog, "PdfThumbnailsDetail");
+        auto layers = control<Gtk::CheckButton>(dialog, "PdfPreserveLayers");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(thumbnails && detail && layers && mode && summary);
+        width = dialog.get_width();
+        height = dialog.get_height();
+        for (auto text : {"LaTeX", "embed"}) {
+            mode->set_active_id(text);
+            EXPECT_FALSE(thumbnails->get_visible() || detail->get_visible());
+            EXPECT_FALSE(says(*summary, _("Embed page thumbnails")) || says(*summary, _("Do not embed page thumbnails")));
+        }
+        layers->set_active(false);
+    });
+    EXPECT_TRUE(accepted);
+    EXPECT_FALSE(PdfExportSettings::load(*bare).layers);
+    EXPECT_FALSE(PdfExportSettings::can_embed_thumbnails(*bare));
+
+    for (bool settings : {true, false}) {
+        for (bool save : {false, true}) {
+            SCOPED_TRACE(std::string(settings ? "settings" : "save as") + (save ? ", accepted" : ", cancelled"));
+            opened.apply(*out);
+            accepted = run_options(*out, save ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+                auto thumbnails = control<Gtk::CheckButton>(dialog, "PdfEmbedThumbnails");
+                auto detail = control<Gtk::Label>(dialog, "PdfThumbnailsDetail");
+                auto reminder = control<Gtk::Widget>(dialog, "PdfTrimWarning");
+                auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+                auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+                auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+                ASSERT_TRUE(thumbnails && detail && reminder && preset && mode && summary);
+                // The option takes no more room than the window has without it.
+                EXPECT_TRUE(reminder->get_mapped());
+                EXPECT_EQ(dialog.get_width(), width);
+                EXPECT_EQ(dialog.get_height(), height);
+                EXPECT_TRUE(thumbnails->get_mapped() && thumbnails->is_sensitive());
+                EXPECT_TRUE(thumbnails->get_use_underline());
+                EXPECT_TRUE(thumbnails->get_label().find("_") != Glib::ustring::npos);
+                EXPECT_FALSE(thumbnails->get_tooltip_text().empty() || detail->get_text().empty());
+                EXPECT_FALSE(thumbnails->get_active() || detail->get_visible());
+                EXPECT_TRUE(says(*summary, _("Do not embed page thumbnails")));
+
+                preset->set_active_id("default");
+                EXPECT_EQ(preset->get_active_text(), _("[PROOF Default]"));
+                for (bool embed : {true, false, true}) {
+                    thumbnails->set_active(embed);
+                    EXPECT_EQ(says(*summary, _("Embed page thumbnails")), embed);
+                    EXPECT_EQ(says(*summary, _("Do not embed page thumbnails")), !embed);
+                    EXPECT_EQ(preset->get_active_text() == PdfPresets::modified_label(_("[PROOF Default]")), embed);
+                }
+                // Neither the box nor the summary promises what the PDF won't have.
+                mode->set_active_id("LaTeX");
+                EXPECT_FALSE(thumbnails->get_visible());
+                EXPECT_TRUE(detail->is_visible());
+                EXPECT_TRUE(says(*summary, _("Do not embed page thumbnails")));
+                EXPECT_FALSE(says(*summary, _("Embed page thumbnails")));
+                // The choice comes back with the text.
+                mode->set_active_id("paths");
+                EXPECT_TRUE(thumbnails->is_visible() && thumbnails->get_active());
+                EXPECT_FALSE(detail->get_visible());
+                EXPECT_TRUE(says(*summary, _("Embed page thumbnails")));
+                expect_settings(PdfExportSettings::load(*out), opened);
+            }, settings);
+            EXPECT_EQ(accepted, save);
+            auto expected = opened;
+            if (save) {
+                expected = {};
+                expected.text = "paths";
+                expected.thumbnails = true;
+            }
+            expect_settings(PdfExportSettings::load(*out), expected);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsAreOffByDefaultAndStagedUntilAccepted)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    EXPECT_FALSE(PdfExportSettings{}.thumbnails);
+    EXPECT_FALSE(PdfExportSettings::defaults(*out).thumbnails);
+    // The option is there whether it is on or off.
+    for (bool embed : {true, false}) {
+        out->set_param_bool("embedThumbnails", embed);
+        EXPECT_TRUE(PdfExportSettings::can_embed_thumbnails(*out));
+        EXPECT_EQ(PdfExportSettings::load(*out).thumbnails, embed);
+    }
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    settings.thumbnails = true;
+    EXPECT_FALSE(settings.has_warnings());
+    EXPECT_FALSE(out->get_param_bool("embedThumbnails"));
+    for (auto text : {"embed", "paths", "LaTeX"}) {
+        for (bool embed : {true, false}) {
+            settings.text = text;
+            settings.thumbnails = embed;
+            settings.apply(*out);
+            expect_settings(PdfExportSettings::load(*out), settings);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsAreIgnoredByAWriterWithoutThem)
+{
+    auto out = output(), bare = output(true, false);
+    ASSERT_TRUE(out && bare);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto expected = changed_settings();
+    expected.thumbnails = false;
+    EXPECT_FALSE(PdfExportSettings::can_embed_thumbnails(*bare));
+    EXPECT_NO_THROW(changed_settings().apply(*bare));
+    expect_settings(PdfExportSettings::load(*bare), expected);
+
+    // A preset with thumbnails can be used there, and still has them for a writer that can add them.
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", changed_settings()));
+    presets.commit();
+    presets = PdfPresets::load(*bare);
+    ASSERT_EQ(presets.list().size(), 1u);
+    expect_settings(presets.list()[0].settings, expected);
+    EXPECT_FALSE(PdfExportSettings::load(*bare).is_modified(presets.list()[0].settings));
+    ASSERT_TRUE(presets.stage("Press B", {}));
+    presets.commit();
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    expect_settings(presets.list()[0].settings, changed_settings());
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsAreOffInPresetsFromBeforeTheOption)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", changed_settings()));
+    ASSERT_TRUE(presets.stage("New", changed_settings()));
+    presets.commit();
+    auto const path = presets.list()[0].path;
+    prefs->remove(path + "/embedThumbnails");
+    // The answer of the last export has no part in this.
+    out->set_param_bool("embedThumbnails", true);
+    auto const before = stored_values();
+    ASSERT_FALSE(before.contains(path.raw() + "/embedThumbnails"));
+
+    presets = PdfPresets::load(*out);
+    EXPECT_EQ(stored_values(), before);
+    ASSERT_EQ(presets.list().size(), 2u);
+    auto expected = changed_settings();
+    expected.thumbnails = false;
+    expect_settings(presets.list()[0].settings, expected);
+    expect_settings(presets.list()[1].settings, changed_settings());
+
+    // Only replacing the old preset stores an answer in it, and only once that is committed.
+    ASSERT_TRUE(presets.stage("Old", changed_settings(), true));
+    EXPECT_EQ(stored_values(), before);
+    presets.commit();
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    expect_settings(presets.list()[0].settings, changed_settings());
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsStayWithTheirExportRow)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto out = output(), bare = output(true, false);
+    ASSERT_TRUE(out && bare);
+    // Rows are read by the name of the writer. The options may come from any that has the same ones.
+    auto stored = [](Options const &options, char const *writer) {
+        Recipe recipe;
+        recipe.row.format.suffix = "-print";
+        recipe.id = writer;
+        recipe.options = options;
+        auto const rows = decode_rows(encode_rows({recipe}));
+        EXPECT_EQ(rows.size(), 1u);
+        return rows.empty() ? Options{} : rows[0].options;
+    };
+    constexpr char const *id = "org.inkscape.output.pdf.capypdf";
+    for (bool embed : {true, false}) {
+        SCOPED_TRACE(embed);
+        out->set_param_bool("embedThumbnails", embed);
+        auto const options = read_options(*out);
+        ASSERT_TRUE(options.contains("embedThumbnails"));
+        auto const row = stored(options, id);
+        EXPECT_EQ(row, options);
+        out->set_param_bool("embedThumbnails", !embed);
+        apply_options(*out, row);
+        EXPECT_EQ(PdfExportSettings::load(*out).thumbnails, embed);
+    }
+    // A row from before the option has none, also after a PDF with them.
+    auto old = read_options(*out);
+    ASSERT_EQ(old.erase("embedThumbnails"), 1u);
+    auto const row = stored(old, id);
+    out->set_param_bool("embedThumbnails", true);
+    apply_options(*out, row);
+    EXPECT_FALSE(PdfExportSettings::load(*out).thumbnails);
+    // A writer without the option takes the rest of the row.
+    bare->set_param_bool("preserveLayers", false);
+    EXPECT_NO_THROW(apply_options(*bare, row));
+    EXPECT_TRUE(PdfExportSettings::load(*bare).layers);
+    EXPECT_EQ(stored(old, "org.inkscape.output.ai.native"), old);
+    EXPECT_TRUE(stored({}, id).empty());
+}
+
+TEST_F(PdfExportSettingsTest, ThumbnailsAreOffInAFreshWriterAndKeepASavedChoice)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    char const *thumbnails = "/extensions/org.inkscape.output.pdf.capypdf.embedThumbnails";
+    for (bool saved : {true, false}) {
+        if (saved) {
+            prefs->setBool(thumbnails, true);
+        } else {
+            prefs->remove(thumbnails);
+        }
+        Extension::Internal::PdfOutput::init();
+        auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+        ASSERT_TRUE(out);
+        if (!PdfExportSettings::can_embed_thumbnails(*out)) GTEST_SKIP() << "This build has no page thumbnails";
+        EXPECT_EQ(PdfExportSettings::load(*out).thumbnails, saved);
+    }
 }
 
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
