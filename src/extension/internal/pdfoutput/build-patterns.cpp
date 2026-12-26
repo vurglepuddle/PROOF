@@ -410,7 +410,7 @@ static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUni
  * readers that ignore overprint, without multiplying against artwork below.
  * Keep other shapes on the ordinary gradient path, including its warnings.
  */
-bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
+bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, SPClipPath::Part const *clip)
 {
     auto const &style = *shape.style;
     auto const *gradient = cast<SPGradient>(style.getFillPaintServer());
@@ -467,6 +467,12 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
 
     auto const box = shape.geometricBounds();
     if (!box || !box->width() || !box->height() || gradient->gradientTransform.isSingular()) return false;
+    if (clip) {
+        // Use the same resolved geometry as the ordinary path. Leave a text
+        // clip or a degenerate outline to that path before registering an ink.
+        auto const bounds = clip->path.boundsFast();
+        if (clip->text || !bounds || bounds->hasZeroArea(0) || !std::isfinite(bounds->area())) return false;
+    }
     auto const cm = gradient_to_object(gradient, gradient->getUnits(), *box);
     // One transform for both paints, including when it makes a circle elliptical.
     // Use the actual point focus only where the ordinary radial PDF writer
@@ -533,9 +539,11 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     auto const check = [](auto ec) {
         if (ec) throw capypdf::PdfException(capy_error_message(ec));
     };
-    // A following outline needs its entire width, the object's transform
-    // and normal blend mode. Keep the clip and both paint states local.
-    if (outline) save_state();
+    // The authored clip applies to both paints and to the whole stroke.
+    // Give the fill's own clip a separate state so reopening keeps both
+    // outlines and the stroke can extend outside the fill.
+    if (clip) set_clip_path(clip->path, clip->evenodd);
+    if (outline || clip) save_state();
     check(capy_dc_cmd_BMC(_ctx, "MultiChannelPaint"));
     ++_open_ocgs; // Close the marked content on export errors too.
     set_clip_path(*shape.curve(), style.fill_rule.computed == SP_WIND_RULE_EVENODD);
@@ -545,7 +553,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     _ctx.cmd_gs(state);
     check(capy_dc_cmd_sh(_ctx, second));
     end_ocg();
-    if (outline) restore_state();
+    if (outline || clip) restore_state();
     return true;
 }
 

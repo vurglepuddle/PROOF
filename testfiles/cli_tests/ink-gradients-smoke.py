@@ -210,7 +210,9 @@ def boundaries():
         'stroke-even': ('stroke="#000000" proof:even-stroke="true"', ''),
         'stroke-over': ('stroke="#000000" proof:overprint="stroke"', ''),
         'stroke-server': ('stroke="url(#plain)"', ''),
-        'clip': ('clip-path="url(#clip)"', ''),
+        'clip-nested': ('clip-path="url(#nested)"', ''),
+        'clip-text': ('clip-path="url(#letters)"', ''),
+        'clip-faded': ('clip-path="url(#clip)" fill-opacity=".5"', ''),
         'fade': ('fill-opacity=".5"', ''),
         'group': ('', 'opacity=".5"'),
         'isolate': ('', 'style="isolation:isolate"'),
@@ -219,6 +221,8 @@ def boundaries():
     defs = (f'<color-profile name="Press" xlink:href="data:application/vnd.iccprofile;base64,'
             f'{b64encode(cmyk.read_bytes()).decode()}"/>')
     defs += '<clipPath id="clip"><rect width="10" height="10"/></clipPath>'
+    defs += ('<clipPath id="nested" clip-path="url(#clip)"><rect x="4" width="10" height="14"/></clipPath>'
+             '<clipPath id="letters"><text x="1" y="11" font-size="12" font-family="sans-serif">T</text></clipPath>')
     defs += f'<linearGradient id="plain">{stop(0, "#000000")}{stop(1, "#ffffff")}</linearGradient>'
     art = ''
     for i, (name, (attrs, group)) in enumerate(cases.items()):
@@ -360,6 +364,17 @@ def main():
             for case in cases:
                 expect(any(('Edge ' + case).encode() in line for line in warnings), 'missing fallback for', case)
             process_only(pdf, 'separate')
+            if 'clip-nested' in cases:
+                # The intersection on the nested case is 4..10 by 0..10.
+                # A refusal must leave both clips in place on the process fill.
+                run('fallback', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m',
+                    '-r384', f"-sOutputFile={home / 'fallback.png'}", pdf)
+                with Image.open(home / 'fallback.png') as page:
+                    for case, x, y, shown in [('clip-nested', 2, 6, False), ('clip-nested', 7, 6, True),
+                                              ('clip-nested', 12, 6, False), ('clip-nested', 7, 12, False),
+                                              ('clip-faded', 4, 6, True), ('clip-faded', 12, 6, False)]:
+                        pixel = page.getpixel(((20 * list(cases).index(case) + x) * 4, y * 4))
+                        expect((min(pixel) < 245) == shown, 'fallback clip', case, x, y, pixel)
             if wrong:
                 raise AssertionError(' | '.join(wrong))
             return

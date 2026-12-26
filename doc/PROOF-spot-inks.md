@@ -269,8 +269,8 @@ The radial gradient needs a positive radius. Its point focus can move
 up to 99.9% of the radius from the centre, measured before any gradient
 transform. This includes gradients stretched into ellipses. Beyond that
 limit the regular PDF writer would move the focus on reprinting.
-The PDF and the PDF page of a native `.ai` put two shadings inside a
-single clip. The `/Separation` shading carries the ink tints. The
+The PDF and the PDF page of a native `.ai` put two shadings inside the
+shape’s fill outline. The `/Separation` shading carries the ink tints. The
 `/DeviceRGB` shading starts from white at each ink stop and overprints
 the first shading. Both use the same geometry, transform, stop positions
 and midpoint curves. This follows Illustrator's `/MultiChannelPaint` order.
@@ -281,8 +281,15 @@ Artwork below it does not take part in that multiplication.
 Extend the end colours and use ordinary paths or shapes in plain groups
 or layers. The fill can have a solid, opaque RGB outline painted after
 it. An assigned document RGB profile stays attached to that outline.
+One additional geometric clip can cut both the fill and its outline.
+The outer half of the stroke stays visible wherever the clip allows it.
+The plate checks in `ink-gradient-clip-smoke.py` cover a transformed
+rectangle, a box-relative clip on a radial fill, an even-odd hole and a
+quarter-turn. An editable Illustrator save still requires a supported
+native clip and a supported stroke transform.
 Other strokes, dashed or even strokes, hairlines, markers,
-clones, masks, clipped shapes, fades, explicit overprint, a focal circle,
+clones, masks, a live text clip, multiple clip intersections, fades,
+explicit overprint, a focal circle,
 reflecting and repeating gradients, and blends of several spot inks
 remain outside this RGB case. Opening the PDF gives separate paints for
 the two shadings. The native records keep one editable mixed gradient.
