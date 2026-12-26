@@ -57,6 +57,7 @@
 #include "selection-chemistry.h" // fit_canvas_to_drawing
 #include "util/units.h"
 #include "util/parse-int-range.h"
+#include "util/scope_exit.h"
 #include "io/sys.h"
 
 namespace filesystem = std::filesystem;
@@ -437,14 +438,14 @@ static void select_export_page(SPDocument &copy, int number, [[maybe_unused]] In
 {
 #ifdef WITH_CAPYPDF
     namespace Bleed = Inkscape::Extension::Internal::PdfBuilder::PageBleed;
-    if (std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf" &&
-        !extension.get_param_optiongroup_is("textToPath", "LaTeX")) {
+    if (std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf") {
         copy.ensureUpToDate();
         Inkscape::UI::Dialog::ExportPlanning::normalize_page_origin(copy);
         auto page = copy.getPageManager().getPage(number - 1);
         if (page && Bleed::bounds(*page, Bleed::read(extension)) != page->getDocumentRect()) {
             // Pruning an adjacent artboard also deletes objects in its trim.
             // Select from the retained page's full bleed before removing pages.
+            // LaTeX pairs always use the document bleed for both files.
             Inkscape::UI::Dialog::ExportPlanning::prepare_vector(&copy, {}, {page}, &extension);
             copy.ensureUpToDate();
             return;
@@ -933,7 +934,18 @@ int InkFileExportCmd::do_export_ps_pdf(SPDocument *doc, std::string const &filen
     // check if the passed extension conforms to the mime type.
     assert(std::string(extension.get_mimetype()) == mime_type);
     bool const ai_interchange = std::string(extension.get_id()) == "org.inkscape.output.ai.pdf";
-    // Start with options that are once per document.
+    // Setting an extension parameter also writes the profile. Keep the CLI
+    // LaTeX override local to this PDF export, even on refusal. Roll back
+    // only the setter's preference write, and restore the in-memory value
+    // separately for later uses of the same extension.
+    std::string previous_text;
+    auto temporary_text = [&](std::string const &mode) {
+        auto transaction = Inkscape::Preferences::get()->temporaryPreferences();
+        extension.set_param_any("textToPath", mode);
+    };
+    auto restore = scope_exit([&] {
+        if (!previous_text.empty()) temporary_text(previous_text);
+    });
 
     // Set export options.
     if (export_text_to_path) {
@@ -942,7 +954,12 @@ int InkFileExportCmd::do_export_ps_pdf(SPDocument *doc, std::string const &filen
         // Do not inherit "paths" from an earlier CLI export or GUI choice.
         extension.set_param_optiongroup("textToPath", "embed");
     } else if (export_latex && extension.get_param_optiongroup_contains("textToPath", "LaTeX")) {
-        extension.set_param_optiongroup("textToPath", "LaTeX");
+        if (std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf") {
+            previous_text = extension.get_param_optiongroup("textToPath");
+            temporary_text("LaTeX");
+        } else {
+            extension.set_param_optiongroup("textToPath", "LaTeX");
+        }
     }
 
     if (export_ignore_filters) {

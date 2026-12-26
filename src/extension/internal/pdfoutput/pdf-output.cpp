@@ -198,9 +198,17 @@ PdfOutput::AreaExport::~AreaExport()
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
+    bool const pdf_export = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
+    bool const latex = pdf_export && mod->get_param_optiongroup_is("textToPath", "LaTeX");
+    // One LaTeX picture describes one sheet. Its graphics references cannot
+    // represent separate artboards. Check the actual export copy before
+    // opening either file, after any per-artboard selection has been made.
+    if (latex && doc->getPageManager().getPageCount() > 1) {
+        throw std::runtime_error(_("A LaTeX overlay requires a single artboard. Use File > Export to create "
+                                   "a pair of files per artboard, or embed text to save one PDF."));
+    }
     // Neither postprocessing step applies to the page inside an Illustrator file or a LaTeX pair.
-    bool const standalone = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
-                            !mod->get_param_optiongroup_is("textToPath", "LaTeX");
+    bool const standalone = pdf_export && !latex;
     bool const thumbnails = standalone && mod->get_param_bool("embedThumbnails", false);
     bool const web = standalone && mod->get_param_bool("fastWebView", false);
     if (!thumbnails && !web) {
@@ -359,17 +367,13 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     pdf.add_output_intent(*doc);
     if (latex) {
         pdf.set_text_enabled(false);
-        auto const &pages = doc->getPageManager();
-        std::optional<LaTeXSheet> sheet;
-        if (pages.getPageCount() <= 1) {
-            auto const page = pages.getFirstPage();
-            sheet = LaTeXSheet{page ? pdf.page_media(*page)
-                                    : Geom::Rect::from_xywh(Geom::Point(0, 0), doc->getDimensions())};
-        }
-        if (!latex_render_document_text_to_file(doc, filename, true, sheet ? &*sheet : nullptr)) {
+        auto const page = doc->getPageManager().getFirstPage();
+        LaTeXSheet sheet{page ? pdf.page_media(*page)
+                              : Geom::Rect::from_xywh(Geom::Point(0, 0), doc->getDimensions())};
+        if (!latex_render_document_text_to_file(doc, filename, true, &sheet)) {
             throw Inkscape::Extension::Output::save_failed();
         }
-        if (sheet && sheet->interleaved) {
+        if (sheet.interleaved) {
             pdf.report.add("(document)", _("Some graphics may appear behind LaTeX text because the PDF contains "
                                            "all graphics on one page. Embed text or convert it to paths to keep "
                                            "the stacking order."), Severity::Warning);
