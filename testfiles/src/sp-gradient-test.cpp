@@ -13,10 +13,12 @@
 #include <gtest/gtest.h>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <glibmm/i18n.h>
+#include <cairo.h>
 #include <doc-per-case-test.h>
 #include <src/object/sp-gradient.h>
 #include <src/attributes.h>
@@ -24,6 +26,7 @@
 #include <src/xml/node.h>
 #include <src/xml/simple-document.h>
 #include <src/svg/svg.h>
+#include "display/drawing-paintserver.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
 #include "inkscape.h"
@@ -583,6 +586,55 @@ constexpr auto PROCESS_STOPS = R"S(<stop offset="0" style="stop-color:device-cmy
 } // namespace
 
 class GradientRenderingTest : public DocPerCaseTest {};
+
+TEST_F(GradientRenderingTest, PaintOpacityScalesEachRadialAndLinearStopOnce)
+{
+    auto document = SPDocument::createNewDocFromMem(std::string(R"S(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <defs>
+          <linearGradient id="linear">
+            <stop offset="0" stop-color="#336699"/>
+            <stop offset="1" stop-color="#996633" stop-opacity=".5"/>
+          </linearGradient>
+          <radialGradient id="radial" href="#linear" fx=".3" fy=".4"/>
+        </defs>
+        <g fill-opacity=".5">
+          <rect id="both" width="90" height="90" fill="url(#radial)"
+                stroke="url(#radial)" stroke-opacity=".25"/>
+        </g>
+      </svg>)S"));
+    ASSERT_TRUE(document);
+    document->ensureUpToDate();
+    auto const item = document->getObjectById("both");
+    ASSERT_TRUE(item && item->style);
+    auto const fill = item->style->fill_opacity.as_double();
+    auto const stroke = item->style->stroke_opacity.as_double();
+    EXPECT_NEAR(fill, .5, 1e-6);
+    EXPECT_NEAR(stroke, .25, 1e-6);
+    std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)> surface(
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1), cairo_surface_destroy);
+    std::unique_ptr<cairo_t, decltype(&cairo_destroy)> context(cairo_create(surface.get()), cairo_destroy);
+    for (auto id : {"radial", "linear"}) {
+        SCOPED_TRACE(id);
+        auto const gradient = cast<SPGradient>(document->getObjectById(id));
+        ASSERT_TRUE(gradient);
+        auto server = create_drawing_paintserver(gradient);
+        ASSERT_TRUE(server);
+        for (double amount : {0., stroke, fill, 1.}) {
+            SCOPED_TRACE(amount);
+            std::unique_ptr<cairo_pattern_t, decltype(&cairo_pattern_destroy)> pattern(
+                server->create_pattern(context.get(), Geom::Rect(0, 0, 90, 90), amount), cairo_pattern_destroy);
+            ASSERT_TRUE(pattern);
+            for (int stop = 0; stop < 2; ++stop) {
+                double at, red, green, blue, alpha;
+                ASSERT_EQ(cairo_pattern_get_color_stop_rgba(pattern.get(), stop, &at, &red, &green, &blue, &alpha),
+                          CAIRO_STATUS_SUCCESS);
+                EXPECT_DOUBLE_EQ(at, stop);
+                EXPECT_NEAR(alpha, amount * (stop ? .5 : 1.), 1e-6);
+            }
+        }
+    }
+}
 
 TEST_F(GradientRenderingTest, AnRgbDocumentsGradientIsDrawnFromItsOwnStops)
 {

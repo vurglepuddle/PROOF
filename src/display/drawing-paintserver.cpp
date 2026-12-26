@@ -116,6 +116,17 @@ void DrawingGradient::common_setup(cairo_pattern_t *pat, Geom::OptRect const &bb
     ink_cairo_pattern_set_matrix(pat, gs2user.inverse());
 }
 
+// Both paint servers multiply the colour's own opacity by the fill or
+// stroke opacity. Object opacity belongs to the enclosing drawing item.
+static void add_stops(cairo_pattern_t *pattern, std::vector<SPGradientStop> const &stops, double opacity)
+{
+    for (auto const &stop : stops) {
+        if (stop.color) {
+            ink_cairo_pattern_add_color_stop(pattern, stop.offset, stop.color->withOpacity(opacity));
+        }
+    }
+}
+
 /// PROOF: a gradient with no length paints its last colour (SVG 2, 14.2.2 and 14.2.3), however it repeats.
 static cairo_pattern_t *last_colour(std::vector<SPGradientStop> const &stops, double opacity)
 {
@@ -134,13 +145,7 @@ cairo_pattern_t *DrawingLinearGradient::create_pattern(cairo_t *, Geom::OptRect 
 
     common_setup(pat, bbox, opacity);
 
-    // add stops
-    for (auto &stop : stops) {
-        // multiply stop opacity by paint opacity
-        if (stop.color.has_value()) {
-            ink_cairo_pattern_add_color_stop(pat, stop.offset, stop.color->withOpacity(opacity));
-        }
-    }
+    add_stops(pat, stops, opacity);
 
     return pat;
 }
@@ -197,13 +202,7 @@ cairo_pattern_t *DrawingRadialGradient::create_pattern(cairo_t *ct, Geom::OptRec
 
     common_setup(pat, bbox, opacity);
 
-    // add stops
-    for (auto &stop : stops) {
-        // multiply stop opacity by paint opacity
-        if (stop.color.has_value()) {
-            ink_cairo_pattern_add_color_stop(pat, stop.offset, *stop.color, opacity);
-        }
-    }
+    add_stops(pat, stops, opacity);
 
     return pat;
 }
