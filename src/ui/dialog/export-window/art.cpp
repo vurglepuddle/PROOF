@@ -327,7 +327,9 @@ std::vector<Tile> ExportWindow::candidates()
     if (_desktop) {
         for (auto item : _desktop->getSelection()->items()) _selected.push_back(candidate(item));
     }
-    bool selection_filter = _mode != Mode::Selection && (!_selected.empty() || _selected_only.get_active());
+    // A canvas selection can change while this window stays open. Keep the
+    // filter row in place so the artboard checkboxes do not move under it.
+    bool const selection_filter = _mode != Mode::Selection && _desktop;
     _selected_only.set_visible(selection_filter);
     _options.set_visible(_mode == Mode::Selection || selection_filter);
     switch (_mode) {
@@ -426,6 +428,15 @@ void ExportWindow::refresh_art()
 void ExportWindow::refresh_pictures()
 {
     if (_updating || _busy || !_doc || _closed) return;
+    // Clearing the selection must still leave a way to turn the filter off.
+    bool const can_filter = !_selected.empty() || _selected_only.get_active();
+    if (_selected_only.get_sensitive() != can_filter) {
+        auto hint = can_filter ? "" : _("Select objects in the document.");
+        _selected_only.set_sensitive(can_filter);
+        _selected_only.set_tooltip_text(hint);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(_selected_only.gobj()),
+                                       GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, hint, -1);
+    }
     auto only = _mode == Mode::Selection ? _only.get_active() : _selected_only.get_active();
     _tiles.filter(only, _selected, _doc->getViewBox().min() * _doc->getDocumentScale());
     _grid.refresh(_tiles, one_x_dpi(*_doc), [this](auto const &tile) { return render(tile); });

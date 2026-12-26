@@ -310,6 +310,121 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    static void stable_tile_geometry()
+    {
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        prefs->remove("/dialogs/export-window/rows");
+        prefs->remove("/dialogs/export/defaultxdpi/value");
+        std::string svg = R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               width="96px" height="48px"><defs>)svg";
+        for (int i = 0; i < 12; ++i) {
+            auto label = i == 0 ? "A very long artboard name with a distinguishing last word" : "Board";
+            svg += "<view id='p" + std::to_string(i) + "' inkscape:label='" + label + std::to_string(i) +
+                   "' viewBox='" + std::to_string(i * 100) + " 0 96 48'/>";
+        }
+        svg += "</defs><rect id='red' width='48' height='48' fill='red'/></svg>";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto red = cast<SPItem>(doc->getObjectById("red"));
+        ASSERT_TRUE(red);
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->set_default_size(1180, 880);
+        win->present();
+        // Compare actual allocations relative to the window. A row inserted
+        // above the scroller would be invisible to a grid-relative check.
+        using Rect = std::array<float, 4>;
+        auto measure = [&] {
+            wait_for_paint();
+            std::map<std::string, Rect> boxes;
+            UI::for_each_descendant(win->_grid, [&](Gtk::Widget &card) {
+                if (!card.has_css_class("export-card") || !card.get_mapped()) return UI::ForEachResult::_continue;
+                auto title = card.get_tooltip_text().raw();
+                if (!title.starts_with("1. ") && !title.starts_with("2. ")) return UI::ForEachResult::_skip;
+                UI::for_each_descendant(card, [&](Gtk::Widget &part) {
+                    auto what = &part == &card ? "card" : part.has_css_class("export-picture") ? "picture" :
+                                GTK_IS_CHECK_BUTTON(part.gobj()) ? "checkbox" : nullptr;
+                    if (!what) return UI::ForEachResult::_continue;
+                    graphene_rect_t bounds{};
+                    EXPECT_TRUE(gtk_widget_compute_bounds(part.gobj(), GTK_WIDGET(win->gobj()), &bounds));
+                    EXPECT_GT(bounds.size.width, 0);
+                    EXPECT_GT(bounds.size.height, 0);
+                    boxes[title.substr(0, 1) + what] = {bounds.origin.x, bounds.origin.y,
+                                                        bounds.size.width, bounds.size.height};
+                    return UI::ForEachResult::_continue;
+                });
+                return UI::ForEachResult::_skip;
+            });
+            return boxes;
+        };
+        auto baseline = measure();
+        ASSERT_EQ(baseline.size(), 6u);
+        ASSERT_EQ(win->_plan.outputs.size(), 12u);
+        EXPECT_TRUE(win->_selected_only.get_mapped());
+        EXPECT_FALSE(win->_selected_only.get_sensitive());
+        EXPECT_FALSE(win->_selected_only.get_tooltip_text().empty());
+        auto unchanged = [&](char const *step) {
+            SCOPED_TRACE(step);
+            auto current = measure();
+            for (auto const &[key, bounds] : baseline) EXPECT_EQ(current[key], bounds) << key;
+        };
+        win->_grid.tick(0, false);
+        unchanged("untick long name");
+        win->_grid.tick(3, true);
+        unchanged("range");
+        g_signal_emit_by_name(win->_none.gobj(), "clicked");
+        unchanged("none");
+        g_signal_emit_by_name(win->_all.gobj(), "clicked");
+        unchanged("all");
+        auto size = dynamic_cast<Gtk::ComboBoxText *>(UI::for_each_descendant(win->_formats, [](Gtk::Widget &w) {
+            auto combo = dynamic_cast<Gtk::ComboBoxText *>(&w);
+            return combo && combo->get_active_text() == "1x" ? UI::ForEachResult::_break
+                                                             : UI::ForEachResult::_continue;
+        }));
+        ASSERT_TRUE(size);
+        size->set_active(3); // 2x
+        unchanged("2x");
+        ASSERT_EQ(win->_plan.outputs.size(), 12u);
+        ASSERT_TRUE(win->_plan.outputs.front().pixels);
+        EXPECT_EQ(win->_plan.outputs.front().pixels->width, 192);
+        desktop.getSelection()->set(red);
+        unchanged("select on canvas");
+        EXPECT_TRUE(win->_selected_only.get_mapped());
+        EXPECT_TRUE(win->_selected_only.get_sensitive());
+        EXPECT_TRUE(win->_selected_only.get_tooltip_text().empty());
+        win->_selected_only.set_active(true);
+        unchanged("show only selected");
+        desktop.getSelection()->clear();
+        unchanged("clear with filter on");
+        EXPECT_EQ(win->_plan.state, State::NoSelection);
+        EXPECT_TRUE(win->_selected_only.get_active());
+        EXPECT_TRUE(win->_selected_only.get_sensitive());
+        win->_selected_only.set_active(false);
+        unchanged("clear filter");
+        EXPECT_EQ(win->_plan.outputs.size(), 12u);
+        EXPECT_FALSE(win->_selected_only.get_sensitive());
+        EXPECT_FALSE(win->_selected_only.get_tooltip_text().empty());
+        win->mode(Mode::Document);
+        EXPECT_EQ(win->_plan.outputs.size(), 1u);
+        EXPECT_TRUE(win->_selected_only.get_visible());
+        EXPECT_FALSE(win->_selected_only.get_sensitive());
+        win->mode(Mode::Selection);
+        EXPECT_FALSE(win->_selected_only.get_visible());
+        EXPECT_TRUE(win->_each.get_visible());
+        EXPECT_TRUE(win->_only.get_visible());
+
+        auto detached = std::make_shared<ExportWindow>(*doc, nullptr);
+        EXPECT_FALSE(detached->_options.get_visible());
+        EXPECT_FALSE(detached->_selected_only.get_visible());
+        EXPECT_EQ(detached->_plan.outputs.size(), 12u);
+    }
+
     static void ticked_page_resolution()
     {
         auto prefs = Preferences::get();
@@ -940,6 +1055,13 @@ TEST(ExportWindowPictures, PreviewFiltersAndBackground)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::previews();
+}
+
+TEST(ExportWindowPictures, StableTileGeometry)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::stable_tile_geometry();
 }
 
 TEST(ExportWindowPictures, TickedPageResolution)

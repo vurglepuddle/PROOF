@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <climits>
+#include <map>
 #include <giomm/file.h>
 #include <glib/gstdio.h>
 #include <glibmm/convert.h>
@@ -22,6 +23,7 @@
 #endif
 #include "helper/png-write.h"
 #include "object/object-set.h"
+#include "object/sp-defs.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
 #include "object/sp-use.h"
@@ -30,6 +32,7 @@
 #include "util/scope_exit.h"
 #include "util/units.h"
 #include "xml/document.h"
+#include "xml/href-attribute-helper.h"
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
@@ -139,7 +142,7 @@ Summary summarize(std::vector<Result> const &results)
 
 // cropToObjects preserves what the selection refers to. A dependency in
 // the drawing must still resolve, without painting a second placement.
-static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> &selected)
+static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> const &selected)
 {
     auto root = doc.getRoot();
     std::vector<SPObject *> extra;
@@ -148,7 +151,7 @@ static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> &selec
 
     // A selected child can share its parent group with a clone of the
     // entire group. Removing a sibling from the original would also cut
-    // it out of that clone. Give just those uses their full contents first.
+    // it out of that clone. Keep one complete definition per such group.
     std::set<SPObject *> partial;
     for (auto obj : extra) {
         for (auto p = obj->parent; p && p != root; p = p->parent) {
@@ -156,15 +159,30 @@ static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> &selec
         }
     }
     if (!partial.empty()) {
+        std::map<SPObject *, std::string> complete;
         for (auto obj : doc.getObjectsByElement("use")) {
             auto use = cast<SPUse>(obj);
-            if (!use || !partial.contains(use->get_original())) continue;
-            auto full = use->unlink();
-            if (!full) throw std::runtime_error(_("A clone's full source could not be included in the export."));
-            std::replace(selected.begin(), selected.end(), obj, static_cast<SPObject *>(full));
+            auto source = use ? use->get_original() : nullptr;
+            if (!partial.contains(source) || complete.contains(source)) continue;
+            auto copy = source->getRepr()->duplicate(doc.getReprDoc());
+            doc.getDefs()->getRepr()->appendChild(copy);
+            GC::release(copy);
+            auto const id = copy->attribute("id");
+            if (!id || doc.getObjectById(id) == source) {
+                throw std::runtime_error(_("A clone's full source could not be included in the export."));
+            }
+            complete.emplace(source, std::string("#") + id);
         }
-        extra.clear();
-        root->getObjectsExcept(extra, selected);
+        // Resolve references in the new definitions as well. A copied
+        // group can contain a use of another partially selected group
+        // which occurs later in the document.
+        if (!complete.empty()) {
+            for (auto obj : doc.getObjectsByElement("use")) {
+                auto use = cast<SPUse>(obj);
+                auto source = complete.find(use ? use->get_original() : nullptr);
+                if (source != complete.end()) setHrefAttribute(*obj->getRepr(), source->second);
+            }
+        }
     }
 
     // Keep IDs and transforms in their original parent. Hiding the

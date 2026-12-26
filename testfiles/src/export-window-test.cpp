@@ -257,6 +257,28 @@ TEST_F(ExportWindow, CloneSelectionChildAndWholeGroupUse)
                      {{12, 0xff0000}, {32, 0xffffff}, {62, 0xff0000}, {82, 0x0000ff}});
 }
 
+TEST_F(ExportWindow, CloneSelectionNestedPartialGroups)
+{
+    std::string const sources = R"svg(
+      <g id="inner">
+        <rect id="blue" x="14" y="5" width="8" height="20" fill="blue"/>
+        <rect id="green" x="29" y="5" width="8" height="20" fill="lime"/>
+      </g>
+      <g id="outer">
+        <rect id="red" x="4" y="5" width="8" height="20" fill="red"/>
+        <use href="#inner" x="10"/>
+      </g>)svg";
+    std::string const placement = R"svg(<use id="copy" href="#outer" x="50"/>)svg";
+    for (bool first : {false, true}) {
+        ASSERT_NO_FATAL_FAILURE(load_placements(first ? placement + sources : sources + placement));
+        // The left side shows only the two selected children. The entire outer
+        // placement on the right includes both colours of the nested group.
+        check_placements(first ? "copy-first" : "copy-last", {"red", "blue", "copy"},
+                         {{8, 0xff0000}, {18, 0x0000ff}, {28, 0xffffff}, {34, 0xffffff}, {43, 0xffffff},
+                          {58, 0xff0000}, {78, 0x0000ff}, {93, 0x00ff00}});
+    }
+}
+
 #if defined(WITH_CAPYPDF) && defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
 TEST_F(ExportWindow, CloneSelectionPdf)
 {

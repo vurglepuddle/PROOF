@@ -45,16 +45,20 @@ Selected-only previews follow the current selection. A page with none of
 those objects appears blank. In Selection mode each tile identifies a
 candidate, even when several ticked objects will share one file. With
 **Show only the ticked objects** off, overlapping art appears too.
+The selection filter stays in place when the canvas selection changes.
+With no objects selected it is disabled unless it is already on, so you
+can still turn it off. The tiles keep their positions.
 
 When exporting a clone alone to SVG or PDF, the source still supplies its
 shape and paint. Its original placement appears only if selected too.
-Ordinary clone chains stay linked in SVG. When the selection includes
-just part of a source group and a clone of that whole group, the export
-copy unlinks that clone to preserve its full appearance. This leaves
-the original drawing unchanged. `ExportWindow.CloneSelection*` checks
+Clone chains stay linked in SVG. When the selection includes just part
+of a group and a clone of the whole group, the export copy keeps a full
+definition for the clone, including nested placements in either file
+order. The original drawing stays unchanged. `ExportWindow.CloneSelection*` checks
 the prepared artwork, both SVG formats and a rendered PDF.
 
 The isolated widget controls in `test_export-window-show` are
+`ExportWindowPictures.StableTileGeometry`,
 `ExportWindowPictures.ReopenNamedRows`,
 `ExportWindowPictures.TickedPageResolution`,
 `ExportWindowPictures.DefaultsAndDocumentHints`,
