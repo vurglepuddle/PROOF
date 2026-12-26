@@ -351,4 +351,62 @@ TEST_F(TextBaselines, CharacterLinesInheritedAndSelectAll)
     EXPECT_EQ(lines_at(item()), "--O --O --O --O --O --O ");
 }
 
+static void check_shifts(SPItem *item, std::vector<double> const &offsets)
+{
+    auto const layout = te_get_layout(item);
+    ASSERT_EQ(layout->glyphs().size(), offsets.size());
+    double const y = layout->glyphs()[0].transform(*layout).translation().y();
+    for (unsigned i = 0; i < offsets.size(); ++i) {
+        EXPECT_NEAR(layout->glyphs()[i].transform(*layout).translation().y(), y - offsets[i], EPSILON) << i;
+    }
+}
+
+TEST_F(TextBaselines, BaselineShiftWrappersDoNotMoveTheLetters)
+{
+    load("<text id='text' x='10' y='40'>H"
+         "<tspan baseline-shift='super'>H<tspan>H</tspan><tspan fill='blue'>H</tspan></tspan>"
+         "<tspan baseline-shift='sub'>H<tspan text-decoration='underline'>H</tspan></tspan>"
+         "<tspan baseline-shift='6px'>H<tspan><tspan>H</tspan></tspan></tspan>H</text>");
+    check_shifts(item(), {0, 8, 8, 8, -4, -4, 6, 6, 0});
+}
+
+TEST_F(TextBaselines, BaselineShiftLocalLengthsSurviveAnotherCascade)
+{
+    load("<text id='text' x='10' y='40'>H<tspan id='outer' baseline-shift='6px'>"
+         "<tspan id='point' baseline-shift='3pt'>H<tspan baseline-shift='inherit'>H</tspan></tspan>"
+         "<tspan baseline-shift='.25em'>H</tspan><tspan baseline-shift='.5ex'>H</tspan>"
+         "<tspan baseline-shift='25%'>H</tspan><tspan baseline-shift='baseline'>H</tspan>"
+         "<tspan><tspan baseline-shift='inherit'>H</tspan></tspan></tspan></text>");
+    check_shifts(item(), {0, 10, 14, 11, 11, 11, 6, 6});
+    auto const &outer = document->getObjectById("outer")->style->baseline_shift;
+    auto &child = document->getObjectById("point")->style->baseline_shift;
+    child.cascade(&outer);
+    child.cascade(&outer);
+    EXPECT_NEAR(child.computed, 10, EPSILON);
+    EXPECT_EQ(child.get_value(), "4px");
+}
+
+TEST_F(TextBaselines, BaselineShiftStaysPutAcrossUnderlineAndUndo)
+{
+    load("<text id='text' x='10' y='40'>H<tspan style='baseline-shift:6px'>HHH</tspan>H</text>");
+    DocumentUndo::setUndoSensitive(document.get(), true);
+    auto const layout = te_get_layout(item());
+    std::vector<double> const offsets = {0, 6, 6, 6, 0};
+    check_shifts(item(), offsets);
+    Text::DecorationChange underline{Text::DecorationChange::Line::Underline, true};
+    underline.apply(*item(), layout->charIndexToIterator(2), layout->charIndexToIterator(3));
+    document->ensureUpToDate();
+    DocumentUndo::done(document.get(), RC_("Undo", "Change underline"), "");
+    EXPECT_EQ(lines_at(item()), "--- --- U-- --- --- ");
+    check_shifts(item(), offsets);
+    ASSERT_TRUE(DocumentUndo::undo(document.get()));
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "--- --- --- --- --- ");
+    check_shifts(item(), offsets);
+    ASSERT_TRUE(DocumentUndo::redo(document.get()));
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "--- --- U-- --- --- ");
+    check_shifts(item(), offsets);
+}
+
 } // namespace

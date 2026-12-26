@@ -217,6 +217,17 @@ a forced left-to-right order. A partial range, mixed scripts, a nested
 direction override or several selected objects use the ordinary control.
 Opening a document never changes the order by itself.
 
+A shift in an SVG text span moves the baseline for everything it contains.
+Wrapping part of that span to underline it or give it another colour leaves
+the letters at the same height. A nested shift adds its own offset once.
+For example, 3 px inside 6 px gives 9 px. Writing the SVG keeps the two
+local values. Native Illustrator runs have no nesting and take the sum.
+An explicit `inherit` repeats the parent's own shift. A wrapper with no
+shift contributes zero. `type-baseline-shift-smoke.py` checks the drawing,
+printed PDF and editable numeric positions after native reopen. The
+existing refusal of legacy subscript and superscript literals in native
+type remains in place.
+
 Text whose font isn't installed carries the font's PostScript name in
 `proof:font-missing` on the text or span whose style sets the font, and its
 style names no `-inkscape-font-specification`. Choosing a font, with Replace or

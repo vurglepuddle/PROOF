@@ -2811,7 +2811,7 @@ SPIBaselineShift::read( gchar const *str ) {
         inherit  = length.inherit;
         unit     = length.unit;
         value    = length.value;
-        computed = length.computed;
+        local = computed = length.computed;
         if( unit == SP_CSS_UNIT_PERCENT ) {
             type = SP_BASELINE_SHIFT_PERCENTAGE;
         } else {
@@ -2840,7 +2840,8 @@ const Glib::ustring SPIBaselineShift::get_value() const
                 ret += (this->unit == SP_CSS_UNIT_EM ? "em" : "ex");
             } else {
                 // must specify px, see inkscape bug 1221626, mozilla bug 234789
-                ret += Inkscape::ustring::format_classic(this->computed) + "px";
+                // Only this span's offset belongs in the SVG. Its parent retains its own.
+                ret += Inkscape::ustring::format_classic(this->local) + "px";
             }
             break;
         case SP_BASELINE_SHIFT_PERCENTAGE:
@@ -2855,41 +2856,45 @@ SPIBaselineShift::cascade( const SPIBase* const parent ) {
         SPIFontSize *pfont_size = &(p->style->font_size);
         g_assert( pfont_size != nullptr );
 
-        if( !set || inherit ) {
-            computed = p->computed;  // Shift relative to parent shift, corrected below
+        // baseline-shift is not inherited by default. The parent already moved the
+        // baseline, so adding an unstyled wrapper must not move it a second time.
+        if (!set) {
+            local = 0;
+        } else if (inherit) {
+            local = p->local;
         } else if (type == SP_BASELINE_SHIFT_LITERAL) {
             if( literal == SP_CSS_BASELINE_SHIFT_BASELINE ) {
-                computed = 0; // No change
+                local = 0; // No change
             } else if (literal == SP_CSS_BASELINE_SHIFT_SUB ) {
                 // Should use subscript position from font relative to alphabetic baseline
                 // OpenOffice, Adobe: -0.33, Word -0.14, LaTex about -0.2.
-                computed = -0.2 * pfont_size->computed;
+                local = -0.2 * pfont_size->computed;
             } else if (literal == SP_CSS_BASELINE_SHIFT_SUPER ) {
                 // Should use superscript position from font relative to alphabetic baseline
                 // OpenOffice, Adobe: 0.33, Word 0.35, LaTex about 0.45.
-                computed =  0.4 * pfont_size->computed;
+                local = 0.4 * pfont_size->computed;
             } else {
                 /* Illegal value */
             }
         } else if (type == SP_BASELINE_SHIFT_PERCENTAGE) {
             // Percentage for baseline shift is relative to computed "line-height"
             // which is just font-size (see SVG1.1 'font').
-            computed = pfont_size->computed * value;
+            local = pfont_size->computed * value;
         } else if (type == SP_BASELINE_SHIFT_LENGTH) {
             switch (unit) {
                 case SP_CSS_UNIT_EM:
-                    computed = value * pfont_size->computed;
+                    local = value * pfont_size->computed;
                     break;
                 case SP_CSS_UNIT_EX:
-                    computed = value * 0.5 * pfont_size->computed;
+                    local = value * 0.5 * pfont_size->computed;
                     break;
                 default:
-                    /* No change */
+                    // Absolute lengths were converted to px by read().
                     break;
             }
         }
-        // baseline-shifts are relative to parent baseline
-        computed += p->computed;
+        // Re-cascading the same absolute length must give the same result.
+        computed = p->computed + local;
 
     } else {
         std::cerr << "SPIBaselineShift::cascade(): Incorrect parent type" << std::endl;
@@ -2905,6 +2910,7 @@ SPIBaselineShift::merge( const SPIBase* const parent ) {
             set     = p->set;
             inherit = p->inherit;
             value   = p->value;
+            local   = p->local;
         }
     } else {
         std::cerr << "SPIBaselineShift::merge(): Incorrect parent type" << std::endl;
@@ -2917,7 +2923,7 @@ SPIBaselineShift::equals(const SPIBase& rhs) const {
     if( const SPIBaselineShift* r = dynamic_cast<const SPIBaselineShift*>(&rhs) ) {
         if( type != r->type ) return false;
         if( type == SP_BASELINE_SHIFT_LENGTH ) {
-            if( computed != r->computed ) return false;
+            if( local != r->local ) return false;
         } else if ( type == SP_BASELINE_SHIFT_LITERAL ) {
             if( literal != r->literal ) return false;
         } else {

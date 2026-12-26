@@ -1056,7 +1056,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 own.insert("word spacing on type");
             }
         }
-        // A shift is from the baseline of what holds the span, and adds to that one's.
+        // Native runs are flat. Add each enclosing shift once, up to the text object.
         double shift = 0;
         bool underline = false, strikethrough = false;
         for (auto const *o = owner; o; o = o->parent) {
@@ -1064,7 +1064,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             if (b.set && b.type == SP_BASELINE_SHIFT_LITERAL && b.literal != SP_CSS_BASELINE_SHIFT_BASELINE) {
                 own.insert("superscript or subscript made by a baseline shift");
             } else if (b.set) {
-                shift += b.computed;
+                shift += b.local;
             }
             auto const &d = o->style->text_decoration_line;
             if (d.set) {

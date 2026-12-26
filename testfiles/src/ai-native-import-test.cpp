@@ -9058,6 +9058,33 @@ TEST_F(AiNativeImportTest, WrittenTypeKeepsItsFeaturesInTheStory)
     EXPECT_EQ(texts->stories[2]->lines.at(0).runs.at(0).style.font, "PROOFNoSuchFont-Bold");
 }
 
+TEST_F(AiNativeImportTest, WrittenTypeSumsNestedBaselineShiftsOnce)
+{
+    auto doc = svg_document(
+        R"(<text x="10" y="60" style="font-family:Arial;font-size:20px">H)"
+        R"(<tspan style="baseline-shift:6px">H<tspan>H</tspan>)"
+        R"(<tspan style="baseline-shift:3px">H<tspan style="baseline-shift:inherit">H</tspan></tspan>)"
+        R"(<tspan style="baseline-shift:25%">H</tspan><tspan style="baseline-shift:baseline">H</tspan>)"
+        R"(</tspan>H</text>)");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const texts = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(texts->error.empty()) << texts->error;
+    ASSERT_EQ(texts->stories.size(), 1u);
+    ASSERT_TRUE(texts->stories[0]);
+    std::vector<double> offsets;
+    for (auto const &run : texts->stories[0]->lines.at(0).runs) {
+        offsets.insert(offsets.end(), run.text.size(), run.style.baseline_shift);
+    }
+    // The nested SVG offsets are in px, the native text story is in points.
+    std::vector<double> const expected = {0, 6, 6, 9, 12, 11, 6, 0};
+    ASSERT_EQ(offsets.size(), expected.size());
+    for (unsigned i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(offsets[i], .75 * expected[i], 1e-6) << i;
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenTypeInInksNamesTheirArtStylesAndReadsBack)
 {
     auto doc = svg_document(R"(<text id="whole" xml:space="preserve" x="10" y="20" style="font-family:Arial;font-size:16px">Spot</text>)"

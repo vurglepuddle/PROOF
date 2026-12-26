@@ -1068,7 +1068,7 @@ public:
     void clear() override {
         SPIBase::clear();
         type=SP_BASELINE_SHIFT_LITERAL, unit=SP_CSS_UNIT_NONE,
-            literal = SP_CSS_BASELINE_SHIFT_BASELINE, value = 0.0, computed = 0.0;
+            literal = SP_CSS_BASELINE_SHIFT_BASELINE, value = 0.0, local = 0.0, computed = 0.0;
     }
 
     void cascade( const SPIBase* const parent ) override;
@@ -1087,7 +1087,8 @@ public:
     unsigned unit : 4;
     unsigned literal: 2;
     double value; // Can be negative
-    double computed;
+    double local;    ///< Offset in px contributed by this element, relative to the parent baseline.
+    double computed; ///< Offset in px from the line baseline, including all enclosing shifts.
 };
 
 // CSS 2.  Changes in CSS 3, where description is for TextDecorationLine, NOT TextDecoration

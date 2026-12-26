@@ -1435,7 +1435,9 @@ objects_query_baselines (const std::vector<SPItem*> &objects, SPStyle *style_res
             current.inherit  = style->baseline_shift.inherit;
             current.type     = style->baseline_shift.type;
             current.literal  = style->baseline_shift.literal;
+            current.unit     = style->baseline_shift.unit;
             current.value    = style->baseline_shift.value;
+            current.local    = style->baseline_shift.local;
             current.computed = style->baseline_shift.computed;
 
             if( set ) {
@@ -1443,7 +1445,9 @@ objects_query_baselines (const std::vector<SPItem*> &objects, SPStyle *style_res
                     current.inherit  != old.inherit ||
                     current.type     != old.type ||
                     current.literal  != old.literal ||
+                    current.unit     != old.unit ||
                     current.value    != old.value ||
+                    current.local    != old.local ||
                     current.computed != old.computed ) {
                     // Maybe this needs to be better thought out.
                     different = true;
@@ -1463,13 +1467,16 @@ objects_query_baselines (const std::vector<SPItem*> &objects, SPStyle *style_res
 
     if (different || !set ) {
         style_res->baseline_shift.set = false;
+        style_res->baseline_shift.local = 0.0;
         style_res->baseline_shift.computed = 0.0;
     } else {
         style_res->baseline_shift.set      = old.set;
         style_res->baseline_shift.inherit  = old.inherit;
         style_res->baseline_shift.type     = old.type;
         style_res->baseline_shift.literal  = old.literal;
+        style_res->baseline_shift.unit     = old.unit;
         style_res->baseline_shift.value    = old.value;
+        style_res->baseline_shift.local    = old.local;
         style_res->baseline_shift.computed = old.computed;
     }
 
