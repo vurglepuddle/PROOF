@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -245,9 +246,12 @@ struct Capture {
                 }
                 if (!paint(*run.carrier, *run.style, matrix, &run)) continue;
                 for (auto issue : run.issues) text_issue(issue, &run);
-                if (auto const &e = run.em; e && e->min_pt < report.policy.minimum_em_pt) {
-                    add(Rule::SmallType, Severity::Warning,
-                        Measurement{e->min_pt, e->max_pt, report.policy.minimum_em_pt}, &run);
+                // Layout stores span sizes in float pixels. Allow for that one
+                // rounding step at the threshold (e.g. 7 pt is 28/3 px).
+                constexpr double rounding = std::numeric_limits<float>::epsilon() * .5;
+                auto const limit = report.policy.minimum_em_pt;
+                if (auto const &e = run.em; e && e->min_pt < limit * (1. - rounding)) {
+                    add(Rule::SmallType, Severity::Warning, Measurement{e->min_pt, e->max_pt, limit}, &run);
                 }
             }
         }
@@ -286,17 +290,27 @@ struct Capture {
             for (bool line : {false, true}) {
                 if (!line && !can_fill) continue;
                 auto const &p = line ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
-                if (p.isNone() || (p.isContext() && !where.context)) continue;
                 if (line ? !style.stroke_opacity.value : !style.fill_opacity.value) continue;
                 if (line && !style.stroke_extensions.hairline && style.stroke_width.computed < 1e-9) continue;
+                auto source = &p;
+                if (p.isContext()) {
+                    if (!where.context) continue;
+                    source = p.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE
+                           ? static_cast<SPIPaint const *>(&where.context->stroke) : &where.context->fill;
+                }
+                if (source->isColor() && source->getColor().getOpacity() == 0) continue;
+                // A missing URL without a fallback also looks like none, and
+                // inheritance can leave the declaration only on an ancestor.
+                // Resolve it before skipping the absent paint. It warrants a
+                // finding, but there is no ink or line width to count.
                 auto const colour = capture.paints.inspect(carrier, style, line, where.context);
-                if (colour.model == PaintModel::None && !colour.incomplete) continue;
+                if (colour.incomplete) add(Rule::PaintUnknown, Severity::NotChecked, {}, run);
+                if (source->isNone() || (colour.model == PaintModel::None && !colour.incomplete)) continue;
                 if (!line && !run) shape_fill = colour;
                 any = painted = true;
                 ++capture.result.paints;
                 if (colour.has_spot) ++capture.result.spot_paints;
                 if (colour.has_rgb) add(line ? Rule::RgbStroke : Rule::RgbFill, Severity::Warning, {}, run);
-                if (colour.incomplete) add(Rule::PaintUnknown, Severity::NotChecked, {}, run);
                 if (colour.white) {
                     auto flags = Ink::PaintResolver::instance_overprint(carrier);
                     if (line ? flags.stroke : flags.fill) add(Rule::WhiteOverprint, Severity::Warning, {}, run);

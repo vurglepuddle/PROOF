@@ -332,6 +332,32 @@ TEST_F(PreflightReportTest, FinalSizeChangesAdviceWithoutChangingStyle)
     EXPECT_EQ(count(report, Rule::SmallType), 0u);
 }
 
+TEST_F(PreflightReportTest, TypeAtMinimumSurvivesLayoutRounding)
+{
+    load(R"svg(<g font-family="sans-serif" fill="device-cmyk(0 0 0 1)">
+      <text id="full" x="10" y="20" font-size="7pt">H</text>
+      <text id="smaller" x="10" y="40" font-size="6.99pt">H</text>
+      <text id="scaled" x="10" y="60" font-size="10pt">H</text>
+      <text id="scaled-smaller" x="10" y="80" font-size="9.99pt">H</text>
+    </g>)svg");
+    auto check = [&](double scale, double limit, char const *exact, char const *small, double expected) {
+        Policy policy;
+        policy.output_scale = scale;
+        policy.minimum_em_pt = limit;
+        auto const report = inspect(*doc, policy);
+        ASSERT_EQ(report.text_objects, 4u);
+        EXPECT_EQ(count(report, Rule::SmallType, exact), 0u) << json(report);
+        auto const row = std::ranges::find_if(report.findings, [&](Finding const &f) {
+            return f.rule == Rule::SmallType && f.object == small;
+        });
+        ASSERT_TRUE(row != report.findings.end() && row->value) << json(report);
+        EXPECT_NEAR(row->value->low, expected, 1e-6);
+        EXPECT_DOUBLE_EQ(row->value->limit, limit);
+    };
+    check(1., 7., "full", "smaller", 6.99);
+    check(.6, 6., "scaled", "scaled-smaller", 5.994);
+}
+
 TEST_F(PreflightReportTest, UnpaintedLinesAndHiddenThinSegments)
 {
     load(R"svg(<defs><clipPath id="lower"><rect x="0" y="20" width="40" height="50"/></clipPath></defs>
@@ -357,6 +383,45 @@ TEST_F(PreflightReportTest, MissingSourcesAndIncompleteChecksStayDistinct)
     EXPECT_EQ(report.count(Severity::Problem), 1u);
     EXPECT_GE(report.count(Severity::NotChecked), 1u);
     EXPECT_EQ(report.findings.front().severity, Severity::Problem);
+}
+
+TEST_F(PreflightReportTest, UnresolvedPaintServersAreNotNone)
+{
+    load(R"svg(<defs>
+        <rect id="source" width="12" height="12" fill="context-stroke" stroke="none"/>
+      </defs>
+      <rect id="direct" x="10" y="10" width="12" height="12" fill="url(#absent)"/>
+      <g fill="url(#absent)">
+        <rect id="inherited" x="30" y="10" width="12" height="12"/>
+        <rect id="override" x="50" y="10" width="12" height="12" fill="none"/>
+      </g>
+      <path id="line" d="M70 10h12" fill="none" stroke="url(#absent)" stroke-width=".01"/>
+      <use id="copy" x="90" y="10" xlink:href="#source" stroke="url(#absent)"/>
+      <rect id="fallback" x="110" y="10" width="12" height="12" fill="url(#absent) #123456"/>)svg");
+    auto const report = inspect(*doc);
+    for (auto id : {"direct", "inherited", "line", "copy", "fallback"}) {
+        EXPECT_EQ(count(report, Rule::PaintUnknown, id), 1u) << id;
+    }
+    EXPECT_EQ(report.count(Severity::NotChecked), 5u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "fallback"), 1u);
+    EXPECT_EQ(report.count(Severity::Warning), 1u);
+    EXPECT_EQ(report.paints, 1u);
+    EXPECT_EQ(report.spot_paints, 0u);
+}
+
+TEST_F(PreflightReportTest, SuppressedPaintDoesNotNeedAServer)
+{
+    load(R"svg(<rect x="10" y="10" width="12" height="12" fill="none" stroke="none"/>
+      <g fill="url(#absent)" fill-opacity="0">
+        <rect x="30" y="10" width="12" height="12"/>
+      </g>
+      <rect x="50" y="10" width="12" height="12" fill="url(#absent) rgba(255,0,0,0)"/>
+      <path d="M70 10h12" fill="none" stroke="url(#absent)" stroke-width="0"/>
+      <path d="M90 10h12" fill="none" stroke="url(#absent)" stroke-opacity="0"/>
+      <rect x="110" y="10" width="12" height="12" opacity="0" fill="url(#absent)"/>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_TRUE(report.findings.empty()) << json(report);
+    EXPECT_EQ(report.paints, 0u);
 }
 
 TEST_F(PreflightReportTest, BadPolicyAndDepthLimit)
