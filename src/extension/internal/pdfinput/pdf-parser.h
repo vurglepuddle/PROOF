@@ -169,7 +169,7 @@ private:
 
     enum class RGBPair { None, IsolatedForm, Marked, Ink, Over, Complete };
     RGBPair _rgb_pair = RGBPair::None;
-    std::array<double, 4> _rgb_axis{};
+    std::array<double, 6> _rgb_coords{};
     std::string _rgb_ink;
     std::set<std::string> _rgb_pair_inks;
 

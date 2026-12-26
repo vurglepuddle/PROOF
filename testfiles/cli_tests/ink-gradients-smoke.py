@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A gradient with spot inks prints on their plates, and stays in them through a PDF and an .ai.
 
-Every control is a small SVG with one gradient running from x = 20 to x = 220. The amount of every
-ink at 40 places along it is computed here from the stops and their midpoints, and Ghostscript must
+The controls use small SVGs. Sample 40 positions along a ramp and three rows for the mixed radial
+fills. The expected amounts come from the stops and their midpoints. Ghostscript must
 find that much on each plate in the PDF, on reopening it, and where supported on the native
 .ai page and after opening that .ai. Compare opaque single-ink ramps to their tint swatches.
 No desktop input.
@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from math import log
+from math import hypot, log
 from pathlib import Path
 from xml.etree import ElementTree
 from urllib.parse import quote
@@ -105,6 +105,11 @@ CASES = {
     'rgb-document-mixed': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True)),
     'rgb-document-mixed-reverse': ([(0, '#996633'), (1, (LEAF, .65))], dict(mode='RGB', paired=True, backdrop=.25)),
     'rgb-document-mixed-fading': ([(0, (RED, 1)), (1, '#3366cc', None, .4)], dict(mode='RGB', converted=True)),
+    'rgb-document-radial': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True, radial=True)),
+    'rgb-document-radial-ellipse': ([(0, '#996633'), (1, (LEAF, .65))],
+                                    dict(mode='RGB', paired=True, radial=True, aspect=.25, backdrop=.25)),
+    'rgb-document-radial-offset': ([(0, (RED, 1)), (1, '#3366cc')],
+                                   dict(mode='RGB', radial=True, offset=True, converted=True)),
     'rgb-document-boundaries': ([], dict(boundaries=True)),
 }
 
@@ -116,9 +121,20 @@ def position(i):
 def svg(stops, options):
     length = LENGTH / 4 if 'spread' in options else LENGTH
     kind = 'radialGradient' if options.get('radial') else 'linearGradient'
-    place = (f'cx="{X0}" cy="60" r="{length}"' if options.get('radial') else f'x1="{X0}" x2="{X0 + length}" y1="0" y2="0"')
+
+    def placement(y):
+        if not options.get('radial'):
+            return f'x1="{X0}" x2="{X0 + length}" y1="0" y2="0"'
+        place = f'cx="{X0}" cy="{y}" r="{length}"'
+        if options.get('offset'):
+            place += f' fx="{X0 + 30}" fy="{y}"'
+        if 'aspect' in options:
+            aspect = options['aspect']
+            place += f' gradientTransform="translate(0 {y * (1 - aspect)}) scale(1 {aspect})"'
+        return place
+
     spread = f' spreadMethod="{options["spread"]}"' if 'spread' in options else ''
-    gradient = f'<{kind} id="g" gradientUnits="userSpaceOnUse" {place}{spread}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
+    gradient = f'<{kind} id="g" gradientUnits="userSpaceOnUse" {placement(60)}{spread}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
     swatches = squares = ''
     if swatch_control(stops, options):
         # Under the gradient, swatches of the tints it goes through.
@@ -138,7 +154,7 @@ def svg(stops, options):
         # A process-only reference from exactly the same RGB colour to white.
         # Keep it on the same page so the RIP uses identical colour management.
         rgb = ''.join(stop(s[0], s[1] if isinstance(s[1], str) else '#ffffff', *s[2:]) for s in stops)
-        gradient += f'<linearGradient id="rgb" gradientUnits="userSpaceOnUse" {place}>{rgb}</linearGradient>'
+        gradient += f'<{kind} id="rgb" gradientUnits="userSpaceOnUse" {placement(110)}>{rgb}</{kind}>'
         art = (f'<rect width="240" height="90" fill="#804020" opacity="{options.get("backdrop", 1)}"/>' + art +
                f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"/>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
@@ -211,6 +227,12 @@ def main():
             if not ok:
                 wrong.append(' '.join(map(str, (what, *detail))))
 
+        def process_only(pdf, label):
+            run(label, args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep',
+                '-r72', f"-sOutputFile={home / (label + '.tif')}", pdf)
+            found = {p.stem for p in home.glob(label + '(*).tif')}
+            expect(found == {f'{label}({plate})' for plate in PROCESS}, 'unexpected plates on fallback page', found)
+
         if options.get('boundaries'):
             source, cases = boundaries()
             original = home / 'boundaries.svg'
@@ -220,9 +242,7 @@ def main():
             warnings = [line for line in log.splitlines() if b'lost their plates' in line]
             for case in cases:
                 expect(any(('Edge ' + case).encode() in line for line in warnings), 'missing fallback for', case)
-            run('separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep',
-                '-r72', f"-sOutputFile={home / 'p.tif'}", pdf)
-            expect(len(list(home.glob('p(*).tif'))) == 4, 'unexpected separation on fallback page')
+            process_only(pdf, 'separate')
             if wrong:
                 raise AssertionError(' | '.join(wrong))
             return
@@ -230,10 +250,15 @@ def main():
         inks = [s[1][0] for s in stops if len(s[1]) == 2]
         spots = [ink for ink in dict.fromkeys(inks) if ink != 'All']
         spread = options.get('spread')
+        # The centreline alone cannot distinguish a circle from an ellipse or an axial ramp.
+        radial_pair = options.get('radial') and options.get('paired')
+        rows = (-8, 0, 8) if radial_pair else (0,)
+        samples = [(i, dy) for dy in rows for i in range(SAMPLES)]
 
-        def place(i):
+        def place(i, dy):
             """Where along the stops that sample is, or None too near where they start again."""
-            t = (position(i) - X0) / (LENGTH / 4 if spread else LENGTH)
+            distance = hypot(position(i) - X0, dy / options.get('aspect', 1))
+            t = distance / (LENGTH / 4 if spread else LENGTH)
             if spread:
                 turn, t = divmod(t, 1)
                 if min(t, 1 - t) < 0.03:
@@ -248,7 +273,7 @@ def main():
             # single exact Type 2 can miss by five levels. Render just the scanline band at
             # high resolution, keeping the same 40 positions and two-level tolerance.
             curved = any(len(s) > 2 and s[2] for s in stops)
-            resolution = 320 if curved else 2
+            resolution = 320 if curved else 8 if radial_pair else 2
             crop = ['-g76800x8', '-dFIXEDMEDIA', '-c', '<</PageOffset [0 79.9875]>> setpagedevice', '-f'] if curved else []
             run(label + '-separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep',
                 f'-r{resolution * 72}', f"-sOutputFile={folder / 'p.tif'}", *crop, pdf)
@@ -263,30 +288,38 @@ def main():
                         darkest = 255 - im.getextrema()[0]
                         expect((darkest > 200) == (plate in spots), label, 'type on the plate', plate, darkest)
                         continue
-                    found = [255 - im.getpixel((round(position(i) * resolution), 4 if curved else 120)) for i in range(SAMPLES)]
+                    def amounts(y):
+                        return [255 - im.getpixel((round(position(i) * resolution), 4 if curved else (y + dy) * resolution))
+                                for i, dy in samples]
+
+                    found = amounts(60)
                     if options.get('paired'):
-                        reference = [255 - im.getpixel((round(position(i) * resolution), 220)) for i in range(SAMPLES)]
+                        reference = amounts(110)
                         if plate in PROCESS:
                             far = max(abs(a - b) for a, b in zip(found, reference))
                             expect(far <= near, label, plate, 'unlike the process-only ramp by', far)
                             continue
                         expect(max(reference) == 0, label, 'spot ink on the process-only ramp', plate)
                 worst = (0, None)
-                for i, amount in enumerate(found):
-                    if (t := place(i)) is None or any(abs(t - s[0]) < 0.02 for s in stops if name == 'hard-edge'):
+                for (i, dy), amount in zip(samples, found):
+                    if (t := place(i, dy)) is None or any(abs(t - s[0]) < 0.02 for s in stops if name == 'hard-edge'):
                         continue
                     here = ramp(stops, t)
                     want = 255 * (here.get('All', 0) if 'All' in inks else here.get(plate, 0))
-                    worst = max(worst, (abs(amount - want), (i, amount, round(want))), key=lambda w: w[0])
+                    worst = max(worst, (abs(amount - want), (i, dy, amount, round(want))), key=lambda w: w[0])
                 expect(worst[0] <= near, label, 'plate', plate, 'off by', round(worst[0], 1), worst[1])
 
-        def looks(source, label):
+        def looks(source, label, ghostscript=False):
             png = home / (label + '.png')
-            run(label, args.inkscape, source, '--export-background=white', '--export-dpi=192', f'--export-filename={png}')
+            if ghostscript:
+                run(label, args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m',
+                    '-r144', f'-sOutputFile={png}', source)
+            else:
+                run(label, args.inkscape, source, '--export-background=white', '--export-dpi=192', f'--export-filename={png}')
             with Image.open(png) as im:
                 im = im.convert('RGB')
                 scale = im.width / 240
-                row = [im.getpixel((round(position(i) * scale), round(60 * scale))) for i in range(SAMPLES)]
+                row = [im.getpixel((round(position(i) * scale), round((60 + dy) * scale))) for i, dy in samples]
                 if swatch_control(stops, options):
                     under = [im.getpixel((round(position(i) * scale), round(110 * scale))) for i in range(SAMPLES)]
                     far = max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(row, under))
@@ -315,7 +348,9 @@ def main():
         said = run('print', args.inkscape, original, f'--export-filename={pdf}')
         lost = b'lost their plates' in said
         expect(lost == bool(options.get('converted')), 'said' if lost else 'did not say', 'that the inks lost their plates')
-        if not options.get('converted'):
+        if options.get('converted'):
+            process_only(pdf, 'separate')
+        else:
             plates(pdf, 'first')
         want = [(round(s[0], 3), s[1][0] if len(s[1]) == 2 else None, round(s[1][1], 3) if len(s[1]) == 2 else None,
                  round((s[2] if len(s) > 2 else None) or 0.5, 3)) for s in stops] if not options.get('converted') else None
@@ -354,6 +389,8 @@ def main():
         else:
             saved = run('save', args.inkscape, original, NATIVE, f'--export-filename={ai}')
             expect((b'lost their plates' in saved) == bool(options.get('converted')), 'wrong .ai plate warning')
+            if options.get('converted'):
+                process_only(ai, 'native-page')
             back = home / 'reopened.svg'
             text = run('reopen', args.inkscape, ai, f'--export-filename={back}')
             expect(b'PDF page' not in text, 'the .ai opened as its PDF page')
@@ -365,6 +402,12 @@ def main():
             if want:
                 plates(ai, 'native-page')
                 plates(last, 'last')
+                if radial_pair:
+                    # Compare each reader with itself. Ghostscript and the editor
+                    # can use different profiles for the same CMYK ink alternate.
+                    proof = looks(pdf, 'proof-first', ghostscript=True)
+                    for page, label in ((again, 'again'), (ai, 'native-page'), (last, 'last')):
+                        alike(looks(page, 'proof-' + label, ghostscript=True), proof, 'Ghostscript ' + label)
         if wrong:
             raise AssertionError(' | '.join(wrong))
 

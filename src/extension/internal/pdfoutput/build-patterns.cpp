@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <functional>
 #include <iomanip>
@@ -410,8 +411,11 @@ static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUni
 bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
 {
     auto const &style = *shape.style;
-    auto const *linear = cast<SPLinearGradient>(style.getFillPaintServer());
-    if (!linear || !linear->isValid() || linear->isSolid() || linear->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
+    auto const *gradient = cast<SPGradient>(style.getFillPaintServer());
+    auto const *linear = cast<SPLinearGradient>(gradient);
+    auto const *radial = cast<SPRadialGradient>(gradient);
+    if ((!linear && !radial) || !gradient->isValid() || gradient->isSolid() ||
+        gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
         !style.fill.isPaintserver() || !style.stroke.isNone() || style.fill_opacity.as_double() != 1 ||
         style.opacity.as_double() != 1 || style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
@@ -429,21 +433,31 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
         parent = parent->parent;
     }
     if (!parent || parent->parent || is_isolated(cast<SPRoot>(parent))) return false;
-    auto const ramp = GradientRendering::ink_ramp(linear);
+    auto const ramp = GradientRendering::ink_ramp(gradient);
     if (!ramp || ramp->inks.size() != 1 || ramp->one_ink() || ramp->stops.size() < 2) return false;
     auto const &ink = ramp->inks.front();
     if (ink.name == "All" || ink.name == "None" || process_plate_name(ink.name)) return false;
     // Preserve note_gradient's diagnostics for an unreadable ink. The ramp
     // alone would have treated that stop as an ordinary process colour.
-    for (auto const &child : linear->getVector()->children) {
+    for (auto const &child : gradient->getVector()->children) {
         if (is<SPStop>(&child) && child.getAttribute("proof:ink") && !SpotInk::read(child.getRepr())) return false;
     }
 
     auto const box = shape.geometricBounds();
-    auto const a = Geom::Point(linear->x1.computed, linear->y1.computed);
-    auto const b = Geom::Point(linear->x2.computed, linear->y2.computed);
-    if (!box || !box->width() || !box->height() || a == b || linear->gradientTransform.isSingular()) return false;
-    auto const cm = gradient_to_object(linear, linear->getUnits(), *box);
+    if (!box || !box->width() || !box->height() || gradient->gradientTransform.isSingular()) return false;
+    auto const cm = gradient_to_object(gradient, gradient->getUnits(), *box);
+    // One transform for both paints, including when it makes a circle elliptical.
+    // Only a central point focus needs neither a focus clamp nor an inner circle.
+    std::array<double, 6> coords{};
+    if (radial) {
+        auto const x = radial->cx.computed, y = radial->cy.computed, r = radial->r.computed;
+        if (!(r > 0) || radial->fr.computed != 0 || radial->fx.computed != x || radial->fy.computed != y) return false;
+        coords = {x, y, 0, x, y, r};
+    } else {
+        coords = {linear->x1.computed, linear->y1.computed, linear->x2.computed, linear->y2.computed};
+        if (coords[0] == coords[2] && coords[1] == coords[3]) return false;
+    }
+    if (!std::ranges::all_of(coords, [](double v) { return std::isfinite(v); })) return false;
     std::vector<double> offsets, midpoints;
     for (auto const &stop : ramp->stops) {
         if (stop.opacity != 1 || !(stop.tints[0] >= 0 && stop.tints[0] <= 1) ||
@@ -471,11 +485,18 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     });
     if (!tint || !rgb) return false;
     auto shading = [&](CapyPDF_FunctionId fn, std::optional<CapyPDF_IccColorSpaceId> profile) {
-        ProfiledShading<capypdf::Type2Shading> sh(CAPY_DEVICE_CS_RGB, a[X], a[Y], b[X], b[Y], fn);
-        sh.set_profile(profile);
-        sh.set_extend(true, true);
-        sh.set_domain(0, 1);
-        return _doc._gen.add_shading(sh);
+        auto add = [&](auto &sh) {
+            sh.set_profile(profile);
+            sh.set_extend(true, true);
+            sh.set_domain(0, 1);
+            return _doc._gen.add_shading(sh);
+        };
+        if (radial) {
+            ProfiledShading<capypdf::Type3Shading> sh(CAPY_DEVICE_CS_RGB, coords.data(), coords.size(), fn);
+            return add(sh);
+        }
+        ProfiledShading<capypdf::Type2Shading> sh(CAPY_DEVICE_CS_RGB, coords[0], coords[1], coords[2], coords[3], fn);
+        return add(sh);
     };
     auto const first = shading(*tint, space);
     auto const second = shading(*rgb, {});

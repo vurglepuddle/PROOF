@@ -517,7 +517,7 @@ void PdfParser::execOp(Object *cmd, Object args[], int numArgs) {
 
   // find operator
   name = cmd->getCmd();
-  // Between the two axial shadings only the graphics state may change.
+  // Between the two shadings only the graphics state may change.
   // In particular the clip and coordinate system must stay the same.
   if (_rgb_pair != RGBPair::None) {
       std::string_view command(name);
@@ -1585,19 +1585,29 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
   auto shading = std::unique_ptr<GfxShading>(res->lookupShading(args[0].getName(), nullptr, state));
   if (_rgb_pair != RGBPair::None) {
       auto const previous = std::exchange(_rgb_pair, RGBPair::None);
-      if (shading && shading->getType() == 2 && state->getFillOpacity() == 1 && state->getOverprintMode() == 1) {
-          std::array<double, 4> axis;
-          static_cast<GfxAxialShading *>(shading.get())->getCoords(&axis[0], &axis[1], &axis[2], &axis[3]);
+      if (shading && (shading->getType() == 2 || shading->getType() == 3) &&
+          state->getFillOpacity() == 1 && state->getOverprintMode() == 1) {
+          // Compare in gradient space. Both radii are zero for an axis, while
+          // the only supported radial pair has a positive outer radius.
+          std::array<double, 6> coords{};
+          bool supported = true;
+          if (shading->getType() == 2) {
+              static_cast<GfxAxialShading *>(shading.get())->getCoords(&coords[0], &coords[1], &coords[3], &coords[4]);
+          } else {
+              static_cast<GfxRadialShading *>(shading.get())->getCoords(&coords[0], &coords[1], &coords[2],
+                                                                        &coords[3], &coords[4], &coords[5]);
+              supported = coords[0] == coords[3] && coords[1] == coords[4] && coords[2] == 0 && coords[5] > 0;
+          }
           auto space = shading->getColorSpace();
-          if (previous == RGBPair::Marked && space->getMode() == csSeparation && !space->isNonMarking() &&
+          if (supported && previous == RGBPair::Marked && space->getMode() == csSeparation && !space->isNonMarking() &&
               !state->getFillOverprint() && state->getBlendMode() == gfxBlendNormal) {
               auto ink = static_cast<GfxSeparationColorSpace *>(space);
               if (ink->getName() && ink->getAlt() && ink->getAlt()->getMode() == csDeviceCMYK) {
                   _rgb_ink = ink->getName()->toStr();
-                  _rgb_axis = axis;
+                  _rgb_coords = coords;
                   _rgb_pair = RGBPair::Ink;
               }
-          } else if (previous == RGBPair::Over && space->getMode() == csDeviceRGB && axis == _rgb_axis &&
+          } else if (supported && previous == RGBPair::Over && space->getMode() == csDeviceRGB && coords == _rgb_coords &&
                      state->getFillOverprint() && state->getBlendMode() == gfxBlendMultiply) {
               _rgb_pair = RGBPair::Complete;
           }
