@@ -209,10 +209,12 @@ std::vector<Recipe> decode_rows(std::string const &data)
             recipe.options.emplace(k, v);
         }
         // A PDF row from before there was a choice about layers has them, as it did, and one from before
-        // thumbnails has none. Without this it would take the answer of the last PDF that was saved.
+        // thumbnails or the colour bar has none. Without this it would take the answer of the last PDF
+        // that was saved.
         if (count && recipe.id == "org.inkscape.output.pdf.capypdf") {
             recipe.options.emplace("preserveLayers", "true");
             recipe.options.emplace("embedThumbnails", "false");
+            recipe.options.emplace("colourBars", "false");
         }
         rows.push_back(recipe);
     }

@@ -21,9 +21,10 @@ struct PdfExportSettings
     int resolution = 300;
     bool page_bleed = true;
     bool trim_marks = false;
-    double trim_mark_offset = 6; ///< In points, like the weight. The registration marks keep it too.
+    double trim_mark_offset = 6; ///< In points, like the weight. Registration marks and the colour bar keep it too.
     double trim_mark_weight = 0.25;
     bool registration_marks = false;
+    bool colour_bar = false; ///< Eight patches of the process inks below the page.
     bool hyperlinks = true;
     bool layers = true; ///< Visible layers with a name become layers of the PDF. Their artwork is there either way.
     /// Each page gets a small picture of itself. This is kept but does nothing with a LaTeX overlay.
@@ -31,6 +32,7 @@ struct PdfExportSettings
 
     /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
     static bool can_embed_thumbnails(Extension::Output const &output);
+    static bool can_add_colour_bar(Extension::Output const &output);
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
@@ -72,8 +74,8 @@ public:
     static constexpr std::size_t MAX_NAME = 60; ///< In characters.
 
     /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it, and
-    /// thumbnails are off for a writer that has none. One from before there was a choice about layers
-    /// keeps them, and one from before thumbnails has none.
+    /// thumbnails and the colour bar are off for a writer that has none. One from before there was a
+    /// choice about layers keeps them, and one from before thumbnails or the colour bar has none.
     static PdfPresets load(Extension::Output const &output);
     /// What to call a preset whose settings have been changed.
     static Glib::ustring modified_label(Glib::ustring const &name);

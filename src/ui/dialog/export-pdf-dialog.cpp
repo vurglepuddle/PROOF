@@ -47,14 +47,24 @@ namespace Inkscape::UI::Dialog {
 
 namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
 
-bool PdfExportSettings::can_embed_thumbnails(Extension::Output const &output)
+static bool has_flag(Extension::Output const &output, char const *option)
 {
     try {
-        output.get_param_bool("embedThumbnails");
+        output.get_param_bool(option);
         return true;
     } catch (Extension::Extension::param_not_exist const &) {
         return false;
     }
+}
+
+bool PdfExportSettings::can_embed_thumbnails(Extension::Output const &output)
+{
+    return has_flag(output, "embedThumbnails");
+}
+
+bool PdfExportSettings::can_add_colour_bar(Extension::Output const &output)
+{
+    return has_flag(output, "colourBars");
 }
 
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
@@ -79,6 +89,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.trim_mark_offset = TrimMarks::offset(output.get_param_float("trimMarkOffset", TrimMarks::OFFSET));
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
+    settings.colour_bar = output.get_param_bool("colourBars", false);
     settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
     settings.layers = output.get_param_bool("preserveLayers", true);
     settings.thumbnails = output.get_param_bool("embedThumbnails", false);
@@ -97,6 +108,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_float("trimMarkOffset", TrimMarks::offset(trim_mark_offset));
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
     output.set_param_bool("registrationMarks", registration_marks);
+    if (can_add_colour_bar(output)) output.set_param_bool("colourBars", colour_bar);
     output.set_param_bool("preserveHyperlinks", hyperlinks);
     output.set_param_bool("preserveLayers", layers);
     if (can_embed_thumbnails(output)) output.set_param_bool("embedThumbnails", thumbnails);
@@ -114,7 +126,8 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
            page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks || layers != preset.layers ||
            (text != "LaTeX" && thumbnails != preset.thumbnails) ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
-           ((trim_marks || registration_marks) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
+           colour_bar != preset.colour_bar ||
+           ((trim_marks || registration_marks || colour_bar) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
            (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
 }
 
@@ -210,6 +223,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     number("trimMarkOffset", settings.trim_mark_offset);
     number("trimMarkWeight", settings.trim_mark_weight);
     flag("registrationMarks", settings.registration_marks);
+    if (record.contains("colourBars")) flag("colourBars", settings.colour_bar);
     flag("preserveHyperlinks", settings.hyperlinks);
     if (record.contains("preserveLayers")) flag("preserveLayers", settings.layers);
     if (record.contains("embedThumbnails")) flag("embedThumbnails", settings.thumbnails);
@@ -244,6 +258,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
             settings->version = PdfExportSettings::defaults(output).version;
         }
         if (!PdfExportSettings::can_embed_thumbnails(output)) settings->thumbnails = false;
+        if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
     }
     return presets;
@@ -315,6 +330,7 @@ void PdfPresets::commit()
         prefs->setDouble(key("trimMarkOffset"), settings.trim_mark_offset);
         prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
         prefs->setBool(key("registrationMarks"), settings.registration_marks);
+        prefs->setBool(key("colourBars"), settings.colour_bar);
         prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
         prefs->setBool(key("preserveLayers"), settings.layers);
         prefs->setBool(key("embedThumbnails"), settings.thumbnails);
@@ -463,6 +479,7 @@ public:
         , _presets(PdfPresets::load(output))
         , _accept(settings ? _("OK") : _("Save PDF"))
         , _can_embed_thumbnails(PdfExportSettings::can_embed_thumbnails(output))
+        , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
     {
         set_name("ExportPdfDialog");
         _css = Gtk::CssProvider::create();
@@ -626,10 +643,16 @@ public:
         _registration.set_name("PdfRegistrationMarks");
         _registration.set_label(_("_Registration marks"));
         _registration.set_use_underline();
-        // Side by side, so the second option takes no row of its own.
+        _colour_bar.set_name("PdfColourBar");
+        _colour_bar.set_label(_("_CMYK colour bar"));
+        _colour_bar.set_use_underline();
+        _colour_bar.set_tooltip_text(_("Adds eight patches below the page to check how cyan, magenta, yellow "
+                                       "and black print at full and half strength."));
+        // Side by side, so the other options take no rows of their own.
         auto kinds = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
         kinds->append(_marks);
         kinds->append(_registration);
+        kinds->append(_colour_bar);
         marks.append(*kinds);
         auto add_size = [](Gtk::Box &row, Glib::ustring const &text, char const *name, Gtk::SpinButton &size) {
             auto title = label(text);
@@ -721,6 +744,7 @@ public:
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _colour_bar.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_offset.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_weight.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rasterize.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -774,6 +798,7 @@ private:
         _bleed.set_active(settings.page_bleed);
         _marks.set_active(settings.trim_marks);
         _registration.set_active(settings.registration_marks);
+        _colour_bar.set_active(settings.colour_bar);
         _mark_offset.set_value(settings.trim_mark_offset);
         _mark_weight.set_value(settings.trim_mark_weight);
         _rasterize.set_active(settings.rasterize);
@@ -887,19 +912,29 @@ private:
         _settings.trim_mark_offset = _mark_offset.get_value();
         _settings.trim_mark_weight = _mark_weight.get_value();
         _settings.registration_marks = _registration.get_active();
+        _settings.colour_bar = _colour_bar.get_active();
         bool const trim = !latex && _settings.trim_marks;
         bool const registration = !latex && _settings.registration_marks;
+        bool const colour_bar = !latex && _settings.colour_bar;
         _marks.set_visible(!latex);
         _registration.set_visible(!latex);
-        _mark_sizes.set_visible(trim || registration);
+        _colour_bar.set_visible(_can_add_colour_bar && !latex);
+        _mark_sizes.set_visible(trim || registration || colour_bar);
         _weight_size.set_visible(trim);
-        _marks_detail.set_text(latex
-            ? Glib::ustring(_("A PDF with a LaTeX text overlay has no printer's marks."))
-            : Glib::ustring::compose(
-                _("Each corner gets two Roman trim marks, %2 pt long and %3 pt thick. Registration targets sit "
-                  "at the middle of each side. Marks start at least %1 pt from trim and clear the bleed. "
-                  "Only pages can have marks."),
-                _settings.trim_mark_offset, TrimMarks::LENGTH, _settings.trim_mark_weight));
+        Glib::ustring marks;
+        if (latex) {
+            marks = _("A PDF with a LaTeX text overlay has no printer's marks.");
+        } else {
+            if (trim) {
+                marks += Glib::ustring::compose(_("Each corner gets two Roman trim marks, %1 pt long and %2 pt thick. "),
+                                                TrimMarks::LENGTH, _settings.trim_mark_weight);
+            }
+            if (registration) marks += _("Registration targets sit at the middle of each side. ");
+            if (colour_bar) marks += _("The bar shows each process ink at full and half strength below the page. ");
+            marks += Glib::ustring::compose(_("Marks start at least %1 pt from trim and clear the bleed. "
+                                              "Only pages can have marks."), _settings.trim_mark_offset);
+        }
+        _marks_detail.set_text(marks);
         _settings.rasterize = _rasterize.get_active();
         auto const preset = _resolution_preset.get_active_id();
         bool const custom = preset == "other";
@@ -925,7 +960,10 @@ private:
         if (registration) {
             text += "\n" + Glib::ustring::compose(_("Registration marks with %1 pt offset"), _settings.trim_mark_offset);
         }
-        if (!trim && !registration) text += "\n" + Glib::ustring(_("No printer’s marks"));
+        if (colour_bar) {
+            text += "\n" + Glib::ustring::compose(_("CMYK colour bar with %1 pt offset"), _settings.trim_mark_offset);
+        }
+        if (!trim && !registration && !colour_bar) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
         if (_can_embed_thumbnails) {
@@ -946,6 +984,7 @@ private:
     PdfPresets _presets;
     Glib::ustring const _accept; ///< What the button says that stores everything.
     bool const _can_embed_thumbnails;
+    bool const _can_add_colour_bar;
     int _base = 0; ///< The row of the preset that the settings come from.
     Glib::ustring _modified_text;
     bool _restoring = false;
@@ -964,6 +1003,7 @@ private:
     Gtk::Label _bleed_detail;
     Gtk::CheckButton _marks;
     Gtk::CheckButton _registration;
+    Gtk::CheckButton _colour_bar;
     Gtk::Box _mark_sizes{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::Box _weight_size{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::SpinButton _mark_offset;

@@ -23,7 +23,7 @@ The command line never opens it.
 - Choosing a preset restores every field, including hidden mark sizes.
   The default includes hyperlinks, page bleed and raster effects at 300 ppi.
   Changing an effective option adds `(Modified)` to the label. An offset
-  with both marks off has no effect. When opened again the dialog shows
+  with all printer’s marks off has no effect. When opened again the dialog shows
   the first matching preset, starting with the default. Hover over a
   shortened name to read it in full.
 - Compatibility defaults to Acrobat 8 (PDF 1.7) on builds that support
@@ -32,9 +32,8 @@ The command line never opens it.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers and page thumbnails. Compression, output
-  options, colour bars and page
-  information are pending. Security
-  explains the absence of passwords and permissions. Summary flags warnings.
+  options and page information are pending. Security explains the absence
+  of passwords and permissions. Summary flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Turning this off stops the PDF at trim. General
   offers an **Include bleed** button to restore the setting before saving.
@@ -131,6 +130,18 @@ The marks are in Registration (`/Separation /All`), so they print on every plate
 them. TrimBox is still the page and BleedBox the bleed that is included. The artwork is clipped to the
 bleed, so nothing beyond it shows beside the marks. With the option off the PDF is written as before.
 
+**CMYK colour bar** adds eight 14 pt squares below the page. Cyan, magenta,
+yellow and black each have a solid patch followed by a half-strength patch.
+The patches use DeviceCMYK even in an RGB document. Each prints on its own
+process plate and leaves spot plates clear. The bar alone uses no Registration
+ink. Use it to inspect separate inks at a glance. Calibration requires a
+dedicated target.
+
+The bar sits in its own 18 pt strip, centred below the trim and clear of
+the bleed, offset and other marks. A very narrow sheet widens to fit it.
+The option starts off, including for presets and Export rows saved before
+the option was available. It can be selected independently of the other marks.
+
 Only pages of the document are marked. An export of a selection, a layer, the drawing or a custom area
 has no printer’s marks, and neither has a native Illustrator file or a PDF with a LaTeX overlay.
 For a drawing without named artboards, choose **Artboards** in Export to mark the root page.
@@ -145,6 +156,8 @@ and exports without a page. `test_pdf-export-settings` covers the setting and wh
 `pdf-trim-plates-smoke.py` measures all eight trim marks and four registration targets on
 four process plates and a named spot plate. It checks both options separately and together.
 It also checks that the same drawing saved as a native Illustrator file has no marks.
+`pdf-colour-bars-smoke.py` checks the eight patches on the separated plates,
+the alignment of the links, tiny pages and exports that omit the bar.
 
 ## Versions
 
