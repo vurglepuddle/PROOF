@@ -445,6 +445,58 @@ proof_capypdf_overlay(generator.hpp
     }
 ]==])
 
+# The default double formatter can write "1e-06", an invalid PDF number.
+# Six decimal places can also shift every dash under a large transform.
+# Use shortest fixed decimals for both lengths and phase, on paths and text.
+proof_capypdf_overlay(drawcontext.cpp
+    [==[#include <drawcontext.hpp>]==]
+    [==[#include <drawcontext.hpp>
+#include <charconv>]==])
+proof_capypdf_overlay(drawcontext.cpp
+    [==[    auto app = std::back_inserter<std::string>(cmd);
+    cmd += "[ ";
+    for(size_t i = 0; i < dash_array_length; ++i) {
+        std::format_to(app, "{:f} ", dash_array[i]);
+    }
+    std::format_to(app, "] {} d\n", phase);]==]
+    [==[    auto number = [&cmd](double value) {
+        if(!std::isfinite(value)) return false;
+        char buf[350]; // Room for the shortest fixed spelling even for a subnormal double.
+        const auto [end, ec] = std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed);
+        if(ec != std::errc{}) return false;
+        cmd.append(buf, end);
+        cmd += ' ';
+        return true;
+    };
+    cmd += "[ ";
+    for(size_t i = 0; i < dash_array_length; ++i) {
+        if(!number(dash_array[i])) {
+            RETERR(Unreachable);
+        }
+    }
+    cmd += "] ";
+    if(!number(phase)) {
+        RETERR(Unreachable);
+    }
+    cmd += "d\n";]==])
+proof_capypdf_overlay(drawcontext.cpp
+    [==[            if(dash.array.size() == 0) {
+                RETERR(ZeroLengthArray);
+            }
+            for(auto val : dash.array) {
+                if(val < 0) {
+                    RETERR(NegativeDash);
+                }
+            }
+            std::string cmd = "[ ";
+            for(auto val : dash.array) {
+                std::format_to(std::back_inserter(cmd), "{:f} ", val);
+            }
+            std::format_to(std::back_inserter(cmd), " ] {} d\n", dash.phase);
+            cmds.append(cmd);
+            RETOK;]==]
+    [==[            return cmd_d(dash.array.data(), dash.array.size(), dash.phase);]==])
+
 # A run of type in a spot ink after the first sets its Separation inside the text object,
 # which CapyPDF's text serializer aborts on. Set it as the draw context sets one on a path.
 proof_capypdf_overlay(drawcontext.cpp
