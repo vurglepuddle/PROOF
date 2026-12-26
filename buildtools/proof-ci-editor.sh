@@ -164,6 +164,8 @@ if [[ $scope == plates ]]; then
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/trim")" | tr -d '\r' | tee "$run/trim.log"
     grep -Fq 'PASS eight marks on ' "$run/trim.log"
+    grep -Fxq 'PASS registration four registration targets on five plates' "$run/trim.log"
+    grep -Fxq 'PASS combined four registration targets on five plates' "$run/trim.log"
     grep -Fq 'PASS native .ai keeps its page and art without marks' "$run/trim.log"
     exit 0
 fi
@@ -222,6 +224,9 @@ case "$scope" in
             PdfExportSettingsTest.TrimMarksAreOffByDefaultAndKeptOnceAccepted \
             PdfExportSettingsTest.TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff \
             PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
+            PdfExportSettingsTest.RegistrationMarksAreOffByDefaultAndIndependentOfTrimMarks \
+            PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
+            PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
             ExportWindow.SelectedPdfPageBleed \
@@ -275,7 +280,7 @@ case "$scope" in
         for name in "${groups[@]}"; do
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
-        run_pdf_check page-bleed 12 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 15 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
