@@ -625,6 +625,14 @@ uses its own tiles, including for text inside the marker. A second line using th
 marker can still have its own solid colour. Use `--only marker-context-pattern
 marker-context-pattern-text` for the two comparisons.
 
+When a pattern uses the bounds of the shape, each marker child sizes
+the tile to its own bounds. Mirroring one child also mirrors its stripes.
+`pdf-paint-smoke.py --only marker-context-pattern-box
+marker-context-pattern-transform` compares both cases on the canvas,
+in PDF and PostScript and after reopening the PDF. The independent
+`pdf-tiling-pattern-smoke.py` checks the position of tiled paint on
+a rotated PDF page, inside nested Forms and back on the page.
+
 A marker may contain several objects directly or in a group. Its bounds,
 PostScript and the print path now include the siblings. A marker sized in
 user units still has its own size when the line width is zero. The sheet

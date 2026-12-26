@@ -1307,8 +1307,17 @@ gchar *SvgBuilder::_createTilingPattern(GfxTilingPattern *tiling_pattern,
                                         GfxState *state, bool is_stroke) {
 
     Inkscape::XML::Node *pattern_node = _xml_doc->createElement("svg:pattern");
-    // Set pattern transform matrix
+    // A PDF tile, like a shading, is placed in the initial user space of
+    // this stream (the innermost Form, if any). SVG applies the painted
+    // object's transform too. Remove just the change since stream entry.
     auto pat_matrix = ctmToAffine(tiling_pattern->getMatrix());
+    auto const object = stateToAffine(state);
+    if (object != _base_matrix && std::isfinite(object.det()) && object.det() != 0) {
+        auto const local = (pat_matrix * _base_matrix) * object.inverse();
+        if (std::isfinite(local.det()) && std::isfinite(local[4]) && std::isfinite(local[5])) {
+            pat_matrix = local;
+        }
+    }
     pattern_node->setAttributeOrRemoveIfEmpty("patternTransform", sp_svg_transform_write(pat_matrix));
     pattern_node->setAttribute("patternUnits", "userSpaceOnUse");
     // Set pattern tiling

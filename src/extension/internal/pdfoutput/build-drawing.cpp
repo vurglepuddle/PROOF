@@ -236,10 +236,11 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
                 }
             }
             // Set styles for cascading
-            // Gradient units refer to this shape's local geometric bounds, not
-            // the union of all objects which happen to use the same paint server.
+            // Use the painted child's own bounds and transform, including when
+            // a marker takes its tile pattern from the line.
             bool const painted = (is<SPShape>(item) || is<SPText>(item) || is<SPFlowtext>(item)) &&
-                                 (item->style->fill.isPaintserver() || item->style->stroke.isPaintserver());
+                                 (layer_paint(*item->style, false, context_style).isPaintserver() ||
+                                  layer_paint(*item->style, true, context_style).isPaintserver());
             set_paint_style(style_map, item->style, context_style, painted ? frame_of(*item) : PaintFrame{});
         }
 

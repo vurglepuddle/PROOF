@@ -770,20 +770,28 @@ std::optional<std::pair<std::string, CapyPDF_FontId>> Document::get_font(std::sh
     return {{key, _font_cache[key]}};
 }
 
+// A marker takes its context from the owning shape. A clone takes it from
+// an SPUse. Only markers fit a context tile to each child on the canvas
+// (DrawingItem::setChildrenStyle).
+static bool marker_pattern(SPIPaint const &paint, SPStyle const *context_style)
+{
+    if (!context_style || !paint.isContext() || !is<SPShape>(context_style->object)) return false;
+    return is<SPPattern>(paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                             ? context_style->getFillPaintServer() : context_style->getStrokePaintServer());
+}
+
 /**
  * Generate a solid color, gradient or pattern based on the SPIPaint
  */
 std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle const *context_style,
                                                   std::optional<double> opacity, PaintFrame const &frame)
 {
-    if (context_style) {
-        if (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL) {
-            // A marker's bounds do not describe its context paint's source.
-            // Preserve that existing placement until the source item is passed.
-            return get_paint(context_style->fill, nullptr, opacity);
-        } else if (paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) {
-            return get_paint(context_style->stroke, nullptr, opacity);
-        }
+    if (context_style && paint.isContext()) {
+        auto const &source = paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                           ? static_cast<SPIPaint const &>(context_style->fill) : context_style->stroke;
+        // Preserve the original placement of gradients and clone paints.
+        if (marker_pattern(paint, context_style)) return get_paint(source, nullptr, opacity, frame);
+        return get_paint(source, nullptr, opacity);
     }
 
     if (paint.isNone()) {
@@ -991,15 +999,18 @@ void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
     // An inherited server needs this object's placement. Don't create its resources
     // or warn about lost plates for a shape layer that get_paint_layers skips.
     // Text spans and marker contents can override the style of their parent.
-    auto const use_server = [&](bool stroke) {
+    auto const use_paint = [&](SPIPaint const &paint, bool stroke) {
+        if (!paint.isPaintserver() && !marker_pattern(paint, context_style)) {
+            return map.contains(stroke ? SPAttr::STROKE : SPAttr::FILL);
+        }
         return frame.box && !(style->object && is<SPShape>(style->object) && zero_coverage(*style, stroke));
     };
-    if (style->fill.isPaintserver() ? use_server(false) : map.contains(SPAttr::FILL)) {
+    if (use_paint(style->fill, false)) {
         if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), frame)) {
             _ctx.set_nonstroke(*color);
         }
     }
-    if (style->stroke.isPaintserver() ? use_server(true) : map.contains(SPAttr::STROKE)) {
+    if (use_paint(style->stroke, true)) {
         if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), frame)) {
             _ctx.set_stroke(*color);
         }

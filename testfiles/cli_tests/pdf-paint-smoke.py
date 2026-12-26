@@ -29,6 +29,9 @@ DEFS = '''
 <pattern id="p-xy" patternUnits="userSpaceOnUse" x="7" y="3" width="20" height="20" patternTransform="rotate(30) scale(.8 1.2)"><rect width="10" height="10" fill="#c30"/><circle cx="15" cy="15" r="5" fill="#06c"/></pattern>
 <pattern id="p-box" width=".25" height=".5"><rect width="10" height="10" fill="#c30"/><circle cx="15" cy="15" r="5" fill="#06c"/></pattern>
 <pattern id="p-boxes" width=".25" height=".5" patternContentUnits="objectBoundingBox"><rect width=".125" height=".25" fill="#c30"/></pattern>
+<pattern id="mk-box-tiles" width=".5" height=".5" patternUnits="objectBoundingBox" patternContentUnits="objectBoundingBox">
+  <rect width=".25" height=".5" fill="#c30"/><rect x=".25" width=".25" height=".5" fill="#06c"/>
+</pattern>
 <pattern id="p-view" patternUnits="userSpaceOnUse" width="30" height="20" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fd6"/><circle cx="5" cy="5" r="5" fill="#06c"/></pattern>
 <pattern id="p-over" patternUnits="userSpaceOnUse" width="20" height="20" overflow="visible"><circle cx="10" cy="10" r="12" fill="#06c" fill-opacity=".5"/></pattern>
 <pattern id="p-ref" xlink:href="#p-user" patternTransform="scale(.5)"/>
@@ -188,6 +191,19 @@ CASES.update({
         '<path d="M20 20H80" stroke="url(#p-user)"/><path d="M20 50H80" fill="url(#p-user)"/>'
         '<path d="M20 80H80" stroke="#085"/></g>'
     ),
+    "marker-context-pattern-box": (
+        '<defs><marker id="mk-box" overflow="visible" markerUnits="userSpaceOnUse">'
+        '<rect x="-12" y="-12" width="24" height="24" fill="context-stroke"/></marker></defs>'
+        '<path d="M20 50L50 10L80 50" fill="none" stroke="url(#mk-box-tiles)" stroke-width="4"'
+        ' marker-start="url(#mk-box)" marker-end="url(#mk-box)"/>'
+    ),
+    "marker-context-pattern-transform": (
+        '<defs><marker id="mk-flip" overflow="visible" markerUnits="userSpaceOnUse"><g fill="context-fill">'
+        '<rect x="-12" width="24" height="12" transform="translate(0 -12)"/>'
+        '<rect x="-12" width="24" height="12" transform="scale(-1 1)"/></g></marker></defs>'
+        '<path d="M20 50L50 10L80 50" fill="url(#mk-box-tiles)"'
+        ' marker-start="url(#mk-flip)" marker-end="url(#mk-flip)"/>'
+    ),
     "marker-context-pattern-text": (
         '<defs><marker id="mk-tile-text" overflow="visible" markerUnits="userSpaceOnUse">'
         '<text x="-15" y="14" font-family="Arial" font-size="40" font-weight="bold" fill="context-stroke">H</text>'
@@ -318,6 +334,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True)
     names = list(dict.fromkeys(args.only or CASES))
+    reopen = {"marker-context-pattern-box", "marker-context-pattern-transform"} & set(names)
     # In a scoped run rasterize only the rows and columns actually used.
     W, H = min(COLS, len(names)) * 100, ((len(names) + COLS - 1) // COLS) * 100
     svg = out / "sheet.svg"
@@ -344,6 +361,9 @@ def main():
             run(args.inkscape.resolve(), svg, "--export-area-page", "--export-dpi=300", f"--export-filename={file}")
         if kind == "pdf":
             run(args.pdftoppm.resolve(), "-singlefile", "-png", "-scale-to-x", W * Z, "-scale-to-y", H * Z, file, png.with_suffix(""))
+            if reopen:
+                run(args.inkscape.resolve(), file, "--export-area-page", f"--export-dpi={96 * Z}",
+                    f"--export-filename={out / 'reopened.png'}")
 
         def ghostscript(target, scale):
             run(args.gs.resolve(), "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=png16m", f"-g{W * Z * scale}x{H * Z * scale}",
@@ -369,13 +389,25 @@ def main():
     samples = {
         "marker-context-pattern": ((-5, 15, (0, 102, 204)), (5, 25, (204, 51, 0)),
                                    (5, 38, (204, 51, 0)), (5, 85, (0, 136, 85))),
+        # Vertical stripes are six units wide on each 24-unit marker, fifteen on its owner.
+        "marker-context-pattern-box": ((-9, 56, (204, 51, 0)), (-3, 56, (0, 102, 204)),
+                                       (3, 56, (204, 51, 0)), (9, 56, (0, 102, 204))),
+        # Two children with identical local bounds. Only the lower one mirrors its stripes.
+        "marker-context-pattern-transform": ((-9, 44, (204, 51, 0)), (-3, 44, (0, 102, 204)),
+                                             (-9, 56, (0, 102, 204)), (-3, 56, (204, 51, 0))),
         "marker-absolute": ((0, 50, (221, 51, 34)),),
         "marker-split": ((0, 17, (34, 102, 221)), (0, 33, (221, 51, 34)),
                          (0, 67, (0, 136, 85)), (0, 83, (255, 204, 0))),
     }
+    observed = dict(zip(("screen", *kinds), (screen, *shots)))
+    if reopen:
+        observed["reopened"] = np.asarray(Image.open(out / "reopened.png").convert("RGB"), dtype=np.int16)
+        assert observed["reopened"].shape == screen.shape
     for name in samples.keys() & set(names):
         k = names.index(name)
-        for kind, shot in zip(("screen", *kinds), (screen, *shots)):
+        for kind, shot in observed.items():
+            if kind == "reopened" and name not in reopen:
+                continue
             for x in (20, 80):
                 for dx, y, expected in samples[name]:
                     pixel = shot[(k // COLS * 100 + y) * Z, (k % COLS * 100 + x + dx) * Z]
