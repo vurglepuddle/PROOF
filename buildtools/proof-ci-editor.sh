@@ -111,7 +111,7 @@ case "$scope" in
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
-    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text}) ;;
+    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -175,6 +175,12 @@ PY
 
 case "$scope" in
     preflight)
+        run_suite test_preflight-bleed \
+            PreflightBleedTest.OpenEdgesAfterRotationReflectionAndShear \
+            PreflightBleedTest.BoundingBoxesAndGrazingAreInsufficient \
+            PreflightBleedTest.PaperSpecialInksAndPaintServers \
+            PreflightBleedTest.DoesNotSeeThroughLaterArtwork \
+            PreflightBleedTest.ComplexGeometryAndCompositingRemainQuestions
         run_suite test_preflight-paint \
             PreflightPaintTest.FlatPaintAndInheritedText \
             PreflightPaintTest.SpotAlternateAndFallbackAreNotProcessPaint \
@@ -190,6 +196,7 @@ case "$scope" in
         run_suite test_preflight-report \
             PreflightReportTest.RechecksLeaveDrawingAndPagesAlone \
             PreflightReportTest.PageIntersectionsAndClips \
+            PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
             PreflightReportTest.MissingSourcesAndIncompleteChecksStayDistinct \
@@ -239,6 +246,8 @@ case "$scope" in
             TransformStrokeTest.SharedClipIntersectionSurvivesMoveAndUndo \
             TransformStrokeTest.MarkerPatternFollowsEachOwner \
             TransformStrokeTest.SplitMarkerBounds \
+            TransformStrokeTest.MarkerAttachedDuringSnapshot \
+            TransformStrokeTest.PrintMarkerSiblingsWithoutNestedMarkers \
             TransformStrokeTest.UnlinkKeepsInstanceContextPaint \
             TransformStrokeTest.UnlinkKeepsGradientWithNoneFallback \
             TransformStrokeTest.UnlinkLeavesInheritedPaintOpenToDependentUses \
