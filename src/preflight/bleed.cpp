@@ -109,7 +109,8 @@ std::optional<Geom::Point> candidate(Geom::Point a, Geom::Point b, Geom::Affine 
 } // namespace
 
 std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const &m,
-                                         Geom::Rect const &trim, PaintInspection const &fill)
+                                         Geom::Rect const &trim, PaintInspection const &fill,
+                                         std::optional<TrimEdge> edge)
 {
     auto const *rect = cast<SPRect>(&item);
     if (!rect || !valid(trim) || !unobstructed(*rect) || !solid(*rect, fill)) return {};
@@ -129,6 +130,7 @@ std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const 
             !(det.lower() > 0 || det.upper() < 0)) return {};
         auto const inverse = m.inverse();
         for (unsigned i = 0; i < 4; ++i) {
+            if (edge && unsigned(*edge) != i) continue;
             auto const a = trim.corner(i), b = trim.corner((i + 1) % 4);
             auto const p = candidate(a, b, inverse, *box);
             if (!p) continue;

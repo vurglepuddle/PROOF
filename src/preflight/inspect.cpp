@@ -335,17 +335,41 @@ struct Capture {
             if (page && bounds && painted) {
                 auto &sheet = capture.sheets[page - 1];
                 auto const &info = report.pages[page - 1];
-                if (info.bleed_included || sheet.trim.contains(*bounds)) return;
+                if (sheet.trim.contains(*bounds)) return;
                 // A later, topmost fill may establish a crossing when an
                 // earlier object supplied only a bounding-box question.
-                bool const crossing = capture.sheets.size() == 1 && shape_fill &&
-                    bleed_witness(item, item.i2doc_affine(), sheet.trim, *shape_fill).has_value();
+                auto const crosses = [&](std::optional<TrimEdge> side) {
+                    return capture.sheets.size() == 1 && shape_fill &&
+                           bleed_witness(item, item.i2doc_affine(), sheet.trim, *shape_fill, side).has_value();
+                };
+                bool crossing = false;
+                std::optional<TrimEdge> edge;
+                if (info.bleed_included) {
+                    // A page may have bleed on only some sides. The witness must
+                    // be on the same exposed edge, even for art across a corner.
+                    auto const &t = sheet.trim;
+                    auto const &m = sheet.media;
+                    if (!intersects(t, *bounds)) return;
+                    auto const check = [&](TrimEdge side, bool exposed) {
+                        if (crossing || !exposed) return;
+                        crossing = crosses(side);
+                        if (crossing || !edge) edge = side;
+                    };
+                    check(TrimEdge::Top, m.top() == t.top() && bounds->top() < t.top());
+                    check(TrimEdge::Right, m.right() == t.right() && bounds->right() > t.right());
+                    check(TrimEdge::Bottom, m.bottom() == t.bottom() && bounds->bottom() > t.bottom());
+                    check(TrimEdge::Left, m.left() == t.left() && bounds->left() < t.left());
+                    if (!edge) return;
+                } else {
+                    crossing = crosses({});
+                }
                 if (sheet.bleed_finding && !crossing) return;
-                auto const rule = info.bleed
-                    ? (crossing ? Rule::SolidCrossingOmitted : Rule::BleedOmitted)
-                    : (crossing ? Rule::SolidCrossing : Rule::BleedQuestion);
+                Rule rule = crossing ? Rule::SolidCrossing : Rule::BleedQuestion;
+                if (edge) rule = crossing ? Rule::SolidCrossingUnbledEdge : Rule::UnbledEdge;
+                else if (info.bleed) rule = crossing ? Rule::SolidCrossingOmitted : Rule::BleedOmitted;
                 Finding finding{rule, Severity::Warning, name_of(where.instance ? *where.instance : item),
                                 name_of(item), page};
+                finding.edge = edge;
                 if (sheet.bleed_finding) {
                     report.findings[*sheet.bleed_finding] = std::move(finding);
                 } else {

@@ -128,6 +128,39 @@ def pages(run):
     assert len(findings(trimmed, 'check-bleed')) == 1
 
 
+def edge_bleed(run):
+    solid = document('''
+        <defs><view id="page" viewBox="0 0 200 100" inkscape:bleed="0 4 4 4"/></defs>
+        <rect id="top" x="30" y="-2" width="20" height="10" fill="device-cmyk(1 0 0 0)"/>
+    ''')
+    # Left of x=0 the sheared fill is entirely above the page. Only the
+    # protected top edge has a solid crossing, so left stays a question.
+    tilted = document('''
+        <defs><view id="page" viewBox="0 0 200 100" inkscape:bleed="10 4 4 0"/></defs>
+        <rect id="tilted" width="16" height="16" transform="matrix(1 0 1 1 -6 -8)" fill="device-cmyk(1 0 0 0)"/>
+    ''')
+    # Each artboard has a different uncovered edge. A multi-page document
+    # still gets bounds questions even for its topmost solid rectangle.
+    pair = document('''
+        <defs>
+          <view id="front" viewBox="0 0 200 100" inkscape:bleed="3 3 0 3"/>
+          <view id="back" viewBox="240 0 80 100" inkscape:bleed="3 0 3 3"/>
+        </defs>
+        <rect id="covered" x="198" y="20" width="4" height="10" fill="device-cmyk(1 0 0 0)"/>
+        <rect id="front-edge" x="40" y="98" width="10" height="4" fill="device-cmyk(1 0 0 0)"/>
+        <rect id="back-edge" x="318" y="20" width="4" height="10" fill="device-cmyk(1 0 0 0)"/>
+    ''')
+    reports = run('edge-bleed', [solid, tilted, pair])
+    expected = [
+        [(1, 'top', 'fill-crosses-unbled-edge', 'top')],
+        [(1, 'tilted', 'check-unbled-edge', 'left')],
+        [(1, 'front-edge', 'check-unbled-edge', 'bottom'), (2, 'back-edge', 'check-unbled-edge', 'right')],
+    ]
+    for report, rows in zip(reports, expected):
+        assert len(report['pages']) == len(rows) and all(p['bleed_included'] for p in report['pages']), report
+        assert sorted((f['page'], f['object'], f['rule'], f.get('edge')) for f in report['findings']) == rows, report
+
+
 def links(run):
     src = document(f'''<image id="lost" xlink:href="never-created.png" x="12" y="14" width="40" height="40"
                               proof:link-preview="{picture()}"/>''')
@@ -188,7 +221,8 @@ def limits(run):
         assert math.isclose(finding['measurement']['high'], measurement, abs_tol=.01), finding
 
 
-GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'links': links, 'limits': limits, 'invalid': invalid, 'inks': inks}
+GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'edge-bleed': edge_bleed, 'links': links,
+          'limits': limits, 'invalid': invalid, 'inks': inks}
 
 
 def main():

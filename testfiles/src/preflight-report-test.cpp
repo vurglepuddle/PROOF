@@ -187,6 +187,38 @@ TEST_F(PreflightReportTest, TopmostFillUpgradesQuestionAndHonoursExportChoice)
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
 }
 
+TEST_F(PreflightReportTest, AsymmetricBleedChecksOnlyUncoveredEdges)
+{
+    std::string const page = R"svg(<defs><view id="page" viewBox="0 0 192 96" inkscape:bleed="10 4 0 0"/></defs>)svg";
+    auto check_left = [](Report const &report, char const *rule, char const *object) {
+        ASSERT_TRUE(report.pages.at(0).bleed_included);
+        ASSERT_EQ(report.findings.size(), 1u) << json(report);
+        auto const &row = report.findings.front();
+        EXPECT_STREQ(identifier(row.rule), rule);
+        EXPECT_EQ(row.object, object);
+        EXPECT_EQ(row.page, 1u);
+        EXPECT_NE(json(report).find(R"("edge":"left")"), std::string::npos);
+    };
+
+    load(page + R"svg(<rect id="covered" x="20" y="-8" width="16" height="16" fill="device-cmyk(0 0 0 1)"/>)svg");
+    EXPECT_TRUE(inspect(*doc).findings.empty());
+
+    // The bounds overhang left, but x >= y + 2 throughout this parallelogram.
+    // Its only real crossing is on the protected top edge.
+    load(page + R"svg(<rect id="tilted" width="16" height="16" transform="matrix(1 0 1 1 -6 -8)"
+                            fill="device-cmyk(0 0 0 1)"/>)svg");
+    check_left(inspect(*doc), "check-unbled-edge", "tilted");
+    Policy trim;
+    trim.include_page_bleed = false;
+    EXPECT_EQ(count(inspect(*doc, trim), Rule::SolidCrossingOmitted, "tilted"), 1u);
+
+    // Both top and left cross this time. The left witness must supersede
+    // the earlier bottom-edge question, even if top is examined first.
+    load(page + R"svg(<rect id="paper" x="80" y="90" width="16" height="16" fill="device-cmyk(0 0 0 0)"/>
+        <rect id="corner" x="-6" y="-8" width="16" height="16" fill="device-cmyk(0 0 0 1)"/>)svg");
+    check_left(inspect(*doc), "fill-crosses-unbled-edge", "corner");
+}
+
 TEST_F(PreflightReportTest, FinalSizeChangesAdviceWithoutChangingStyle)
 {
     load(R"svg(<g fill="none" stroke="#223344" stroke-width=".2">

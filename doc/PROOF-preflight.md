@@ -61,6 +61,14 @@ joins, narrow filled shapes and registration have separate concerns.
   fill and on the open trim edge. Touching the edge is insufficient.
   Clipping, later artwork, special inks and uncertain paint leave a
   question. Neither finding measures how far the bleed extends.
+- With different bleed amounts on different sides, the check still
+  looks for artwork crossing a side with zero bleed. It names the
+  affected edge once per page. For example, a fill crossing the top
+  edge with bleed cannot prove that it also crosses the left edge
+  without bleed. The JSON rules `check-unbled-edge` and
+  `fill-crosses-unbled-edge` include an `edge` value of `top`, `right`,
+  `bottom` or `left`. Trim-only output keeps the page-level omission
+  warning.
 - **Not checked** covers uncertainty about source colours, placement
   or layout and the contents of patterns, markers and effects. A
   blocked link is distinct from a missing file.

@@ -68,6 +68,8 @@ Description description(Rule rule)
         case Rule::SolidCrossing: return {"fill-crosses-trim", N_("This solid fill crosses the page edge. No bleed is set for this page. Check its bleed with the Page tool.")};
         case Rule::BleedOmitted: return {"bleed-omitted", N_("Artwork bounds extend past this page edge. The planned output omits the page bleed. Check Marks and Bleeds before saving.")};
         case Rule::SolidCrossingOmitted: return {"fill-crosses-trim-omitted", N_("This solid fill crosses the page edge, but the planned output omits the bleed. Did you mean to turn on Include document bleed?")};
+        case Rule::UnbledEdge: return {"check-unbled-edge", N_("Artwork bounds extend past the %1 edge. This side has no bleed. Check it with the Page tool.")};
+        case Rule::SolidCrossingUnbledEdge: return {"fill-crosses-unbled-edge", N_("This solid fill crosses the %1 edge. This side has no bleed. Check it with the Page tool.")};
         case Rule::UnknownItem: return {"unknown-item", N_("This object could not be inspected.")};
         case Rule::MissingSource: return {"missing-source", N_("This clone has no source.")};
         case Rule::Limits: return {"limits", N_("The inspection reached its limit. Some artwork was not checked.")};
@@ -115,6 +117,17 @@ Glib::ustring short_list(std::vector<std::string> const &names)
     return names.size() > limit ? Glib::ustring::compose(_("%1 and %2 more"), list, names.size() - limit) : list;
 }
 
+char const *edge_name(TrimEdge edge)
+{
+    switch (edge) {
+        case TrimEdge::Top: return N_("top");
+        case TrimEdge::Right: return N_("right");
+        case TrimEdge::Bottom: return N_("bottom");
+        case TrimEdge::Left: return N_("left");
+    }
+    return "";
+}
+
 char const *severity_name(Severity value)
 {
     switch (value) {
@@ -134,6 +147,7 @@ char const *identifier(Rule rule)
 std::string describe(Finding const &f)
 {
     auto message = _(description(f.rule).message);
+    if (f.edge) return Glib::ustring::compose(message, _(edge_name(*f.edge))).raw();
     if (f.rule == Rule::InkConflict) {
         return Glib::ustring::compose(message, short_list(f.inks), short_list(f.definitions)).raw();
     }
@@ -194,6 +208,7 @@ std::string json(Report const &report)
         }
         if (!f.requested_font.empty()) out << R"(,"requested_font":)" << quote(f.requested_font);
         if (!f.actual_font.empty()) out << R"(,"actual_font":)" << quote(f.actual_font);
+        if (f.edge) out << R"(,"edge":)" << quote(edge_name(*f.edge));
         names("inks", f.inks);
         names("definitions", f.definitions);
         out << '}';

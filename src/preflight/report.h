@@ -24,13 +24,16 @@ struct Policy {
 
 enum class Severity { Problem, Warning, NotChecked };
 
+/// Corresponds to each segment from trim.corner(i) to the next corner.
+enum class TrimEdge : unsigned { Top, Right, Bottom, Left };
+
 enum class Rule {
     RgbFill, RgbStroke, RgbImage, WhiteOverprint, PaintUnknown, Effects, Marker,
     MissingLink, BlockedLink, ChangedLink, UnreadablePicture, StaleSamples, UnreadableSamples,
     PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
     MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout,
     ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
-    BleedOmitted, SolidCrossingOmitted, InkConflict, SimilarInkNames, InkDefinition,
+    BleedOmitted, SolidCrossingOmitted, UnbledEdge, SolidCrossingUnbledEdge, InkConflict, SimilarInkNames, InkDefinition,
     UnknownItem, MissingSource, Limits, PageSize
 };
 
@@ -55,6 +58,7 @@ struct Finding {
     // entries. Their labels need not be selectable canvas object IDs.
     std::vector<std::string> inks;
     std::vector<std::string> definitions;
+    std::optional<TrimEdge> edge; ///< A side without bleed on a page that has bleed elsewhere.
 };
 
 struct Page {
