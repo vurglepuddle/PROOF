@@ -35,17 +35,38 @@ includes a picture whose indexed palette uses one of these spaces.
 PROOF keeps that appearance in SVG. Its private `proof:calibrated-gray`
 marker is bound to the same PNG bytes as the retained samples. Replacing
 the picture or retaining fresh samples clears the marker. DeviceGray,
-a broken ICC fallback and a Black separation still use K paint. The PDF
-writer keeps the original grey levels on the black plate in all cases.
-The marker records the display conversion only. It cannot restore an
-ICC profile to a native Illustrator save or an older SVG. The six
-rows in `pdf-calibrated-grey-smoke.py` check appearance and every
-printed image placement.
+a broken ICC fallback and a Black separation still use K paint.
+
+**Keep an SVG working copy.** When the source supplies a valid one-channel
+ICC profile, PROOF also stores its original bytes in the ICCProfile tag of
+the retained TIFF. The PNG already shows the result of that profile, so the
+editor applies it only once. A CalGray picture has no ICC profile to copy.
+PROOF copies up to 1 MiB for one profile and up to 16 MiB across placements
+in one import, including indexed palettes. A profile with inconsistent length, a different colour model
+or a size outside these limits is left out. The preview and original grey
+levels are still kept.
+
+**PDF and Illustrator copies** keep the grey levels for the black plate.
+They omit the calibration. PROOF lists the affected pictures together in
+one export warning. Reopening such a copy can change its appearance.
+The six-row check in `pdf-calibrated-grey-smoke.py` measures the
+change against a rendering of the input, checks the ICC bytes in the
+working copy and checks every printed placement. Add
+`--illustrator-copies` for the Illustrator 7 and modern warnings,
+the PDF page of the modern copy and the grey samples on native reopen.
 
 On native Illustrator opening, the temporary view used to compare against
 Poppler renders grey pictures as PDF DeviceGray. This keeps both sides of
 the page check in the same space. The working canvas and PNG export use
 the black-ink preview. The lightness and colour limits are unchanged.
+
+The edges of an enlarged picture used to fade over half a source pixel.
+On a grey ramp four pixels high that could make an Illustrator copy fail
+its page check even with identical grey levels. Smooth drawing now samples
+the outermost pixels at the edges, including their own transparency. The
+visible area stays within both the fitted picture and its viewport.
+`picture-edges-smoke.py` checks opaque and translucent pictures, empty
+margins, cropping and nearest-neighbour sampling on one page.
 
 The PDF writer also reads opaque grey TIFFs using the standard defaults
 for SamplesPerPixel and PlanarConfiguration. A file can omit both tags.

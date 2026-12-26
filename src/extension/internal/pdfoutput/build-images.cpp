@@ -22,6 +22,7 @@
 #include "display/tiff-pixels.h"
 #include "display/retained-samples.h"
 #include "document.h"
+#include "extension/internal/gray-picture-report.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
 #include "object/sp-image.h"
@@ -166,8 +167,12 @@ void DrawContext::paint_raster(SPImage const *image)
     } else if (kept.state == RetainedSamples::State::Valid) {
         try {
             auto const id = _doc.add_own_pixels(kept.tiff, props, true);
-            if (id) raster_id = id;
-            else _doc.report.error(get_id(image), _("Retained samples are unreadable."));
+            if (id) {
+                raster_id = id;
+                if (!_soft_mask) report_gray_calibration(_doc.report, *image->getRepr(), kept);
+            } else {
+                _doc.report.error(get_id(image), _("Retained samples are unreadable."));
+            }
         } catch (std::exception const &) {
             _doc.report.error(get_id(image), _("Retained samples are unreadable."));
         }

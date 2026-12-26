@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check PDF grey calibration, PNG bindings and plain black-plate samples on one page."""
+"""Check calibration in a working SVG and the exact levels and warnings of print copies."""
 import argparse
 import base64
 import io
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 from xml.etree import ElementTree as ET
@@ -86,12 +87,28 @@ def pdf_images(reader, contents, resources):
             yield from pdf_images(reader, obj, obj.get('/Resources', resources).get_object())
 
 
+def check_print(path):
+    reader = PdfReader(path)
+    page = reader.pages[0]
+    printed = list(pdf_images(reader, page['/Contents'], page['/Resources']))
+    assert len(printed) == len(ROWS), (path, len(printed))
+    assert all(z['/ColorSpace'] == '/DeviceGray' and z.get_data() == pixels(GREYS) for z in printed), path
+
+
+def check_warning(log, expected):
+    hits = re.findall(r'Warning \[([^\]]*)\]: Grey levels were kept without their calibration\.', log)
+    assert len(hits) == 1, log[-1000:]
+    assert set(hits[0].split(', ')) == expected, (hits, expected)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'pdftoppm', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--profile-helper', type=Path,
                         default=Path(__file__).with_name('pdf-picture-profiles-smoke.py'))
+    parser.add_argument('--illustrator-copies', action='store_true',
+                        help='also check native and Illustrator 7 output and a native reopen')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -108,6 +125,7 @@ def main():
         result = subprocess.run(command, cwd=out, env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
         (out / (name + '.log')).write_bytes(result.stdout + result.stderr)
         result.check_returncode()
+        return (result.stdout + result.stderr).decode(errors='replace')
 
     profile = runpy.run_path(str(args.profile_helper.resolve()))['profiles'](dll / 'liblcms2-2.dll')[1]
     source = out / 'source.pdf'
@@ -120,7 +138,9 @@ def main():
     images = root.findall('.//{http://www.w3.org/2000/svg}image')
     assert len(images) == len(ROWS), len(images)
     run('canvas', exe, svg, '--export-dpi=144', '--export-background=white', '--export-filename=' + str(out / 'page.png'))
-    run('publish', exe, svg, '--export-filename=' + str(out / 'printed.pdf'))
+    affected = {node.attrib['id'] for name, node in zip(ROWS, images) if name in CALIBRATED}
+    pdf = out / 'printed.pdf'
+    check_warning(run('publish', exe, svg, '--export-filename=' + str(pdf)), affected)
     target = read_page(out / 'target.png')
     canvas = read_page(out / 'page.png')
     for index, (name, node) in enumerate(zip(ROWS, images)):
@@ -129,6 +149,8 @@ def main():
         data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
         with Image.open(io.BytesIO(data)) as retained:
             assert retained.mode == 'L' and retained.tobytes() == pixels(GREYS), name
+            embedded = retained.info.get('icc_profile')
+            assert embedded == (profile if name in ('icc', 'index-icc') else None), name
         expected = target[index] if name in CALIBRATED else canvas[-1]
         error = maximum(canvas[index], expected)
         print(name, 'marker', bool(marker), 'maximum error', error, flush=True)
@@ -136,12 +158,34 @@ def main():
         assert error <= 1, (name, error)
         if name in CALIBRATED:
             assert maximum(target[index], canvas[-1]) > 8, 'control does not distinguish preview paths'
-    reader = PdfReader(out / 'printed.pdf')
-    page = reader.pages[0]
-    printed = list(pdf_images(reader, page['/Contents'], page['/Resources']))
-    assert len(printed) == len(ROWS), len(printed)
-    assert all(z['/ColorSpace'] == '/DeviceGray' and z.get_data() == pixels(GREYS) for z in printed)
-    print('PASS calibrated previews, device K, invalid ICC fallback and retained samples', len(printed))
+    check_print(pdf)
+    run('printed-preview', args.pdftoppm.resolve(), '-singlefile', '-scale-to-x', '640',
+        '-scale-to-y', str(2 * HEIGHT), '-png', pdf, out / 'printed')
+    printed = read_page(out / 'printed.png')
+    # Prove this fixture can distinguish losing calibration from losing image data.
+    assert all(maximum(row, printed[0]) <= 1 for row in printed[1:-1])
+    difference = max(maximum(target[i], printed[i]) for i, name in enumerate(ROWS) if name in CALIBRATED)
+    assert difference > 8, difference
+    print('PASS original ICC bytes, calibrated previews, exact grey levels, one warning. Maximum change', difference)
+    if args.illustrator_copies:
+        for route in ('native', 'legacy7'):
+            ai = out / f'{route}.ai'
+            check_warning(run(route, exe, svg, '--export-extension=org.inkscape.output.ai.' + route,
+                              '--export-filename=' + str(ai)), affected)
+            if route == 'native':
+                check_print(ai)
+                reopened = out / 'reopened.svg'
+                log = run('reopen', exe, ai, '--export-filename=' + str(reopened))
+                assert 'opens from its PDF page' not in log, log[-1000:]
+                saved = ET.parse(reopened).findall('.//{http://www.w3.org/2000/svg}image')
+                assert len(saved) == len(ROWS), len(saved)
+                for node in saved:
+                    assert PROOF + 'calibrated-gray' not in node.attrib
+                    data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
+                    with Image.open(io.BytesIO(data)) as retained:
+                        assert retained.mode == 'L' and retained.tobytes() == pixels(GREYS)
+                        assert not retained.info.get('icc_profile')
+            print('PASS', route, 'one grouped warning for the four calibrated pictures')
 
 
 if __name__ == '__main__':

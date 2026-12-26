@@ -55,6 +55,7 @@
 #include "colors/spaces/lab.h"
 #include "spot-ink.h"
 #include "display/cairo-utils.h"
+#include "display/gray-profile-tiff.h"
 #include "display/nr-filter-utils.h"
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
@@ -66,6 +67,7 @@
 #include "svg/css-ostringstream.h"
 #include "svg/path-string.h"
 #include "svg/svg.h"
+#include "util/scope_exit.h"
 #include "util/units.h"
 #include "util/uri.h"
 #include "xml/document.h"
@@ -113,6 +115,7 @@ SvgBuilder::SvgBuilder(SPDocument *document, gchar *docname, XRef *xref)
     _doc = document;
     _docname = docname;
     _xref = xref;
+    _gray_profile_budget = std::make_shared<std::size_t>(16 * 1024 * 1024);
     _xml_doc = _doc->getReprDoc();
     _container = _root = _doc->getReprRoot();
     _init();
@@ -125,6 +128,7 @@ SvgBuilder::SvgBuilder(SvgBuilder *parent, Inkscape::XML::Node *root) {
     _xref = parent->_xref;
     _xml_doc = parent->_xml_doc;
     _icc_profile = parent->_icc_profile;
+    _gray_profile_budget = parent->_gray_profile_budget;
     _container = this->_root = root;
     _init();
 }
@@ -2681,6 +2685,40 @@ static bool calibrated_gray_picture(GfxImageColorMap *map)
     return false;
 }
 
+// Called only after Poppler has opened an actual grey profile. Keep the PDF
+// stream's original bytes, as serializing the lcms handle would change them.
+// Cap both the decompressed stream and the total copied into the document.
+static std::string gray_profile_bytes(GfxImageColorMap *map, XRef *xref, std::size_t &remaining)
+{
+#if POPPLER_CHECK_VERSION(0, 90, 0) && USE_CMS
+    auto *space = picture_space(map);
+    if (!xref || space->getMode() != csICCBased || !remaining) return {};
+    auto const ref = static_cast<GfxICCBasedColorSpace *>(space)->getRef();
+    if (ref.num <= 0) return {};
+    auto const object = xref->fetch(ref);
+    if (!object.isStream()) return {};
+    auto stream = object.getStream();
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+    if (!stream->rewind()) return {};
+#else
+    stream->reset();
+#endif
+    auto close = scope_exit([&] { stream->close(); });
+    std::string bytes;
+    std::array<unsigned char, 4096> block;
+    auto const limit = std::min(remaining, MAX_GRAY_PROFILE_BYTES);
+    while (bytes.size() < limit) {
+        auto const n = stream->doGetChars(static_cast<int>(std::min(block.size(), limit - bytes.size())), block.data());
+        if (n < 0) return {};
+        if (!n) break;
+        bytes.append(reinterpret_cast<char const *>(block.data()), n);
+        remaining -= n;
+    }
+    if (stream->getChar() == EOF) return bytes;
+#endif
+    return {};
+}
+
 /// The one ink a picture is printed in, or nothing.
 static GfxSeparationColorSpace *picture_ink(GfxImageColorMap *map)
 {
@@ -2961,12 +2999,20 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         auto png_data = std::string("data:image/png;base64,") + base64String;
         g_free(base64String);
         image_node->setAttributeOrRemoveIfEmpty("xlink:href", png_data);
-        if (auto tiff = channels ? samples_tiff(width, height, own, channels, own_alpha) : std::nullopt) {
-            auto *space = picture_ink(color_map);
+        auto *space = channels ? picture_ink(color_map) : nullptr;
+        bool const calibrated = channels == 1 && !space && calibrated_gray_picture(color_map);
+        std::optional<std::string> tiff;
+        if (calibrated) {
+            auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
+            tiff = gray_profile_tiff(width, height, own, own_alpha, profile);
+        } else if (channels) {
+            tiff = samples_tiff(width, height, own, channels, own_alpha);
+        }
+        if (tiff) {
             auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, 1.0)) : std::nullopt;
             RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
                                   ink ? &*ink : nullptr);
-            if (channels == 1 && !space && calibrated_gray_picture(color_map)) {
+            if (calibrated) {
                 RetainedSamples::mark_calibrated_gray(*image_node);
             }
             // The ink is in the Swatches panel, as those of the shapes are.

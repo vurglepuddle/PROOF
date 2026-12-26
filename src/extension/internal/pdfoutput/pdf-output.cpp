@@ -102,9 +102,12 @@ std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module,
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
     // Output::save has already converted stroked LaTeX runs on its copy.
+    // A native Illustrator save has also started a report for the private
+    // records. Carry the whole report through so a picture on both routes
+    // is counted once and even a private-only warning keeps its grouping.
     bool const latex = mod->get_param_optiongroup_is("textToPath", "LaTeX");
-    auto converted = latex ? std::move(mod->export_report) : ExportReport{};
-    mod->export_report = {};
+    bool const native = std::string_view(mod->get_id()) == "org.inkscape.output.ai.native";
+    if (!latex && !native) mod->export_report = {};
 #ifdef PROOF_CAPYPDF_PDF17
     capypdf::proof::DocumentProperties opt;
 #else
@@ -149,7 +152,8 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     opt.set_creator(creator.c_str());
 
     auto pdf = PdfBuilder::Document(filename, opt);
-    pdf.report = std::move(converted);
+    pdf.report = std::move(mod->export_report);
+    mod->export_report = {};
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
     report_ink_conflicts(pdf.report, *doc);
@@ -161,7 +165,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     bool const strokes = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
                          mod->get_param_bool("strokesToPath");
     PdfBuilder::outline_for_export(doc, mod->get_param_optiongroup_is("textToPath", "paths"), strokes, &pdf.report);
-    pdf.prepare_overprint(*doc, std::string_view(mod->get_id()) == "org.inkscape.output.ai.native");
+    pdf.prepare_overprint(*doc, native);
     pdf.add_output_intent(*doc);
     if (latex) {
         pdf.set_text_enabled(false);

@@ -329,6 +329,8 @@ private:
     std::map<std::string, std::pair<std::string, bool>> _ocgs;
 
     std::shared_ptr<Colors::CMS::Profile> _icc_profile;
+    // A profile can be shared by thousands of placements, including nested patterns.
+    std::shared_ptr<std::size_t> _gray_profile_budget;
     std::map<std::pair<int, int>, std::shared_ptr<Colors::CMS::Profile>> _object_profiles;
     std::shared_ptr<Colors::CMS::Profile> _objectProfile(GfxICCBasedColorSpace &space);
     bool _cmyk_picture = false;

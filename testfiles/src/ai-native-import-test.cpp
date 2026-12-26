@@ -11169,6 +11169,69 @@ Extension::Output *native_output_for_test()
 }
 }
 
+TEST_F(AiNativeImportTest, GrayCalibrationWarningsFollowOnlyWrittenPictures)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    auto *native = native_output_for_test();
+    ASSERT_TRUE(native);
+    native->set_gui(false);
+    auto const source = png_uri(2, 1, {0,0,0,255,188,188,188,255});
+    gsize size = 0;
+    auto *bytes = g_base64_decode(source.substr(source.find(',') + 1).c_str(), &size);
+    std::string const png(reinterpret_cast<char const *>(bytes), size);
+    g_free(bytes);
+    auto const tiff = samples_tiff(2, 1, std::string("\0\x80", 2), 1);
+    ASSERT_TRUE(tiff);
+    std::vector<std::string> const ids{"zeta", "beta", "gamma", "alpha", "old", "plain"};
+    std::string body;
+    for (unsigned i = 0; i < ids.size(); ++i) {
+        body += "<image id='" + ids[i] + "' x='" + std::to_string(20 * i) +
+                "' width='20' height='10' href='" + source + "'/>";
+    }
+    auto doc = svg_document(body);
+    ASSERT_TRUE(doc);
+    for (auto const &id : ids) {
+        auto *image = doc->getObjectById(id.c_str());
+        ASSERT_TRUE(image);
+        auto &node = *image->getRepr();
+        RetainedSamples::keep(node, *tiff, png);
+        if (id == "plain") continue;
+        if (id == "old") {
+            node.setAttribute("proof:calibrated-gray", "stale");
+            continue;
+        }
+        RetainedSamples::mark_calibrated_gray(node);
+        node.setAttribute("style", "display:none");
+    }
+    gchar *dir = g_dir_make_tmp("proof-gray-report-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    std::string const folder = dir, path = folder + "/copy.ai";
+    g_free(dir);
+    auto cleanup = scope_exit([&] { g_unlink(path.c_str()); g_rmdir(folder.c_str()); });
+    for (bool visible : {false, true}) {
+        SCOPED_TRACE(visible ? "private records and PDF page" : "private records only");
+        if (visible) doc->getObjectById("beta")->getRepr()->removeAttribute("style");
+        doc->ensureUpToDate();
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        ASSERT_NO_THROW(native->save(doc.get(), path.c_str()));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        auto const &report = native->export_report;
+        ASSERT_TRUE(report.written && !report.has_errors()) << report.summary();
+        auto const full = report.details(true);
+        ASSERT_EQ(report.findings.size(), 4u) << full;
+        EXPECT_EQ(report.findings.front().object, "zeta");
+        EXPECT_NE(report.details().find("zeta, beta, gamma, "), std::string::npos) << report.details();
+        EXPECT_EQ(report.details().find("alpha"), std::string::npos);
+        EXPECT_NE(full.find("[zeta, alpha, beta, gamma]"), std::string::npos) << full;
+        EXPECT_EQ(full.find(report.findings.front().reason), full.rfind(report.findings.front().reason));
+    }
+    // Reusing the module must start a new report, even for the same destination.
+    for (auto const &id : ids) doc->getObjectById(id.c_str())->getRepr()->removeAttribute("proof:calibrated-gray");
+    doc->ensureUpToDate();
+    ASSERT_NO_THROW(native->save(doc.get(), path.c_str()));
+    EXPECT_TRUE(native->export_report.findings.empty()) << native->export_report.details(true);
+}
+
 TEST_F(AiNativeImportTest, NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf)
 {
     if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();

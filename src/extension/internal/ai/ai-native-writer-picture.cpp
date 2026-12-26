@@ -48,6 +48,7 @@
 #include "display/retained-samples.h"
 #include "document.h"
 #include "enums.h"
+#include "extension/internal/gray-picture-report.h"
 #include "io/link-policy.h"
 #include "object/sp-image.h"
 #include "object/uri.h"
@@ -372,8 +373,9 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         std::format("[ {} {} {} {} {} {} ]", fine(a[0]), fine(a[1]), fine(-a[2]), fine(-a[3]), fine(a[4]), fine(a[5]));
 
     bool const alpha = !samples->alpha.empty();
+    if (legacy && alpha) return refused("picture transparency (Illustrator 7)");
+    if (report && samples->type == 1) report_gray_calibration(*report, *image->getRepr(), kept);
     if (legacy) {
-        if (alpha) return refused("picture transparency (Illustrator 7)");
         // Adobe's 1998 specification, section 8: the original twelve operands after the
         // matrix, then XI and ASCII hex samples. DSC brackets let readers skip the data
         // by length; the colour type identifies the space, with reserved fields kept zero.

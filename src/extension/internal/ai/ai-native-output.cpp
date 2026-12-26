@@ -338,9 +338,8 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     // Use this format's fixed options, independent of earlier PDF/LaTeX exports.
     auto page_doc = doc->copy();
     page_doc->ensureUpToDate();
-    auto private_findings = std::move(mod->export_report.findings);
+    // The page writer continues the report started by the private records.
     PdfOutput().save(mod, page_doc.get(), part.c_str());
-    for (auto &f : private_findings) mod->export_report.add(std::move(f.object), std::move(f.reason), f.severity);
     mod->export_report.written = false; // The .ai destination has not been replaced yet.
     if (mod->export_report.has_errors()) {
         throw std::runtime_error(std::string(_("The .ai file was not saved because its PDF page is incomplete. "
