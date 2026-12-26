@@ -247,6 +247,7 @@ case "$scope" in
             PdfExportSettingsTest.ColourBarStaysWithItsExportRow \
             PdfExportSettingsTest.PageInformationStaysWithItsPresetAndExportRow \
             PdfExportSettingsTest.ContentCompressionDefaultsOnForOlderPresetsAndRows \
+            PdfExportSettingsTest.CustomBleedKeepsOlderTrimOnlyPresetsAndRowsAtZero \
             PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
             PdfExportSettingsTest.PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17 \
@@ -281,6 +282,7 @@ case "$scope" in
             ExportWindow.CloneSelectionClippedUse \
             ExportWindow.CloneSelectionPdf \
             ExportWindow.SelectedPdfPageBleed \
+            ExportWindow.CustomPdfPageBleed \
             ExportWindow.TrimMarksOnlyOnArtboards
         run_suite test_preflight-bleed \
             PreflightBleedTest.OpenEdgesAfterRotationReflectionAndShear \
@@ -309,6 +311,9 @@ case "$scope" in
             PreflightReportTest.InnerViewportHidesOverhangs \
             PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
             PreflightReportTest.AsymmetricBleedChecksOnlyUncoveredEdges \
+            PreflightReportTest.CustomBleedOnBarePageIncludesThePrintedBand \
+            PreflightReportTest.CustomBleedUsesPointsOnAScaledShiftedPage \
+            PreflightReportTest.CustomBleedCanExposeOnePreviouslyCoveredEdge \
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
             PreflightReportTest.MissingSourcesAndIncompleteChecksStayDistinct \
@@ -339,6 +344,8 @@ case "$scope" in
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
