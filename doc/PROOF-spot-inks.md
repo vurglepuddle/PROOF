@@ -305,10 +305,17 @@ overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
 The shape can have partial object opacity, including with a geometric
-clip and a solid RGB outline. The stops, fill and outline must each be
-opaque. The PDF applies the object's opacity once to the clipped result,
-including both shadings and the outline. The underlying artwork shows
-through on process and spot plates.
+clip and a solid RGB outline. With an outline, the fill and stroke must
+both be opaque. The PDF applies object opacity once to the completed
+result. The underlying artwork shows through on process and spot plates.
+
+A fill without a stroke can also use a uniform fill opacity, including
+a value inherited from a plain parent. PROOF applies that opacity once
+to the completed pair of shadings. An unclipped shape can use object
+opacity at the same time. A shape with a single geometric clip in user
+space can use one of the two settings. The gradient stops must remain
+opaque. On the canvas, radial and linear gradients both multiply each
+stop's own opacity by the fill or stroke opacity.
 
 On reopening a native Illustrator copy, a single path can carry the
 fill and outline inside a clipping group that carries the opacity.

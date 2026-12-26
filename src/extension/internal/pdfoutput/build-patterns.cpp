@@ -408,6 +408,14 @@ static bool geometric_clip(SPClipPath::Part const &clip)
     return !clip.text && bounds && !bounds->hasZeroArea(0) && std::isfinite(bounds->area());
 }
 
+// A single geometric clip in user space can also be written as a native clipping group.
+static bool single_user_clip(SPClipPath const &clip)
+{
+    auto const path = cast<SPShape>(clip.firstChild());
+    return path && path == clip.lastChild() && !clip.clippath_units() && !clip.getClipObject() &&
+           !path->getClipObject() && !path->getMaskObject() && !path->isFiltered();
+}
+
 // A clipped shape saved as native artwork reopens with its opacity on
 // the clipping group. Its one opaque child paints into an empty backdrop
 // just as before. The group's clip and opacity still apply to the result
@@ -428,9 +436,7 @@ static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
     }
     // The native clip is a single path in user space. As on a directly
     // clipped shape, verify the resolved geometry before registering ink.
-    auto const path = cast<SPShape>(clip->firstChild());
-    if (!path || path != clip->lastChild() || clip->clippath_units() || clip->getClipObject() ||
-        path->getClipObject() || path->getMaskObject() || path->isFiltered()) return false;
+    if (!single_user_clip(*clip)) return false;
     auto const parts = clip->getParts({});
     return parts.size() == 1 && geometric_clip(parts.front());
 }
@@ -442,8 +448,8 @@ static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
  * second can therefore also use Multiply to show the same two ramps in
  * readers that ignore overprint, without multiplying against artwork below.
  * The object's own opacity applies once to that Form after the geometric
- * clip, both opaque shadings and any opaque outline. Partial paint or stop
- * opacity would need separate compositing and stays on the ordinary path.
+ * clip, both opaque shadings and any opaque outline. A fill alone can
+ * have a uniform opacity of its own. Its stops must still be opaque.
  */
 bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPath::Part> const &clips)
 {
@@ -453,10 +459,11 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     auto const *radial = cast<SPRadialGradient>(gradient);
     bool const outline = !style.stroke.isNone();
     double const opacity = style.opacity.as_double();
+    double const fill_opacity = style.fill_opacity.as_double(); // Includes inherited fill-opacity.
     if ((!linear && !radial) || !gradient->isValid() || gradient->isSolid() ||
         gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
-        !style.fill.isPaintserver() || style.fill_opacity.as_double() != 1 ||
+        !style.fill.isPaintserver() || !(fill_opacity > 0 && fill_opacity <= 1) ||
         !(opacity > 0 && opacity <= 1) ||
         style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
         shape.cloned || shape.hasMarkers() || shape.getMaskObject() || shape.isFiltered() ||
@@ -464,6 +471,13 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         shape.getAttribute("proof:overprint-stroke") || _doc._path_inks.contains(&shape) ||
         !shape.curve() || shape.curve()->empty()) {
         return false;
+    }
+    if (fill_opacity < 1) {
+        // A clipped native save puts object opacity on the clipping group
+        // and fill opacity on the path. Don't introduce two translucent
+        // objects there, or a separate fill appearance alongside a stroke.
+        auto const clip = shape.getClipObject();
+        if (outline || (clip && (opacity != 1 || clips.size() != 1 || !single_user_clip(*clip)))) return false;
     }
     if (outline) {
         if (!style.stroke.isColor() || style.stroke.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
@@ -490,6 +504,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     while (parent && !is<SPRoot>(parent)) {
         auto group = cast<SPGroup>(parent);
         if (!group || group->tag() != tag_of<SPGroup> ||
+            (fill_opacity < 1 && group->getClipObject()) ||
             (is_isolated(group) && !single_clipped_shape(*group, shape))) return false;
         parent = parent->parent;
     }
@@ -581,18 +596,35 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     // to both shadings and the entire outline. Only the fill's clip and
     // gradient transform end before the ordinary stroke is painted.
     for (auto const &clip : clips) set_clip_path(clip.path, clip.evenodd);
-    bool const scope_fill = outline || !clips.empty();
-    if (scope_fill) save_state();
-    check(capy_dc_cmd_BMC(_ctx, "MultiChannelPaint"));
-    ++_open_ocgs; // Close the marked content on export errors too.
-    set_clip_path(*shape.curve(), style.fill_rule.computed == SP_WIND_RULE_EVENODD);
-    transform(cm);
-    _ctx.cmd_gs(_doc.overprint_state(false, 1));
-    check(capy_dc_cmd_sh(_ctx, first));
-    _ctx.cmd_gs(state);
-    check(capy_dc_cmd_sh(_ctx, second));
-    end_ocg();
-    if (scope_fill) restore_state();
+    auto paint_pair = [&](DrawContext &to) {
+        check(capy_dc_cmd_BMC(to._ctx, "MultiChannelPaint"));
+        ++to._open_ocgs; // Close the marked content on export errors too.
+        to.set_clip_path(*shape.curve(), style.fill_rule.computed == SP_WIND_RULE_EVENODD);
+        to.transform(cm);
+        to._ctx.cmd_gs(_doc.overprint_state(false, 1));
+        check(capy_dc_cmd_sh(to._ctx, first));
+        to._ctx.cmd_gs(state);
+        check(capy_dc_cmd_sh(to._ctx, second));
+        to.end_ocg();
+    };
+    if (fill_opacity < 1) {
+        // Applying ca to each shading would expose the backdrop twice.
+        // Composite the finished pair once, inside the object's own Form.
+        GroupContext fill(_doc, box);
+        paint_pair(fill);
+        auto const id = _doc._gen.add_transparency_group(fill._ctx);
+        capypdf::GraphicsState alpha;
+        alpha.set_ca(fill_opacity);
+        save_state();
+        _ctx.cmd_gs(_doc._gen.add_graphics_state(alpha));
+        _ctx.cmd_Do(id);
+        restore_state();
+    } else {
+        bool const scope_fill = outline || !clips.empty();
+        if (scope_fill) save_state();
+        paint_pair(*this);
+        if (scope_fill) restore_state();
+    }
     return true;
 }
 

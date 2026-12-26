@@ -145,12 +145,25 @@ OPACITY_CASES = {
                                           dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                                aspect=.25, backdrop=.25, opacity=.5,
                                                clip=(60, 180), outline='#f5b756')),
+    'rgb-document-opacity-fill': ([(0, (RED, 1)), (1, '#3366cc')],
+                                  dict(mode='RGB', paired=True, fill_opacity=.5)),
+    'rgb-document-opacity-fill-inherited': ([(0, '#996633'), (1, (LEAF, .65))],
+                                            dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                 aspect=.25, backdrop=.25, fill_opacity=.5, inherited=True)),
+    'rgb-document-opacity-fill-joint': ([(0, (RED, 1)), (1, '#3366cc')],
+                                        dict(mode='RGB', paired=True, opacity=.75, fill_opacity=.5)),
+    'rgb-document-opacity-fill-clip': ([(0, (RED, 1)), (1, '#3366cc')],
+                                       dict(mode='RGB', paired=True, fill_opacity=.5, clip=(60, 180))),
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
 }
 
 
 def position(i):
     return X0 + LENGTH * (i + 0.5) / SAMPLES
+
+
+def coverage(options):
+    return options.get('opacity', 1) * options.get('fill_opacity', 1)
 
 
 def svg(stops, options):
@@ -206,17 +219,24 @@ def svg(stops, options):
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     else:
-        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}{clip}/>'
+        inherited = options.get('inherited')
+        fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
+        direct = '' if inherited else fill
+        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}{clip}{direct}/>'
+        if inherited:
+            art = f'<g{fill}>{art}</g>'
     if options.get('paired'):
         # A process-only reference from exactly the same RGB colour to white.
         # Keep it on the same page so the RIP uses identical colour management.
         rgb = ''.join(stop(s[0], s[1] if isinstance(s[1], str) else '#ffffff', *s[2:]) for s in stops)
         gradient += f'<{kind} id="rgb" gradientUnits="userSpaceOnUse" {placement(110)}>{rgb}</{kind}>'
         # At partial coverage the backdrop contributes to the process plates.
-        # Extend the same background under the process-only control.
-        height = 120 if alpha else 90
+        # Give the control the product as one object opacity, independent
+        # of the mixed fill's paint opacity and where it was inherited.
+        reference = f' opacity="{coverage(options)}"' if coverage(options) < 1 else ''
+        height = 120 if reference else 90
         art = (f'<rect width="240" height="{height}" fill="#804020" opacity="{options.get("backdrop", 1)}"/>' + art +
-               f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"{alpha}/>')
+               f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"{reference}/>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="240pt" height="140pt" viewBox="0 0 240 140" '
             f'proof:color-mode="{options.get("mode", "CMYK")}"><defs>{gradient}{swatches}</defs>{art}{squares}</svg>')
@@ -247,8 +267,8 @@ def boundaries():
         'clip-nested-text': ('clip-path="url(#nested-text)"', ''),
         'clip-nested-mask': ('clip-path="url(#nested)" mask="url(#partial)"', ''),
         'clip-text': ('clip-path="url(#letters)"', ''),
-        'clip-faded': ('clip-path="url(#clip)" fill-opacity=".5"', ''),
-        'fade': ('fill-opacity=".5"', ''),
+        'clip-faded': ('clip-path="url(#clip)" fill-opacity=".5" opacity=".5"', ''),
+        'fade': ('fill-opacity=".5" stroke="#3366cc"', ''),
         'group': ('', 'opacity=".5"'),
         'isolate': ('', 'style="isolation:isolate"'),
     }
@@ -279,8 +299,9 @@ def opacity_limits():
         'stroke-dash': ('opacity=".5" stroke="#3366cc" stroke-dasharray="2 1"', 1, 1),
         'clip-fade': ('opacity=".5" clip-path="url(#cut)" fill-opacity=".5"', 1, 1),
         'clip-type': ('opacity=".5" clip-path="url(#type)"', 1, 1),
-        'fill-only': ('fill-opacity=".5"', 1, 1),
-        'object-fill': ('opacity=".5" fill-opacity=".5"', 1, 1),
+        'fill-stroke': ('fill-opacity=".5" stroke="#3366cc"', 1, 1),
+        'fill-fade': ('fill-opacity=".5"', 1, .4),
+        'fill-box': ('fill-opacity=".5" clip-path="url(#box)"', 1, 1),
         'object-fade': ('opacity=".5"', 1, .4),
         'uniform-stops': ('', .5, .5),
     }
@@ -291,6 +312,7 @@ def opacity_limits():
         'overlapping': ('cut', '', '', '<path d="M2 2h8v8H2Z"/>'),
         'box-relative': ('box', '', '', ''),
         'two-opacities': ('cut', '', 'opacity=".5"', ''),
+        'group-fill': ('cut', '', 'fill-opacity=".5"', ''),
         'blended': ('cut', 'style="mix-blend-mode:multiply"', '', ''),
         'group-type': ('type', '', '', ''),
     }
@@ -553,7 +575,7 @@ def main():
                         continue
                     here = ramp(stops, t)
                     want = 255 * (here.get('All', 0) if 'All' in inks else here.get(plate, 0))
-                    want *= options.get('opacity', 1)
+                    want *= coverage(options)
                     worst = max(worst, (abs(amount - want), (i, dy, amount, round(want))), key=lambda w: w[0])
                 expect(worst[0] <= near, label, 'plate', plate, 'off by', round(worst[0], 1), worst[1])
 
@@ -663,14 +685,14 @@ def main():
             alike(looks(back, 'reopened'), first, 'the .ai')
             last = home / 'last.pdf'
             printed = run('print-ai', args.inkscape, back, f'--export-filename={last}')
-            if 'opacity' in options:
+            if coverage(options) < 1:
                 expect(b'lost their plates' not in printed, 'reopened native gradient lost its plate')
             if options.get('outline'):
                 expect(profiled_outline(back, last, options['outline']), 'native RGB stroke lost its channels or profile')
             if want:
                 plates(ai, 'native-page')
                 plates(last, 'last')
-                if radial_pair or options.get('outline') or 'opacity' in options:
+                if radial_pair or options.get('outline') or coverage(options) < 1:
                     # Compare each reader with itself. Ghostscript and the editor
                     # can use different profiles for the same CMYK ink alternate.
                     proof = looks(pdf, 'proof-first', ghostscript=True)
