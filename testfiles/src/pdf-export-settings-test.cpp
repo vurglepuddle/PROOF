@@ -58,6 +58,7 @@ PdfExportSettings changed_settings()
     settings.trim_mark_weight = 0.4;
     settings.registration_marks = true;
     settings.colour_bar = true;
+    settings.page_information = true;
     settings.hyperlinks = false;
     settings.layers = false;
     settings.thumbnails = true;
@@ -77,6 +78,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_DOUBLE_EQ(actual.trim_mark_weight, expected.trim_mark_weight);
     EXPECT_EQ(actual.registration_marks, expected.registration_marks);
     EXPECT_EQ(actual.colour_bar, expected.colour_bar);
+    EXPECT_EQ(actual.page_information, expected.page_information);
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
     EXPECT_EQ(actual.layers, expected.layers);
     EXPECT_EQ(actual.thumbnails, expected.thumbnails);
@@ -201,7 +203,9 @@ protected:
 
     /// @arg thumbnails - Whether there is an option for them, which some builds don't have.
     /// @arg colour_bar - The same for the colour bar.
-    Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true)
+    /// @arg page_information - The same for the number and size printed above the page.
+    Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
+                              bool page_information = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -223,6 +227,7 @@ protected:
             "<param name='preserveLayers' gui-text='Layers' type='bool'>true</param>";
         if (thumbnails) xml += "<param name='embedThumbnails' gui-text='Thumbnails' type='bool'>false</param>";
         if (colour_bar) xml += "<param name='colourBars' gui-text='Colour bar' type='bool'>false</param>";
+        if (page_information) xml += "<param name='pageInformation' gui-text='Page information' type='bool'>false</param>";
         xml += "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -832,7 +837,7 @@ TEST_F(PdfExportSettingsTest, PresetListAppliesSavedPresetsToTheWriter)
     // The sizes are part of the preset although no marks are on.
     auto hidden = changed_settings();
     hidden.version = "PDF-1.7";
-    hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = false;
+    hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = hidden.page_information = false;
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Press A", hidden));
     ASSERT_TRUE(presets.stage("Press B", changed_settings()));
@@ -919,6 +924,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::trim_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::registration_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::colour_bar));
+    EXPECT_TRUE(modified(&PdfExportSettings::page_information));
     EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
     EXPECT_TRUE(modified(&PdfExportSettings::layers));
     EXPECT_TRUE(modified(&PdfExportSettings::thumbnails));
@@ -961,7 +967,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
-                      "colourBars", "blurToBitmap", "resolution"}) {
+                      "colourBars", "pageInformation", "blurToBitmap", "resolution"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -985,7 +991,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsKeepEveryOptionAndTheirNames)
     changed.trim_mark_offset = 12.75;
     // The sizes and the resolution do nothing here, but they are part of the preset.
     auto hidden = changed;
-    hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = false;
+    hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = hidden.page_information = false;
     std::vector<std::pair<Glib::ustring, PdfExportSettings>> const saved = {
         {"Größe A4 / 100% & <\"Beschnitt\">", changed}, {"印刷用 PDF", hidden}, {"%1 ../_x", PdfExportSettings{}}};
 
@@ -1120,7 +1126,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
     // What becomes of one value of each preset. Nothing means that it's missing.
     std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
         {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
-        {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"},
+        {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
         {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"}, {"trimMarkOffset", "6,5"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
@@ -1599,7 +1605,7 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
 
     // Every warning and both of the other marks, for the longest summary there is.
     auto opened = changed_settings();
-    opened.colour_bar = false;
+    opened.colour_bar = opened.page_information = false;
     for (bool settings : {true, false}) {
         for (bool save : {false, true}) {
             SCOPED_TRACE(std::string(settings ? "settings" : "save as") + (save ? ", accepted" : ", cancelled"));
@@ -1795,6 +1801,110 @@ TEST_F(PdfExportSettingsTest, ColourBarStaysWithItsExportRow)
     // Nothing is added to another writer's row or to one without options of its own.
     EXPECT_EQ(stored(old, "org.inkscape.output.ai.native"), old);
     EXPECT_TRUE(stored({}, id).empty());
+}
+
+TEST_F(PdfExportSettingsTest, PageInformationStaysWithItsPresetAndExportRow)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto out = output(), bare = output(true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(settings.page_information);
+    settings.page_information = true;
+    auto changed = settings;
+    changed.trim_mark_weight = 0.5;
+    EXPECT_FALSE(changed.is_modified(settings));
+    changed.trim_mark_offset = 7;
+    EXPECT_TRUE(changed.is_modified(settings));
+    settings.apply(*out);
+    EXPECT_TRUE(PdfExportSettings::load(*out).page_information);
+    EXPECT_NO_THROW(settings.apply(*bare));
+    EXPECT_FALSE(PdfExportSettings::load(*bare).page_information);
+
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    presets.commit();
+    auto const key = presets.list()[0].path + "/pageInformation";
+    prefs->remove(key);
+    auto const before = stored_values(PRESETS);
+    for (auto writer : {out, bare}) {
+        auto const saved = PdfPresets::load(*writer);
+        ASSERT_EQ(saved.list().size(), 2u);
+        EXPECT_FALSE(saved.list()[0].settings.page_information);
+        EXPECT_EQ(saved.list()[1].settings.page_information, writer == out);
+    }
+    EXPECT_EQ(stored_values(PRESETS), before);
+
+    Recipe current;
+    current.id = "org.inkscape.output.pdf.capypdf";
+    current.options = read_options(*out);
+    auto old = current;
+    ASSERT_EQ(old.options.erase("pageInformation"), 1u);
+    auto const rows = decode_rows(encode_rows({old, current}));
+    ASSERT_EQ(rows.size(), 2u);
+    apply_options(*out, rows[0].options);
+    EXPECT_FALSE(PdfExportSettings::load(*out).page_information);
+    apply_options(*out, rows[1].options);
+    expect_settings(PdfExportSettings::load(*out), settings);
+}
+
+TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto info = control<Gtk::CheckButton>(dialog, "PdfPageInformation");
+        auto bar = control<Gtk::CheckButton>(dialog, "PdfColourBar");
+        auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+        auto registration = control<Gtk::CheckButton>(dialog, "PdfRegistrationMarks");
+        auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+        auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && info && bar && marks && registration && offset && weight && mode && summary);
+        sections->select_row(*sections->get_row_at_index(2));
+        EXPECT_TRUE(info->get_mapped() && info->is_sensitive() && info->grab_focus());
+        EXPECT_TRUE(info->get_use_underline() && info->get_label().find("_") != Glib::ustring::npos);
+        EXPECT_FALSE(info->get_tooltip_text().empty());
+        EXPECT_FALSE(info->get_active() || offset->is_visible());
+        info->set_active(true);
+        EXPECT_FALSE(bar->get_active());
+        for (auto option : {marks, registration, bar}) option->set_active(true);
+        int minimum, natural;
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nullptr, nullptr);
+        EXPECT_LE(minimum, 665);
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_VERTICAL, 665, &minimum, &natural, nullptr, nullptr);
+        EXPECT_LE(minimum, 563);
+        for (auto option : {marks, registration, bar}) option->set_active(false);
+        EXPECT_TRUE(info->get_active() && offset->is_visible());
+        EXPECT_FALSE(weight->is_visible());
+        offset->set_value(7);
+        auto const line = Glib::ustring::compose(_("Page information with %1 pt offset"), 7);
+        EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(info->get_visible() || offset->is_visible());
+        EXPECT_TRUE(summary->get_text().find(line) == Glib::ustring::npos);
+        mode->set_active_id("embed");
+        EXPECT_TRUE(info->is_visible() && info->get_active() && offset->is_visible());
+        offset->set_text("9.5");
+    });
+    EXPECT_TRUE(accepted);
+    settings.page_information = true;
+    settings.trim_mark_offset = 9.5;
+    expect_settings(PdfExportSettings::load(*out), settings);
 }
 
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
@@ -1995,7 +2105,8 @@ TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
 {
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
-    for (auto name : {"trimMarks", "trimMarkOffset", "trimMarkWeight", "registrationMarks", "colourBars"}) {
+    for (auto name : {"trimMarks", "trimMarkOffset", "trimMarkWeight", "registrationMarks", "colourBars",
+                      "pageInformation"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -2004,6 +2115,7 @@ TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
     EXPECT_FALSE(out->get_param_bool("trimMarks"));
     EXPECT_FALSE(out->get_param_bool("registrationMarks"));
     EXPECT_FALSE(out->get_param_bool("colourBars"));
+    EXPECT_FALSE(out->get_param_bool("pageInformation"));
     EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 6);
     EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.25);
 }

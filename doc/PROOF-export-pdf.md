@@ -32,7 +32,7 @@ The command line never opens it.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers and page thumbnails. Compression, output
-  options and page information are pending. Security explains the absence
+  options are pending. Security explains the absence
   of passwords and permissions. Summary flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Turning this off stops the PDF at trim. General
@@ -119,7 +119,7 @@ in place. The checks in `pdf-thumbnails-smoke.py` compare the previews
 against rendered pages and verify links, page objects, content, file
 replacement and error handling for generated documents.
 
-## Trim and registration marks
+## Printer’s marks
 
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
 page, in line with the trim. Each mark is 18 pt long. **Offset** sets the distance from the trim
@@ -151,6 +151,16 @@ the bleed, offset and other marks. A very narrow sheet widens to fit it.
 The option starts off, including for presets and Export rows saved before
 the option was available. It can be selected independently of the other marks.
 
+**Page information** prints the sheet number and total, then the trim size
+in points. For example, `2/3  144.00 x 72.00 pt` identifies the second of
+three sheets. Exporting that sheet alone produces `1/1`. The label uses
+only these numbers, without the file name or the artboard name.
+
+The label prints on all plates in Registration. It uses vector strokes
+and needs no font. An 18 pt strip above the other marks keeps it clear of
+the artwork. The label shares Offset and can widen a narrow sheet. Page
+information is off by default, including on older rows and presets.
+
 Only pages of the document are marked. An export of a selection, a layer, the drawing or a custom area
 has no printer’s marks, and neither has a native Illustrator file or a PDF with a LaTeX overlay.
 For a drawing without named artboards, choose **Artboards** in Export to mark the root page.
@@ -167,6 +177,8 @@ four process plates and a named spot plate. It checks both options separately an
 It also checks that the same drawing saved as a native Illustrator file has no marks.
 `pdf-colour-bars-smoke.py` checks the eight patches on the separated plates,
 the alignment of the links, tiny pages and exports that omit the bar.
+`pdf-page-information-smoke.py` checks the label on each plate, page
+numbering after selection and the positions of artwork and other marks.
 
 ## Versions
 

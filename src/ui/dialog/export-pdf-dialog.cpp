@@ -68,6 +68,11 @@ bool PdfExportSettings::can_add_colour_bar(Extension::Output const &output)
     return has_flag(output, "colourBars");
 }
 
+bool PdfExportSettings::can_add_page_information(Extension::Output const &output)
+{
+    return has_flag(output, "pageInformation");
+}
+
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
 {
     PdfExportSettings settings;
@@ -91,6 +96,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
     settings.colour_bar = output.get_param_bool("colourBars", false);
+    settings.page_information = output.get_param_bool("pageInformation", false);
     settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
     settings.layers = output.get_param_bool("preserveLayers", true);
     settings.thumbnails = output.get_param_bool("embedThumbnails", false);
@@ -110,6 +116,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
     output.set_param_bool("registrationMarks", registration_marks);
     if (can_add_colour_bar(output)) output.set_param_bool("colourBars", colour_bar);
+    if (can_add_page_information(output)) output.set_param_bool("pageInformation", page_information);
     output.set_param_bool("preserveHyperlinks", hyperlinks);
     output.set_param_bool("preserveLayers", layers);
     if (can_embed_thumbnails(output)) output.set_param_bool("embedThumbnails", thumbnails);
@@ -127,8 +134,9 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
            page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks || layers != preset.layers ||
            (text != "LaTeX" && thumbnails != preset.thumbnails) ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
-           colour_bar != preset.colour_bar ||
-           ((trim_marks || registration_marks || colour_bar) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
+           colour_bar != preset.colour_bar || page_information != preset.page_information ||
+           ((trim_marks || registration_marks || colour_bar || page_information) &&
+            differ(trim_mark_offset, preset.trim_mark_offset)) ||
            (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
 }
 
@@ -225,6 +233,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     number("trimMarkWeight", settings.trim_mark_weight);
     flag("registrationMarks", settings.registration_marks);
     if (record.contains("colourBars")) flag("colourBars", settings.colour_bar);
+    if (record.contains("pageInformation")) flag("pageInformation", settings.page_information);
     flag("preserveHyperlinks", settings.hyperlinks);
     if (record.contains("preserveLayers")) flag("preserveLayers", settings.layers);
     if (record.contains("embedThumbnails")) flag("embedThumbnails", settings.thumbnails);
@@ -260,6 +269,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         }
         if (!PdfExportSettings::can_embed_thumbnails(output)) settings->thumbnails = false;
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
+        if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
     }
     return presets;
@@ -332,6 +342,7 @@ void PdfPresets::commit()
         prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
         prefs->setBool(key("registrationMarks"), settings.registration_marks);
         prefs->setBool(key("colourBars"), settings.colour_bar);
+        prefs->setBool(key("pageInformation"), settings.page_information);
         prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
         prefs->setBool(key("preserveLayers"), settings.layers);
         prefs->setBool(key("embedThumbnails"), settings.thumbnails);
@@ -512,6 +523,7 @@ public:
         , _accept(settings ? _("OK") : _("Save PDF"))
         , _can_embed_thumbnails(PdfExportSettings::can_embed_thumbnails(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
+        , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
     {
         set_name("ExportPdfDialog");
         _css = Gtk::CssProvider::create();
@@ -688,11 +700,29 @@ public:
         _colour_bar.set_use_underline();
         _colour_bar.set_tooltip_text(_("Adds eight patches below the page to check how cyan, magenta, yellow "
                                        "and black print at full and half strength."));
-        // Side by side, so the other options take no rows of their own.
-        auto kinds = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
-        kinds->append(_marks);
-        kinds->append(_registration);
-        kinds->append(_colour_bar);
+        _page_information.set_name("PdfPageInformation");
+        _page_information.set_label(_("Page _information"));
+        _page_information.set_use_underline();
+        _page_information.set_tooltip_text(_("Print the exported page number, page count and trim size in points "
+                                             "at the top of each sheet on all plates."));
+        auto kinds = Gtk::make_managed<Gtk::Grid>();
+        kinds->set_column_spacing(18);
+        kinds->set_row_spacing(6);
+        kinds->attach(_marks, 0, 0);
+        kinds->attach(_registration, 1, 0);
+        kinds->attach(_colour_bar, 0, 1);
+        kinds->attach(_page_information, 1, 1);
+        // Keep GTK's accessible mnemonic labels and allow long translations to wrap.
+        // CheckButton::get_child() only returns a custom child.
+        for (auto kind : {&_marks, &_registration, &_colour_bar, &_page_information}) {
+            for (auto child = kind->get_first_child(); child; child = child->get_next_sibling()) {
+                if (auto text = dynamic_cast<Gtk::Label *>(child)) {
+                    text->set_ellipsize(Pango::EllipsizeMode::NONE);
+                    text->set_wrap();
+                    text->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+                }
+            }
+        }
         marks.append(*kinds);
         auto add_size = [](Gtk::Box &row, Glib::ustring const &text, char const *name, Gtk::SpinButton &size) {
             auto title = label(text);
@@ -785,6 +815,7 @@ public:
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _colour_bar.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _page_information.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_offset.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_weight.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rasterize.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -846,6 +877,7 @@ private:
         _marks.set_active(settings.trim_marks);
         _registration.set_active(settings.registration_marks);
         _colour_bar.set_active(settings.colour_bar);
+        _page_information.set_active(settings.page_information);
         _mark_offset.set_value(settings.trim_mark_offset);
         _mark_weight.set_value(settings.trim_mark_weight);
         _rasterize.set_active(settings.rasterize);
@@ -977,13 +1009,16 @@ private:
         _settings.trim_mark_weight = _mark_weight.get_value();
         _settings.registration_marks = _registration.get_active();
         _settings.colour_bar = _colour_bar.get_active();
+        _settings.page_information = _page_information.get_active();
         bool const trim = !latex && _settings.trim_marks;
         bool const registration = !latex && _settings.registration_marks;
         bool const colour_bar = !latex && _settings.colour_bar;
+        bool const info = !latex && _settings.page_information;
         _marks.set_visible(!latex);
         _registration.set_visible(!latex);
         _colour_bar.set_visible(_can_add_colour_bar && !latex);
-        _mark_sizes.set_visible(trim || registration || colour_bar);
+        _page_information.set_visible(_can_add_page_information && !latex);
+        _mark_sizes.set_visible(trim || registration || colour_bar || info);
         _weight_size.set_visible(trim);
         Glib::ustring marks;
         if (latex) {
@@ -995,6 +1030,7 @@ private:
             }
             if (registration) marks += _("Registration targets sit at the middle of each side. ");
             if (colour_bar) marks += _("The bar shows each process ink at full and half strength below the page. ");
+            if (info) marks += _page_information.get_tooltip_text() + " ";
             marks += Glib::ustring::compose(_("Marks start at least %1 pt from trim and clear the bleed. "
                                               "Only pages can have marks."), _settings.trim_mark_offset);
         }
@@ -1027,7 +1063,10 @@ private:
         if (colour_bar) {
             text += "\n" + Glib::ustring::compose(_("CMYK colour bar with %1 pt offset"), _settings.trim_mark_offset);
         }
-        if (!trim && !registration && !colour_bar) text += "\n" + Glib::ustring(_("No printer’s marks"));
+        if (info) {
+            text += "\n" + Glib::ustring::compose(_("Page information with %1 pt offset"), _settings.trim_mark_offset);
+        }
+        if (!trim && !registration && !colour_bar && !info) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
         if (_can_embed_thumbnails) {
@@ -1049,6 +1088,7 @@ private:
     Glib::ustring const _accept; ///< What the button says that stores everything.
     bool const _can_embed_thumbnails;
     bool const _can_add_colour_bar;
+    bool const _can_add_page_information;
     int _base = 0; ///< The row of the preset that the settings come from.
     Glib::ustring _modified_text;
     bool _restoring = false;
@@ -1068,6 +1108,7 @@ private:
     Gtk::CheckButton _marks;
     Gtk::CheckButton _registration;
     Gtk::CheckButton _colour_bar;
+    Gtk::CheckButton _page_information;
     Gtk::Box _mark_sizes{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::Box _weight_size{Gtk::Orientation::HORIZONTAL, 6};
     PdfNumber _mark_offset;

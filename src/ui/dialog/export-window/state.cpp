@@ -208,13 +208,13 @@ std::vector<Recipe> decode_rows(std::string const &data)
             if (!(stream >> std::quoted(k) >> std::quoted(v))) return {};
             recipe.options.emplace(k, v);
         }
-        // A PDF row from before there was a choice about layers has them, as it did, and one from before
-        // thumbnails or the colour bar has none. Without this it would take the answer of the last PDF
-        // that was saved.
+        // Older PDF rows keep their original defaults for options added later. Otherwise the
+        // last PDF saved could turn on thumbnails, a colour bar or page information here.
         if (count && recipe.id == "org.inkscape.output.pdf.capypdf") {
             recipe.options.emplace("preserveLayers", "true");
             recipe.options.emplace("embedThumbnails", "false");
             recipe.options.emplace("colourBars", "false");
+            recipe.options.emplace("pageInformation", "false");
         }
         rows.push_back(recipe);
     }
