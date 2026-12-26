@@ -288,7 +288,10 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
     for (auto a : _anchors) {
         auto bbox = a->visualBounds(a->i2doc_affine() * page_tr, true, false, true);
         auto const href = a->href;
-        if (!bbox || !href || !*href || !page->itemOnPage(a)) continue;
+        if (!bbox || !href || !*href) continue;
+        // A printable link may lie wholly outside trim but inside the
+        // bleed. Keep the hidden Illustrator anchors on their old rule.
+        if (!active && !page->itemOnPage(a)) continue;
         if (active) {
             bbox.intersectWith(page_bleed(*page) * page_tr);
             if (!bbox || bbox->hasZeroArea(0)) continue;
@@ -321,7 +324,21 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
                 dest.set_page_fit(target_page->getPageIndex());
                 annot.set_destination(dest);
             } else if (auto item = cast<SPItem>(obj)) {
-                auto target_page = item->document->getPageManager().getPageFor(item, false);
+                auto const &pages = item->document->getPageManager();
+                auto target_page = pages.getPageFor(item, false);
+                // Prefer the page with the object inside trim when another
+                // page's bleed overlaps it. Otherwise try the visible bleed.
+                if (!target_page && active && _page_bleed) {
+                    if (auto const visible = item->visualBounds(item->i2doc_affine())) {
+                        for (auto candidate : pages.getPages()) {
+                            auto const part = *visible & page_bleed(*candidate);
+                            if (part && !part->hasZeroArea(0)) {
+                                target_page = candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (!target_page) {
                     missing();
                     continue;

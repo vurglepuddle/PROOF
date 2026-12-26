@@ -290,7 +290,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration', 'links', 'layers'],
+    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration', 'links', 'bleed-links', 'layers'],
                         help='run one group of checks. The layers are only checked when asked for here')
     args = parser.parse_args()
     root = args.output.resolve()
@@ -406,6 +406,43 @@ def main():
             assert rgb.getpixel((6, 8)) == (255, 255, 255), 'left edge of second artboard'
         assert (thin.read_bytes(), thin.stat().st_mtime_ns) == before
         print('PASS', label, 'has no marks and one warning', flush=True)
+
+    def check_bleed_links():
+        # The red link and blue target lie entirely between bleed and
+        # trim. The outer link lies in the strip reserved for marks.
+        drawing = root / 'bleed-links.svg'
+        drawing.write_text(DRAWING.replace('</svg>', """
+ <a id="bleed-link" href="https://example.invalid/edge">
+  <rect fill="red" x="-14" y="54" width="8" height="16"/>
+ </a>
+ <a id="outside" href="https://example.invalid/beyond">
+  <rect x="-28" y="54" width="8" height="16"/>
+ </a>
+ <a id="go" href="#bleed-target"><rect x="144" y="40" width="16" height="12"/></a>
+ <rect id="bleed-target" fill="blue" x="233" y="40" width="5" height="20"/>
+</svg>"""), encoding='utf-8')
+        before = drawing.read_bytes()
+        for label, keep in (('bleed-links', True), ('trim-links', False)):
+            target, log = export(label, drawing, {'usePageBleed': keep, 'preserveHyperlinks': True,
+                                                 'trimMarks': True, 'colourBars': True})
+            assert log.count(b'Missing hyperlink destination') == int(not keep), (label, log[-400:])
+            front, back = PdfReader(target).pages
+            links = [a.get_object() for a in front.get('/Annots', [])]
+            assert len(links) == (3 if keep else 1), (label, links)
+            assert not back.get('/Annots'), (label, back.get('/Annots'))
+            targets = [a['/Dest'] for a in links if '/Dest' in a]
+            assert all(d[0] == back.indirect_reference and d[1] == '/XYZ' for d in targets), targets
+            levels = sorted(round((float(back.trimbox.top) - float(d[3])) / .75, 3) for d in targets)
+            assert levels == ([8, 24] if keep else [8]), (label, levels)
+            if keep:
+                uri, = [a for a in links if '/A' in a]
+                assert uri['/A']['/URI'] == 'https://example.invalid/edge', uri
+                x, y = float(front.trimbox.left), float(front.trimbox.bottom)
+                check_box(label, [float(p) - shift for p, shift in zip(uri['/Rect'], (x, y, x, y))],
+                          (-14, 26, -6, 42))
+            assert b'example.invalid' not in log
+            print('PASS', label, 'anchors and destinations follow the exported page area', flush=True)
+        assert drawing.read_bytes() == before
 
     def check_links():
         drawing = root / 'anchors.svg'
@@ -530,6 +567,9 @@ def main():
 
     if args.only == 'layers':
         check_layers()
+        return
+    if args.only == 'bleed-links':
+        check_bleed_links()
         return
     if args.only == 'links':
         check_links()

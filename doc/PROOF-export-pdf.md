@@ -77,6 +77,11 @@ This option applies to the PDF writer, including the PDF for a LaTeX
 overlay. It does not change the hidden annotations in an Illustrator copy.
 `pdf-page-bleed-smoke.py --only links` checks the targets and areas on two
 pages. It also compares the rendered sheets with and without hyperlinks.
+A link or its destination can lie wholly in an exported bleed. If more
+than one page contains the destination, a page containing it inside trim
+takes precedence. Choosing trim alone leaves off those edges and warns
+about any visible links to omitted destinations. Use `--only bleed-links`
+to check this with printer’s marks and a colour bar.
 
 ## Layers
 
