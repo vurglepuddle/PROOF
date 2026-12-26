@@ -366,8 +366,10 @@ starting at or beyond the end are refused. Only closed paths can wrap.
 Each bracket is stored as a segment number and a position on that cubic
 with nine decimal places. This keeps the placement of type on a long
 reversed line and preserves narrow editable intervals, even when all
-their letters are currently clipped. If the brackets would coincide
-at that precision the writer refuses the story. The controls
+their letters are currently clipped. The writer measures the saved
+cubics and bracket positions with the same rules as the reader. It
+refuses a span that would collapse or reopen shorter than one millionth
+of a point. The controls
 `AiNativeImportTest.PathBrackets*` check reopening and editing.
 
 With character scale, the supported path is a single straight horizontal

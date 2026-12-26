@@ -10163,6 +10163,21 @@ TEST_F(AiNativeImportTest, PathBracketsRefuseCollapsedRecord)
     EXPECT_NE(out.refused.front().find("brackets"), std::string::npos) << out.refused.front();
 }
 
+TEST_F(AiNativeImportTest, PathBracketsCheckDistanceAfterRounding)
+{
+    // The two cubic times are distinct at nine decimals. Their final
+    // distance of 0.00000075 pt falls below the editable minimum.
+    auto doc = svg_document("<defs><path id='p' d='M510 80 H10'/></defs>"
+                            "<text id='t' font-family='Arial' font-size='12'><textPath href='#p' startOffset='250' "
+                            "proof:path-start='250' proof:path-end='250.00000105'>HO</textPath></text>",
+                            "width='600pt' height='160pt' viewBox='0 0 600 160'");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const out = AN::write_records(doc.get());
+    ASSERT_FALSE(out.refused.empty());
+    EXPECT_NE(out.refused.front().find("brackets"), std::string::npos) << out.refused.front();
+}
+
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)
 {
     auto const font = available_text_font();

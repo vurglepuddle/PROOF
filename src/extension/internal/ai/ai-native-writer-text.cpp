@@ -1366,10 +1366,6 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // Only the supported spacing mode is an instruction. Source caches remain
         // provenance in SVG; Illustrator recomputes its font-dependent values itself.
         std::string const options = on_path->getAttribute("proof:path-spacing") ? " /11 << /6 false >>" : "";
-        std::string points;
-        for (auto const &c : segments) {
-            for (unsigned k = 0; k < 4; ++k) points += " " + real(c[k].x() * horizontal) + " " + real(c[k].y() * s);
-        }
         // SVG path coordinates and bracket distances round independently. On an
         // open path the layout clips a tolerated overrun at the last endpoint.
         double const end = path->closed() ? to : std::min(to, path_length);
@@ -1379,7 +1375,28 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // move letters on a long segment or collapse a short editable span.
         auto const start_time = std::format("{:.9f}", bracket(segments, from));
         auto const end_time = std::format("{:.9f}", last);
-        if (start_time == end_time || (end - from) * horizontal < 1e-6) {
+        // Even distinct times can round to less than the reader's
+        // minimum distance. Measure the actual serialized cubics and
+        // times, including the reader's rule for a closed frame.
+        std::string points;
+        auto coordinate = [&](double value) {
+            auto const token = real(value);
+            points += " " + token;
+            return g_ascii_strtod(token.c_str(), nullptr);
+        };
+        for (auto &c : segments) {
+            std::array<Geom::Point, 4> p;
+            for (unsigned k = 0; k < 4; ++k) {
+                p[k] = {coordinate(c[k].x() * horizontal), coordinate(c[k].y() * s)};
+            }
+            c = Geom::CubicBezier(p[0], p[1], p[2], p[3]);
+        }
+        PathText check;
+        bool const closed = !segments.empty() &&
+                            Geom::distance(segments.front()[0], segments.back()[3]) < 1e-6;
+        if ((end - from) * horizontal < 1e-6 ||
+            check.set_brackets(segments, closed, {g_ascii_strtod(start_time.c_str(), nullptr),
+                                                  g_ascii_strtod(end_time.c_str(), nullptr)})) {
             why.insert("type on a path with brackets that can't be written");
             return finish();
         }

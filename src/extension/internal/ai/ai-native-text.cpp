@@ -38,6 +38,44 @@ bool horizontal_baseline(Geom::Path const &path)
     return segment.isLineSegment();
 }
 
+char const *PathText::set_brackets(std::vector<Geom::CubicBezier> const &segments, bool closed,
+                                   std::array<double, 2> bounds)
+{
+    if (segments.empty() || !std::isfinite(bounds[0]) || !std::isfinite(bounds[1])) {
+        return "invalid or wrapped path type interval";
+    }
+    double const n = segments.size();
+    auto length_to = [&](double at) {
+        double d = 0;
+        auto const whole = std::min<std::size_t>(std::size_t(std::floor(at)), segments.size());
+        for (std::size_t i = 0; i < whole; ++i) d += segments[i].length(0.001);
+        if (whole < segments.size() && at > whole) {
+            d += std::unique_ptr<Geom::Curve>(segments[whole].portion(0, at - whole))->length(0.001);
+        }
+        return d;
+    };
+    if (closed && bounds[0] != bounds[1] &&
+        std::abs(bounds[1] - bounds[0]) <= n + 1e-6 && std::abs(bounds[0]) <= 2 * n && std::abs(bounds[1]) <= 2 * n) {
+        bool const whole_turn = std::abs(std::abs(bounds[1] - bounds[0]) - n) < 1e-8;
+        // Round a closed path both brackets are places on the loop: the end can be written past
+        // the last segment (the start plus the run) or before the start (VectorCraft
+        // `1abc5d40`). The type runs on from the start, round past the path's own start when
+        // the end comes before it, a whole turn when they meet.
+        for (auto &b : bounds) b -= std::floor(b / n) * n;
+        start = length_to(bounds[0]);
+        end = length_to(bounds[1]);
+        if (whole_turn) end = start + length_to(n);
+        else if (end <= start) end += length_to(n);
+    } else {
+        if (bounds[0] < 0 || bounds[1] <= bounds[0] || bounds[1] > n) return "invalid or wrapped path type interval";
+        start = length_to(bounds[0]);
+        end = length_to(bounds[1]);
+    }
+    if (!std::isfinite(start) || !std::isfinite(end) || end - start < 1e-6 || end > 1e9)
+        return "invalid path type length";
+    return nullptr;
+}
+
 namespace {
 // A document of some hundred pages has several hundred stories and a few hundred thousand
 // values in each of its two text documents.
@@ -892,35 +930,9 @@ PointText story(Value const &s, Value const &frames, Value const &defaults,
             for (int k = 0; k < 4; ++k) p[k] = {points[i + 2 * k].num(), points[i + 2 * k + 1].num()};
             segments.emplace_back(p[0], p[1], p[2], p[3]);
         }
-        double const n = segments.size();
-        auto length_to = [&](double at) {
-            double d = 0;
-            auto const whole = std::min<std::size_t>(std::size_t(std::floor(at)), segments.size());
-            for (std::size_t i = 0; i < whole; ++i) d += segments[i].length(0.001);
-            if (whole < segments.size() && at > whole) {
-                d += std::unique_ptr<Geom::Curve>(segments[whole].portion(0, at - whole))->length(0.001);
-            }
-            return d;
-        };
-        if (geometry.closed() && std::isfinite(bounds[0]) && std::isfinite(bounds[1]) && bounds[0] != bounds[1] &&
-            std::abs(bounds[1] - bounds[0]) <= n + 1e-6 && std::abs(bounds[0]) <= 2 * n && std::abs(bounds[1]) <= 2 * n) {
-            bool const whole_turn = std::abs(std::abs(bounds[1] - bounds[0]) - n) < 1e-8;
-            // Round a closed path both brackets are places on the loop: the end can be written past
-            // the last segment (the start plus the run) or before the start (VectorCraft
-            // `1abc5d40`). The type runs on from the start, round past the path's own start when
-            // the end comes before it, a whole turn when they meet.
-            for (auto &b : bounds) b -= std::floor(b / n) * n;
-            path.start = length_to(bounds[0]);
-            path.end = length_to(bounds[1]);
-            if (whole_turn) path.end = path.start + length_to(n);
-            else if (path.end <= path.start) path.end += length_to(n);
-        } else {
-            if (bounds[0] < 0 || bounds[1] <= bounds[0] || bounds[1] > n) throw Bad("invalid or wrapped path type interval");
-            path.start = length_to(bounds[0]);
-            path.end = length_to(bounds[1]);
+        if (auto const error = path.set_brackets(segments, geometry.closed(), {bounds[0], bounds[1]})) {
+            throw Bad(error);
         }
-        if (!std::isfinite(path.start) || !std::isfinite(path.end) || path.end - path.start < 1e-6 || path.end > 1e9)
-            throw Bad("invalid path type length");
         out.path = std::move(path);
     }
     // A frame nothing was typed in has no layout: there is nothing of it to draw.

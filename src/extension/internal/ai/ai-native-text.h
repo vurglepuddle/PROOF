@@ -121,6 +121,12 @@ struct PathText
     /// Active portion, as distances along that path. Round a closed path the end can be past
     /// the path's length: the type runs on round past the path's start.
     double start = 0, end = 0;
+
+    /// Interpret the actual cubic times in a native frame. On failure
+    /// return the reason instead of accepting an unreadable interval.
+    char const *set_brackets(std::vector<Geom::CubicBezier> const &segments, bool closed,
+                             std::array<double, 2> bounds);
+
     /// Validated source /11 options, a dictionary body. Retained as proof:ai-path-options
     /// in SVG as provenance. The supported automatic mode is decoded separately; cached
     /// font-dependent numbers are never reused to lay out edited text.
