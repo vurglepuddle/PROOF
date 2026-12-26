@@ -106,6 +106,124 @@ TEST_F(PreflightPicture, FittedRectanglesAndViewBox)
     EXPECT_NEAR(placed.resolution->ppi_max, 32, 1e-10);
 }
 
+TEST_F(PreflightPicture, EmptyMarginsDoNotPrintOnAnotherPage)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <defs>
+          <view id="front" viewBox="0 0 100 100"/>
+          <view id="back" viewBox="0 120 100 100"/>
+        </defs>
+        <image id="photo" x="10" y="50" width="80" height="200"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const photo = cast<SPImage>(doc->getObjectById("photo"));
+    ASSERT_TRUE(photo);
+    photo->getRepr()->setAttribute("href", uri);
+    for (auto aspect : {"xMidYMid meet", "xMidYMid slice", "none"}) {
+        SCOPED_TRACE(aspect);
+        photo->getRepr()->setAttribute("preserveAspectRatio", aspect);
+        doc->ensureUpToDate();
+        auto const report = inspect(*doc);
+        ASSERT_EQ(report.pages.size(), 2u);
+        EXPECT_EQ(report.pictures, 1u);
+        // The viewport spans both pages. With meet, all 4 x 2 pixels
+        // fit at y = 130..170 on the second page, wholly inside trim.
+        bool const meet = std::string_view(aspect).ends_with("meet");
+        bool const slice = std::string_view(aspect).ends_with("slice");
+        std::vector<unsigned> rgb, low, bleed;
+        for (auto const &row : report.findings) {
+            if (row.rule == Rule::RgbImage) rgb.push_back(row.page);
+            if (row.rule == Rule::BleedQuestion) bleed.push_back(row.page);
+            if (row.rule == Rule::LowResolution) {
+                low.push_back(row.page);
+                ASSERT_TRUE(row.value);
+                // Neither the crop nor the page edge changes the sample spacing.
+                EXPECT_NEAR(row.value->low, meet ? 4.8 : .96, 1e-10);
+                EXPECT_NEAR(row.value->high, slice ? .96 : 4.8, 1e-10);
+            }
+        }
+        auto const both = std::vector<unsigned>{1, 2};
+        EXPECT_EQ(rgb, meet ? std::vector<unsigned>{2} : both);
+        EXPECT_EQ(low, rgb);
+        EXPECT_EQ(bleed, meet ? std::vector<unsigned>{} : both);
+    }
+}
+
+TEST_F(PreflightPicture, RotatedClonesAndClipsUseFittedPictureBounds)
+{
+    doc = SPDocument::createNewDocFromMem(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='100' height='100'>"
+        "<defs><image id='photo' x='10' y='50' width='80' height='200' preserveAspectRatio='xMidYMid meet' "
+        "xlink:href='" + uri + "'/><clipPath id='left'><rect width='20' height='100'/></clipPath></defs>"
+        "<use id='outside' xlink:href='#photo' transform='matrix(0 1 -1 0 100 0)'/>"
+        "<use id='inside' xlink:href='#photo' transform='matrix(0 1 -1 0 200 0)'/>"
+        "<g clip-path='url(#left)'><use id='margin' xlink:href='#photo' transform='matrix(0 1 -1 0 200 0)'/></g>"
+        "</svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    // The first picture lies at x = -70..-30. The others reach x = 30..70,
+    // beyond the clip on the last instance.
+    Policy policy;
+    policy.output_scale = 2;
+    auto const report = inspect(*doc, policy);
+    EXPECT_EQ(report.pictures, 1u);
+    EXPECT_EQ(report.placements, 1u);
+    unsigned low = 0;
+    for (auto const &row : report.findings) {
+        EXPECT_NE(row.rule, Rule::BleedQuestion);
+        if (row.rule != Rule::LowResolution) continue;
+        ++low;
+        EXPECT_EQ(row.object, "inside");
+        EXPECT_EQ(row.source, "photo");
+        ASSERT_TRUE(row.value);
+        EXPECT_NEAR(row.value->low, 2.4, 1e-10);
+    }
+    EXPECT_EQ(low, 1u);
+}
+
+TEST_F(PreflightPicture, UncertainPicturesKeepIssuesInEmptyMargins)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <defs><mask id="mask"><rect width="100" height="250" fill="white"/></mask></defs>
+        <image id="photo" x="10" y="50" width="80" height="200" preserveAspectRatio="xMidYMid meet"/>
+        <g mask="url(#mask)">
+          <image id="masked" x="10" y="50" width="80" height="200" preserveAspectRatio="xMidYMid meet"/>
+        </g>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const image = doc->getObjectById("photo");
+    auto const masked = doc->getObjectById("masked");
+    ASSERT_TRUE(image && masked);
+    auto const photo = image->getRepr();
+    auto const gray = samples_tiff(4, 2, "12345678", 1);
+    ASSERT_TRUE(gray);
+    photo->setAttribute("href", uri);
+    masked->getRepr()->setAttribute("href", uri);
+    RetainedSamples::keep(*photo, *gray, png);
+    photo->setAttribute("proof:samples-for", "stale");
+    doc->ensureUpToDate();
+    auto const report = inspect(*doc);
+    EXPECT_EQ(report.pictures, 2u);
+    EXPECT_TRUE(std::any_of(report.findings.begin(), report.findings.end(), [](auto const &row) {
+        return row.rule == Rule::StaleSamples && row.object == "photo";
+    }));
+    EXPECT_TRUE(std::any_of(report.findings.begin(), report.findings.end(), [](auto const &row) {
+        return row.rule == Rule::Effects && row.object == "masked";
+    }));
+
+    // The plain picture starts 30 px below trim. A 30 pt bottom bleed
+    // includes its first 10 px, while trim alone sees only the masked group.
+    RetainedSamples::drop(*photo);
+    doc->ensureUpToDate();
+    EXPECT_EQ(inspect(*doc).pictures, 1u);
+    Policy policy;
+    policy.include_page_bleed = false;
+    policy.custom_bleed_pt[2] = 30;
+    EXPECT_EQ(inspect(*doc, policy).pictures, 2u);
+}
+
 TEST_F(PreflightPicture, WorstDirectionAndSingular)
 {
     auto const image = load(uri);

@@ -70,6 +70,22 @@ bool intersects(Geom::Rect const &a, Geom::Rect const &b)
            b.left() < a.right() && b.top() < a.bottom();
 }
 
+// SPImage's visual bounds include empty margins. The PDF paints only the
+// fitted raster inside its viewport. Clip in local space before transforming
+// the rectangle, leaving the original pixel spacing for the resolution check.
+Geom::OptRect fitted_picture(SPImage const &image, PictureInspection const &info, Geom::Affine const &matrix)
+{
+    if (!info.resolution || !info.issues.empty() || info.model == PictureModel::Unknown) return {};
+    auto const viewport = image.geometricBounds();
+    auto fitted = image.get_paintbox(info.resolution->width, info.resolution->height, viewport);
+    if (!viewport || !fitted || !finite(*fitted) || fitted->contains(*viewport)) return {};
+    fitted.intersectWith(viewport);
+    if (!fitted) return {};
+    auto const extent = *fitted * matrix;
+    if (!finite(extent) || extent.hasZeroArea(0)) return {};
+    return extent;
+}
+
 struct Location {
     SPItem const *instance = nullptr;
     SPStyle const *context = nullptr;
@@ -201,11 +217,10 @@ struct Capture {
             }
         }
 
-        void picture(SPImage const &image, Geom::Affine const &matrix)
+        void picture(PictureInspection const &info)
         {
             auto &report = capture.result;
             ++report.pictures;
-            auto const info = inspect_picture(image, matrix, report.policy.output_scale);
             painted = true;
             for (auto issue : info.issues) {
                 switch (issue) {
@@ -432,7 +447,20 @@ struct Capture {
 
         Leaf target{*this, item, where, {}, false, {}};
         if (auto image = cast<SPImage>(&item)) {
-            target.picture(*image, matrix);
+            // Check links only after rejecting off-page viewports. Effects
+            // can paint beyond the fitted picture, so keep their full bounds.
+            auto const info = inspect_picture(*image, matrix, result.policy.output_scale);
+            if (bounds && !where.effects) {
+                if (auto const fitted = fitted_picture(*image, info, matrix)) {
+                    bounds.intersectWith(fitted);
+                    if (!bounds || bounds->hasZeroArea(0)) return;
+                    if (page_tests + pages.size() > max_page_tests) return stop();
+                    page_tests += pages.size();
+                    std::erase_if(pages, [&](unsigned page) { return !intersects(*bounds, sheets[page - 1].media); });
+                    if (pages.empty()) return;
+                }
+            }
+            target.picture(info);
         } else if (is<SPText>(&item) || is<SPFlowtext>(&item)) {
             target.text(matrix);
         } else if (auto shape = cast<SPShape>(&item)) {

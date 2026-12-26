@@ -53,6 +53,11 @@ joins, narrow filled shapes and registration have separate concerns.
   never merges them here. These are warnings in the source check.
   An invalid or incomplete definition is listed as unchecked. A
   recoloured stop no longer claiming its old ink is excluded.
+- For a known raster picture, check the fitted pixels when deciding
+  which pages the picture reaches. Empty margins inside the frame do
+  not put a warning on a neighboring page. Cropping changes the visible
+  area while the original pixel spacing still determines resolution.
+  Effects, unknown contents and stale samples keep the wider bounds.
 - **Bleed** starts with the saved PDF choice. **Include document
   bleed in this check** uses the amounts set with the Page tool.
   Clear it to compare with trim-only output. When custom PDF bleed is
