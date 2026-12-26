@@ -11,25 +11,27 @@ set(CAPYPDF_PROOF_DIR "${CMAKE_CURRENT_BINARY_DIR}/capypdf-proof")
 file(MAKE_DIRECTORY "${CAPYPDF_PROOF_DIR}")
 
 # Replace one exact, unique passage of a CapyPDF source in its PROOF copy.
-# Several calls for the same file apply in turn.
+# Several calls for the same file apply in turn. Keep intermediate
+# versions in memory so a reconfigure never writes a partial version
+# over an identical finished header and causes a needless rebuild.
 function(proof_capypdf_overlay name needle replacement)
     get_property(overlaid GLOBAL PROPERTY PROOF_CAPYPDF_OVERLAID)
     if(name IN_LIST overlaid)
-        set(source "${CAPYPDF_PROOF_DIR}/${name}")
+        get_property(text GLOBAL PROPERTY "PROOF_CAPYPDF_TEXT_${name}")
     else()
         set(source "${CMAKE_CURRENT_LIST_DIR}/capypdf/src/${name}")
         set_property(GLOBAL APPEND PROPERTY PROOF_CAPYPDF_OVERLAID "${name}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+        file(READ "${source}" text)
+        string(REPLACE "\r\n" "\n" text "${text}")
     endif()
-    file(READ "${source}" text)
-    string(REPLACE "\r\n" "\n" text "${text}")
     string(FIND "${text}" "${needle}" first)
     string(FIND "${text}" "${needle}" last REVERSE)
     if(first EQUAL -1 OR NOT first EQUAL last)
         message(FATAL_ERROR "Review PROOF's CapyPDF overlay: ${name} changed")
     endif()
     string(REPLACE "${needle}" "${replacement}" text "${text}")
-    file(CONFIGURE OUTPUT "${CAPYPDF_PROOF_DIR}/${name}" CONTENT "${text}" @ONLY)
+    set_property(GLOBAL PROPERTY "PROOF_CAPYPDF_TEXT_${name}" "${text}")
 endfunction()
 
 # The format 6 map carries one big-endian glyph id per subset entry.
@@ -903,3 +905,15 @@ proof_capypdf_overlay(document.cpp
 }
 
 void PdfDocument::create_output_intent() {]==])
+
+# file(CONFIGURE) preserves the timestamp if the final content is unchanged.
+function(proof_write_capypdf_overlays)
+    get_property(overlaid GLOBAL PROPERTY PROOF_CAPYPDF_OVERLAID)
+    foreach(name IN LISTS overlaid)
+        get_property(text GLOBAL PROPERTY "PROOF_CAPYPDF_TEXT_${name}")
+        file(CONFIGURE OUTPUT "${CAPYPDF_PROOF_DIR}/${name}" CONTENT "${text}" @ONLY)
+        set_property(GLOBAL PROPERTY "PROOF_CAPYPDF_TEXT_${name}")
+    endforeach()
+    set_property(GLOBAL PROPERTY PROOF_CAPYPDF_OVERLAID)
+endfunction()
+proof_write_capypdf_overlays()
