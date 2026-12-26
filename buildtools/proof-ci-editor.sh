@@ -231,10 +231,25 @@ case "$scope" in
             PdfExportSettingsTest.PresetIsModifiedByEachOptionUntilItIsPutBack \
             PdfExportSettingsTest.PresetCountsMarkSizesOnlyWithTheirMarks \
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
+            PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
+            PdfExportSettingsTest.SavedPresetNamesAreChecked \
+            PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
+            PdfExportSettingsTest.SavedPresetsAreStoredOnlyOnCommit \
+            PdfExportSettingsTest.SavedPresetsThatCannotBeReadAreKept \
+            PdfExportSettingsTest.SavedPresetsFitTheWriterAndKeepTheirVersion \
+            PdfExportSettingsTest.SavedPresetsFromBeforeTheLayersOptionKeepLayers \
+            PdfExportSettingsTest.LayersArePreservedByDefaultAndStagedUntilAccepted \
+            PdfExportSettingsTest.FreshWriterPreservesLayersAndKeepsASavedChoice \
+            PdfExportSettingsTest.ExportRowsKeepTheirLayersChoice \
             PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
             PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
+            ExportWindow.CloneSelectionOnlyOrBoth \
+            ExportWindow.CloneSelectionChain \
+            ExportWindow.CloneSelectionSharedTransformedSource \
+            ExportWindow.CloneSelectionChildAndWholeGroupUse \
+            ExportWindow.CloneSelectionPdf \
             ExportWindow.SelectedPdfPageBleed \
             ExportWindow.TrimMarksOnlyOnArtboards
         run_suite test_preflight-bleed \
@@ -287,6 +302,7 @@ case "$scope" in
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
         run_pdf_check page-bleed 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \

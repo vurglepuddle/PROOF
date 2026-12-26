@@ -12,7 +12,7 @@ them. Only committed code in the public PROOF repository is tested.
 | `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, three shared clip checks, four marker checks, one nested viewport and four checks for colours when unlinking. |
 | `ci/proof-pictures` | Four unit checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. Fifteen synthetic groups check 16-bit device and calibrated grey, plain and ICCBased CMYK, individual process plates, spot ink, nearest sampling without a working press, colour keys, matched and separate soft masks including profiled CMYK and masked spot plates, RGB TIFFs, PNG depth and reduced samples. |
 | `ci/proof-plates` | Thirteen mixed RGB and spot gradient cases cover outlines, linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. Ghostscript also checks clipped gradients before and after reopening, nested clips, Forms and masks, plus trim and registration marks on five plates. A [pinned PDF reader](https://pypi.org/project/pypdf/7.4.2/#files) checks profile bytes and colour values. |
-| `ci/proof-preflight` | Thirty-five source checks, eighteen PDF preset, option and page selection checks, seven command-line groups including the ink inventory, and sixteen checks of bleed, printer’s marks, page geometry and hyperlinks. The window and physical input stay out of this job. |
+| `ci/proof-preflight` | Thirty-five source checks, thirty-three PDF preset, option, clone and page selection checks, seven command-line groups including the ink inventory, and nineteen checks of bleed, printer’s marks, page geometry, layers and hyperlinks. The window and physical input stay out of this job. |
 
 ## Starting a check
 
