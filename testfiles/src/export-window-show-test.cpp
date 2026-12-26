@@ -4,6 +4,10 @@
 #include <cmath>
 #include <gtest/gtest.h>
 #include "colors/spaces/enum.h"
+#include "display/retained-samples.h"
+#include "document-undo.h"
+#include "gradient-chemistry.h"
+#include "ui/dialog/color-item.h"
 #include "ui/dialog/export-window/window.h"
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
@@ -16,6 +20,8 @@
 #include "extension/init.h"
 #include "extension/output.h"
 #include "inkscape.h"
+#include "ui/util.h"
+#include "xml/repr.h"
 #include "ui/widget/gradient-editor.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/ink-inspector.h"
@@ -328,6 +334,140 @@ static GdkTexture *paint_picture(GtkWidget *root)
 // Drive the real selection and notebook without sending any input.
 class PaintTabPictures {
 public:
+    static void swatches(SPDesktop &desktop, SPGradient *swatch)
+    {
+        auto doc = desktop.getDocument();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        ASSERT_TRUE(item);
+        auto original = getGradient(item, FOR_STROKE);
+        ASSERT_TRUE(original);
+        ASSERT_EQ(original, getGradient(item, FOR_FILL));
+
+        Gtk::Window window;
+        FillAndStroke panel;
+        panel.setDesktop(&desktop);
+        window.set_child(panel);
+        auto close = scope_exit([&] { window.unset_child(); window.close(); });
+        window.set_default_size(390, 650);
+        window.present();
+        panel._notebook.set_current_page(1);
+        desktop.getSelection()->set(item);
+        wait_for_paint();
+
+        // The automatic first stop isn't a swatch target. Pick the middle
+        // handle through the real GTK gesture without moving the mouse.
+        auto stops = dynamic_cast<Widget::GradientWithStops *>(
+            UI::find_widget_by_name(*panel._stroke_switch, "GradientEdit", true));
+        ASSERT_TRUE(stops && stops->get_mapped());
+        ASSERT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        auto pick = [&](bool space = false) {
+            auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(stops->gobj()));
+            auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+            for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+                auto controller = g_list_model_get_item(controllers, i);
+                auto unref = scope_exit([&] { g_object_unref(controller); });
+                if (space) {
+                    if (!GTK_IS_EVENT_CONTROLLER_KEY(controller)) continue;
+                    gboolean handled = FALSE;
+                    g_signal_emit_by_name(controller, "key-pressed", GDK_KEY_space, 0u, 0u, &handled);
+                    if (handled) break;
+                    continue;
+                }
+                if (!GTK_IS_GESTURE_CLICK(controller)) continue;
+                double x = stops->get_width() / 2.;
+                double y = stops->get_height() - 2.;
+                g_signal_emit_by_name(controller, "pressed", 1, x, y);
+                g_signal_emit_by_name(controller, "released", 1, x, y);
+                break;
+            }
+            wait_for_paint();
+        };
+        pick();
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        Colors::Color copper(Colors::Space::Type::CMYK, {0, .5, 1, 0});
+        copper.setName("Copper");
+        ColorItem library(copper, &panel, true, .375);
+        ColorItem existing(swatch, &panel);
+        copper.setName("Copper & <Foil>");
+        ColorItem hover(copper, &panel, true);
+        auto check_tip = [&](char const *action) {
+            hover.on_motion_enter();
+            EXPECT_EQ(hover.get_tooltip_text().raw(), std::string("Copper & <Foil>\n") + action);
+            hover.on_motion_leave();
+            EXPECT_EQ(hover.get_tooltip_text().raw().find(action), std::string::npos);
+        };
+        check_tip("Assign ink to the selected stroke gradient stop");
+        library.on_click(false);
+        wait_for_paint();
+        auto check = [&](char const *name, double tint) {
+            auto edited = getGradient(item, FOR_STROKE);
+            ASSERT_TRUE(edited);
+            EXPECT_NE(edited, original);
+            EXPECT_EQ(getGradient(item, FOR_FILL), original);
+            auto middle = sp_get_nth_stop(edited->getVector(), 1);
+            ASSERT_TRUE(middle);
+            auto ink = Widget::stop_ink(middle);
+            ASSERT_TRUE(ink);
+            EXPECT_EQ(ink->name, name);
+            EXPECT_DOUBLE_EQ(ink->tint, tint);
+            EXPECT_NEAR(middle->getColor().getOpacity(), .25, 1e-5);
+            EXPECT_FALSE(Widget::stop_ink(sp_get_nth_stop(original, 1)));
+        };
+        check("Copper", .375);
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        existing.on_click(false);
+        wait_for_paint();
+        check("Lake", .5);
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        check("Copper", .375);
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        EXPECT_EQ(getGradient(item, FOR_STROKE), original);
+
+        // A newly selected item can share the exact same stop and gradient.
+        // It must never inherit the editor's previous swatch target.
+        desktop.getSelection()->set(item);
+        wait_for_paint();
+        pick();
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        panel._notebook.set_current_page(0);
+        wait_for_paint();
+        panel._notebook.set_current_page(1);
+        wait_for_paint();
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        check_tip("Set fill to this spot ink");
+        // Restoring keyboard focus alone is passive. Emit Space directly
+        // on the widget's key controller, without sending desktop input.
+        ASSERT_TRUE(stops->grab_focus());
+        ASSERT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        pick(true);
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        desktop.setTool("/tools/select");
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        pick();
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        desktop.getSelection()->set(doc->getObjectById("other"));
+        wait_for_paint();
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        auto image = cast<SPImage>(doc->getObjectById("photo"));
+        ASSERT_TRUE(image);
+        desktop.getSelection()->set(image);
+        wait_for_paint();
+        ASSERT_FALSE(Widget::picture_ink(image));
+        check_tip("Assign ink to an embedded grey picture");
+        existing.on_click(false);
+        wait_for_paint();
+        auto ink = Widget::picture_ink(image);
+        ASSERT_TRUE(ink);
+        EXPECT_EQ(ink->name, "Lake");
+        EXPECT_DOUBLE_EQ(ink->tint, .5);
+        EXPECT_FALSE(Widget::stop_ink(sp_get_nth_stop(original, 1)));
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        EXPECT_FALSE(Widget::picture_ink(image));
+    }
+
     void capture(std::string const &folder, bool dark, SPDesktop &desktop)
     {
         set_picture_theme(dark);
@@ -400,6 +540,49 @@ public:
         window.close();
     }
 };
+
+TEST(PaintTabPictures, SpotSwatchTargets)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><radialGradient id="ramp">
+          <stop offset=".15" stop-color="red"/>
+          <stop offset=".5" stop-color="green" stop-opacity=".25"/>
+          <stop offset=".85" stop-color="blue"/>
+        </radialGradient></defs>
+        <rect id="item" width="40" height="30" fill="url(#ramp)" stroke="url(#ramp)"/>
+        <rect id="other" x="50" width="30" height="20" stroke="url(#ramp)"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const lake{"Lake", Colors::Color(Colors::Space::Type::CMYK, {1, .2, 0, 0}), .5};
+    auto id = SpotInk::ensure(doc.get(), lake);
+    auto swatch = cast<SPGradient>(doc->getObjectById(id));
+    ASSERT_TRUE(swatch);
+    auto tiff = samples_tiff(2, 1, std::string_view("\0\xff", 2), 1);
+    ASSERT_TRUE(tiff);
+    auto pixels = read_tiff(*tiff);
+    ASSERT_TRUE(pixels);
+    auto png = RetainedSamples::ink_png(*pixels, {"Shadow", Colors::Color(0x000000ff)}, doc.get());
+    ASSERT_FALSE(png.empty());
+    auto image = doc->getReprDoc()->createElement("svg:image");
+    auto encoded = g_base64_encode(reinterpret_cast<guchar const *>(png.data()), png.size());
+    image->setAttribute("id", "photo");
+    image->setAttribute("href", std::string("data:image/png;base64,") + encoded);
+    g_free(encoded);
+    RetainedSamples::keep(*image, *tiff, png);
+    doc->getReprRoot()->appendChild(image);
+    GC::release(image);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    PaintTabPictures::swatches(desktop, swatch);
+}
 
 TEST(PaintTabPictures, OverprintBothThemes)
 {

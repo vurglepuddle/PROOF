@@ -26,6 +26,10 @@
 #include "generic/popover-menu.h"
 #include "ui/operation-blocker.h"
 
+class SPDesktop;
+enum class GradientStopInkResult;
+namespace Inkscape::SpotInk { struct Ink; }
+
 namespace Gtk {
 class Adjustment;
 class Builder;
@@ -69,6 +73,10 @@ public:
     void setSpread(SPGradientSpread spread) override;
     SPGradientSpread getSpread() override;
     void selectStop(SPStop* selected) override;
+    void set_ink_target(SPDesktop *desktop, PaintTarget paint);
+    static GradientEditor *focused_ink_editor(SPDesktop *desktop);
+    std::optional<PaintTarget> ink_paint();
+    GradientStopInkResult assign_stop_ink(SpotInk::Ink const &ink);
     void set_color_picker_plate(ColorPickerPanel::PlateType type);
     ColorPickerPanel::PlateType get_color_picker_plate() const;
     SPGradientType get_type() const;
@@ -78,6 +86,8 @@ public:
 private:
     void set_gradient(SPGradient* gradient);
     void stop_selected();
+    void pick_ink_stop(int index);
+    void forget_ink_stop();
     void insert_stop_at(double offset);
     void add_stop(int index);
     void delete_stop(int index);
@@ -109,6 +119,10 @@ private:
     Gtk::Box &_main_box;
     SPGradient* _gradient = nullptr;
     sigc::scoped_connection _gradient_release;
+    SPDesktop *_ink_desktop = nullptr;
+    PaintTarget _ink_paint = FOR_FILL;
+    SPStop *_ink_stop = nullptr;
+    sigc::scoped_connection _stop_release, _selection_change, _tool_change;
     SPDocument* _document = nullptr;
     OperationBlocker _update;
     OperationBlocker _notification;

@@ -16,7 +16,9 @@
 #include <gtkmm/expander.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/togglebutton.h>
+#include <gtkmm/window.h>
 
+#include "desktop.h"
 #include "display/cairo-utils.h"
 #include "color-picker-panel.h"
 #include "document-undo.h"
@@ -25,6 +27,7 @@
 #include "ink-inspector.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-stop.h"
+#include "selection.h"
 #include "ui/builder-utils.h"
 #include "ui/icon-names.h"
 #include "ui/util.h"
@@ -80,6 +83,8 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
     });
 
     auto& gradBox = get_widget<Gtk::Box>(_builder, "gradientBox");
+    _gradient_image.signal_stop_picked().connect(sigc::mem_fun(*this, &GradientEditor::pick_ink_stop));
+    _gradient_image.signal_unmap().connect(sigc::mem_fun(*this, &GradientEditor::forget_ink_stop));
     // gradient stop selected in a gradient widget; sync list selection
     _gradient_image.signal_stop_selected().connect([this](int index) {
         if (index < 0) {
@@ -352,6 +357,7 @@ void GradientEditor::set_repeat_icon(SPGradientSpread mode) {
 void GradientEditor::setGradient(SPGradient* gradient) {
     auto scoped(_update.block());
     auto scoped2(_notification.block());
+    if (_gradient != gradient) forget_ink_stop();
     _gradient = gradient;
     _document = gradient ? gradient->document : nullptr;
     // The editor keeps its gradient while another paint shows, and the gradient can be deleted
@@ -359,11 +365,88 @@ void GradientEditor::setGradient(SPGradient* gradient) {
     // the canvas reached a deleted one through selectStop and crashed (2026-10-17).
     _gradient_release.disconnect();
     if (gradient) _gradient_release = gradient->connectRelease([this](auto) {
+        forget_ink_stop();
         _gradient = nullptr;
         _document = nullptr;
         _gradient_image.set_gradient(nullptr);
     });
     set_gradient(gradient);
+}
+
+void GradientEditor::set_ink_target(SPDesktop *desktop, PaintTarget paint)
+{
+    if (_ink_desktop != desktop || _ink_paint != paint) forget_ink_stop();
+    _ink_desktop = desktop;
+    _ink_paint = paint;
+}
+
+void GradientEditor::forget_ink_stop()
+{
+    _ink_stop = nullptr;
+    _stop_release.disconnect();
+    _selection_change.disconnect();
+    _tool_change.disconnect();
+}
+
+void GradientEditor::pick_ink_stop(int index)
+{
+    forget_ink_stop();
+    if (!_ink_desktop || index < 0 || _current_stop_index != index) return;
+    if (auto previous = focused_ink_editor(_ink_desktop)) previous->forget_ink_stop();
+    _ink_stop = current_stop();
+    if (!_ink_stop) return;
+    _stop_release = _ink_stop->connectRelease([this](auto) { forget_ink_stop(); });
+    _selection_change = _ink_desktop->getSelection()->connectChanged([this](auto) { forget_ink_stop(); });
+    _tool_change = _ink_desktop->connectEventContextChanged([this](auto, auto) { forget_ink_stop(); });
+}
+
+GradientEditor *GradientEditor::focused_ink_editor(SPDesktop *desktop)
+{
+    // A floating Fill and Stroke panel keeps its own keyboard focus when a
+    // swatch in the document window is clicked. Only inspect focus chains,
+    // never an editor's automatically displayed first stop.
+    for (auto window : Gtk::Window::list_toplevels()) {
+        if (!window) continue;
+        auto stops = dynamic_cast<GradientWithStops *>(window->get_focus());
+        if (!stops || !stops->get_mapped() || !stops->is_sensitive()) continue;
+        for (auto parent = stops->get_parent(); parent; parent = parent->get_parent()) {
+            auto editor = dynamic_cast<GradientEditor *>(parent);
+            if (editor && editor->_ink_desktop == desktop && editor->_ink_stop) return editor;
+        }
+    }
+    return nullptr;
+}
+
+std::optional<PaintTarget> GradientEditor::ink_paint()
+{
+    auto item = _ink_desktop ? _ink_desktop->getSelection()->singleItem() : nullptr;
+    if (!item || item->document != _document || !_ink_stop || !_gradient || getGradient(item, _ink_paint) != _gradient ||
+        current_stop() != _ink_stop) return {};
+    return _ink_paint;
+}
+
+GradientStopInkResult GradientEditor::assign_stop_ink(SpotInk::Ink const &ink)
+{
+    using Result = GradientStopInkResult;
+    if (!ink_paint()) return Result::Ambiguous;
+    auto item = _ink_desktop->getSelection()->singleItem();
+
+    // Canvas handles include a synthetic start when the first stop is
+    // inset. The panel counts real stop elements only.
+    auto const first = _gradient->getVector()->getFirstStop();
+    if (!first) return Result::Ambiguous;
+    int const index = _current_stop_index + (first->offset != 0);
+    auto const type = is<SPLinearGradient>(_gradient) ? POINT_LG_MID : POINT_RG_MID1;
+    if (sp_item_gradient_get_stop(item, type, index, _ink_paint) != _ink_stop) return Result::Ambiguous;
+
+    auto const result = sp_gradient_assign_stop_ink({{item, type, index, _ink_paint}}, ink);
+    if (result == Result::Changed) {
+        // Rebind immediately after a shared ramp was isolated. Further
+        // clicks must still affect this same logical stop.
+        setGradient(getGradient(item, _ink_paint));
+        pick_ink_stop(_current_stop_index);
+    }
+    return result;
 }
 
 SPGradient* GradientEditor::getVector() {

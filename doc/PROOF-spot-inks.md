@@ -203,8 +203,17 @@ Clicking a spot in the document or a palette keeps the stop's opacity, offset
 and midpoint. A 50% ink at a stop with 25% opacity still shows a 50% tint.
 The two radius handles of a radial gradient can represent one stop. Handles
 spanning more than one stop, object or paint give a notice and make no edit.
-This command needs a canvas handle. Focusing a stop only in the gradient
-editor displays its ink without changing the document.
+
+With no canvas handle selected, select one object, open the **Fill** or
+**Stroke paint** tab of **Fill and Stroke**, and click a stop under the
+gradient strip. With the keyboard, move to a stop and press **Space**.
+Click a spot swatch while the strip has focus. Only the chosen paint changes, even
+when the fill and stroke were using the same gradient. A selected canvas
+handle takes priority.
+
+Opening the panel can display the first stop automatically. That alone
+does not target it for a swatch click. Changing selection, switching
+tools or leaving the tab clears the target. Pick a stop again to resume.
 
 When another paint shares the stops, PROOF copies the ramp for the edited
 paint. The copy keeps the colours and opacities of stops styled by ID, even
@@ -257,6 +266,13 @@ clones, masks, clipped shapes, fades, explicit overprint, radial,
 reflecting and repeating gradients, and blends of several spot inks
 remain outside this RGB case. Opening the PDF gives separate paints for
 the two shadings. The native records keep one editable mixed gradient.
+
+When PROOF opens a single PDF page with this marked pair, the spot's
+CMYK alternate alone does not switch the document to CMYK. The RGB ramp
+then keeps its original appearance. A declared press, a CMYK page group,
+a CMYK picture, process CMYK paint or an unrelated CMYK ink still takes
+the ordinary mode detection path. A viewer's conversion of a DeviceCMYK
+alternate for display can differ from PROOF's own working profile.
 
 PDF import can recover named stops when each stop uses one ink or process
 colour, and the PDF supplies the ink definitions. Turning on colour conversion
@@ -358,6 +374,12 @@ The edit replaces the display PNG and binds the original TIFF to it.
 It does not edit the old swatch or other pictures using that ink. Undo
 restores the previous preview, sample binding and swatches in one step.
 Choosing the same ink and tint again leaves the undo history alone.
+
+Object Attributes reuses the canvas's check of the print samples. Moving
+or reselecting a large picture does not require a second TIFF decode for
+the ink label. After a replacement the name stays hidden until the new
+picture passes the check. For images with both kinds of link, `href`
+takes precedence. Removing it restores the `xlink:href` fallback.
 
 Linked files, a preview without matching grey samples, pictures inside a
 mask and mixed selections are left alone. A process plate, registration

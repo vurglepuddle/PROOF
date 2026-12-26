@@ -10,6 +10,7 @@
 #include "color-item.h"
 
 #include <glibmm/i18n.h>
+#include <glibmm/markup.h>
 #include <gdkmm/general.h>
 #include <gtkmm/binlayout.h>
 #include <gtkmm/dragsource.h>
@@ -42,6 +43,7 @@
 #include "ui/icon-names.h"
 #include "ui/snapshot-utils.h"
 #include "ui/tools/tool-base.h"
+#include "ui/widget/gradient-editor.h"
 #include "ui/util.h"
 #include "util/value-utils.h"
 #include "util/variant-visitor.h"
@@ -57,20 +59,22 @@ bool assign_selected_stop(SPDesktop *desktop, SpotInk::Ink const &ink)
 {
     auto tool = desktop->getTool();
     auto drag = tool ? tool->get_drag() : nullptr;
-    if (!drag || !drag->hasSelection()) return false;
-
-    std::vector<GradientStopHandle> handles;
-    for (auto knot : drag->selected) {
-        for (auto d : knot->draggables) {
-            handles.push_back({d->item, d->point_type, d->point_i, d->fill_or_stroke});
-        }
-    }
-
     using Result = GradientStopInkResult;
-    auto const previous = drag->local_change;
-    drag->local_change = true;
-    auto const result = sp_gradient_assign_stop_ink(handles, ink);
-    if (result != Result::Changed) drag->local_change = previous;
+    auto result = Result::NotApplicable;
+    if (drag && drag->hasSelection()) {
+        std::vector<GradientStopHandle> handles;
+        for (auto knot : drag->selected) {
+            for (auto d : knot->draggables) {
+                handles.push_back({d->item, d->point_type, d->point_i, d->fill_or_stroke});
+            }
+        }
+        auto const previous = drag->local_change;
+        drag->local_change = true;
+        result = sp_gradient_assign_stop_ink(handles, ink);
+        if (result != Result::Changed) drag->local_change = previous;
+    } else if (auto editor = UI::Widget::GradientEditor::focused_ink_editor(desktop)) {
+        result = editor->assign_stop_ink(ink);
+    }
     switch (result) {
         case Result::NotApplicable:
             return false;
@@ -405,18 +409,39 @@ void ColorItem::on_motion_enter()
     if (auto desktop = dialog->getDesktop()) {
         auto tool = desktop->getTool();
         auto drag = tool ? tool->get_drag() : nullptr;
-        if (drag && drag->singleSelectedDraggerNumDraggables() && is_spot() &&
-            drag->singleSelectedDraggerSingleDraggableType() < POINT_MG_CORNER) {
-            desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE,
-                _("<b>Click</b> to assign this ink to one selected gradient stop, <b>Shift+click</b> to set the object's stroke"));
-            return;
+        if (is_spot()) {
+            auto hint = [&](char const *action) {
+                // GTK's text tooltip takes the name literally, including '&' and '<'.
+                set_tooltip_text(description + "\n" + action);
+                desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE,
+                    Glib::Markup::escape_text(action).c_str());
+            };
+            auto stop_hint = [&](std::optional<PaintTarget> target) {
+                if (!target) return hint(_("Select a single gradient stop."));
+                hint(*target == FOR_STROKE ? _("Assign ink to the selected stroke gradient stop")
+                                           : _("Assign ink to the selected fill gradient stop"));
+            };
+            if (drag && drag->hasSelection()) {
+                if (drag->singleSelectedDraggerNumDraggables() &&
+                    drag->singleSelectedDraggerSingleDraggableType() < POINT_MG_CORNER) {
+                    if (drag->selected.size() == 1 && drag->singleSelectedDraggerNumDraggables() == 1) {
+                        return stop_hint((*drag->selected.begin())->draggables.front()->fill_or_stroke);
+                    }
+                    return hint(_("Assign ink to a single gradient stop"));
+                }
+            } else if (auto editor = UI::Widget::GradientEditor::focused_ink_editor(desktop)) {
+                return stop_hint(editor->ink_paint());
+            }
+            if (is<SPImage>(desktop->getSelection()->singleItem())) {
+                return hint(_("Assign ink to an embedded grey picture"));
+            }
+            for (auto item : desktop->getSelection()->items()) {
+                if (is<SPImage>(item)) return hint(_("Select one embedded grey picture."));
+            }
+            set_tooltip_text(description + "\n" + _("Set fill to this spot ink"));
         }
-        if (is_spot() && is<SPImage>(desktop->getSelection()->singleItem())) {
-            desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE,
-                _("<b>Click</b> to assign this ink to an embedded grey picture."));
-            return;
-        }
-        auto msg = Glib::ustring::compose(_("Color: <b>%1</b>; <b>Click</b> to set fill, <b>Shift+click</b> to set stroke"), description);
+        auto msg = Glib::ustring::compose(_("Color: <b>%1</b>; <b>Click</b> to set fill, <b>Shift+click</b> to set stroke"),
+                                          Glib::Markup::escape_text(description));
         desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE, msg.c_str());
     }
 }
@@ -426,6 +451,7 @@ void ColorItem::on_motion_leave()
     assert(dialog);
 
     mouse_inside = false;
+    set_tooltip_text(description + (tooltip.empty() ? tooltip : "\n" + tooltip));
     if (auto desktop = dialog->getDesktop()) {
         desktop->tipsMessageContext()->clear();
     }

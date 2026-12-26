@@ -14,6 +14,7 @@
 #include "gradient-with-stops.h"
 
 #include <gdkmm/general.h>
+#include <glibmm/i18n.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/gestureclick.h>
@@ -74,6 +75,7 @@ GradientWithStops::GradientWithStops() :
     add_controller(key);
 
     set_focusable(true);
+    set_tooltip_text(_("Click a stop or press Space to assign the next spot swatch to it."));
 }
 
 GradientWithStops::~GradientWithStops() = default;
@@ -264,6 +266,10 @@ std::optional<bool> GradientWithStops::focus(Gtk::DirectionType const direction)
     auto const backward = direction == Gtk::DirectionType::TAB_BACKWARD;
     auto const n_stops = _stops.size();
 
+    // GTK also traverses focus when a notebook page is restored. Display
+    // the stop normally, but only a click or a deliberate key press should
+    // make it the target of the next spot swatch.
+    _signal_stop_picked.emit(-1);
     if (has_focus()) {
         auto const new_stop = _focused_stop + (backward ? -1 : +1);
         // out of range: keep _focused_stop, but give up focus on widget overall
@@ -294,6 +300,11 @@ bool GradientWithStops::on_key_pressed(unsigned keyval, unsigned /*keycode*/, Gd
     }
 
     switch (keyval) {
+        case GDK_KEY_space:
+        case GDK_KEY_KP_Space:
+            pick_stop(_focused_stop);
+            return true;
+
         case GDK_KEY_Left:
         case GDK_KEY_KP_Left:
             move_stop(_focused_stop, -delta);
@@ -328,12 +339,8 @@ void GradientWithStops::on_click_pressed(int n_press, double x, double y)
         // find stop handle
         auto const index = find_stop_at(x, y);
 
-        if (index < 0) {
-            set_focused_stop(-1); // no stop
-            return;
-        }
-
-        set_focused_stop(index);
+        pick_stop(index);
+        if (index < 0) return;
 
         // check if clicked stop can be moved
         auto limits = get_stop_limits(index);
@@ -515,6 +522,12 @@ void GradientWithStops::draw_func(Cairo::RefPtr<Cairo::Context> const &ctx, int 
         ctx->restore();
         ctx->reset_clip();
     }
+}
+
+void GradientWithStops::pick_stop(int index)
+{
+    set_focused_stop(index);
+    _signal_stop_picked.emit(index);
 }
 
 // focused/selected stop indicator

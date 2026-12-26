@@ -52,6 +52,10 @@ public:
         return _signal_stop_selected;
     }
 
+    // Mouse and keyboard only. Unlike selection synchronisation, this fires
+    // even when the user picks the stop that was displayed by default.
+    sigc::signal<void (int)>& signal_stop_picked() { return _signal_stop_picked; }
+
     // Also sent when the focused stop changes colour or disappears, without
     // making a new selection or sending an edit back to the canvas.
     sigc::signal<void (SPStop*)>& signal_stop_info() { return _signal_stop_info; }
@@ -80,6 +84,7 @@ private:
 
     void modified();
     void refresh_stop_info();
+    void pick_stop(int index);
 
     // repaint widget
     void update();
@@ -129,6 +134,7 @@ private:
     sigc::scoped_connection _modified;
     Gdk::RGBA _background_color;
     sigc::signal<void (int)> _signal_stop_selected;
+    sigc::signal<void (int)> _signal_stop_picked;
     sigc::signal<void (SPStop*)> _signal_stop_info;
     sigc::signal<void (size_t, double)> _signal_stop_offset_changed;
     sigc::signal<void (double)> _signal_add_stop_at;

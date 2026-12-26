@@ -12,6 +12,7 @@
 #include <gtkmm/stack.h>
 #include <gtkmm/togglebutton.h>
 #include <memory>
+#include <sigc++/scoped_connection.h>
 
 #include "color-picker-panel.h"
 #include "colors/color-set.h"
@@ -157,12 +158,19 @@ public:
     PaintSwitchImpl(bool support_no_paint, bool support_fill_rule, bool compact_mode);
 
     void set_desktop(SPDesktop* desktop) override {
-
+        // A dialog can be reattached without a separate detach. Disconnect
+        // the old desktop before forwarding any more stop selections.
+        _connection_gradient_signal_stop_selected.disconnect();
+        _connection_desktop_gradient_stop_selected.disconnect();
+        _desktop_destroyed.disconnect();
         _desktop = desktop;
+        // DialogBase may have supplied a selection before the desktop.
+        _gradient.set_ink_target(desktop, _gradient_target);
 
         _swatch.set_desktop(desktop);
 
         if (desktop) {
+            _desktop_destroyed = desktop->connectDestroy([this](auto) { set_desktop(nullptr); });
             _connection_desktop_gradient_stop_selected =
                 _desktop->connect_gradient_stop_selected([this] (auto stop) {
                     // A mesh's stops belong to its patches: they aren't the gradient editor's.
@@ -180,13 +188,11 @@ public:
                     auto scoped(_update.block());
                     desktop->emit_gradient_stop_selected(stop);
                 });
-        } else {
-            _connection_gradient_signal_stop_selected.disconnect();
-            _connection_desktop_gradient_stop_selected.disconnect();
         }
     }
 
     void set_document(SPDocument* document) override {
+        if (_document != document) _gradient.set_ink_target(nullptr, FOR_FILL);
         _document = document;
         _mesh.set_document(document);
         _swatch.set_document(document);
@@ -316,8 +322,9 @@ public:
     sigc::signal<void (FillRule)> _signal_fill_rule_changed;
     sigc::signal<void (PaintDerivedMode)> _signal_inherit_mode_changed;
 
-    sigc::connection _connection_gradient_signal_stop_selected;
-    sigc::connection _connection_desktop_gradient_stop_selected;
+    sigc::scoped_connection _connection_gradient_signal_stop_selected;
+    sigc::scoped_connection _connection_desktop_gradient_stop_selected;
+    sigc::scoped_connection _desktop_destroyed;
 
     std::map<PaintMode, Gtk::Widget*> _pages;
     std::map<PaintMode, Gtk::ToggleButton*> _mode_buttons;
@@ -332,6 +339,7 @@ public:
     Gtk::Stack& _stack;
     FlatColorEditor _flat_color{get_color_type(), _color};
     GradientEditor _gradient{"/gradient-editor", get_color_type(), true, false};
+    PaintTarget _gradient_target = FOR_FILL;
     PatternEditor _pattern{"/pattern-editor", PatternManager::get()};
     SwatchEditor _swatch{get_color_type(), "/swatch-editor"};
     MeshEditor _mesh;
@@ -664,6 +672,8 @@ void PaintSwitchImpl::update_from_paint(const SPIPaint& paint) {
             // normal gradient
             auto gradient = cast<SPGradient>(server);
             auto vector = gradient->getVector();
+            _gradient_target = paint.id() == SPAttr::STROKE ? FOR_STROKE : FOR_FILL;
+            _gradient.set_ink_target(_desktop, _gradient_target);
             _gradient.setMode(is<SPLinearGradient>(gradient) ? GradientSelector::MODE_LINEAR : GradientSelector::MODE_RADIAL);
             _gradient.setGradient(gradient);
             _gradient.setVector(vector ? vector->document : nullptr, vector);

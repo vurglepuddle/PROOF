@@ -1497,11 +1497,12 @@ void SPDesktop::_attachDocument()
     /* Ugly hack */
     activate_guides(true);
 
+    // A desktop can edit its document before a window has been attached.
     _document_uri_set_connection = document->connectFilenameSet([this] (auto) {
-        _widget->desktopChangedTitle(this);
+        if (_widget) _widget->desktopChangedTitle(this);
     });
     _saved_or_modified_conn = document->connectSavedOrModified([this] {
-        _widget->desktopChangedTitle(this);
+        if (_widget) _widget->desktopChangedTitle(this);
     });
     _document_modified_conn = document->connectModified([this](int flags) {
         clearNodeCache();

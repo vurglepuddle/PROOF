@@ -79,6 +79,7 @@ public:
     sigc::signal<void ()>& signal_pinned() { return _signal_pinned; };
 
 private:
+    friend class PaintTabPictures;
     void snapshot_vfunc(Glib::RefPtr<Gtk::Snapshot> const &snapshot) override;
 
     Glib::RefPtr<Gdk::ContentProvider> on_drag_prepare();
