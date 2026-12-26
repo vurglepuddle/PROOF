@@ -12,9 +12,13 @@
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
+#include "object/sp-string.h"
 #include "object/sp-text.h"
+#include "style.h"
+#include "text-decoration.h"
 #include "text-editing.h"
 #include "xml/node.h"
+#include "xml/repr.h"
 
 using namespace Inkscape;
 
@@ -272,6 +276,79 @@ TEST_F(TextBaselines, NonTextHasNoBaseline)
     load("<rect id='text' width='40' height='30'/>");
     EXPECT_TRUE(baselines().empty());
     EXPECT_TRUE(sp_te_baseline_segments(nullptr).empty());
+}
+
+static SPStyle const *character_style(SPItem *text, unsigned index)
+{
+    auto layout = te_get_layout(text);
+    SPObject *source = nullptr;
+    layout->getSourceOfCharacter(layout->charIndexToIterator(index), &source);
+    return is<SPString>(source) ? source->parent->style : nullptr;
+}
+
+static std::string lines_at(SPItem *text)
+{
+    std::string result;
+    auto layout = te_get_layout(text);
+    for (int i = 0; i < layout->iteratorToCharIndex(layout->end()); ++i) {
+        auto style = character_style(text, i);
+        if (!style) return "missing source";
+        auto const &line = style->text_decoration_line;
+        result += (line.underline ? "U" : "-");
+        result += (line.line_through ? "S" : "-");
+        result += (line.overline ? "O " : "- ");
+    }
+    return result;
+}
+
+TEST_F(TextBaselines, CharacterLinesMixedRangeAndUndo)
+{
+    load("<text id='text' x='10' y='40' text-decoration='overline'>ab"
+         "<tspan style='text-decoration:line-through wavy #0000ff;fill:#e31'>cd</tspan>ef</text>");
+    DocumentUndo::setUndoSensitive(document.get(), true);
+    auto xml = sp_repr_save_buf(document->getReprDoc());
+    auto layout = te_get_layout(item());
+    ASSERT_EQ(lines_at(item()), "--O --O -S- -S- --O --O ");
+    auto const fill = character_style(item(), 2)->fill.getColor();
+    auto const colour = character_style(item(), 2)->text_decoration_color.getColor();
+    Text::DecorationChange underline{Text::DecorationChange::Line::Underline, true};
+    underline.apply(*item(), layout->charIndexToIterator(5), layout->charIndexToIterator(1));
+    document->ensureUpToDate();
+    DocumentUndo::done(document.get(), RC_("Undo", "Change underline"), "");
+    ASSERT_EQ(lines_at(item()), "--O U-O US- US- U-O --O ");
+    auto middle = character_style(item(), 2);
+    EXPECT_TRUE(middle->text_decoration_style.wavy);
+    EXPECT_EQ(middle->text_decoration_color.getColor(), colour);
+    EXPECT_EQ(middle->fill.getColor(), fill);
+    ASSERT_TRUE(DocumentUndo::undo(document.get()));
+    document->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(document->getReprDoc()), xml);
+    ASSERT_TRUE(DocumentUndo::redo(document.get()));
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "--O U-O US- US- U-O --O ");
+}
+
+TEST_F(TextBaselines, CharacterLinesInheritedAndSelectAll)
+{
+    load("<text id='text' x='10' y='40' style='text-decoration:underline overline'>ab"
+         "<tspan fill='#e31'>cd</tspan>ef</text>");
+    auto layout = te_get_layout(item());
+    ASSERT_EQ(lines_at(item()), "U-O U-O U-O U-O U-O U-O ");
+    Text::DecorationChange remove{Text::DecorationChange::Line::Underline, false};
+    remove.apply(*item(), layout->charIndexToIterator(1), layout->charIndexToIterator(5));
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "U-O --O --O --O --O U-O ");
+    Text::DecorationChange strike{Text::DecorationChange::Line::Strikethrough, true};
+    strike.apply(*item(), layout->end(), layout->begin());
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "USO -SO -SO -SO -SO USO ");
+    remove.apply(*item());
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "-SO -SO -SO -SO -SO -SO ");
+    strike.enabled = false;
+    strike.apply(*item());
+    document->ensureUpToDate();
+    EXPECT_EQ(lines_at(item()), "--O --O --O --O --O --O ");
 }
 
 } // namespace

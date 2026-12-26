@@ -12,6 +12,9 @@
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
+#include "preferences.h"
+#include "ui/toolbar/text-toolbar.h"
+#include "ui/tools/text-tool.h"
 #include "document.h"
 #include "desktop.h"
 #include "selection.h"
@@ -30,6 +33,7 @@
 #include <glibmm/main.h>
 #include <gtkmm/init.h>
 #include <gtkmm/adjustment.h>
+#include <gtkmm/togglebutton.h>
 
 namespace Inkscape::UI::Dialog {
 
@@ -606,6 +610,92 @@ TEST(PaintTabPictures, SpotSwatchTargets)
     auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
     DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
     PaintTabPictures::swatches(desktop, swatch);
+}
+
+TEST(TextToolbarPictures, CharacterLines)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='240' height='100'>"
+        "<text id='type' x='20' y='40'>A<tspan text-decoration-line='line-through'>BC</tspan>D</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("type"));
+    ASSERT_TRUE(item);
+    // No mounted canvas or scrollbars on this isolated desktop.
+    auto prefs = Preferences::get();
+    auto scroll = prefs->getInt("/options/autoscrolldistance/value", 0);
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    auto restore = scope_exit([&] { prefs->setInt("/options/autoscrolldistance/value", scroll); });
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    desktop.getSelection()->set(item);
+    desktop.setTool("/tools/text");
+    auto tool = SP_TEXT_CONTEXT(desktop.getTool());
+    ASSERT_TRUE(tool && tool->textItem() == item);
+    Gtk::Window window;
+    Toolbar::TextToolbar toolbar;
+    toolbar.setDesktop(&desktop);
+    window.set_child(toolbar);
+    auto close = scope_exit([&] {
+        window.unset_focus();
+        toolbar.setDesktop(nullptr);
+        desktop.setTool("/tools/select");
+        window.unset_child();
+        window.close();
+    });
+    window.set_default_size(1800, 96);
+    window.present();
+    wait_for_paint();
+    auto find = [&](char const *name) {
+        return dynamic_cast<Gtk::ToggleButton *>(UI::find_widget_by_name(toolbar, name, true));
+    };
+    auto underline = find("TextUnderline");
+    auto strike = find("TextStrikethrough");
+    ASSERT_TRUE(underline && strike);
+    for (auto button : {underline, strike}) {
+        EXPECT_TRUE(button->get_mapped());
+        EXPECT_TRUE(button->get_focusable());
+        EXPECT_FALSE(button->get_focus_on_click());
+        EXPECT_FALSE(button->get_tooltip_text().empty());
+    }
+    auto select = [&](int a, int b) {
+        auto layout = te_get_layout(item);
+        tool->text_sel_start = layout->charIndexToIterator(a);
+        tool->text_sel_end = layout->charIndexToIterator(b);
+        desktop.emit_text_cursor_moved(tool);
+    };
+    auto click = [](Gtk::ToggleButton *button) {
+        g_signal_emit_by_name(button->gobj(), "clicked");
+        wait_for_paint();
+    };
+    auto mixed = [](Gtk::ToggleButton *button) {
+        return bool(gtk_widget_get_state_flags(GTK_WIDGET(button->gobj())) & GTK_STATE_FLAG_INCONSISTENT);
+    };
+    auto original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    select(3, 1);
+    ASSERT_TRUE(strike->get_active());
+    ASSERT_FALSE(underline->get_active());
+    click(underline);
+    EXPECT_TRUE(underline->get_active() && strike->get_active());
+    EXPECT_FALSE(item->style->text_decoration_line.underline);
+    select(0, 4);
+    EXPECT_TRUE(mixed(underline) && mixed(strike));
+    click(strike);
+    EXPECT_TRUE(strike->get_active() && !mixed(strike));
+    EXPECT_TRUE(mixed(underline));
+    EXPECT_TRUE(item->style->text_decoration_line.line_through);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(item->style->text_decoration_line.line_through);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
 }
 
 TEST(PaintTabPictures, OverprintBothThemes)

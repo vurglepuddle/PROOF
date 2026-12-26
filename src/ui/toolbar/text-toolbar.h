@@ -89,12 +89,13 @@ private:
     UI::Widget::ComboBoxEntryToolItem *_font_style_item;
     UI::Widget::UnitMenu*_line_height_units_item;
     UI::Widget::SpinButton &_line_height_item;
-    // PROOF: Illustrator's four Character buttons. All caps and small caps are one or
-    // neither, and so are superscript and subscript.
+    // Capitalization and position are pairs. Both decoration lines may be on.
     Gtk::ToggleButton &_all_caps_btn;
     Gtk::ToggleButton &_small_caps_btn;
     Gtk::ToggleButton &_superscript_btn;
     Gtk::ToggleButton &_subscript_btn;
+    Gtk::ToggleButton &_underline_btn;
+    Gtk::ToggleButton &_strikethrough_btn;
 
     UI::Widget::SpinButton &_word_spacing_item;
     UI::Widget::SpinButton &_letter_spacing_item;
@@ -134,6 +135,8 @@ private:
     void fontstyle_value_changed();
     void caps_changed(int mode);
     void script_changed(int mode);
+    void decoration_changed(Gtk::ToggleButton &button);
+    void update_decorations();
     void align_mode_changed(int mode);
     void writing_mode_changed(int mode);
     void orientation_changed(int mode);

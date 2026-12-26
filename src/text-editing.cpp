@@ -31,6 +31,7 @@
 #include "object/sp-tref.h"
 #include "object/sp-tspan.h"
 #include "style.h"
+#include "text-decoration.h"
 #include "util/units.h"
 #include "xml/attribute-record.h"
 #include "xml/sp-css-attr.h"
@@ -1532,12 +1533,47 @@ static void apply_css_recursive(SPObject *o, SPCSSAttr const *css)
     }
 }
 
+bool Text::DecorationChange::needed(SPStyle const &style) const
+{
+    auto const &lines = style.text_decoration_line;
+    return enabled != (line == Line::Underline ? lines.underline : lines.line_through);
+}
+
+void Text::DecorationChange::set_css(SPCSSAttr *css, SPStyle const &style) const
+{
+    auto lines = style.text_decoration_line;
+    lines.inherit = false;
+    if (line == Line::Underline) lines.underline = enabled;
+    else lines.line_through = enabled;
+    sp_repr_css_set_property(css, "text-decoration-line", lines.get_value().c_str());
+}
+
+static void decorate_subtree(SPObject &object, Text::DecorationChange const &change, bool root = true)
+{
+    if (!is_part_of_text_subtree(&object) && !is<SPTextPath>(&object) && !is<SPTRef>(&object)) return;
+    // Only an explicit descendant line can override the new parent value.
+    // Visit those first while the inherited style still describes the source.
+    for (auto &child : object.children) decorate_subtree(child, change, false);
+    auto const &lines = object.style->text_decoration_line;
+    if ((root || (lines.set && !lines.inherit)) && change.needed(*object.style)) {
+        auto css = sp_repr_css_attr_new();
+        change.set_css(css, *object.style);
+        object.changeCSS(css, "style");
+        sp_repr_css_attr_unref(css);
+    }
+}
+
+void Text::DecorationChange::apply(SPItem &text) const
+{
+    if (is_top_level_text_object(&text)) decorate_subtree(text, *this);
+}
+
 /** applies the given style to all the objects at the given level and below
 which are between \a start_item and \a end_item, creating spans as necessary.
 If \a start_item or \a end_item are NULL then the style is applied to all
 objects to the beginning or end respectively. \a span_object_name is the
 name of the xml for a text span (ie tspan or flowspan). */
-static void recursively_apply_style(SPObject *common_ancestor, SPCSSAttr const *css, SPObject *start_item, Glib::ustring::iterator start_text_iter, SPObject *end_item, Glib::ustring::iterator end_text_iter, char const *span_object_name)
+static void recursively_apply_style(SPObject *common_ancestor, SPCSSAttr const *css, SPObject *start_item, Glib::ustring::iterator start_text_iter, SPObject *end_item, Glib::ustring::iterator end_text_iter, char const *span_object_name, Text::DecorationChange const *decoration)
 {
     bool passed_start = start_item == nullptr ? true : false;
     XML::Document *xml_doc = common_ancestor->document->getReprDoc();
@@ -1549,7 +1585,7 @@ static void recursively_apply_style(SPObject *common_ancestor, SPCSSAttr const *
 
         if (passed_start) {
             if (end_item && child->isAncestorOf(end_item)) {
-                recursively_apply_style(child, css, nullptr, start_text_iter, end_item, end_text_iter, span_object_name);
+                recursively_apply_style(child, css, nullptr, start_text_iter, end_item, end_text_iter, span_object_name, decoration);
                 break;
             }
             // apply style
@@ -1557,11 +1593,22 @@ static void recursively_apply_style(SPObject *common_ancestor, SPCSSAttr const *
             // note that when adding stuff we must make sure that 'child' stays valid so the for loop keeps working.
             // often this means that new spans are created before child and child is modified only
             if (is<SPString>(child)) {
+                if (decoration && !decoration->needed(*common_ancestor->style)) {
+                    if (child == end_item) break;
+                    continue;
+                }
                 auto string_item = cast<SPString>(child);
                 bool surround_entire_string = true;
 
                 XML::Node *child_span = xml_doc->createElement(span_object_name);
-                sp_repr_css_set(child_span, const_cast<SPCSSAttr*>(css), "style");   // better hope that prototype wasn't nonconst for a good reason
+                if (decoration) {
+                    auto lines = sp_repr_css_attr_new();
+                    decoration->set_css(lines, *common_ancestor->style);
+                    sp_repr_css_set(child_span, lines, "style");
+                    sp_repr_css_attr_unref(lines);
+                } else {
+                    sp_repr_css_set(child_span, const_cast<SPCSSAttr*>(css), "style");
+                }
                 SPObject *prev_item = child->getPrev();
                 XML::Node *prev_repr = prev_item ? prev_item->getRepr() : nullptr;
 
@@ -1625,12 +1672,13 @@ static void recursively_apply_style(SPObject *common_ancestor, SPCSSAttr const *
                 Inkscape::GC::release(child_span);
 
             } else if (child != end_item) {   // not a string and we're applying to the entire object. This is easy
-                apply_css_recursive(child, css);
+                if (decoration) decorate_subtree(*child, *decoration);
+                else apply_css_recursive(child, css);
             }
 
         } else {  // !passed_start
             if (child->isAncestorOf(start_item)) {
-                recursively_apply_style(child, css, start_item, start_text_iter, end_item, end_text_iter, span_object_name);
+                recursively_apply_style(child, css, start_item, start_text_iter, end_item, end_text_iter, span_object_name, decoration);
                 if (end_item && child->isAncestorOf(end_item))
                     break;   // only happens when start_item == end_item (I think)
                 passed_start = true;
@@ -2085,8 +2133,8 @@ static bool tidy_xml_tree_recursively(SPObject *root, bool has_text_decoration, 
 /** Applies the given CSS fragment to the characters of the given text or
 flowtext object between \a start and \a end, creating or removing span
 elements as necessary and optimal. */
-void sp_te_apply_style(SPItem *text, Text::Layout::iterator start, Text::Layout::iterator end,
-                       SPCSSAttr const *css)
+static void apply_range_style(SPItem *text, Text::Layout::iterator start, Text::Layout::iterator end,
+                              SPCSSAttr const *css, Text::DecorationChange const *decoration)
 {
     // in the comments in the code below, capital letters are inside the application region, lowercase are outside
     if (start == end) return;
@@ -2139,8 +2187,8 @@ void sp_te_apply_style(SPItem *text, Text::Layout::iterator start, Text::Layout:
     // bug #168370 (consider parent transform and viewBox)
     // snipplet copied from desktop-style.cpp sp_desktop_apply_css_recursive(...)
     SPCSSAttr *css_set = sp_repr_css_attr_new();
-    sp_repr_css_merge(css_set, const_cast<SPCSSAttr*>(css));
-    {
+    if (css) {
+        sp_repr_css_merge(css_set, const_cast<SPCSSAttr*>(css));
         Geom::Affine const local(cast<SPItem>(common_ancestor)->i2doc_affine());
         double const ex(local.descrim());
         if ( ( ex != 0. )
@@ -2151,7 +2199,8 @@ void sp_te_apply_style(SPItem *text, Text::Layout::iterator start, Text::Layout:
 
     start_item = ascend_while_first(start_item, start_text_iter, common_ancestor);
     end_item = ascend_while_first(end_item, end_text_iter, common_ancestor);
-    recursively_apply_style(common_ancestor, css_set, start_item, start_text_iter, end_item, end_text_iter, span_name_for_text_object(text));
+    recursively_apply_style(common_ancestor, css_set, start_item, start_text_iter, end_item, end_text_iter,
+                            span_name_for_text_object(text), decoration);
     sp_repr_css_attr_unref(css_set);
 
     /* stage 2: cleanup the xml tree (of which there are multiple passes) */
@@ -2180,6 +2229,23 @@ void sp_te_apply_style(SPItem *text, Text::Layout::iterator start, Text::Layout:
 
     // if we only modified subobjects this won't have been automatically sent
     text->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+}
+
+void sp_te_apply_style(SPItem *text, Text::Layout::iterator start, Text::Layout::iterator end, SPCSSAttr const *css)
+{
+    apply_range_style(text, start, end, css, nullptr);
+}
+
+void Text::DecorationChange::apply(SPItem &text, Layout::iterator start, Layout::iterator end) const
+{
+    auto layout = te_get_layout(&text);
+    if (!layout || start == end) return;
+    if (start > end) std::swap(start, end);
+    if (start == layout->begin() && end == layout->end() && !layout->inputTruncated()) {
+        apply(text);
+    } else {
+        apply_range_style(&text, start, end, nullptr, this);
+    }
 }
 
 bool is_part_of_text_subtree(SPObject const *obj)

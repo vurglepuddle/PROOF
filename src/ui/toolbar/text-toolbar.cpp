@@ -30,6 +30,7 @@
 
 #include <ranges>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/separator.h>
 #include <gtkmm/togglebutton.h>
@@ -46,6 +47,8 @@
 #include "selection-chemistry.h"
 #include "selection.h"
 #include "svg/css-ostringstream.h"
+#include "text-decoration.h"
+#include "text-editing.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog/dialog-container.h"
 #include "ui/icon-names.h"
@@ -56,6 +59,7 @@
 #include "ui/widget/spinbutton.h"
 #include "ui/widget/unit-tracker.h"
 #include "util/font-collections.h"
+#include "util/scope_exit.h"
 #include "widgets/style-utils.h"
 
 using Inkscape::DocumentUndo;
@@ -147,6 +151,8 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
     , _small_caps_btn{get_widget<Gtk::ToggleButton>(builder, "_small_caps_btn")}
     , _superscript_btn{get_widget<Gtk::ToggleButton>(builder, "_superscript_btn")}
     , _subscript_btn{get_widget<Gtk::ToggleButton>(builder, "_subscript_btn")}
+    , _underline_btn{get_widget<Gtk::ToggleButton>(builder, "_underline_btn")}
+    , _strikethrough_btn{get_widget<Gtk::ToggleButton>(builder, "_strikethrough_btn")}
     , _word_spacing_item{get_derived_widget<UI::Widget::SpinButton>(builder, "_word_spacing_item")}
     , _letter_spacing_item{get_derived_widget<UI::Widget::SpinButton>(builder, "_letter_spacing_item")}
     , _dx_item{get_derived_widget<UI::Widget::SpinButton>(builder, "_dx_item")}
@@ -266,6 +272,8 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
     _small_caps_btn.signal_toggled().connect(sigc::bind(sigc::mem_fun(*this, &TextToolbar::caps_changed), 1));
     _superscript_btn.signal_toggled().connect(sigc::bind(sigc::mem_fun(*this, &TextToolbar::script_changed), 0));
     _subscript_btn.signal_toggled().connect(sigc::bind(sigc::mem_fun(*this, &TextToolbar::script_changed), 1));
+    _underline_btn.signal_toggled().connect([this] { decoration_changed(_underline_btn); });
+    _strikethrough_btn.signal_toggled().connect([this] { decoration_changed(_strikethrough_btn); });
 
     // Font collections signals.
     auto const font_collections = FontCollections::get();
@@ -549,6 +557,106 @@ void TextToolbar::caps_changed(int mode)
     sp_repr_css_attr_unref(css);
 
     _freeze = false;
+}
+
+namespace {
+
+Tools::TextTool *selected_range(SPDesktop &desktop)
+{
+    auto tool = SP_TEXT_CONTEXT(desktop.getTool());
+    if (!tool || !tool->textItem() || tool->textItem() != desktop.getSelection()->singleItem()) return nullptr;
+    return tool->text_sel_start == tool->text_sel_end ? nullptr : tool;
+}
+
+void default_text_style(SPDesktop &desktop, SPStyle &style)
+{
+    if (auto css = desktop.getCurrentOrToolStyle("/tools/text", true)) {
+        style.mergeCSS(css);
+        sp_repr_css_attr_unref(css);
+    }
+}
+
+} // namespace
+
+void TextToolbar::update_decorations()
+{
+    unsigned count = 0, underlined = 0, struck = 0;
+    auto include = [&](SPStyle const &style) {
+        ++count;
+        underlined += style.text_decoration_line.underline;
+        struck += style.text_decoration_line.line_through;
+    };
+    auto selection = _desktop->getSelection();
+    if (auto tool = selected_range(*_desktop)) {
+        for (auto item : tool->get_subselection(false)) include(*item->style);
+    } else if (selection->isEmpty()) {
+        SPStyle style(_desktop->getDocument());
+        default_text_style(*_desktop, style);
+        include(style);
+    } else {
+        // Include every text run, including those beyond the visible frame.
+        for (auto item : selection->items()) {
+            auto layout = te_get_layout(item);
+            if (!layout) continue;
+            auto before = count;
+            for (auto source : layout->input_stream()) {
+                auto run = dynamic_cast<Text::Layout::InputStreamTextSource const *>(source);
+                if (run && run->text_length && run->style) include(*run->style);
+            }
+            if (count == before) include(*item->style);
+        }
+    }
+
+    auto show = [count](Gtk::ToggleButton &button, unsigned on, char const *mark) {
+        bool const mixed = on && on != count;
+        button.set_sensitive(count > 0);
+        button.set_active(on && !mixed);
+        if (mixed) button.set_state_flags(Gtk::StateFlags::INCONSISTENT, false);
+        else button.unset_state_flags(Gtk::StateFlags::INCONSISTENT);
+        // GtkToggleButton has no mixed indicator of its own.
+        auto &label = dynamic_cast<Gtk::Label &>(*button.get_child());
+        auto markup = Glib::ustring(mark) + (mixed ? "<sup>−</sup>" : "");
+        if (label.get_label() != markup) label.set_markup(markup);
+        auto state = mixed ? GTK_ACCESSIBLE_TRISTATE_MIXED :
+                     on ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE;
+        gtk_accessible_update_state(GTK_ACCESSIBLE(button.gobj()), GTK_ACCESSIBLE_STATE_PRESSED, state, -1);
+    };
+    show(_underline_btn, underlined, "<b><u>U</u></b>");
+    show(_strikethrough_btn, struck, "<b><s>S</s></b>");
+}
+
+void TextToolbar::decoration_changed(Gtk::ToggleButton &button)
+{
+    if (_freeze || !_desktop) return;
+    _freeze = true;
+    auto thaw = scope_exit([this] { _freeze = false; });
+    using Line = Text::DecorationChange::Line;
+    auto const line = &button == &_underline_btn ? Line::Underline : Line::Strikethrough;
+    Text::DecorationChange change{line, button.get_active()};
+    auto selection = _desktop->getSelection();
+    if (selection->isEmpty()) {
+        SPStyle style(_desktop->getDocument());
+        default_text_style(*_desktop, style);
+        auto css = sp_repr_css_attr_new();
+        change.set_css(css, style);
+        mergeDefaultStyle(css);
+        sp_repr_css_attr_unref(css);
+    } else {
+        if (auto tool = selected_range(*_desktop)) {
+            if (!tool->get_subselection(false).empty()) {
+                change.apply(*tool->textItem(), tool->text_sel_start, tool->text_sel_end);
+            }
+        } else {
+            for (auto item : selection->items()) change.apply(*item);
+        }
+        // Keep selection edits local. The default for future text is unchanged.
+        auto document = _desktop->getDocument();
+        document->ensureUpToDate();
+        DocumentUndo::done(document, line == Line::Underline ? RC_("Undo", "Change underline")
+                                                           : RC_("Undo", "Change strikethrough"),
+                           INKSCAPE_ICON("draw-text"));
+    }
+    update_decorations();
 }
 
 /**
@@ -1450,6 +1558,7 @@ void TextToolbar::_selectionChanged(Selection *selection) // don't bother to upd
      * the /tools/text preferences (default style for new texts). Return if
      * tool bar already set to these preferences.
      */
+    update_decorations();
     if (result_family  == QUERY_STYLE_NOTHING ||
         result_style   == QUERY_STYLE_NOTHING ||
         result_numbers == QUERY_STYLE_NOTHING ||
