@@ -271,6 +271,7 @@ case "$scope" in
             PdfExportSettingsTest.LaTeXPresetIgnoresHiddenMarksAndKeepsThem \
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
             PdfExportSettingsTest.FastWebViewDefaultsOffAndFollowsPresetsAndRows \
+            PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
             PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
@@ -387,6 +388,7 @@ case "$scope" in
         run_pdf_check fast-web-view 3 --only unavailable
         run_pdf_check latex-page 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check rgb-prediction 2 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
