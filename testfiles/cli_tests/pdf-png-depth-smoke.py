@@ -206,21 +206,31 @@ def check_depth_warning(out, ids):
     assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(ids), log[-1000:]
 
 
-def gray_stripes(alpha):
+def gray_stripes(alpha, bits=16):
     # The enlarged stripes make a lost nearest hint visible. 65407 is the
     # first coverage value that rounds to 255 when XI stores it in eight bits.
-    header = struct.pack('>IIBBBBB', W, H, 16, 4, 0, 0, 0)
-    row = b'\0' + struct.pack('>4H', 0, alpha, 65535, alpha) * (W // 2)
+    header = struct.pack('>IIBBBBB', W, H, bits, 4, 0, 0, 0)
+    a = alpha.to_bytes(bits // 8, 'big')
+    black, white = b'\0' * len(a), b'\xff' * len(a)
+    row = b'\0' + (black + a + white + a) * (W // 2)
     data = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(row * H)) + chunk(b'IEND', b'')
-    return data, (1, 16, b'', b'\0\0\xff\xff' * (W * H // 2), struct.pack('>H', alpha) * (W * H))
+    return data, (1, bits, b'', (black + white) * (W * H // 2), a * (W * H))
 
 
-def check_native_gray16(out, dll, export, *, opaque):
+def check_native_gray(out, dll, export, mode):
     def rounded(data):
         return bytes((word + 128) // 257 for word, in struct.iter_unpack('>H', data))
 
-    cases = ({f'alpha{v}': gray_stripes(v) for v in (65535, 65407, 65406)} if opaque else
-             {'gray16': png(0, 16, b''), 'gray16alpha': png(4, 16, b'')})
+    eight = mode == 'native-gray8'
+    opaque = mode == 'native-gray16-opaque'
+    if eight:
+        cases = {'gray8': png(0, 8, b''), 'gray8alpha': png(4, 8, b''), 'opaque': gray_stripes(255, 8)}
+        colour, alpha = cases['gray8alpha'][1][-2:]
+        assert colour[8] == 127 and alpha[8] == 0  # Keep grey even at zero coverage.
+    elif opaque:
+        cases = {f'alpha{v}': gray_stripes(v) for v in (65535, 65407, 65406)}
+    else:
+        cases = {'gray16': png(0, 16, b''), 'gray16alpha': png(4, 16, b'')}
     rows, full, editable = [], [], []
     for name, (data, expected) in cases.items():
         uri = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
@@ -228,15 +238,19 @@ def check_native_gray16(out, dll, export, *, opaque):
                     f'style="image-rendering:optimizeSpeed" href="{uri}"/>')
         full.append((name, W, expected))
         colour, alpha = expected[-2:]
-        editable.append((name, W, (1, 8, b'', rounded(colour), rounded(alpha))))
+        editable.append((name, W, expected if eight else (1, 8, b'', rounded(colour), rounded(alpha))))
     source = out / 'placed.svg'
     source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W * 8}" height="{H * 8 * len(rows)}">'
                       + ''.join(rows) + '</svg>', encoding='utf-8')
     if not opaque:
-        check_page(export(source, 'print.pdf', 'pdf.capypdf'), full)
+        check_page(export(source, 'print.pdf', 'pdf.capypdf'), full, nearest=eight)
     native = export(source, 'native.ai', 'ai.native')
-    check_page(native, full, nearest=opaque)
-    check_depth_warning(out, cases)
+    check_page(native, full, nearest=opaque or eight)
+    if eight:
+        log = (out / 'native.ai.log').read_bytes()
+        assert b'Editable Illustrator pictures were reduced' not in log, log[-1000:]
+    else:
+        check_depth_warning(out, cases)
     if opaque:
         second = export(native, 'second.ai', 'ai.native')
         log = (out / 'second.ai.log').read_bytes()
@@ -248,15 +262,24 @@ def check_native_gray16(out, dll, export, *, opaque):
     reopened = export(native, 'reopened.pdf', 'pdf.capypdf')
     log = (out / 'reopened.pdf.log').read_bytes()
     assert b'opens from its PDF page' not in log, log[-1000:]
-    check_page(reopened, editable, nearest=opaque)
-    if opaque:
+    check_page(reopened, editable, nearest=opaque or eight)
+    if eight:
+        print('PASS exact grey and straight coverage for G8 and GA8 in PDF, XI and native reprint', flush=True)
+    elif opaque:
         print('PASS nearest GA16 masks at 65535, 65407 and 65406 through two native saves', flush=True)
     else:
         print('PASS exact 16-bit grey PNG and alpha in PDF pages, rounded grey XI and native reprint', flush=True)
 
 
+def picture_profiles(dll):
+    helpers = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
+    library = dll / 'liblcms2-2.dll' if os.name == 'nt' else ctypes.util.find_library('lcms2')
+    return helpers['profiles'](library)
+
+
 def check_native_exclusions(out, dll, export):
     plain, expected = png(0, 16, b'')
+    _, gray = picture_profiles(dll)
 
     def tagged(tag, value):
         return plain[:33] + chunk(tag, value) + plain[33:], expected
@@ -265,7 +288,7 @@ def check_native_exclusions(out, dll, export):
     # An RGB XI on the same sheet intentionally precludes the grey-only hint.
     cases = {'plain': (plain, expected), 'gamma': tagged(b'gAMA', struct.pack('>I', 100000)),
              'srgb': tagged(b'sRGB', b'\0'), 'keyed': png(0, 16, b'', keyed=True),
-             'ga8': png(4, 8, b''), 'linked': png(4, 16, b'')}
+             'profiled': png(4, 8, gray), 'linked': png(4, 16, b'')}
     rows, full = [], []
     link = out / 'linked-gray16.png'
     for name, (data, wanted) in cases.items():
@@ -288,14 +311,14 @@ def check_native_exclusions(out, dll, export):
     assert data.count(b'/DeviceGray XN\n') == 1 and data.count(b'\nXI\n') == 5
     records = list(re.finditer(rb' 8 3 ([01]) (1|17) 1 0 4 4 0 0\n%%BeginData: (\d+)\nXI\n', data))
     assert len(records) == 4, len(records)
-    for name, record in zip(('gamma', 'srgb', 'keyed', 'ga8'), records):
+    for name, record in zip(('gamma', 'srgb', 'keyed', 'profiled'), records):
         alpha = cases[name][1][-1]
         if name == 'keyed':
             # The transparent key is zero. Its neighbour one must stay opaque.
             alpha = alpha[::2]
         assert tuple(map(int, record.groups())) == (int(bool(alpha)), 17 if alpha else 1, 3 * W * H + 3), name
         assert data.startswith(alpha + b'\n%%EndData', record.end() + 3 * W * H), name
-    print('PASS native grey PNG eligibility, gAMA, sRGB, tRNS, GA8 and linked picture', flush=True)
+    print('PASS native grey PNG eligibility, gAMA, sRGB, tRNS, iCCP and linked picture', flush=True)
 
 
 def main():
@@ -304,8 +327,8 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--only-interpolation', action='store_true', help='check repeated links in one PDF')
-    selection.add_argument('--only', choices=('native-gray16', 'native-gray16-opaque', 'native-gray16-exclusions'),
-                           help='check editable 16-bit grey PNG copies')
+    selection.add_argument('--only', choices=('native-gray8', 'native-gray16', 'native-gray16-opaque',
+                                             'native-gray16-exclusions'), help='check editable grey PNG copies')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -334,12 +357,10 @@ def main():
         check_native_exclusions(out, dll, export)
         return
     if args.only:
-        check_native_gray16(out, dll, export, opaque=args.only == 'native-gray16-opaque')
+        check_native_gray(out, dll, export, args.only)
         return
 
-    helpers = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
-    library = dll / 'liblcms2-2.dll' if os.name == 'nt' else ctypes.util.find_library('lcms2')
-    rgb, gray = helpers['profiles'](library)
+    rgb, gray = picture_profiles(dll)
     rows, expected = [], []
 
     def place(name, width, data, wanted):

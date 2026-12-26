@@ -176,10 +176,10 @@ std::optional<Samples> from_raster(RasterPixels const &p)
 }
 
 // A display pixbuf is already RGB and can lose colour under a transparent
-// pixel. Read original, unassociated grey and alpha words directly into XI.
+// pixel. Read original, unassociated grey and alpha samples directly into XI.
 // Keep all C++ allocations in the caller, outside libpng's error jump.
 bool read_gray_rows(png_structp png, png_infop info, std::string_view &input,
-                    int w, int h, png_bytep row, Samples &out)
+                    int w, int h, int unit, png_bytep row, Samples &out)
 {
     if (setjmp(png_jmpbuf(png))) return false;
     png_set_read_fn(png, &input, [](png_structp reader, png_bytep dest, png_size_t n) {
@@ -189,21 +189,24 @@ bool read_gray_rows(png_structp png, png_infop info, std::string_view &input,
         bytes.remove_prefix(n);
     });
     png_read_info(png, info);
-    int const step = out.alpha.empty() ? 2 : 4;
-    if (png_get_rowbytes(png, info) != std::size_t(w * step)) return false;
+    int const step = unit * (out.alpha.empty() ? 1 : 2);
+    if (png_get_bit_depth(png, info) != unit * 8 || png_get_rowbytes(png, info) != std::size_t(w * step)) return false;
+    auto const sample = [unit](png_const_bytep p) {
+        return unit == 1 ? static_cast<char>(*p) : rounded_byte(png_get_uint_16(p));
+    };
     for (int y = 0; y < h; ++y) {
         png_read_row(png, row, nullptr);
         for (int x = 0; x < w; ++x) {
             auto const pixel = row + x * step;
-            out.colour[y * w + x] = rounded_byte(png_get_uint_16(pixel));
-            if (step == 4) out.alpha[y * w + x] = rounded_byte(png_get_uint_16(pixel + 2));
+            out.colour[y * w + x] = sample(pixel);
+            if (!out.alpha.empty()) out.alpha[y * w + x] = sample(pixel + unit);
         }
     }
     png_read_end(png, nullptr);
     return true;
 }
 
-std::optional<Samples> from_gray_png16(std::string_view data, int w, int h)
+std::optional<Samples> from_gray_png(std::string_view data, int w, int h, bool &reduced_depth)
 {
     if (data.size() < 45 || data.size() > 64 * 1024 * 1024 || w <= 0 || h <= 0 ||
         w > 65536 || h > 65536 || w > 16 * 1024 * 1024 / h ||
@@ -211,7 +214,9 @@ std::optional<Samples> from_gray_png16(std::string_view data, int w, int h)
     auto const bytes = reinterpret_cast<png_const_bytep>(data.data());
     bool const alpha = bytes[25] == PNG_COLOR_TYPE_GRAY_ALPHA;
     if (png_get_uint_32(bytes + 16) != unsigned(w) || png_get_uint_32(bytes + 20) != unsigned(h) ||
-        bytes[24] != 16 || (!alpha && bytes[25] != PNG_COLOR_TYPE_GRAY) || bytes[26] || bytes[27] || bytes[28]) return {};
+        (bytes[24] != 8 && bytes[24] != 16) || (!alpha && bytes[25] != PNG_COLOR_TYPE_GRAY) ||
+        bytes[26] || bytes[27] || bytes[28]) return {};
+    int const unit = bytes[24] / 8;
 
     // Only plain PNGs. Exclude transparency keys, profiles, calibration,
     // animation and orientation even if the installed decoder ignores them.
@@ -233,13 +238,14 @@ std::optional<Samples> from_gray_png16(std::string_view data, int w, int h)
 
     Samples out{1, std::string(w * h, '\0'), {}};
     if (alpha) out.alpha.resize(w * h);
-    std::vector<png_byte> row(w * (alpha ? 4 : 2));
+    std::vector<png_byte> row(w * unit * (alpha ? 2 : 1));
     auto png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     if (!png) return {};
     auto info = png_create_info_struct(png);
-    bool const ok = info && read_gray_rows(png, info, data, w, h, row.data(), out);
+    bool const ok = info && read_gray_rows(png, info, data, w, h, unit, row.data(), out);
     png_destroy_read_struct(&png, &info, nullptr);
     if (!ok) return {};
+    reduced_depth = unit == 2;
     return out;
 }
 
@@ -442,8 +448,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         if (!report) return refused(kept.reason());
         report->error(object, kept.reason());
     } else {
-        samples = from_gray_png16(*bytes, w, h);
-        reduced_depth = samples.has_value();
+        samples = from_gray_png(*bytes, w, h, reduced_depth);
     }
     // A grey PNG's explicit coverage stays on the PDF page even if every
     // word rounds to 255. Keep the same plane in modern XI and on re-saving

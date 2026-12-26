@@ -81,10 +81,11 @@ qualified Latin-composer LTR typed-order override remains editable. See
 | Pictures | Supported embedded pictures and local PNG/JPEG/classic TIFF/PSD links; original process channels retained where supported |
 | Type | Point type as Illustrator's own stories: each line a paragraph about one anchor, with its leading; runs of installed fonts (or a missing font's own name), sizes, process or spot-ink fill and stroke ([type in spot inks](#type-in-spot-inks-2026-10-24)), tracking, baseline shift, kerning on/off, standard/contextual ligatures, all caps, small caps, superscript, subscript, underline, strikethrough; turns, mirrors and [stretches along the letters’ own axes](#stretched-letters-and-their-strokes). [Point type written](#point-type-written-2026-10-23). Area type in its frame (an import's, or the one shape Inkscape flows type into): paragraphs joined where the frame wrapped them, typed line breaks, alignment, hyphenation, the first-baseline rule, what the frame doesn't show; turned and stretched frames. [Area type written](#area-type-written-2026-10-23). Ordinary type on one open or closed path, including wrapped intervals. [Path type written](#path-type-written-2026-10-23). Tabs on an import's left-aligned rulers; centred and right-aligned lines aligned as Illustrator aligns them, with the spaces at their ends and without their last tracking. [Tabs and line alignment written](#tabs-and-line-alignment-written-2026-10-23) |
 
-An embedded, non-interlaced 16-bit grey PNG can stay on a single grey
+An embedded, non-interlaced 8-bit or 16-bit grey PNG can stay on one grey
 channel, including its straight alpha. The PDF page keeps the full samples.
-The editable picture stores 8-bit grey, rounded once from the source, and
-the save message names the reduction. Keep the SVG for full precision.
+The editable picture keeps 8-bit samples unchanged. For a 16-bit source
+it rounds once to 8 bits and the save message names the reduction.
+Keep the SVG for full precision.
 An explicit alpha plane stays present even when it rounds to fully opaque.
 This lets PROOF match the picture and its nearest-neighbour setting on a
 second native save.
