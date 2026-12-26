@@ -21,6 +21,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "attributes.h"
@@ -30,6 +31,7 @@
 #include "capypdf.hpp"
 #include "display/retained-samples.h"
 #include "page-bleed.h"
+#include "rgb-downsample.h"
 #include "placed-pages.h"
 #include "remember-styles.h"
 #include "static-font.h"
@@ -186,6 +188,11 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
+    void set_rgb_downsampling(SPDocument const &source, int target_ppi)
+    {
+        _downsample_source = &source;
+        _target_ppi = target_ppi;
+    }
     void set_printer_marks(bool trim, bool registration, bool colour_bar, unsigned info_pages, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration,
@@ -226,7 +233,8 @@ public:
     std::optional<CapyPDF_PatternId> get_pattern(SPPaintServer const *paint, std::optional<double> opacity,
                                                  PaintFrame const &frame = {});
 
-    std::optional<CapyPDF_ImageId> get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation);
+    std::optional<CapyPDF_ImageId> get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation,
+                                            std::optional<RgbDownsample> const &plan = {});
     /// PROOF: the picture in `data` as a PDF image when CapyPDF's own reader would get it wrong
     /// (a Photoshop file; a TIFF of CMYK or with transparency); nothing otherwise. `samples`:
     /// a TIFF the .ai import kept for print (proof:samples), with no profile, read here whatever
@@ -336,8 +344,15 @@ private:
     std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
-    // Interpolation belongs to the PDF image XObject. Only matching placements can share it.
-    std::map<std::pair<std::string, CapyPDF_Image_Interpolation>, CapyPDF_ImageId> _raster_cache;
+    std::optional<CapyPDF_ImageId> try_downsample_png(std::string_view data, capypdf::ImagePdfProperties &props,
+                                                       RgbDownsample const &plan);
+    SPDocument const *_downsample_source = nullptr;
+    int _target_ppi = 0;
+    // Limit extra work even for a link placed at many different output sizes.
+    std::size_t _remaining_source_pixels = 64 * 1024 * 1024;
+    // Cache a linked picture by both interpolation and actual pixel dimensions.
+    using RasterKey = std::tuple<std::string, CapyPDF_Image_Interpolation, std::optional<RgbDownsample>>;
+    std::map<RasterKey, CapyPDF_ImageId> _raster_cache;
     void remember_picture(CapyPDF_ImageId image, std::string_view profile);
     std::map<std::string, std::string, std::less<>> _picture_profiles;
     std::map<int, std::string> _picture_warnings;

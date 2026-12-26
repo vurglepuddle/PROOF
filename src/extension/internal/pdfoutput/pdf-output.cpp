@@ -337,6 +337,13 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     bool const compress_content = true;
 #endif
     auto pdf = PdfBuilder::Document(filename, opt);
+#ifdef PROOF_CAPYPDF_PDF17
+    if (standalone) {
+        std::string_view const choice = mod->get_param_optiongroup("downsampleRgb");
+        int const target = choice == "300" ? 300 : choice == "150" ? 150 : choice == "96" ? 96 : 0;
+        if (target) pdf.set_rgb_downsampling(*doc, target);
+    }
+#endif
     if (pdf_export) {
         pdf.set_hyperlinks(mod->get_param_bool("preserveHyperlinks", true));
         pdf.set_layers(mod->get_param_bool("preserveLayers", true));
@@ -511,6 +518,12 @@ void PdfOutput::init()
 #ifdef PROOF_CAPYPDF_PDF17
             "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
             "<param name='predictRgbImages' gui-text='" N_("Optimize RGB pictures without losing detail") "' type='bool'>false</param>\n"
+            "<param name='downsampleRgb' gui-text='" N_("Bicubic downsampling for RGB PNG pictures") "' type='optiongroup' appearance='combo'>\n"
+                "<option value='off'>" N_("Off") "</option>\n"
+                "<option value='300'>" N_("300 ppi for pictures above 450 ppi") "</option>\n"
+                "<option value='150'>" N_("150 ppi for pictures above 225 ppi") "</option>\n"
+                "<option value='96'>" N_("96 ppi for pictures above 144 ppi") "</option>\n"
+            "</param>\n"
 #endif
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name='bleedTop' gui-text='" N_("Top bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"

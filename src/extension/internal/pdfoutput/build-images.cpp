@@ -29,12 +29,14 @@
 #include "io/link-policy.h"
 #include "object/sp-image.h"
 #include "object/sp-gradient.h"
+#include "object/sp-marker.h"
 #include "object/sp-mask.h"
 #include "object/sp-pattern.h"
 #include "object/sp-use.h"
 #include "object/sp-root.h"
 #include "object/uri.h"
 #include "page-manager.h"
+#include "preflight/picture.h"
 #include "style.h"
 #include "svg/svg.h"
 #include "util/units.h"
@@ -146,6 +148,26 @@ void DrawContext::paint_raster(SPImage const *image)
     auto img_width = image->pixbuf->width();
     auto img_height = image->pixbuf->height();
 
+    // Measure the fitted source before clipping. The local PDF context can
+    // start at a Form boundary and need not include all parent transforms.
+    auto const plan = [&]() -> std::optional<RgbDownsample> {
+        if (!_doc._target_ppi || image->document != _doc._downsample_source || _soft_mask ||
+            interpolation == CAPY_INTERPOLATION_PIXELATED || image->isInMask() ||
+            image->getRepr()->attribute("proof:samples") || image->getRepr()->attribute("proof:ink")) return {};
+        // Only ordinary document placements have an unambiguous print size.
+        // A marker outside <defs> is itself a group. Its stroke-dependent
+        // scale is applied when the path paints it, outside i2doc_affine().
+        for (SPObject const *node = image; node; node = node->parent) {
+            auto const item = cast<SPItem>(node);
+            if (!item || item->cloned || is<SPMarker>(item) || item->getMaskObject()) return {};
+            if (node != image->document->getRoot()) continue;
+            auto const measured = Preflight::measure_picture(*image, image->i2doc_affine());
+            if (!measured) return {};
+            return plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._target_ppi);
+        }
+        return {};
+    }();
+
     auto href = Inkscape::getHrefAttribute(*image->getRepr()).second;
     auto [base64, base64_type] = extract_uri_data(href);
     std::string picture_error = _("Could not read picture.");
@@ -184,7 +206,7 @@ void DrawContext::paint_raster(SPImage const *image)
                     decoded = bytes;
                     base64_type = Base64Data::RASTER;
                 } else {
-                    raster_id = _doc.get_image(uri.toNativeFilename(), interpolation);
+                    raster_id = _doc.get_image(uri.toNativeFilename(), interpolation, plan);
                 }
             }
         } catch (Inkscape::BadURIException const &e) {
@@ -249,7 +271,9 @@ void DrawContext::paint_raster(SPImage const *image)
 
     if (decoded && base64_type == Base64Data::RASTER && !raster_id && !inked) {
         try {
-            raster_id = _doc.add_own_pixels(std::string_view(decoded, decoded_len), props);
+            auto const data = std::string_view(decoded, decoded_len);
+            if (plan) raster_id = _doc.try_downsample_png(data, props, *plan);
+            if (!raster_id) raster_id = _doc.add_own_pixels(data, props);
             if (!raster_id) {
                 // Note this memory image is not cached.
                 auto image = _doc._gen.load_image_from_memory(decoded, decoded_len);
