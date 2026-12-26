@@ -527,6 +527,174 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    static void target_filenames()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        prefs->remove("/dialogs/export-window/rows");
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               width="96" height="48" inkscape:export-batch-name="catalog" inkscape:export-batch-path="old">
+            <rect id="a" width="16" height="16" inkscape:export-filename="portraits/avatar.png"/>
+            <rect id="b" x="32" width="16" height="16"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->setDocumentFilename(Glib::build_filename(profile, "catalog.svg").c_str());
+        doc->ensureUpToDate();
+        auto a = cast<SPItem>(doc->getObjectById("a"));
+        auto b = cast<SPItem>(doc->getObjectById("b"));
+        ASSERT_TRUE(a && b);
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto original = sp_repr_save_buf(doc->getReprDoc());
+        // An explicit folder remembered for this drawing supersedes the
+        // older batch path. A named object still has its own destination.
+        {
+            auto seed = std::make_shared<ExportWindow>(*doc, &desktop);
+            seed->_folder.set_text("saved");
+            seed->remember();
+        }
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        auto expect = [&](char const *folder, char const *name) {
+            auto directory = Glib::filename_to_utf8(Glib::build_filename(profile, folder)).raw();
+            EXPECT_EQ(win->directory(), directory);
+            EXPECT_EQ(win->_name.get_text(), name);
+            ASSERT_EQ(win->_plan.outputs.size(), 1u);
+            EXPECT_EQ(win->_plan.outputs.front().file.filename,
+                      Glib::build_filename(directory, std::string(name) + ".png"));
+        };
+        expect("saved", "catalog");
+        desktop.getSelection()->set(a);
+        win->mode(Mode::Selection);
+        expect("portraits", "avatar");
+        desktop.getSelection()->set(b);
+        win->refresh_art();
+        expect("saved", "catalog");
+        desktop.getSelection()->set(a);
+        win->refresh_art();
+        expect("portraits", "avatar");
+        desktop.getSelection()->add(b);
+        win->refresh_art();
+        expect("saved", "catalog");
+        desktop.getSelection()->set(a);
+        win->refresh_art();
+        win->mode(Mode::Document);
+        expect("saved", "catalog");
+        win->mode(Mode::Selection);
+        win->_name.set_text("manual");
+        desktop.getSelection()->set(b);
+        win->refresh_art();
+        expect("saved", "manual");
+        desktop.getSelection()->set(a);
+        win->refresh_art();
+        expect("portraits", "manual");
+        win->remember();
+        win = std::make_shared<ExportWindow>(*doc, &desktop);
+        expect("saved", "catalog");
+        win->mode(Mode::Selection);
+        win->_folder.set_text("chosen");
+        desktop.getSelection()->set(b);
+        win->refresh_art();
+        expect("chosen", "catalog");
+        desktop.getSelection()->set(a);
+        win->refresh_art();
+        expect("chosen", "avatar");
+        win->_name.set_text("manual");
+        desktop.getSelection()->set(b);
+        win->refresh_art();
+        expect("chosen", "manual");
+        desktop.getSelection()->set(a);
+        win->refresh_art();
+        expect("chosen", "manual");
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    }
+
+    static void custom_area_shortcut()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><rect width="96" height="48"/></svg>)svg"));
+        ASSERT_TRUE(doc);
+        auto uuid = g_uuid_string_random();
+        auto path = Glib::build_filename(profile, std::string(uuid) + ".svg");
+        g_free(uuid);
+        doc->setDocumentFilename(path.c_str());
+        auto win = std::make_shared<ExportWindow>(*doc, nullptr);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->mode(Mode::Custom);
+        win->present();
+        wait_for_paint();
+        ASSERT_EQ(win->_plan.state, State::Ready);
+        ASSERT_EQ(win->_plan.replacements, 0u);
+        auto &width = win->_coords[2];
+        ASSERT_DOUBLE_EQ(width.get_value(), 96);
+        ASSERT_TRUE(width.grab_focus());
+        // Deliver Ctrl+Enter before the spin receives Enter or loses focus.
+        auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(win->gobj()));
+        auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+        auto submit = [&](char const *text) {
+            width.set_text(text);
+            gboolean handled = FALSE;
+            for (guint i = 0; i < g_list_model_get_n_items(controllers) && !handled; ++i) {
+                auto controller = g_list_model_get_item(controllers, i);
+                auto unref = scope_exit([&] { g_object_unref(controller); });
+                if (GTK_IS_EVENT_CONTROLLER_KEY(controller) &&
+                    gtk_event_controller_get_propagation_phase(GTK_EVENT_CONTROLLER(controller)) == GTK_PHASE_CAPTURE) {
+                    g_signal_emit_by_name(controller, "key-pressed", GDK_KEY_Return, 0u, GDK_CONTROL_MASK, &handled);
+                }
+            }
+            // Do not iterate the main loop or run a writer.
+            win->_advance.disconnect();
+            return handled;
+        };
+        for (auto invalid : {"", "64bad", "0", "nan"}) {
+            SCOPED_TRACE(invalid);
+            ASSERT_TRUE(submit(invalid));
+            ASSERT_FALSE(win->_run);
+            EXPECT_DOUBLE_EQ(width.get_value(), 96);
+            EXPECT_EQ(width.get_text(), invalid);
+        }
+        ASSERT_TRUE(submit("64"));
+        ASSERT_TRUE(win->_run);
+        win->_run->cancel();
+        ASSERT_EQ(win->_run->plan.outputs.size(), 1u);
+        auto const &out = win->_run->plan.outputs.front();
+        EXPECT_DOUBLE_EQ(out.file.item.area.width(), 64);
+        ASSERT_TRUE(out.pixels);
+        EXPECT_EQ(out.pixels->width, 64);
+        EXPECT_EQ(out.pixels->height, 48);
+        EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(out.file.filename).c_str(), G_FILE_TEST_EXISTS));
+    }
+
+    static void exhausted_presets()
+    {
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><rect width="96" height="48"/></svg>)svg"));
+        ASSERT_TRUE(doc);
+        auto win = std::make_shared<ExportWindow>(*doc, nullptr);
+        win->_name.set_text("panel");
+        for (int i = 1; i < 7; ++i) win->_formats.add();
+        auto rows = win->_formats.recipes();
+        ASSERT_EQ(rows.size(), 7u);
+        EXPECT_EQ(rows[5].row.format.suffix, "@1.5x");
+        EXPECT_EQ(rows[6].row.size.kind, SizeKind::Scale);
+        EXPECT_DOUBLE_EQ(rows[6].row.size.value, 1);
+        EXPECT_TRUE(rows[6].row.format.suffix.empty());
+        EXPECT_EQ(rows[6].options, rows[5].options);
+        auto const &outputs = win->_plan.outputs;
+        ASSERT_EQ(outputs.size(), 7u);
+        ASSERT_TRUE(outputs[6].pixels);
+        EXPECT_EQ(outputs[6].pixels->width, 96);
+        EXPECT_EQ(Glib::path_get_basename(outputs[0].file.filename), "panel.png");
+        EXPECT_EQ(Glib::path_get_basename(outputs[5].file.filename), "panel@1.5x.png");
+        EXPECT_EQ(Glib::path_get_basename(outputs[6].file.filename), "panel-2.png");
+    }
+
     static void reopen_named_rows()
     {
         auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
@@ -1069,6 +1237,27 @@ TEST(ExportWindowPictures, TickedPageResolution)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::ticked_page_resolution();
+}
+
+TEST(ExportWindowPictures, TargetFilenames)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::target_filenames();
+}
+
+TEST(ExportWindowPictures, CustomAreaShortcut)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::custom_area_shortcut();
+}
+
+TEST(ExportWindowPictures, ExhaustedPresets)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::exhausted_presets();
 }
 
 TEST(ExportWindowPictures, ReopenNamedRows)

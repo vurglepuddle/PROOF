@@ -134,12 +134,15 @@ void ExportWindow::remember()
     }
     prefs->setBool("/dialogs/export-window/open", _after.get_active());
     if (_doc) {
+        // Merely visiting an object's destination must not replace the
+        // remembered drawing folder.
+        auto folder = _target_hint && !_folder_edited ? _target_hint->previous_folder : _folder.get_text();
         auto key = folder_key(_doc);
         if (!key.empty()) {
             session_folders.erase(_doc->serial());
-            prefs->setString(key, _folder.get_text());
+            prefs->setString(key, folder);
         } else {
-            session_folders[_doc->serial()] = _folder.get_text();
+            session_folders[_doc->serial()] = folder;
         }
     }
 }
@@ -151,10 +154,24 @@ std::string ExportWindow::directory() const
 
 void ExportWindow::hints(SPObject *target)
 {
-    if (_edited || !target) return;
+    if (_name_edited && _folder_edited) return;
     auto root = _doc->getRoot();
-    auto path = target->getExportFilename();
-    if (path.empty() && target != root) return;
+    auto path = target ? target->getExportFilename() : Glib::ustring{};
+    if (target != root) {
+        // A target's filename is temporary. Return to the resolved drawing
+        // defaults (including a remembered folder) when its hint goes away.
+        if (path.empty()) {
+            if (_target_hint) {
+                if (!_name_edited) _name.set_text(_target_hint->previous_name);
+                if (!_folder_edited) _folder.set_text(_target_hint->previous_folder);
+                _target_hint.reset();
+            }
+            return;
+        }
+        if (_target_hint && _target_hint->path == path) return;
+        if (!_target_hint) _target_hint = TargetHint{path, _name.get_text(), _folder.get_text()};
+        else _target_hint->path = path;
+    }
     if (path.empty() && _doc->getDocumentFilename()) path = Glib::filename_to_utf8(_doc->getDocumentFilename());
     auto leaf = Glib::path_get_basename(path.empty() ? _("Drawing") : path.raw());
     auto filename = leaf;
@@ -184,8 +201,8 @@ void ExportWindow::hints(SPObject *target)
             }
         }
     }
-    _name.set_text(filename);
-    if (use_folder) _folder.set_text(folder);
+    if (!_name_edited) _name.set_text(filename);
+    if (use_folder && !_folder_edited) _folder.set_text(folder);
 }
 
 void ExportWindow::connect_document()
@@ -384,8 +401,8 @@ void ExportWindow::apply_hints(bool include_path)
         _formats.hint(export_dpi(*_doc, target, _preferences), one_x_dpi(*_doc));
     }
     // Ticking a subset must leave the batch name and destination intact.
-    if (include_path && tiles.size() == 1 && !tiles.front().item.id.empty()) {
-        hints(_doc->getObjectById(tiles.front().item.id));
+    if (include_path) {
+        hints(tiles.size() == 1 && !tiles.front().item.id.empty() ? _doc->getObjectById(tiles.front().item.id) : nullptr);
     }
 }
 

@@ -118,6 +118,8 @@ void ExportWindow::start(bool retry)
     }
 
     _busy = true;
+    // Let a focused editor finish its input method session before disabling it.
+    _export.grab_focus();
     _halves.set_sensitive(false);
     _progress.set_fraction(0);
     _progress.set_visible(true);
@@ -126,7 +128,6 @@ void ExportWindow::start(bool retry)
     _open.set_visible(false);
     _after.set_visible(false);
     _export.set_label(_("Cancel"));
-    _export.grab_focus();
     _advance = Glib::signal_idle().connect(sigc::mem_fun(*this, &ExportWindow::advance));
 }
 

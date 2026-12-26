@@ -6,6 +6,7 @@
 #include "views.h"
 #include "ui/widget/color-picker.h"
 #include <array>
+#include <optional>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/entry.h>
@@ -80,7 +81,12 @@ private:
     bool _updating = true;
     bool _busy = false;
     bool _confirming = false;
-    bool _edited = false;
+    bool _name_edited = false;
+    bool _folder_edited = false;
+    struct TargetHint {
+        Glib::ustring path, previous_name, previous_folder;
+    };
+    std::optional<TargetHint> _target_hint;
     bool _remembered_rows = false;
     bool _rows_edited = false;
     std::string _saved_rows;

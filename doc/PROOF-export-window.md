@@ -22,7 +22,17 @@ If a page or object was last exported as `panel.png` and `panel@2x.png`,
 reopening Export uses `panel` and its saved folder. The rows supply their
 suffixes again. PROOF only recovers the saved batch name if the current
 rows reproduce the hinted file in that folder. A different name such as
-`logo@2x` keeps its literal ending. Manual edits take precedence.
+`logo@2x` keeps its literal ending. Returning to the drawing, a batch
+or a target without its own filename brings back the drawing name and
+folder. An edit to either field keeps that field under your control.
+
+**Ctrl+Enter** in a Custom area first checks the number you are typing.
+An invalid value stays selected for correction. A valid edit is included
+in this export, even before you leave the field.
+
+After the suggested scales have all been used, adding another PNG row
+starts at 1x with an empty suffix. Matching filenames still receive
+distinct numbers.
 
 If Export keeps opening with a saved size such as PNG **1x**, choose
 **Use drawing defaults**. This starts a single PNG row at the applicable
@@ -61,6 +71,9 @@ the prepared artwork, both SVG formats and a rendered PDF.
 
 The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.StableTileGeometry`,
+`ExportWindowPictures.TargetFilenames`,
+`ExportWindowPictures.CustomAreaShortcut`,
+`ExportWindowPictures.ExhaustedPresets`,
 `ExportWindowPictures.ReopenNamedRows`,
 `ExportWindowPictures.TickedPageResolution`,
 `ExportWindowPictures.DefaultsAndDocumentHints`,

@@ -9,6 +9,7 @@
 #include "selection.h"
 #include "util/units.h"
 #include "ui/dialog-run.h"
+#include "ui/util.h"
 
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
@@ -247,7 +248,6 @@ void ExportWindow::build_right()
     _formats.defaults.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::toggle_defaults));
     _formats.changed = [this] {
         if (!_updating) {
-            _edited = true;
             if (!_rows_edited || !_restore_rows.empty()) {
                 _restore_rows.clear();
                 _formats.defaults_action(false, true);
@@ -300,8 +300,11 @@ void ExportWindow::build_right()
         entry->set_hexpand(true);
         entry->set_enable_undo();
         entry->set_width_chars(6);
-        entry->signal_changed().connect([this] {
-            if (!_updating) _edited = true;
+        entry->signal_changed().connect([this, entry] {
+            if (!_updating) {
+                if (entry == &_name) _name_edited = true;
+                else _folder_edited = true;
+            }
             update_plan();
         });
     }
@@ -366,7 +369,27 @@ bool ExportWindow::key(guint keyval, guint, Gdk::ModifierType mods)
         return true;
     }
     if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && bool(mods & Gdk::ModifierType::CONTROL_MASK)) {
-        if (!_busy && _export.get_sensitive()) start(false);
+        if (_busy) return true;
+        if (_mode == Mode::Custom) {
+            // The capture shortcut runs before the focused spin button can
+            // commit its text. Leave the other coordinates at full precision.
+            for (auto &spin : _coords) {
+                if (!UI::contains_focus(spin)) continue;
+                auto text = spin.get_text();
+                char *end = nullptr;
+                auto value = g_strtod(text.c_str(), &end);
+                double low, high;
+                spin.get_range(low, high);
+                if (end == text.c_str() || *end || !(value >= low && value <= high)) {
+                    status(_("Check the custom area value. Enter a number within the allowed range."));
+                    spin.select_region(0, -1);
+                    return true;
+                }
+                spin.set_value(value);
+                break;
+            }
+        }
+        if (_export.get_sensitive()) start(false);
         return true;
     }
     return false;

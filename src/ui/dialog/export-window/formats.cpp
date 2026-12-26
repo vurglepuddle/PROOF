@@ -353,7 +353,14 @@ void ExportFormatRows::add()
         rows.push_back(line->recipe().row);
         if (rows.back().format.raster) recipe = line->recipe();
     }
-    recipe.row = next_size(rows, recipe.row.format).value_or(Row{recipe.row.format, {}});
+    if (auto next = next_size(rows, recipe.row.format)) {
+        recipe.row = *next;
+    } else {
+        // All presets are in use. Start another 1x row without carrying
+        // the previous scale's suffix. The file plan resolves duplicates.
+        recipe.row.size = {};
+        recipe.row.format.suffix.clear();
+    }
     append_row(std::move(recipe));
     _rows.back()->remove.grab_focus();
     if (changed) changed();
