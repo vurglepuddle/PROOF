@@ -238,9 +238,14 @@ void ExportWindow::build_right()
     _sizes.set_margin_top(20);
     append(_sizes);
     append(_formats);
+    _formats.defaults.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::toggle_defaults));
     _formats.changed = [this] {
         if (!_updating) {
             _edited = true;
+            if (!_rows_edited || !_restore_rows.empty()) {
+                _restore_rows.clear();
+                _formats.defaults_action(false, true);
+            }
             _rows_edited = true;
         }
         update_plan();

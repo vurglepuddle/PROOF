@@ -15,6 +15,13 @@ Switching between objects without editing the rows picks up the new target’s
 size. A stored resolution works without a stored filename. Opening a document
 with a size hint and closing Export does not change the next drawing’s defaults.
 
+If Export keeps opening with a saved size such as PNG **1x**, choose
+**Use drawing defaults**. This starts a single PNG row at the applicable
+resolution, leaving the name, destination and background alone. Choose
+**Restore rows** to bring the previous list back before editing a row or
+closing Export. Closing with the defaults clears the saved list. Editing
+the new list saves it on close instead.
+
 The background starts with the drawing’s saved export colour, including its
 opacity. Without a saved colour it starts transparent. A deliberate change
 is written back with the other export options when a file is successfully
@@ -32,6 +39,7 @@ candidate, even when several ticked objects will share one file. With
 
 The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.DefaultsAndDocumentHints`,
+`ExportWindowPictures.UseDrawingDefaults`,
 `ExportWindowPictures.BackgroundWriteAndUndo` and
 `ExportWindowPictures.PreviewFiltersAndBackground`. They check a PNG pixel,
 a cancelled export, a write failure, document Undo and previews on 20 pages.

@@ -5,6 +5,7 @@
 #include "state.h"
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/label.h>
 #include <gtkmm/scrolledwindow.h>
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
@@ -20,6 +21,8 @@ public:
     void describe(Plan const &plan, Mode mode);
     void hint(double dpi, double base_dpi);
     void add();
+    void defaults_action(bool restore, bool available);
+    Gtk::Button defaults;
     std::function<void()> changed;
 private:
     class Line;
@@ -29,6 +32,8 @@ private:
     Gtk::Box _header{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::ScrolledWindow _scroll;
     Gtk::Box _list{Gtk::Orientation::VERTICAL, 10};
+    Gtk::Box _actions{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label _defaults_label;
     Gtk::Button _add;
     std::vector<std::unique_ptr<Line>> _rows;
 };

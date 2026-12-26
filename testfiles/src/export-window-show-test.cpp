@@ -310,6 +310,145 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    static void use_drawing_defaults()
+    {
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        constexpr auto key = "/dialogs/export-window/rows";
+        prefs->setDouble("/dialogs/export/defaultxdpi/value", 300);
+        auto first = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               width="100px" height="50px">
+            <defs><view id="a" viewBox="0 0 100 50"/><view id="b" viewBox="120 0 100 50"/></defs>
+            <rect id="hint" width="20" height="20" inkscape:export-xdpi="333"/>
+          </svg>)svg"));
+        auto second = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64px" height="64px"><rect width="64" height="64"/></svg>)svg"));
+        ASSERT_TRUE(first && second);
+        first->ensureUpToDate();
+        second->ensureUpToDate();
+        SPDesktop a(first->getNamedView());
+        SPDesktop b(second->getNamedView());
+        INKSCAPE.add_desktop(&a);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&a); });
+        auto original = sp_repr_save_buf(first->getReprDoc());
+        auto show = [](SPDocument &doc, SPDesktop &desktop) {
+            auto win = std::make_shared<ExportWindow>(doc, &desktop);
+            win->set_default_size(860, 840);
+            win->present();
+            wait_for_paint();
+            return win;
+        };
+        auto toggle = [](ExportWindow &win) {
+            ASSERT_TRUE(win._formats.defaults.get_sensitive());
+            g_signal_emit_by_name(win._formats.defaults.gobj(), "clicked");
+        };
+        auto suffix = [](ExportWindow &win) {
+            return dynamic_cast<Gtk::Entry *>(UI::for_each_descendant(win._formats, [](Gtk::Widget &w) {
+                auto entry = dynamic_cast<Gtk::Entry *>(&w);
+                return entry && entry->get_placeholder_text() == _("Suffix") ? UI::ForEachResult::_break
+                                                                             : UI::ForEachResult::_continue;
+            }));
+        };
+        auto dpi = [](ExportWindow &win, double expected) {
+            ASSERT_FALSE(win._plan.outputs.empty());
+            auto const &out = win._plan.outputs.front();
+            ASSERT_TRUE(out.pixels);
+            EXPECT_EQ(out.extension, ".png");
+            EXPECT_DOUBLE_EQ(out.pixels->dpi, expected);
+        };
+        // Older versions remembered an untouched PNG 1x like an explicit choice.
+        Recipe png{{{".png", ""}, {}}, SP_MODULE_KEY_RASTER_PNG, {}};
+        ASSERT_TRUE(lookup(png.id));
+        png.options = read_options(*lookup(png.id));
+        auto legacy = encode_rows({png});
+        prefs->setString(key, legacy);
+        {
+            auto win = show(*first, a);
+            dpi(*win, 96);
+            auto &button = win->_formats.defaults;
+            ASSERT_TRUE(button.get_mapped());
+            EXPECT_TRUE(button.get_focusable());
+            EXPECT_GE(button.get_height(), 36);
+            EXPECT_LE(win->get_width(), 860);
+            int width = win->get_width();
+            win->_grid.tick(1, false);
+            win->_name.set_text("my-file");
+            win->_folder.set_text("my-folder");
+            win->_picker.setColor(Colors::Color(0x2468ac80));
+            win->_colour.set_active(3);
+            toggle(*win);
+            wait_for_paint();
+            EXPECT_EQ(win->get_width(), width);
+            EXPECT_EQ(win->_mode, Mode::Pages);
+            EXPECT_EQ(win->_tiles.count(), 1u);
+            EXPECT_EQ(win->_name.get_text(), "my-file");
+            EXPECT_EQ(win->_folder.get_text(), "my-folder");
+            EXPECT_EQ(win->background(), 0x2468ac80u);
+            dpi(*win, 300);
+            auto hint = cast<SPItem>(first->getObjectById("hint"));
+            ASSERT_TRUE(hint);
+            a.getSelection()->set(hint);
+            win->mode(Mode::Selection);
+            dpi(*win, 333);
+            win->mode(Mode::Pages);
+            win->refresh_art();
+            dpi(*win, 300);
+            EXPECT_EQ(win->_tiles.count(), 1u);
+            EXPECT_EQ(prefs->getString(key).raw(), legacy);
+            win->close_document();
+            EXPECT_FALSE(prefs->hasPref(key));
+            auto fresh = show(*first, a);
+            EXPECT_FALSE(fresh->_formats.defaults.get_sensitive());
+            dpi(*fresh, 300);
+            fresh->close_document();
+            EXPECT_FALSE(prefs->hasPref(key));
+        }
+        auto web = png;
+        web.row.size = {SizeKind::Width, 500};
+        web.row.format.suffix = "-web";
+        auto custom = encode_rows({web, png});
+        prefs->setString(key, custom);
+        {
+            auto win = show(*first, a);
+            ASSERT_EQ(encode_rows(win->_formats.recipes()), custom);
+            auto entry = suffix(*win);
+            ASSERT_TRUE(entry && entry->grab_focus());
+            toggle(*win);
+            wait_for_paint();
+            EXPECT_TRUE(win->_formats.defaults.has_focus());
+            dpi(*win, 300);
+            toggle(*win);
+            EXPECT_EQ(encode_rows(win->_formats.recipes()), custom);
+            toggle(*win);
+            entry = suffix(*win);
+            ASSERT_TRUE(entry);
+            entry->set_text("-new");
+            EXPECT_EQ(prefs->getString(key).raw(), custom);
+            win->close_document();
+        }
+        auto saved = prefs->getString(key).raw();
+        auto chosen = decode_rows(saved);
+        ASSERT_EQ(chosen.size(), 1u);
+        EXPECT_EQ(chosen[0].row.format.suffix, "-new");
+        // A newer explicit save wins even when the user chose identical bytes.
+        for (auto text : {"-new", "-other"}) {
+            auto older = show(*first, a);
+            toggle(*older);
+            auto newer = show(*second, b);
+            auto entry = suffix(*newer);
+            ASSERT_TRUE(entry);
+            entry->set_text("-temporary");
+            entry->set_text(text);
+            auto expected = encode_rows(newer->_formats.recipes());
+            if (std::string_view(text) == "-new") EXPECT_EQ(expected, saved);
+            newer->close_document();
+            older->close_document();
+            EXPECT_EQ(prefs->getString(key).raw(), expected);
+        }
+        EXPECT_EQ(sp_repr_save_buf(first->getReprDoc()), original);
+    }
+
     static void defaults()
     {
         auto prefs = Preferences::get();
@@ -612,6 +751,13 @@ TEST(ExportWindowPictures, PreviewFiltersAndBackground)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::previews();
+}
+
+TEST(ExportWindowPictures, UseDrawingDefaults)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::use_drawing_defaults();
 }
 
 TEST(ExportWindowPictures, DefaultsAndDocumentHints)

@@ -41,6 +41,8 @@ private:
     void close_document();
     void restore();
     void remember();
+    void toggle_defaults();
+    void apply_hints(bool include_path);
     void hints(SPObject *target);
     void commit_hints();
     void browse();
@@ -81,6 +83,9 @@ private:
     bool _edited = false;
     bool _remembered_rows = false;
     bool _rows_edited = false;
+    std::string _saved_rows;
+    uint64_t _row_revision = 0;
+    std::vector<Recipe> _restore_rows;
     bool _background_edited = false;
     bool _narrow = false;
     bool _closed = false;

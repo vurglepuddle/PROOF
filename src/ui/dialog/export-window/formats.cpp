@@ -297,10 +297,28 @@ ExportFormatRows::ExportFormatRows()
     _scroll.set_vexpand(true);
     _scroll.set_child(_list);
     _add.signal_clicked().connect(sigc::mem_fun(*this, &ExportFormatRows::add));
-    append(_add);
+    append(_actions);
+    _actions.set_homogeneous(true);
+    _actions.append(_add);
+    _actions.append(defaults);
+    _defaults_label.set_wrap(true);
+    _defaults_label.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    _defaults_label.set_justify(Gtk::Justification::CENTER);
+    defaults.set_child(_defaults_label);
 }
 
 ExportFormatRows::~ExportFormatRows() = default;
+
+void ExportFormatRows::defaults_action(bool restore, bool available)
+{
+    defaults.set_sensitive(available);
+    _defaults_label.set_text(restore ? _("Restore rows") : _("Use drawing defaults"));
+    accessible(defaults, restore ? _("Restore previous export sizes and formats")
+                                 : _("Use drawing defaults for export sizes and formats"));
+    defaults.set_tooltip_text(restore
+        ? _("Restore the previous sizes and formats before editing a row or closing Export.")
+        : _("Use one PNG at the object, drawing or Preferences resolution. Closing Export clears your saved sizes and formats."));
+}
 
 std::vector<Recipe> ExportFormatRows::recipes() const
 {

@@ -29,6 +29,10 @@ namespace {
 // New documents have no persistent path. Their serial stays unique for
 // this process, even if the allocator reuses a closed document's address.
 std::map<unsigned long, std::string> session_folders;
+constexpr auto rows_key = "/dialogs/export-window/rows";
+// Two documents can have Export open at once. Even explicitly choosing
+// the same row in a newer window supersedes a pending reset in an older one.
+uint64_t rows_revision = 0;
 
 double export_dpi(SPDocument &doc, SPObject *target, bool preferences)
 {
@@ -81,9 +85,12 @@ void ExportWindow::restore()
     _coords[2].set_value(bounds.width());
     _coords[3].set_value(bounds.height());
     _after.set_active(_preferences && prefs->getBool("/dialogs/export-window/open", false));
-    auto recipes = _preferences ? decode_rows(prefs->getString("/dialogs/export-window/rows")) : std::vector<Recipe>{};
+    _row_revision = rows_revision;
+    if (_preferences) _saved_rows = prefs->getString(rows_key);
+    auto recipes = decode_rows(_saved_rows);
     _remembered_rows = std::any_of(recipes.begin(), recipes.end(), [](auto const &r) { return lookup(r.id); });
     _formats.reset(std::move(recipes));
+    _formats.defaults_action(false, _remembered_rows);
     // The previous Export panel stored the background on the named view.
     if (auto view = _doc->getNamedView()) {
         if (auto color = Colors::Color::parse(view->getAttribute("inkscape:export-bgcolor"))) {
@@ -116,7 +123,15 @@ void ExportWindow::remember()
     save_position(*this);
     auto prefs = Preferences::get();
     // A document hint is not a user choice for every drawing opened later.
-    if (_rows_edited) prefs->setString("/dialogs/export-window/rows", encode_rows(_formats.recipes()));
+    if (!_restore_rows.empty()) {
+        if (!_saved_rows.empty() && _row_revision == rows_revision && prefs->getString(rows_key) == _saved_rows) {
+            prefs->remove(rows_key);
+            ++rows_revision;
+        }
+    } else if (_rows_edited) {
+        prefs->setString(rows_key, encode_rows(_formats.recipes()));
+        ++rows_revision;
+    }
     prefs->setBool("/dialogs/export-window/open", _after.get_active());
     if (_doc) {
         auto key = folder_key(_doc);
@@ -333,6 +348,37 @@ std::vector<Tile> ExportWindow::candidates()
     return result;
 }
 
+void ExportWindow::apply_hints(bool include_path)
+{
+    auto const &tiles = _tiles.tiles();
+    auto target = tiles.size() == 1 && !tiles[0].item.id.empty() ? _doc->getObjectById(tiles[0].item.id) : nullptr;
+    if (!_restore_rows.empty() || (!_remembered_rows && !_rows_edited)) {
+        _formats.hint(export_dpi(*_doc, target, _preferences), one_x_dpi(*_doc));
+    }
+    if (include_path && target) hints(target);
+}
+
+void ExportWindow::toggle_defaults()
+{
+    if (!_doc || _closed || _busy || _updating) return;
+    _updating = true;
+    // Leave a focused row before replacing its controls. Programmatic size
+    // changes must not mark the new PNG as a manually chosen recipe.
+    _formats.defaults.grab_focus();
+    if (_restore_rows.empty()) {
+        _restore_rows = _formats.recipes();
+        _formats.reset({});
+        apply_hints(false);
+    } else {
+        _formats.reset(std::move(_restore_rows));
+        _restore_rows.clear();
+    }
+    _formats.defaults_action(!_restore_rows.empty(), true);
+    _updating = false;
+    if (_run && !_after.get_visible()) _snapshot.reset();
+    update_plan();
+}
+
 void ExportWindow::refresh_art()
 {
     if (!_doc || _busy || _closed) return;
@@ -342,12 +388,8 @@ void ExportWindow::refresh_art()
     auto tiles = candidates();
     _empty.set_visible(_mode == Mode::Selection && tiles.empty());
     _grid.set_visible(!_empty.get_visible());
-    auto target = tiles.size() == 1 && !tiles[0].item.id.empty() ? _doc->getObjectById(tiles[0].item.id) : nullptr;
-    if (!_remembered_rows && !_rows_edited) {
-        _formats.hint(export_dpi(*_doc, target, _preferences), one_x_dpi(*_doc));
-    }
-    if (target) hints(target);
     _tiles.replace(_mode, std::move(tiles));
+    apply_hints(true);
     _updating = false;
     refresh_pictures();
 }
