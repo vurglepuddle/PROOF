@@ -439,6 +439,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         auto const space = colour.getSpace();
         if (order[0] != SP_CSS_PAINT_ORDER_FILL || order[1] != SP_CSS_PAINT_ORDER_STROKE ||
             (space->getType() != Colors::Space::Type::RGB &&
+             space->getType() != Colors::Space::Type::CSSNAME &&
              space != Colors::DocumentColors::assignedSpace(shape.document)) ||
             colour.getOpacity() != 1 || style.stroke_opacity.as_double() != 1 ||
             style.stroke_width.computed < 1e-9 || !std::isfinite(style.stroke_width.computed) ||

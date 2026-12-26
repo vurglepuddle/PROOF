@@ -109,6 +109,8 @@ CASES = {
     'rgb-document-mixed-reverse': ([(0, '#996633'), (1, (LEAF, .65))], dict(mode='RGB', paired=True, backdrop=.25)),
     'rgb-document-mixed-outline': ([(0, (RED, 1)), (1, '#3366cc')],
                                    dict(mode='RGB', paired=True, outline='#46bfe4')),
+    'rgb-document-mixed-outline-named': ([(0, (RED, 1)), (1, '#3366cc')],
+                                         dict(mode='RGB', paired=True, outline='#4682b4', outline_css='steelblue')),
     'rgb-document-radial-outline': ([(0, '#996633'), (1, (LEAF, .65))],
                                     dict(mode='RGB', paired=True, radial=True, focus=(65, -40), aspect=.25,
                                          backdrop=.25, outline='#f5b756')),
@@ -171,7 +173,10 @@ def svg(stops, options):
         # stroke to a solid patch below, independent of colour management.
         box = ('x="16" y="52" width="288" height="56" transform="scale(.75)" stroke-width="10.666666666666666"'
                if page_path else f'x="{X0 - 8}" y="40" width="{LENGTH + 16}" height="40" stroke-width="8"')
-        art = (f'<rect {box} fill="url(#g)" stroke="{outline}"/>'
+        # Use the CSS name only on the stroke. Keep the reference patch
+        # and the expected native stroke channels independent of the name.
+        stroke = options.get('outline_css', outline)
+        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"/>'
                f'<rect y="100" width="12" height="20" fill="{outline}"/>')
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
