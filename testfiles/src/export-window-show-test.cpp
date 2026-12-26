@@ -310,6 +310,93 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    static void reopen_named_rows()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto uuid = g_uuid_string_random();
+        auto folder = Glib::build_filename(profile, std::string("named-rows-") + uuid);
+        g_free(uuid);
+        ASSERT_EQ(g_mkdir(folder.c_str(), 0700), 0);
+        auto first = Glib::build_filename(folder, "panel.png");
+        auto second = Glib::build_filename(folder, "panel@2x.png");
+        auto cleanup = scope_exit([&] {
+            g_unlink(first.c_str());
+            g_unlink(second.c_str());
+            g_rmdir(folder.c_str());
+        });
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        Recipe png{{{".png", ""}, {}}, SP_MODULE_KEY_RASTER_PNG, {}};
+        auto twice = png;
+        twice.row.size.value = 2;
+        twice.row.format.suffix = "@2x";
+        prefs->setString("/dialogs/export-window/rows", encode_rows({png, twice}));
+        prefs->setBool("/dialogs/export-window/open", false);
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="24px" height="12px">
+            <defs><view id="board" viewBox="0 0 24 12"/></defs>
+            <rect width="24" height="12" fill="red"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->setDocumentFilename(Glib::build_filename(profile, "drawing.svg").c_str());
+        doc->ensureUpToDate();
+        auto page = doc->getObjectById("board");
+        ASSERT_TRUE(page);
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        {
+            auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+            auto close = scope_exit([&] { win->close_document(); });
+            win->_name.set_text("panel");
+            win->_folder.set_text(Glib::filename_to_utf8(folder));
+            win->present();
+            wait_for_paint();
+            ASSERT_EQ(win->_plan.outputs.size(), 2u);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_plan.outputs[0].file.filename), first);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_plan.outputs[1].file.filename), second);
+            win->start(false);
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            ASSERT_TRUE(win->advance());
+            EXPECT_FALSE(win->advance());
+            for (auto const &result : win->_run->results) ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        }
+        ASSERT_FALSE(page->getExportFilename().empty());
+        EXPECT_FALSE(Glib::path_is_absolute(page->getExportFilename().raw()));
+        auto original = sp_repr_save_buf(doc->getReprDoc());
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->present();
+        wait_for_paint();
+        EXPECT_EQ(win->_name.get_text(), "panel");
+        EXPECT_EQ(win->directory(), Glib::filename_to_utf8(folder));
+        ASSERT_EQ(win->_plan.outputs.size(), 2u);
+        EXPECT_EQ(Glib::filename_from_utf8(win->_plan.outputs[0].file.filename), first);
+        EXPECT_EQ(Glib::filename_from_utf8(win->_plan.outputs[1].file.filename), second);
+        EXPECT_EQ(win->_plan.replacements, 2u);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+
+        // A different hint may contain the same literal suffix in its name.
+        page->setExportFilename(Glib::filename_to_utf8(Glib::build_filename(folder, "logo@2x.png")));
+        win->refresh_art();
+        EXPECT_EQ(win->_name.get_text(), "logo@2x");
+        EXPECT_EQ(win->directory(), Glib::filename_to_utf8(folder));
+        page->setExportFilename(Glib::filename_to_utf8(Glib::build_filename(folder, "panel-web.png")));
+        win->refresh_art();
+        EXPECT_EQ(win->_name.get_text(), "panel-web");
+        page->setExportFilename(Glib::filename_to_utf8(Glib::build_filename(profile, "panel@2x.png")));
+        win->refresh_art();
+        EXPECT_EQ(win->_name.get_text(), "panel@2x");
+        EXPECT_EQ(win->directory(), Glib::filename_to_utf8(profile));
+        win->_name.set_text("manual");
+        win->_folder.set_text(Glib::filename_to_utf8(folder));
+        win->refresh_art();
+        EXPECT_EQ(win->_name.get_text(), "manual");
+        EXPECT_EQ(win->directory(), Glib::filename_to_utf8(folder));
+    }
+
     static void use_drawing_defaults()
     {
         auto prefs = Preferences::get();
@@ -751,6 +838,13 @@ TEST(ExportWindowPictures, PreviewFiltersAndBackground)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::previews();
+}
+
+TEST(ExportWindowPictures, ReopenNamedRows)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::reopen_named_rows();
 }
 
 TEST(ExportWindowPictures, UseDrawingDefaults)

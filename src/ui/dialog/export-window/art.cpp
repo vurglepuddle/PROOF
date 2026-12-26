@@ -152,20 +152,40 @@ std::string ExportWindow::directory() const
 void ExportWindow::hints(SPObject *target)
 {
     if (_edited || !target) return;
+    auto root = _doc->getRoot();
     auto path = target->getExportFilename();
-    if (path.empty() && target != _doc->getRoot()) return;
+    if (path.empty() && target != root) return;
     if (path.empty() && _doc->getDocumentFilename()) path = Glib::filename_to_utf8(_doc->getDocumentFilename());
-    auto filename = Glib::path_get_basename(path.empty() ? _("Drawing") : path.raw());
+    auto leaf = Glib::path_get_basename(path.empty() ? _("Drawing") : path.raw());
+    auto filename = leaf;
     auto pos = filename.rfind('.');
     if (pos != std::string::npos) filename.resize(pos);
-    auto folder = export_directory(".", _doc->getDocumentBase());
-    if (!path.empty() && Glib::path_is_absolute(path.raw())) folder = Glib::path_get_dirname(path.raw());
-    if (target == _doc->getRoot()) {
-        if (auto previous = target->getAttribute("inkscape:export-batch-path")) folder = previous;
-        if (auto previous = target->getAttribute("inkscape:export-batch-name")) filename = previous;
+    // setExportFilename stores nearby outputs relative to the document.
+    auto dir = path.empty() ? "." : Glib::path_get_dirname(path.raw());
+    auto folder = export_directory(dir, _doc->getDocumentBase());
+    auto batch_path = root->getAttribute("inkscape:export-batch-path");
+    auto batch_name = root->getAttribute("inkscape:export-batch-name");
+    bool const use_folder = target == root || !folder_key(_doc).empty();
+    if (target == root) {
+        if (batch_path) folder = batch_path;
+        if (batch_name) filename = batch_name;
+    } else if (batch_name && *batch_name && batch_path && *batch_path) {
+        // A page or object's last output already includes the row suffix.
+        // Restore the batch stem only when these rows explain the exact
+        // hint. A literal suffix in an unrelated filename belongs to it.
+        auto const destination = !use_folder && dir == "." ? directory() : folder;
+        if (destination == batch_path && filename != batch_name) {
+            std::vector<Format> formats;
+            for (auto const &recipe : _formats.recipes()) formats.push_back(recipe.row.format);
+            auto outputs = files({Item{}}, formats, _mode, destination, batch_name, [](auto const &) { return false; }, true);
+            auto hinted = Glib::build_filename(destination, leaf);
+            if (std::any_of(outputs.begin(), outputs.end(), [&](auto const &file) { return file.filename == hinted; })) {
+                filename = batch_name;
+            }
+        }
     }
     _name.set_text(filename);
-    if (target == _doc->getRoot() || !folder_key(_doc).empty()) _folder.set_text(folder);
+    if (use_folder) _folder.set_text(folder);
 }
 
 void ExportWindow::connect_document()

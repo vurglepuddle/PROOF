@@ -15,6 +15,12 @@ Switching between objects without editing the rows picks up the new target’s
 size. A stored resolution works without a stored filename. Opening a document
 with a size hint and closing Export does not change the next drawing’s defaults.
 
+If a page or object was last exported as `panel.png` and `panel@2x.png`,
+reopening Export uses `panel` and its saved folder. The rows supply their
+suffixes again. PROOF only recovers the saved batch name if the current
+rows reproduce the hinted file in that folder. A different name such as
+`logo@2x` keeps its literal ending. Manual edits take precedence.
+
 If Export keeps opening with a saved size such as PNG **1x**, choose
 **Use drawing defaults**. This starts a single PNG row at the applicable
 resolution, leaving the name, destination and background alone. Choose
