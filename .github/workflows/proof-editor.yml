@@ -8,13 +8,14 @@ on:
       - ci/proof-inks
       - ci/proof-clones
       - ci/proof-pictures
+      - ci/proof-plates
   workflow_dispatch:
     inputs:
       scope:
         description: Choose one set of checks
         required: true
         type: choice
-        options: [configure, inks, clones, pictures]
+        options: [configure, inks, clones, pictures, plates]
         default: configure
 
 permissions:
@@ -39,7 +40,7 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
             $scope = $env:GITHUB_REF_NAME -replace '^ci/proof-', ''
           }
-          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures')) { throw 'Unknown scope' }
+          if ($scope -cnotin @('configure', 'inks', 'clones', 'pictures', 'plates')) { throw 'Unknown scope' }
           "scope=$scope" >> $env:GITHUB_OUTPUT
           git config --global core.autocrlf input
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,6 +62,10 @@ jobs:
             double-conversion:p gc:p gsl:p gtk4:p gtkmm-4.0:p libxslt:p libxml2:p
             libtiff:p libpng:p lcms2:p libepoxy:p icu:p harfbuzz:p potrace:p
             zstd:p poppler:p gtest:p python:p libjpeg-turbo:p freetype:p zlib:p gtksourceview5:p
+      - name: Install plate readers for the synthetic export cases
+        if: steps.select.outputs.scope == 'plates'
+        shell: msys2 {0}
+        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{ghostscript,python-pillow}
       - name: Identify the compiler and library versions
         shell: msys2 {0}
         run: pacman -Q > proof-packages.txt

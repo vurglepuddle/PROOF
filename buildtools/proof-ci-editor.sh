@@ -3,8 +3,8 @@
 # Run in an MSYS2 UCRT64 login shell with the repository's pinned submodules.
 set -euo pipefail
 
-if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures)$ ]]; then
-    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures}" >&2
+if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates)$ ]]; then
+    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates}" >&2
     exit 2
 fi
 scope=$1
@@ -105,6 +105,7 @@ case "$scope" in
     inks)      targets=(test_sp-gradient test_spot-ink) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(test_ai-native-import) ;;
+    plates)    targets=(inkscape inkscape_com) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -114,6 +115,23 @@ if [[ ! -d $build/inkscape_datadir/inkscape ]]; then
 fi
 export INKSCAPE_DATADIR="$out/inkscape_datadir" LANG=en_US.UTF-8 LC_ALL=C.UTF-8
 unset PROOF_AI_CORPUS PROOF_AI_FILE INKSCAPE_TEST_GUI GTEST_TOTAL_SHARDS GTEST_SHARD_INDEX
+if [[ $scope == plates ]]; then
+    # Work in a fresh directory. The script synthesizes every input and sets a
+    # separate editor profile per case. No fixture checkout or desktop input.
+    run=$(mktemp -d "$build/plates.XXXXXXXX")
+    export XDG_CONFIG_HOME="$(cygpath -am "$run/config")"
+    export XDG_DATA_HOME="$(cygpath -am "$run/data")"
+    export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
+    python -I -B testfiles/cli_tests/ink-gradients-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/results")" --jobs 1 \
+        --only '^rgb-document-(mixed(-reverse|-fading)?|boundaries)$' | tr -d '\r' | tee "$run/cases.log"
+    for name in rgb-document-mixed{,-reverse,-fading} rgb-document-boundaries; do
+        grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
+    done
+    exit 0
+fi
 cd "$build"
 
 run_suite() {
@@ -159,6 +177,7 @@ case "$scope" in
             SpotInkTest.AssignPictureInkRejectsInvalidInputBeforeEditing \
             SpotInkTest.InspectorOnlyNamesThePicturesOwnInk \
             SpotInkTest.InspectorUsesValidatedPictureUntilSamplesChange \
+            SpotInkTest.InspectorResolvesImageHrefAfterFallbackEdits \
             SpotInkTest.InspectorWidgetsRefreshWithoutChangingArt \
             SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity
         ;;
