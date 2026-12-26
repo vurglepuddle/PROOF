@@ -386,6 +386,7 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
 
 /// PROOF: the most often a gradient is repeated. Finer stripes than this can't be seen.
 static constexpr double MOST_REPEATS = 1000;
+static constexpr double RADIAL_FOCUS_LIMIT = 0.999;
 
 /**
  * From a gradient's units to the object's.
@@ -447,12 +448,14 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     if (!box || !box->width() || !box->height() || gradient->gradientTransform.isSingular()) return false;
     auto const cm = gradient_to_object(gradient, gradient->getUnits(), *box);
     // One transform for both paints, including when it makes a circle elliptical.
-    // Only a central point focus needs neither a focus clamp nor an inner circle.
+    // Use the actual point focus only where the ordinary radial PDF writer
+    // can reproduce it on reopening without moving it away from the rim.
     std::array<double, 6> coords{};
     if (radial) {
         auto const x = radial->cx.computed, y = radial->cy.computed, r = radial->r.computed;
-        if (!(r > 0) || radial->fr.computed != 0 || radial->fx.computed != x || radial->fy.computed != y) return false;
-        coords = {x, y, 0, x, y, r};
+        double const fx = radial->fx.computed, fy = radial->fy.computed;
+        if (!(r > 0) || radial->fr.computed != 0 || std::hypot(fx - x, fy - y) > RADIAL_FOCUS_LIMIT * r) return false;
+        coords = {fx, fy, 0, x, y, r};
     } else {
         coords = {linear->x1.computed, linear->y1.computed, linear->x2.computed, linear->y2.computed};
         if (coords[0] == coords[2] && coords[1] == coords[3]) return false;
@@ -625,8 +628,8 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
     double fr = radial->fr.computed;
 
     // PROOF: as on the canvas, a focus outside the circle is brought just inside it.
-    if (auto const off = Geom::distance(focal, center); off > 0.999 * r && r > 0) {
-        focal = Geom::lerp(0.999 * r / off, center, focal);
+    if (auto const off = Geom::distance(focal, center); off > RADIAL_FOCUS_LIMIT * r && r > 0) {
+        focal = Geom::lerp(RADIAL_FOCUS_LIMIT * r / off, center, focal);
     }
 
     std::optional<CapyPDF_IccColorSpaceId> icc;

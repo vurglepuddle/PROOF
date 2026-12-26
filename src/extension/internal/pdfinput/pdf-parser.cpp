@@ -1596,7 +1596,9 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
           } else {
               static_cast<GfxRadialShading *>(shading.get())->getCoords(&coords[0], &coords[1], &coords[2],
                                                                         &coords[3], &coords[4], &coords[5]);
-              supported = coords[0] == coords[3] && coords[1] == coords[4] && coords[2] == 0 && coords[5] > 0;
+              // Match only point foci inside the radial writer's clamp limit.
+              supported = coords[2] == 0 && coords[5] > 0 &&
+                          std::hypot(coords[0] - coords[3], coords[1] - coords[4]) <= 0.999 * coords[5];
           }
           auto space = shading->getColorSpace();
           if (supported && previous == RGBPair::Marked && space->getMode() == csSeparation && !space->isNonMarking() &&

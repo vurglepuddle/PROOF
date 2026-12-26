@@ -52,7 +52,7 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   and the others are RGB. See "PDF plates" below.
 - **Classic gradients can print in spot inks.** One ink can fade to paper or
   another tint of itself. In CMYK it can also blend into a different ink or
-  a process colour. In RGB an opaque linear or centred radial fill can
+  a process colour. In RGB an opaque linear or radial fill can
   mix one ink with process colour. Other mixed RGB gradients print in
   process colour and the export report names the inks that lost their
   plates. This fallback also applies above 32 channels in one ramp,
@@ -264,9 +264,11 @@ that PDF can therefore give a Lab ink a CMYK alternate. The modern native
 records keep the Lab definition.
 
 In an RGB document, a plain shape filled with an opaque Classic linear
-or centred radial gradient can have one named ink beside process colour.
-The radial gradient needs a positive radius and a point focus at the
-centre. A gradient transform can stretch the circle into an ellipse.
+or radial gradient can have one named ink beside process colour.
+The radial gradient needs a positive radius. Its point focus can move
+up to 99.9% of the radius from the centre, measured before any gradient
+transform. This includes gradients stretched into ellipses. Beyond that
+limit the regular PDF writer would move the focus on reprinting.
 The PDF and the PDF page of a native `.ai` put two shadings inside a
 single clip. The `/Separation` shading carries the ink tints. The
 `/DeviceRGB` shading starts from white at each ink stop and overprints
@@ -278,11 +280,10 @@ Artwork below it does not take part in that multiplication.
 
 This case needs a fill on its own, with the end colours extended. Use
 ordinary paths or shapes in plain groups or layers. Strokes, markers,
-clones, masks, clipped shapes, fades, explicit overprint, an offset focus,
-a focal circle, reflecting and repeating gradients, and blends of several
-spot inks remain outside this RGB case. Opening the PDF gives separate
-paints for the two shadings. The native records keep one editable mixed
-gradient.
+clones, masks, clipped shapes, fades, explicit overprint, a focal circle,
+reflecting and repeating gradients, and blends of several spot inks
+remain outside this RGB case. Opening the PDF gives separate paints for
+the two shadings. The native records keep one editable mixed gradient.
 
 When PROOF opens a single PDF page with this marked pair, the spot's
 CMYK alternate alone does not switch the document to CMYK. The RGB ramp
@@ -322,11 +323,11 @@ an ink stroke); the overlay sets it there as the draw context does on a path.
 The gradient checks are `ink-gradients-smoke.py` and `ink-gradient-functions-smoke.py`
 in `testfiles/cli_tests`. They check the plates on export and reopen, and PDF
 functions including reflections, held colours and sampled peaks.
-In `ink-gradients-smoke.py`, `--only '^rgb-document-radial'` checks a
-circle and an ellipse on three scanlines each, comparing the spot plate
-with the calculated tints and the process plates with a separate RGB
-gradient. A third control checks the warning and process plates for an
-offset focus.
+In `ink-gradients-smoke.py`, `--only '^rgb-document-radial'` checks
+circles and ellipses with both centred and offset foci. Three scanlines
+compare the spot plate with the calculated tints and the process plates
+with a separate RGB gradient. Another page checks the warning and the
+process plates for unsupported geometry.
 
 Checks (`testfiles/cli_tests/pdf-spot-plates-smoke.py`): plates and Registration,
 alternates and functions in both modes, every tint used, type on its plate and a

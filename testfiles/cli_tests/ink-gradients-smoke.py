@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from math import hypot, log
+from math import hypot, log, sqrt
 from pathlib import Path
 from xml.etree import ElementTree
 from urllib.parse import quote
@@ -109,7 +109,11 @@ CASES = {
     'rgb-document-radial-ellipse': ([(0, '#996633'), (1, (LEAF, .65))],
                                     dict(mode='RGB', paired=True, radial=True, aspect=.25, backdrop=.25)),
     'rgb-document-radial-offset': ([(0, (RED, 1)), (1, '#3366cc')],
-                                   dict(mode='RGB', radial=True, offset=True, converted=True)),
+                                   dict(mode='RGB', paired=True, radial=True, focus=(30, 0))),
+    'rgb-document-radial-offset-ellipse': ([(0, '#996633'), (1, (LEAF, .65))],
+                                           dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                aspect=.25, backdrop=.25)),
+    'rgb-document-radial-limits': ([], dict(boundaries=True, radial=True)),
     'rgb-document-boundaries': ([], dict(boundaries=True)),
     'rgb-document-pair-shared': ([], dict(pair_mode='RGB')),
     'rgb-document-pair-unrelated': ([], dict(pair_mode='CMYK')),
@@ -128,8 +132,9 @@ def svg(stops, options):
         if not options.get('radial'):
             return f'x1="{X0}" x2="{X0 + length}" y1="0" y2="0"'
         place = f'cx="{X0}" cy="{y}" r="{length}"'
-        if options.get('offset'):
-            place += f' fx="{X0 + 30}" fy="{y}"'
+        if 'focus' in options:
+            fx, fy = options['focus']
+            place += f' fx="{X0 + fx}" fy="{y + fy}"'
         if 'aspect' in options:
             aspect = options['aspect']
             place += f' gradientTransform="translate(0 {y * (1 - aspect)}) scale(1 {aspect})"'
@@ -190,6 +195,25 @@ def boundaries():
         defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc")}</linearGradient>'
         art += (f'<g transform="translate({i * 20},0)" {group}>'
                 f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/></g>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            f'width="125" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
+
+
+def radial_limits():
+    """These foci would need a clamp or an inner circle. Also reject a missing radius or axis."""
+    cases = {
+        'circle': 'fr=".1"',
+        'rim': 'fx="1"',
+        'outside': 'fx="1.1"',
+        'near': 'fx=".9999"',
+        'zero': 'r="0"',
+        'flat': 'gradientTransform="scale(1 0)"',
+    }
+    defs = art = ''
+    for i, (name, params) in enumerate(cases.items()):
+        ink = stop(0, (RED, 1)).replace(RED, 'Edge ' + name)
+        defs += f'<radialGradient id="g{i}" {params}>{ink}{stop(1, "#3366cc")}</radialGradient>'
+        art += f'<rect x="{i * 20}" width="14" height="14" fill="url(#g{i})"/>'
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             f'width="125" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
@@ -264,7 +288,7 @@ def main():
             return
 
         if options.get('boundaries'):
-            source, cases = boundaries()
+            source, cases = radial_limits() if options.get('radial') else boundaries()
             original = home / 'boundaries.svg'
             original.write_text(source, encoding='utf-8')
             pdf = home / 'boundaries.pdf'
@@ -287,7 +311,16 @@ def main():
 
         def place(i, dy):
             """Where along the stops that sample is, or None too near where they start again."""
-            distance = hypot(position(i) - X0, dy / options.get('aspect', 1))
+            x, y = position(i) - X0, dy / options.get('aspect', 1)
+            if 'focus' in options:
+                # In gradient space the centre moves from F to (0, 0) as the radius
+                # grows from zero to R. Solve |P - F + tF| = tR for its positive root.
+                fx, fy = options['focus']
+                x, y = x - fx, y - fy
+                a = LENGTH ** 2 - fx ** 2 - fy ** 2
+                b = x * fx + y * fy
+                return (b + sqrt(b * b + a * (x * x + y * y))) / a
+            distance = hypot(x, y)
             t = distance / (LENGTH / 4 if spread else LENGTH)
             if spread:
                 turn, t = divmod(t, 1)
