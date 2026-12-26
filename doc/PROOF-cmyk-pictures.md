@@ -164,6 +164,17 @@ route. `pdf-cmyk16-smoke.py --only-icc` checks six pairs including a
 black-only ramp, reversed components, scaled endpoints and a damaged
 profile. It verifies the sample streams in both PDF and Illustrator.
 
+An opaque 16-bit Separation picture can also name a process plate directly.
+PROOF keeps Cyan, Magenta or Yellow in that channel of a CMYK picture and
+Black as grey. This requires a straight Type 2 function from paper to that
+plate alone in DeviceCMYK, with a unit domain, exponent one and no Range.
+Normal and reversed unit endpoints work. The 64 MiB bound includes the
+expanded CMYK samples. Masks, colour keys, scaled endpoints and more
+complex functions keep the existing eight-bit path.
+`pdf-process16-smoke.py` checks all four plates through SVG, PDF reopen,
+reprint and the two parts of a modern Illustrator copy. Pass `--gs` and
+the Ghostscript executable to check the actual separations too.
+
 PROOF's editable picture record lacks an interpolation flag. When reopening
 one of its own single-page files, PROOF can recover nearest-neighbour
 sampling from the PDF. This requires one simple transparency group, one

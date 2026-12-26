@@ -2849,9 +2849,29 @@ static bool read_picture_plane(Stream *stream, std::size_t size, std::string &by
     return complete;
 }
 
+// A straight tint from paper to the full ink. A process plate must
+// have exactly its own component at full strength.
+static bool straight_separation(GfxSeparationColorSpace *ink, int plate = -1)
+{
+    if (!ink || ink->getAlt()->getMode() != csDeviceCMYK) return false;
+    auto *func = ink->getFunc();
+    if (!func || func->getType() != _POPPLER_FUNCTION_TYPE_EXPONENTIAL ||
+        func->getInputSize() != 1 || func->getOutputSize() != 4 || func->getHasRange() ||
+        func->getDomainMin(0) != 0 || func->getDomainMax(0) != 1) return false;
+    auto *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
+    if (curve->getE() != 1) return false;
+    for (int i = 0; i < 4; ++i) {
+        auto const full = curve->getC1()[i];
+        if (curve->getC0()[i] != 0 || !(full >= 0 && full <= 1)) return false;
+        if (plate >= 0 && full != (i == plate ? 1 : 0)) return false;
+    }
+    return true;
+}
+
 struct Picture16Decode {
     unsigned inverted = 0;
     double tint = 1.0;
+    int plate = -1;
 };
 
 static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageColorMap *map, int channels,
@@ -2859,30 +2879,46 @@ static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageC
 {
     // An inline image shares its stream with the next drawing command. Only
     // read to EOF for a separate image XObject, up to 64 MiB of samples.
-    if (map->getBits() != 16 || map->getNumPixelComps() != channels || (channels != 1 && channels != 4) ||
+    if (map->getBits() != 16 || (channels != 1 && channels != 4) ||
         pixels > (1u << 25) / channels || dynamic_cast<EmbedStream *>(stream->getBaseStream())) return {};
     auto const mode = map->getColorSpace()->getMode();
+    auto *ink = mode == csSeparation ? picture_ink(map) : nullptr;
+    int const plate = ink ? process_plate(ink) : -1;
+    int const components = map->getNumPixelComps();
+    if (components != (plate >= 0 ? 1 : channels)) return {};
     bool const spot = channels == 1 && named_picture_ink(map);
     // An indexed picture's words are palette indices, never grey levels.
     bool const calibrated = channels == 1 ? (mode == csCalGray || mode == csICCBased) && calibrated_gray_picture(map)
                                           : picture_profile(map->getColorSpace(), 4);
-    if (!spot && !calibrated && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
+    if (plate < 0 && !spot && !calibrated && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
     if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
         dict->hasKey("Matte") || dict->hasKey("ImageMask") || dict->hasKey("IM") || dict->hasKey("SMaskInData") ||
         dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return {};
     if (dict->hasKey("Filter") &&
         (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) return {};
-    if (spot || calibrated) {
+    if (plate >= 0 || spot || calibrated) {
         if (dict->hasKey("D") || dict->hasKey("CS") || dict->hasKey("BPC") ||
             dict->hasKey("W") || dict->hasKey("H") || dict->hasKey("I")) return {};
         auto decode = dict->lookup("Decode");
         if (dict->hasKey("Decode")) {
-            if (!decode.isArray() || decode.arrayGetLength() != 2 * channels) return {};
-            for (int i = 0; i < 2 * channels; ++i) {
+            if (!decode.isArray() || decode.arrayGetLength() != 2 * components) return {};
+            for (int i = 0; i < 2 * components; ++i) {
                 if (!decode.arrayGet(i).isNum()) return {};
             }
         }
+    }
+    if (plate >= 0) {
+        auto space = dict->lookup("ColorSpace");
+        if (!space.isArray() || space.arrayGetLength() != 4 || !space.arrayGet(0).isName("Separation") ||
+            !space.arrayGet(1).isName(ink->getName()->toStr().c_str()) || !space.arrayGet(2).isName("DeviceCMYK") ||
+            !straight_separation(ink, plate)) return {};
+        auto const low = map->getDecodeLow(0), high = map->getDecodeHigh(0);
+        if (!((low == 0 && high == 1) || (low == 1 && high == 0))) return {};
+        // Black is retained as grey (paper at 65535). Process colour
+        // retains the tint on its own plate, with zero on the others.
+        unsigned const invert = plate == 3 ? unsigned(low == 0) : low == 1 ? 1u << plate : 0;
+        return Picture16Decode{invert, 1.0, plate};
     }
     if (spot) {
         // Zero tint means paper, but zero grey means full ink. Keep the
@@ -3003,7 +3039,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // is inverted, and its tint stays separate from the straight alpha.
     if (tint && color_map->getBits() == 16) exact = Picture16Decode{1, color_map->getDecodeHigh(0)};
     bool const wide = supplied ? color_map->getBits() == 16
-                               : exact && read_picture_plane(str, 2 * pixels * channels, own);
+                               : exact && read_picture_plane(str, 2 * pixels * components, own);
     if (supplied) {
         auto const plane = pixels * (wide ? 2 : 1);
         if ((channels != 1 && channels != 4) || channels != components || mask_colors || invert_alpha ||
@@ -3053,7 +3089,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 
     auto const mask_row = alpha_only && (!coverage || wide_coverage) ? width : 0;
     std::vector<unsigned char> single(keyed16 ? 2 * std::size_t(width) * components :
-                                      wide || supplied ? width * channels : mask_row);
+                                      wide || supplied ? width * components : mask_row);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -3107,8 +3143,8 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 // Give Poppler the same high byte as ImageStream. It applies
                 // Decode to the preview, leaving the print values untouched.
                 row = single.data();
-                for (int i = 0; i < width * channels; ++i) {
-                    row[i] = static_cast<unsigned char>(own[2 * (start * channels + i)]);
+                for (int i = 0; i < width * components; ++i) {
+                    row[i] = static_cast<unsigned char>(own[2 * (start * components + i)]);
                 }
             } else if (supplied) {
                 // Poppler can modify its input row. Keep straight ink even at
@@ -3194,6 +3230,15 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         if (wide_coverage) {
             tiff = device16_tiff(width, height, std::move(own_alpha), 1, 0);
         } else if (wide) {
+            if (exact && exact->plate >= 0 && channels == 4) {
+                // Poppler needed one tint per pixel for the preview.
+                // Expand only the retained picture, already bounded as CMYK.
+                std::string cmyk(pixels * 8, '\0');
+                for (std::size_t i = 0; i < pixels; ++i) {
+                    std::copy_n(own.data() + 2 * i, 2, cmyk.data() + 8 * i + 2 * exact->plate);
+                }
+                own = std::move(cmyk);
+            }
             tiff = device16_tiff(width, height, std::move(own), channels, exact ? exact->inverted : 0,
                                  std::move(own_alpha), profile);
         } else if (calibrated) {
@@ -3344,20 +3389,7 @@ void SvgBuilder::addMaskedImage(GfxState *state, Stream *str, int width, int hei
 
 static bool straight_spot_picture(GfxImageColorMap *map)
 {
-    auto *ink = named_picture_ink(map);
-    if (!ink) return false;
-
-    // The retained swatch describes a straight tint from paper to the full ink.
-    auto *func = ink->getFunc();
-    if (ink->getAlt()->getMode() != csDeviceCMYK || !func || func->getType() != _POPPLER_FUNCTION_TYPE_EXPONENTIAL ||
-        func->getInputSize() != 1 || func->getOutputSize() != 4 || func->getHasRange() ||
-        func->getDomainMin(0) != 0 || func->getDomainMax(0) != 1) return false;
-    auto *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
-    if (curve->getE() != 1) return false;
-    for (int i = 0; i < 4; ++i) {
-        if (curve->getC0()[i] != 0 || !(curve->getC1()[i] >= 0 && curve->getC1()[i] <= 1)) return false;
-    }
-    return true;
+    return straight_separation(named_picture_ink(map));
 }
 
 // The exact straight CMYK calculator from build-styles.cpp::between_samples.
