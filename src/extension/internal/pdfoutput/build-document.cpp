@@ -519,7 +519,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::ink_picture(RetainedSamples
 #endif
 }
 
-void Document::write()
+void Document::write(bool compress_content)
 {
     if (!_placed_error.empty()) throw PlacedPagesFailed(_placed_error, false);
     std::string error;
@@ -527,7 +527,7 @@ void Document::write()
         throw PlacedPagesFailed(error, false);
     }
     _gen.write();
-    if (!splice_placed_pages(_filename, _placed, _ink_pictures, error, _pdf17)) {
+    if (!splice_placed_pages(_filename, _placed, _ink_pictures, error, _pdf17, compress_content)) {
         throw PlacedPagesFailed(error);
     }
     if (!_thumbnails) return;

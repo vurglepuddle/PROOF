@@ -219,17 +219,22 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         Glib::ustring::compose("Inkscape %1 (https://inkscape.org)", Inkscape::version_string_without_revision);
     opt.set_creator(creator.c_str());
 
-    auto pdf = PdfBuilder::Document(filename, opt);
-    // The native page and the LaTeX overlay have their own coordinate
-    // contract. Only the standalone PDF dialog can omit document bleed
-    // or add printer's marks.
     bool const pdf_export = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
+    bool const standalone = pdf_export && !latex;
+#ifdef PROOF_CAPYPDF_PDF17
+    bool const compress_content = !standalone || mod->get_param_bool("compressContent", true);
+    opt.set_content_compression(compress_content);
+#else
+    bool const compress_content = true;
+#endif
+    auto pdf = PdfBuilder::Document(filename, opt);
     if (pdf_export) {
         pdf.set_hyperlinks(mod->get_param_bool("preserveHyperlinks", true));
         pdf.set_layers(mod->get_param_bool("preserveLayers", true));
     }
     pdf.set_thumbnails(thumbnails);
-    bool const standalone = pdf_export && !latex;
+    // The native page and the LaTeX overlay have their own coordinate
+    // contract. Only standalone PDFs can omit bleed or add marks.
     if (standalone) {
         pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
     }
@@ -329,7 +334,7 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         page++;
     }
     try {
-        pdf.write();
+        pdf.write(compress_content);
         pdf.report.written = true;
     } catch (PdfBuilder::PlacedPagesFailed const &ex) {
         // PROOF: a PDF without the pages placed in it isn't kept: it would print without them.
@@ -381,6 +386,9 @@ void PdfOutput::init()
                 "<option value=\"LaTeX\">" N_("Omit text in PDF and create LaTeX file") "</option>\n"
             "</param>\n"
             "<param name='strokesToPath' gui-text='" N_("Convert strokes to outlines") "' type='bool'>false</param>\n"
+#ifdef PROOF_CAPYPDF_PDF17
+            "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
+#endif
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"

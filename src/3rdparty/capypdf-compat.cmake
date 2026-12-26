@@ -506,6 +506,37 @@ foreach(pair "sarg;CS;SCN" "nsarg;cs;scn")
         "            } else if(auto lab = std::get_if<LabColor>(&${arg}.c)) {\n                CHECK_INDEXNESS(lab->id.id, doc->document_objects);\n                used_colorspaces.insert(lab->id.id);\n                cmds.append(std::format(\"/CSpace{} ${select}\\n{:f} {:f} {:f} ${paint}\\n\", lab->id.id, lab->l, lab->a, lab->b));\n            } else {\n                printf(\"Given text ${kind} colorspace not supported yet.\\n\");")
 endforeach()
 
+# Only the page, Form and tiling pattern commands are eligible for
+# this choice. Keep image, font, object and other streams independent.
+proof_capypdf_overlay(document.hpp
+    "    bool compress_streams = true;"
+    [==[    bool compress_streams = true;
+    bool compress_content_streams = true;]==])
+proof_capypdf_overlay(pdfwriter.cpp
+    "if(pobj.leave_uncompressed_in_debug && !doc.docprops.compress_streams) {"
+    [==[if(pobj.leave_uncompressed_in_debug &&
+               (!doc.docprops.compress_streams || !doc.docprops.compress_content_streams)) {]==])
+
+# A blank command stream still needs stream/endstream and a direct
+# object. The writer normally uses an empty span to mean a dictionary.
+proof_capypdf_overlay(pdfwriter.hpp
+    "std::span<std::byte> stream_data);"
+    "std::span<std::byte> stream_data, bool force_stream = false);")
+proof_capypdf_overlay(pdfwriter.cpp
+    "write_finished_object(i, fmt.steal(), pobj.stream.span())"
+    "write_finished_object(i, fmt.steal(), pobj.stream.span(), true)")
+proof_capypdf_overlay(pdfwriter.cpp
+    [==[std::span<std::byte> stream_data) {
+    if(use_xref && stream_data.empty()) {]==]
+    [==[std::span<std::byte> stream_data, bool force_stream) {
+    if(use_xref && stream_data.empty() && !force_stream) {]==])
+proof_capypdf_overlay(pdfwriter.cpp
+    "if(!stream_data.empty()) {"
+    "if(force_stream || !stream_data.empty()) {")
+proof_capypdf_overlay(pdfwriter.cpp
+    "buf += span2sv(stream_data);"
+    "if(!stream_data.empty()) buf += span2sv(stream_data);")
+
 # DeflatePDFObject supplies the final compressed length; a shading must not supply its own.
 proof_capypdf_overlay(document.cpp
     [==[rvoe<int32_t> PdfDocument::serialize_shading(const ShadingType4 &shade) {

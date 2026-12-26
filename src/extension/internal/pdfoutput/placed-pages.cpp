@@ -203,7 +203,8 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 }
 
 bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
-                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17)
+                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17,
+                         bool compress_content)
 {
     error.clear();
     if (pages.empty() && pictures.empty()) return true;
@@ -326,14 +327,15 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         } else {
             content = decoded(contents);
         }
-        uLongf packed_size = compressBound(uLong(content.size()));
-        std::string packed(packed_size, '\0');
-        if (compress2(reinterpret_cast<Bytef *>(packed.data()), &packed_size,
-                      reinterpret_cast<Bytef const *>(content.data()), uLong(content.size()), 6) != Z_OK) {
-            error = "a placed page's content can't be compressed";
-            return false;
+        // We generate the outer Form. Its resource graph above keeps
+        // the original streams and filters of the placed PDF.
+        if (compress_content) {
+            content = deflate_bytes(content.data(), content.size());
+            if (content.empty()) {
+                error = "a placed page's content can't be compressed";
+                return false;
+            }
         }
-        packed.resize(packed_size);
         auto const &crop = page->getCropBox();
         update.begin(at);
         text << "<< /Type /XObject /Subtype /Form /BBox [" << number(crop.x1) << " " << number(crop.y1) << " "
@@ -348,7 +350,8 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
             Object copy(group->copy(from));
             PDFDoc::writeObject(&copy, &text, from, source.offset, nullptr, cryptRC4, 0, at, nullptr);
         }
-        text << " /Filter /FlateDecode /Length " << std::to_string(packed.size()) << " >>\nstream\n" << packed << "\nendstream";
+        if (compress_content) text << " /Filter /FlateDecode";
+        text << " /Length " << std::to_string(content.size()) << " >>\nstream\n" << content << "\nendstream";
         update.end();
     }
 
@@ -399,7 +402,7 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 std::string packed_samples(std::vector<std::uint8_t> const &, unsigned, unsigned, unsigned) { return {}; }
 
 bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pages, std::vector<InkPicture> const &pictures,
-                         std::string &error, bool)
+                         std::string &error, bool, bool)
 {
     if (pages.empty() && pictures.empty()) return true;
     error = "this build can't put placed pages into a PDF";

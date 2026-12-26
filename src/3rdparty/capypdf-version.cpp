@@ -11,6 +11,11 @@ void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, 
     static_cast<internal::PdfGen *>(generator)->set_press_intent(id, label.value());
 }
 
+void DocumentProperties::set_content_compression(bool enabled)
+{
+    static_cast<internal::DocumentProperties *>(_d.get())->compress_content_streams = enabled;
+}
+
 bool set_pdf17(CapyPDF_DocumentProperties *properties)
 {
     if (!properties) return false;

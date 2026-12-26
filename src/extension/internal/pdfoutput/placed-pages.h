@@ -55,7 +55,8 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 /// The stand-ins in the PDF at `path` replaced by their pages and pictures. When that fails the
 /// file is left as it was written and `error` says why.
 bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
-                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17 = false);
+                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17 = false,
+                         bool compress_content = true);
 
 /// The most that thumbnails may add to a PDF, 64 MiB for the pictures, the pages' new versions and the
 /// cross-references together. A picture is 48 KiB at most before it is compressed, so even about 1300

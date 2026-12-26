@@ -177,7 +177,7 @@ public:
     /// Writes the file; then the placed pages go into it (placed-pages.h). Throws
     /// PlacedPagesFailed when they can't, the rest of the file written. The thumbnails go in
     /// last, and it throws ThumbnailsFailed when they can't.
-    void write();
+    void write(bool compress_content = true);
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
     void set_hyperlinks(bool enabled) { _hyperlinks = enabled; }
