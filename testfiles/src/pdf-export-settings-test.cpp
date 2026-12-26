@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <vector>
+#include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
@@ -81,6 +82,7 @@ protected:
             "<param name='trimMarkOffset' gui-text='Offset' type='float' min='0' max='144' precision='2'>6</param>"
             "<param name='trimMarkWeight' gui-text='Weight' type='float' min='0.1' max='2' precision='2'>0.25</param>"
             "<param name='registrationMarks' gui-text='Registration marks' type='bool'>false</param>"
+            "<param name='preserveHyperlinks' gui-text='Hyperlinks' type='bool'>true</param>"
             "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -115,13 +117,17 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 auto named = [dialog](char const *name) { return UI::find_widget_by_name(*dialog, name, true); };
                 auto reminder = named("PdfTrimWarning");
                 auto fix = dynamic_cast<Gtk::Button *>(named("PdfIncludeBleed"));
+                auto links = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveHyperlinks"));
                 auto bleed = dynamic_cast<Gtk::CheckButton *>(named("PdfUsePageBleed"));
                 auto marks = dynamic_cast<Gtk::CheckButton *>(named("PdfTrimMarks"));
                 auto registration = dynamic_cast<Gtk::CheckButton *>(named("PdfRegistrationMarks"));
                 auto mode = dynamic_cast<Gtk::ComboBoxText *>(named("PdfTextMode"));
                 auto sections = dynamic_cast<Gtk::ListBox *>(named("PdfSections"));
                 auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
-                ASSERT_TRUE(reminder && fix && bleed && marks && registration && mode && sections && finish);
+                ASSERT_TRUE(reminder && fix && links && bleed && marks && registration && mode && sections && finish);
+                // On in the second round too, as the first one was cancelled with it off.
+                EXPECT_TRUE(links->get_mapped() && links->get_active());
+                EXPECT_TRUE(links->get_use_underline() && links->get_label().find("_") != Glib::ustring::npos);
                 EXPECT_FALSE(marks->get_active() || registration->get_active());
                 EXPECT_TRUE(marks->get_use_underline() && registration->get_use_underline());
                 EXPECT_TRUE(reminder->get_mapped());
@@ -140,6 +146,15 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 auto weight = dynamic_cast<Gtk::SpinButton *>(named("PdfTrimMarkWeight"));
                 auto summary = dynamic_cast<Gtk::Label *>(named("PdfSummary"));
                 ASSERT_TRUE(offset && weight && summary);
+                auto says = [summary](char const *choice) {
+                    return summary->get_text().find("\n" + Glib::ustring(choice)) != Glib::ustring::npos;
+                };
+                EXPECT_TRUE(says(_("Preserve hyperlinks")));
+                for (bool keep : {false, true, false}) {
+                    links->set_active(keep);
+                    EXPECT_EQ(says(_("Preserve hyperlinks")), keep);
+                    EXPECT_EQ(says(_("Do not preserve hyperlinks")), !keep);
+                }
                 // The second round shows that Cancel left the stored sizes alone.
                 EXPECT_DOUBLE_EQ(offset->get_value(), 4.5);
                 EXPECT_DOUBLE_EQ(weight->get_value(), 0.5);
@@ -196,7 +211,11 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_FALSE(marks->get_visible() || registration->get_visible());
                 EXPECT_FALSE(offset->is_visible() || weight->is_visible());
                 EXPECT_FALSE(reminder->get_visible());
+                // Unlike the marks, links are still the user's choice with a LaTeX overlay.
+                EXPECT_TRUE(links->get_visible() && links->is_sensitive());
+                EXPECT_TRUE(says(_("Do not preserve hyperlinks")));
                 mode->set_active_id("embed");
+                EXPECT_FALSE(links->get_active());
                 EXPECT_TRUE(bleed->get_visible());
                 EXPECT_FALSE(bleed->get_active());
                 EXPECT_TRUE(marks->get_visible() && registration->get_visible());
@@ -210,6 +229,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_FALSE(out->get_param_bool("usePageBleed"));
                 EXPECT_FALSE(out->get_param_bool("trimMarks"));
                 EXPECT_FALSE(out->get_param_bool("registrationMarks"));
+                EXPECT_TRUE(out->get_param_bool("preserveHyperlinks"));
                 EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 4.5);
                 EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.5);
                 seen = true;
@@ -225,6 +245,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
         EXPECT_EQ(out->get_param_bool("usePageBleed"), save);
         EXPECT_EQ(out->get_param_bool("trimMarks"), save);
         EXPECT_EQ(out->get_param_bool("registrationMarks"), save);
+        EXPECT_EQ(out->get_param_bool("preserveHyperlinks"), !save);
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), save ? 12 : 4.5);
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), save ? 0.4 : 0.5);
     }
@@ -340,6 +361,50 @@ TEST_F(PdfExportSettingsTest, RegistrationMarksAreOffByDefaultAndIndependentOfTr
             EXPECT_EQ(loaded.trim_marks, trim);
             EXPECT_EQ(loaded.registration_marks, registration);
         }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, HyperlinksArePreservedByDefaultAndStagedUntilAccepted)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    EXPECT_TRUE(PdfExportSettings{}.hyperlinks);
+    EXPECT_TRUE(settings.hyperlinks);
+    settings.hyperlinks = false;
+    // Leaving links out is a plain choice, not something to warn about.
+    EXPECT_FALSE(settings.has_warnings());
+    EXPECT_TRUE(out->get_param_bool("preserveHyperlinks"));
+    for (auto text : {"embed", "paths", "LaTeX"}) {
+        for (bool keep : {false, true}) {
+            settings.text = text;
+            settings.hyperlinks = keep;
+            settings.apply(*out);
+            auto const loaded = PdfExportSettings::load(*out);
+            EXPECT_EQ(loaded.text, text);
+            EXPECT_EQ(loaded.hyperlinks, keep);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, FreshWriterPreservesHyperlinksAndKeepsASavedChoice)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    char const *links = "/extensions/org.inkscape.output.pdf.capypdf.preserveHyperlinks";
+    for (bool saved : {true, false}) {
+        if (saved) {
+            prefs->setBool(links, false);
+        } else {
+            prefs->remove(links);
+        }
+        Extension::Internal::PdfOutput::init();
+        auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+        ASSERT_TRUE(out);
+        // The other answer stands in for a writer that doesn't have the option.
+        EXPECT_EQ(out->get_param_bool("preserveHyperlinks", saved), !saved);
+        EXPECT_EQ(PdfExportSettings::load(*out).hyperlinks, !saved);
     }
 }
 

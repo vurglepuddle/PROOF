@@ -20,6 +20,7 @@ struct PdfExportSettings
     double trim_mark_offset = 6; ///< In points, like the weight. The registration marks keep it too.
     double trim_mark_weight = 0.25;
     bool registration_marks = false;
+    bool hyperlinks = true;
 
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;

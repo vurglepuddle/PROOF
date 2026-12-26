@@ -225,6 +225,8 @@ case "$scope" in
             PdfExportSettingsTest.TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff \
             PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
             PdfExportSettingsTest.RegistrationMarksAreOffByDefaultAndIndependentOfTrimMarks \
+            PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
+            PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
             PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
             PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
@@ -280,7 +282,7 @@ case "$scope" in
         for name in "${groups[@]}"; do
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
-        run_pdf_check page-bleed 15 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \

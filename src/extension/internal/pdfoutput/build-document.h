@@ -173,6 +173,7 @@ public:
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
+    void set_hyperlinks(bool enabled) { _hyperlinks = enabled; }
     void set_printer_marks(bool trim, bool registration, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration};
@@ -336,6 +337,7 @@ private:
     std::string _placed_error; ///< A selected page that must fail the export at write(), before keeping a PDF.
 
     // Anchors are post-processed into pages
+    std::optional<bool> _hyperlinks; ///< Only standalone PDF exports choose. Other writers keep hidden annotations.
     std::set<SPAnchor const *> _anchors;
 
     unsigned _filter_resolution = 0; // Do not rasterise

@@ -50,6 +50,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.trim_mark_offset = TrimMarks::offset(output.get_param_float("trimMarkOffset", TrimMarks::OFFSET));
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
+    settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -65,6 +66,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_float("trimMarkOffset", TrimMarks::offset(trim_mark_offset));
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
     output.set_param_bool("registrationMarks", registration_marks);
+    output.set_param_bool("preserveHyperlinks", hyperlinks);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -191,7 +193,13 @@ public:
         });
         _trim_warning.append(*include);
         pages[0]->append(_trim_warning);
-        group(*pages[0], _("Options")).append(*label(_("Editing capabilities, viewing after saving, layers, hyperlinks, thumbnails and Fast Web View options will come in later versions.")));
+        auto &options = group(*pages[0], _("Options"));
+        _hyperlinks.set_name("PdfPreserveHyperlinks");
+        _hyperlinks.set_label(_("Preserve _hyperlinks"));
+        _hyperlinks.set_use_underline();
+        _hyperlinks.set_active(_settings.hyperlinks);
+        options.append(_hyperlinks);
+        options.append(*label(_("Editing capabilities, viewing after saving, layers, thumbnails and Fast Web View options will come in later versions.")));
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
@@ -297,6 +305,7 @@ public:
         _compatibility.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _hyperlinks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -344,6 +353,7 @@ private:
         _settings.version = _compatibility.get_active_id();
         _settings.text = _text.get_active_id();
         _settings.strokes = _strokes.get_active();
+        _settings.hyperlinks = _hyperlinks.get_active();
         _settings.page_bleed = _bleed.get_active();
         bool const latex = _settings.text == "LaTeX";
         _bleed.set_visible(!latex);
@@ -397,6 +407,7 @@ private:
             text += "\n" + Glib::ustring::compose(_("Registration marks with %1 pt offset"), _settings.trim_mark_offset);
         }
         if (!trim && !registration) text += "\n" + Glib::ustring(_("No printer’s marks"));
+        text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -410,6 +421,7 @@ private:
     Gtk::ComboBoxText _compatibility;
     Gtk::ComboBoxText _text;
     Gtk::CheckButton _strokes;
+    Gtk::CheckButton _hyperlinks;
     Gtk::CheckButton _bleed;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;

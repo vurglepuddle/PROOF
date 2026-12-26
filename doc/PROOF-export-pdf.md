@@ -17,8 +17,9 @@ The command line never opens it.
 - Top: "PDF Preset:" (`[PROOF Default]`, a placeholder), "Standard:" (None, a placeholder) and
   **Compatibility**: "Acrobat 8 (PDF 1.7)" or "PDF 2.0".
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
-  Security and Summary. General describes compatibility. Compression, output
-  options and printer's marks other than trim marks are pending. Security
+  Security and Summary. General describes compatibility and includes a choice
+  for hyperlinks. Compression, output options, colour bars and page
+  information are pending. Security
   explains the absence of passwords and permissions. Summary flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Turning this off stops the PDF at trim. General
@@ -39,6 +40,26 @@ GUI flag off (command line, scripted export), it opens nothing; otherwise it ask
 implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only the CapyPDF writer
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
+
+## Hyperlinks
+
+**Preserve hyperlinks** in General starts on. Clear it to omit the link
+annotations from this PDF, leaving the artwork as drawn. Summary shows
+the choice. Save PDF or OK accepts it, Cancel discards it. Each PDF row
+in Export can have its own setting.
+
+An SVG anchor can name an object or artboard in the document, a web
+address (`http` or `https`), a mail link (`mailto`) or a telephone number
+(`tel`). With both SVG attributes present, `href` wins over `xlink:href`.
+PROOF writes borderless, nonprinting links within the exported bleed or
+trim. Printer's marks are outside the clickable area. Export does not open
+the links. The export report groups missing destinations and unsupported
+links, including file paths, without copying their addresses into the report.
+
+This option applies to the PDF writer, including the PDF for a LaTeX
+overlay. It does not change the hidden annotations in an Illustrator copy.
+`pdf-page-bleed-smoke.py --only links` checks the targets and areas on two
+pages. It also compares the rendered sheets with and without hyperlinks.
 
 ## Trim and registration marks
 

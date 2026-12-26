@@ -176,7 +176,7 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
     }
 
     // Remember all anchors for later post-processing
-    if (auto anchor = cast<SPAnchor>(item)) {
+    if (auto anchor = cast<SPAnchor>(item); anchor && _hyperlinks.value_or(true)) {
         _anchors.insert(anchor);
     }
 
@@ -260,47 +260,88 @@ Geom::Rect Document::page_media(SPPage const &page) const
     return _printer_marks ? TrimMarks::sheet(page.getDocumentRect(), bleed, *_printer_marks) : bleed;
 }
 
-/**
- * Load an anchor link and add it to the page.
- *
- * @arg page - Limit the anchors to just this page.
- * @arg page_tr - The transformation in the PDF used to place the anchor's box.
- */
+// CapyPDF expects an ASCII URI. Only explicit web, mail and telephone
+// targets become interactive external actions. Never resolve a local path.
+static std::string external_hyperlink(char const *link)
+{
+    auto const scheme = g_uri_peek_scheme(link);
+    if (!scheme || std::string_view(link).find_first_of("\r\n\t") != std::string_view::npos) return {};
+    bool const web = !g_ascii_strcasecmp(scheme, "https") || !g_ascii_strcasecmp(scheme, "http");
+    if (!web && g_ascii_strcasecmp(scheme, "mailto") && g_ascii_strcasecmp(scheme, "tel")) return {};
+    auto escaped = g_uri_escape_string(link, G_URI_RESERVED_CHARS_GENERIC_DELIMITERS
+                                             G_URI_RESERVED_CHARS_SUBCOMPONENT_DELIMITERS "%", false);
+    auto const uri = g_uri_parse(escaped, G_URI_FLAGS_ENCODED, nullptr);
+    auto const address = uri ? (web ? g_uri_get_host(uri) : g_uri_get_path(uri)) : nullptr;
+    bool const valid = address && *address;
+    std::string result = valid ? escaped : "";
+    if (uri) g_uri_unref(uri);
+    g_free(escaped);
+    return result;
+}
+
+/// Load the visible anchors on this page in the same frame as its artwork.
 std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *page)
 {
     auto page_tr = PageContext::page_transform(page_media(*page));
     std::vector<CapyPDF_AnnotationId> result;
+    bool const active = _hyperlinks.value_or(false);
     for (auto a : _anchors) {
         auto bbox = a->visualBounds(a->i2doc_affine() * page_tr, true, false, true);
-        if (!bbox || !a->href || !page->itemOnPage(a)) {
-            continue;
+        auto const href = a->href;
+        if (!bbox || !href || !*href || !page->itemOnPage(a)) continue;
+        if (active) {
+            bbox.intersectWith(page_bleed(*page) * page_tr);
+            if (!bbox || bbox->hasZeroArea(0)) continue;
         }
 
         auto annot = capypdf::Annotation();
-        annot.set_rectangle(bbox->left(), bbox->bottom(), bbox->right(), bbox->top());
-        annot.set_flags(CAPY_ANNOTATION_FLAG_HIDDEN);
+        if (active) {
+            annot.set_rectangle(bbox->left(), bbox->top(), bbox->right(), bbox->bottom());
+        } else {
+            annot.set_rectangle(bbox->left(), bbox->bottom(), bbox->right(), bbox->top());
+        }
+        annot.set_flags(active ? CAPY_ANNOTATION_FLAG_NONE : CAPY_ANNOTATION_FLAG_HIDDEN);
 
-        if (a->local_link) {
-            auto obj = a->local_link->getObject();
+        if (active && *href != '#') {
+            auto const uri = external_hyperlink(href);
+            if (uri.empty()) {
+                report.add(get_id(a), _("Unsupported hyperlink omitted from the PDF."), Severity::Warning, true);
+                continue;
+            }
+            annot.set_uri(uri);
+        } else if (a->local_link || active) {
+            auto const missing = [&] {
+                if (active) {
+                    report.add(get_id(a), _("Missing hyperlink destination omitted from the PDF."), Severity::Warning, true);
+                }
+            };
+            auto obj = a->local_link ? a->local_link->getObject() : nullptr;
             auto dest = capypdf::Destination();
             if (auto target_page = cast<SPPage>(obj)) {
                 dest.set_page_fit(target_page->getPageIndex());
                 annot.set_destination(dest);
             } else if (auto item = cast<SPItem>(obj)) {
                 auto target_page = item->document->getPageManager().getPageFor(item, false);
-                if (!target_page) continue;
+                if (!target_page) {
+                    missing();
+                    continue;
+                }
                 auto target_tr = PageContext::page_transform(page_media(*target_page));
                 auto item_box = item->visualBounds(item->i2doc_affine() * target_tr);
-                if (!item_box) continue;
+                if (!item_box) {
+                    missing();
+                    continue;
+                }
                 dest.set_page_xyz(target_page->getPageIndex(), {}, item_box->bottom(), {});
                 annot.set_destination(dest);
+            } else if (active) {
+                missing();
+                continue;
             } else {
-                // This happens because of an Inkscape bug elsewhere in the code.
-                annot.set_uri(std::string(a->href));
+                annot.set_uri(std::string(href));
             }
         } else {
-            // This pathway is currently not working because of the above bug
-            annot.set_uri(std::string(a->href));
+            annot.set_uri(std::string(href));
         }
         result.push_back(_gen.add_annotation(annot));
     }

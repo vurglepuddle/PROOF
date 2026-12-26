@@ -312,16 +312,19 @@ TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
     auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
     ASSERT_TRUE(options.contains("trimMarks"));
     ASSERT_TRUE(options.contains("registrationMarks"));
+    ASSERT_TRUE(options.contains("preserveHyperlinks"));
     ASSERT_TRUE(options.contains("trimMarkWeight"));
     ASSERT_TRUE(options.contains("trimMarkOffset"));
     ext->set_gui(false);
     ext->set_param_bool("trimMarks", true);
     ext->set_param_bool("registrationMarks", true);
+    ext->set_param_bool("preserveHyperlinks", false);
     ext->set_param_float("trimMarkWeight", 0.65);
     ext->set_param_float("trimMarkOffset", 9.75);
     auto rows = decode_rows(encode_rows({{pdf, "with marks", read_options(*ext)}}));
     ASSERT_EQ(rows.size(), 1u);
     apply_options(*ext, options);
+    ext->set_param_bool("preserveHyperlinks", true);
     apply_options(*ext, rows.front().options);
     // Every output below has the same rectangle and an unnamed page.
     // Its origin, not its dimensions or name, determines the marks.
@@ -343,6 +346,7 @@ TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
         ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
         EXPECT_TRUE(ext->get_param_bool("trimMarks"));
         EXPECT_TRUE(ext->get_param_bool("registrationMarks"));
+        EXPECT_FALSE(ext->get_param_bool("preserveHyperlinks"));
         EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkOffset"), 9.75);
         EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkWeight"), 0.65);
         EXPECT_EQ(result.report.findings.size(), mode == Mode::Pages ? 0u : 1u) << result.report.details(true);

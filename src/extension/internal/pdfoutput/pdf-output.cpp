@@ -168,7 +168,9 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     // The native page and the LaTeX overlay have their own coordinate
     // contract. Only the standalone PDF dialog can omit document bleed
     // or add printer's marks.
-    bool const standalone = !native && !latex && std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
+    bool const pdf_export = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
+    if (pdf_export) pdf.set_hyperlinks(mod->get_param_bool("preserveHyperlinks", true));
+    bool const standalone = pdf_export && !latex;
     if (standalone) {
         pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
     }
@@ -314,6 +316,7 @@ void PdfOutput::init()
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
             "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
             "<param name='registrationMarks' gui-text='" N_("Registration marks") "' type='bool'>false</param>\n"
+            "<param name='preserveHyperlinks' gui-text='" N_("Preserve hyperlinks") "' type='bool'>true</param>\n"
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"

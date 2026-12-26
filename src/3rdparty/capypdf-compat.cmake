@@ -147,6 +147,15 @@ proof_capypdf_overlay(mmapper.cpp
     [==[    HANDLE file_handle = CreateFileW(utf8_path(fname).c_str(),]==])
 
 proof_capypdf_overlay(pdfwriter.cpp
+    [==[        fmt.add_token_pair("/Subtype", "/Link");]==]
+    [==[        fmt.add_token_pair("/Subtype", "/Link");
+        // A hidden annotation cannot be clicked. Suppress only its border
+        // so an active hyperlink adds no rectangle to the page.
+        if(annotation.a.flags == CAPY_ANNOTATION_FLAG_NONE) {
+            fmt.add_token_pair("/Border", "[0 0 0]");
+        }]==])
+
+proof_capypdf_overlay(pdfwriter.cpp
     [==[    std::filesystem::path tempfname(ofilename);
     tempfname.replace_extension(".pdf~");
     FILE *out_file = fopen(tempfname.string().c_str(), "wb");]==]

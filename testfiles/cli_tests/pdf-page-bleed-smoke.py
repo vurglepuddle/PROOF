@@ -189,7 +189,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration'])
+    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration', 'links'])
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -305,6 +305,75 @@ def main():
         assert (thin.read_bytes(), thin.stat().st_mtime_ns) == before
         print('PASS', label, 'has no marks and one warning', flush=True)
 
+    def check_links():
+        drawing = root / 'anchors.svg'
+        # Keep one cross-page object link from DRAWING. The web rectangle
+        # starts outside the bleed. No part of a printer's mark is a link.
+        drawing.write_text(DRAWING.replace('</svg>', '''
+ <a xlink:href="https://example.invalid/print?q=left%20right&amp;x=1#top">
+  <rect x="-24" y="60" width="48" height="16" fill="#f07350"/>
+ </a>
+ <a href="mailto:proof@example.invalid?subject=Caf\u00e9"><rect x="106" y="6" width="16" height="16"/></a>
+ <a xlink:href="#absent" href="tel:+15550001"><rect x="144" y="16" width="24" height="12"/></a>
+ <a id="relative" href="relative.pdf"><rect x="100" y="48" width="12" height="12"/></a>
+ <a id="missing" xlink:href="#absent"><rect x="116" y="48" width="12" height="12"/></a>
+ <a id="beyond" href="#off-page"><rect x="132" y="48" width="12" height="12"/></a>
+ <a id="empty" href="https://"><rect x="148" y="48" width="12" height="12"/></a>
+ <rect id="off-page" x="500" y="32" width="16" height="32"/>
+ <a href="#front"><rect x="248" y="53" width="16" height="12"/></a>
+</svg>'''), encoding='utf-8')
+        before = drawing.read_bytes(), drawing.stat().st_mtime_ns
+        for label, keep, marks in [('links-default', None, False), ('links-on', True, True),
+                                   ('links-off', False, True)]:
+            target, log = export(label, drawing, {'preserveHyperlinks': keep, 'registrationMarks': marks})
+            expected = keep is not False
+            for message in (b'Unsupported hyperlink omitted from the PDF.',
+                            b'Missing hyperlink destination omitted from the PDF.'):
+                assert log.count(message) == int(expected), (label, message, log[-500:])
+            if expected:
+                for key in (b'relative', b'missing', b'beyond', b'empty'):
+                    assert key in log, (label, key, log[-500:])
+                assert b'example.invalid' not in log and b'relative.pdf' not in log, (label, log[-500:])
+            reader = PdfReader(target)
+            assert len(reader.pages) == 2, (label, len(reader.pages))
+            for i, page in enumerate(reader.pages):
+                links = [a.get_object() for a in page.get('/Annots', [])]
+                assert len(links) == ((1 if i else 4) if expected else 0), (label, i, links)
+                uris = {}
+                for link in links:
+                    # No Invisible, Hidden, Print or NoView flags.
+                    assert link['/Subtype'] == '/Link' and not int(link.get('/F', 0)) & (1 | 2 | 4 | 32), (label, i, link)
+                    assert list(link['/Border']) == [0, 0, 0], (label, i, link)
+                    x1, y1, x2, y2 = map(float, link['/Rect'])
+                    left, bottom, right, top = map(float, page.bleedbox)
+                    assert left <= x1 < x2 <= right and bottom <= y1 < y2 <= top, (label, i, link)
+                    if '/Dest' in link:
+                        dest = link['/Dest']
+                        assert dest[0] == reader.pages[1 - i].indirect_reference, (label, i, dest)
+                        assert dest[1] == ('/Fit' if i else '/XYZ'), (label, i, dest)
+                    else:
+                        action = link['/A']
+                        assert action['/S'] == '/URI', (label, action)
+                        uris[str(action['/URI'])] = link['/Rect']
+                if expected and not i:
+                    web = 'https://example.invalid/print?q=left%20right&x=1#top'
+                    assert set(uris) == {web, 'mailto:proof@example.invalid?subject=Caf%C3%A9', 'tel:+15550001'}, uris
+                    x, y = float(page.trimbox.left), float(page.trimbox.bottom)
+                    box = [float(p) - delta for p, delta in zip(uris[web], (x, y, x, y))]
+                    check_box(label, box, (-16, 20, 24, 36))
+                else:
+                    assert not uris, (label, uris)
+            if marks:
+                run(label + '-render', args.pdftocairo.resolve(), '-png', '-r', '96', target, root / label)
+        for i in (1, 2):
+            with Image.open(root / f'links-on-{i}.png') as on, Image.open(root / f'links-off-{i}.png') as off:
+                assert on.size == off.size and ImageChops.difference(on.convert('RGB'), off.convert('RGB')).getbbox() is None
+        assert (drawing.read_bytes(), drawing.stat().st_mtime_ns) == before
+        print('PASS hyperlinks, bounds, destinations, warnings and identical pages with links disabled', flush=True)
+
+    if args.only == 'links':
+        check_links()
+        return
     if args.only == 'registration':
         check_registration()
         return
@@ -400,6 +469,7 @@ def main():
         print('PASS', label, 'has no marks without a page', flush=True)
 
     check_registration()
+    check_links()
 
 
 if __name__ == '__main__':
