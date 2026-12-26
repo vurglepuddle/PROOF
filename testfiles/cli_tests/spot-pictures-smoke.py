@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A picture in a spot ink stays in it: opened from a PDF, shown, saved as SVG and .ai, printed again.
 
-Every control is a PDF page with a picture of 8 by 4 cells in a /Separation space and, below it,
+Every control is a PDF page with a picture of 8 by 4 cells in a /Separation or /DeviceGray space and, below it,
 the same 32 amounts of the ink as painted squares. The squares are PROOF's ordinary spot inks
 (pdf-spot-plates-smoke.py), so the picture must look as they do on the screen, and Ghostscript
 must find the same amounts of both on the ink's plate and nothing on the others, from the PDF
@@ -37,7 +37,7 @@ def numbers(values):
 
 
 def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mask=None, key=None, squares=AMOUNTS,
-         mask_variant=None, block=BLOCK):
+         mask_variant=None, block=BLOCK, device_gray=False):
     w = PdfWriter()
     page = w.add_blank_page(200, 220)
 
@@ -61,7 +61,10 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
         tint[NameObject('/C0')] = numbers((0, 0.1, 0, 0))
     elif mask_variant == 'range':
         tint[NameObject('/Range')] = numbers((0, 1) * 4)
-    plate = w._add_object(ArrayObject([NameObject('/Separation'), NameObject('/' + ink), base, tint]))
+    if device_gray:
+        plate = NameObject('/DeviceGray')
+    else:
+        plate = w._add_object(ArrayObject([NameObject('/Separation'), NameObject('/' + ink), base, tint]))
     colour = plate
     if palette:
         colour = ArrayObject([NameObject('/Indexed'), plate, NumberObject(len(palette) - 1), ByteStringObject(palette)])
@@ -101,11 +104,14 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
             plane += b'\0'
         keys['SMask'] = stream(plane, **grey)
     page[NameObject('/Resources')] = DictionaryObject({
-        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(pixels, **keys)}),
-        NameObject('/ColorSpace'): DictionaryObject({NameObject('/Ink'): plate})})
-    content = f'q {W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q /Ink cs\n'
+        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(pixels, **keys)})})
+    content = f'q {W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q\n'
+    if not device_gray:
+        page['/Resources'][NameObject('/ColorSpace')] = DictionaryObject({NameObject('/Ink'): plate})
+        content += '/Ink cs\n'
     for i, amount in enumerate(squares):
-        content += f'{amount / 255:.6f} scn {20 + i % W * CELL} {20 + (H - 1 - i // W) * CELL} {CELL} {CELL} re f\n'
+        paint = f'0 0 0 {amount / 255:.6f} k' if device_gray else f'{amount / 255:.6f} scn'
+        content += f'{paint} {20 + i % W * CELL} {20 + (H - 1 - i // W) * CELL} {CELL} {CELL} re f\n'
     page[NameObject('/Contents')] = stream(content.encode())
     w.write(path)
 
@@ -168,6 +174,7 @@ def main():
         'soft-mask': ('PROOF Red', dict(data=AMOUNTS, mask=mask)),
         'soft-mask-partial': ('PROOF Red', dict(data=AMOUNTS, mask=partial)),
         'soft-mask-flate': ('PROOF Red', dict(data=AMOUNTS, mask=asymmetric, mask_variant='flate', block=25)),
+        'soft-mask-gray': ('Black', dict(data=flipped, device_gray=True, mask=partial, mask_variant='flate', block=25)),
         'colour-key': ('PROOF Red', dict(data=AMOUNTS, key=(100, 255))),
         'registration': ('All', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1,) * 4))),
         'black': ('Black', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 0, 1)))),
@@ -181,6 +188,9 @@ def main():
     for variant in ('registration', 'cyan', 'palette', 'lab', 'bitmap', 'inverted', 'colour-key'):
         ink, spec = cases[variant]
         cases['soft-mask-keep-image-' + variant] = (ink, dict(spec, mask=mask))
+    for variant in ('matte', 'image-short'):
+        cases['soft-mask-keep-gray-' + variant] = ('Black', dict(data=flipped, device_gray=True, mask=partial,
+                                                                 mask_variant=variant))
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -190,6 +200,10 @@ def main():
         env = dict(os.environ, LANG='C', LC_ALL='C', INKSCAPE_PROFILE_DIR=str(home / 'profile'),
                    INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                    PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
+        for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
+            folder = home / key.lower()
+            folder.mkdir()
+            env[key] = str(folder)
         wrong = []
 
         def run(label, *command):
@@ -217,6 +231,16 @@ def main():
         near = 2 if spot or ink == 'Black' else 12
 
         def plates(pdf, label):
+            if spec.get('device_gray'):
+                images = list(walk(PdfReader(pdf).pages[0]))
+                expect(len(images) == 1, label, 'expected one grey picture', len(images))
+                if len(images) == 1:
+                    image = images[0]
+                    expect(image['/ColorSpace'] == '/DeviceGray' and image.get_data() == blocks(flipped, block=block),
+                           label, 'straight grey levels changed')
+                    smask = image['/SMask']
+                    expect(smask['/ColorSpace'] == '/DeviceGray' and smask.get_data() == blocks(coverage, block=block),
+                           label, 'soft mask levels changed')
             folder = home / (label + '-plates')
             folder.mkdir()
             run(label + '-separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep', '-r72',

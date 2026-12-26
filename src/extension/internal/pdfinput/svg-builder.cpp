@@ -2794,7 +2794,7 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
 
 // For a single 8-bit channel, require exactly one decoded byte per pixel.
 // ImageStream can pad a short row, so check the stream directly.
-static bool read_spot_plane(Stream *stream, std::size_t pixels, std::string &bytes)
+static bool read_picture_plane(Stream *stream, std::size_t pixels, std::string &bytes)
 {
 #if POPPLER_CHECK_VERSION(26, 0, 0)
     if (!stream->rewind()) return false;
@@ -2867,9 +2867,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                              ? own_channels(color_map)
                              : 0;
     bool const folded = !own_alpha.empty();
+    bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
     if (folded) {
         if (channels != 1 || mask_colors || invert_alpha || own_alpha.size() != pixels ||
-            !read_spot_plane(str, pixels, own)) return nullptr;
+            !read_picture_plane(str, pixels, own)) return nullptr;
     } else if (channels) {
         own.reserve(pixels * channels);
         if (mask_colors) own_alpha.reserve(pixels);
@@ -2926,11 +2927,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
             auto const start = std::size_t(y) * width;
             unsigned char *row;
             if (folded) {
-                // Save straight ink separately from coverage. Poppler can modify its input row.
+                // Poppler can modify its input row. The TIFF is black at zero.
+                // Only a separation tint runs the other way, from paper to ink.
                 row = single.data();
                 for (int x = 0; x < width; ++x) {
                     row[x] = static_cast<unsigned char>(own[start + x]);
-                    own[start + x] = char(255 - row[x]);
+                    if (tint) own[start + x] = char(255 - row[x]);
                 }
             } else {
                 row = image_stream->getLine();
@@ -3134,11 +3136,32 @@ void SvgBuilder::addMaskedImage(GfxState *state, Stream *str, int width, int hei
     }
 }
 
+static bool straight_spot_picture(GfxImageColorMap *map)
+{
+    if (map->getColorSpace()->getMode() != csSeparation) return false;
+    auto *ink = picture_ink(map);
+    if (!ink || process_plate(ink) >= 0 || !ink->getName()) return false;
+    auto const &name = ink->getName()->toStr();
+    if (name.empty() || name == "All" || name == "None" || name == "[Registration]") return false;
+
+    // The retained swatch describes a straight tint from paper to the full ink.
+    auto *func = ink->getFunc();
+    if (ink->getAlt()->getMode() != csDeviceCMYK || !func || func->getType() != _POPPLER_FUNCTION_TYPE_EXPONENTIAL ||
+        func->getInputSize() != 1 || func->getOutputSize() != 4 || func->getHasRange() ||
+        func->getDomainMin(0) != 0 || func->getDomainMax(0) != 1) return false;
+    auto *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
+    if (curve->getE() != 1) return false;
+    for (int i = 0; i < 4; ++i) {
+        if (curve->getC0()[i] != 0 || !(curve->getC1()[i] >= 0 && curve->getC1()[i] <= 1)) return false;
+    }
+    return true;
+}
+
 // A PDF image's own /SMask shares its unit square. With identical pixel grids,
 // no interpolation and no matte, its grey bytes are ordinary straight alpha.
 // Leave independent mask artwork and unsupported encodings as SVG masks.
-static std::string spot_picture_alpha(Stream *picture, GfxImageColorMap *map, Stream *mask,
-                                      GfxImageColorMap *coverage, int width, int height)
+static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream *mask,
+                                 GfxImageColorMap *coverage, int width, int height)
 {
     // Stay within the native reader's limit for one image.
     if (width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
@@ -3146,23 +3169,8 @@ static std::string spot_picture_alpha(Stream *picture, GfxImageColorMap *map, St
         return m && m->getBits() == 8 && m->getNumPixelComps() == 1 &&
                m->getDecodeLow(0) == 0 && m->getDecodeHigh(0) == 1;
     };
-    if (!plain(map) || !plain(coverage) || map->getColorSpace()->getMode() != csSeparation ||
-        coverage->getColorSpace()->getMode() != csDeviceGray) return {};
-    auto *ink = picture_ink(map);
-    if (!ink || process_plate(ink) >= 0 || !ink->getName()) return {};
-    auto const &name = ink->getName()->toStr();
-    if (name.empty() || name == "All" || name == "None" || name == "[Registration]") return {};
-
-    // The retained swatch describes a straight tint from paper to the full ink.
-    auto *func = ink->getFunc();
-    if (ink->getAlt()->getMode() != csDeviceCMYK || !func || func->getType() != _POPPLER_FUNCTION_TYPE_EXPONENTIAL ||
-        func->getInputSize() != 1 || func->getOutputSize() != 4 || func->getHasRange() ||
-        func->getDomainMin(0) != 0 || func->getDomainMax(0) != 1) return {};
-    auto *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
-    if (curve->getE() != 1) return {};
-    for (int i = 0; i < 4; ++i) {
-        if (curve->getC0()[i] != 0 || !(curve->getC1()[i] >= 0 && curve->getC1()[i] <= 1)) return {};
-    }
+    if (!plain(map) || !plain(coverage) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
+    if (map->getColorSpace()->getMode() != csDeviceGray && !straight_spot_picture(map)) return {};
 
     for (auto *stream : {picture, mask}) {
         auto *dict = stream->getDict();
@@ -3170,7 +3178,7 @@ static std::string spot_picture_alpha(Stream *picture, GfxImageColorMap *map, St
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
     }
     std::string bytes;
-    if (!read_spot_plane(mask, std::size_t(width) * height, bytes)) return {};
+    if (!read_picture_plane(mask, std::size_t(width) * height, bytes)) return {};
     return bytes;
 }
 
@@ -3180,10 +3188,11 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
 {
     if (_is_top_level && _embed_images && !_convert_colors && _mask_groups.empty() && !interpolate &&
         !mask_interpolate && width == mask_width && height == mask_height) {
-        auto alpha = spot_picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
+        auto alpha = picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
         if (!alpha.empty()) {
             auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
-            if (node && node->attribute("proof:samples") && node->attribute("proof:ink")) {
+            bool const grey = color_map->getColorSpace()->getMode() == csDeviceGray;
+            if (node && node->attribute("proof:samples") && (grey || node->attribute("proof:ink"))) {
                 _addToContainer(node);
                 _setBlendMode(node, state);
                 _setTransform(node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));

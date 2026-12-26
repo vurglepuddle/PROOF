@@ -89,25 +89,32 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
 
-## A spot picture with its own soft mask
+## A grey or spot picture with its own soft mask
 
 When a PDF image and its `/SMask` have identical pixel grids, a simple
-spot picture can carry the opacity itself. The image must use one
-named ink with a straight tint from paper to a DeviceCMYK alternate.
+grey or spot picture can carry the opacity itself. The image must
+use DeviceGray directly or one named ink with a straight tint from
+paper to a DeviceCMYK alternate.
 Both image and mask must have eight-bit samples, identity decoding,
 no interpolation and no matte. The mask must be DeviceGray. PROOF
 checks the decoded length of each plane before combining them. An
 accepted pair is decoded once each. The retained TIFF keeps the grey
 ink samples and straight alpha separately, including under transparent
-pixels. This lets the existing native Illustrator picture writer save it.
+pixels. A DeviceGray sample is already black at zero. Only a separation
+tint needs to be inverted for the TIFF. The native Illustrator picture
+writer can save both as editable pictures with their own transparency.
 
 Unsupported pairs keep the separate SVG mask and the existing native
 writer limits. These include different grids, nonlinear tints, explicit
 function ranges, nested masks, process and registration plates and
-short or overlong streams. This conversion requires embedded images
+short or overlong streams. A calibrated grey or indexed grey with a
+soft mask also keeps a separate mask. This conversion requires embedded images
 without conversion to sRGB and stays out of patterns and mask groups.
 `spot-pictures-smoke.py --only '^soft-mask' --jobs 1` runs just the
 masked cases serially, with the same path arguments as the other cases.
+The `soft-mask-gray` control checks all 20,000 grey levels and alpha
+values after import, in the PDF, on the Illustrator page, after native
+reopen and in a second PDF. It also compares the four process plates.
 
 ## Colour keys
 
