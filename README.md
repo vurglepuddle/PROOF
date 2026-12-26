@@ -24,7 +24,9 @@ may offer fewer controls.
 2. **Choose the inks.** Use [Swatches](doc/PROOF-spot-inks.md) to assign
    a spot to a fill, stroke, Classic gradient stop or eligible embedded
    grayscale picture. Select a stop on the canvas or in **Fill and
-   Stroke**. Editing the ink updates its linked tints.
+   Stroke**. Choose [Tint…](doc/PROOF-spot-inks.md#change-one-tint) to
+   change one use of a spot ink. Editing the ink definition updates all
+   its linked tints. Searching the list keeps the current paint active.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim
@@ -39,11 +41,14 @@ may offer fewer controls.
    a CMYK color bar or page information as needed. **Output** and
    **Summary** show whether the PDF will identify the intended press.
    Choose [Copy from File…](doc/PROOF-export-pdf.md#copy-settings-from-a-joboptions-file)
-   to review supported settings from a local `.joboptions` file. Save
+   to review supported settings from a local `.joboptions` file. Check
+   the picture resolution in the review before applying it. Save
    a preset for the next job. For online copies, try
    [lossless RGB compression](doc/PROOF-export-pdf.md#lossless-rgb-pictures)
    or [Fast Web View](doc/PROOF-export-pdf.md#fast-web-view). Fast Web View
-   requires the optional Windows x64 helper.
+   requires the optional Windows x64 helper. To discard excess pixels in
+   eligible PNGs, [reduce picture resolution](doc/PROOF-export-pdf.md#reduce-picture-resolution)
+   in the exported copy. Downsampling is off by default.
 
 Print Preflight checks the source drawing. Inspect the finished PDF and
 its separations against the printer’s requirements before production.
@@ -58,11 +63,13 @@ its separations against the printer’s requirements before production.
   `.ai` palettes.
 - **Spot plates.** Supported Classic gradients keep their spot plates in
   PDF and on the PDF page of a native Illustrator file, including some
-  linear and radial fills mixing one spot with RGB. See the
+  linear and radial fills mixing one spot with RGB under a solid or
+  dashed outline. See the
   [plate rules and limits](doc/PROOF-spot-inks.md#pdf-plates-2026-10-24).
 - **Pictures.** Supported [grayscale, CMYK and single-spot pictures](doc/PROOF-cmyk-pictures.md)
   retain 16-bit samples through PDF output, including matching soft masks.
-  Editable Illustrator records can have lower precision. Read the export
+  Plain embedded grayscale PNGs can stay on one channel in an editable
+  Illustrator file. Those records use 8-bit samples. Read the export
   report for reductions and profile changes.
 - **Type.** Edit point, area and ordinary path type, with support for
   selected Arabic and Hebrew layouts and variable-font instances. PDF
