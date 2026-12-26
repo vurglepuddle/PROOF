@@ -71,6 +71,18 @@ implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only t
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
 
+## LaTeX text overlays
+
+In **Advanced**, choose the LaTeX text option to put graphics in the PDF
+and text in a companion file. Keep the two files together. Use
+[Export](PROOF-export-window.md) for a separate pair per artboard.
+
+The overlay for one artboard uses the PDF sheet size, including any
+document bleed. It places the graphics page once. When graphics occur
+both before and after text, the single page cannot preserve every
+stacking relationship. PROOF flags this in the export report. Use
+embedded text or outlines when the original stacking is essential.
+
 ## Hyperlinks
 
 **Preserve hyperlinks** in General starts on. Clear it to omit the link

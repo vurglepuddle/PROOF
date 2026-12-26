@@ -20,6 +20,7 @@
 
 #include <csignal>
 #include <cerrno>
+#include <cmath>
 
 #include <glibmm/i18n.h>
 #include <glibmm/regex.h>
@@ -59,8 +60,7 @@ namespace Internal {
  * @param filename This should be the filename without '_tex' extension to which the tex code should be written. Output goes to <filename>_tex, note the underscore instead of period.
  */
 bool
-latex_render_document_text_to_file( SPDocument *doc, gchar const *filename,
-                                    bool pdflatex)
+latex_render_document_text_to_file(SPDocument *doc, gchar const *filename, bool pdflatex, LaTeXSheet *sheet)
 {
     doc->ensureUpToDate();
 
@@ -68,19 +68,20 @@ latex_render_document_text_to_file( SPDocument *doc, gchar const *filename,
     if (!root)
         return false;
 
-    LaTeXTextRenderer renderer = LaTeXTextRenderer(pdflatex);
+    LaTeXTextRenderer renderer(pdflatex, sheet);
 
     if (renderer.setTargetFile(filename) && renderer.setupDocument(doc, root)) {
         renderer.renderItem(root);
-        return true;
+        return renderer.finish();
     }
     return false;
 }
 
-LaTeXTextRenderer::LaTeXTextRenderer(bool pdflatex)
+LaTeXTextRenderer::LaTeXTextRenderer(bool pdflatex, LaTeXSheet *sheet)
   : _stream(nullptr),
     _filename(nullptr),
     _pdflatex(pdflatex),
+    _sheet(sheet),
     _omittext_state(EMPTY),
     _omittext_page(1)
 {
@@ -89,15 +90,20 @@ LaTeXTextRenderer::LaTeXTextRenderer(bool pdflatex)
 
 LaTeXTextRenderer::~LaTeXTextRenderer()
 {
-    if (_stream) {
-        writePostamble();
+    if (_stream) fclose(_stream);
+    g_free(_filename);
+}
 
-        fclose(_stream);
-    }
-
-    if (_filename) {
-        g_free(_filename);
-    }
+bool LaTeXTextRenderer::finish()
+{
+    if (!_stream) return false;
+    writePostamble();
+    // A partial companion may be nonempty. Catch write and close errors
+    // before the caller can publish the pair.
+    bool const written = !ferror(_stream);
+    bool const closed = fclose(_stream) == 0;
+    _stream = nullptr;
+    return written && closed;
 }
 
 /** This should create the output LaTeX file, and assign it to _stream.
@@ -597,9 +603,12 @@ LaTeXTextRenderer::sp_item_invoke_render(SPItem *item)
     if (flowtext) {
         return sp_flowtext_render(flowtext);
     }
-    // Only PDFLaTeX supports importing a single page of a graphics file,
-    // so only PDF backend gets interleaved text/graphics
-    if (_pdflatex && (_omittext_state == EMPTY || _omittext_state == NEW_PAGE_ON_GRAPHIC)) {
+    // Cairo can start another graphics page after each piece of text.
+    // CapyPDF already painted all the graphics on this one sheet. Keep
+    // text preceding the first graphic behind it and include the sheet once.
+    if (_sheet && _omittext_state == NEW_PAGE_ON_GRAPHIC) {
+        _sheet->interleaved = true;
+    } else if (_pdflatex && (_omittext_state == EMPTY || _omittext_state == NEW_PAGE_ON_GRAPHIC)) {
         writeGraphicPage();
     }
     _omittext_state = GRAPHIC_ON_TOP;
@@ -634,7 +643,9 @@ LaTeXTextRenderer::setupDocument(SPDocument *doc, SPItem *base)
         base = doc->getRoot();
     }
 
-    Geom::Rect d = Geom::Rect::from_xywh(Geom::Point(0,0), doc->getDimensions());
+    // Use the same media origin and physical size as the included PDF.
+    auto const d = _sheet ? _sheet->media : Geom::Rect::from_xywh(Geom::Point(0, 0), doc->getDimensions());
+    if (_sheet && (d.hasZeroArea(0) || !std::isfinite(d.area()))) return false;
 
     // scale all coordinates, such that the width of the image is 1, this is convenient for scaling the image in LaTeX
     double scale = 1/(d.width());

@@ -341,8 +341,20 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     pdf.add_output_intent(*doc);
     if (latex) {
         pdf.set_text_enabled(false);
-        if (!latex_render_document_text_to_file(doc, filename, true)) {
+        auto const &pages = doc->getPageManager();
+        std::optional<LaTeXSheet> sheet;
+        if (pages.getPageCount() <= 1) {
+            auto const page = pages.getFirstPage();
+            sheet = LaTeXSheet{page ? pdf.page_media(*page)
+                                    : Geom::Rect::from_xywh(Geom::Point(0, 0), doc->getDimensions())};
+        }
+        if (!latex_render_document_text_to_file(doc, filename, true, sheet ? &*sheet : nullptr)) {
             throw Inkscape::Extension::Output::save_failed();
+        }
+        if (sheet && sheet->interleaved) {
+            pdf.report.add("(document)", _("Some graphics may appear behind LaTeX text because the PDF contains "
+                                           "all graphics on one page. Embed text or convert it to paths to keep "
+                                           "the stacking order."), Severity::Warning);
         }
     }
 

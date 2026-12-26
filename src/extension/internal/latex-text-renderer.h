@@ -16,6 +16,7 @@
 
 #include "extension/extension.h"
 #include <2geom/affine.h>
+#include <2geom/rect.h>
 #include <stack>
 
 class SPItem;
@@ -29,14 +30,23 @@ namespace Inkscape {
 namespace Extension {
 namespace Internal {
 
-bool latex_render_document_text_to_file(SPDocument *doc, gchar const *filename, bool pdflatex);
+/// A single PDF page containing all graphics, including the bleed.
+/// Report if the text would need separate graphics pages to preserve stacking.
+struct LaTeXSheet {
+    Geom::Rect media;
+    bool interleaved = false;
+};
+
+bool latex_render_document_text_to_file(SPDocument *doc, gchar const *filename, bool pdflatex,
+                                        LaTeXSheet *sheet = nullptr);
 
 class LaTeXTextRenderer {
 public:
-    LaTeXTextRenderer(bool pdflatex);
+    LaTeXTextRenderer(bool pdflatex, LaTeXSheet *sheet = nullptr);
     virtual ~LaTeXTextRenderer();
 
     bool setTargetFile(gchar const *filename);
+    bool finish();
 
     /** Initializes the LaTeXTextRenderer according to the specified
     SPDocument. Important to set the boundingbox to the pdf boundingbox */
@@ -56,6 +66,7 @@ protected:
     gchar * _filename;
 
     bool _pdflatex; /** true if outputting for pdfLaTeX*/
+    LaTeXSheet *_sheet;
 
     LaTeXOmitTextPageState _omittext_state;
     gulong _omittext_page;
