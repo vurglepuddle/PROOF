@@ -21,9 +21,11 @@ W, H = 128, 24
 LEVELS = (0, 1, 128, 129, 255, 256, 257, 0x1234, 0x7fff, 0x8000, 0x8080, 0x8081, 0xabcd, 0xfeff, 65534, 65535)
 ROWS = ('gray', 'gray-flate', 'process', 'black-flate')
 MIXED = ('gray-8-mask', 'gray-flate-8-mask', 'process-8-mask', 'black-flate-8-mask')
+COVERAGE = ('gray-8-colour', 'gray-flate-8-colour', 'process-8-colour', 'black-flate-8-colour')
 KEEP = ('gray-8-mask', 'gray-8-colour', 'gray-matte', 'gray-inverted', 'gray-nested', 'gray-size',
         'process-8-mask', 'process-8-colour', 'process-colour-smooth', 'process-mask-smooth', 'process-params',
-        'gray-short', 'gray-extra', 'process-mask-short', 'process-mask-extra')
+        'gray-short', 'gray-extra', 'process-mask-short', 'process-mask-extra',
+        'gray-short-8-colour', 'gray-matte-8-colour', 'process-mask-short-8-colour', 'process-params-8-colour')
 PROOF = '{urn:x-proof:document:1}'
 NATIVE = '--export-extension=org.inkscape.output.ai.native'
 
@@ -33,7 +35,8 @@ def planes(name, editable=False):
     # adjacent values that differ only in the discarded low byte.
     indices = [(x // 8 + 3 * (y // 8)) % 16 for y in range(H) for x in range(W)]
     # Distinct masks catch a correct coverage plane applied to the wrong picture.
-    shift = 3 * MIXED.index(name) if name in MIXED else 0
+    mixed = COVERAGE if name.endswith('-8-colour') else MIXED
+    shift = 3 * mixed.index(name) if name in mixed else 0
     alpha = [LEVELS[(i + shift) % 16] for i in indices]
     gray = name.startswith('gray')
     black = name.startswith('black')
@@ -64,11 +67,12 @@ def generate(path, rows):
 
     for i, name in enumerate(rows):
         n, colour, alpha = planes(name)
-        if name == 'gray-short':
-            colour = colour[:-1]
+        variant = name.removesuffix('-8-colour')
+        if variant == 'gray-short':
+            colour = colour[:-2] if name.endswith('-8-colour') else colour[:-1]
         if name == 'gray-extra':
             colour += b'x'
-        if name == 'process-mask-short':
+        if variant == 'process-mask-short':
             alpha = alpha[:-1]
         if name == 'process-mask-extra':
             alpha += b'x'
@@ -78,7 +82,7 @@ def generate(path, rows):
             obj[N('/Decode')] = A([I(0), I(1)] * n)
             mask[N('/Decode')] = A([I(0), I(1)])
             mask = mask.flate_encode()
-        elif name == 'gray-matte':
+        elif variant == 'gray-matte':
             mask[N('/Matte')] = A([I(0)])
         elif name == 'gray-inverted':
             obj[N('/Decode')] = A([I(1), I(0)])
@@ -88,7 +92,7 @@ def generate(path, rows):
             mask = stream(alpha[:len(alpha) // 2], 1, width=W // 2)
         elif name.endswith('-smooth'):
             (mask if name.endswith('mask-smooth') else obj)[N('/Interpolate')] = B(True)
-        elif name == 'process-params':
+        elif variant == 'process-params':
             mask = mask.flate_encode()
             mask[N('/DecodeParms')] = D({N('/Predictor'): I(1)})
         obj[N('/SMask')] = writer._add_object(mask)
@@ -145,16 +149,19 @@ def check_pdf(path, editable=False):
             assert image.get_data() == data, (name, path)
 
 
-def check_mixed(out, dll, export):
-    """Keep the 16-bit image and 8-bit coverage editable separately."""
-    generate(out / 'mixed.pdf', MIXED)
-    export('mixed.pdf', 'mixed.svg')
-    tree = ET.parse(out / 'mixed.svg')
+def check_mixed(out, dll, export, wide_mask):
+    """Keep both planes of different depths editable separately."""
+    prefix = 'coverage' if wide_mask else 'mixed'
+    rows = COVERAGE if wide_mask else MIXED
+    source, svg, printed = prefix + '.pdf', prefix + '.svg', prefix + '-print.pdf'
+    generate(out / source, rows)
+    export(source, svg)
+    tree = ET.parse(out / svg)
     ns = '{http://www.w3.org/2000/svg}'
     nodes = [node for node in tree.iter(ns + 'image') if 'mask' in node.attrib]
-    assert len(nodes) == len(MIXED)
-    for name, node in zip(MIXED, nodes):
-        n, colour, alpha = planes(name)
+    assert len(nodes) == len(rows)
+
+    def check_tiff(node, n, depth, expected):
         assert node.attrib[PROOF + 'samples-for']
         data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
         assert data[:4] == b'II*\0'
@@ -164,17 +171,39 @@ def check_mixed(out, dll, export):
                 (struct.unpack_from('<HHII', data, offset + 2 + 12 * j) for j in range(count))}
         assert tags[277] == n and 338 not in tags
         bits = (tags[258],) if n == 1 else struct.unpack_from('<4H', data, tags[258])
-        assert bits == (16,) * n
+        assert bits == (depth,) * n
         raw = zlib.decompress(data[tags[273]:tags[273] + tags[279]])
-        assert struct.unpack(f'<{W * H * n}H', raw) == struct.unpack(f'>{W * H * n}H', colour), name
+        if depth == 16:
+            assert struct.unpack(f'<{W * H * n}H', raw) == struct.unpack(f'>{W * H * n}H', expected)
+        else:
+            assert raw == expected[::2]
+
+    for name, node in zip(rows, nodes):
+        n, colour, alpha = planes(name)
+        check_tiff(node, n, 8 if wide_mask else 16, colour)
         ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
         cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
+        if wide_mask:
+            check_tiff(cover, 1, 16, alpha)
+        else:
+            assert PROOF + 'samples' not in cover.attrib
         href = cover.get('href') or cover.attrib['{http://www.w3.org/1999/xlink}href']
         with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
             assert png.mode == 'L' and png.tobytes() == alpha[::2], name
 
-    export('mixed.svg', 'mixed-print.pdf')
-    reader = PdfReader(out / 'mixed-print.pdf')
+    if wide_mask:
+        # A mask is neutral coverage even in a CMYK document. A retained
+        # gray picture outside a mask may instead preview as black ink.
+        export(svg, 'coverage.png', f'--export-width={4 * W}', '--export-background-opacity=0')
+        with Image.open(out / 'coverage.png') as picture:
+            assert picture.size == (4 * W, 4 * H * len(rows))
+            shown = picture.getchannel('A')
+            target = b''.join(planes(name)[2][::2] for name in rows)
+            assert bytes(shown.getpixel((4 * x + 2, 4 * y + 2))
+                         for y in range(H * len(rows)) for x in range(W)) == target
+
+    export(svg, printed)
+    reader = PdfReader(out / printed)
     page = reader.pages[0]
     images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
 
@@ -202,32 +231,34 @@ def check_mixed(out, dll, export):
                     yield from placed(obj, obj['/Resources'], mask)
 
     found = list(placed(page['/Contents'], page['/Resources']))
-    assert len(found) == len(MIXED)
-    for name, (obj, mask) in zip(MIXED, found):
+    assert len(found) == len(rows)
+    for name, (obj, mask) in zip(rows, found):
         n, colour, alpha = planes(name)
         assert obj['/ColorSpace'] == ('/DeviceGray' if n == 1 else '/DeviceCMYK')
-        assert obj['/BitsPerComponent'] == 16 and obj.get_data() == colour, name
-        assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == 8
-        assert mask.get_data() == alpha[::2], name
+        assert obj['/BitsPerComponent'] == (8 if wide_mask else 16)
+        assert obj.get_data() == (colour[::2] if wide_mask else colour), name
+        assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == (16 if wide_mask else 8)
+        assert mask.get_data() == (alpha if wide_mask else alpha[::2]), name
 
     def centres(file):
         tool = dll / ('pdftoppm.exe' if os.name == 'nt' else 'pdftoppm')
         p = subprocess.run([tool, '-png', '-singlefile', '-r', '288', out / file], capture_output=True,
                            timeout=30, check=True, stdin=subprocess.DEVNULL)
         with Image.open(io.BytesIO(p.stdout)) as result:
-            assert result.size == (W * 4, H * len(MIXED) * 4)
-            return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(MIXED)) for x in range(W)]
+            assert result.size == (W * 4, H * len(rows) * 4)
+            return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(rows)) for x in range(W)]
 
-    assert centres('mixed.pdf') == centres('mixed-print.pdf')
-    export('mixed.svg', 'mixed.ai', NATIVE, refusal='pictures in opacity masks')
-    print('PASS separate 16-bit inks and 8-bit coverage, exact printed sample centres and native refusal', flush=True)
+    assert centres(source) == centres(printed)
+    export(svg, prefix + '.ai', NATIVE, refusal='pictures in opacity masks')
+    print('PASS separate 16-bit', 'coverage' if wide_mask else 'inks',
+          'with exact printed sample centres and native refusal', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('matched', 'mixed'))
+    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -249,10 +280,11 @@ def main():
             run.check_returncode()
         return log
 
-    if args.only != 'matched':
-        check_mixed(out, args.dll_dir.resolve(), export)
-        if args.only == 'mixed':
-            return
+    for group in ('mixed', 'coverage'):
+        if args.only in (None, group):
+            check_mixed(out, args.dll_dir.resolve(), export, group == 'coverage')
+    if args.only not in (None, 'matched'):
+        return
     generate(out / 'source.pdf', ROWS)
     export('source.pdf', 'working.svg')
     groups = check_svg(out / 'working.svg')
@@ -273,8 +305,14 @@ def main():
     print('PASS grouped warnings, native rounded colour and coverage, Illustrator 7 refusal', flush=True)
     generate(out / 'limits.pdf', KEEP)
     export('limits.pdf', 'separate.svg')
-    nodes = ET.parse(out / 'separate.svg').findall('.//{http://www.w3.org/2000/svg}image')
-    assert len([node for node in nodes if node.get('mask', '').startswith('url(#')]) == len(KEEP)
+    tree = ET.parse(out / 'separate.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    nodes = [node for node in tree.iter(ns + 'image') if node.get('mask', '').startswith('url(#')]
+    assert len(nodes) == len(KEEP)
+    for name, node in zip(KEEP, nodes):
+        ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
+        cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
+        assert (PROOF + 'samples' in cover.attrib) == (name in COVERAGE), name
     export('separate.svg', 'limits.ai', NATIVE, refusal='pictures in opacity masks')
     print('PASS', len(KEEP), 'unsupported or malformed pairs stay separate and refuse native output')
 

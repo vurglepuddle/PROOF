@@ -2819,8 +2819,7 @@ static bool read_picture_plane(Stream *stream, std::size_t size, std::string &by
     return complete;
 }
 
-static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColorMap *map, int channels,
-                                                   std::size_t pixels, bool separate_coverage)
+static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColorMap *map, int channels, std::size_t pixels)
 {
     // An inline image shares its stream with the next drawing command. Only
     // read to EOF for a separate image XObject, up to 64 MiB of samples.
@@ -2829,8 +2828,7 @@ static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColor
     auto const mode = map->getColorSpace()->getMode();
     if (mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
-    if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") ||
-        dict->hasKey("SMask") != separate_coverage ||
+    if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
         dict->hasKey("Matte") || dict->hasKey("ImageMask") || dict->hasKey("IM") || dict->hasKey("SMaskInData") ||
         dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return {};
     if (dict->hasKey("Filter") &&
@@ -2893,7 +2891,7 @@ static bool write_picture_png(Write const &write)
 Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height,
                                               GfxImageColorMap *color_map, bool interpolate,
                                               int *mask_colors, bool alpha_only,
-                                              bool invert_alpha, std::string own_alpha, bool separate_coverage) {
+                                              bool invert_alpha, std::string own_alpha, std::string own) {
 
     if (!str || width <= 0 || height <= 0 || (!color_map && !alpha_only)) return nullptr;
     auto const components = color_map ? color_map->getNumPixelComps() : 1;
@@ -2911,35 +2909,38 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
     // So does the ink of a picture printed in one.
-    std::string own;
+    // A verified pair arrives here once, together for like depths or
+    // separately as a colour image and a coverage image for unlike depths.
+    bool const supplied = !own.empty();
+    if (supplied && alpha_only) return nullptr;
     bool const keyed16 = mask_colors && color_map && color_map->getBits() == 16;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
                                  _mask_groups.empty()
                              ? own_channels(color_map)
                              : 0;
     bool const coverage = alpha_only && !own_alpha.empty();
-    if (coverage && (!color_map || color_map->getBits() != 8 || components != 1 || own_alpha.size() != pixels)) {
+    bool const wide_coverage = coverage && color_map && color_map->getBits() == 16;
+    if (coverage && (!color_map || components != 1 || own_alpha.size() != pixels * (wide_coverage ? 2 : 1))) {
         return nullptr;
     }
     bool const folded = !alpha_only && !own_alpha.empty();
+    if (folded && !supplied) return nullptr;
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
-    auto const inverted = channels && !folded && !mask_colors && !invert_alpha && _is_top_level
-                              ? device16_inversions(str, color_map, channels, pixels, separate_coverage) : std::nullopt;
-    // A folded pair has the same depth and identity Decode on both
-    // planes. A short colour plane must undo the fold.
-    bool const wide = folded ? color_map->getBits() == 16
-                             : inverted && read_picture_plane(str, 2 * pixels * channels, own);
-    if (folded) {
+    auto const inverted = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
+                              ? device16_inversions(str, color_map, channels, pixels) : std::nullopt;
+    bool const wide = supplied ? color_map->getBits() == 16
+                               : inverted && read_picture_plane(str, 2 * pixels * channels, own);
+    if (supplied) {
         auto const plane = pixels * (wide ? 2 : 1);
         if ((channels != 1 && channels != 4) || channels != components || mask_colors || invert_alpha ||
-            own_alpha.size() != plane || !read_picture_plane(str, plane * channels, own)) return nullptr;
+            own.size() != plane * channels || (folded && own_alpha.size() != plane)) return nullptr;
     } else if (channels && !wide) {
         // A short or overlong 16-bit stream keeps the ordinary preview path.
         own.clear();
         own.reserve(pixels * channels);
         if (mask_colors) own_alpha.reserve(pixels);
     }
-    auto const reduced = channels && !wide && !folded ? reduced_device16_decode(color_map, channels) : std::nullopt;
+    auto const reduced = channels && !wide && !supplied ? reduced_device16_decode(color_map, channels) : std::nullopt;
 
     // All streams and C++ buffers stay outside libpng's error jump. Pictures
     // already read in full use the retained bytes below.
@@ -2950,7 +2951,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 #else
         str->reset();
 #endif
-    } else if (!folded && !wide && !coverage) {
+    } else if (!supplied && !wide && !coverage) {
         image_stream.emplace(str, width, components, color_map ? color_map->getBits() : 1);
 #if POPPLER_CHECK_VERSION(26, 0, 0)
         if (!image_stream->rewind()) {
@@ -2976,8 +2977,9 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         if (!fp) return nullptr;
     }
 
+    auto const mask_row = alpha_only && (!coverage || wide_coverage) ? width : 0;
     std::vector<unsigned char> single(keyed16 ? 2 * std::size_t(width) * components :
-                                      wide || folded ? width * channels : alpha_only && !coverage ? width : 0);
+                                      wide || supplied ? width * channels : mask_row);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -2999,9 +3001,14 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         for (int y = 0; y < height; ++y) {
             auto const start = std::size_t(y) * width;
             if (coverage) {
-                // picture_alpha already read this complete identity-Decode
-                // DeviceGray plane. Write its bytes without decoding it again.
-                png_write_row(png_ptr, reinterpret_cast<png_bytep>(own_alpha.data() + start));
+                // The complete DeviceGray plane is coverage, not black ink.
+                // Use its high bytes for display and keep the original below.
+                if (wide_coverage) {
+                    for (int x = 0; x < width; ++x) single[x] = static_cast<unsigned char>(own_alpha[2 * (start + x)]);
+                    png_write_row(png_ptr, single.data());
+                } else {
+                    png_write_row(png_ptr, reinterpret_cast<png_bytep>(own_alpha.data() + start));
+                }
                 continue;
             }
             unsigned char *row;
@@ -3029,7 +3036,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 for (int i = 0; i < width * channels; ++i) {
                     row[i] = static_cast<unsigned char>(own[2 * (start * channels + i)]);
                 }
-            } else if (folded) {
+            } else if (supplied) {
                 // Poppler can modify its input row. Keep straight ink even at
                 // zero alpha. Only a separation tint runs opposite to TIFF grey.
                 row = single.data();
@@ -3055,7 +3062,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 for (int x = 0; x < width; ++x) {
                     for (int c = 0; c < channels; ++c) own.push_back(char((*reduced)[c][row[x * channels + c]]));
                 }
-            } else if (channels && !folded && !wide) {
+            } else if (channels && !supplied && !wide) {
                 keep_own_samples(color_map, row, width, channels, own);
             }
             if (mask_colors && !keyed16) {
@@ -3113,7 +3120,9 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         auto *space = channels ? picture_ink(color_map) : nullptr;
         bool const calibrated = channels == 1 && !space && calibrated_gray_picture(color_map);
         std::optional<std::string> tiff;
-        if (wide) {
+        if (wide_coverage) {
+            tiff = device16_tiff(width, height, std::move(own_alpha), 1, 0);
+        } else if (wide) {
             tiff = device16_tiff(width, height, std::move(own), channels, inverted.value_or(0), std::move(own_alpha));
         } else if (calibrated) {
             auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
@@ -3283,14 +3292,20 @@ static bool straight_spot_picture(GfxImageColorMap *map)
 // A PDF image's own /SMask shares its unit square. With identical pixel grids,
 // no interpolation and no matte, its grey bytes are ordinary straight alpha.
 // Leave independent mask artwork and unsupported encodings as SVG masks.
-static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream *mask,
-                                 GfxImageColorMap *coverage, int width, int height)
+struct PicturePlanes {
+    std::string colour;
+    std::string alpha;
+};
+
+static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColorMap *map, Stream *mask,
+                                                    GfxImageColorMap *coverage, int width, int height)
 {
     // Stay within the native reader's limit for one image.
     if (!map || !coverage || width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
     int const depth = map->getBits();
     int const mask_depth = coverage->getBits();
-    if ((depth != 8 && depth != 16) || (mask_depth != depth && mask_depth != 8)) return {};
+    if ((depth != 8 && depth != 16) || (mask_depth != 8 && mask_depth != 16)) return {};
+    bool const wide = depth == 16 || mask_depth == 16;
     auto const plain = [](GfxImageColorMap *m, int components) {
         if (m->getNumPixelComps() != components) return false;
         for (int c = 0; c < components; ++c) {
@@ -3301,7 +3316,7 @@ static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream 
     if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
     bool const cmyk = map->getColorSpace()->getMode() == csDeviceCMYK;
     if (!plain(map, cmyk ? 4 : 1)) return {};
-    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (depth != 8 || !straight_spot_picture(map))) return {};
+    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
     // Bound all colour planes and coverage together to 64 MiB.
     auto const pixels = std::size_t(width) * height;
     if (pixels > (64u << 20) / ((cmyk ? 4 : 1) * (depth / 8) + mask_depth / 8)) return {};
@@ -3310,12 +3325,12 @@ static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream 
         auto *dict = stream->getDict();
         if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
-        if (cmyk || depth == 16) {
+        if (cmyk || wide) {
             // Only plain XObjects with explicit device spaces. Leave predictors,
             // JPEG colour transforms and ambiguous aliases to the ordinary path.
             bool const gray = stream == mask || !cmyk;
-            if (depth == 16 && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
-                                dict->hasKey("W") || dict->hasKey("H"))) return {};
+            if (wide && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+                         dict->hasKey("W") || dict->hasKey("H"))) return {};
             if (!dict->lookup("Subtype").isName("Image") ||
                 !dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK") ||
                 dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
@@ -3329,26 +3344,27 @@ static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream 
             }
         }
     }
-    std::string bytes;
-    if (!read_picture_plane(mask, pixels * (mask_depth / 8), bytes)) return {};
-    return bytes;
+    PicturePlanes planes;
+    if (!read_picture_plane(mask, pixels * (mask_depth / 8), planes.alpha) ||
+        !read_picture_plane(picture, pixels * (depth / 8) * (cmyk ? 4 : 1), planes.colour)) return {};
+    return planes;
 }
 
 void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int height, GfxImageColorMap *color_map,
                                     bool interpolate, Stream *mask_str, int mask_width, int mask_height,
                                     GfxImageColorMap *mask_color_map, bool mask_interpolate)
 {
-    std::string coverage;
+    PicturePlanes separate;
     if (_is_top_level && _embed_images && !_convert_colors && _mask_groups.empty() && !interpolate &&
         !mask_interpolate && width == mask_width && height == mask_height) {
-        auto alpha = picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
-        if (!alpha.empty() && color_map->getBits() != mask_color_map->getBits()) {
-            // A single retained TIFF has one depth. Keep the verified
-            // eight-bit mask separate from the sixteen-bit ink samples,
-            // including on reprint. The native mask refusal still applies.
-            coverage = std::move(alpha);
-        } else if (!alpha.empty()) {
-            auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
+        auto planes = picture_planes(str, color_map, mask_str, mask_color_map, width, height);
+        if (planes && color_map->getBits() != mask_color_map->getBits()) {
+            // A single retained TIFF has one depth. Keep unlike depths as
+            // separate images, including on reprint. Native masks still refuse.
+            separate = std::move(*planes);
+        } else if (planes) {
+            auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false,
+                                      std::move(planes->alpha), std::move(planes->colour));
             bool const spot = color_map->getColorSpace()->getMode() == csSeparation;
             if (node && node->attribute("proof:samples") && (!spot || node->attribute("proof:ink"))) {
                 set_picture_opacity(node, state);
@@ -3361,12 +3377,11 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
             if (node) Inkscape::GC::release(node);
         }
     }
-    bool const separate_coverage = !coverage.empty();
     Inkscape::XML::Node *mask_image_node = _createImage(mask_str, mask_width, mask_height,
                                                         mask_color_map, mask_interpolate, nullptr,
-                                                        true, false, std::move(coverage));
+                                                        true, false, std::move(separate.alpha));
     Inkscape::XML::Node *image_node = _createImage(str, width, height, color_map, interpolate, nullptr,
-                                                   false, false, {}, separate_coverage);
+                                                   false, false, {}, std::move(separate.colour));
     if ( mask_image_node && image_node ) {
         // Create mask for the image
         Inkscape::XML::Node *mask_node = _createMask(1.0, 1.0);

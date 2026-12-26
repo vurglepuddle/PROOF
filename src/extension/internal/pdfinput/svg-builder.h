@@ -218,7 +218,7 @@ private:
                                       GfxImageColorMap *color_map, bool interpolate,
                                       int *mask_colors, bool alpha_only=false,
                                       bool invert_alpha=false, std::string own_alpha={},
-                                      bool separate_coverage=false);
+                                      std::string own={});
     Inkscape::XML::Node *_createMask(double width, double height);
     Inkscape::XML::Node *_createClip(const std::string &d, bool even_odd);
 
