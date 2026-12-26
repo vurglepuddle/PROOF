@@ -689,6 +689,11 @@ public:
         bleed.append(_bleed_detail);
         bleed.append(*label(_("Set the bleed amounts for each page with the Page tool. This option does not extend your artwork.")));
         auto &marks = group(*pages[2], _("Printer's Marks"));
+        _all_marks.set_name("PdfAllPrinterMarks");
+        _all_marks.set_label(_("_All printer’s marks"));
+        _all_marks.set_use_underline();
+        _all_marks.set_tooltip_text(_("Select every available mark, or clear them if all are selected."));
+        marks.append(_all_marks);
         _marks.set_name("PdfTrimMarks");
         _marks.set_label(_("_Trim marks"));
         _marks.set_use_underline();
@@ -714,7 +719,7 @@ public:
         kinds->attach(_page_information, 1, 1);
         // Keep GTK's accessible mnemonic labels and allow long translations to wrap.
         // CheckButton::get_child() only returns a custom child.
-        for (auto kind : {&_marks, &_registration, &_colour_bar, &_page_information}) {
+        for (auto kind : {&_all_marks, &_marks, &_registration, &_colour_bar, &_page_information}) {
             for (auto child = kind->get_first_child(); child; child = child->get_next_sibling()) {
                 if (auto text = dynamic_cast<Gtk::Label *>(child)) {
                     text->set_ellipsize(Pango::EllipsizeMode::NONE);
@@ -812,6 +817,16 @@ public:
         _layers.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _thumbnails.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _all_marks.signal_toggled().connect([this] {
+            if (_restoring) return;
+            // Update the preset and summary only once for the whole change.
+            _restoring = true;
+            for (auto mark : {&_marks, &_registration, &_colour_bar, &_page_information}) {
+                if (mark->get_visible()) mark->set_active(_all_marks.get_active());
+            }
+            _restoring = false;
+            update();
+        });
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _colour_bar.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -1018,7 +1033,16 @@ private:
         _registration.set_visible(!latex);
         _colour_bar.set_visible(_can_add_colour_bar && !latex);
         _page_information.set_visible(_can_add_page_information && !latex);
-        _mark_sizes.set_visible(trim || registration || colour_bar || info);
+        bool const any = trim || registration || colour_bar || info;
+        bool const all = trim && registration && (!_can_add_colour_bar || colour_bar) &&
+                         (!_can_add_page_information || info);
+        _all_marks.set_visible(!latex);
+        // A partial selection starts unchecked, so activating it selects the remaining marks.
+        _restoring = true;
+        _all_marks.set_active(all);
+        _all_marks.set_inconsistent(any && !all);
+        _restoring = false;
+        _mark_sizes.set_visible(any);
         _weight_size.set_visible(trim);
         Glib::ustring marks;
         if (latex) {
@@ -1066,7 +1090,7 @@ private:
         if (info) {
             text += "\n" + Glib::ustring::compose(_("Page information with %1 pt offset"), _settings.trim_mark_offset);
         }
-        if (!trim && !registration && !colour_bar && !info) text += "\n" + Glib::ustring(_("No printer’s marks"));
+        if (!any) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
         if (_can_embed_thumbnails) {
@@ -1105,6 +1129,7 @@ private:
     Gtk::CheckButton _bleed;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;
+    Gtk::CheckButton _all_marks;
     Gtk::CheckButton _marks;
     Gtk::CheckButton _registration;
     Gtk::CheckButton _colour_bar;

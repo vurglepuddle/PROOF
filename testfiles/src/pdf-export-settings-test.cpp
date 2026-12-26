@@ -1907,6 +1907,73 @@ TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
     expect_settings(PdfExportSettings::load(*out), settings);
 }
 
+TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output(), bare = output(true, true, false, false);
+    ASSERT_TRUE(out && bare);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto partial = PdfExportSettings::defaults(*out);
+    partial.trim_marks = true;
+    partial.trim_mark_offset = 11;
+    partial.trim_mark_weight = 0.5;
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Trim only", partial));
+    presets.commit();
+    for (auto writer : {bare, out}) {
+        bool const full = writer == out;
+        SCOPED_TRACE(full);
+        partial.apply(*writer);
+        bool const accepted = run_options(*writer, full ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+            auto all = control<Gtk::CheckButton>(dialog, "PdfAllPrinterMarks");
+            auto trim = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+            auto registration = control<Gtk::CheckButton>(dialog, "PdfRegistrationMarks");
+            auto bar = control<Gtk::CheckButton>(dialog, "PdfColourBar");
+            auto info = control<Gtk::CheckButton>(dialog, "PdfPageInformation");
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+            auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+            ASSERT_TRUE(sections && all && trim && registration && bar && info && preset && mode && summary);
+            sections->select_row(*sections->get_row_at_index(2));
+            EXPECT_TRUE(all->get_mapped() && all->grab_focus() && UI::contains_focus(*all));
+            EXPECT_TRUE(all->get_use_underline() && all->get_label().find("_") != Glib::ustring::npos);
+            EXPECT_FALSE(all->get_tooltip_text().empty());
+            EXPECT_TRUE(all->get_inconsistent() && !all->get_active());
+            ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(all->gobj())));
+            EXPECT_TRUE(all->get_active() && !all->get_inconsistent());
+            EXPECT_TRUE(trim->get_active() && registration->get_active());
+            EXPECT_EQ(bar->get_active(), full);
+            EXPECT_EQ(info->get_active(), full);
+            auto const line = Glib::ustring::compose(_("Registration marks with %1 pt offset"), 11);
+            EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
+            mode->set_active_id("LaTeX");
+            EXPECT_FALSE(all->get_visible());
+            mode->set_active_id("embed");
+            EXPECT_TRUE(all->is_visible() && all->get_active());
+            ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(all->gobj())));
+            EXPECT_FALSE(all->get_active() || all->get_inconsistent());
+            EXPECT_FALSE(trim->get_active() || registration->get_active() || bar->get_active() || info->get_active());
+            EXPECT_TRUE(summary->get_text().find(_("No printer’s marks")) != Glib::ustring::npos);
+            preset->set_active_id("default");
+            preset->set_active(1);
+            EXPECT_TRUE(all->get_inconsistent() && trim->get_active() && !registration->get_active());
+            all->set_active(true);
+            trim->set_active(false);
+            EXPECT_TRUE(all->get_inconsistent() && !all->get_active() && registration->get_active());
+            all->set_active(true);
+        });
+        EXPECT_EQ(accepted, full);
+        auto expected = partial;
+        if (full) expected.registration_marks = expected.colour_bar = expected.page_information = true;
+        expect_settings(PdfExportSettings::load(*writer), expected);
+    }
+}
+
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
 {
     auto out = output();

@@ -121,6 +121,11 @@ replacement and error handling for generated documents.
 
 ## Printer’s marks
 
+**All printer’s marks** selects the available marks together. A dash
+means that only some are selected. Click once to select the rest or
+click the checked box to turn them all off. Each individual choice,
+the offset and the trim weight stay with the preset and Export row.
+
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
 page, in line with the trim. Each mark is 18 pt long. **Offset** sets the distance from the trim
 (0 to 144 pt, initially 6 pt). A wider bleed on any side moves that side's marks out to the edge of
