@@ -57,7 +57,11 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   process colour and the export report names the inks that lost their
   plates. This fallback also applies above 32 channels in one ramp,
   counting the process plates it uses, or if a spot bears a process
-  plate name (Cyan, Magenta, Yellow or Black).
+  plate name (Cyan, Magenta, Yellow or Black). If one stop has an
+  unreadable ink definition and the others can still print on their
+  plates, the warning names only the affected ink. A deliberate change
+  to process colour does not trigger it. Neither do invisible shape
+  fills and strokes. A zero-width hairline can still print.
 - **A picture in a spot ink stays in it** (2026-12-25): a grey picture coloured
   with a Pantone in Illustrator, or a picture in a PDF's `/Separation`. It shows in
   the ink, goes to its plate, and is saved in it in `.ai`. See "Pictures in an ink".

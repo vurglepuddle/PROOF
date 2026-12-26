@@ -412,6 +412,15 @@ static bool empty_paint(SPIPaint const &paint)
     return false;
 }
 
+/// A PDF hairline still draws at width zero. Fill and stroke opacities
+/// are the computed values, including those inherited from a group.
+static bool zero_coverage(SPStyle const &style, bool stroke)
+{
+    if (!stroke) return style.fill_opacity.value == 0;
+    return style.stroke_opacity.value == 0 ||
+           (!style.stroke_extensions.hairline && style.stroke_width.computed < 1e-9);
+}
+
 /**
  * Get a PDF specific layer painting pattern for fill, stroke and markers.
  */
@@ -429,12 +438,10 @@ std::vector<PaintLayer> get_paint_layers(SPStyle const *style, SPStyle const *co
         if (context_style && paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) return empty_paint(context_style->stroke);
         return empty_paint(paint);
     };
-    bool no_fill = style->fill.isNone() || style->fill_opacity.value < 1e-9 || context_paint_is_none(style->fill) ||
-                   empty(style->fill);
-    bool no_stroke = style->stroke.isNone() || empty(style->stroke) ||
-                     (!style->stroke_extensions.hairline && style->stroke_width.computed < 1e-9) ||
-                     style->stroke_opacity.value == 0 ||
-                     context_paint_is_none(style->stroke);
+    bool no_fill = style->fill.isNone() || zero_coverage(*style, false) ||
+                   context_paint_is_none(style->fill) || empty(style->fill);
+    bool no_stroke = style->stroke.isNone() || zero_coverage(*style, true) ||
+                     context_paint_is_none(style->stroke) || empty(style->stroke);
 
     if (no_fill && no_stroke && !markers) {
         return output;
@@ -981,15 +988,18 @@ std::optional<double> DrawContext::get_softmask(double opacity) const
 void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style,
                                   PaintFrame const &frame)
 {
-    // NOTE: We might find out that fill_opacity.set is important for style cascading
-    // An inherited paint server still needs this shape's own placement. What only passes its
-    // paint on, a group, has no place for one.
-    if (style->fill.isPaintserver() ? bool(frame.box) : map.contains(SPAttr::FILL)) {
+    // An inherited server needs this object's placement. Don't create its resources
+    // or warn about lost plates for a shape layer that get_paint_layers skips.
+    // Text spans and marker contents can override the style of their parent.
+    auto const use_server = [&](bool stroke) {
+        return frame.box && !(style->object && is<SPShape>(style->object) && zero_coverage(*style, stroke));
+    };
+    if (style->fill.isPaintserver() ? use_server(false) : map.contains(SPAttr::FILL)) {
         if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), frame)) {
             _ctx.set_nonstroke(*color);
         }
     }
-    if (style->stroke.isPaintserver() ? bool(frame.box) : map.contains(SPAttr::STROKE)) {
+    if (style->stroke.isPaintserver() ? use_server(true) : map.contains(SPAttr::STROKE)) {
         if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), frame)) {
             _ctx.set_stroke(*color);
         }

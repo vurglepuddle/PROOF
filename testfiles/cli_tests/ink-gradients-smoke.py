@@ -161,6 +161,7 @@ OPACITY_CASES = {
 # drawing stream. These controls exercise that route independently of
 # inheriting only fill-opacity above.
 INHERITED_CASES = {
+    'rgb-document-inactive-paints': ([], dict(boundaries=True, inactive=True)),
     'rgb-document-inherited-transform': ([(0, (RED, 1)), (1, '#3366cc')],
                                          dict(mode='RGB', paired=True, inherit_paint='implicit', box=True)),
     'rgb-document-inherited-explicit': ([(0, '#996633'), (1, (LEAF, .65))],
@@ -172,6 +173,13 @@ INHERITED_CASES = {
                                           dict(mode='RGB', paired=True, inherit_paint='implicit',
                                                fill_opacity=.5, zero_width=True)),
     'rgb-document-inherited-boundaries': ([], dict(boundaries=True, inherited_limits=True)),
+}
+
+# A valid Red plate alongside a stop printed as cyan. Only a missing definition
+# needs a warning. A deliberately recoloured stop no longer claims its old ink.
+STOP_CASES = {
+    'missing-stop-ink': ([(0, (RED, 1)), (1, CYAN)], dict(stop_label='missing')),
+    'recoloured-stop-ink': ([(0, (RED, 1)), (1, CYAN)], dict(stop_label='recoloured')),
 }
 
 
@@ -207,7 +215,11 @@ def svg(stops, options):
     adjust = ' gradientTransform="scale(1.3333333333333333)"' if page_path else ''
     geometry = 'gradientUnits="objectBoundingBox" x1="0" x2="1"' if options.get('box') else (
         f'gradientUnits="userSpaceOnUse" {placement(60)}{adjust}{spread}')
-    gradient = f'<{kind} id="g" {geometry}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
+    colours = [stop(*s) for s in stops]
+    if label := options.get('stop_label'):
+        alternate = f' proof:ink-alternate="{INKS[LEAF]}"' if label == 'recoloured' else ''
+        colours[-1] = colours[-1].replace('<stop ', f'<stop proof:ink="Former Ink"{alternate} ')
+    gradient = f'<{kind} id="g" {geometry}>' + ''.join(colours) + f'</{kind}>'
     swatches = squares = ''
     if swatch_control(stops, options):
         # Under the gradient, swatches of the tints it goes through.
@@ -361,6 +373,28 @@ def opacity_limits():
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
+def inactive_paints():
+    # Each shape still has visible artwork. Only the two actual gradient
+    # strokes should request process patterns or report their lost plates.
+    defs = ''
+    for name in ('zero', 'clear', 'empty', 'hairline', 'shared'):
+        ink = stop(0, (RED, 1)).replace(RED, 'Edge ' + name)
+        defs += f'<linearGradient id="{name}">{ink}{stop(1, "#3366cc")}</linearGradient>'
+    return (f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+        width="122" height="22" proof:color-mode="RGB"><defs>{defs}</defs>
+        <g fill="#eeeeee" transform="translate(3 3)">
+          <rect width="14" height="14" stroke="url(#zero)" stroke-width="0"/>
+          <rect x="20" width="14" height="14" stroke="url(#clear)" stroke-opacity="0"/>
+          <rect x="40" width="14" height="14" fill="url(#empty)" fill-opacity="0" stroke="#3366cc"/>
+          <rect x="60" width="14" height="14" stroke="url(#hairline)" stroke-width="0"
+                style="-inkscape-stroke:hairline"/>
+          <g stroke="url(#shared)" stroke-width="0">
+            <rect id="idle" x="80" width="14" height="14"/>
+            <rect id="painted" x="100" width="14" height="14" stroke-width="2"/>
+          </g>
+        </g></svg>''', ('hairline', 'shared'))
+
+
 def inherited_limits():
     # Each unsupported shape has its own name so no other warning can hide its loss.
     cases = {
@@ -446,7 +480,7 @@ def main():
     units = args.data_dir / 'inkscape' / 'ui' / 'units.xml'
     if not units.is_file():
         parser.error(f'--data-dir must be the installed share directory. Missing {units}')
-    controls = {**CASES, **OPACITY_CASES, **INHERITED_CASES} if args.only else CASES
+    controls = {**CASES, **OPACITY_CASES, **INHERITED_CASES, **STOP_CASES} if args.only else CASES
     selected = [name for name in controls if not args.only or re.search(args.only, name)]
     if not selected:
         parser.error('no matching controls')
@@ -508,7 +542,9 @@ def main():
             return
 
         if options.get('boundaries'):
-            if options.get('inherited_limits'):
+            if options.get('inactive'):
+                source, cases = inactive_paints()
+            elif options.get('inherited_limits'):
                 source, cases = inherited_limits()
             elif options.get('opacity_limits'):
                 source, cases = opacity_limits()
@@ -521,6 +557,15 @@ def main():
             warnings = [line for line in log.splitlines() if b'lost their plates' in line]
             for case in cases:
                 expect(any(('Edge ' + case).encode() in line for line in warnings), 'missing fallback for', case)
+            if options.get('inactive'):
+                expect(len(warnings) == 2 and any(b'[painted]' in line and b'Edge shared' in line for line in warnings),
+                       'warnings for unused paints', warnings)
+                reader = PdfReader(pdf)
+                page, = reader.pages
+                streams = [page.get_contents(), *(ContentStream(f, reader) for f in forms(page))]
+                patterns = [op for stream in streams for args, op in stream.operations
+                            if op in (b'SCN', b'scn') and args and isinstance(args[-1], str)]
+                expect(patterns == [b'SCN', b'SCN'], 'unexpected patterns for unused paints', patterns)
             process_only(pdf, 'separate')
             if 'clip-nested-fade' in cases:
                 # The intersection on the nested case is 4..10 by 0..10.
@@ -687,6 +732,12 @@ def main():
         said = run('print', args.inkscape, original, f'--export-filename={pdf}')
         lost = b'lost their plates' in said
         expect(lost == bool(options.get('converted')), 'said' if lost else 'did not say', 'that the inks lost their plates')
+        missing = options.get('stop_label') == 'missing'
+        if options.get('stop_label'):
+            warnings = [line for line in said.splitlines() if b'unreadable ink definitions' in line]
+            expect(len(warnings) == int(missing) and
+                   all(b'Former Ink' in line and RED.encode() not in line for line in warnings),
+                   'wrong warning for the process stop', warnings)
         if options.get('converted'):
             process_only(pdf, 'separate')
         else:
@@ -718,12 +769,14 @@ def main():
             plates(again, 'again')
 
         ai = home / 'saved.ai'
-        if spread or 'All' in inks or options.get('text'):
+        if spread or 'All' in inks or options.get('text') or missing:
             r = subprocess.run([str(args.inkscape), str(original), NATIVE, f'--export-filename={ai}'], env=env, capture_output=True,
                                timeout=120, stdin=subprocess.DEVNULL)
             reason = b'Registration in gradients' if 'All' in inks else b'repeating or reflected gradients'
             if options.get('text'):
                 reason = b'gradients on type'
+            if missing:
+                reason = b'spot ink stops without a definition'
             expect(reason in r.stdout + r.stderr and not ai.exists(), 'expected refusal', reason.decode())
         else:
             saved = run('save', args.inkscape, original, NATIVE, f'--export-filename={ai}')

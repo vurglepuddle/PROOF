@@ -192,7 +192,8 @@ std::optional<Document::InkShading> Document::ink_shading(SPGradient const *grad
 
 void Document::note_gradient(SPGradient const *gradient, std::optional<double> opacity, bool raster)
 {
-    // One that prints on its inks' plates loses nothing; its Lab inks are noted with their plates.
+    // The ramp can keep valid plates alongside a stop whose ink definition
+    // can't be read. That stop prints in its display colour (read_ramp).
     bool const plated = !raster && !opacity && !gradient->isSolid() && ink_shading(gradient);
     bool lab = false;
     std::set<std::string> inks;
@@ -200,13 +201,13 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
         if (auto const *name = object->getRepr()->attribute("proof:ink"); name && !*name) {
             report.error(current_object, _("Spot ink name is empty."));
         }
+        auto const ink = SpotInk::read(object->getRepr());
         if (auto const *stop = cast<SPStop>(object)) {
             auto const name = stop->getAttribute("proof:ink");
-            bool const inked = name && *name && !SpotInk::recoloured(stop->getRepr());
-            if (inked) inks.emplace(name);
-            lab = lab || (stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB && !(plated && inked));
+            if (name && *name && !(plated && ink) && !SpotInk::recoloured(stop->getRepr())) inks.emplace(name);
+            lab = lab || (stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB && !(plated && ink));
         }
-        if (auto ink = SpotInk::read(object->getRepr()); ink && !plated) {
+        if (ink && !plated) {
             lab = lab || ink->alternate.getSpace()->getType() == Colors::Space::Type::LAB;
         }
         for (auto const &child : object->children) self(self, &child);
@@ -214,15 +215,16 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
     visit(visit, gradient);
     if (auto const *vector = gradient->getVector(); vector && vector != gradient) visit(visit, vector);
     // The opacity mask is a second pass over an already reported colour shading.
-    if (!inks.empty() && !plated && !opacity) {
+    if (!inks.empty() && !opacity) {
         std::string names;
         for (auto const &name : inks) {
             if (!names.empty()) names += ", ";
             names += name;
         }
-        report.add(current_object, Glib::ustring::compose(
-            _("Gradient %1 was converted to process colour. These inks lost their plates: %2"),
-            get_id(gradient), names).raw(), Severity::Warning);
+        auto const message = plated
+            ? _("Gradient %1 has stops with unreadable ink definitions for %2. These stops print as process colour.")
+            : _("Gradient %1 was converted to process colour. These inks lost their plates: %2");
+        report.add(current_object, Glib::ustring::compose(message, get_id(gradient), names).raw(), Severity::Warning);
     }
     if (!raster && gradient->isSolid()) return;
     if (raster) {
