@@ -43,9 +43,11 @@ with its own hidden options.
 ## Trim marks
 
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
-page, in line with the trim. A mark starts 6 pt outside the trim, or at the edge of the bleed on a side
-where that is wider. It is 18 pt long and 0.25 pt thick. If the PDF leaves out the bleed, every mark
-starts at 6 pt. `trim-marks.h` holds these sizes and the window's text takes them from there.
+page, in line with the trim. Each mark is 18 pt long. **Offset** sets the distance from the trim
+(0 to 144 pt, initially 6 pt). A wider bleed on any side moves that side's marks out to the edge of
+the bleed. **Trim mark weight** sets the thickness (0.1 to 2 pt, initially 0.25 pt). Both accept
+hundredths of a point. Summary shows the chosen sizes. Each PDF row in Export keeps its own sizes,
+including when the marks are turned off.
 
 The marks are in Registration (`/Separation /All`), so they print on every plate. The page grows to hold
 them. TrimBox is still the page and BleedBox the bleed that is included. The artwork is clipped to the

@@ -33,6 +33,7 @@
 #include "remember-styles.h"
 #include "static-font.h"
 #include "style-enums.h"
+#include "trim-marks.h"
 
 class FontInstance;
 class SPIPaint;
@@ -172,7 +173,10 @@ public:
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
-    void set_trim_marks(bool enabled) { _trim_marks = enabled; }
+    void set_trim_marks(double gap, double width)
+    {
+        _trim_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width)};
+    }
     /// How far the artwork of a page goes, its bleed when that is included and its trim otherwise.
     Geom::Rect page_bleed(SPPage const &page) const;
     /// The whole sheet, which has room for the trim marks around the bleed when they are on.
@@ -338,7 +342,7 @@ private:
     bool _text_enabled = true;
     bool _pdf17 = false;
     bool _page_bleed = true;
-    bool _trim_marks = false;
+    std::optional<TrimMarks::Settings> _trim_marks;
 };
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

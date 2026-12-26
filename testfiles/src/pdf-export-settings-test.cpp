@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <limits>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/dialog.h>
 #include <gtkmm/init.h>
+#include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
+#include <gtkmm/spinbutton.h>
 
 #include "extension/db.h"
 #include "extension/implementation/implementation.h"
@@ -74,6 +77,8 @@ protected:
             "<param name='strokesToPath' gui-text='Strokes' type='bool'>false</param>"
             "<param name='usePageBleed' gui-text='Bleed' type='bool'>true</param>"
             "<param name='trimMarks' gui-text='Trim marks' type='bool'>false</param>"
+            "<param name='trimMarkOffset' gui-text='Offset' type='float' min='0' max='144' precision='2'>6</param>"
+            "<param name='trimMarkWeight' gui-text='Weight' type='float' min='0.1' max='2' precision='2'>0.25</param>"
             "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -95,6 +100,8 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
     auto out = output();
     ASSERT_TRUE(out);
     out->set_param_bool("usePageBleed", false);
+    out->set_param_float("trimMarkOffset", 4.5);
+    out->set_param_float("trimMarkWeight", 0.5);
     for (bool save : {false, true}) {
         bool seen = false;
         auto visit = [&] {
@@ -125,6 +132,45 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_TRUE(bleed->get_mapped());
                 EXPECT_TRUE(marks->get_mapped());
                 marks->set_active(true);
+                auto offset = dynamic_cast<Gtk::SpinButton *>(named("PdfTrimMarkOffset"));
+                auto weight = dynamic_cast<Gtk::SpinButton *>(named("PdfTrimMarkWeight"));
+                auto summary = dynamic_cast<Gtk::Label *>(named("PdfSummary"));
+                ASSERT_TRUE(offset && weight && summary);
+                // The second round shows that Cancel left the stored sizes alone.
+                EXPECT_DOUBLE_EQ(offset->get_value(), 4.5);
+                EXPECT_DOUBLE_EQ(weight->get_value(), 0.5);
+                for (auto size : {offset, weight}) {
+                    EXPECT_TRUE(size->is_visible());
+                    EXPECT_TRUE(size->is_sensitive());
+                    EXPECT_EQ(size->get_digits(), 2u);
+                    EXPECT_FALSE(size->list_mnemonic_labels().empty());
+                    int minimum, natural;
+                    gtk_widget_measure(GTK_WIDGET(size->gobj()), GTK_ORIENTATION_VERTICAL, -1,
+                                       &minimum, &natural, nullptr, nullptr);
+                    EXPECT_GE(minimum, 22);
+                }
+                int width, natural;
+                gtk_widget_measure(GTK_WIDGET(dialog->gobj()), GTK_ORIENTATION_HORIZONTAL, -1,
+                                   &width, &natural, nullptr, nullptr);
+                EXPECT_LE(width, dialog->get_width());
+                double low = -1, high = -1;
+                offset->get_range(low, high);
+                EXPECT_DOUBLE_EQ(low, 0);
+                EXPECT_DOUBLE_EQ(high, 144);
+                weight->get_range(low, high);
+                EXPECT_DOUBLE_EQ(low, 0.1);
+                EXPECT_DOUBLE_EQ(high, 2);
+                offset->set_value(7.25);
+                weight->set_value(0.4);
+                auto const gap = Glib::ustring::compose("%1", 7.25);
+                auto const thickness = Glib::ustring::compose("%1", 0.4);
+                EXPECT_TRUE(summary->get_text().find(gap) != Glib::ustring::npos);
+                EXPECT_TRUE(summary->get_text().find(thickness) != Glib::ustring::npos);
+                marks->set_active(false);
+                EXPECT_TRUE(summary->get_text().find(gap) == Glib::ustring::npos);
+                EXPECT_FALSE(offset->is_visible() || weight->is_visible());
+                marks->set_active(true);
+                EXPECT_TRUE(offset->is_visible() && weight->is_visible());
                 EXPECT_TRUE(bleed->get_active());
                 bleed->set_active(false);
                 EXPECT_TRUE(reminder->get_visible());
@@ -132,15 +178,23 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 mode->set_active_id("LaTeX");
                 EXPECT_FALSE(bleed->get_visible());
                 EXPECT_FALSE(marks->get_visible());
+                EXPECT_FALSE(offset->is_visible() || weight->is_visible());
                 EXPECT_FALSE(reminder->get_visible());
                 mode->set_active_id("embed");
                 EXPECT_TRUE(bleed->get_visible());
                 EXPECT_FALSE(bleed->get_active());
                 EXPECT_TRUE(marks->get_visible());
                 EXPECT_TRUE(marks->get_active());
+                EXPECT_TRUE(offset->is_visible() && weight->is_visible());
+                EXPECT_DOUBLE_EQ(offset->get_value(), 7.25);
+                EXPECT_DOUBLE_EQ(weight->get_value(), 0.4);
                 bleed->set_active(true);
+                // Typed but not confirmed with Enter. Saving has to take it up.
+                offset->set_text("12");
                 EXPECT_FALSE(out->get_param_bool("usePageBleed"));
                 EXPECT_FALSE(out->get_param_bool("trimMarks"));
+                EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 4.5);
+                EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.5);
                 seen = true;
                 g_signal_emit_by_name(finish->gobj(), "clicked");
                 return;
@@ -153,6 +207,8 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
         EXPECT_TRUE(seen);
         EXPECT_EQ(out->get_param_bool("usePageBleed"), save);
         EXPECT_EQ(out->get_param_bool("trimMarks"), save);
+        EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), save ? 12 : 4.5);
+        EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), save ? 0.4 : 0.5);
     }
 }
 
@@ -246,15 +302,56 @@ TEST_F(PdfExportSettingsTest, TrimMarksAreOffByDefaultAndKeptOnceAccepted)
     EXPECT_FALSE(PdfExportSettings::load(*out).trim_marks);
 }
 
+TEST_F(PdfExportSettingsTest, TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff)
+{
+    namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+    EXPECT_EQ(PdfExportSettings{}.trim_mark_offset, TrimMarks::OFFSET);
+    EXPECT_EQ(PdfExportSettings{}.trim_mark_weight, TrimMarks::WEIGHT);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    auto stored = [&](double offset, double weight) {
+        auto const loaded = PdfExportSettings::load(*out);
+        EXPECT_DOUBLE_EQ(loaded.trim_mark_offset, offset);
+        EXPECT_DOUBLE_EQ(loaded.trim_mark_weight, weight);
+        EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), offset);
+        EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), weight);
+    };
+    auto apply = [&](double offset, double weight) {
+        settings.trim_mark_offset = offset;
+        settings.trim_mark_weight = weight;
+        settings.apply(*out);
+    };
+    stored(6, 0.25);
+    settings.trim_mark_offset = 12.25;
+    settings.trim_mark_weight = 0.4;
+    EXPECT_FALSE(settings.has_warnings());
+    stored(6, 0.25);
+    settings.apply(*out);
+    EXPECT_FALSE(out->get_param_bool("trimMarks"));
+    stored(12.25, 0.4);
+    apply(-3, 0);
+    stored(0, 0.1);
+    apply(500, 9);
+    stored(144, 2);
+    apply(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity());
+    stored(6, 0.25);
+}
+
 TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
 {
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
-    prefs->remove("/extensions/org.inkscape.output.pdf.capypdf.trimMarks");
+    for (auto name : {"trimMarks", "trimMarkOffset", "trimMarkWeight"}) {
+        prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
+    }
     Extension::Internal::PdfOutput::init();
     auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
     ASSERT_TRUE(out);
     EXPECT_FALSE(out->get_param_bool("trimMarks"));
+    EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 6);
+    EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.25);
 }
 
 TEST(PdfTrimMarksTest, StartOutsideEachSideOfTheBleedAndFitTheSheet)

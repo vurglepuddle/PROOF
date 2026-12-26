@@ -311,8 +311,16 @@ TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
     auto const gui = ext->get_gui();
     auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
     ASSERT_TRUE(options.contains("trimMarks"));
+    ASSERT_TRUE(options.contains("trimMarkWeight"));
+    ASSERT_TRUE(options.contains("trimMarkOffset"));
     ext->set_gui(false);
     ext->set_param_bool("trimMarks", true);
+    ext->set_param_float("trimMarkWeight", 0.65);
+    ext->set_param_float("trimMarkOffset", 9.75);
+    auto rows = decode_rows(encode_rows({{pdf, "with marks", read_options(*ext)}}));
+    ASSERT_EQ(rows.size(), 1u);
+    apply_options(*ext, options);
+    apply_options(*ext, rows.front().options);
     // Every output below has the same rectangle and an unnamed page.
     // Its origin, not its dimensions or name, determines the marks.
     unsigned sequence = 0;
@@ -332,12 +340,14 @@ TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
         auto result = write_file(*doc, file, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
         ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
         EXPECT_TRUE(ext->get_param_bool("trimMarks"));
+        EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkOffset"), 9.75);
+        EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkWeight"), 0.65);
         EXPECT_EQ(result.report.findings.size(), mode == Mode::Pages ? 0u : 1u) << result.report.details(true);
         auto path = Glib::filename_from_utf8(file.file.filename);
         auto saved = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
         ASSERT_TRUE(saved && saved->isOk());
         ASSERT_EQ(saved->getNumPages(), 1);
-        auto const margin = mode == Mode::Pages ? 24 : 0;
+        auto const margin = mode == Mode::Pages ? 9.75 + 18 : 0;
         EXPECT_NEAR(saved->getPageMediaWidth(1), 100 + 2 * margin, .01);
         EXPECT_NEAR(saved->getPageMediaHeight(1), 60 + 2 * margin, .01);
     }

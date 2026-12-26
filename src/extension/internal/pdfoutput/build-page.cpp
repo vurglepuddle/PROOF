@@ -111,6 +111,8 @@ void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Af
  */
 void PageContext::paint_trim_marks(SPPage const &page)
 {
+    if (!_doc._trim_marks) return;
+    auto const &settings = *_doc._trim_marks;
     using Colors::Space::Type;
     // The two definitions Document::ink_plate takes for Registration.
     auto const alternate = Colors::DocumentColors::mode(page.document) == Type::CMYK
@@ -124,9 +126,9 @@ void PageContext::paint_trim_marks(SPPage const &page)
 
     _ctx.cmd_q();
     _ctx.set_stroke(color);
-    _ctx.cmd_w(TrimMarks::WEIGHT);
+    _ctx.cmd_w(settings.line_width);
     _ctx.cmd_J(CAPY_LC_BUTT);
-    for (auto const &line : TrimMarks::lines(page.getDocumentRect(), _doc.page_bleed(page))) {
+    for (auto const &line : TrimMarks::lines(page.getDocumentRect(), _doc.page_bleed(page), settings.gap)) {
         auto const from = line[0] * page_tr;
         auto const to = line[1] * page_tr;
         _ctx.cmd_m(from.x(), from.y());

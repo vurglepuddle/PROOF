@@ -46,10 +46,10 @@ def check_box(label, actual, expected):
     assert len(box) == 4 and all(abs(x - y) < .001 for x, y in zip(box, points)), (label, box, points)
 
 
-def sides(index, bleed, marks):
+def sides(index, bleed, marks, offset=OFFSET):
     """The bleed of a page and all that is around its trim, each as top, right, bottom and left."""
     amounts = SHEETS[index][2:] if bleed is not False else (0, 0, 0, 0)
-    return amounts, tuple(max(OFFSET, x) + LENGTH for x in amounts) if marks else amounts
+    return amounts, tuple(max(offset, x) + LENGTH for x in amounts) if marks else amounts
 
 
 def strokes(page, reader):
@@ -86,12 +86,12 @@ def strokes(page, reader):
     return found
 
 
-def check_marks(label, page, reader, size, bleed, around):
+def check_marks(label, page, reader, size, bleed, around, offset=OFFSET, weight=.25):
     width, height = size
     top, right, bottom, left = around
     # The trim and the box the marks start from, in CSS pixels from the bottom left of the sheet.
     x1, y1, x2, y2 = left, bottom, left + width, bottom + height
-    gap = [max(OFFSET, amount) for amount in bleed]
+    gap = [max(offset, amount) for amount in bleed]
     expected = []
     for x in (x1, x2):
         expected += [((x, y2 + gap[0]), (x, y2 + top)), ((x, y1 - gap[2]), (x, 0))]
@@ -104,26 +104,27 @@ def check_marks(label, page, reader, size, bleed, around):
             abs(a - .75 * b) < .001 for p, q in zip((start, end), line) for a, b in zip(p, q))]
         assert len(match) == 1, (label, start, end, expected)
         expected.remove(match[0])
-        assert not state['moved'] and state['width'] == .25 and state['cap'] == 0, (label, state)
+        assert not state['moved'] and abs(state['width'] - weight) < .0001 and state['cap'] == 0, (label, state)
         assert state['space'][0] == '/Separation' and state['space'][1] == '/All', (label, state)
         assert state['tint'] == [1.0], (label, state)
     assert not expected, (label, expected)
 
 
-def check_sheet(label, image, size, bleed, around):
+def check_sheet(label, image, size, bleed, around, offset=OFFSET, weight=.25):
     """Only the marks may show outside the bleed."""
     width, height = size
     top, right, bottom, left = around
     image = image.copy()
     image.paste('white', (left - bleed[3], top - bleed[0], left + width + bleed[1], top + height + bleed[2]))
     # A thin line can be moved to the middle of a pixel, so each mark is given one more.
-    gap = [max(OFFSET, amount) - 1 for amount in bleed]
+    margin = 1 if weight < 1 else 2
+    gap = [max(offset, amount) - 1 for amount in bleed]
     for x in (left, left + width):
-        image.paste('white', (x - 1, 0, x + 1, top - gap[0]))
-        image.paste('white', (x - 1, top + height + gap[2], x + 1, image.height))
+        image.paste('white', (x - margin, 0, x + margin, top - gap[0]))
+        image.paste('white', (x - margin, top + height + gap[2], x + margin, image.height))
     for y in (top, top + height):
-        image.paste('white', (0, y - 1, left - gap[3], y + 1))
-        image.paste('white', (left + width + gap[1], y - 1, image.width, y + 1))
+        image.paste('white', (0, y - margin, left - gap[3], y + margin))
+        image.paste('white', (left + width + gap[1], y - margin, image.width, y + margin))
     stray = ImageChops.difference(image, Image.new('RGB', image.size, 'white')).getbbox()
     assert not stray, (label, 'art outside the bleed', stray)
 
@@ -132,7 +133,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['fitted'])
+    parser.add_argument('--only', choices=['fitted', 'sizes'])
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -194,13 +195,22 @@ def main():
             assert (source.read_bytes(), source.stat().st_mtime_ns) == original
         print('PASS fitted object, area and drawing from multiple artboards', flush=True)
 
-    check_fitted()
-    if args.only:
-        return
+    if args.only != 'sizes':
+        check_fitted()
+        if args.only == 'fitted':
+            return
     interiors = []
-    for label, setting, marks in [('default', None, None), ('include', True, False), ('trim', False, None),
-                                  ('marks', None, True), ('marks-trim', False, True)]:
-        target, log = export(label, source, {'usePageBleed': setting, 'trimMarks': marks})
+    cases = [('default', None, None, None, None),
+             ('include', True, False, None, None), ('trim', False, None, None, None),
+             ('marks', None, True, None, None), ('marks-trim', False, True, None, None),
+             ('custom', True, True, 9.75, .65), ('flush', True, True, 0, 2)]
+    for label, setting, marks, gap, pen in cases:
+        if args.only == 'sizes' and label not in ('default', 'custom', 'flush'):
+            continue
+        offset = OFFSET if gap is None else int(gap / .75)
+        weight = .25 if pen is None else pen
+        target, log = export(label, source, {'usePageBleed': setting, 'trimMarks': marks,
+                                             'trimMarkOffset': gap, 'trimMarkWeight': pen})
         assert log.count(b'This PDF omits the page bleed.') == (setting is False), (label, log[-500:])
         assert LEFT_OUT not in log, (label, log[-500:])
         assert (source.read_bytes(), source.stat().st_mtime_ns) == original
@@ -209,7 +219,7 @@ def main():
         run(label + '-render', args.pdftocairo.resolve(), '-png', '-r', '96', target, root / label)
         for i, page in enumerate(reader.pages):
             width, height = SHEETS[i][:2]
-            bleed, around = sides(i, setting, marks)
+            bleed, around = sides(i, setting, marks, offset)
             top, right, bottom, left = around
             media = (0, 0, width + left + right, height + top + bottom)
             check_box((label, i, 'media'), page.mediabox, media)
@@ -217,7 +227,7 @@ def main():
                       (left - bleed[3], bottom - bleed[2], left + width + bleed[1], bottom + height + bleed[0]))
             check_box((label, i, 'trim'), page.trimbox, (left, bottom, width + left, height + bottom))
             if marks:
-                check_marks((label, i), page, reader, (width, height), bleed, around)
+                check_marks((label, i), page, reader, (width, height), bleed, around, offset, weight)
             else:
                 assert not strokes(page, reader), (label, i, 'marks without being asked')
             with Image.open(root / f'{label}-{i + 1}.png') as image:
@@ -233,7 +243,7 @@ def main():
                     x, y = x + left - bleed[3], y + top - bleed[0]
                     assert min(page_image.getpixel((x, y))) < 128, (label, i, 'empty bleed')
                 if marks:
-                    check_sheet((label, i), page_image, (width, height), bleed, around)
+                    check_sheet((label, i), page_image, (width, height), bleed, around, offset, weight)
             if i == 0:
                 annotations = [a.get_object() for a in page.get('/Annots', [])]
                 links = [a for a in annotations if a['/Subtype'] == '/Link']
@@ -243,10 +253,12 @@ def main():
                           (80 + left, 44 + bottom, 92 + left, 56 + bottom))
                 dest = links[0]['/Dest']
                 assert dest[0] == reader.pages[1].indirect_reference and dest[1] == '/XYZ', (label, dest)
-                target_y = 56 + sides(1, setting, marks)[1][2]
+                target_y = 56 + sides(1, setting, marks, offset)[1][2]
                 assert abs(float(dest[3]) - .75 * target_y) < .001, (label, dest)
         print('PASS', label, 'page boxes, trim placement and marks', flush=True)
 
+    if args.only:
+        return
     plain = root / 'plain.svg'
     plain.write_text(PLAIN, encoding='utf-8')
     target, log = export('plain', plain, {'trimMarks': True})

@@ -215,7 +215,10 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         pdf.report.add("(document)", _("Trim marks were left out. Choose an artboard to include them."),
                        Severity::Warning);
     }
-    pdf.set_trim_marks(trim_marks);
+    if (trim_marks) {
+        pdf.set_trim_marks(mod->get_param_float("trimMarkOffset", PdfBuilder::TrimMarks::OFFSET),
+                           mod->get_param_float("trimMarkWeight", PdfBuilder::TrimMarks::WEIGHT));
+    }
 
     uint32_t page = 0;
     // Step 3. Tell the PDF where to draw that whole plate on the PDF pages
@@ -304,6 +307,8 @@ void PdfOutput::init()
             "<param name='strokesToPath' gui-text='" N_("Convert strokes to outlines") "' type='bool'>false</param>\n"
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
+            "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
+            "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"
