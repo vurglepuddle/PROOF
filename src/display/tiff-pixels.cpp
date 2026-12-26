@@ -301,18 +301,20 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
 {
     std::uint64_t const pixels = std::uint64_t(w) * h;
     if (!pixels || pixels > MAX_PIXELS || (channels != 1 && channels != 4)) return {};
-    if (wide && (!alpha.empty() || !profile.empty())) return {};
-    auto const size = pixels * channels * (wide ? 2 : 1);
+    if (wide && !profile.empty()) return {};
+    unsigned const bytes = wide ? 2 : 1;
+    auto const size = pixels * channels * bytes;
     if (colour.size() < size) return {};
-    bool const with_alpha = alpha.size() >= pixels;
+    bool const with_alpha = alpha.size() >= pixels * bytes;
     std::uint16_t const spp = channels + (with_alpha ? 1 : 0);
     auto raw = colour.substr(0, size);
     std::string interleaved;
     if (with_alpha) {
-        interleaved.resize(pixels * spp);
+        interleaved.resize(pixels * spp * bytes);
         for (std::uint64_t i = 0; i < pixels; ++i) {
-            std::copy_n(colour.data() + i * channels, channels, interleaved.data() + i * spp);
-            interleaved[i * spp + channels] = alpha[i];
+            auto *pixel = interleaved.data() + i * spp * bytes;
+            std::copy_n(colour.data() + i * channels * bytes, channels * bytes, pixel);
+            std::copy_n(alpha.data() + i * bytes, bytes, pixel + channels * bytes);
         }
         raw = interleaved;
     }
@@ -386,11 +388,11 @@ std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::s
 }
 
 std::optional<std::string> device16_tiff(std::uint32_t w, std::uint32_t h, std::string big_endian,
-                                         unsigned channels, unsigned inverted)
+                                         unsigned channels, unsigned inverted, std::string alpha)
 {
     auto const pixels = std::uint64_t(w) * h;
     if ((channels != 1 && channels != 4) || (inverted >> channels) || !pixels || pixels > MAX_PIXELS ||
-        big_endian.size() != pixels * channels * 2) return {};
+        big_endian.size() != pixels * channels * 2 || (!alpha.empty() && alpha.size() != pixels * 2)) return {};
     // Our retained TIFF uses little-endian samples on all hosts.
     for (std::size_t i = 0; i < big_endian.size();) {
         for (unsigned c = 0; c < channels; ++c, i += 2) {
@@ -400,7 +402,8 @@ std::optional<std::string> device16_tiff(std::uint32_t w, std::uint32_t h, std::
             big_endian[i + 1] = char(high ^ flip);
         }
     }
-    return encode_samples(w, h, big_endian, channels, {}, {}, true);
+    for (std::size_t i = 0; i < alpha.size(); i += 2) std::swap(alpha[i], alpha[i + 1]);
+    return encode_samples(w, h, big_endian, channels, alpha, {}, true);
 }
 
 std::optional<std::string> gray_profile_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour,

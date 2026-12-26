@@ -2919,17 +2919,21 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
     auto const inverted = channels && !folded && !mask_colors && !invert_alpha && _is_top_level
                               ? device16_inversions(str, color_map, channels, pixels) : std::nullopt;
-    bool const wide = inverted && read_picture_plane(str, 2 * pixels * channels, own);
-    auto const reduced = channels && !wide && !folded ? reduced_device16_decode(color_map, channels) : std::nullopt;
+    // picture_alpha has already checked that both planes have the same
+    // depth and identity Decode. A short colour plane must undo the fold.
+    bool const wide = folded ? color_map->getBits() == 16
+                             : inverted && read_picture_plane(str, 2 * pixels * channels, own);
     if (folded) {
+        auto const plane = pixels * (wide ? 2 : 1);
         if ((channels != 1 && channels != 4) || channels != components || mask_colors || invert_alpha ||
-            own_alpha.size() != pixels || !read_picture_plane(str, pixels * channels, own)) return nullptr;
+            own_alpha.size() != plane || !read_picture_plane(str, plane * channels, own)) return nullptr;
     } else if (channels && !wide) {
         // A short or overlong 16-bit stream keeps the ordinary preview path.
         own.clear();
         own.reserve(pixels * channels);
         if (mask_colors) own_alpha.reserve(pixels);
     }
+    auto const reduced = channels && !wide && !folded ? reduced_device16_decode(color_map, channels) : std::nullopt;
 
     // All streams and C++ buffers stay outside libpng's error jump. Pictures
     // already read in full use the retained bytes below.
@@ -3059,7 +3063,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
             if (folded || mask_colors) {
                 for (int x = 0; x < width; ++x) {
                     // libpng inverts the high byte on output. TIFF keeps straight coverage.
-                    unsigned const alpha = folded ? static_cast<unsigned char>(own_alpha[start + x])
+                    unsigned const alpha = folded ? static_cast<unsigned char>(own_alpha[(start + x) * (wide ? 2 : 1)])
                                                   : (keyed[x] ? 0u : 255u);
                     rgb[x] = (rgb[x] & 0x00ffffffu) | ((255u - alpha) << 24);
                     if (mask_colors && channels) own_alpha.push_back(char(alpha));
@@ -3098,7 +3102,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         bool const calibrated = channels == 1 && !space && calibrated_gray_picture(color_map);
         std::optional<std::string> tiff;
         if (wide) {
-            tiff = device16_tiff(width, height, std::move(own), channels, *inverted);
+            tiff = device16_tiff(width, height, std::move(own), channels, inverted.value_or(0), std::move(own_alpha));
         } else if (calibrated) {
             auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
             tiff = gray_profile_tiff(width, height, own, own_alpha, profile);
@@ -3271,43 +3275,49 @@ static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream 
                                  GfxImageColorMap *coverage, int width, int height)
 {
     // Stay within the native reader's limit for one image.
-    if (width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
-    auto const plain = [](GfxImageColorMap *m, int components) {
-        if (!m || m->getBits() != 8 || m->getNumPixelComps() != components) return false;
+    if (!map || width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
+    int const depth = map->getBits();
+    if (depth != 8 && depth != 16) return {};
+    auto const plain = [depth](GfxImageColorMap *m, int components) {
+        if (!m || m->getBits() != depth || m->getNumPixelComps() != components) return false;
         for (int c = 0; c < components; ++c) {
             if (m->getDecodeLow(c) != 0 || m->getDecodeHigh(c) != 1) return false;
         }
         return true;
     };
-    if (!map || !plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
+    if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
     bool const cmyk = map->getColorSpace()->getMode() == csDeviceCMYK;
     if (!plain(map, cmyk ? 4 : 1)) return {};
-    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && !straight_spot_picture(map)) return {};
-    // Bound the four colour planes and coverage together to 64 MiB.
-    if (cmyk && std::size_t(width) * height > (64u << 20) / 5) return {};
+    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (depth != 8 || !straight_spot_picture(map))) return {};
+    // Bound all colour planes and coverage together to 64 MiB.
+    auto const plane = std::size_t(width) * height * (depth / 8);
+    if (plane > (64u << 20) / (cmyk ? 5 : 2)) return {};
 
     for (auto *stream : {picture, mask}) {
         auto *dict = stream->getDict();
         if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
-        if (cmyk) {
+        if (cmyk || depth == 16) {
             // Only plain XObjects with explicit device spaces. Leave predictors,
             // JPEG colour transforms and ambiguous aliases to the ordinary path.
+            bool const gray = stream == mask || !cmyk;
+            if (depth == 16 && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+                                dict->hasKey("W") || dict->hasKey("H"))) return {};
             if (!dict->lookup("Subtype").isName("Image") ||
-                !dict->lookup("ColorSpace").isName(stream == mask ? "DeviceGray" : "DeviceCMYK") ||
+                !dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK") ||
                 dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
                 dict->hasKey("CS") || dict->hasKey("I") || dict->hasKey("BPC") ||
                 (dict->hasKey("Interpolate") && !dict->lookup("Interpolate").isBool()) ||
                 (dict->hasKey("Filter") &&
                  (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate))) return {};
             auto decode = dict->lookup("Decode");
-            if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != (stream == mask ? 2 : 8))) {
+            if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != (gray ? 2 : 8))) {
                 return {};
             }
         }
     }
     std::string bytes;
-    if (!read_picture_plane(mask, std::size_t(width) * height, bytes)) return {};
+    if (!read_picture_plane(mask, plane, bytes)) return {};
     return bytes;
 }
 

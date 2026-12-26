@@ -119,7 +119,8 @@ a single `/FlateDecode` filter without decode parameters. Each channel must
 have exactly two bytes per pixel. The default Decode pair `[0 1]` keeps
 the values unchanged. For each channel marked `[1 0]` PROOF subtracts
 each value from 65,535 once. Zero means black for DeviceGray and no ink
-for a CMYK channel. Other encodings, masks, patterns, indexed colours and
+for a CMYK channel. Simple matching soft masks are covered below.
+Other encodings, unsupported masks, patterns, indexed colours and
 calibrated greys continue through the existing eight-bit import path.
 Assigning a spot ink to a grey picture still requires eight-bit samples.
 
@@ -166,7 +167,7 @@ When a PDF image and its `/SMask` have identical pixel grids, a simple
 grey or spot picture can carry the opacity itself. The image must
 use DeviceGray directly or one named ink with a straight tint from
 paper to a DeviceCMYK alternate.
-Both image and mask must have eight-bit samples, identity decoding,
+For the eight-bit route, both must have eight-bit samples, identity decoding,
 no interpolation and no matte. The mask must be DeviceGray. PROOF
 checks the decoded length of each plane before combining them. An
 accepted pair is decoded once each. The retained TIFF keeps the grey
@@ -182,6 +183,16 @@ samples together must fit in 64 MiB. The retained TIFF stores all four
 components, even where alpha is zero. A black-only pixel stays black-only.
 `pdf-cmyk-mask-smoke.py` checks the editable records, PDF, native reopen
 and reprint, plus the Illustrator 7 refusal and sixteen unsupported pairs.
+
+A 16-bit DeviceGray or DeviceCMYK image and an aligned 16-bit DeviceGray
+soft mask can use the same approach. Both must be plain image XObjects
+with identity decoding, no interpolation, no matte and the same stream
+and combined size restrictions as for CMYK. The SVG retains all bits of
+the colour and opacity samples, including colour under fully transparent
+pixels. PDF and the PDF page in an Illustrator file keep both bytes.
+The editable native record is eight bits per channel and gets a depth
+warning. `pdf-mask16-smoke.py` checks each plane, native reopen and the
+fallback for unsupported pairs.
 
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A

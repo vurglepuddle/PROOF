@@ -91,6 +91,28 @@ bool cmyk16()
            !Inkscape::device16_tiff(1, 2, bytes.substr(1), 4, 0);
 }
 
+bool straight16(unsigned channels)
+{
+    // Neither zero coverage nor colour inversion changes the other plane.
+    std::string const alpha("\0\0\x80\x01\xff\xff", 6);
+    std::uint16_t const levels[] = {0, 0x8001, 0xffff};
+    std::string colour;
+    std::uint16_t expected[12]{};
+    for (unsigned i = 0; i < 3 * channels; ++i) {
+        colour += '\x47';
+        colour += char(i);
+        expected[i] = (i % channels == 0) ? 65535 - (0x4700 + i) : 0x4700 + i;
+    }
+    auto const bytes = Inkscape::device16_tiff(3, 1, colour, channels, 1, alpha);
+    if (!bytes) return false;
+    auto const read = Inkscape::read_tiff(*bytes);
+    return read && read->bits == 16 && read->channels() == channels && !read->premultiplied &&
+           read->colour.size() == colour.size() && !std::memcmp(read->colour.data(), expected, colour.size()) &&
+           read->alpha.size() == sizeof levels && !std::memcmp(read->alpha.data(), levels, sizeof levels) &&
+           !Inkscape::device16_tiff(3, 1, colour, channels, 0, alpha.substr(1)) &&
+           !Inkscape::device16_tiff(3, 1, colour, channels, 0, alpha + "x");
+}
+
 } // namespace
 
 int main()
@@ -111,4 +133,6 @@ int main()
     std::cout << "PASS exact 16-bit grey, both Decode directions and mismatched lengths\n";
     if (!cmyk16()) return 1;
     std::cout << "PASS 16-bit CMYK with independent channel inversion and invalid input checks\n";
+    if (!straight16(1) || !straight16(4)) return 1;
+    std::cout << "PASS straight 16-bit grey and CMYK with exact coverage and mask lengths\n";
 }
