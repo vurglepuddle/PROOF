@@ -173,13 +173,13 @@ public:
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
-    void set_trim_marks(double gap, double width)
+    void set_printer_marks(bool trim, bool registration, double gap, double width)
     {
-        _trim_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width)};
+        _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration};
     }
     /// How far the artwork of a page goes, its bleed when that is included and its trim otherwise.
     Geom::Rect page_bleed(SPPage const &page) const;
-    /// The whole sheet, which has room for the trim marks around the bleed when they are on.
+    /// The whole sheet, which has room for the printer's marks around the bleed when there are any.
     Geom::Rect page_media(SPPage const &page) const;
 
     // Resolve once on the actual export tree, including each clone instance.
@@ -342,7 +342,7 @@ private:
     bool _text_enabled = true;
     bool _pdf17 = false;
     bool _page_bleed = true;
-    std::optional<TrimMarks::Settings> _trim_marks;
+    std::optional<TrimMarks::Settings> _printer_marks;
 };
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

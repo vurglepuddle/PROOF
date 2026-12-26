@@ -17,8 +17,9 @@ struct PdfExportSettings
     int resolution = 300;
     bool page_bleed = true;
     bool trim_marks = false;
-    double trim_mark_offset = 6; ///< In points, like the weight.
+    double trim_mark_offset = 6; ///< In points, like the weight. The registration marks keep it too.
     double trim_mark_weight = 0.25;
+    bool registration_marks = false;
 
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;

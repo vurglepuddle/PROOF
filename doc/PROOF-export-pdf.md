@@ -40,7 +40,7 @@ implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only t
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
 
-## Trim marks
+## Trim and registration marks
 
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
 page, in line with the trim. Each mark is 18 pt long. **Offset** sets the distance from the trim
@@ -49,12 +49,19 @@ the bleed. **Trim mark weight** sets the thickness (0.1 to 2 pt, initially 0.25 
 hundredths of a point. Summary shows the chosen sizes. Each PDF row in Export keeps its own sizes,
 including when the marks are turned off.
 
+**Registration marks** is independent and also starts off. A circle with a cross through it sits at
+the middle of each side of the trim. The radius is 5 pt, the cross is 14 pt across and the stroke is
+0.25 pt. Both kinds of marks share the same minimum offset. A registration target normally fits in
+the same 18 pt strip as the trim marks. On a short side it can move out one strip to clear them.
+The sheet grows only where needed. The trim lines stay at their original distance and the link
+rectangles and destinations follow the page.
+
 The marks are in Registration (`/Separation /All`), so they print on every plate. The page grows to hold
 them. TrimBox is still the page and BleedBox the bleed that is included. The artwork is clipped to the
 bleed, so nothing beyond it shows beside the marks. With the option off the PDF is written as before.
 
 Only pages of the document are marked. An export of a selection, a layer, the drawing or a custom area
-has no trim marks, and neither has a native Illustrator file or a PDF with a LaTeX overlay.
+has no printer’s marks, and neither has a native Illustrator file or a PDF with a LaTeX overlay.
 For a drawing without named artboards, choose **Artboards** in Export to mark the root page.
 The default page export on the command line also uses the saved option. Area exports report
 when they leave out requested marks. They keep the saved choice for the next page export.
@@ -64,7 +71,8 @@ to hide other artwork within the rectangle. Use `--export-page` to select artboa
 
 `pdf-page-bleed-smoke.py` covers the page boxes, the marks and their ink, hidden artwork around the bleed
 and exports without a page. `test_pdf-export-settings` covers the setting and where the marks go.
-`pdf-trim-plates-smoke.py` measures all eight marks on four process plates and a named spot plate.
+`pdf-trim-plates-smoke.py` measures all eight trim marks and four registration targets on
+four process plates and a named spot plate. It checks both options separately and together.
 It also checks that the same drawing saved as a native Illustrator file has no marks.
 
 ## Versions

@@ -28,7 +28,7 @@ public:
     void set_blending_space(CapyPDF_Device_Colorspace space);
     void paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Affine const &affine,
                        Geom::OptRect const &clip = {});
-    void paint_trim_marks(SPPage const &page);
+    void paint_printer_marks(SPPage const &page);
 
     void add_anchors_for_page(SPPage const *page);
     void annotate(CapyPDF_AnnotationId aid);

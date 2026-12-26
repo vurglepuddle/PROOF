@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file
- * PROOF: where the trim marks of a PDF page go.
+ * PROOF: where the trim and registration marks of a PDF page go.
  */
 
 #ifndef EXTENSION_INTERNAL_PDFOUTPUT_TRIM_MARKS_H
@@ -18,6 +18,13 @@ inline constexpr double OFFSET = 6;  ///< The least distance from the trim.
 inline constexpr double LENGTH = 18;
 inline constexpr double WEIGHT = 0.25;
 
+// A registration mark is a circle and a cross in the middle of a strip as wide as the trim marks
+// are long. That leaves its cross CLEARANCE from both edges of the strip.
+inline constexpr double TARGET_RADIUS = 5;
+inline constexpr double TARGET_REACH = 7; ///< Half the length of the cross.
+inline constexpr double TARGET_WEIGHT = 0.25;
+inline constexpr double CLEARANCE = LENGTH / 2 - TARGET_REACH;
+
 inline double offset(double value)
 {
     return std::isfinite(value) ? std::clamp(value, 0.0, 144.0) : OFFSET;
@@ -29,8 +36,10 @@ inline double weight(double value)
 }
 
 struct Settings {
-    double gap;
-    double line_width;
+    double gap = OFFSET;
+    double line_width = WEIGHT; ///< Of the trim marks alone.
+    bool trim = true;
+    bool registration = false;
 };
 
 /// Document pixels in a point. The boxes below are in document pixels, with y pointing down.
@@ -69,6 +78,50 @@ inline std::array<std::array<Geom::Point, 2>, 8> lines(Geom::Rect const &trim, G
         {Point(from.left(), trim.bottom()), Point(to.left(), trim.bottom())},
         {Point(from.right(), trim.top()), Point(to.right(), trim.top())},
         {Point(from.right(), trim.bottom()), Point(to.right(), trim.bottom())},
+    }};
+}
+
+/**
+ * How many strips the marks take up outside the inner box, on the left and right as X and above
+ * and below as Y. It is one, or two where the registration marks have to go outside the first.
+ */
+inline Geom::Point strips(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    if (!settings.registration) return {1, 1};
+    // The trim marks are in line with the trim. Without them only the targets of the next sides
+    // can be in the way, on a page so tiny that they meet at its corners.
+    auto const limits = settings.trim ? trim : inner_box(trim, bleed, settings.gap);
+    double const needed = TARGET_REACH + (settings.trim ? CLEARANCE + settings.line_width / 2 : 0);
+    auto tight = [&](Geom::Dim2 along) {
+        double const middle = trim[along].middle();
+        return std::min(middle - limits[along].min(), limits[along].max() - middle) < needed * PX_PER_PT;
+    };
+    bool const narrow = tight(Geom::X), shallow = tight(Geom::Y);
+    if (settings.trim) return {shallow ? 2.0 : 1.0, narrow ? 2.0 : 1.0};
+    return {1, narrow && shallow ? 2.0 : 1.0};
+}
+
+/// The sheet with room for the registration marks too.
+inline Geom::Rect sheet(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    auto const out = strips(trim, bleed, settings) * (LENGTH * PX_PER_PT);
+    auto box = inner_box(trim, bleed, settings.gap);
+    box.expandBy(out.x(), out.y());
+    return box;
+}
+
+/// The centres of the registration marks above, below, left and right of the middle of the trim.
+inline std::array<Geom::Point, 4> targets(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    using Geom::Point;
+    auto const box = inner_box(trim, bleed, settings.gap);
+    auto const out = (strips(trim, bleed, settings) - Point(0.5, 0.5)) * (LENGTH * PX_PER_PT);
+    auto const middle = trim.midpoint();
+    return {{
+        Point(middle.x(), box.top() - out.y()),
+        Point(middle.x(), box.bottom() + out.y()),
+        Point(box.left() - out.x(), middle.y()),
+        Point(box.right() + out.x(), middle.y()),
     }};
 }
 

@@ -12,6 +12,8 @@
 
 #include "build-page.h"
 
+#include <2geom/circle.h>
+#include <2geom/pathvector.h>
 #include <stdexcept>
 
 #include "colors/color.h"
@@ -106,13 +108,13 @@ void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Af
 }
 
 /**
- * PROOF: draw the page's trim marks in Registration, the ink that prints on every plate.
- * They are drawn on the page itself and in points, so nothing in the document can scale them.
+ * PROOF: draw the page's trim and registration marks in Registration, the ink that prints on every
+ * plate. They are drawn on the page itself and in points, so nothing in the document can scale them.
  */
-void PageContext::paint_trim_marks(SPPage const &page)
+void PageContext::paint_printer_marks(SPPage const &page)
 {
-    if (!_doc._trim_marks) return;
-    auto const &settings = *_doc._trim_marks;
+    if (!_doc._printer_marks) return;
+    auto const &settings = *_doc._printer_marks;
     using Colors::Space::Type;
     // The two definitions Document::ink_plate takes for Registration.
     auto const alternate = Colors::DocumentColors::mode(page.document) == Type::CMYK
@@ -120,21 +122,37 @@ void PageContext::paint_trim_marks(SPPage const &page)
                                : Colors::Color(Type::RGB, {0.0, 0.0, 0.0});
     auto const plate = _doc.ink_plate(SpotInk::Ink{"All", alternate}, page.document);
     if (!plate) {
-        throw std::runtime_error("The PDF backend cannot write the trim marks in Registration.");
+        throw std::runtime_error("The PDF backend cannot write the printer's marks in Registration.");
     }
     RegistrationColor color(*plate);
+    auto const trim = page.getDocumentRect();
+    auto const bleed = _doc.page_bleed(page);
+    auto draw_line = [this](Geom::Point const &from, Geom::Point const &to) {
+        _ctx.cmd_m(from.x(), from.y());
+        _ctx.cmd_l(to.x(), to.y());
+    };
 
     _ctx.cmd_q();
     _ctx.set_stroke(color);
-    _ctx.cmd_w(settings.line_width);
     _ctx.cmd_J(CAPY_LC_BUTT);
-    for (auto const &line : TrimMarks::lines(page.getDocumentRect(), _doc.page_bleed(page), settings.gap)) {
-        auto const from = line[0] * page_tr;
-        auto const to = line[1] * page_tr;
-        _ctx.cmd_m(from.x(), from.y());
-        _ctx.cmd_l(to.x(), to.y());
+    if (settings.trim) {
+        _ctx.cmd_w(settings.line_width);
+        for (auto const &line : TrimMarks::lines(trim, bleed, settings.gap)) {
+            draw_line(line[0] * page_tr, line[1] * page_tr);
+        }
+        _ctx.cmd_S();
     }
-    _ctx.cmd_S();
+    if (settings.registration) {
+        _ctx.cmd_w(TrimMarks::TARGET_WEIGHT);
+        Geom::Point const across(TrimMarks::TARGET_REACH, 0), up(0, TrimMarks::TARGET_REACH);
+        for (auto const &target : TrimMarks::targets(trim, bleed, settings)) {
+            auto const center = target * page_tr;
+            set_shape_pathvector(Geom::PathVector(Geom::Path(Geom::Circle(center, TrimMarks::TARGET_RADIUS))));
+            draw_line(center - across, center + across);
+            draw_line(center - up, center + up);
+        }
+        _ctx.cmd_S();
+    }
     _ctx.cmd_Q();
 }
 

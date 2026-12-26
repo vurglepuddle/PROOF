@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Measure the trim marks of a CMYK page with a spot ink on each of its printing plates.
+"""Measure trim marks and registration targets on every plate of a CMYK page with a spot ink.
 
 Ghostscript separates the page, so the marks are measured as ink on a plate. The same drawing
 saved as a native .ai with the PDF's trim marks turned on must keep its page as it is.
 """
 import argparse
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -64,10 +65,37 @@ def marks(width, height):
         yield (width - length, y - half, width, y + half), (width - art + 1, y - 16, width, y + 16)
 
 
-def check_marks(label, plate):
+def check_targets(label, plate):
+    """Require four hollow circles with crosshairs at full strength. Return just the other ink."""
+    width, height = plate.size
+    edge = LENGTH * PT // 2
+    arm, radius = 7 * PT, 5 * PT
+    cleaned = plate.copy()
+    for x, y in ((width // 2, edge), (width // 2, height - edge),
+                 (edge, height // 2), (width - edge, height // 2)):
+        region = x - edge, y - edge, x + edge, y + edge
+        bounds = ink_box(plate, region)
+        assert near(bounds, (x - arm, y - arm, x + arm, y + arm)), (label, x, y, bounds)
+        for line in ((x - arm + 1, y - 1, x + arm - 1, y + 1),
+                     (x - 1, y - arm + 1, x + 1, y + arm - 1)):
+            assert solid(plate, line), (label, 'missing crosshair', line)
+        for i in range(1, 32):
+            if i % 8 == 0:
+                continue  # The two crosshairs.
+            angle = math.pi * i / 16
+            for r in (radius - PT, radius, radius + PT):
+                px = round(x + r * math.cos(angle))
+                py = round(y + r * math.sin(angle))
+                _, high = plate.crop((px - 1, py - 1, px + 1, py + 1)).getextrema()
+                assert high >= 254 if r == radius else high == 0, (label, 'ring', x, y, i, r, high)
+        cleaned.paste(0, region)
+    return cleaned
+
+
+def check_marks(label, plate, trim=True):
     width, height = plate.size
     rest = plate.copy()
-    for box, strip in marks(width, height):
+    for box, strip in marks(width, height) if trim else ():
         found = ink_box(plate, strip)
         assert near(found, box), (label, 'mark', found, box)
         assert solid(plate, found), (label, 'mark not at full strength', found)
@@ -152,14 +180,16 @@ def main():
         (root / (label + '.log')).write_bytes(result.stdout + result.stderr)
         assert not result.returncode, (label, result.returncode, result.stderr[-500:])
 
-    def export(label, extension, *options):
-        """Save the drawing with trim marks turned on for PDF, in a profile of its own."""
+    def export(label, extension, *options, trim=True, registration=False):
+        """Use a separate profile for each combination of printer's marks."""
         for key in ('INKSCAPE_PROFILE_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
             path = root / (label + '-profile') / key.lower()
             path.mkdir(parents=True)
             env[key] = str(path)
         prefs = ET.Element('inkscape')
-        ET.SubElement(prefs, 'group', {'id': 'extensions', 'org.inkscape.output.pdf.capypdf.trimMarks': 'true'})
+        ET.SubElement(prefs, 'group', {'id': 'extensions',
+                      'org.inkscape.output.pdf.capypdf.trimMarks': str(trim).lower(),
+                      'org.inkscape.output.pdf.capypdf.registrationMarks': str(registration).lower()})
         ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
         target = root / (label + extension)
         run(label, args.inkscape.resolve(), source, *options, f'--export-filename={target}')
@@ -187,7 +217,17 @@ def main():
     check_art('marked', plates, (SHEET - BLEED) * PT)
     print('PASS eight marks on', ', '.join(sorted(plates)), 'clear of the art', flush=True)
 
-    native = export('native', '.ai', '--export-extension=org.inkscape.output.ai.native')
+    for name, trim in (('registration', False), ('combined', True)):
+        document = export(name, '.pdf', '--export-pdf-version=1.7', trim=trim, registration=True)
+        check_page(name, document, SHEET, {'/SpotRed', '/All'}, True)
+        plates = separate(name, document, SHEET)
+        for ink, plate in plates.items():
+            plates[ink] = check_targets((name, ink), plate)
+            check_marks((name, ink), plates[ink], trim)
+        check_art(name, plates, (SHEET - BLEED) * PT)
+        print('PASS', name, 'four registration targets on five plates', flush=True)
+
+    native = export('native', '.ai', '--export-extension=org.inkscape.output.ai.native', registration=True)
     page = check_page('native', native, BLEED, {'/SpotRed'}, False)
     assert '/Illustrator' in page['/PieceInfo'], 'not a native Illustrator file'
     check_art('native', separate('native', native, BLEED), 0)

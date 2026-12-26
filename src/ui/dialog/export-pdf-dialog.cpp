@@ -49,6 +49,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.trim_marks = output.get_param_bool("trimMarks", false);
     settings.trim_mark_offset = TrimMarks::offset(output.get_param_float("trimMarkOffset", TrimMarks::OFFSET));
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
+    settings.registration_marks = output.get_param_bool("registrationMarks", false);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -63,6 +64,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_bool("trimMarks", trim_marks);
     output.set_param_float("trimMarkOffset", TrimMarks::offset(trim_mark_offset));
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
+    output.set_param_bool("registrationMarks", registration_marks);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -206,28 +208,37 @@ public:
         _marks.set_label(_("_Trim marks"));
         _marks.set_use_underline();
         _marks.set_active(_settings.trim_marks);
-        marks.append(_marks);
-        auto add_size = [this](Glib::ustring const &text, char const *name, Gtk::SpinButton &size) {
+        _registration.set_name("PdfRegistrationMarks");
+        _registration.set_label(_("_Registration marks"));
+        _registration.set_use_underline();
+        _registration.set_active(_settings.registration_marks);
+        // Side by side, so the second option takes no row of its own.
+        auto kinds = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
+        kinds->append(_marks);
+        kinds->append(_registration);
+        marks.append(*kinds);
+        auto add_size = [](Gtk::Box &row, Glib::ustring const &text, char const *name, Gtk::SpinButton &size) {
             auto title = label(text);
             title->set_use_underline();
             title->set_mnemonic_widget(size);
-            if (_mark_sizes.get_first_child()) title->set_margin_start(12);
             size.set_name(name);
             size.set_digits(2);
             size.set_numeric();
             size.set_width_chars(6);
-            _mark_sizes.append(*title);
-            _mark_sizes.append(size);
-            _mark_sizes.append(*label(_("pt")));
+            row.append(*title);
+            row.append(size);
+            row.append(*label(_("pt")));
         };
-        add_size(_("_Offset"), "PdfTrimMarkOffset", _mark_offset);
+        add_size(_mark_sizes, _("_Offset"), "PdfTrimMarkOffset", _mark_offset);
         _mark_offset.set_range(0, 144);
         _mark_offset.set_increments(1, 10);
         _mark_offset.set_value(_settings.trim_mark_offset);
-        add_size(_("Trim mark _weight"), "PdfTrimMarkWeight", _mark_weight);
+        add_size(_weight_size, _("Trim mark _weight"), "PdfTrimMarkWeight", _mark_weight);
         _mark_weight.set_range(0.1, 2);
         _mark_weight.set_increments(0.05, 0.25);
         _mark_weight.set_value(_settings.trim_mark_weight);
+        _weight_size.set_margin_start(12);
+        _mark_sizes.append(_weight_size);
         marks.append(_mark_sizes);
         _marks_detail.set_xalign(0);
         _marks_detail.set_wrap();
@@ -288,6 +299,7 @@ public:
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_offset.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mark_weight.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rasterize.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -345,14 +357,19 @@ private:
         _settings.trim_marks = _marks.get_active();
         _settings.trim_mark_offset = _mark_offset.get_value();
         _settings.trim_mark_weight = _mark_weight.get_value();
+        _settings.registration_marks = _registration.get_active();
+        bool const trim = !latex && _settings.trim_marks;
+        bool const registration = !latex && _settings.registration_marks;
         _marks.set_visible(!latex);
-        _mark_sizes.set_visible(!latex && _settings.trim_marks);
+        _registration.set_visible(!latex);
+        _mark_sizes.set_visible(trim || registration);
+        _weight_size.set_visible(trim);
         _marks_detail.set_text(latex
-            ? Glib::ustring(_("A PDF with a LaTeX text overlay has no trim marks."))
+            ? Glib::ustring(_("A PDF with a LaTeX text overlay has no printer's marks."))
             : Glib::ustring::compose(
-                _("Adds two Roman marks at each corner of every page. They start %1 pt outside the trim, or at the edge "
-                  "of the bleed where that is wider. Each is %2 pt long and %3 pt thick. Exports of a selection, "
-                  "the drawing or an area have none."),
+                _("Each corner gets two Roman trim marks, %2 pt long and %3 pt thick. Registration targets sit "
+                  "at the middle of each side. Marks start at least %1 pt from trim and clear the bleed. "
+                  "Only pages can have marks."),
                 _settings.trim_mark_offset, TrimMarks::LENGTH, _settings.trim_mark_weight));
         _settings.rasterize = _rasterize.get_active();
         auto const preset = _resolution_preset.get_active_id();
@@ -372,10 +389,14 @@ private:
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
         text += Glib::ustring("\n") + bleed_description;
-        text += Glib::ustring("\n") + (_settings.trim_marks && !latex
-            ? Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
-                                     _settings.trim_mark_offset, _settings.trim_mark_weight)
-            : Glib::ustring(_("No printer’s marks")));
+        if (trim) {
+            text += "\n" + Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
+                                                  _settings.trim_mark_offset, _settings.trim_mark_weight);
+        }
+        if (registration) {
+            text += "\n" + Glib::ustring::compose(_("Registration marks with %1 pt offset"), _settings.trim_mark_offset);
+        }
+        if (!trim && !registration) text += "\n" + Glib::ustring(_("No printer’s marks"));
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -393,7 +414,9 @@ private:
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;
     Gtk::CheckButton _marks;
+    Gtk::CheckButton _registration;
     Gtk::Box _mark_sizes{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Box _weight_size{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::SpinButton _mark_offset;
     Gtk::SpinButton _mark_weight;
     Gtk::Label _marks_detail;

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check page bleed and trim marks on asymmetric artboards, their trim interiors and a link."""
+"""Check page bleed, trim and registration marks on asymmetric artboards, their trim interiors and links."""
 import argparse
 import os
 from pathlib import Path
@@ -38,6 +38,43 @@ SHEETS = [(192, 96, 4, 8, 12, 16), (80, 64, 8, 4, 4, 8)]
 # The marks' least distance from the trim and their length, 6 pt and 18 pt in CSS pixels.
 OFFSET, LENGTH = 8, 24
 LEFT_OUT = b'Trim marks were left out.'
+PRINTER_LEFT_OUT = b"Printer's marks were left out. Choose an artboard to include them."
+# A narrow artboard and a shallow one, each with a link to a shape on the other.
+THIN = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+ xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="12" height="192" viewBox="0 0 12 192">
+ <defs>
+  <view id="narrow" viewBox="0 0 12 192" inkscape:bleed="4 10 12 16"/>
+  <view id="shallow" viewBox="240 40 160 16" inkscape:bleed="12 4 6 20"/>
+ </defs>
+ <a xlink:href="#on-shallow"><rect fill="#008800" x="2" y="40" width="8" height="10"/></a>
+ <rect id="on-narrow" fill="#2255cc" x="2" y="120" width="8" height="12"/>
+ <a xlink:href="#on-narrow"><rect fill="#008800" x="340" y="46" width="12" height="6"/></a>
+ <rect id="on-shallow" fill="#2255cc" x="300" y="44" width="20" height="8"/>
+</svg>'''
+# Worked out by hand from that drawing, in CSS pixels from the bottom left of each sheet. Boxes and
+# trim lines have their low corner first and targets are the middles of registration marks. The
+# last number is the top of the shape a page links to, on the other sheet.
+# With both kinds of marks the narrow sheet goes on for 24 past its trim lines above and below, and
+# the shallow one does on the left and right. That is 18 pt. On the other sides the lines reach the edge.
+BOTH = [
+    {'media': (0, 0, 86, 308), 'bleed': (24, 48, 62, 256), 'trim': (40, 60, 52, 252),
+     'lines': [(40, 260, 40, 284), (52, 260, 52, 284), (40, 24, 40, 48), (52, 24, 52, 48),
+               (0, 60, 24, 60), (0, 252, 24, 252), (62, 60, 86, 60), (62, 252, 86, 252)],
+     'targets': [(46, 296), (46, 12), (12, 156), (74, 156)],
+     'link': (42, 202, 50, 212), 'destination': 44},
+    {'media': (0, 0, 284, 84), 'bleed': (48, 26, 232, 60), 'trim': (68, 32, 228, 48),
+     'lines': [(68, 60, 68, 84), (228, 60, 228, 84), (68, 0, 68, 24), (228, 0, 228, 24),
+               (24, 32, 48, 32), (24, 48, 48, 48), (236, 32, 260, 32), (236, 48, 260, 48)],
+     'targets': [(148, 72), (148, 12), (12, 40), (272, 40)],
+     'link': (168, 36, 180, 42), 'destination': 132}]
+# Registration marks alone at 9.75 pt, or 13 pixels. Nothing is in their way, so no side is longer.
+ALONE = [
+    {'media': (0, 0, 89, 266), 'bleed': (24, 25, 62, 233), 'trim': (40, 37, 52, 229), 'lines': [],
+     'targets': [(46, 254), (46, 12), (12, 133), (77, 133)],
+     'link': (42, 179, 50, 189), 'destination': 49},
+    {'media': (0, 0, 241, 90), 'bleed': (24, 31, 208, 65), 'trim': (44, 37, 204, 53), 'lines': [],
+     'targets': [(124, 78), (124, 12), (12, 45), (229, 45)],
+     'link': (144, 41, 156, 47), 'destination': 109}]
 
 
 def check_box(label, actual, expected):
@@ -129,11 +166,30 @@ def check_sheet(label, image, size, bleed, around, offset=OFFSET, weight=.25):
     assert not stray, (label, 'art outside the bleed', stray)
 
 
+def check_printer_marks(label, page, reader, lines, targets, weight):
+    """Match each stroked line to a trim mark or to half of a registration mark's cross."""
+    expected = [(tuple(.75 * x for x in line), weight) for line in lines]
+    for x, y in targets:
+        x, y = .75 * x, .75 * y
+        # In points, 7 each way and always 0.25 thick.
+        expected += [((x - 7, y, x + 7, y), .25), ((x, y - 7, x, y + 7), .25)]
+    for (start, end), state in strokes(page, reader):
+        box = tuple(pick(pair) for pick in (min, max) for pair in zip(start, end))
+        match = [line for line in expected if abs(state['width'] - line[1]) < .0001 and
+                 all(abs(a - b) < .001 for a, b in zip(box, line[0]))]
+        assert len(match) == 1, (label, box, state['width'], expected)
+        expected.remove(match[0])
+        assert not state['moved'] and state['cap'] == 0, (label, state)
+        assert state['space'][0] == '/Separation' and state['space'][1] == '/All', (label, state)
+        assert state['tint'] == [1.0], (label, state)
+    assert not expected, (label, 'missing marks', expected)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['fitted', 'sizes'])
+    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration'])
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -193,8 +249,65 @@ def main():
                 pixel = image.convert('RGB').crop(area)
                 assert pixel.getextrema() == ((34, 34), (85, 85), (204, 204)), (label, pixel.getextrema())
             assert (source.read_bytes(), source.stat().st_mtime_ns) == original
+        # A view is metadata, never an SPItem whose visible bounds can be exported.
+        refused = root / 'non-item.pdf'
+        bad = subprocess.run([args.inkscape.resolve(), source, '--export-id=front',
+                              f'--export-filename={refused}'], cwd=root, env=env, capture_output=True,
+                             stdin=subprocess.DEVNULL, timeout=80)
+        assert bad.returncode and b'not a drawable item' in bad.stderr and not refused.exists(), bad.stderr[-500:]
         print('PASS fitted object, area and drawing from multiple artboards', flush=True)
 
+    def check_registration():
+        thin = root / 'thin.svg'
+        thin.write_text(THIN, encoding='utf-8')
+        before = thin.read_bytes(), thin.stat().st_mtime_ns
+        both = {'trimMarks': True, 'registrationMarks': True, 'trimMarkWeight': .65}
+        # This weight is for trim marks, so registration marks must not take it up.
+        alone = {'registrationMarks': True, 'trimMarkOffset': 9.75, 'trimMarkWeight': 2}
+        for label, saved, sheets in [('registration', both, BOTH), ('registration-offset', alone, ALONE)]:
+            target, log = export(label, thin, saved)
+            assert b'marks were left out' not in log, (label, log[-500:])
+            reader = PdfReader(target)
+            assert len(reader.pages) == 2, (label, len(reader.pages))
+            for i, (page, sheet) in enumerate(zip(reader.pages, sheets)):
+                for key, box in [('media', page.mediabox), ('bleed', page.bleedbox), ('trim', page.trimbox)]:
+                    check_box((label, i, key), box, sheet[key])
+                check_printer_marks((label, i), page, reader, sheet['lines'], sheet['targets'],
+                                    saved['trimMarkWeight'])
+                annotations = [a.get_object() for a in page.get('/Annots', [])]
+                links = [a for a in annotations if a['/Subtype'] == '/Link']
+                assert len(links) == 1, (label, i, annotations)
+                x1, y1, x2, y2 = map(float, links[0]['/Rect'])
+                check_box((label, i, 'link'), (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)), sheet['link'])
+                dest = links[0]['/Dest']
+                assert dest[0] == reader.pages[1 - i].indirect_reference and dest[1] == '/XYZ', (label, i, dest)
+                assert abs(float(dest[3]) - .75 * sheet['destination']) < .001, (label, i, dest)
+            print('PASS', label, 'page boxes, marks and links on thin artboards', flush=True)
+
+        # An area stays unmarked even when it is exactly the shallow artboard.
+        label = 'registration-area'
+        target, log = export(label, thin, both, '--export-area=240:40:400:56')
+        assert log.count(b'marks were left out') == log.count(PRINTER_LEFT_OUT) == 1, (label, log[-500:])
+        reader = PdfReader(target)
+        assert len(reader.pages) == 1, (label, len(reader.pages))
+        page = reader.pages[0]
+        assert not strokes(page, reader), (label, 'marks without a page')
+        check_box(label, page.mediabox, (0, 0, 160, 16))
+        check_box(label, page.trimbox, (0, 0, 160, 16))
+        run(label + '-render', args.pdftocairo.resolve(), '-png', '-singlefile', '-r', '96',
+            target, root / (label + '-render'))
+        with Image.open(root / (label + '-render.png')) as rendered:
+            assert rendered.size == (160, 16), rendered.size
+            rgb = rendered.convert('RGB')
+            assert rgb.getpixel((70, 8)) == (34, 85, 204), 'blue destination'
+            assert rgb.getpixel((106, 9)) == (0, 136, 0), 'green source of link'
+            assert rgb.getpixel((6, 8)) == (255, 255, 255), 'left edge of second artboard'
+        assert (thin.read_bytes(), thin.stat().st_mtime_ns) == before
+        print('PASS', label, 'has no marks and one warning', flush=True)
+
+    if args.only == 'registration':
+        check_registration()
+        return
     if args.only != 'sizes':
         check_fitted()
         if args.only == 'fitted':
@@ -285,6 +398,8 @@ def main():
                            ('/MediaBox', '/BleedBox', '/TrimBox') if key in p} for p in reader.pages])
         assert pages[0] == pages[1], (label, pages)
         print('PASS', label, 'has no marks without a page', flush=True)
+
+    check_registration()
 
 
 if __name__ == '__main__':

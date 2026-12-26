@@ -167,7 +167,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     auto pdf = PdfBuilder::Document(filename, opt);
     // The native page and the LaTeX overlay have their own coordinate
     // contract. Only the standalone PDF dialog can omit document bleed
-    // or add trim marks.
+    // or add printer's marks.
     bool const standalone = !native && !latex && std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
     if (standalone) {
         pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
@@ -209,15 +209,19 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     auto &pm = doc->getPageManager();
     pm.enablePages();
 
-    bool const requested = standalone && mod->get_param_bool("trimMarks", false);
-    bool const trim_marks = requested && !_area_export;
-    if (requested && _area_export) {
-        pdf.report.add("(document)", _("Trim marks were left out. Choose an artboard to include them."),
+    bool const trim = standalone && mod->get_param_bool("trimMarks", false);
+    bool const registration = standalone && mod->get_param_bool("registrationMarks", false);
+    bool const printer_marks = (trim || registration) && !_area_export;
+    if ((trim || registration) && _area_export) {
+        pdf.report.add("(document)",
+                       registration ? _("Printer's marks were left out. Choose an artboard to include them.")
+                                    : _("Trim marks were left out. Choose an artboard to include them."),
                        Severity::Warning);
     }
-    if (trim_marks) {
-        pdf.set_trim_marks(mod->get_param_float("trimMarkOffset", PdfBuilder::TrimMarks::OFFSET),
-                           mod->get_param_float("trimMarkWeight", PdfBuilder::TrimMarks::WEIGHT));
+    if (printer_marks) {
+        pdf.set_printer_marks(trim, registration,
+                              mod->get_param_float("trimMarkOffset", PdfBuilder::TrimMarks::OFFSET),
+                              mod->get_param_float("trimMarkWeight", PdfBuilder::TrimMarks::WEIGHT));
     }
 
     uint32_t page = 0;
@@ -231,7 +235,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         }
 
         auto const bleed = pdf.page_bleed(*svg_page);
-        if (trim_marks || !svg_page->isBarePage()) {
+        if (printer_marks || !svg_page->isBarePage()) {
             if (bleed != svg_page->getDocumentBleed()) {
                 pdf.report.add(svg_page->getId() ? svg_page->getId() : svg_page->defaultLabel(),
                                _("This PDF omits the page bleed. To include it, use Marks and Bleeds."),
@@ -249,10 +253,10 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         if (drawing_id) {
             // The media box no longer ends the artwork at the bleed once there are marks around it.
             pdf_page.paint_drawing(*drawing_id, doc->getRoot()->c2p,
-                                   trim_marks ? Geom::OptRect(bleed) : Geom::OptRect());
+                                   printer_marks ? Geom::OptRect(bleed) : Geom::OptRect());
         }
-        if (trim_marks) {
-            pdf_page.paint_trim_marks(*svg_page);
+        if (printer_marks) {
+            pdf_page.paint_printer_marks(*svg_page);
         }
         // Page links / anchors / annotations are added in post processing.
         pdf_page.add_anchors_for_page(svg_page);
@@ -309,6 +313,7 @@ void PdfOutput::init()
             "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
             "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
+            "<param name='registrationMarks' gui-text='" N_("Registration marks") "' type='bool'>false</param>\n"
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"

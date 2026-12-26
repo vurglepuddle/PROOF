@@ -257,7 +257,7 @@ Geom::Rect Document::page_bleed(SPPage const &page) const
 Geom::Rect Document::page_media(SPPage const &page) const
 {
     auto const bleed = page_bleed(page);
-    return _trim_marks ? TrimMarks::sheet(page.getDocumentRect(), bleed, _trim_marks->gap) : bleed;
+    return _printer_marks ? TrimMarks::sheet(page.getDocumentRect(), bleed, *_printer_marks) : bleed;
 }
 
 /**
