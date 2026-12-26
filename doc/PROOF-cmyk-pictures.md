@@ -308,6 +308,13 @@ grey ink levels and the warning about omitted calibration.
 `pdf-mask16-smoke.py --only calibrated-luminosity` with `--pdftocairo`
 checks both uses and samples 192 points across four masks.
 
+A retained picture in a spot ink also uses its display PNG inside
+a luminosity mask. The mask controls visibility without adding a
+named plate. The same picture in visible artwork keeps its ink,
+tint and 16-bit samples. `pdf-spot16-mask-smoke.py --only luminosity`
+with `--pdftocairo` compares the rendered lightness and checks the
+PDF colour spaces. Add `--gs` to check the spot plate itself.
+
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A
 half-opaque image behind a 50% mask prints at 25% coverage. The stored

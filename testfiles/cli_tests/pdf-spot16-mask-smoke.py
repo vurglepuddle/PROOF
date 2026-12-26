@@ -15,7 +15,7 @@ import zlib
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject as A, BooleanObject as B, DecodedStreamObject,
+from pypdf.generic import (ArrayObject as A, BooleanObject as B, ContentStream, DecodedStreamObject,
                            DictionaryObject as D, FloatObject as F, NameObject as N, NumberObject as I)
 
 SPOT = runpy.run_path(str(Path(__file__).with_name('pdf-spot16-smoke.py')))
@@ -150,11 +150,15 @@ def check_pdf(path):
             assert image.get_data() == struct.pack(f'>{W}H', *words), (path, name, image.get_data().hex())
 
 
-def check_plates(path, gs, env, directory):
+def draw_plates(path, gs, env, directory):
     directory.mkdir()
     subprocess.run([gs, '-q', '-dSAFER', '-dNOPAUSE', '-dBATCH', '-dNumRenderingThreads=1',
                     '-sDEVICE=tiffsep', '-r144', '-sOutputFile=plate.tif', path.resolve()],
                    cwd=directory, env=env, check=True, timeout=40, stdin=subprocess.DEVNULL)
+
+
+def check_plates(path, gs, env, directory):
+    draw_plates(path, gs, env, directory)
     size = (24 * W, 24 * len(ROWS))
     for name in ('Cyan', 'Magenta', 'Yellow', 'Black'):
         with Image.open(directory / f'plate({name}).tif') as process:
@@ -174,6 +178,97 @@ def check_plates(path, gs, env, directory):
                 tolerance = 1 if ink and coverage else 0
                 assert max(abs(v - expected) for v in amounts) <= tolerance, (path, name, col, expected, amounts)
     print('PASS masked spot and four blank process plates', path.name, flush=True)
+
+
+def mask_pictures(path):
+    """Follow the painted mask groups, including those inside forms."""
+    reader = PdfReader(path)
+    page, = reader.pages
+
+    def painted(contents, resources, masked=False):
+        for args, op in ContentStream(contents, reader).operations:
+            if op == b'gs':
+                state = resources['/ExtGState'][args[0]]
+                if '/SMask' in state and state['/SMask'] != '/None':
+                    mask = state['/SMask']
+                    assert mask['/S'] == '/Luminosity'
+                    group = mask['/G']
+                    yield from painted(group, group['/Resources'], True)
+            if op == b'Do':
+                obj = resources['/XObject'][args[0]]
+                if obj['/Subtype'] == '/Form':
+                    yield from painted(obj, obj['/Resources'], masked)
+                elif masked:
+                    yield obj
+
+    return list(painted(page['/Contents'], page['/Resources']))
+
+
+def check_luminosity(out, export, cairo, gs, env):
+    # Paint white through the two pictures over black. In the second file
+    # also place the exact same spot pictures as ordinary art below them.
+    nodes = ET.parse(out / 'working.svg').findall('.//' + SVG + 'image')
+    ET.register_namespace('', SVG[1:-1])
+    ET.register_namespace('proof', PROOF[1:-1])
+    ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
+    width, height = 16 * W, 16 * len(ROWS)
+    root = ET.Element(SVG + 'svg', width=str(width), height=str(height))
+    defs = ET.SubElement(root, SVG + 'defs')
+    ET.SubElement(root, SVG + 'rect', fill='black', width=str(width), height=str(height))
+    for i, node in enumerate(nodes):
+        box = dict(x='0', y=str(16 * i), width=str(width), height='16')
+        mask = ET.SubElement(defs, SVG + 'mask', id=f'm{i}', maskUnits='userSpaceOnUse', **box)
+        node.attrib.pop('transform', None)
+        node.attrib.update(box)
+        mask.append(node)
+        ET.SubElement(root, SVG + 'rect', fill='white', mask=f'url(#m{i})', **box)
+    ET.ElementTree(root).write(out / 'masks.svg', encoding='utf-8')
+    root.set('height', str(2 * height))
+    for i, node in enumerate(nodes):
+        ET.SubElement(root, SVG + 'image', dict(node.attrib, id=f'visible{i}', y=str(height + 16 * i)))
+    ET.ElementTree(root).write(out / 'both.svg', encoding='utf-8')
+    export('masks.svg', 'canvas.png', f'--export-width={2 * width}')
+    export('masks.svg', 'masks.pdf')
+    export('both.svg', 'both.pdf')
+    check_pdf(out / 'both.pdf')  # Only the two visible placements use the named ink and all 16 bits.
+
+    subprocess.run([cairo, '-scale-to-x', str(2 * width), '-scale-to-y', str(2 * height), '-png', '-singlefile',
+                    out / 'masks.pdf', out / 'page'], env=env, check=True, timeout=30, stdin=subprocess.DEVNULL)
+    levels = []
+    for file in ('canvas.png', 'page.png'):
+        with Image.open(out / file) as picture:
+            assert picture.size == (2 * width, 2 * height)
+            light = picture.convert('L')
+            # Sample only centres. Fully transparent ink hides the white,
+            # paper reveals it, and the half tint admits more than full ink.
+            values = [[light.getpixel((32 * x + 16, 32 * y + 16)) for x in range(W)] for y in range(len(ROWS))]
+            assert all(row[0] <= 2 and row[1] >= 250 for row in values), (file, values)
+            assert 20 < values[0][-1] < values[1][-1] - 15 < 230, (file, values)
+            levels.append(values)
+    # PDF and SVG use different RGB weights for luminosity, especially
+    # for saturated red. Compare the actual lightness and the plates.
+    delta = max(abs(a - b) for left, right in zip(*levels) for a, b in zip(left, right))
+    print('Mask lightness maximum difference', delta, flush=True)
+    for stem in ('masks', 'both'):
+        pdf = out / (stem + '.pdf')
+        pictures = mask_pictures(pdf)
+        spaces = [obj['/ColorSpace'] for obj in pictures]
+        assert len(spaces) == len(ROWS) and all(space in ('/DeviceRGB', '/DeviceGray') for space in spaces), (stem, spaces)
+        if gs:
+            directory = out / (stem + '-plates')
+            draw_plates(pdf, gs.resolve(), env, directory)
+            plate = directory / f'plate({INK}).tif'
+            if stem == 'masks':
+                assert not plate.exists(), plate
+            else:
+                with Image.open(plate) as ink:
+                    assert ink.size == (24 * W, 48 * len(ROWS))
+                    assert ink.crop((0, 0, ink.width, ink.height // 2)).getextrema() == (255, 255)
+                    for i, (tint, _) in enumerate(ROWS.values()):
+                        sample = ink.getpixel((ink.width - 12, ink.height // 2 + 24 * i + 12))
+                        assert abs(255 - sample - 255 * tint) <= 1, (i, sample)
+    assert delta <= 18, levels
+    print('PASS spot luminosity and coverage with the named plate confined to visible artwork', flush=True)
 
 
 def check_records(path, dll):
@@ -279,10 +374,13 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--gs', type=Path, help='also check the masked spot and process plates with Ghostscript')
-    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'limits'))
+    parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only luminosity')
+    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'limits', 'luminosity'))
     parser.add_argument('--interpolation-controls', nargs='?', const='all', action='append',
                         choices=('all', *INTERPOLATION), help='run all or a named native interpolation control, repeatable')
     args = parser.parse_args()
+    if args.only == 'luminosity' and not args.pdftocairo:
+        parser.error('--only luminosity requires --pdftocairo')
     if args.interpolation_controls and args.only not in (None, 'native'):
         parser.error('--interpolation-controls requires the native stage')
     out = args.output.resolve()
@@ -312,6 +410,9 @@ def main():
     export('source.pdf', 'working.svg')
     ids = check_svg(out / 'working.svg')
     print('PASS straight spot and alpha TIFF words, bound PNG coverage and visible tints', flush=True)
+    if args.only == 'luminosity':
+        check_luminosity(out, export, args.pdftocairo.resolve(), args.gs, env)
+        return
     if args.only in (None, 'print', 'roundtrip'):
         assert WARNING not in export('working.svg', 'print.pdf')
         check_pdf(out / 'print.pdf')

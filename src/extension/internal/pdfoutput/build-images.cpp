@@ -150,16 +150,17 @@ void DrawContext::paint_raster(SPImage const *image)
     // shows with (proof:samples, a TIFF); they go to print, while the picture is still theirs.
     auto const kept = RetainedSamples::read(*image->getRepr(),
         decoded ? std::string_view(decoded, decoded_len) : std::string_view{}, img_width, img_height);
-    // A picture in a spot ink prints on its plate. An opacity mask reads how it shows instead.
+    // An SVG luminosity mask needs the brightness and alpha of the display
+    // PNG. Its contents must not create a spot plate or lose calibration.
+    // An image in a nested Form can be inside a mask even when _soft_mask
+    // is false for that Form.
+    bool const in_mask = _soft_mask || image->isInMask();
+    bool const calibrated = kept.state == RetainedSamples::State::Valid &&
+                            kept.pixels->model == RasterPixels::Model::Gray &&
+                            RetainedSamples::calibrated_gray(*image->getRepr());
     std::optional<CapyPDF_TransparencyGroupId> inked;
-    // In an SVG luminosity mask, a calibrated grey uses the bound display
-    // PNG and its alpha, just like the canvas. Keep raw levels for print.
-    bool const calibrated_mask = kept.state == RetainedSamples::State::Valid &&
-                                 kept.pixels->model == RasterPixels::Model::Gray &&
-                                 RetainedSamples::calibrated_gray(*image->getRepr()) &&
-                                 (_soft_mask || image->isInMask());
-    if (kept.state == RetainedSamples::State::Valid && (kept.ink || calibrated_mask)) {
-        if (kept.ink && !_soft_mask) {
+    if (kept.state == RetainedSamples::State::Valid && (kept.ink || (calibrated && in_mask))) {
+        if (!in_mask) {
             auto const smooth = get_interpolation(image->style->image_rendering.computed);
             inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
                                                                              : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
