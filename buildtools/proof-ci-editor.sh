@@ -34,6 +34,7 @@ pkg-config --print-errors --exists 'gtk4 >= 4.14' 'gtkmm-4.0 >= 4.13.3' \
 prefix=$(cygpath -am "$MINGW_PREFIX")
 if [[ $scope == pictures ]]; then
     test -f "$prefix/bin/zstd.exe" || { echo "Missing zstd for picture records." >&2; exit 1; }
+    test -f "$prefix/bin/liblcms2-2.dll" || { echo "Missing LittleCMS for picture profiles." >&2; exit 1; }
 elif [[ $scope == preflight ]]; then
     test -f "$prefix/bin/pdftocairo.exe" || { echo "Missing pdftocairo for page checks." >&2; exit 1; }
 fi
@@ -286,6 +287,7 @@ case "$scope" in
         # The widget case constructs Object Attributes without desktop input.
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_spot-ink \
             SpotInkTest.AssignPictureInkKeepsSamplesAndUndoesOnce \
+            SpotInkTest.OpaqueGray16TakesAPictureInkWithoutLosingLevels \
             SpotInkTest.AssignPictureInkRejectsInvalidInputBeforeEditing \
             SpotInkTest.InspectorOnlyNamesThePicturesOwnInk \
             SpotInkTest.InspectorUsesValidatedPictureUntilSamplesChange \
@@ -324,5 +326,10 @@ case "$scope" in
         run_pdf_check cmyk16 13 --interpolation-controls
         run_pdf_check colour-key 2
         run_pdf_check cmyk-mask 3
+        run_pdf_check mask16 5
+        run_pdf_check rgb16-tiff 3
+        run_pdf_check png-depth 2
+        run_pdf_check device16-fallback 1
+        run_pdf_check spot16 5
         ;;
 esac

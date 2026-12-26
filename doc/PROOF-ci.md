@@ -8,9 +8,9 @@ them. Only committed code in the public PROOF repository is tested.
 | --- | --- |
 | `ci/proof-tiff` | Ubuntu compiles the production TIFF reader and writer. It checks grey and CMYK samples with and without transparency, and rejects short input. |
 | `ci/proof-configure` | Windows installs MSYS2 UCRT64, configures the project, generates the CapyPDF header and compiles one C++ test file. It stops before linking the editor. |
-| `ci/proof-inks` | Five gradient stop checks and seven picture and ink label checks, including a three-megapixel picture in Object Attributes. |
+| `ci/proof-inks` | Five gradient stop checks and eight picture and ink label checks, including opaque 16-bit grey and a three-megapixel picture in Object Attributes. |
 | `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, three shared clip checks, four marker checks, one nested viewport and four checks for colours when unlinking. |
-| `ci/proof-pictures` | Four unit checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. Four synthetic PDF groups check 16-bit grey and CMYK, nearest sampling, colour keys and matching CMYK soft masks. |
+| `ci/proof-pictures` | Four unit checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. Nine synthetic groups check 16-bit grey, CMYK and spot ink, nearest sampling, colour keys, matched and separate soft masks, RGB TIFFs, PNG depth and reduced samples. |
 | `ci/proof-plates` | Thirteen mixed RGB and spot gradient cases cover outlines, linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. Ghostscript also checks a clipped gradient before and after PDF and Illustrator reopening, a page of nested clips, Forms and masks, and trim marks on five plates. A [pinned PDF reader](https://pypi.org/project/pypdf/7.4.2/#files) checks profile bytes and colour values. |
 | `ci/proof-preflight` | Thirty-five source checks, nine PDF option and page selection checks, seven command-line groups including the ink inventory, and twelve checks of bleed, trim marks and page geometry. The window and physical input stay out of this job. |
 
