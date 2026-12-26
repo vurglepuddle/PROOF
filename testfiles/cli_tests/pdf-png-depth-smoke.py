@@ -105,11 +105,15 @@ def palette(width, depth, entries, transparency=b''):
     return data, (1 if mono else 3, 1 if mono else 8, b'', bytes(colour), bytes(alpha))
 
 
-def check_page(path, expected):
+def painted_images(path):
     images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     pdf = PdfReader(path)
     page = pdf.pages[0]
-    found = list(images(pdf, page['/Contents'], page['/Resources']))
+    return list(images(pdf, page['/Contents'], page['/Resources']))
+
+
+def check_page(path, expected):
+    found = painted_images(path)
     assert len(found) == len(expected), (path, len(found), len(expected))
     for obj, (name, width, (n, bits, profile, colour, alpha)) in zip(found, expected):
         space = obj['/ColorSpace']
@@ -130,10 +134,52 @@ def check_page(path, expected):
             assert '/SMask' not in obj, name
 
 
+def check_interpolation(out, export):
+    from PIL import Image
+
+    # The same linked file can be printed sharply in one place and smoothly
+    # in another. Exercise both the PNG decoder and the CMYK TIFF reader.
+    rows, expected = [], []
+    for i, (name, mode, pixels, space, hints) in enumerate((
+            ('cells.png', 'RGBA', bytes.fromhex('ff000000 00ff0055 0000ffaa ffffffff'), '/DeviceRGB',
+             (False, True, None, False)),
+            ('plates.tif', 'CMYK', bytes.fromhex('ff000000 00ff0000 0000ff00 000000ff'), '/DeviceCMYK',
+             (True, None, False, True)))):
+        path = out / name
+        picture = Image.frombytes(mode, (2, 2), pixels)
+        picture.save(path)
+        colour = picture.convert('RGB').tobytes() if mode == 'RGBA' else pixels
+        alpha = picture.getchannel('A').tobytes() if mode == 'RGBA' else None
+        for j, hint in enumerate(hints):
+            style = {False: 'optimizeSpeed', True: 'optimizeQuality', None: 'auto'}[hint]
+            rows.append(f'<image x="{j * 80}" y="{i * 80}" width="80" height="80" '
+                        f'style="image-rendering:{style}" href="{path.as_uri()}"/>')
+            expected.append((name, hint, space, colour, alpha))
+    source = out / 'placed.svg'
+    source.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160">'
+                      + ''.join(rows) + '</svg>', encoding='utf-8')
+    found = painted_images(export(source, 'print.pdf', 'pdf.capypdf'))
+    assert len(found) == len(expected), len(found)
+    ids = {}
+    for image, (name, hint, space, colour, alpha) in zip(found, expected):
+        assert image['/ColorSpace'] == space and image.get_data() == colour, name
+        assert ('/SMask' in image) == bool(alpha), name
+        if alpha:
+            assert image['/SMask'].get_data() == alpha, name
+        for plane in (image, image['/SMask']) if alpha else (image,):
+            actual = plane['/Interpolate'].value if '/Interpolate' in plane else None
+            assert actual is hint, (name, 'expected', hint, 'found', actual)
+        obj = image.indirect_reference.idnum
+        assert ids.setdefault((name, hint), obj) == obj, (name, hint, 'duplicate image')
+    assert len(set(ids.values())) == 6, ids
+    print('PASS eight linked PNG and TIFF placements with independent sampling and shared matching images', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only-interpolation', action='store_true', help='check repeated links in one PDF')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -144,6 +190,21 @@ def main():
         folder = out / key.lower()
         folder.mkdir()
         env[key] = str(folder)
+
+    def export(source, name, extension):
+        dest = out / name
+        command = [args.inkscape.resolve(), source, '--export-extension=org.inkscape.output.' + extension,
+                   '--export-filename=' + str(dest)]
+        p = subprocess.run(command, cwd=out, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        (out / (name + '.log')).write_bytes(p.stdout + p.stderr)
+        p.check_returncode()
+        assert b'Error [' not in p.stdout + p.stderr, p.stderr[-800:]
+        return dest
+
+    if args.only_interpolation:
+        check_interpolation(out, export)
+        return
+
     helpers = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
     library = dll / 'liblcms2-2.dll' if os.name == 'nt' else ctypes.util.find_library('lcms2')
     rgb, gray = helpers['profiles'](library)
@@ -190,14 +251,7 @@ def main():
     source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H * len(rows)}">'
                       + ''.join(rows) + '</svg>', encoding='utf-8')
     for name, extension in (('print.pdf', 'pdf.capypdf'), ('native.ai', 'ai.native')):
-        dest = out / name
-        command = [args.inkscape.resolve(), source, '--export-extension=org.inkscape.output.' + extension,
-                   '--export-filename=' + str(dest)]
-        p = subprocess.run(command, cwd=out, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
-        (out / (name + '.log')).write_bytes(p.stdout + p.stderr)
-        p.check_returncode()
-        assert b'Error [' not in p.stdout + p.stderr, p.stderr[-800:]
-        check_page(dest, expected)
+        check_page(export(source, name, extension), expected)
         print('PASS', name, len(rows), 'PNG placements with exact samples, coverage and profiles', flush=True)
 
 

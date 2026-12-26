@@ -590,11 +590,14 @@ CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::Image
 #endif
 }
 
-std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, capypdf::ImagePdfProperties &props)
+std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation)
 {
-    if (auto const it = _raster_cache.find(filename); it != _raster_cache.end()) {
+    auto const key = std::pair(filename, interpolation);
+    if (auto const it = _raster_cache.find(key); it != _raster_cache.end()) {
         return it->second;
     }
+    capypdf::ImagePdfProperties props;
+    props.set_interpolate(interpolation);
     {
         gchar *data = nullptr;
         gsize len = 0;
@@ -602,14 +605,14 @@ std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, 
             auto tiff = add_own_pixels(std::string_view(data, len), props);
             g_free(data);
             if (tiff) {
-                _raster_cache[filename] = *tiff;
+                _raster_cache[key] = *tiff;
                 return tiff;
             }
         }
     }
     auto image = _gen.load_image(filename.c_str());
     auto raster_id = add_picture(std::move(image), props);
-    _raster_cache[filename] = raster_id;
+    _raster_cache[key] = raster_id;
     return raster_id;
 }
 

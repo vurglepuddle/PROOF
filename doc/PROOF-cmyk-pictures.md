@@ -478,6 +478,12 @@ end of the transparency table are opaque. `pdf-png-depth-smoke.py`
 compares the colour and mask bytes with the input, including widths that
 end partway through a byte.
 
+Repeated links to the same picture can use different sampling. In PDF,
+nearest neighbour, smooth and automatic each need a distinct image.
+Matching placements still share one. `pdf-png-depth-smoke.py --only-interpolation`
+checks a linked PNG with transparency and a CMYK TIFF, including the
+samples under transparent pixels.
+
 ## Limits
 
 - A Photoshop file shows its merged image only: not its layers, so not a layer

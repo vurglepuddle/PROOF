@@ -226,7 +226,7 @@ public:
     std::optional<CapyPDF_PatternId> get_pattern(SPPaintServer const *paint, std::optional<double> opacity,
                                                  PaintFrame const &frame = {});
 
-    std::optional<CapyPDF_ImageId> get_image(std::string const &filename, capypdf::ImagePdfProperties &props);
+    std::optional<CapyPDF_ImageId> get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation);
     /// PROOF: the picture in `data` as a PDF image when CapyPDF's own reader would get it wrong
     /// (a Photoshop file; a TIFF of CMYK or with transparency); nothing otherwise. `samples`:
     /// a TIFF the .ai import kept for print (proof:samples), with no profile, read here whatever
@@ -336,7 +336,8 @@ private:
     std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
-    std::map<std::string, CapyPDF_ImageId> _raster_cache;
+    // Interpolation belongs to the PDF image XObject. Only matching placements can share it.
+    std::map<std::pair<std::string, CapyPDF_Image_Interpolation>, CapyPDF_ImageId> _raster_cache;
     void remember_picture(CapyPDF_ImageId image, std::string_view profile);
     std::map<std::string, std::string, std::less<>> _picture_profiles;
     std::map<int, std::string> _picture_warnings;

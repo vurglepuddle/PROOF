@@ -136,9 +136,7 @@ void DrawContext::paint_raster(SPImage const *image)
         return;
     }
 
-    auto props = capypdf::ImagePdfProperties();
-    props.set_interpolate(get_interpolation(image->style->image_rendering.computed));
-    // TODO: props.set_conversion_intent(...)
+    auto const interpolation = get_interpolation(image->style->image_rendering.computed);
 
     // If pixbuf is requested AFTER getURI it will sometimes return zero. This is a bug.
     if (!image->pixbuf) {
@@ -160,7 +158,7 @@ void DrawContext::paint_raster(SPImage const *image)
     auto free_decoded = scope_exit([&] { g_free(const_cast<char *>(decoded)); });
 
     if (export_test_failure("picture", get_id(image))) {
-        try { _doc.get_image("PROOF-test-unreadable-picture", props); }
+        try { _doc.get_image("PROOF-test-unreadable-picture", interpolation); }
         catch (std::exception const &) { _doc.report.error(get_id(image), _("Could not read picture.")); }
         return;
     }
@@ -186,7 +184,7 @@ void DrawContext::paint_raster(SPImage const *image)
                     decoded = bytes;
                     base64_type = Base64Data::RASTER;
                 } else {
-                    raster_id = _doc.get_image(uri.toNativeFilename(), props);
+                    raster_id = _doc.get_image(uri.toNativeFilename(), interpolation);
                 }
             }
         } catch (Inkscape::BadURIException const &e) {
@@ -199,6 +197,10 @@ void DrawContext::paint_raster(SPImage const *image)
     } else {
         decoded = (char *)g_base64_decode(base64, &decoded_len);
     }
+
+    auto props = capypdf::ImagePdfProperties();
+    props.set_interpolate(interpolation);
+    // TODO: props.set_conversion_intent(...)
 
     // PROOF: an Illustrator picture of CMYK or grey keeps its samples apart from the RGB it
     // shows with (proof:samples, a TIFF); they go to print, while the picture is still theirs.
@@ -220,9 +222,9 @@ void DrawContext::paint_raster(SPImage const *image)
                                          [image](auto const &child) { return &child != image && is<SPItem>(&child); });
         raster_id = _doc.add_picture(display_picture(image->pixbuf->getSurfaceRaw(), single), props);
     } else if (valid && kept.ink) {
-        auto const smooth = get_interpolation(image->style->image_rendering.computed);
-        inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
-                                                                         : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
+        inked = _doc.ink_picture(kept, interpolation == CAPY_INTERPOLATION_AUTO
+                                           ? std::nullopt
+                                           : std::optional(interpolation == CAPY_INTERPOLATION_SMOOTH),
                                  image->document);
         if (!inked) {
             _doc.report.add(get_id(image), Glib::ustring::compose(
