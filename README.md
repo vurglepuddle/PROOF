@@ -38,7 +38,12 @@ may offer fewer controls.
    bleed or set each side separately. Add trim and registration marks,
    a CMYK color bar or page information as needed. **Output** and
    **Summary** show whether the PDF will identify the intended press.
-   Save a preset for the next job.
+   Choose [Copy from File…](doc/PROOF-export-pdf.md#copy-settings-from-a-joboptions-file)
+   to review supported settings from a local `.joboptions` file. Save
+   a preset for the next job. For online copies, try
+   [lossless RGB compression](doc/PROOF-export-pdf.md#lossless-rgb-pictures)
+   or [Fast Web View](doc/PROOF-export-pdf.md#fast-web-view). Fast Web View
+   requires the optional Windows x64 helper.
 
 Print Preflight checks the source drawing. Inspect the finished PDF and
 its separations against the printer’s requirements before production.
