@@ -138,7 +138,8 @@ if [[ $scope == plates ]]; then
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
-           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries})
+           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
+           rgb-document-opacity-fill{,-inherited,-joint,-clip})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -349,6 +350,7 @@ case "$scope" in
         ;;
     inks)
         run_suite test_sp-gradient \
+            GradientRenderingTest.PaintOpacityScalesEachRadialAndLinearStopOnce \
             GradientRenderingTest.AssignStopInkIsolatesSharedPaintAndUndoesInOneStep \
             GradientRenderingTest.AssignStopInkMergesRadialHandlesAndSplitsSharedVector \
             GradientRenderingTest.AssignStopInkKeepsIdStyledStopsWhenForking \
