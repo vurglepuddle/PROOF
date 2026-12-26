@@ -255,13 +255,17 @@ follow the transforms before it. Each fill and stroke is a layer with its own op
 Two pens look different on screen at every zoom and are left alone: `vector-effect: non-scaling-stroke` and
 `-inkscape-stroke: hairline`. An enlarged low-resolution picture is smoothed on screen and shows its pixels in print.
 
-A marker that takes its colour from a line painted with a pattern shows no paint on screen and a pattern in the PDF. That is left as it is.
+A marker can take a patterned fill or stroke from its line. Each display of the marker
+uses its own tiles, including for text inside the marker. A second line using the same
+marker can still have its own solid colour. Use `--only marker-context-pattern
+marker-context-pattern-text` for the two comparisons.
 
 `pdf-paint-smoke.py` checks the screen against PDF and PostScript, and type against its
 own outlines. Use `--only context-text context-runs` for a clone with swapped fill and
 stroke and two differently coloured instances of nested text. The pages of
-Inkscape's own PDF test drawings (`testfiles/cli_tests/testcases/pdfoutput`) were compared with the screen as well. What still differs there is
-that marker, pictures enlarged a lot, and turned patterns in Poppler, which rounds their tiles; Ghostscript places them right.
+Inkscape's own PDF test drawings (`testfiles/cli_tests/testcases/pdfoutput`) were compared with the screen as well.
+Large picture enlargements can still differ. Poppler rounds the tiles of turned patterns.
+Ghostscript places them correctly.
 
 ## Found, open: type comes into Illustrator as outlines
 

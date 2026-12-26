@@ -18,17 +18,35 @@
 #include <array>
 #include <cairo.h>
 #include <2geom/rect.h>
+#include <sigc++/scoped_connection.h>
 #include "drawing-paintserver.h"
 #include "initlock.h"
 
 class SPPaintServer;
+class SPPattern;
 class SPStyle;
 class SPIPaint;
 
 namespace Inkscape {
 class DrawingContext;
+class DrawingItem;
 class DrawingPattern;
 class RenderContext;
+
+// Unlike the marker's own paints, its context paints belong to one
+// particular display of the marker. A tile needs its own display tree.
+struct MarkerPatterns
+{
+    struct View {
+        SPPattern *pattern = nullptr;
+        unsigned key = 0;
+        sigc::scoped_connection release;
+        ~View() { reset(); }
+        void reset();
+        void set(DrawingItem &item, SPPattern *server, bool stroke);
+    };
+    View fill, stroke;
+};
 
 struct CairoPatternFreer { void operator()(cairo_pattern_t *p) const { cairo_pattern_destroy(p); } };
 using CairoPatternUniqPtr = std::unique_ptr<cairo_pattern_t, CairoPatternFreer>;

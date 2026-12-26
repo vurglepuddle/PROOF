@@ -16,6 +16,7 @@
 #include "display/drawing-group.h"
 #include "display/drawing-item.h"
 #include "display/drawing-pattern.h"
+#include "display/drawing-shape.h"
 #include "display/drawing-surface.h"
 #include "display/drawing-text.h"
 #include "display/drawing.h"
@@ -30,11 +31,46 @@
 #include "style.h"
 
 #include "object/sp-item.h"
+#include "object/sp-pattern.h"
 #include "object/sp-use.h"
 
 static constexpr auto CACHE_SCORE_THRESHOLD = 50000.0; ///< Do not consider objects for caching below this score.
 
 namespace Inkscape {
+
+static std::unique_ptr<MarkerPatterns> *marker_patterns(DrawingItem *item)
+{
+    if (auto shape = cast<DrawingShape>(item)) return &shape->marker_patterns;
+    if (auto text = cast<DrawingText>(item)) return &text->marker_patterns;
+    return nullptr;
+}
+
+void MarkerPatterns::View::reset()
+{
+    if (!pattern) return;
+    release.disconnect();
+    SPPaintServer *previous = pattern;
+    pattern = nullptr;
+    previous->hide(key);
+}
+
+void MarkerPatterns::View::set(DrawingItem &item, SPPattern *server, bool stroke)
+{
+    SPPaintServer *paint = server;
+    if (server == pattern) {
+        if (paint) paint->setBBox(key, item.itemBounds());
+        return;
+    }
+    reset();
+    if (!server) return;
+
+    key = SPItem::display_key_new(1);
+    auto view = paint->show(item.drawing(), key, item.itemBounds());
+    if (stroke) item.setStrokePattern(view);
+    else item.setFillPattern(view);
+    pattern = server;
+    release = server->connectRelease([this](auto) { reset(); });
+}
 
 struct CacheData
 {
@@ -170,6 +206,10 @@ void DrawingItem::prependChild(DrawingItem *item)
 // Clear this node's ordinary children, deleting them and their descendants without otherwise changing them in any way.
 void DrawingItem::clearChildren()
 {
+    // Text runs are destroyed as a group, without individual unlink calls.
+    for (auto &child : _children) {
+        if (auto patterns = marker_patterns(&child)) patterns->reset();
+    }
     defer([=, this] {
         if (_children.empty()) return;
         _markForRendering();
@@ -341,6 +381,27 @@ void DrawingItem::setStyle(SPStyle const *style, SPStyle const *context_style)
 void DrawingItem::setChildrenStyle(SPStyle const *context_style)
 {
     _context_style = context_style;
+    // SPItem::invoke_show and text layout only attach explicit patterns.
+    // Here the line has supplied the actual marker paint. Give each marker
+    // its own tile coordinates, resolution and opacity, just like a direct
+    // pattern, leaving solid colours and gradients to NRStyleData.
+    if (auto patterns = marker_patterns(this); patterns && _style && _style != context_style) {
+        auto tile = [context_style](SPIPaint const &paint) -> SPPattern * {
+            if (!context_style || !paint.isContext() || paint.isPaintserver()) return nullptr;
+            auto const &from = paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                              ? static_cast<SPIPaint const &>(context_style->fill) : context_style->stroke;
+            return from.href ? cast<SPPattern>(from.href->getObject()) : nullptr;
+        };
+        auto fill = tile(_style->fill);
+        auto stroke = tile(_style->stroke);
+        if (fill || stroke) {
+            if (!*patterns) *patterns = std::make_unique<MarkerPatterns>();
+            (*patterns)->fill.set(*this, fill, false);
+            (*patterns)->stroke.set(*this, stroke, true);
+        } else {
+            patterns->reset();
+        }
+    }
     for (auto &i : _children) {
         i.setChildrenStyle(context_style);
     }
@@ -407,6 +468,7 @@ void DrawingItem::setMask(DrawingItem *item)
 
 void DrawingItem::setFillPattern(DrawingPattern *pattern)
 {
+    if (auto patterns = marker_patterns(this); patterns && *patterns) (*patterns)->fill.reset();
     if (pattern) {
         assert(pattern->_child_type == ChildType::ORPHAN);
         pattern->_parent = this;
@@ -423,6 +485,7 @@ void DrawingItem::setFillPattern(DrawingPattern *pattern)
 
 void DrawingItem::setStrokePattern(DrawingPattern *pattern)
 {
+    if (auto patterns = marker_patterns(this); patterns && *patterns) (*patterns)->stroke.reset();
     if (pattern) {
         assert(pattern->_child_type == ChildType::ORPHAN);
         pattern->_parent = this;
@@ -1400,6 +1463,11 @@ void propagate_antialias(SPShapeRendering shape_rendering, DrawingItem &item)
 // Remove this node from its parent, then delete it.
 void DrawingItem::unlink()
 {
+    // Unregister pattern views before deferring deletion of their parent.
+    if (auto patterns = marker_patterns(this)) patterns->reset();
+    for (auto &child : _children) {
+        if (auto text = cast<DrawingText>(&child)) text->marker_patterns.reset();
+    }
     defer([=, this] {
         // This only happens for the top-level deleted item.
         if (_parent) {

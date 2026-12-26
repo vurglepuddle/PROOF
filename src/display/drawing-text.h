@@ -78,6 +78,8 @@ public:
                       Geom::Affine const &trans, float width, float ascent, float descent);
     void setStyle(SPStyle const *style, SPStyle const *context_style = nullptr) override;
     void setChildrenStyle(SPStyle const *context_style) override;
+
+    std::unique_ptr<MarkerPatterns> marker_patterns;
     /// The lines under and over the letters (Text::Layout::decoration()), in this item's coordinates.
     void setDecoration(Geom::PathVector under, Geom::PathVector over);
 

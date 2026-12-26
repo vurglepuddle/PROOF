@@ -32,6 +32,8 @@ public:
     void setStyle(SPStyle const *style, SPStyle const *context_style = nullptr) override;
     void setChildrenStyle(SPStyle const *context_style) override;
 
+    std::unique_ptr<MarkerPatterns> marker_patterns;
+
 protected:
     ~DrawingShape() override = default;
 

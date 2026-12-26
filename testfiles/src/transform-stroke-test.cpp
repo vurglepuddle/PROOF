@@ -2283,4 +2283,57 @@ TEST_F(TransformStrokeTest, LargeGroupPointerMove)
     EXPECT_EQ(watch.count, 0u);
 }
 
+TEST_F(TransformStrokeTest, MarkerPatternFollowsEachOwner)
+{
+    // A shared marker has a pattern and a solid colour simultaneously.
+    // Compare with separate, explicitly painted marker definitions.
+    auto scene = [&](std::string const &a, std::string const &b, bool shared) {
+        auto marker = [](std::string id, std::string const &ink) {
+            return "<marker id='" + id + "' overflow='visible' markerUnits='userSpaceOnUse'>"
+                   "<g fill='" + ink + "' stroke='none'><rect x='-15' y='-15' width='30' height='30'"
+                   " fill-opacity='.6'/></g></marker>";
+        };
+        return load(
+            "<defs><pattern id='tiles' patternUnits='userSpaceOnUse' width='10' height='10'>"
+            "<rect width='5' height='10' fill='#08f' stroke='none'/></pattern>"
+            "<pattern id='paint' xlink:href='#tiles'/>" +
+            marker("tip", shared ? "context-stroke" : a) + (shared ? "" : marker("other", b)) +
+            "<path id='line' d='M30 110H140' marker-end='url(#" + (shared ? "tip" : "other") + ")'/></defs>"
+            "<path id='item' d='M30 40H140' stroke='" + a + "' marker-end='url(#tip)'/>"
+            "<use id='clone' xlink:href='#line' stroke='" + b + "'/>");
+    };
+    std::string const tiles = "url(#paint)", solid = "#d42";
+    auto doc = scene(tiles, solid, true);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    Display display(*doc);
+    auto check = [&](std::string const &a, std::string const &b) {
+        auto expected = scene(a, b, false);
+        ASSERT_TRUE(expected);
+        expected->ensureUpToDate();
+        doc->ensureUpToDate();
+        check_pixels(Display(*expected).pixels(), display.pixels());
+    };
+    check(tiles, solid);
+    auto item = doc->getObjectById("item");
+    auto clone = doc->getObjectById("clone");
+    ASSERT_TRUE(item && clone);
+    item->setAttribute("stroke", solid.c_str());
+    clone->setAttribute("stroke", tiles.c_str());
+    check(solid, tiles);
+    item->setAttribute("stroke", tiles.c_str());
+    check(tiles, tiles);
+
+    // Tear down a second view while the first survives. Releasing the
+    // pattern must also detach its marker views during a drawing snapshot.
+    check_pixels(Display(*doc).pixels(), display.pixels());
+    auto server = doc->getObjectById("paint");
+    ASSERT_TRUE(server);
+    display.drawing.snapshot();
+    server->deleteObject();
+    doc->ensureUpToDate();
+    display.drawing.unsnapshot();
+    check("none", "none");
+}
+
 } // namespace

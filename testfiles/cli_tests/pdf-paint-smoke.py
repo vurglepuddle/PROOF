@@ -180,6 +180,20 @@ CASES.update({
     "clone-half-fill": '<defs><rect id="cf" width="60" height="40"/></defs><use xlink:href="#cf" x="20" y="20" fill="#c30" fill-opacity=".5" stroke="#06c" stroke-width="8" stroke-opacity=".5"/>',
     "marker-on-half-path": L.format(f="#fc0", w=8, m='fill-opacity=".4" stroke-opacity=".4" marker-mid="url(#arrow)" marker-end="url(#arrow)"'),
     "marker-context": L.format(f="#fc0", w=4, m='marker-mid="url(#mk-context)" marker-end="url(#mk-context)"'),
+    "marker-context-pattern": (
+        '<defs><marker id="mk-tile" overflow="visible" markerUnits="userSpaceOnUse">'
+        '<rect x="-12" y="-12" width="24" height="24" fill="context-stroke" stroke="context-fill" stroke-width="4"/>'
+        '</marker></defs>'
+        '<g fill="none" stroke-width="4" marker-start="url(#mk-tile)" marker-end="url(#mk-tile)">'
+        '<path d="M20 20H80" stroke="url(#p-user)"/><path d="M20 50H80" fill="url(#p-user)"/>'
+        '<path d="M20 80H80" stroke="#085"/></g>'
+    ),
+    "marker-context-pattern-text": (
+        '<defs><marker id="mk-tile-text" overflow="visible" markerUnits="userSpaceOnUse">'
+        '<text x="-15" y="14" font-family="Arial" font-size="40" font-weight="bold" fill="context-stroke">H</text>'
+        '</marker></defs><path d="M20 40H80" stroke="url(#p-user)" stroke-width="4"'
+        ' marker-start="url(#mk-tile-text)" marker-end="url(#mk-tile-text)"/>'
+    ),
     "group-pen": '<g stroke="#06c" stroke-width="9" stroke-dasharray="14 5" stroke-linejoin="round" fill="none"><path d="M15 20L50 45L85 20" opacity=".6"/><path d="M15 50L50 75L85 50" opacity=".6" stroke-dasharray="none"/></g>',
     "blur-text": '<text x="8" y="60" font-family="Arial" font-size="40" fill="#06c" filter="url(#shade)">Ab<tspan fill="#c30">g</tspan></text>',
     "dash-none": '<g fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="6 6"><path d="M10 20H90"/><path d="M10 50H90" stroke-dasharray="none"/><g stroke-dasharray="none"><path d="M10 80H90"/></g></g>',
@@ -333,6 +347,17 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         screen, *shots = pool.map(picture, ("screen", *kinds))
     wrong = []
+    # Sample inside both tiles and away from the line, so losing the
+    # markers in all outputs cannot make their comparison pass.
+    if "marker-context-pattern" in names:
+        k = names.index("marker-context-pattern")
+        for kind, shot in zip(("screen", *kinds), (screen, *shots)):
+            for x in (20, 80):
+                for dx, y, expected in ((-5, 15, (0, 102, 204)), (5, 25, (204, 51, 0)),
+                                        (5, 38, (204, 51, 0)), (5, 85, (0, 136, 85))):
+                    pixel = shot[(k // COLS * 100 + y) * Z, (k % COLS * 100 + x + dx) * Z]
+                    if np.abs(pixel - expected).max() > 12:
+                        wrong.append(f"{kind} marker at {x + dx}, {y}: {pixel} expected {expected}")
     for kind, shot in zip(kinds, shots):
         assert shot.shape == screen.shape, (kind, shot.shape)
         off = np.abs(screen - shot).max(axis=2) > 24
