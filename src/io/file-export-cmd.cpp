@@ -440,6 +440,7 @@ static void select_export_page(SPDocument &copy, int number, [[maybe_unused]] In
     if (std::string_view(extension.get_id()) == "org.inkscape.output.pdf.capypdf" &&
         !extension.get_param_optiongroup_is("textToPath", "LaTeX")) {
         copy.ensureUpToDate();
+        Inkscape::UI::Dialog::ExportPlanning::normalize_page_origin(copy);
         auto page = copy.getPageManager().getPage(number - 1);
         if (page && Bleed::bounds(*page, Bleed::read(extension)) != page->getDocumentRect()) {
             // Pruning an adjacent artboard also deletes objects in its trim.

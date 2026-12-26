@@ -67,6 +67,7 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
                   bool replace, std::function<bool(float)> const &progress = {});
 
 // Operates on the export copy. Pages must belong to that copy.
+void normalize_page_origin(SPDocument &copy);
 std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item);
 void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
                     std::vector<SPPage const *> const &pages, Extension::Output const *page_output = nullptr);

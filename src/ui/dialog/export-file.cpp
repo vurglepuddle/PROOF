@@ -344,20 +344,26 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
     copy_doc->vacuumDocument();
 }
 
+void normalize_page_origin(SPDocument &copy)
+{
+    // SVG views use root user coordinates. SPPage scales them into
+    // pixels, but item bounds and PDF artwork also apply the viewBox
+    // translation. Align their origins before pruning or printing pages.
+    // A bare SVG instead uses its viewBox to frame its one viewport.
+    if (!copy.getPageManager().hasPages()) return;
+    auto const box = copy.getViewBox();
+    if (box.left() || box.top()) {
+        copy.setViewBox(Geom::Rect::from_xywh(0, 0, box.width(), box.height()));
+        copy.ensureUpToDate();
+    }
+}
+
 std::vector<SPPage const *> export_pages(SPDocument &copy, Item const &item)
 {
     // A fresh copy has not resolved the viewBox transform yet. Fitting it
     // now would translate CSS pixels as if they were SVG user units.
     copy.ensureUpToDate();
-    // SVG views are in root user coordinates, while the overlap query
-    // works in viewport pixels. Give both the same origin on the copy.
-    if (!item.pages.empty()) {
-        auto box = copy.getViewBox();
-        if (box.left() || box.top()) {
-            copy.setViewBox(Geom::Rect::from_xywh(0, 0, box.width(), box.height()));
-            copy.ensureUpToDate();
-        }
-    }
+    if (!item.pages.empty()) normalize_page_origin(copy);
     std::vector<SPPage const *> pages;
     for (auto const &id : item.pages) {
         auto *p = cast<SPPage>(copy.getObjectById(id));

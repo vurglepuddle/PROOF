@@ -50,6 +50,20 @@ ADJACENT = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www
  <a href="https://example.invalid/edge"><rect fill="#d63621" x="76" y="24" width="18" height="16"/></a>
  <rect fill="#2255cc" x="104" y="16" width="24" height="32"/>
 </svg>"""
+# Same page and positions in points, but with a shifted origin and two
+# viewport pixels per SVG user unit. The link ends just before trim.
+SHIFTED = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+ width="96" height="64" viewBox="144 -80 48 32">
+ <defs>
+  <view id="omitted" viewBox="144 -80 48 32"/>
+  <view id="kept" viewBox="192 -80 48 32" inkscape:bleed="0 0 0 4"/>
+ </defs>
+ <a href="https://example.invalid/edge"><rect fill="#d63621" x="182" y="-68" width="9" height="8"/></a>
+ <rect fill="#2255cc" x="196" y="-72" width="12" height="16"/>
+</svg>"""
+SHIFTED_BARE = """<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="144 -80 48 32">
+ <rect fill="#2255cc" x="148" y="-72" width="12" height="16"/>
+</svg>"""
 SIMPLE = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
  width="96" height="64" viewBox="0 0 96 64">
  <defs><view id="sheet" viewBox="0 0 96 64" inkscape:bleed="4 8 4 4"/></defs>
@@ -82,13 +96,14 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['selected'])
+    parser.add_argument('--only', choices=['selected', 'shifted'])
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
     env = dict(os.environ, LANG='C', LC_ALL='C', OMP_NUM_THREADS='1', INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
-    for name, text in (('bare', BARE), ('scaled', SCALED), ('simple', SIMPLE), ('adjacent', ADJACENT)):
+    for name, text in (('bare', BARE), ('scaled', SCALED), ('simple', SIMPLE), ('adjacent', ADJACENT),
+                       ('shifted', SHIFTED), ('shifted-bare', SHIFTED_BARE)):
         (root / (name + '.svg')).write_text(text, encoding='utf-8')
     originals = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
 
@@ -120,22 +135,35 @@ def main():
                                   (b'This PDF omits the page bleed.', False),
                                   (b'Missing hyperlink destination', False)):
             assert log.count(message) == expected, (label, message, log[-800:])
-        if not options or args.only == 'selected':
+        if not options or args.only:
             run(label + '-draw', args.pdftocairo.resolve(), '-png', '-r', '144', target, root / label)
         return PdfReader(target)
 
-    if args.only == 'selected':
-        for name, settings, left, x in (('saved-band', {}, 6, -3), ('custom-band', CUSTOM, 12, -9)):
-            page, = export(name, 'adjacent', settings, '--export-page=2').pages
+    if args.only:
+        source = 'shifted' if args.only == 'shifted' else 'adjacent'
+        cases = [('saved-band', {}, 6, -3, True), ('custom-band', CUSTOM, 12, -9, True)]
+        if args.only == 'shifted':
+            cases.extend([('saved-both', {}, 6, -3, False), ('custom-both', CUSTOM, 12, -9, False)])
+        for name, settings, left, x, single in cases:
+            options = ('--export-page=2',) if single else ()
+            pages = export(name, source, settings, *options).pages
+            assert len(pages) == (1 if single else 2), name
+            page = pages[-1]
             bottom = settings.get('bleedBottom', 0)
             boxes(name, page, (72 + left + settings.get('bleedRight', 0), 48 + bottom + settings.get('bleedTop', 0)),
                   (left, bottom, left + 72, bottom + 48))
-            with Image.open(root / (name + '-1.png')) as image:
+            with Image.open(root / f'{name}-{len(pages)}.png') as image:
                 samples(name, page, image.convert('RGB'), [(x, 24, RED), (12, 24, BLUE)])
             link, = [a.get_object() for a in page['/Annots']]
             assert link['/A']['/URI'] == 'https://example.invalid/edge', link
             assert BAR['near'](tuple(map(float, link['/Rect'])), (0, bottom + 18, left - 1.5, bottom + 30)), link
-            print('PASS', name, 'keeps art and link shared with an omitted page', flush=True)
+            print('PASS', name, source, 'keeps art and link in the second artboard bleed', flush=True)
+        if args.only == 'shifted':
+            page, = export('viewport', 'shifted-bare', CUSTOM).pages
+            boxes('viewport', page, (90, 60), (12, 9, 84, 57))
+            with Image.open(root / 'viewport-1.png') as image:
+                samples('viewport', page, image.convert('RGB'), [(12, 24, BLUE)])
+            print('PASS a document with no artboards keeps its shifted viewport', flush=True)
         return
 
     page, = export('bare', 'bare', CUSTOM).pages

@@ -46,6 +46,7 @@
 #include "preferences.h"
 #include "util/scope_exit.h"
 #include "rdf.h"
+#include "ui/dialog/export-file.h"
 #include "ui/dialog/export-pdf-dialog.h"
 
 namespace Inkscape::Extension::Internal {
@@ -254,6 +255,9 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
 
     bool const pdf_export = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
     bool const standalone = pdf_export && !latex;
+    // Output::save supplies a copy. A combined export can get here
+    // without going through the Export window's page selection.
+    if (standalone && !_area_export) UI::Dialog::ExportPlanning::normalize_page_origin(*doc);
 #ifdef PROOF_CAPYPDF_PDF17
     bool const compress_content = !standalone || mod->get_param_bool("compressContent", true);
     opt.set_content_compression(compress_content);
