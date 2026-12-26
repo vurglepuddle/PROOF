@@ -12,6 +12,11 @@
 
 #include "pdf-output.h"
 
+#ifdef HAVE_CONFIG_H
+#include "config.h" // HAVE_POPPLER_CAIRO
+#endif
+
+#include <cerrno>
 #include <glib/gstdio.h>
 #include <stdexcept>
 #include <string_view>
@@ -113,6 +118,56 @@ PdfOutput::AreaExport::~AreaExport()
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
+    // Thumbnails are for the standalone PDF only. The page of a native Illustrator file and the PDF
+    // that goes under LaTeX text never have them.
+    bool const thumbnails = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
+                            !mod->get_param_optiongroup_is("textToPath", "LaTeX") &&
+                            mod->get_param_bool("embedThumbnails", false);
+    if (!thumbnails) {
+        write_pdf(mod, doc, filename, false);
+        return;
+    }
+
+    auto refuse = [&](std::string const &reason) {
+        mod->export_report.error("(document)", reason);
+        throw Inkscape::Extension::Output::save_failed();
+    };
+    auto unsaved = [&] {
+        mod->export_report.written = false;
+        mod->export_report.error("(document)", _("The PDF was not saved. Any existing file was left unchanged."));
+    };
+    try {
+        // Written beside the file and put in its place only when whole, so a failure leaves any file
+        // that was there as it was. CapyPDF first writes to the same name with .pdf~ for its last
+        // extension, so this one ends in .pdf to make that name as unique.
+        std::string part = std::string(filename) + ".proof-XXXXXX.pdf";
+        int const fd = g_mkstemp(part.data());
+        if (fd < 0) refuse(_("The PDF could not be written beside its destination."));
+        std::string const draft = part + "~";
+        auto cleanup = scope_exit([&] {
+            g_unlink(part.c_str());
+            g_unlink(draft.c_str());
+        });
+        if (!g_close(fd, nullptr)) refuse(_("The PDF could not be written beside its destination."));
+        // Whatever this opens is closed again when it returns.
+        write_pdf(mod, doc, part.c_str(), true);
+        if (g_rename(part.c_str(), filename) != 0) {
+            int const why = errno;
+            refuse(std::string(_("The new PDF could not be put in place. The old file may be open or protected.")) +
+                   " (" + g_strerror(why) + ")");
+        }
+    } catch (std::exception const &ex) {
+        mod->export_report.error("(document)", ex.what());
+        unsaved();
+        throw;
+    } catch (...) {
+        unsaved();
+        throw;
+    }
+}
+
+void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails)
+{
     // Good for this save only, also when it fails.
     // Output::save has already converted stroked LaTeX runs on its copy.
     // A native Illustrator save has also started a report for the private
@@ -173,6 +228,7 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         pdf.set_hyperlinks(mod->get_param_bool("preserveHyperlinks", true));
         pdf.set_layers(mod->get_param_bool("preserveLayers", true));
     }
+    pdf.set_thumbnails(thumbnails);
     bool const standalone = pdf_export && !latex;
     if (standalone) {
         pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
@@ -275,9 +331,16 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         // PROOF: a PDF without the pages placed in it isn't kept: it would print without them.
         g_warning("Couldn't put the placed pages into the PDF: %s", ex.what());
         if (ex.file_written) g_unlink(filename);
+        if (thumbnails) pdf.report.error("(document)", ex.what());
+        throw Inkscape::Extension::Output::save_failed();
+    } catch (PdfBuilder::ThumbnailsFailed const &ex) {
+        // PROOF: the update may have been cut short. save() throws this file away.
+        pdf.report.error("(document)",
+                         Glib::ustring::compose(_("Page thumbnails could not be embedded (%1)."), ex.what()).raw());
         throw Inkscape::Extension::Output::save_failed();
     } catch (std::exception &ex) {
         g_warning("Couldn't save pdf file: %s", ex.what());
+        if (thumbnails) pdf.report.error("(document)", ex.what());
         // PROOF: say so. Only warning left the save looking done with no file written.
         throw Inkscape::Extension::Output::save_failed();
     }
@@ -321,6 +384,9 @@ void PdfOutput::init()
             "<param name='registrationMarks' gui-text='" N_("Registration marks") "' type='bool'>false</param>\n"
             "<param name='preserveHyperlinks' gui-text='" N_("Preserve hyperlinks") "' type='bool'>true</param>\n"
             "<param name='preserveLayers' gui-text='" N_("Preserve visible layers") "' type='bool'>true</param>\n"
+#if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+            "<param name='embedThumbnails' gui-text='" N_("Embed page thumbnails") "' type='bool'>false</param>\n"
+#endif
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"

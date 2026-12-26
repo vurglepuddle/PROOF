@@ -5,7 +5,12 @@
 
 #include "placed-pages.h"
 
+#ifdef HAVE_CONFIG_H
+#include "config.h" // HAVE_POPPLER_CAIRO
+#endif
+
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +33,13 @@
 #include <Page.h>
 #include <Stream.h>
 #include <XRef.h>
+
+#ifdef HAVE_POPPLER_CAIRO
+#include <cairo.h>
+#include <glib/poppler-document.h>
+#include <glib/poppler-page.h>
+#include <glib/poppler.h>
+#endif
 
 #include "extension/internal/pdfinput/poppler-transition-api.h"
 #include "pdf-update.h"
@@ -98,21 +110,24 @@ struct Source
     unsigned offset = 0; ///< Added to the number of every object copied from it.
 };
 
+/// The bytes compressed for /FlateDecode, or nothing when they can't be.
+std::string deflate_bytes(char const *bytes, std::size_t length)
+{
+    if (length > std::numeric_limits<uLong>::max()) return {};
+    uLongf size = compressBound(uLong(length));
+    std::string out(size, '\0');
+    if (compress2(reinterpret_cast<Bytef *>(out.data()), &size, reinterpret_cast<Bytef const *>(bytes),
+                  uLong(length), 6) != Z_OK) return {};
+    out.resize(size);
+    return out;
+}
+
 } // namespace
 
 std::string packed_samples(std::vector<std::uint8_t> const &samples, unsigned width, unsigned height, unsigned bits)
 {
     if (!width || !height || (bits != 8 && bits != 16) || samples.size() % (bits / 8) ||
         samples.size() / (bits / 8) != std::uint64_t(width) * height) return {};
-    auto deflate_bytes = [](char const *bytes, std::size_t length) -> std::string {
-        if (length > std::numeric_limits<uLong>::max()) return {};
-        uLongf size = compressBound(uLong(length));
-        std::string out(size, '\0');
-        if (compress2(reinterpret_cast<Bytef *>(out.data()), &size, reinterpret_cast<Bytef const *>(bytes),
-                      uLong(length), 6) != Z_OK) return {};
-        out.resize(size);
-        return out;
-    };
     // The exact 16-bit reader accepts plain Flate with no predictor.
     if (bits == 16) return deflate_bytes(reinterpret_cast<char const *>(samples.data()), samples.size());
     // Each row in the way that leaves the smallest differences: from its left neighbour, the row
@@ -388,6 +403,216 @@ bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pag
 {
     if (pages.empty() && pictures.empty()) return true;
     error = "this build can't put placed pages into a PDF";
+    return false;
+}
+#endif
+
+#if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+namespace {
+
+/// The longer side of a thumbnail in pixels, whatever the size of the page.
+constexpr int THUMBNAIL_PIXELS = 128;
+
+struct Thumbnail
+{
+    int width = 0, height = 0;
+    std::string pixels; ///< Eight bits each of red, green and blue, deflated.
+};
+
+struct Release
+{
+    void operator()(gpointer object) const { g_object_unref(object); }
+    void operator()(cairo_surface_t *surface) const { cairo_surface_destroy(surface); }
+    void operator()(cairo_t *cr) const { cairo_destroy(cr); }
+};
+
+/// The page's crop box on white. Annotations stay out, as they do for placed pages on screen.
+Thumbnail draw_thumbnail(PopplerPage *page, std::string &error)
+{
+    double w = 0, h = 0;
+    poppler_page_get_size(page, &w, &h);
+    if (!std::isfinite(w) || !std::isfinite(h) || w <= 0 || h <= 0) {
+        error = "it has no area";
+        return {};
+    }
+    double const scale = THUMBNAIL_PIXELS / std::max(w, h);
+    Thumbnail drawn;
+    drawn.width = std::max(1, int(std::lround(w * scale)));
+    drawn.height = std::max(1, int(std::lround(h * scale)));
+    std::unique_ptr<cairo_surface_t, Release> const surface(
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, drawn.width, drawn.height));
+    std::unique_ptr<cairo_t, Release> const cr(cairo_create(surface.get()));
+    if (cairo_status(cr.get()) == CAIRO_STATUS_SUCCESS) {
+        cairo_save(cr.get());
+        cairo_scale(cr.get(), drawn.width / w, drawn.height / h);
+        poppler_page_render_full(page, cr.get(), FALSE, POPPLER_RENDER_ANNOTS_NONE);
+        cairo_restore(cr.get());
+        // The paper goes under the finished page, as in Poppler's own tools.
+        cairo_set_operator(cr.get(), CAIRO_OPERATOR_DEST_OVER);
+        cairo_set_source_rgb(cr.get(), 1, 1, 1);
+        cairo_paint(cr.get());
+        cairo_surface_flush(surface.get());
+    }
+    auto const *data = cairo_image_surface_get_data(surface.get());
+    if (auto const status = cairo_status(cr.get()); status != CAIRO_STATUS_SUCCESS || !data) {
+        error = cairo_status_to_string(status);
+        return {};
+    }
+    auto const stride = std::size_t(cairo_image_surface_get_stride(surface.get()));
+    std::string rgb;
+    rgb.reserve(std::size_t(drawn.width) * drawn.height * 3);
+    for (int y = 0; y < drawn.height; ++y) {
+        auto const *row = reinterpret_cast<std::uint32_t const *>(data + y * stride);
+        for (int x = 0; x < drawn.width; ++x) {
+            for (int shift : {16, 8, 0}) rgb += char((row[x] >> shift) & 0xff);
+        }
+    }
+    drawn.pixels = deflate_bytes(rgb.data(), rgb.size());
+    // Flate reserves room for an incompressible page. Release that slack
+    // before collecting all the previews, especially for simple artwork.
+    drawn.pixels.shrink_to_fit();
+    if (drawn.pixels.empty()) error = "its picture can't be compressed";
+    return drawn;
+}
+
+/// Why thumbnails that add more than `limit` bytes are refused.
+std::string too_large(std::size_t limit)
+{
+    gchar *size = g_format_size_full(limit, G_FORMAT_SIZE_IEC_UNITS);
+    std::string text = std::string("together they need more than the limit of ") + size +
+                       ", so export fewer pages at a time or leave them out";
+    g_free(size);
+    return text;
+}
+
+/// All pages of the PDF, which is closed again when this returns. It stops at the page that makes the
+/// pictures larger than `limit`.
+std::vector<Thumbnail> draw_thumbnails(std::string const &path, std::size_t limit, std::string &error)
+{
+    gchar *absolute = g_canonicalize_filename(path.c_str(), nullptr);
+    gchar *uri = g_filename_to_uri(absolute, nullptr, nullptr);
+    g_free(absolute);
+    std::unique_ptr<PopplerDocument, Release> const pdf(
+        uri ? poppler_document_new_from_file(uri, nullptr, nullptr) : nullptr);
+    g_free(uri);
+    int const count = pdf ? poppler_document_get_n_pages(pdf.get()) : 0;
+    if (count < 1) {
+        error = "the PDF just written can't be read back";
+        return {};
+    }
+    std::vector<Thumbnail> drawn;
+    std::size_t total = 0;
+    for (int i = 0; i < count; ++i) {
+        std::unique_ptr<PopplerPage, Release> const page(poppler_document_get_page(pdf.get(), i));
+        std::string why;
+        if (page) {
+            drawn.push_back(draw_thumbnail(page.get(), why));
+        } else {
+            why = "it can't be read back";
+        }
+        if (!why.empty()) {
+            error = "page " + std::to_string(i + 1) + " can't be drawn, " + why;
+            return {};
+        }
+        auto const storage = drawn.back().pixels.capacity() + sizeof(Thumbnail);
+        if (storage > limit - total) {
+            error = too_large(limit);
+            return {};
+        }
+        total += storage;
+    }
+    return drawn;
+}
+
+/// A PDF name for `key`.
+std::string pdf_name(std::string_view key)
+{
+    std::string out = "/";
+    for (unsigned char c : key) {
+        if (c > 0x20 && c < 0x7f && std::string_view("#()<>[]{}/%").find(char(c)) == std::string_view::npos) {
+            out += char(c);
+        } else {
+            out += std::format("#{:02X}", unsigned(c));
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+bool embed_thumbnails(std::string const &path, std::string &error, std::size_t limit)
+{
+    error.clear();
+    auto drawn = draw_thumbnails(path, limit, error);
+    // Poppler's glib side drops these settings with its last document. The core needs them.
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    if (!error.empty()) return false;
+
+    auto pdf = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
+    if (!pdf || !pdf->isOk() || pdf->getNumPages() != int(drawn.size())) {
+        error = "the PDF just written can't be read back";
+        return false;
+    }
+    XRef *xref = pdf->getXRef();
+    PdfUpdate update(path, xref);
+    if (!update.ok()) {
+        error = update.error();
+        return false;
+    }
+    auto &text = update.text();
+    int next = xref->getNumObjects();
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        auto const unreadable = [&] {
+            error = "page " + std::to_string(i + 1) + " can't be read back";
+            return false;
+        };
+        auto *page = pdf->getPage(int(i) + 1);
+        if (!page) return unreadable();
+        Ref const at = page->getRef();
+        Object const object = xref->fetch(at);
+        if (!object.isDict()) return unreadable();
+        // Taken out, so that its pixels aren't kept twice for longer than this page.
+        auto const picture = std::move(drawn[i]);
+        Ref const thumb{next++, 0};
+        update.begin(thumb);
+        text << "<< /Type /XObject /Subtype /Image /Width " << std::to_string(picture.width) << " /Height "
+             << std::to_string(picture.height) << " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length "
+             << std::to_string(picture.pixels.size()) << " >>\nstream\n" << picture.pixels << "\nendstream";
+        update.end();
+        // The page keeps its number, which links go by, and every entry it has.
+        update.begin(at);
+        text << "<<";
+        Dict *dict = object.getDict();
+        for (int k = 0; k < dict->getLength(); ++k) {
+            std::string_view const key = dict->getKey(k);
+            if (key == "Thumb") continue;
+            text << " " << pdf_name(key) << " ";
+            Object value = dict->getValNF(k).copy();
+            PDFDoc::writeObject(&value, &text, xref, 0, nullptr, cryptRC4, 0, at, nullptr);
+        }
+        text << " /Thumb " << std::to_string(thumb.num) << " 0 R >>";
+        update.end();
+        if (text.text.size() > limit) {
+            error = too_large(limit);
+            return false;
+        }
+    }
+    update.finish(next);
+    if (text.text.size() > limit) {
+        error = too_large(limit);
+        return false;
+    }
+    pdf.reset();
+    if (!update.write()) {
+        error = "they couldn't be written into the file";
+        return false;
+    }
+    return true;
+}
+#else
+bool embed_thumbnails(std::string const &, std::string &error, std::size_t)
+{
+    error = "this build can't draw them";
     return false;
 }
 #endif

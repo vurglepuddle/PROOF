@@ -513,6 +513,16 @@ void Document::write()
     if (!splice_placed_pages(_filename, _placed, _ink_pictures, error, _pdf17)) {
         throw PlacedPagesFailed(error);
     }
+    if (!_thumbnails) return;
+    try {
+        if (export_test_failure("thumbnails", "(document)")) throw std::runtime_error("injected thumbnail failure");
+        // A test lowers the limit, since reaching the real one takes more than a thousand pages.
+        auto const limit = export_test_failure("thumbnail-limit", "(document)") ? std::size_t(256) : THUMBNAILS_LIMIT;
+        if (embed_thumbnails(_filename, error, limit)) return;
+    } catch (std::exception const &ex) {
+        error = ex.what();
+    }
+    throw ThumbnailsFailed(error);
 }
 
 void Document::remember_picture(CapyPDF_ImageId image, std::string_view profile)

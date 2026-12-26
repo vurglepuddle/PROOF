@@ -117,6 +117,12 @@ struct PlacedPagesFailed : std::runtime_error
     bool file_written;
 };
 
+/// PROOF: the page thumbnails asked for couldn't be added. The file is there but may not be whole.
+struct ThumbnailsFailed : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 /// The bundled C++ wrapper does not check add_separation's result. Keep the
 /// checked Registration operation here, with access to its protected C handle.
 class DocumentGenerator : public capypdf::Generator
@@ -169,13 +175,16 @@ public:
     void add_page(PageContext &page);
     void set_label(uint32_t page, std::string const &label);
     /// Writes the file; then the placed pages go into it (placed-pages.h). Throws
-    /// PlacedPagesFailed when they can't, the rest of the file written.
+    /// PlacedPagesFailed when they can't, the rest of the file written. The thumbnails go in
+    /// last, and it throws ThumbnailsFailed when they can't.
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
     void set_hyperlinks(bool enabled) { _hyperlinks = enabled; }
     /// Whether named layers become layers of the PDF. What is in them is drawn the same without.
     void set_layers(bool enabled) { _layers = enabled; }
+    /// Whether each page gets a small picture of itself (/Thumb).
+    void set_thumbnails(bool enabled) { _thumbnails = enabled; }
     void set_printer_marks(bool trim, bool registration, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration};
@@ -347,6 +356,7 @@ private:
     bool _pdf17 = false;
     bool _page_bleed = true;
     bool _layers = true; ///< Only standalone PDF exports can leave them out.
+    bool _thumbnails = false;
     std::optional<TrimMarks::Settings> _printer_marks;
 };
 

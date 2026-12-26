@@ -43,6 +43,10 @@ public:
     };
 
 private:
+    /// Writes the PDF straight to `filename`. With thumbnails, that should be a file to throw away
+    /// when this fails.
+    void write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails);
+
     bool _area_export = false;
 };
 

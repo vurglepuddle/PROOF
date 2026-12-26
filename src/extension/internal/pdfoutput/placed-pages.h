@@ -19,6 +19,7 @@
 #ifndef SEEN_EXTENSION_INTERNAL_PDFOUTPUT_PLACED_PAGES_H
 #define SEEN_EXTENSION_INTERNAL_PDFOUTPUT_PLACED_PAGES_H
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -55,6 +56,18 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 /// file is left as it was written and `error` says why.
 bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
                          std::vector<InkPicture> const &pictures, std::string &error, bool pdf17 = false);
+
+/// The most that thumbnails may add to a PDF, 64 MiB for the pictures, the pages' new versions and the
+/// cross-references together. A picture is 48 KiB at most before it is compressed, so even about 1300
+/// pages of nothing but noise fit, and ordinary pages take far less.
+inline constexpr std::size_t THUMBNAILS_LIMIT = std::size_t(64) << 20;
+
+/// Gives each page of the PDF at `path` a small opaque picture of itself (/Thumb), in one more
+/// update of `limit` bytes at most. It is drawn from the finished file, so this goes last. Everything
+/// is made before the file is touched, and too much is refused by then. When this fails `error` says
+/// why, and the file may end in part of the update if writing it is what failed, so it should not be
+/// kept.
+bool embed_thumbnails(std::string const &path, std::string &error, std::size_t limit = THUMBNAILS_LIMIT);
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder
 
