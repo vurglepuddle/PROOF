@@ -23,6 +23,15 @@
 
 namespace Inkscape::Extension::Internal::AiNative {
 
+bool valid_text_frame_matrix(std::span<double const> matrix)
+{
+    if (matrix.size() != 6) return false;
+    auto const det = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+    return std::isfinite(det) && std::abs(det) >= 1e-9 && std::all_of(matrix.begin(), matrix.end(), [](double x) {
+        return std::isfinite(x) && std::abs(x) <= MAX_TEXT_FRAME_COORDINATE;
+    });
+}
+
 bool horizontal_baseline(Geom::Path const &path)
 {
     if (path.closed() || path.size() != 1 || path.initialPoint().y() != path.finalPoint().y()) return false;
@@ -809,7 +818,8 @@ void laid_lines(Value const &v, Geom::Point const &at, unsigned depth, std::vect
 /// handles and an end).
 Geom::PathVector frame_outline(Value const &points, bool keep_parameters = false)
 {
-    if (points.kind != Value::Array || points.list.empty() || points.list.size() % 8 || points.list.size() > 8 * 8192) {
+    if (points.kind != Value::Array || points.list.empty() || points.list.size() % 8 ||
+        points.list.size() > 8 * MAX_TEXT_FRAME_SEGMENTS) {
         throw Bad("invalid text frame outline");
     }
     Geom::PathVector out;
@@ -824,7 +834,9 @@ Geom::PathVector frame_outline(Value const &points, bool keep_parameters = false
         Geom::Point p[4];
         for (int k = 0; k < 4; ++k) {
             p[k] = {points.list[i + 2 * k].num(), points.list[i + 2 * k + 1].num()};
-            if (std::abs(p[k].x()) > 1e9 || std::abs(p[k].y()) > 1e9) throw Bad("invalid text frame outline");
+            if (std::abs(p[k].x()) > MAX_TEXT_FRAME_COORDINATE || std::abs(p[k].y()) > MAX_TEXT_FRAME_COORDINATE) {
+                throw Bad("invalid text frame outline");
+            }
         }
         if (!path || Geom::distance(path->finalPoint(), p[0]) > 1e-6) {
             finish();
@@ -866,9 +878,7 @@ PointText story(Value const &s, Value const &frames, Value const &defaults,
         throw Bad(area ? "area type has options that aren't supported yet" : "area/path text isn't supported yet");
     }
     auto matrix = carries.dict.count("2") ? carries.get("2").nums(6) : std::vector<double>{1, 0, 0, 1, 0, 0};
-    auto const det = matrix[0] * matrix[3] - matrix[1] * matrix[2];
-    if (!std::isfinite(det) || std::abs(det) < 1e-9 ||
-        std::any_of(matrix.begin(), matrix.end(), [](double x) { return std::abs(x) > 1e9; })) throw Bad("invalid text frame matrix");
+    if (!valid_text_frame_matrix(matrix)) throw Bad("invalid text frame matrix");
     std::vector<Value const *> anchors;
     if (s.get("1").dict.count("2")) find_nodes(s.get("1").get("2"), "F", anchors);
     PointText out;

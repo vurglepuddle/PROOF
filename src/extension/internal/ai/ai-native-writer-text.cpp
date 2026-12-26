@@ -9,6 +9,7 @@
 #include "ai-native-writer-text.h"
 #include "ai-native-fonts.h"
 #include "ai-native-import.h"
+#include "ai-native-lexer.h"
 #include "ai-native-text.h"
 #include "ai-native-writer-ink.h"
 
@@ -613,7 +614,6 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     auto parameter = [&](double value) {
         return out.scaled ? std::format("{:.9f}", value) : real(value);
     };
-    auto axis = [&](unsigned i) { return parameter(matrix[i]); };
     std::optional<Geom::Path> outline;
     if (path && stretched && (skewed || !horizontal_source || !horizontal_baseline(*path))) {
         why.insert("type on a path stretched or skewed (only a straight horizontal baseline can take character scale)");
@@ -830,6 +830,30 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         out.empty = true;
         return out;
     }
+    // Count the cubics the reader will see, including any closing side added to an area.
+    if ((outline && outline->size() > MAX_TEXT_FRAME_SEGMENTS) || (path && path->size() > MAX_TEXT_FRAME_SEGMENTS)) {
+        why.insert(std::format("text frame with more than {} segments", MAX_TEXT_FRAME_SEGMENTS));
+        return finish();
+    }
+    // The matrix on disk includes the canvas offset. Check the rounded axes and
+    // translation together, even when the original transform was invertible.
+    std::array<double, 6> written_matrix{};
+    std::string placement = "[";
+    for (unsigned i = 0; i < written_matrix.size(); ++i) {
+        auto const token = i < 4 ? parameter(matrix[i]) : real(matrix[i]);
+        auto const value = parse_number(token);
+        if (!value) {
+            why.insert("type with an invalid native frame matrix");
+            return finish();
+        }
+        written_matrix[i] = *value;
+        placement += " " + token;
+    }
+    if (!valid_text_frame_matrix(written_matrix)) {
+        why.insert("type with an invalid native frame matrix");
+        return finish();
+    }
+    placement += " ]";
     // Path type's brackets, as lengths along its path: an import's, which say what Illustrator
     // showed of it, or for Inkscape's type where its start offset puts it by its alignment, the
     // path's whole length when it fits. Round a closed path the type runs on past the path's
@@ -1330,15 +1354,29 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     flush();
 
     auto const frame_index = _frames.size();
+    // The bounds apply to all four points, including handles outside the visible
+    // curve. Measure path brackets on these same rounded coordinates below.
+    std::string points;
+    auto coordinate = [&](double value) {
+        auto const token = real(value);
+        auto const written = parse_number(token);
+        if (!written || std::abs(*written) > MAX_TEXT_FRAME_COORDINATE) {
+            why.insert("text frame with a coordinate outside the native range");
+            return 0.0;
+        }
+        points += " " + token;
+        return *written;
+    };
     if (area) {
         // The outline, each segment four points (a start, two handles and an end) in the
         // story's own space; Illustrator's kind for area type (1) and its gutters.
-        std::string points;
         for (auto const &c : *outline) {
             auto const *cubic = dynamic_cast<Geom::CubicBezier const *>(&c);
             for (auto const &q : {c.initialPoint(), cubic ? (*cubic)[1] : c.initialPoint(), cubic ? (*cubic)[2] : c.finalPoint(),
                                   c.finalPoint()}) {
-                points += " " + real(q.x() * horizontal) + " " + real(q.y() * s);
+                coordinate(q.x() * horizontal);
+                coordinate(q.y() * s);
+                if (!why.empty()) return finish();
             }
         }
         // Where its first baseline goes: by the rule an import's frame had (Illustrator's
@@ -1357,9 +1395,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         } else if (flowed && !rows.empty()) {
             first_baseline = std::format(" /10 << /0 0 /1 {} >>", real(std::max(0.0, (rows.front().y - origin.y()) * s)));
         }
-        _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 1 /2 [ {} {} {} {} {} {} ] /7 18.0 /8 18.0{} >> >>", points,
-                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
-                                      real(matrix[5]), first_baseline));
+        _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 1 /2 {} /7 18.0 /8 18.0{} >> >>",
+                                      points, placement, first_baseline));
         out.frame = *outline;
     } else if (path) {
         // The path the same way; Illustrator's kind for path type (2), and its brackets.
@@ -1386,16 +1423,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // Even distinct times can round to less than the reader's
         // minimum distance. Measure the actual serialized cubics and
         // times, including the reader's rule for a closed frame.
-        std::string points;
-        auto coordinate = [&](double value) {
-            auto const token = real(value);
-            points += " " + token;
-            return g_ascii_strtod(token.c_str(), nullptr);
-        };
         for (auto &c : segments) {
             std::array<Geom::Point, 4> p;
             for (unsigned k = 0; k < 4; ++k) {
                 p[k] = {coordinate(c[k].x() * horizontal), coordinate(c[k].y() * s)};
+                if (!why.empty()) return finish();
             }
             c = Geom::CubicBezier(p[0], p[1], p[2], p[3]);
         }
@@ -1408,14 +1440,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             why.insert("type on a path with brackets that can't be written");
             return finish();
         }
-        _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 2 /2 [ {} {} {} {} {} {} ] /6 [ {} {} ]{} >> >>", points,
-                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
-                                      real(matrix[5]), start_time, end_time, options));
+        _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 2 /2 {} /6 [ {} {} ]{} >> >>",
+                                      points, placement, start_time, end_time, options));
         out.frame = *path;
     } else {
-        _frames.push_back(std::format("<< /0 {} /2 << /2 [ {} {} {} {} {} {} ] >> >>", pair(first.x() * horizontal, first.y() * s),
-                                      axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
-                                      real(matrix[5])));
+        _frames.push_back(std::format("<< /0 {} /2 << /2 {} >> >>", pair(first.x() * horizontal, first.y() * s), placement));
     }
     out.story = _stories.size();
     _stories.push_back(std::format(

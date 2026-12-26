@@ -15,6 +15,8 @@
 #define SEEN_EXTENSION_INTERNAL_AI_NATIVE_TEXT_H
 
 #include <array>
+#include <cstddef>
+#include <span>
 
 #include "ai-native-reader.h"
 #include "type-settings.h"
@@ -113,6 +115,11 @@ struct TextLine
     /// Paragraph features 1, 2, 3, in text layout units: first-line, start and end indents.
     std::array<double, 3> indents{};
 };
+
+/// Bounds on the actual numbers in a native frame, after scaling and rounding.
+inline constexpr std::size_t MAX_TEXT_FRAME_SEGMENTS = 8192;
+inline constexpr double MAX_TEXT_FRAME_COORDINATE = 1e9;
+bool valid_text_frame_matrix(std::span<double const> matrix);
 
 /// Ordinary path type retains its full geometry and active text interval.
 struct PathText

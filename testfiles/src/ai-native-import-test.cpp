@@ -10070,6 +10070,97 @@ TEST_F(AiNativeImportTest, StretchedPathWriterRejectsFoldedOrBentControls)
     EXPECT_FALSE(unscaled.records.empty());
 }
 
+TEST_F(AiNativeImportTest, TextFrameSegmentLimitIncludesClosingSide)
+{
+    for (bool area : {true, false}) {
+        for (unsigned count : {8192u, 8193u}) {
+            SCOPED_TRACE(::testing::Message() << "area=" << area << " segments=" << count);
+            // The open outline of the area gets a closing side in the writer.
+            // The path stays open, with all the letters on its first segment.
+            std::string d = area ? "M10 10" : "M10 80 H90";
+            for (unsigned i = area ? 3 : 1; i < count; ++i) d += i % 2 ? "l.01 1" : "l.01 -1";
+            if (area) d += "V90 H10";
+            auto doc = svg_document(area
+                ? "<text font-family='Arial' font-size='12' proof:text-frame='" + d + "' x='16' y='30'>HO</text>"
+                : "<defs><path id='p' d='" + d + "'/></defs><text font-family='Arial' font-size='12'>"
+                  "<textPath href='#p'>HO</textPath></text>");
+            ASSERT_TRUE(doc);
+            doc->ensureUpToDate();
+            auto const out = AN::write_records(doc.get());
+            if (count > 8192) {
+                EXPECT_TRUE(out.records.empty());
+                EXPECT_EQ(out.refused, std::vector<std::string>{"text frame with more than 8192 segments"});
+                continue;
+            }
+            ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+            auto const read = AN::read_text_document(out.records, {});
+            ASSERT_EQ(read->stories.size(), 1u) << read->error;
+            ASSERT_TRUE(read->stories[0]) << read->errors[0];
+            auto const &story = *read->stories[0];
+            ASSERT_EQ(story.area, area);
+            ASSERT_EQ(story.path.has_value(), !area);
+            auto const &outline = area ? story.frame : story.path->outline;
+            ASSERT_EQ(outline.size(), 1u);
+            EXPECT_EQ(outline.front().size(), count);
+            EXPECT_EQ(outline.front().closed(), area);
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, TextFrameLimitsApplyToWrittenCoordinates)
+{
+    // A cubic handle can be outside the allowed range while the visible curve
+    // fits. A path's length can also fit even though its last coordinate doesn't.
+    auto check = [](bool area, std::string const &coordinate, bool fits) {
+        SCOPED_TRACE(::testing::Message() << "area=" << area << " coordinate=" << coordinate);
+        std::string const body = area
+            ? "<text font-family='Arial' font-size='12' transform='scale(2)' x='16' y='30' "
+              "proof:text-frame='M10 10 C" + coordinate + " 20 60 10 100 10 V70 H10 Z'>HO</text>"
+            : "<defs><path id='p' d='M10 80 H" + coordinate + "'/></defs>"
+              "<text font-family='Arial' font-size='12' transform='scale(2)'><textPath href='#p'>HO</textPath></text>";
+        auto doc = svg_document(body, "width='256pt' height='160pt' viewBox='0 0 256 160'");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const out = AN::write_records(doc.get());
+        if (!fits) {
+            EXPECT_TRUE(out.records.empty());
+            EXPECT_EQ(out.refused, std::vector<std::string>{"text frame with a coordinate outside the native range"});
+            return;
+        }
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const read = AN::read_text_document(out.records, {});
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        ASSERT_TRUE(read->stories[0]) << read->errors[0];
+        auto const &story = *read->stories[0];
+        if (area) {
+            ASSERT_TRUE(story.area);
+            auto const *c = dynamic_cast<Geom::CubicBezier const *>(&story.frame.front()[0]);
+            ASSERT_TRUE(c);
+            EXPECT_DOUBLE_EQ((*c)[1].x(), -1e9);
+        } else {
+            ASSERT_TRUE(story.path);
+            EXPECT_DOUBLE_EQ(story.path->outline.front().finalPoint().x(), 1e9);
+        }
+    };
+    check(true, "-500000000", true);
+    check(true, "-500000001", false);
+    check(false, "500000000", true);
+    check(false, "500000001", false);
+}
+
+TEST_F(AiNativeImportTest, TextFrameMatrixIncludesCanvasOffset)
+{
+    // This SVG translation alone fits. The native matrix also carries the ruler origin.
+    auto doc = svg_document("<text font-family='Arial' font-size='12' x='16' y='30' proof:text-frame='M10 10 H100 V70 H10 Z' "
+                            "transform='translate(999999000 0)'>HO</text>",
+                            "width='256pt' height='160pt' viewBox='0 0 256 160'");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const out = AN::write_records(doc.get());
+    EXPECT_TRUE(out.records.empty());
+    EXPECT_EQ(out.refused, std::vector<std::string>{"type with an invalid native frame matrix"});
+}
+
 TEST_F(AiNativeImportTest, OpenPathEndRoundingDoesNotWrap)
 {
     auto const font = available_text_font();
