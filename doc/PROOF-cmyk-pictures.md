@@ -337,8 +337,11 @@ profile. Straight alpha stays in a separate 16-bit mask. A transparency
 key must match every bit of the pixel to make it transparent.
 Gray PNGs at 1, 2 or 4 bits expand across the full range from black to
 white. The same mask rule applies to those grays and to 8-bit gray or RGB.
-`pdf-png-depth-smoke.py` compares the colour and mask bytes with the input
-and checks 8-bit images and a tagged palette alongside them.
+An untagged black and white palette prints at one bit per pixel, whichever
+entry comes first. A two-colour palette keeps its colours. Entries past the
+end of the transparency table are opaque. `pdf-png-depth-smoke.py`
+compares the colour and mask bytes with the input, including widths that
+end partway through a byte.
 
 ## Limits
 

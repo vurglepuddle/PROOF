@@ -621,29 +621,82 @@ proof_capypdf_overlay(imagefileops.cpp
     }
     if(image_format == PNG_COLOR_TYPE_RGB_ALPHA) {]==])
 
-# A tagged PNG palette is RGB, even when it has only two entries. Do not reduce it to
-# untagged monochrome (or discard its transparency); expand its already unpacked indices.
+# Keep the two-entry and transparent three/four-entry untagged cases,
+# plus tagged RGB palettes. A two-entry palette need not be black and
+# white. A tRNS table holds alpha by index and can end before PLTE.
 proof_capypdf_overlay(imagefileops.cpp
-    [==[        if(palette_size == 2) {]==]
-    [==[        if(!image.icc_profile.empty()) {
-            image.md.cs = CAPY_IMAGE_CS_RGB;
-            image.md.pixel_depth = 8;
-            if(trns_rc == PNG_INFO_tRNS) image.md.alpha_depth = 8;
-            auto rows = png_get_rows(png_ptr, info_ptr);
-            for(uint32_t y = 0; y < image.md.h; ++y) {
-                for(uint32_t x = 0; x < image.md.w; ++x) {
-                    auto index = rows[y][x];
-                    if(index >= pspan.size()) RETERR(UnsupportedFormat);
-                    auto color = pspan[index];
-                    image.pixels.insert(image.pixels.end(),
-                        {std::byte(color.red), std::byte(color.green), std::byte(color.blue)});
-                    if(trns_rc == PNG_INFO_tRNS)
-                        image.alpha.push_back(std::byte(index < num_trans ? trans[index] : 255));
-                }
-            }
-            return RasterImage(std::move(image));
+    [==[        png_color *palette;
+        int palette_size;
+        png_get_PLTE(png_ptr, info_ptr, &palette, &palette_size);
+        std::span<png_color> pspan(palette, palette_size);
+        unsigned char *trans;
+        int num_trans;
+        png_color_16p trcolor;
+        auto trns_rc = png_get_tRNS(png_ptr, info_ptr, &trans, &num_trans, &trcolor);
+        const int32_t num_channels = png_get_channels(png_ptr, info_ptr);
+        if(num_channels != 1) {
+            RETERR(UnsupportedFormat);
         }
-        if(palette_size == 2) {]==])
+        if(palette_size == 2) {
+            // FIXME: validate that the two entries in the file are in fact black and white.
+
+            // Some programs write ICC profiles to monochrome images. They confuse
+            // PDF renderers quite a bit so delete.
+            image.icc_profile.clear();
+            // white
+            load_mono_png(png_ptr, info_ptr, pspan, image);
+        } else if((palette_size == 3 || palette_size == 4) && trns_rc == PNG_INFO_tRNS) {
+            std::span<unsigned char> aspan(trans, num_trans);
+            image.icc_profile.clear();
+            ERCV(try_load_mono_alpha_png(png_ptr, info_ptr, pspan, aspan, image));
+        } else {
+            RETERR(NonBWColormap);
+        }]==]
+    [==[        png_colorp palette = nullptr;
+        int size = 0;
+        if(png_get_PLTE(png_ptr, info_ptr, &palette, &size) != PNG_INFO_PLTE ||
+           !palette || size < 1 || size > 256) RETERR(UnsupportedFormat);
+        png_bytep trans = nullptr;
+        png_color_16p key = nullptr;
+        int count = 0;
+        const bool alpha = png_get_tRNS(png_ptr, info_ptr, &trans, &count, &key) == PNG_INFO_tRNS;
+        if(alpha && (!trans || count < 1 || count > size)) RETERR(UnsupportedFormat);
+        if(image.icc_profile.empty() && size != 2 && !(alpha && (size == 3 || size == 4)))
+            RETERR(NonBWColormap);
+        auto rows = png_get_rows(png_ptr, info_ptr);
+        if(!rows || !image.md.w || !image.md.h || image.md.w > (1u << 28) / image.md.h ||
+           png_get_channels(png_ptr, info_ptr) != 1 || png_get_rowbytes(png_ptr, info_ptr) != image.md.w)
+            RETERR(UnsupportedFormat);
+        const bool mono = image.icc_profile.empty() &&
+            std::all_of(palette, palette + size, [](png_color const &c) {
+                return is_white(c) || (c.red == 0 && c.green == 0 && c.blue == 0);
+            });
+        image.md.cs = mono ? CAPY_IMAGE_CS_GRAY : CAPY_IMAGE_CS_RGB;
+        image.md.pixel_depth = mono ? 1 : 8;
+        const size_t stride = mono ? (image.md.w + 7) / 8 : image.md.w * 3;
+        image.pixels.resize(stride * image.md.h);
+        if(alpha) {
+            image.md.alpha_depth = 8;
+            image.alpha.resize(size_t(image.md.w) * image.md.h);
+        }
+        for(size_t y = 0; y < image.md.h; ++y) {
+            if(!rows[y]) RETERR(UnsupportedFormat);
+            auto *dst = image.pixels.data() + y * stride;
+            for(size_t x = 0; x < image.md.w; ++x) {
+                const auto index = rows[y][x];
+                if(index >= size) RETERR(UnsupportedFormat);
+                const auto &c = palette[index];
+                if(mono) {
+                    // Most significant bit first, with fresh padding for every row.
+                    if(is_white(c)) dst[x / 8] |= std::byte(0x80 >> (x % 8));
+                } else {
+                    dst[3 * x] = std::byte(c.red);
+                    dst[3 * x + 1] = std::byte(c.green);
+                    dst[3 * x + 2] = std::byte(c.blue);
+                }
+                if(alpha) image.alpha[y * image.md.w + x] = std::byte(index < count ? trans[index] : 255);
+            }
+        }]==])
 
 # Preserve the compressed codestream. Only Adobe CMYK and YCCK are inverted.
 proof_capypdf_overlay(imagefileops.cpp

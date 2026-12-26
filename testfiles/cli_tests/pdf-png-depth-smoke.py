@@ -76,24 +76,55 @@ def png(code, depth, profile, keyed=False):
     return data, (n, max(8, depth), profile, bytes(colour), bytes(alpha))
 
 
+def palette(width, depth, entries, transparency=b''):
+    header = struct.pack('>IIBBBBB', width, H, depth, 3, 0, 0, 0)
+    data = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'PLTE', b''.join(entries))
+    if transparency:
+        data += chunk(b'tRNS', transparency)
+    mono = set(entries) == {bytes(3), b'\xff' * 3}
+    raw, colour, alpha = bytearray(), bytearray(), bytearray()
+    for y in range(H):
+        indices = [(x + x // 3 + y) % len(entries) for x in range(width)]
+        if width == 16 and depth == 1:
+            value = (0x8921, 0xfe00, 0x137b)[y]
+            indices = [(value >> (15 - k)) & 1 for k in range(width)]
+        bits = ''.join(f'{i:0{depth}b}' for i in indices)
+        raw.append(0)
+        raw.extend(int(bits.ljust((len(bits) + 7) // 8 * 8, '0'), 2).to_bytes((len(bits) + 7) // 8, 'big'))
+        if mono:
+            row = bytearray((width + 7) // 8)
+            for x, index in enumerate(indices):
+                if entries[index][0]:
+                    row[x // 8] |= 128 >> (x % 8)
+            colour.extend(row)
+        else:
+            colour.extend(b''.join(entries[i] for i in indices))
+        if transparency:
+            alpha.extend(transparency[i] if i < len(transparency) else 255 for i in indices)
+    data += chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+    return data, (1 if mono else 3, 1 if mono else 8, b'', bytes(colour), bytes(alpha))
+
+
 def check_page(path, expected):
     images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     pdf = PdfReader(path)
     page = pdf.pages[0]
     found = list(images(pdf, page['/Contents'], page['/Resources']))
     assert len(found) == len(expected), (path, len(found), len(expected))
-    for obj, (name, (n, bits, profile, colour, alpha)) in zip(found, expected):
+    for obj, (name, width, (n, bits, profile, colour, alpha)) in zip(found, expected):
         space = obj['/ColorSpace']
         if profile:
             assert space[0] == '/ICCBased' and space[1].get_object()['/N'] == n, name
             assert space[1].get_object().get_data() == profile, name
         else:
             assert space == ('/DeviceGray' if n == 1 else '/DeviceRGB'), name
-        assert (obj['/Width'], obj['/Height'], obj['/BitsPerComponent']) == (W, H, bits), name
+        assert (obj['/Width'], obj['/Height'], obj['/BitsPerComponent']) == (width, H, bits), name
+        if bits == 1:
+            assert not obj.get('/ImageMask') and '/Mask' not in obj and '/Decode' not in obj, name
         assert obj.get_data() == colour, name
         if alpha:
             mask = obj['/SMask']
-            assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == bits, name
+            assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == max(bits, 8), name
             assert mask.get_data() == alpha, name
         else:
             assert '/SMask' not in obj, name
@@ -118,17 +149,19 @@ def main():
     rgb, gray = helpers['profiles'](library)
     rows, expected = [], []
 
-    def add(code, depth, tagged=True, keyed=False):
-        profile = (gray if code in (0, 4) else rgb) if tagged else b''
-        data, wanted = png(code, depth, profile, keyed)
-        name = f'png-{code}-{depth}' + ('-icc' if tagged else '') + ('-key' if keyed else '')
+    def place(name, width, data, wanted):
         path = out / (name + '.png')
         path.write_bytes(data)
         uri = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
         for kind, href in (('link', path.as_uri()), ('embed', uri)):
             oid = name + '-' + kind
-            rows.append(f'<image id="{oid}" y="{H * len(rows)}" width="{W}" height="{H}" href="{href}"/>')
-            expected.append((oid, wanted))
+            rows.append(f'<image id="{oid}" y="{H * len(rows)}" width="{width}" height="{H}" href="{href}"/>')
+            expected.append((oid, width, wanted))
+
+    def add(code, depth, tagged=True, keyed=False):
+        profile = (gray if code in (0, 4) else rgb) if tagged else b''
+        name = f'png-{code}-{depth}' + ('-icc' if tagged else '') + ('-key' if keyed else '')
+        place(name, W, *png(code, depth, profile, keyed))
 
     for code in (0, 4, 2, 6):
         add(code, 16)
@@ -143,6 +176,16 @@ def main():
         add(0, depth, tagged=False)
     add(3, 1)
     add(3, 2)
+    bw = (bytes(3), b'\xff' * 3)
+    colors = (b'\x32\xb0\x18', b'\xfe\x05\x68', b'\x80\x80\x80', b'\x1e\x48\xfc')
+    for width in (1, 7, 8, 9, 13, 16):
+        place(f'mono-{width}', width, *palette(width, 1, bw))
+        place(f'negative-{width}', width, *palette(width, 1, bw[::-1]))
+    place('bw-partial', 9, *palette(9, 1, bw, b'\x40'))
+    place('color', 16, *palette(16, 1, colors[:2]))
+    place('color-partial', 13, *palette(13, 1, colors[:2], b'\x00'))
+    place('color-three', 13, *palette(13, 2, colors[:3], b'\x31'))
+    place('color-four', 13, *palette(13, 8, colors, b'\xff\x40\x80\0'))
     source = out / 'placed.svg'
     source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H * len(rows)}">'
                       + ''.join(rows) + '</svg>', encoding='utf-8')
