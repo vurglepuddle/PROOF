@@ -47,6 +47,8 @@
 #include <numeric>
 #include <unistd.h>
 #include <chrono>
+#include <charconv>
+#include <optional>
 #include <thread>
 
 #include <giomm/file.h>
@@ -99,10 +101,12 @@
 #include "helper/gettext.h"   // gettext init
 #include "inkgc/gc-core.h"          // Garbage Collecting init
 #include "io/file.h"                // File open (command line).
+#include "io/file-export-status.h"
 #include "io/fix-broken-links.h"    // Fix up references.
 #include "io/recent-files.h"
 #include "io/resource.h"            // TEMPLATE
 #include "object/sp-root.h"         // Inkscape version.
+#include "preflight/report.h"
 #include "ui/desktop/document-check.h"    // Check for data loss on closing document window.
 #include "ui/dialog/dialog-manager.h"     // Save state
 #include "ui/dialog/dialog-window.h"
@@ -123,6 +127,65 @@
 using Inkscape::IO::Resource::UIS;
 
 using EffectDict = std::map<Glib::ustring, Glib::ustring>;
+
+namespace {
+
+// One read-only command per process, with independent results for each input.
+struct PrintCheck {
+    Inkscape::Preflight::Policy policy;
+    bool strict = false;
+};
+std::optional<PrintCheck> print_check;
+
+bool parse_preflight(Glib::VariantDict const &options)
+{
+    print_check.reset();
+    if (!options.contains("preflight")) {
+        for (auto arg : {"preflight-ppi", "preflight-scale", "preflight-type", "preflight-line", "preflight-strict"}) {
+            if (!options.contains(arg)) continue;
+            std::cerr << "--" << arg << " requires --preflight=print\n";
+            return false;
+        }
+        return true;
+    }
+    Glib::ustring destination;
+    if (!options.lookup_value("preflight", destination) || destination != "print") {
+        std::cerr << "Expected --preflight=print\n";
+        return false;
+    }
+    // Do not allow an action to edit a drawing, merge with a running editor,
+    // or mix an export or query into the stream of JSON lines.
+    for (auto arg : {"with-gui", "batch-process", "app-id-tag", "active-window", "shell", "actions", "actions-file",
+                     "vacuum-defs", "select", "query-id", "query-x", "query-y", "query-width", "query-height",
+                     "query-all", "query-pages", "export-filename", "export-type", "export-overwrite",
+                     "export-use-hints", "action-list", "list-input-types"}) {
+        if (!options.contains(arg)) continue;
+        std::cerr << "--preflight cannot be combined with --" << arg << '\n';
+        return false;
+    }
+    PrintCheck command;
+    auto number = [&](char const *key, double &value) {
+        if (!options.contains(key)) return true;
+        Glib::ustring option;
+        options.lookup_value(key, option);
+        auto const &s = option.raw();
+        auto const end = s.data() + s.size();
+        auto const result = std::from_chars(s.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    auto &policy = command.policy;
+    if (!number("preflight-scale", policy.output_scale) || !number("preflight-ppi", policy.minimum_ppi) ||
+        !number("preflight-type", policy.minimum_em_pt) || !number("preflight-line", policy.minimum_line_pt) ||
+        !policy.valid()) {
+        std::cerr << "Preflight limits and scale must be positive, finite numbers.\n";
+        return false;
+    }
+    command.strict = options.contains("preflight-strict");
+    print_check = command;
+    return true;
+}
+
+} // namespace
 
 // This is a bit confusing as there are two ways to handle command line arguments and files
 // depending on if the Gio::Application::Flags::HANDLES_OPEN and/or Gio::Application::Flags::HANDLES_COMMAND_LINE
@@ -926,6 +989,12 @@ InkscapeApplication::InkscapeApplication()
     _start_main_option_section(_("Query object/document geometry"));
     gapp->add_main_option_entry(T::OptionType::STRING,   "query-id",               'I', N_("ID(s) of object(s) to be queried"),              N_("OBJECT-ID[,OBJECT-ID]*"));
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-all",              'S', N_("Print bounding boxes of all objects"),                                     "");
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight",              '\0', N_("Check the document for print and write one JSON line per input"), "print");
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-scale",        '\0', N_("Final size as a multiple of the document size (default 1)"), N_("FACTOR"));
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-ppi",          '\0', N_("Minimum picture resolution at final size (default 150)"), "PPI");
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-type",         '\0', N_("Minimum type size at final size (default 6)"), "PT");
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-line",         '\0', N_("Minimum stroke width at final size (default 0.25)"), "PT");
+    gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-strict",       '\0', N_("Exit with an error if print preflight finds problems"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-x",                'X', N_("X coordinate of drawing or object (if specified by --query-id)"),          "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-y",                'Y', N_("Y coordinate of drawing or object (if specified by --query-id)"),          "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-width",            'W', N_("Width of drawing or object (if specified by --query-id)"),                 "");
@@ -1151,6 +1220,20 @@ void InkscapeApplication::process_document(SPDocument *document, std::string out
 
     document->ensureUpToDate(); // Or queries don't work!
 
+    if (print_check) {
+        try {
+            auto const report = Inkscape::Preflight::inspect(*document, print_check->policy);
+            std::cout << Inkscape::Preflight::json(report) << std::endl;
+            if (!std::cout || (print_check->strict && report.count(Inkscape::Preflight::Severity::Problem))) {
+                Inkscape::IO::export_exit_status = EXIT_FAILURE;
+            }
+        } catch (std::exception const &e) {
+            std::cerr << "Print preflight failed. " << e.what() << '\n';
+            Inkscape::IO::export_exit_status = EXIT_FAILURE;
+        }
+        return;
+    }
+
     // process_file
     activate_any_actions(_command_line_actions, _gio_application, _active_window, _active_document);
 
@@ -1255,6 +1338,10 @@ void InkscapeApplication::on_activate()
         std::string s(begin, end);
         document = document_open(s);
         output = "-";
+    } else if (print_check) {
+        std::cerr << "--preflight requires an input document or --pipe.\n";
+        Inkscape::IO::export_exit_status = EXIT_FAILURE;
+        return;
     } else if (_with_gui)  {
         if (gtk_app()->get_windows().empty() && Inkscape::UI::Dialog::StartScreen::get_start_mode() > 0) {
             _openStartScreen();
@@ -1270,6 +1357,7 @@ void InkscapeApplication::on_activate()
     }
 
     if (!document) {
+        if (print_check) Inkscape::IO::export_exit_status = EXIT_FAILURE;
         return;
     }
 
@@ -1335,6 +1423,7 @@ void InkscapeApplication::on_open(Gio::Application::type_vec_files const &files,
         // Open file
         auto [document, cancelled] = document_open(file);
         if (!document) {
+            if (print_check) Inkscape::IO::export_exit_status = EXIT_FAILURE;
             if (!cancelled) {
                 std::cerr << "InkscapeApplication::on_open: failed to create document!" << std::endl;
             }
@@ -1652,6 +1741,8 @@ InkscapeApplication::on_handle_local_options(const Glib::RefPtr<Glib::VariantDic
         return -1; // Keep going
     }
 
+    if (!parse_preflight(*options)) return EXIT_FAILURE;
+
     // ===================== APP ID ====================
     if (options->contains("app-id-tag")) {
         Glib::ustring id_tag;
@@ -1705,7 +1796,8 @@ InkscapeApplication::on_handle_local_options(const Glib::RefPtr<Glib::VariantDic
 
     // Use of most command line options turns off use of gui unless explicitly requested!
     // Listed in order that they appear in constructor.
-    if (options->contains("pipe")                  ||
+    if (print_check                                ||
+        options->contains("pipe")                  ||
 
         options->contains("export-filename")       ||
         options->contains("export-overwrite")      ||

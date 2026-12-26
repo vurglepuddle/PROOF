@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Exercise the read-only print inventory on small synthetic SVGs, one editor at a time."""
+import argparse
+import base64
+from collections import Counter
+import io
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+
+from PIL import Image
+
+
+def document(body):
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+      xmlns:proof="urn:x-proof:document:1" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+      xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+      width="200" height="100" viewBox="0 0 200 100" proof:color-mode="CMYK">
+      {body}
+    </svg>'''
+
+
+def picture():
+    data = io.BytesIO()
+    Image.new('RGB', (25, 25), (17, 88, 175)).save(data, 'PNG')
+    return 'data:image/png;base64,' + base64.b64encode(data.getvalue()).decode('ascii')
+
+
+def validate(report):
+    assert report['version'] == 1 and report['destination'] == 'print' and report['scope'] == 'document-source'
+    assert report['clean'] is False and report['truncated'] is False
+    counts = Counter(item['severity'] for item in report['findings'])
+    for label, key in [('problem', 'problems'), ('warning', 'warnings'), ('not-checked', 'not_checked')]:
+        assert report['counts'][key] == counts[label], report
+    for item in report['findings']:
+        assert item['severity'] in ('problem', 'warning', 'not-checked')
+        assert item['message'] and 0 <= item['page'] <= len(report['pages']), item
+        assert isinstance(item['object'], str) and isinstance(item['source'], str), item
+        if 'measurement' in item:
+            values = item['measurement']
+            assert all(math.isfinite(values[k]) for k in ('low', 'high', 'limit')), item
+            assert values['low'] <= values['high'], item
+
+
+def findings(report, rule):
+    return [item for item in report['findings'] if item['rule'] == rule]
+
+
+def resolution(report, expected):
+    results = findings(report, 'low-resolution')
+    assert len(results) == len(expected), results
+    assert {f['object'] for f in results} == set(expected), results
+    for item in results:
+        source, low, high = expected[item['object']]
+        assert item['source'] == source and item['page'] == 1 and item['severity'] == 'warning', item
+        measured = item['measurement']
+        assert measured['limit'] == 150 and math.isclose(measured['low'], low) and math.isclose(measured['high'], high), item
+
+
+def scale(run):
+    # 25 samples over 16 CSS pixels give exactly 150 ppi. Each instance has
+    # a distinct selectable ID, including the picture inside the symbol.
+    png = picture()
+    src = document(f'''
+        <defs>
+          <image id="tile" width="16" height="16" xlink:href="{png}"/>
+          <symbol id="badge" viewBox="0 0 16 16">
+            <image id="inside" width="16" height="16" xlink:href="{png}"/>
+          </symbol>
+        </defs>
+        <image id="direct" x="4" y="5" width="16" height="8" preserveAspectRatio="none" xlink:href="{png}"/>
+        <use id="small" xlink:href="#tile" transform="translate(26 5) scale(.5)"/>
+        <use id="large" xlink:href="#tile" transform="translate(44 5) scale(2)"/>
+        <use id="instance" xlink:href="#badge" x="90" y="5" width="64" height="64"/>
+    ''')
+    base, = run('actual', [src], '--preflight-ppi=150')
+    assert base['output_scale'] == 1 and base['advisory']['minimum_ppi'] == 150
+    assert base['counts']['pictures'] == 4, base
+    resolution(base, {'large': ('tile', 75, 75), 'instance': ('inside', 37.5, 37.5)})
+    twice, = run('twice', [src], '--preflight-scale=2', '--preflight-ppi=150')
+    assert twice['output_scale'] == 2
+    resolution(twice, {'direct': ('direct', 75, 150), 'large': ('tile', 37.5, 37.5),
+                       'instance': ('inside', 18.75, 18.75)})
+
+
+def paint(run):
+    src = document('''
+        <defs>
+          <linearGradient id="plate" inkscape:swatch="solid" proof:ink="Bleu été"
+                          proof:ink-alternate="#1158af" proof:ink-tint="1">
+            <stop offset="0" stop-color="#1158af"/>
+          </linearGradient>
+        </defs>
+        <rect id="été-цвет" x="10" y="10" width="20" height="20" fill="#1158af"/>
+        <rect id="process" x="40" y="10" width="20" height="20" fill="device-cmyk(1 .1 0 0)"/>
+        <rect id="ink" x="70" y="10" width="20" height="20" fill="url(#plate)"/>
+        <rect id="edge" x="100" y="10" width="20" height="20" fill="none" stroke="#1158af" stroke-width="2"/>
+    ''')
+    report, = run('colours', [src])
+    assert [item['object'] for item in findings(report, 'rgb-fill')] == ['été-цвет'], report
+    assert [item['object'] for item in findings(report, 'rgb-stroke')] == ['edge'], report
+    assert report['counts']['spot_paints'] == 1 and not findings(report, 'paint-unknown'), report
+
+
+def pages(run):
+    src = document('''
+        <defs>
+          <view id="front" viewBox="0 0 200 100"/>
+          <view id="back" viewBox="240 0 80 100" inkscape:bleed="3"/>
+        </defs>
+        <rect id="front-edge" x="-2" y="10" width="16" height="20" fill="#ff0000"/>
+        <rect id="back-edge" x="238" y="10" width="16" height="20" fill="#ff0000"/>
+        <rect id="outside" x="330" y="10" width="20" height="20" fill="#ff0000"/>
+        <g display="none"><rect id="hidden" x="-4" y="60" width="20" height="10" fill="#ff0000"/></g>
+        <rect id="invisible" x="24" y="10" width="18" height="12" visibility="hidden" fill="#ff0000"/>
+    ''')
+    report, = run('edges', [src])
+    assert [page['bleed'] for page in report['pages']] == [False, True], report
+    assert [(f['page'], f['object']) for f in findings(report, 'check-bleed')] == [(1, 'front-edge')], report
+    assert sorted((f['page'], f['object']) for f in findings(report, 'rgb-fill')) == [(1, 'front-edge'), (2, 'back-edge')], report
+    assert all(f['object'] not in ('outside', 'hidden', 'invisible') for f in report['findings']), report
+
+
+def links(run):
+    src = document(f'''<image id="lost" xlink:href="never-created.png" x="12" y="14" width="40" height="40"
+                              proof:link-preview="{picture()}"/>''')
+    good = document('<rect id="safe" x="8" y="8" width="50" height="30" fill="device-cmyk(0 0 0 1)"/>')
+    # More than one input in a process must still give one independent line per document.
+    normal = run('advisory', [src, good])
+    ok, missing = sorted(normal, key=lambda report: report['counts']['problems'])
+    assert ok['counts']['problems'] == 0 and ok['counts']['pictures'] == 0, ok
+    strict, after = run('strict', [src, good], '--preflight-strict', fails=True)
+    assert after == ok, after
+    for report in (missing, strict):
+        miss, = findings(report, 'missing-link')
+        assert miss['object'] == 'lost' and miss['severity'] == 'problem' and miss['page'] == 1, miss
+        assert not findings(report, 'low-resolution') and not findings(report, 'rgb-image'), report
+
+
+def invalid(run):
+    run('invalid-scale', [document('')], '--preflight-scale=2oops', fails=True, rejected=True)
+    for flag in ('--preflight-ppi=nan', '--preflight-type=0', '--preflight-line=-1',
+                 '--query-all', '--export-filename=unwanted.pdf'):
+        run('invalid-' + flag[2:].split('=')[0], [document('')], flag, fails=True, rejected=True)
+
+
+def limits(run):
+    src = document('''<path id="line" fill="none" stroke="#bc2" stroke-width="1" d="M10 10H60"/>
+        <text id="word" x="10" y="60" font-family="sans-serif" font-size="12">Print</text>''')
+    report, = run('limits', [src], '--preflight-line=1', '--preflight-type=10', '--preflight-strict')
+    assert report['advisory']['minimum_line_pt'] == 1 and report['advisory']['minimum_em_pt'] == 10
+    for rule, target, measurement in [('thin-stroke', 'line', .75), ('small-type', 'word', 9.)]:
+        finding, = findings(report, rule)
+        assert finding['object'] == target and finding['severity'] == 'warning', finding
+        assert math.isclose(finding['measurement']['high'], measurement, abs_tol=.01), finding
+
+
+GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'links': links, 'limits': limits, 'invalid': invalid}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
+        parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', nargs='+', choices=GROUPS, default=list(GROUPS))
+    args = parser.parse_args()
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    exe = args.inkscape.resolve()
+    env = dict(os.environ, LANG='C', LC_ALL='C', OMP_NUM_THREADS='1', INKSCAPE_DATADIR=str(args.data_dir.resolve()),
+               PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
+    for key in ('INKSCAPE_PROFILE_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
+        path = out / key.lower()
+        path.mkdir(exist_ok=True)
+        env[key] = str(path)
+
+    def run(name, documents, *options, fails=False, rejected=False):
+        work = out / name
+        work.mkdir()
+        files = []
+        for index, text in enumerate(documents):
+            src = work / f'input-{index}.svg'
+            src.write_text(text, encoding='utf-8')
+            files.append(src)
+        before = [(p.stat().st_mtime_ns, p.read_bytes()) for p in files]
+        command = [exe, '--preflight=print', *options, *files]
+        result = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        (out / (name + '.stdout')).write_bytes(result.stdout)
+        (out / (name + '.stderr')).write_bytes(result.stderr)
+        assert set(work.iterdir()) == set(files), list(work.iterdir())
+        assert [(p.stat().st_mtime_ns, p.read_bytes()) for p in files] == before, name
+        assert (result.returncode != 0) == fails, (name, result.returncode, result.stderr[-800:])
+        lines = result.stdout.decode('utf-8').splitlines()
+        assert len(lines) == (0 if rejected else len(files)), (name, lines, result.stderr[-800:])
+        reports = [json.loads(line) for line in lines]
+        for report in reports:
+            validate(report)
+        return reports
+
+    for group in args.only:
+        GROUPS[group](run)
+        print('PASS', group, flush=True)
+
+
+if __name__ == '__main__':
+    main()

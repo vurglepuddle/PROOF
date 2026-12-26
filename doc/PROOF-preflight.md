@@ -1,0 +1,100 @@
+# Print preflight
+
+Open **File > Print Preflight** to check the current drawing. The window
+lists problems first, then warnings and anything the inspection could
+not check. Pick a row and press Enter or use the button to find that
+object on the canvas. A placement of a clone selects the clone. The
+report also records the source inside it.
+
+The inspection is read-only. Editing the document, changing the scale
+or changing a limit clears the old results. Choose **Recheck** to take
+another reading. Recheck after replacing a linked file on disk, too.
+An external change may leave the drawing itself unchanged.
+
+## Set the final size first
+
+Use 100% when the document already has its print dimensions. For a
+drawing made at half the intended width and height, use 200%. That
+halves the effective picture resolution and doubles type and stroke
+sizes. The starting values below are advisory. Enter your printer's
+limits if you have them.
+
+| Setting | Starting value | What it checks |
+| --- | ---: | --- |
+| Output scale | 100% | Final physical size relative to the document |
+| Minimum resolution | 150 ppi | The least detailed direction after fitting, placement and scaling |
+| Minimum type | 6 pt | The smallest transformed em in the laid-out text |
+| Minimum line | 0.25 pt | Regular stroke width in the printed direction |
+
+A thin-stroke warning needs an upper bound on the minimum width below
+the chosen limit. A lower bound alone leaves the result uncertain. A
+tangent on a gap in a dash or under a clip cannot establish that a
+visible line is thin. Hairlines depend on the output device. Caps,
+joins, narrow filled shapes and registration have separate concerns.
+
+## Reading the report
+
+- **Problems** include missing pictures, stale or unreadable retained
+  samples, broken clones, confirmed missing fonts, missing glyphs,
+  overset text and invalid page sizes.
+- **Warnings** include RGB paint or pictures, white overprint, a font
+  substitution, a changed link and sizes below the chosen limits. A
+  spot ink's RGB alternate alone does not make the ink process RGB.
+  A source in RGB can be intentional. Check how it will be converted.
+- **Bleed** uses the page bleed set with the Page tool. If artwork
+  bounds extend past an edge without bleed, the report asks once for
+  that page. A bounding box can contain empty space. The inspection
+  neither creates artwork nor changes page settings.
+- **Not checked** covers uncertainty about source colours, placement
+  or layout and the contents of patterns, markers and effects. A
+  blocked link is distinct from a missing file.
+- A placement spanning pages can have a finding on each one. The
+  placement count includes it once. Hidden content and objects entirely
+  outside all page and bleed rectangles are skipped. Bounding boxes
+  cannot determine exact visibility in overlapping or clipped artwork.
+
+This is a check of the document at the proposed size. A particular
+export can select different pages, remove objects, apply conversions
+or rasterize effects. Total ink coverage, safety margins, confirmed
+bleed depth and the actual separations in a finished PDF are outside
+these checks. An empty list does not certify a file for production.
+
+## Command line
+
+Run the command without actions or export options, for example
+
+```sh
+inkscape --preflight=print --preflight-scale=2 --preflight-ppi=200 drawing.svg
+inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-strict first.svg second.svg
+```
+
+The command-line scale is a factor, so 2 means 200%. Use positive
+numbers with a decimal point where needed. The same input and output
+rules apply to SVG piped to `--pipe`. The command writes one UTF-8 JSON
+object per successfully inspected drawing to standard output in input
+order. It does not create report files. Check the process exit status
+before matching results to inputs.
+
+Version 1 uses `scope: document-source` and always sets `clean` to
+false. Scripts should use `counts`, `truncated`, `rule` and `severity`.
+The human-readable `message` can be translated. Pages start at one.
+Page zero means placement is unknown. Measurements use `low`, `high`
+and `limit` in the units of the corresponding setting. A missing object
+ID means the result has no directly selectable target. Reports may
+include document IDs and font names. Treat them as private.
+
+A malformed option, failed input or failed inspection returns an error.
+Normally findings are advisory. With `--preflight-strict`, a `problem`
+in any input also produces a nonzero exit status. Later inputs still
+run. Warnings and unchecked rules alone do not change the exit status.
+A script that requires full coverage must also inspect `truncated` and
+`counts.not_checked`.
+
+## Focused checks
+
+The `test_preflight-report`, `test_preflight-paint`, `test_preflight-picture`,
+`test_preflight-stroke` and `test_preflight-text` targets check synthetic
+documents. `testfiles/cli_tests/print-preflight-smoke.py` checks JSON
+lines, exit codes and preservation of input bytes. The separate
+`test_preflight-window` check requires a graphical test environment and
+`PROOF_SHOW_WINDOWS=1`. It uses GTK signals and sends no pointer input.
