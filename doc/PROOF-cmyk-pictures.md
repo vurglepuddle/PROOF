@@ -294,6 +294,13 @@ sample marked as alpha is the transparency; other extra channels (spot
 channels, saved selections) are counted and left out. Other TIFFs take the old
 paths.
 
+For an upright RGB TIFF with 16 bits per channel and no extra samples,
+PROOF supplies the full pixel data to both the PDF writer and the PDF
+page of a native Illustrator save. This works for links and embedded
+pictures, with or without an RGB profile. The 8-bit RGB route is unchanged.
+`pdf-rgb16-tiff-smoke.py` checks the words, profile and straight alpha
+against the input and checks refusals for unsupported files.
+
 ## Limits
 
 - A Photoshop file shows its merged image only: not its layers, so not a layer

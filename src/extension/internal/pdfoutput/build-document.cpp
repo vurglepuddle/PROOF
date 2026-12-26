@@ -317,10 +317,15 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         tiff = read_psd(data);
     } else if (looks_like_tiff(data)) {
         tiff = read_tiff(data);
-        // Keep CapyPDF's handling of opaque RGB. Both tagged and untagged grey TIFFs
-        // can omit SamplesPerPixel and PlanarConfiguration when the defaults apply.
-        // CapyPDF rejects those files. Our reader supplies the defaults.
-        if (!samples && tiff && tiff->model == RasterPixels::Model::RGB && tiff->alpha.empty()) return {};
+        // CapyPDF's TIFF reader rejects depths other than eight bits. Use
+        // the same full-depth path as RGBA for upright, three-channel RGB16.
+        // Rotated images need a pixel transform and extra samples need a policy.
+        if (!samples && tiff && tiff->model == RasterPixels::Model::RGB && tiff->alpha.empty()) {
+            if (tiff->bits != 16 || tiff->left_out) return {};
+            std::uint16_t orientation = 0;
+            tiff_embedded_profile(data, &orientation);
+            if (orientation != 1) return {};
+        }
     }
     if (!tiff) return {};
     // PDF's samples of 16 bits are big-endian.
