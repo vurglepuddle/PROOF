@@ -543,6 +543,65 @@ void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view pr
 }
 }]==])
 
+# The ordinary PNG loaders take one byte per component, which would consume
+# only half of a 16-bit row. libpng leaves these words in PDF byte order.
+# Keep the existing ICC bytes and separate straight alpha without resampling.
+proof_capypdf_overlay(imagefileops.cpp
+    [==[    const auto image_format = png_get_color_type(png_ptr, info_ptr);
+    if(image_format == PNG_COLOR_TYPE_RGB_ALPHA) {]==]
+    [==[    const auto image_format = png_get_color_type(png_ptr, info_ptr);
+    if(png_get_bit_depth(png_ptr, info_ptr) == 16) {
+        const bool gray = image_format == PNG_COLOR_TYPE_GRAY || image_format == PNG_COLOR_TYPE_GRAY_ALPHA;
+        const bool alpha = image_format == PNG_COLOR_TYPE_GRAY_ALPHA || image_format == PNG_COLOR_TYPE_RGB_ALPHA;
+        if(!gray && image_format != PNG_COLOR_TYPE_RGB && image_format != PNG_COLOR_TYPE_RGB_ALPHA)
+            RETERR(UnsupportedFormat);
+        const size_t colour = gray ? 2 : 6;
+        const size_t stride = colour + (alpha ? 2 : 0);
+        // The same pixel limit as PROOF's TIFF reader, before multiplying sizes.
+        auto rows = png_get_rows(png_ptr, info_ptr);
+        if(!rows || !image.md.w || !image.md.h || image.md.w > (1u << 28) / image.md.h ||
+           png_get_channels(png_ptr, info_ptr) != stride / 2 ||
+           png_get_rowbytes(png_ptr, info_ptr) != image.md.w * stride)
+            RETERR(UnsupportedFormat);
+        png_color_16p key = nullptr;
+        png_bytep entries = nullptr;
+        int count = 0;
+        const bool keyed = png_get_tRNS(png_ptr, info_ptr, &entries, &count, &key) == PNG_INFO_tRNS;
+        if(keyed && (alpha || !key || count != 1)) RETERR(UnsupportedFormat);
+        const size_t pixels = size_t(image.md.w) * image.md.h;
+        image.md.cs = gray ? CAPY_IMAGE_CS_GRAY : CAPY_IMAGE_CS_RGB;
+        image.md.pixel_depth = 16;
+        image.pixels.resize(pixels * colour);
+        if(alpha || keyed) {
+            image.md.alpha_depth = 16;
+            image.alpha.resize(pixels * 2);
+        }
+        for(size_t y = 0; y < image.md.h; ++y) {
+            if(!rows[y]) RETERR(UnsupportedFormat);
+            const size_t start = y * image.md.w;
+            if(!alpha && !keyed) {
+                std::memcpy(image.pixels.data() + start * colour, rows[y], image.md.w * colour);
+                continue;
+            }
+            for(size_t x = 0; x < image.md.w; ++x) {
+                const auto *pixel = rows[y] + x * stride;
+                std::memcpy(image.pixels.data() + (start + x) * colour, pixel, colour);
+                auto *coverage = image.alpha.data() + (start + x) * 2;
+                if(alpha) {
+                    std::memcpy(coverage, pixel + colour, 2);
+                } else {
+                    // A tRNS key matches the complete word, including its low byte.
+                    auto sample = [&](size_t c) { return 256 * pixel[c] + pixel[c + 1]; };
+                    const bool hidden = gray ? sample(0) == key->gray :
+                        sample(0) == key->red && sample(2) == key->green && sample(4) == key->blue;
+                    coverage[0] = coverage[1] = hidden ? std::byte{0} : std::byte{255};
+                }
+            }
+        }
+        return RasterImage(std::move(image));
+    }
+    if(image_format == PNG_COLOR_TYPE_RGB_ALPHA) {]==])
+
 # A tagged PNG palette is RGB, even when it has only two entries. Do not reduce it to
 # untagged monochrome (or discard its transparency); expand its already unpacked indices.
 proof_capypdf_overlay(imagefileops.cpp

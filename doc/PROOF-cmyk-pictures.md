@@ -331,6 +331,13 @@ pictures, with or without an RGB profile. The 8-bit RGB route is unchanged.
 `pdf-rgb16-tiff-smoke.py` checks the words, profile and straight alpha
 against the input and checks refusals for unsupported files.
 
+For linked and embedded 16-bit PNGs, the print PDF and the PDF page in
+an Illustrator save keep the full gray or RGB samples and the picture’s
+profile. Straight alpha stays in a separate 16-bit mask. A transparency
+key must match every bit of the pixel to make it transparent.
+`pdf-png-depth-smoke.py` compares the colour and mask bytes with the input
+and checks 8-bit images and a tagged palette alongside them.
+
 ## Limits
 
 - A Photoshop file shows its merged image only: not its layers, so not a layer
