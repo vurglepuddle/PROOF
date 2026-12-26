@@ -249,7 +249,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
 
 Geom::Rect Document::page_bleed(SPPage const &page) const
 {
-    return _page_bleed ? page.getDocumentBleed() : page.getDocumentRect();
+    return PageBleed::bounds(page, _bleed_override);
 }
 
 // Keep the page boxes, painted content and both ends of a link in the
@@ -328,7 +328,7 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
                 auto target_page = pages.getPageFor(item, false);
                 // Prefer the page with the object inside trim when another
                 // page's bleed overlaps it. Otherwise try the visible bleed.
-                if (!target_page && active && _page_bleed) {
+                if (!target_page && active && _bleed_override != PageBleed::Sides{}) {
                     if (auto const visible = item->visualBounds(item->i2doc_affine())) {
                         for (auto candidate : pages.getPages()) {
                             auto const part = *visible & page_bleed(*candidate);

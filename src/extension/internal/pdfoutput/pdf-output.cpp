@@ -50,6 +50,39 @@
 
 namespace Inkscape::Extension::Internal {
 
+namespace PdfBuilder::PageBleed {
+
+Choice read(Output const &output)
+{
+    auto const id = output.get_id();
+    if (!id || std::string_view(id) != "org.inkscape.output.pdf.capypdf" ||
+        output.get_param_optiongroup_is("textToPath", "LaTeX") || output.get_param_bool("usePageBleed", true)) {
+        return std::nullopt;
+    }
+    Sides sides;
+    for (std::size_t i = 0; i < sides.size(); ++i) {
+        sides[i] = points(output.get_param_float(KEYS[i], 0));
+    }
+    return sides;
+}
+
+Geom::Rect bounds(SPPage const &page, Choice const &choice)
+{
+    // getDocumentRect includes the viewBox scale, including on bare pages.
+    return choice ? expand(page.getDocumentRect(), *choice) : page.getDocumentBleed();
+}
+
+static bool reduced(Geom::Rect const &actual, Geom::Rect const &saved)
+{
+    // Ignore sub-pixel rounding when a document distance was converted
+    // back from user units. A wider override does not omit any bleed.
+    constexpr double eps = 1e-7;
+    return actual.left() > saved.left() + eps || actual.top() > saved.top() + eps ||
+           actual.right() < saved.right() - eps || actual.bottom() < saved.bottom() - eps;
+}
+
+} // namespace PdfBuilder::PageBleed
+
 void report_uneven_strokes(SPDocument &doc, ExportReport &report)
 {
     measure_strokes(*doc.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
@@ -235,11 +268,14 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     pdf.set_thumbnails(thumbnails);
     // The native page and the LaTeX overlay have their own coordinate
     // contract. Only standalone PDFs can omit bleed or add marks.
-    if (standalone) {
-        pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
-    }
+    auto const override_bleed = PdfBuilder::PageBleed::read(*mod);
+    bool const custom_bleed = override_bleed && *override_bleed != PdfBuilder::PageBleed::Sides{};
+    pdf.set_page_bleed(_area_export ? std::nullopt : override_bleed);
     pdf.report = std::move(mod->export_report);
     mod->export_report = {};
+    if (custom_bleed && _area_export) {
+        pdf.report.add("(document)", _("Custom bleed was left out. Choose an artboard to include it."), Severity::Warning);
+    }
     pdf.missing_link_action = mod->missing_link_action;
     auto return_report = scope_exit([&] { mod->export_report = pdf.report; });
     report_ink_conflicts(pdf.report, *doc);
@@ -305,11 +341,13 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         }
 
         auto const bleed = pdf.page_bleed(*svg_page);
-        if (printer_marks || !svg_page->isBarePage()) {
-            if (bleed != svg_page->getDocumentBleed()) {
+        if (printer_marks || (custom_bleed && !_area_export) || !svg_page->isBarePage()) {
+            if (PdfBuilder::PageBleed::reduced(bleed, svg_page->getDocumentBleed())) {
+                auto const message = custom_bleed
+                    ? _("The custom bleed is smaller than the document bleed on at least one side.")
+                    : _("This PDF omits the page bleed. To include it, use Marks and Bleeds.");
                 pdf.report.add(svg_page->getId() ? svg_page->getId() : svg_page->defaultLabel(),
-                               _("This PDF omits the page bleed. To include it, use Marks and Bleeds."),
-                               Severity::Warning, true);
+                               message, Severity::Warning, true);
             }
             pdf_page.set_pagebox(CAPY_BOX_BLEED, bleed);
             pdf_page.set_pagebox(CAPY_BOX_TRIM, svg_page->getDocumentRect());
@@ -390,6 +428,10 @@ void PdfOutput::init()
             "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
 #endif
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
+            "<param name='bleedTop' gui-text='" N_("Top bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
+            "<param name='bleedRight' gui-text='" N_("Right bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
+            "<param name='bleedBottom' gui-text='" N_("Bottom bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
+            "<param name='bleedLeft' gui-text='" N_("Left bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
             "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
             "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"

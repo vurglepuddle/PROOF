@@ -29,6 +29,7 @@
 #include "extension/export-report.h"
 #include "capypdf.hpp"
 #include "display/retained-samples.h"
+#include "page-bleed.h"
 #include "placed-pages.h"
 #include "remember-styles.h"
 #include "static-font.h"
@@ -179,7 +180,7 @@ public:
     /// last, and it throws ThumbnailsFailed when they can't.
     void write(bool compress_content = true);
     void set_pdf17(bool value) { _pdf17 = value; }
-    void set_page_bleed(bool enabled) { _page_bleed = enabled; }
+    void set_page_bleed(PageBleed::Choice const &choice) { _bleed_override = choice; }
     void set_hyperlinks(bool enabled) { _hyperlinks = enabled; }
     /// Whether named layers become layers of the PDF. What is in them is drawn the same without.
     void set_layers(bool enabled) { _layers = enabled; }
@@ -190,7 +191,7 @@ public:
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration,
                                              colour_bar, info_pages};
     }
-    /// How far the artwork of a page goes, its bleed when that is included and its trim otherwise.
+    /// Visible artwork, with the page's own bleed or the export override.
     Geom::Rect page_bleed(SPPage const &page) const;
     /// The whole sheet, which has room for the printer's marks around the bleed when there are any.
     Geom::Rect page_media(SPPage const &page) const;
@@ -355,7 +356,7 @@ private:
     unsigned _filter_resolution = 0; // Do not rasterise
     bool _text_enabled = true;
     bool _pdf17 = false;
-    bool _page_bleed = true;
+    PageBleed::Choice _bleed_override;
     bool _layers = true; ///< Only standalone PDF exports can leave them out.
     bool _thumbnails = false;
     std::optional<TrimMarks::Settings> _printer_marks;
