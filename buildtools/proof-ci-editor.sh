@@ -140,7 +140,7 @@ if [[ $scope == plates ]]; then
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
-           rgb-document-inherited-{transform,explicit,alpha,boundaries})
+           rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -334,6 +334,7 @@ case "$scope" in
             PreflightReportTest.AsymmetricBleedChecksOnlyUncoveredEdges \
             PreflightReportTest.CustomBleedOnBarePageIncludesThePrintedBand \
             PreflightReportTest.CustomBleedUsesPointsOnAScaledShiftedPage \
+            PreflightReportTest.ShiftedViewBoxKeepsCustomBleedOnTheIntendedPage \
             PreflightReportTest.CustomBleedCanExposeOnePreviouslyCoveredEdge \
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
@@ -355,7 +356,7 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages edge-bleed links limits invalid inks)
+        groups=(scale paint pages shifted edge-bleed links limits invalid inks)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"
