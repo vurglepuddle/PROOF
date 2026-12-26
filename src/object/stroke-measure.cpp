@@ -31,6 +31,14 @@ bool flagged(SPObject const &object)
     return value && std::string_view(value) == "true";
 }
 
+thread_local SPItem const *mask_owner = nullptr;
+
+std::optional<double> mask_scale(SPObject const *object)
+{
+    if (!mask_owner || !object || object->parent != mask_owner->getMaskObject()) return {};
+    return clone_mask_pen(*mask_owner);
+}
+
 // The clones an object is shown through, from the inside out, itself included.
 template <typename Visit> void each_clone(SPObject const *object, Visit &&visit)
 {
@@ -40,6 +48,20 @@ template <typename Visit> void each_clone(SPObject const *object, Visit &&visit)
     }
 }
 } // namespace
+
+std::optional<double> clone_hairline_width(SPObject const *object)
+{
+    if (!object || !object->cloned) return {};
+    std::optional<double> width;
+    // The outermost override wins. The unit selector also stores a fallback
+    // width for renderers without device hairlines, including our PDF writer.
+    each_clone(object->parent, [&](SPObject const &use) {
+        if (auto style = use.style; style && style->stroke_extensions.hairline) {
+            width = style->stroke_width.set ? style->stroke_width.computed : 1.;
+        }
+    });
+    return width;
+}
 
 bool has_even_stroke(SPObject const *object)
 {
@@ -52,7 +74,7 @@ bool has_even_stroke(SPObject const *object)
     }
     bool clone = false;
     each_clone(object, [&](SPObject const &use) { clone |= flagged(use); });
-    return clone;
+    return clone || mask_scale(object).has_value();
 }
 
 double clone_stroke_scale(SPObject const &clone)
@@ -65,7 +87,7 @@ double clone_stroke_scale(SPObject const &clone)
 
 double stroke_scale(SPObject const *object)
 {
-    double scale = 1;
+    double scale = mask_scale(object).value_or(1.);
     each_clone(object, [&](SPObject const &use) { scale *= clone_stroke_scale(use); });
     return scale;
 }
@@ -97,7 +119,39 @@ bool shows_even_stroke(SPObject const &object)
     return visible(visible, object);
 }
 
-static thread_local SPItem const *mask_owner = nullptr;
+bool instance_mask_pen(SPObject const *part)
+{
+    return mask_scale(part).has_value();
+}
+
+bool can_set_mask_pen(SPItem const &owner)
+{
+    auto use = cast<SPUse>(owner.parent);
+    auto mask = owner.getMaskObject();
+    if (!owner.cloned || !use || use->cloned || !mask || mask->mask_content_units() ||
+        (!is<SPShape>(&owner) && !is<SPGroup>(&owner))) return false;
+    // Limit the override to direct, ordinary mask paths. Nested resources
+    // still report Uneven and keep their existing rendering.
+    bool ink = false;
+    for (auto const &child : mask->children) {
+        if (!is<SPItem>(&child)) continue;
+        auto shape = cast<SPShape>(&child);
+        if (!shape || shape->getMaskObject() || shape->hasMarkers() || child.hrefcount) return false;
+        auto s = shape->style;
+        if (s && !s->stroke.isNone() && !s->stroke_extensions.hairline && !s->vector_effect.stroke) ink = true;
+    }
+    return ink;
+}
+
+std::optional<double> clone_mask_pen(SPItem const &owner)
+{
+    auto value = owner.cloned && owner.parent ? owner.parent->getAttribute(MASK_PEN_SCALE) : nullptr;
+    if (!value || !can_set_mask_pen(owner)) return {};
+    char *end = nullptr;
+    auto factor = g_ascii_strtod(value, &end);
+    if (!end || *end || !std::isfinite(factor) || factor <= 0.) return {};
+    return factor;
+}
 
 MaskOwner::MaskOwner(SPItem const &owner)
     : _before(mask_owner)
@@ -254,6 +308,7 @@ struct Walker {
             if (mask->mask_content_units()) {
                 if (auto box = item.geometricBounds()) content = Geom::Scale(box->dimensions()) * world;
             }
+            MaskOwner const instance(item);
             children(*mask, content, &named, true);
             stack.erase(mask);
         }

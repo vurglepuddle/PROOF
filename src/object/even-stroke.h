@@ -3,6 +3,7 @@
 #define INKSCAPE_OBJECT_EVEN_STROKE_H
 
 #include <2geom/affine.h>
+#include <optional>
 
 class SPItem;
 class SPObject;
@@ -15,6 +16,8 @@ namespace Inkscape {
 inline constexpr char EVEN_STROKE[] = "proof:even-stroke";
 inline constexpr char STROKE_SCALE[] = "proof:stroke-scale";
 bool has_even_stroke(SPObject const *object);
+// The fallback width of a Hairline chosen on a clone, only inside its shadow tree.
+std::optional<double> clone_hairline_width(SPObject const *object);
 // The clone's own factor, and that of all the clones an object is shown through.
 double clone_stroke_scale(SPObject const &clone);
 double stroke_scale(SPObject const *object);

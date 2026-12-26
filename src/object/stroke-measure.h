@@ -6,8 +6,16 @@
 #include <optional>
 #include <string>
 class SPItem;
+class SPObject;
 
 namespace Inkscape {
+// A stretch of a use can resize its source's mask pen independently of
+// the ordinary clone width control. This belongs only to that occurrence.
+inline constexpr char MASK_PEN_SCALE[] = "proof:mask-stroke-scale";
+bool can_set_mask_pen(SPItem const &owner);
+// True only while visiting an individual shape in an overridden mask.
+bool instance_mask_pen(SPObject const *part);
+std::optional<double> clone_mask_pen(SPItem const &owner);
 struct PrintedStroke {
     double major; // document px along the two principal axes of the pen
     double minor;

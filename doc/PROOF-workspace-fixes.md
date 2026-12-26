@@ -212,6 +212,12 @@ of the group's own unused width.
 Unlink Clone leaves the art looking as it did. Before, a scaled clone's stroke
 changed width when it was unlinked with **Scale stroke width** off.
 
+**Hairline** on a clone replaces the pen in that copy, even when the original has
+an explicit width. The original and its other copies keep their own pens.
+The canvas uses one device pixel. PDF uses the same fallback width as an
+ordinary Hairline. Native Illustrator export refuses cloned type with a
+non-scaling stroke. See `clone-hairline-smoke.py`.
+
 While you drag one object inside a group, clones of that group now follow at
 once. They used to catch up only at the release. During any drag the canvas also
 repaints the whole new area; it could leave out the part beyond the old one.
@@ -239,8 +245,12 @@ clones inside the mask, and for a mask in a mask. If another object shows the sa
 gets a copy, so the other stays as it was. A mask without strokes, a gradient for example, is handled as
 before. An `.ai` file could not be saved after such a stretch; now it can.
 
-One case is still uneven: a mask on the *original* of a clone, where only the clone is stretched. The Stroke
-panel and the export report say so.
+When only a clone stretches, a mask on its original can keep an even pen too.
+The working SVG records `proof:mask-stroke-scale` on that clone. The mask
+stays shared, and a width typed for the clone has no effect on the mask.
+This covers a direct clone of a shape or group with ordinary shapes in a
+user-space mask. Grouped mask art, nested masks, masks sized to the object's
+box and chains of clones can still show **Uneven**. See `clone-mask-smoke.py`.
 
 Arrowheads and other markers were even already. Two routes drew them wrong: plain SVG after a stretch that
 stays on the object, and Outline Stroke with **Scale stroke width** off, which made their outlines too thin.

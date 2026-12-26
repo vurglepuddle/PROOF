@@ -1558,7 +1558,13 @@ void SPObject::updateDisplay(SPCtx *ctx, unsigned int flags)
         if ((flags & SP_OBJECT_STYLESHEET_MODIFIED_FLAG)) {
             style->readFromObject(this);
         } else if (parent && (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) && (flags & SP_OBJECT_PARENT_MODIFIED_FLAG)) {
-            style->cascade( this->parent->style );
+            // A clone's temporary hairline replaced even an explicit source
+            // width. Restore the source before applying the new instance style.
+            if (cloned && style->stroke_extensions.hairline) {
+                style->readFromObject(this);
+            } else {
+                style->cascade(this->parent->style);
+            }
         }
         style->block_filter_bbox_updates = false;
     }

@@ -31,6 +31,7 @@
 #include "style.h"
 #include "sp-marker.h"
 #include "even-stroke.h"
+#include "stroke-measure.h"
 #include "marker-transform-preview.h"
 #include "sp-root.h"
 #include "sp-path.h"
@@ -544,6 +545,10 @@ Geom::OptRect SPShape::bbox(Geom::Affine const &transform, SPItem::BBoxType bbox
     // to compare the transformations as well.
 
     if (bboxtype == SPItem::VISUAL_BBOX) {
+        // A mask shape is shared, but this view has its own stroke bounds.
+        if (Inkscape::instance_mask_pen(this)) {
+            return either_bbox(transform, bboxtype, false, bbox_vis_cache, bbox_vis_cache_transform);
+        }
         bbox_vis_cache =
             either_bbox(transform, bboxtype, bbox_vis_cache_is_valid, bbox_vis_cache, bbox_vis_cache_transform);
         if (bbox_vis_cache) {

@@ -215,6 +215,30 @@ void write_clone_pen(SPUse &use, double scale, bool even)
     if (use.getAttribute(STROKE_SCALE)) use.removeAttribute(STROKE_SCALE);
 }
 
+// The mask's strokes follow changes of frame, but never a width typed for
+// the clone itself. Keep their factor separate and drop it on a full return.
+void write_clone_mask_pen(SPUse &use, double next_scale, bool reshape)
+{
+    auto owner = use.child;
+    if (!owner || !owner->getMaskObject() || !can_set_mask_pen(*owner)) return;
+    auto const by = next_scale / clone_stroke_scale(use);
+    if (!reshape && same_scale(by, 1.)) return;
+    auto const scale = clone_mask_pen(*owner).value_or(1.) * by;
+    if (same_scale(scale, 1.)) {
+        auto const frame = to_page(*owner);
+        auto const needs_pen = std::ranges::any_of(owner->getMaskObject()->children, [&](auto const &child) {
+            auto part = cast<SPShape>(&child);
+            return part && !part->style->stroke.isNone() && !shows_even(part->transform * frame);
+        });
+        if (!needs_pen) {
+            if (use.getAttribute(MASK_PEN_SCALE)) use.removeAttribute(MASK_PEN_SCALE);
+            return;
+        }
+    }
+    char value[G_ASCII_DTOSTR_BUF_SIZE];
+    use.setAttribute(MASK_PEN_SCALE, g_ascii_dtostr(value, sizeof(value), scale));
+}
+
 template <typename Visit> void each_item(SPItem &root, Visit &&visit)
 {
     visit(root);
@@ -754,6 +778,16 @@ void StrokePlan::show(SPItem &item, Geom::Affine const &after, Geom::Affine cons
         }
         item.setTransformPreview(shown.key, pen);
     }
+    if ((even || (_stretch && node)) && item.getMaskObject() && can_set_mask_pen(item)) {
+        auto factor = clone_mask_pen(item).value_or(1.) * scale / stroke_scale(&item);
+        // The mask itself is edited when its source is selected. The clone
+        // still sees the old mask XML until release, so include that change
+        // once, whether the source's new frame is retained or baked.
+        if (node && _stretch && regular(node->before) && regular(node->after)) {
+            factor *= _factor * node->before.descrim() / node->after.descrim();
+        }
+        show_clone_mask(item, shown.key, after, live, factor);
+    }
 }
 
 void preview_clone_of(SPItem &original, SPUse &use, Geom::Affine const &final, unsigned key)
@@ -1113,9 +1147,15 @@ SPItem *StrokePlan::commit(ObjectSet *selection)
     }
     auto result = _nodes.front().item;
     for (auto &node : _nodes) {
-        if (node.use) write_clone_pen(*cast<SPUse>(node.item), node.scale, _reshape);
+        if (!node.use) continue;
+        auto &use = *cast<SPUse>(node.item);
+        if (!_settle && node.host < 0) write_clone_mask_pen(use, node.scale, _reshape);
+        write_clone_pen(use, node.scale, _reshape);
     }
-    for (auto [use, scale] : _clones) write_clone_pen(*use, scale, _reshape);
+    for (auto [use, scale] : _clones) {
+        if (!_settle) write_clone_mask_pen(*use, scale, _reshape && _root.isAncestorOf(use));
+        write_clone_pen(*use, scale, _reshape);
+    }
     if (_reshape) settle_clones(*result);
     if (_settle) return result; // Nothing moved.
     result->_transformed_signal.emit(&_delta, result);

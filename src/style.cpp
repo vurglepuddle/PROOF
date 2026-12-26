@@ -38,6 +38,7 @@
 #include "preferences.h"
 
 #include "3rdparty/libcroco/src/cr-sel-eng.h"
+#include "object/even-stroke.h"
 #include "object/sp-paint-server.h"
 #include "object/uri.h"
 
@@ -827,6 +828,19 @@ SPStyle::cascade( SPStyle const *const parent ) {
     // std::cout << "SPStyle::cascade: " << (object->getId()?object->getId():"null") << std::endl;
     for(std::vector<SPIBase*>::size_type i = 0; i != _properties.size(); ++i) {
         _properties[i]->cascade( parent->_properties[i] );
+    }
+    // Hairline and vector-effect deliberately do not inherit in ordinary
+    // groups. The clone's pen, however, replaces the pen of each occurrence,
+    // including one whose source has its own width. Never edit its shared XML.
+    if (cloned && object && object->style == this) {
+        if (auto width = Inkscape::clone_hairline_width(object)) {
+            stroke_extensions.hairline = true;
+            vector_effect.stroke = true;
+            stroke_width.set = true;
+            stroke_width.inherit = false;
+            stroke_width.unit = SP_CSS_UNIT_NONE;
+            stroke_width.value = stroke_width.computed = *width;
+        }
     }
 }
 

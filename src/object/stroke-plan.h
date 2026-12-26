@@ -126,6 +126,8 @@ SPItem *transform_item(SPItem &, Geom::Affine target, TransformReason, ObjectSet
 void write_pen(SPItem &, double width, double offset, std::vector<double> const &dashes);
 // Give a clone an even pen this many times as wide, whether or not it needs one.
 void set_clone_pen(SPUse &, double scale);
+void show_clone_mask(SPItem &, unsigned key, Geom::Affine const &after, Geom::Affine const &live,
+                     std::optional<double> scale);
 // Multiply the widths of the strokes in "root", but for what its clones show.
 void scale_strokes(SPItem &root, double expansion);
 // The widths of what "root" holds were multiplied. Its clones of other art follow, and

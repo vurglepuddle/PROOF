@@ -1134,6 +1134,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         f[57] = stroke ? "true" : "false";
         if (stroke) {
+            if (clone_hairline_width(st->object)) own.insert("non-scaling strokes on cloned type");
             if (stretched && (!out.scaled || !uses_even_stroke(st))) {
                 auto prefix = !out.scaled && text->getId() ? std::string(text->getId()) + ": " : "";
                 own.insert(prefix + "uneven stroke on stretched type. Convert the stroke to paths first");

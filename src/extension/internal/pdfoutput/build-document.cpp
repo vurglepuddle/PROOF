@@ -31,6 +31,7 @@
 #endif
 #include "object/sp-anchor.h"
 #include "object/even-stroke.h"
+#include "object/stroke-measure.h"
 #include "object/nested-root.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
@@ -39,6 +40,7 @@
 #include "object/sp-mask.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/sp-shape.h"
 #include "object/sp-symbol.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
@@ -88,6 +90,18 @@ std::optional<CapyPDF_TransparencyGroupId> Document::add_group(ItemContext &grou
 // a conservative clip allowance, not a new visual size for the editor.
 static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom::Affine frame)
 {
+    // A clone needs its own form. Screen hairlines contribute no visual
+    // width to its bounds, but PDF strokes with the fallback width. Include
+    // that pen even on a horizontal or vertical line with a zero-area box.
+    if (auto shape = cast<SPShape>(&object); shape && shape->style->stroke_extensions.hairline &&
+                                              !shape->style->stroke.isNone() && clone_hairline_width(shape)) {
+        if (auto ink = shape->geometricBounds(frame)) {
+            double const limit = std::max(std::sqrt(2.), double(shape->style->stroke_miterlimit.value));
+            double const reach = .5 * shape->style->stroke_width.computed * limit;
+            ink->expandBy(reach * std::hypot(frame[0], frame[2]), reach * std::hypot(frame[1], frame[3]));
+            box.unionWith(*ink);
+        }
+    }
     if (auto item = cast<SPItem>(&object); item && (is<SPText>(item) || is<SPFlowtext>(item))) {
         double reach = 0;
         auto scan = [&](auto &&self, SPObject const &node) -> void {
@@ -147,7 +161,9 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
         tr = marker->c2p * tr;
     }
 
-    if (auto const it = _item_cache.find(cache_key); it != _item_cache.end()) {
+    // Shapes in a shared source mask may have a different pen in each use.
+    bool const local_pen = instance_mask_pen(item);
+    if (auto const it = _item_cache.find(cache_key); !local_pen && it != _item_cache.end()) {
         return it->second;
     }
 
@@ -169,7 +185,7 @@ Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_
 
     // We save the group_ctx id so it can be painted in any other contexts (symbols, clones, markers, etc)
     auto const item_id = _gen.add_transparency_group(group_ctx._ctx);
-    _item_cache[cache_key] = item_id;
+    if (!local_pen) _item_cache[cache_key] = item_id;
     return item_id;
 }
 
@@ -196,7 +212,8 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
         std::array{transform[0], transform[1], transform[2], transform[3], transform[4], transform[5],
                    pen[0], pen[1], pen[2], pen[3]});
 
-    if (auto const it = _mask_cache.find(cache_key); it != _mask_cache.end()) {
+    bool const local_pen = clone_mask_pen(masked).has_value();
+    if (auto const it = _mask_cache.find(cache_key); !local_pen && it != _mask_cache.end()) {
         return it->second;
     }
 
@@ -224,7 +241,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     }
 
     auto const item_id = _gen.add_transparency_group(group_ctx._ctx);
-    _mask_cache[cache_key] = item_id;
+    if (!local_pen) _mask_cache[cache_key] = item_id;
     return item_id;
 }
 

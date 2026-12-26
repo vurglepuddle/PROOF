@@ -1259,6 +1259,7 @@ std::string Writer::opacity_mask(SPItem const *owner)
     if (_hiding) _body << "0 Xw\n";
     if (_locking) _body << "0 A\n";
     _hiding = _locking = false;
+    MaskOwner const occurrence(*owner);
     _masks.push_back(mask);
     _body << "u\n";
     for (auto const *it : art) item(it);

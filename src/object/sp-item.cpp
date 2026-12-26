@@ -22,6 +22,7 @@
 #include "attributes.h"
 #include "box-frame.h"
 #include "stroke-plan.h"
+#include "stroke-measure.h"
 #include "colors/manager.h"
 #include "conditions.h"
 #include "conn-avoid-ref.h"
@@ -684,6 +685,34 @@ void SPItem::clip_ref_changed(SPObject *old_clip, SPObject *clip)
     requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG); // To update bbox.
 }
 
+// Each use has its own drawing of the mask, even when all of them
+// reference one XML node. Only set pens in the drawing with this key.
+void Inkscape::show_clone_mask(SPItem &owner, unsigned key, Geom::Affine const &after,
+                               Geom::Affine const &live, std::optional<double> scale)
+{
+    auto mask = owner.getMaskObject();
+    auto view = mask ? owner.get_arenaitem(key) : nullptr;
+    if (!view || !view->key()) return;
+    for (auto &child : mask->children) {
+        auto shape = cast<SPShape>(&child);
+        auto drawn = shape ? shape->get_arenaitem(view->key() + ITEM_KEY_MASK) : nullptr;
+        if (!drawn) continue;
+        std::optional<StrokeTransform> pen;
+        if (scale && !live.isSingular() && !shape->style->stroke_extensions.hairline && !shape->style->vector_effect.stroke) {
+            auto const world = shape->transform * after;
+            pen.emplace().transform = Geom::Scale(*scale) * pen_space(world).inverse() * world * live.inverse();
+        }
+        drawn->setStrokeTransform(pen);
+    }
+}
+
+static void restore_mask_pen(SPItem &owner, unsigned key)
+{
+    if (!owner.cloned || !owner.getMaskObject()) return;
+    auto const frame = Inkscape::to_page(owner);
+    Inkscape::show_clone_mask(owner, key, frame, frame, Inkscape::clone_mask_pen(owner));
+}
+
 void SPItem::mask_ref_changed(SPObject *old_mask, SPObject *mask)
 {
     if (old_mask) {
@@ -701,6 +730,7 @@ void SPItem::mask_ref_changed(SPObject *old_mask, SPObject *mask)
             auto mask_key = SPItem::ensure_key(v.drawingitem.get()) + ITEM_KEY_MASK;
             auto ai = maskItem->show(v.drawingitem->drawing(), mask_key, bbox);
             v.drawingitem->setMask(ai);
+            restore_mask_pen(*this, v.key);
         }
         mask_ref->modified_connection = maskItem->connectModified([this] (auto, unsigned flags) {
             if (flags & (SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_CHILD_MODIFIED_FLAG)) {
@@ -802,6 +832,9 @@ void SPItem::update(SPCtx *ctx, unsigned flags)
 
         set_bboxes(getClipObject(), ITEM_KEY_CLIP);
         set_bboxes(getMaskObject(), ITEM_KEY_MASK);
+        if (cloned && getMaskObject()) {
+            for (auto &v : views) restore_mask_pen(*this, v.key);
+        }
         set_bboxes(style->getFillPaintServer(), ITEM_KEY_FILL);
         set_bboxes(style->getStrokePaintServer(), ITEM_KEY_STROKE);
 
@@ -999,6 +1032,7 @@ Geom::OptRect SPItem::visualBounds(Geom::Affine const &transform, bool wfilter, 
     }
 
     if (auto mask = getMaskObject(); mask && wmask) {
+        Inkscape::MaskOwner const occurrence(*this);
         apply_clip_or_mask_bbox(mask, mask->mask_content_units());
     }
 
@@ -1299,6 +1333,7 @@ Inkscape::DrawingItem *SPItem::invoke_show(Inkscape::Drawing &drawing, unsigned 
         auto mask_key = SPItem::ensure_key(ai) + ITEM_KEY_MASK;
         auto ac = mask->show(drawing, mask_key, bbox);
         ai->setMask(ac);
+        restore_mask_pen(*this, key);
     }
     if (auto fill = style->getFillPaintServer()) {
         auto fill_key = SPItem::ensure_key(ai) + ITEM_KEY_FILL;
@@ -1707,6 +1742,7 @@ void preview_markers(SPItem &item, unsigned key, std::optional<Inkscape::StrokeT
                 drawn->setStrokeTransform(std::nullopt);
                 preview_markers(*part, mask_key, std::nullopt);
             }
+            restore_mask_pen(item, key);
         }
     }
     if (auto shape = cast<SPShape>(&item); shape && shape->hasMarkers()) {

@@ -44,10 +44,12 @@
 #include "sp-use-reference.h"
 #include "sp-use.h"
 #include "stroke-plan.h"
+#include "stroke-measure.h"
 #include "style.h"
 #include "uri.h"
 
 #include "display/drawing-group.h"
+#include "xml/repr.h"
 #include "xml/document.h"                            // for Document
 #include "xml/href-attribute-helper.h"               // for getHrefAttribute
 
@@ -757,6 +759,25 @@ static void take_overprint(SPObject &shown, SPObject &copy)
 /// the clones they were shown through, and that they are even on the page.
 static bool take_pens(SPItem &shown, SPItem &copy)
 {
+    if (auto width = Inkscape::clone_hairline_width(&shown)) {
+        // The new artwork is no longer in the shadow tree. Make the pen
+        // explicit on the copy, stopping at uses that still have a source.
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, "-inkscape-stroke", "hairline");
+        sp_repr_css_set_property(css, "vector-effect", "non-scaling-stroke");
+        sp_repr_css_set_property_double(css, "stroke-width", *width);
+        auto apply = [&](auto &self, SPItem &item) -> void {
+            if (is<SPFlowregion>(&item) || is<SPFlowregionExclude>(&item)) return;
+            item.changeCSS(css, "style");
+            if (is<SPUse>(&item)) return;
+            for (auto &child : item.children) {
+                if (auto part = cast<SPItem>(&child)) self(self, *part);
+            }
+        };
+        apply(apply, copy);
+        sp_repr_css_attr_unref(css);
+        return false;
+    }
     // What it was shown through, without a flag of its own: that is in the copy already.
     bool const even = Inkscape::has_even_stroke(shown.parent);
     if (auto use = cast<SPUse>(&copy)) {
@@ -861,6 +882,8 @@ SPItem *SPUse::unlink() {
         origtrue->unsetTmpSuccessor();
     }
     
+    auto const mask_pen = Inkscape::clone_mask_pen(*orig);
+    auto const source_mask = orig->getMaskObject();
     take_overprint(*orig, *unlinked);
 
     // Merge style from the use.
@@ -905,9 +928,18 @@ SPItem *SPUse::unlink() {
         // Advertise ourselves as not moving.
         item->doWriteTransform(t, &nomove, false);
     }
-    if (even) {
+    if (even || mask_pen) {
         document->ensureUpToDate();
         item = Inkscape::transform_item(*item, item->transform, Inkscape::TransformReason::Settle);
+        // Settling forks the shared mask and bakes the instance's geometry.
+        // Transfer its separate width factor only to that private mask.
+        if (auto mask = item->getMaskObject(); mask_pen && *mask_pen != 1. && mask && mask != source_mask) {
+            std::vector<SPItem *> parts;
+            for (auto &child : mask->children) {
+                if (auto part = cast<SPItem>(&child)) parts.push_back(part);
+            }
+            Inkscape::scale_stroke_widths(parts, *mask_pen, true);
+        }
     }
 
     return item;

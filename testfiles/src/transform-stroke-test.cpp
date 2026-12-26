@@ -504,6 +504,66 @@ TEST_F(TransformStrokeTest, CloneAndTransformedOriginalMoveTogether)
     for (auto scale : {false, true}) compare(body, transforms[3], scale);
 }
 
+TEST_F(TransformStrokeTest, HairlineBelongsToTheClone)
+{
+    auto const hairline = "stroke-width:1;vector-effect:non-scaling-stroke;-inkscape-stroke:hairline";
+    for (auto ref : {"line", "group", "nested"}) {
+        SCOPED_TRACE(ref);
+        auto doc = load(std::string(
+            "<defs><path id='line' d='M10 30H160' stroke-width='8'/>"
+            "<g id='group'><path d='M10 30H160' stroke-width='8'/></g>"
+            "<use id='nested' xlink:href='#group'/></defs>"
+            "<use id='item' xlink:href='#") + ref + "'/>"
+            "<use id='other' xlink:href='#line' y='40'/>");
+        auto reference = load(std::string("<path d='M10 30H160' style='") + hairline +
+                              "'/><path d='M10 70H160' stroke-width='8'/>");
+        doc->ensureUpToDate();
+        reference->ensureUpToDate();
+        Display display(*doc), expected(*reference);
+        auto original = display.pixels(2);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        auto use = cast<SPUse>(doc->getObjectById("item"));
+        ASSERT_TRUE(use);
+        use->setAttribute("style", hairline);
+        doc->ensureUpToDate();
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Hairline"), "");
+        // This fixture's cached Drawing keeps its first zoom. Use independent
+        // views for 1x and the existing 2x view for the live style change.
+        same(expected.pixels(2), display.pixels(2));
+        same(Display(*reference).pixels(), Display(*doc).pixels());
+        auto source = doc->getObjectById("line");
+        ASSERT_TRUE(source);
+        EXPECT_EQ(source->style->stroke_width.computed, 8);
+        EXPECT_FALSE(source->style->stroke_extensions.hairline);
+        auto copy = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(copy);
+        copy->ensureUpToDate();
+        Display saved(*copy);
+        same(expected.pixels(2), saved.pixels(2));
+        auto clone = cast<SPUse>(copy->getObjectById("item"));
+        ASSERT_TRUE(clone);
+        ASSERT_TRUE(clone->unlink());
+        copy->ensureUpToDate();
+        same(expected.pixels(2), saved.pixels(2));
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        same(original, display.pixels(2));
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        doc->ensureUpToDate();
+        same(expected.pixels(2), display.pixels(2));
+
+        // As in both width controls, returning to a numeric pen clears
+        // both extension properties before fitting the instance width.
+        use->setAttribute("style", "stroke-width:4");
+        match_clone_widths({use}, 4);
+        doc->ensureUpToDate();
+        auto width = shown_stroke_width(*use);
+        ASSERT_TRUE(width);
+        EXPECT_NEAR(*width, 4, 1e-6);
+        EXPECT_EQ(source->style->stroke_width.computed, 8);
+    }
+}
+
 TEST_F(TransformStrokeTest, HairlineDashesMatchRelease)
 {
     for (auto scale : {false, true}) for (auto const &affine : transforms) {
@@ -1303,6 +1363,247 @@ TEST_F(TransformStrokeTest, MasksStayEvenAndAsWideAsTheyShould)
                 { SCOPED_TRACE("Redo"); same(display.pixels(), release); check(*doc); }
             }
         }
+    }
+}
+
+std::string const masked_source =
+    "<defs><mask id='hole' maskUnits='userSpaceOnUse'>"
+    "<path id='ring' fill='none' stroke='white' stroke-width='6' d='M20 20H80V80H20Z'/>"
+    "</mask></defs>"
+    "<path id='original' fill='#036' stroke='none' d='M5 5H95V95H5Z' mask='url(#hole)'/>";
+
+// A mask on the source is shown by three objects. Only the middle view
+// is stretched. Its coordinates follow the edit and its pen stays round.
+TEST_F(TransformStrokeTest, ClonedSourceMaskKeepsItsOwnPen)
+{
+    auto const &source = masked_source;
+    for (bool scale : {false, true}) {
+        SCOPED_TRACE(scale ? "scaled" : "kept");
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load(source + "<use id='item' xlink:href='#original' y='110'/>"
+                                 "<use id='sibling' xlink:href='#original' x='340' y='110'/>", "stroke:none;stroke-linejoin:miter;");
+        double const wanted = scale ? 12 : 6;
+        auto truth = load(source + "<path fill='none' stroke='#036' stroke-width='" + std::to_string(wanted) +
+                          "' stroke-linejoin='miter' d='M80 130H320V190H80Z'/>"
+                          "<use id='sibling' xlink:href='#original' x='340' y='110'/>", "stroke:none;stroke-linejoin:miter;");
+        doc->ensureUpToDate();
+        truth->ensureUpToDate();
+        Display display(*doc), reference(*truth);
+        auto initial = display.pixels();
+        auto target = reference.pixels();
+        Selection selection(doc.get());
+        selection.set(doc->getObjectById("item"));
+        auto use = cast<SPUse>(selection.singleItem());
+        ASSERT_TRUE(use);
+        auto check = [&](SPDocument &shown) {
+            std::map<std::string, double> widths;
+            measure_strokes(*shown.getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+                EXPECT_TRUE(pen.resource);
+                EXPECT_FALSE(pen.uneven()) << owner.getId();
+                EXPECT_NEAR(pen.minor, pen.major, 1e-5) << owner.getId();
+                widths[owner.getId()] = pen.major;
+            });
+            EXPECT_EQ(widths.size(), 3u);
+            EXPECT_NEAR(widths["original"], 6, 1e-5);
+            EXPECT_NEAR(widths["sibling"], 6, 1e-5);
+            EXPECT_NEAR(widths["item"], wanted, 1e-5);
+            auto clone = cast<SPUse>(shown.getObjectById("item"));
+            ASSERT_TRUE(clone);
+            EXPECT_EQ(clone->get_original(), shown.getObjectById("original"));
+            EXPECT_STREQ(shown.getObjectById("ring")->getAttribute("d"), "M20 20H80V80H20Z");
+        };
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        Geom::Affine const edit(Geom::Scale(4, 1));
+        {
+            SCOPED_TRACE("preview");
+            ReprChanges watch(*doc->getReprRoot());
+            use->set_i2d_affine(use->i2dt_affine() * edit);
+            selection.setTransformPreview(edit, display.key);
+            doc->ensureUpToDate();
+            same(target, display.pixels());
+            EXPECT_EQ(watch.count, 0u);
+        }
+        use->setTransformPreview(display.key, std::nullopt);
+        selection.applyAffine(edit, false);
+        doc->ensureUpToDate();
+        { SCOPED_TRACE("commit"); same(target, display.pixels()); check(*doc); }
+        auto copy = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(copy);
+        copy->ensureUpToDate();
+        { SCOPED_TRACE("reopen"); same(target, Display(*copy).pixels()); check(*copy); }
+        {
+            SCOPED_TRACE("unlink");
+            auto linked = cast<SPUse>(copy->getObjectById("item"));
+            ASSERT_TRUE(linked);
+            ASSERT_TRUE(linked->unlink());
+            copy->ensureUpToDate();
+            same(target, Display(*copy).pixels());
+            EXPECT_STREQ(copy->getObjectById("ring")->getAttribute("d"), "M20 20H80V80H20Z");
+        }
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Stretch"), "");
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        same(initial, display.pixels());
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        doc->ensureUpToDate();
+        { SCOPED_TRACE("redo"); same(target, display.pixels()); check(*doc); }
+    }
+}
+
+TEST_F(TransformStrokeTest, ClonedMaskComposesAcrossEdits)
+{
+    for (bool scale : {false, true}) {
+        SCOPED_TRACE(scale ? "scaled" : "kept");
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load(masked_source + "<use id='item' xlink:href='#original' y='110'/>"
+                                        "<use id='other' xlink:href='#original' y='220'/>",
+                        "stroke:none;stroke-linejoin:miter;");
+        doc->ensureUpToDate();
+        Display display(*doc);
+        auto initial = display.pixels();
+        Selection selection(doc.get());
+        auto use = cast<SPUse>(doc->getObjectById("item"));
+        ASSERT_TRUE(use);
+        selection.set(use);
+        auto edit = [&](Geom::Affine const &matrix, double width) {
+            SCOPED_TRACE(::testing::Message() << matrix);
+            use->set_i2d_affine(use->i2dt_affine() * matrix);
+            selection.setTransformPreview(matrix, display.key);
+            doc->ensureUpToDate();
+            auto const preview = display.pixels();
+            use->setTransformPreview(display.key, std::nullopt);
+            selection.applyAffine(matrix, false);
+            doc->ensureUpToDate();
+            auto release = display.pixels();
+            same(preview, release);
+            auto const widths = pens(*doc);
+            EXPECT_NEAR(widths.at("item"), width, 1e-5);
+            EXPECT_NEAR(widths.at("other"), 6, 1e-5);
+            EXPECT_NEAR(widths.at("original"), 6, 1e-5);
+            auto copy = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+            ASSERT_TRUE(copy);
+            copy->ensureUpToDate();
+            same(release, Display(*copy).pixels());
+            auto clone = cast<SPUse>(copy->getObjectById("item"));
+            ASSERT_TRUE(clone && clone->unlink());
+            copy->ensureUpToDate();
+            same(release, Display(*copy).pixels());
+        };
+        Geom::Affine const stretch(Geom::Scale(4, 1)), shear(1, 0, .5, 1, 0, 0);
+        auto const width = scale ? 12. : 6.;
+        edit(stretch, width);
+        auto bounds = use->documentVisualBounds();
+        ASSERT_TRUE(bounds);
+        EXPECT_NEAR(bounds->width(), 240 + width, .01);
+        EXPECT_NEAR(bounds->height(), 60 + width, .01);
+        edit(shear, width);
+        edit(shear.inverse(), width);
+        edit(stretch.inverse(), 6);
+        same(initial, display.pixels());
+        EXPECT_FALSE(use->getAttribute(MASK_PEN_SCALE));
+    }
+}
+
+TEST_F(TransformStrokeTest, ClonedMaskFollowsItsSource)
+{
+    for (bool preserve : {false, true}) for (bool scale : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "preserve=" << preserve << " scale=" << scale);
+        Preferences::get()->setBool("/options/preservetransform/value", preserve);
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load(masked_source + "<use id='item' xlink:href='#original' y='110'/>"
+                                        "<use id='other' xlink:href='#original' y='220'/>",
+                        "stroke:none;stroke-linejoin:miter;");
+        double const width = scale ? 12 : 6;
+        auto truth = load("<path stroke='#036' stroke-width='" + std::to_string(width) +
+                          "' stroke-linejoin='miter' d='M80 20H320V80H80Z M80 130H320V190H80Z M80 240H320V300H80Z'/>");
+        doc->ensureUpToDate();
+        truth->ensureUpToDate();
+        auto target = Display(*truth).pixels();
+        Display display(*doc);
+        display.pixels();
+        Selection selection(doc.get());
+        selection.add(doc->getObjectById("original"));
+        selection.add(doc->getObjectById("item"));
+        Geom::Affine const edit(Geom::Scale(4, 1));
+        {
+            SCOPED_TRACE("preview");
+            ReprChanges watch(*doc->getReprRoot());
+            for (auto item : selection.items()) item->set_i2d_affine(item->i2dt_affine() * edit);
+            selection.setTransformPreview(edit, display.key);
+            doc->ensureUpToDate();
+            same(target, display.pixels());
+            EXPECT_EQ(watch.count, 0u);
+        }
+        for (auto item : selection.items()) item->setTransformPreview(display.key, std::nullopt);
+        selection.applyAffine(edit, false);
+        doc->ensureUpToDate();
+        { SCOPED_TRACE("release"); same(target, display.pixels()); }
+        auto widths = pens(*doc);
+        ASSERT_EQ(widths.size(), 3u);
+        for (auto const &[id, actual] : widths) EXPECT_NEAR(actual, width, 1e-5) << id;
+        auto copy = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(copy);
+        copy->ensureUpToDate();
+        { SCOPED_TRACE("reopen"); same(target, Display(*copy).pixels()); }
+    }
+}
+
+TEST_F(TransformStrokeTest, ClonedMaskRefreshesWhenItsPenChanges)
+{
+    // Both instances use the same mask at the same scale but with different
+    // pen factors. A mask cache keyed only by transform mixes up their bounds.
+    auto doc = load(masked_source +
+                    "<use id='thin' xlink:href='#original' y='110' transform='scale(4 1)' "
+                    "proof:even-stroke='true' proof:mask-stroke-scale='.5'/>"
+                    "<use id='thick' xlink:href='#original' y='220' transform='scale(4 1)' "
+                    "proof:even-stroke='true' proof:mask-stroke-scale='1'/>", "stroke:none;stroke-linejoin:miter;");
+    doc->ensureUpToDate();
+    Display display(*doc);
+    auto check = [&](int width) {
+        auto truth = load("<path stroke='#036' stroke-width='" + std::to_string(width) +
+                          "' d='M20 20H80V80H20Z M80 130H320V190H80Z'/>"
+                          "<path stroke='#036' stroke-width='" + std::to_string(2 * width) +
+                          "' d='M80 240H320V300H80Z'/>", "stroke-linejoin:miter;");
+        truth->ensureUpToDate();
+        same(Display(*truth).pixels(), display.pixels());
+        for (auto name : {"thin", "thick", "thin"}) {
+            auto const bounds = cast<SPItem>(doc->getObjectById(name))->documentVisualBounds();
+            ASSERT_TRUE(bounds);
+            auto const pen = std::string_view(name) == "thin" ? width : 2 * width;
+            EXPECT_NEAR(bounds->width(), 240 + pen, .01);
+            EXPECT_NEAR(bounds->height(), 60 + pen, .01);
+        }
+    };
+    check(6);
+    doc->getObjectById("ring")->setAttribute("stroke-width", "8");
+    doc->ensureUpToDate();
+    check(8);
+}
+
+TEST_F(TransformStrokeTest, ClonedMaskKeepsUnsupportedResourcesUneven)
+{
+    for (auto const &inside : {"<g><path d='M20 20H80' stroke='white' stroke-width='6'/></g>",
+                               "<use xlink:href='#line'/>"}) {
+        SCOPED_TRACE(inside);
+        auto doc = load(std::string("<defs><path id='line' d='M20 20H80' stroke='white' stroke-width='6'/>"
+                                    "<mask id='m' maskUnits='userSpaceOnUse'>") + inside +
+                        "</mask></defs><path id='o' mask='url(#m)' d='M0 0H100V100H0Z'/>"
+                        "<use id='item' xlink:href='#o' y='110'/>", "fill:#036;stroke:none;");
+        doc->ensureUpToDate();
+        Selection selection(doc.get());
+        auto use = cast<SPUse>(doc->getObjectById("item"));
+        ASSERT_TRUE(use);
+        selection.set(use);
+        selection.applyAffine(Geom::Affine(Geom::Scale(4, 1)));
+        doc->ensureUpToDate();
+        EXPECT_FALSE(use->getAttribute(MASK_PEN_SCALE));
+        bool found = false;
+        measure_strokes(*doc->getRoot(), [&](SPItem &owner, PrintedStroke const &pen) {
+            if (&owner != use) return;
+            EXPECT_TRUE(pen.resource && pen.uneven());
+            found = true;
+        });
+        EXPECT_TRUE(found);
     }
 }
 

@@ -16,6 +16,7 @@
 #include "document.h"
 #include "object/sp-image.h"
 #include "object/even-stroke.h"
+#include "object/stroke-measure.h"
 #include "object/sp-root.h"
 #include "object/sp-clippath.h"
 #include "object/sp-use.h"
@@ -48,6 +49,7 @@ static bool shows_round_pen(SPObject const &object, bool latex)
 // even pen in a frame that would stretch the original's outline.
 static bool needs_own_copy(SPUse const &use, bool latex)
 {
+    if (!latex && use.child && clone_mask_pen(*use.child)) return true;
     if (!use.child || !shows_round_pen(use, latex)) return false;
     if (has_even_stroke(&use)) return true;
     auto original = use.get_original();
@@ -108,7 +110,7 @@ static void expand_round_pens(SPObject &object, ExportReport &report, bool latex
 // What still has the instruction shows no stroke. Without PROOF it means nothing.
 static void drop_round_pens(SPObject &object)
 {
-    for (auto name : {EVEN_STROKE, STROKE_SCALE}) {
+    for (auto name : {EVEN_STROKE, STROKE_SCALE, MASK_PEN_SCALE}) {
         if (object.getAttribute(name)) object.removeAttribute(name);
     }
     for (auto child : object.childList(false)) drop_round_pens(*child);
