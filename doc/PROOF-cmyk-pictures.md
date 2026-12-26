@@ -202,6 +202,14 @@ missing hint or a changed plate rules out recovery for the whole page.
 PROOF still compares the artwork against the PDF, including placement.
 See `pdf-spot16-mask-smoke.py --only native --interpolation-controls`.
 
+After a second native save the editable samples have eight bits. The
+picture and coverage in the printed page can now use PNG prediction.
+PROOF checks these bytes against the editable picture as well, including
+ink hidden by zero coverage. A changed ink, tint or mask rules out the
+sampling hint. This comparison applies only to native reopening. It
+leaves the normal PDF importer’s restrictions on `Decode` in place.
+Use `pdf-spot16-mask-smoke.py --only resave` to follow both saves.
+
 `pdf-cmyk16-smoke.py --interpolation-controls` checks native reopening at
 both depths and verifies fallback for absent, malformed or conflicting
 hints, another creator, different samples, an extra off-page copy and a

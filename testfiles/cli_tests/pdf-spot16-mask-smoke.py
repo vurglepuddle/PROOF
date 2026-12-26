@@ -127,7 +127,7 @@ def check_svg(path, editable=False):
     return sorted(node.attrib['id'] for node in images)
 
 
-def check_pdf(path):
+def check_pdf(path, editable=False):
     pdf_images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page, = reader.pages
@@ -145,9 +145,15 @@ def check_pdf(path):
         assert mask['/ColorSpace'] == '/DeviceGray' and '/Matte' not in mask and '/SMask' not in mask
         assert list(mask.get('/Decode', [0, 1])) == [0, 1]
         for image, words in ((obj, WORDS), (mask, alpha)):
-            assert (image['/Width'], image['/Height'], image['/BitsPerComponent']) == (W, 1, 16), (path, name)
-            assert '/DecodeParms' not in image and '/Mask' not in image
-            assert image.get_data() == struct.pack(f'>{W}H', *words), (path, name, image.get_data().hex())
+            bits = 8 if editable else 16
+            assert (image['/Width'], image['/Height'], image['/BitsPerComponent']) == (W, 1, bits), (path, name)
+            assert '/Mask' not in image
+            if editable:
+                assert image['/DecodeParms']['/Predictor'] == 15 and not image['/Interpolate'].value
+            else:
+                assert '/DecodeParms' not in image
+            expected = rounded(words) if editable else struct.pack(f'>{W}H', *words)
+            assert image.get_data() == expected, (path, name, image.get_data().hex())
 
 
 def draw_plates(path, gs, env, directory):
@@ -308,35 +314,42 @@ INTERPOLATION = ('hidden-ink', 'coverage', 'missing-picture', 'missing-mask', 's
                  'unused', 'tint', 'plate', 'moved')
 
 
-def interpolation_controls(out, export, cases):
-    def nearest(path):
-        images = ET.parse(path).findall('.//' + SVG + 'image')
-        assert len(images) == len(ROWS)
-        return [node.get('image-rendering') == 'optimizeSpeed' or
-                bool(re.search(r'image-rendering\s*:\s*optimizeSpeed\b', node.get('style', ''))) for node in images]
+def nearest(path):
+    images = ET.parse(path).findall('.//' + SVG + 'image')
+    assert len(images) == len(ROWS)
+    return [node.get('image-rendering') == 'optimizeSpeed' or
+            bool(re.search(r'image-rendering\s*:\s*optimizeSpeed\b', node.get('style', ''))) for node in images]
 
-    assert all(nearest(out / 'native.svg'))
-    # The unchanged clone is a positive control for pypdf's rewrite itself.
-    for case in ('clone', *cases):
-        writer = PdfWriter(clone_from=out / 'native.ai')
-        page = writer.pages[0]
+
+def interpolation_controls(out, export, cases, source='native'):
+    def pair(page):
         group, = page['/Resources']['/XObject'].values()
         group = group.get_object()
         pictures = group['/Resources']['/XObject']
         images = [obj.get_object() for obj in pictures.values()]
         full, = [obj for obj in images if '/Decode' not in obj]
         half, = [obj for obj in images if '/Decode' in obj]
+        return group, pictures, full, half
+
+    assert all(nearest(out / f'{source}.svg'))
+    # The unchanged clone is a positive control for pypdf's rewrite itself.
+    for case in ('clone', *cases):
+        writer = PdfWriter(clone_from=out / f'{source}.ai')
+        group, pictures, full, half = pair(writer.pages[0])
         mask = full['/SMask']
         for obj in (full, half, mask, half['/SMask']):
             assert isinstance(obj['/Interpolate'], B) and not obj['/Interpolate'].value
         if case in ('hidden-ink', 'coverage'):
             # A full 8-bit step under zero coverage or over paper leaves
             # the displayed page unchanged but breaks the match with XI.
-            assert mask.get_data()[:2] == b'\0\0' and full.get_data()[2:4] == b'\0\0'
-            obj, pos = (full, 0) if case == 'hidden-ink' else (mask, 2)
+            unit = full['/BitsPerComponent'] // 8
+            assert mask.get_data()[:unit] == full.get_data()[unit:2 * unit] == bytes(unit)
+            obj, pos = (full, 0) if case == 'hidden-ink' else (mask, unit)
             data = obj.get_data()
-            assert data[pos:pos + 2] == b'\xff\xff'
-            obj.set_data(data[:pos] + b'\xfe\xfe' + data[pos + 2:])
+            assert data[pos:pos + unit] == b'\xff' * unit
+            changed = data[:pos] + b'\xfe' * unit + data[pos + unit:]
+            # The single predicted row uses Up against an all-zero row.
+            obj.set_data(b'\x02' + changed if unit == 1 else changed)
         elif case == 'missing-picture':
             del full['/Interpolate']
         elif case == 'missing-mask':
@@ -346,7 +359,7 @@ def interpolation_controls(out, export, cases):
         elif case == 'unused':
             extra = DecodedStreamObject()
             extra.update({k: v for k, v in full.items() if k not in ('/Length', '/Filter')})
-            extra.set_data(full.get_data())
+            extra.set_data((b'\x02' if '/DecodeParms' in full else b'') + full.get_data())
             pictures[N('/Unused')] = writer._add_object(extra.flate_encode())
         elif case == 'tint':
             half[N('/Decode')] = numbers((0, .49))
@@ -358,6 +371,9 @@ def interpolation_controls(out, export, cases):
             group.set_data(b'1 0 0 1 48 0 cm\n' + group.get_data())
         src, dst = case + '.ai', case + '.svg'
         writer.write(out / src)
+        if case in ('hidden-ink', 'coverage'):
+            _, _, full, _ = pair(PdfReader(out / src).pages[0])
+            assert (full if case == 'hidden-ink' else full['/SMask']).get_data() == changed
         log = export(src, dst)
         compared = 'opens from its PDF page: its own art draws differently' in log
         if case == 'moved':
@@ -375,13 +391,13 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--gs', type=Path, help='also check the masked spot and process plates with Ghostscript')
     parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only luminosity')
-    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'limits', 'luminosity'))
+    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'resave', 'limits', 'luminosity'))
     parser.add_argument('--interpolation-controls', nargs='?', const='all', action='append',
                         choices=('all', *INTERPOLATION), help='run all or a named native interpolation control, repeatable')
     args = parser.parse_args()
     if args.only == 'luminosity' and not args.pdftocairo:
         parser.error('--only luminosity requires --pdftocairo')
-    if args.interpolation_controls and args.only not in (None, 'native'):
+    if args.interpolation_controls and args.only not in (None, 'native', 'resave'):
         parser.error('--interpolation-controls requires the native stage')
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -423,7 +439,7 @@ def main():
         export('roundtrip.svg', 'reprint.pdf')
         check_pdf(out / 'reprint.pdf')
         print('PASS Type 4 spot reopen and reprint', flush=True)
-    if args.only in (None, 'native'):
+    if args.only in (None, 'native', 'resave'):
         log = export('working.svg', 'native.ai', NATIVE)
         hits = re.findall(r'Warning \[([^\]]*)\]: ' + re.escape(WARNING), log)
         assert len(hits) == 1 and sorted(hits[0].split(', ')) == ids, log[-1000:]
@@ -433,13 +449,26 @@ def main():
         assert 'opens from its PDF page' not in log, log[-1000:]
         check_svg(out / 'native.svg', editable=True)
         print('PASS full-depth AI page, grouped warning and editable XC, XI and alpha', flush=True)
-        if args.interpolation_controls:
-            cases = INTERPOLATION if 'all' in args.interpolation_controls else dict.fromkeys(args.interpolation_controls)
-            interpolation_controls(out, export, cases)
+        if args.only == 'resave':
+            # Reopening the first editable XI records reduced both planes to
+            # eight bits. The next AI's PDF uses predicted rows for those bytes.
+            assert all(nearest(out / 'native.svg'))
+            assert WARNING not in export('native.svg', 'second.ai', NATIVE)
+            check_pdf(out / 'second.ai', editable=True)
+            check_records(out / 'second.ai', args.dll_dir.resolve())
+            log = export('second.ai', 'second.svg')
+            assert 'opens from its PDF page' not in log, log[-1000:]
+            check_svg(out / 'second.svg', editable=True)
+            assert all(nearest(out / 'second.svg')), 'nearest sampling lost after a second native save'
+            print('PASS nearest sampling, spot tints and coverage after a second native save', flush=True)
+        if args.interpolation_controls or args.only == 'resave':
+            controls = args.interpolation_controls or ['hidden-ink']
+            cases = INTERPOLATION if 'all' in controls else dict.fromkeys(controls)
+            interpolation_controls(out, export, cases, 'second' if args.only == 'resave' else 'native')
     if args.only is None:
         check_limits(out, export)
     if args.gs:
-        for name in ('source.pdf', 'print.pdf', 'reprint.pdf', 'native.ai'):
+        for name in ('source.pdf', 'print.pdf', 'reprint.pdf', 'native.ai', 'second.ai'):
             if (out / name).exists():
                 check_plates(out / name, args.gs.resolve(), env, out / (name + '-plates'))
 

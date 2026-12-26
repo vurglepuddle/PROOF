@@ -47,6 +47,7 @@
 #include "pdf-utils.h"
 #include <png.h>
 #include "poppler-cairo-font-engine.h"
+#include "printed-spot-plane.h"
 #include "rdf.h"
 
 #include "colors/cms/profile.h"
@@ -3449,7 +3450,7 @@ static bool straight_ink_calculator(Stream *stream)
 static bool straight_direct_spot_picture(GfxImageColorMap *map, Dict *dict)
 {
     auto *ink = named_picture_ink(map);
-    if (!ink || ink->getAlt()->getMode() != csDeviceCMYK) return false;
+    if (!dict || !ink || ink->getAlt()->getMode() != csDeviceCMYK) return false;
     auto space = dict->lookup("ColorSpace");
     if (!space.isArray() || space.arrayGetLength() != 4 || !space.arrayGet(0).isName("Separation") ||
         !space.arrayGet(1).isName(ink->getName()->toStr().c_str()) ||
@@ -3471,10 +3472,11 @@ static bool straight_direct_spot_picture(GfxImageColorMap *map, Dict *dict)
 
 // The eight-bit pictures spliced into PROOF's PDF by placed-pages.cpp
 // use a PNG predictor on both planes. Match just those two dictionaries.
-static bool printed_spot_plane(Stream *stream, int width, int height, bool mask)
+static bool printed_spot_plane(Stream *stream, int width, int height, bool mask, bool decoded_tint)
 {
     auto *dict = stream->getDict();
-    if (!dict || dict->getLength() != (mask ? 10 : 11) || dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+    if (!dict || dict->getLength() != (mask ? 10 : 11 + int(decoded_tint)) || dict->hasKey("Decode") != decoded_tint ||
+        dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
         stream->getKind() != strFlate || !dict->lookup("Filter").isName("FlateDecode") ||
         !dict->lookup("Type").isName("XObject") || !dict->lookup("Subtype").isName("Image")) return false;
     auto const integer = [](Dict *d, char const *key, int expected) {
@@ -3521,6 +3523,15 @@ static bool read_printed_spot_plane(Stream *stream, int width, int height, std::
         }
     }
     return stream->getRawChar() == EOF;
+}
+
+bool read_printed_spot_planes(Stream *picture, Stream *mask, int width, int height,
+                              std::string &colour, std::string &alpha, bool decoded_tint)
+{
+    return printed_spot_plane(picture, width, height, false, decoded_tint) &&
+           printed_spot_plane(mask, width, height, true, false) &&
+           read_printed_spot_plane(mask, width, height, alpha) &&
+           read_printed_spot_plane(picture, width, height, colour);
 }
 
 static bool unit_intervals(Object const &values, int channels)
@@ -3620,10 +3631,8 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
 
     PicturePlanes planes;
     if (printed_spot) {
-        if (!printed_spot_plane(picture, width, height, false) || !printed_spot_plane(mask, width, height, true) ||
-            !straight_direct_spot_picture(map, picture->getDict()) ||
-            !read_printed_spot_plane(mask, width, height, planes.alpha) ||
-            !read_printed_spot_plane(picture, width, height, planes.colour)) return {};
+        if (!straight_direct_spot_picture(map, picture->getDict()) ||
+            !read_printed_spot_planes(picture, mask, width, height, planes.colour, planes.alpha)) return {};
         return planes;
     }
 

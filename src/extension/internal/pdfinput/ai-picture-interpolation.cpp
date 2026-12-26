@@ -24,6 +24,7 @@
 
 #include "extension/internal/ai/ai-native-reader.h"
 #include "poppler-transition-api.h"
+#include "printed-spot-plane.h"
 
 namespace Inkscape::Extension::Internal {
 namespace {
@@ -236,17 +237,19 @@ bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
 {
     if (!image.isStream()) return false;
     auto *dict = image.getStream()->getDict();
-    if (!dict || dict->getLength() != 10 + int(dict->hasKey("Decode"))) return false;
+    if (!dict) return false;
+    auto depth = dict->lookup("BitsPerComponent");
+    if (!depth.isInt() || (depth.getInt() != 8 && depth.getInt() != 16)) return false;
+    bool const predicted = depth.getInt() == 8;
     auto mask = dict->lookup("SMask");
     if (!mask.isStream()) return false;
     auto *alpha = mask.getStream()->getDict();
-    if (!alpha || alpha->getLength() != 9 || !alpha->lookup("ColorSpace").isName("DeviceGray")) return false;
+    if (!alpha) return false;
     auto w = dict->lookup("Width"), h = dict->lookup("Height");
     if (!w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1) return false;
     auto const pixels = std::uint64_t(w.getInt()) * h.getInt();
-    if (pixels > budget / 4) return false;
-    if (!nearest_plane(dict, w.getInt(), h.getInt(), 16) ||
-        !nearest_plane(alpha, w.getInt(), h.getInt(), 16)) return false;
+    auto const bytes = pixels * (predicted ? 2 : 4);
+    if (bytes > budget) return false;
     double tint = 1;
     if (dict->hasKey("Decode")) {
         auto decode = dict->lookup("Decode");
@@ -258,10 +261,27 @@ bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
     auto space = dict->lookup("ColorSpace");
     if (!same_plate(space, spots)) return false;
     std::string grey, coverage;
-    if (!flate(image, pixels * 2, &grey) || !flate(mask, pixels * 2, &coverage)) return false;
-    budget -= 4 * pixels;
-    reduce16(grey, true);
-    reduce16(coverage);
+    if (predicted) {
+        // Saving the editable XI again writes two predicted byte planes.
+        // Keep flate()'s input bound, allowing one filter byte per row.
+        for (auto *plane : {dict, alpha}) {
+            auto length = plane->lookup("Length");
+            if (!length.isInt() || length.getInt() <= 0 ||
+                std::uint64_t(length.getInt()) > pixels + h.getInt() + 65536) return false;
+        }
+        if (!read_printed_spot_planes(image.getStream(), mask.getStream(), w.getInt(), h.getInt(),
+                                      grey, coverage, tint < 1)) return false;
+        for (char &sample : grey) sample = static_cast<char>(255 - static_cast<unsigned char>(sample));
+    } else {
+        if (dict->getLength() != 10 + int(dict->hasKey("Decode")) || alpha->getLength() != 9 ||
+            !alpha->lookup("ColorSpace").isName("DeviceGray") ||
+            !nearest_plane(dict, w.getInt(), h.getInt(), 16) ||
+            !nearest_plane(alpha, w.getInt(), h.getInt(), 16) ||
+            !flate(image, pixels * 2, &grey) || !flate(mask, pixels * 2, &coverage)) return false;
+        reduce16(grey, true);
+        reduce16(coverage);
+    }
+    budget -= bytes;
     auto const it = spots.remaining.find({w.getInt(), h.getInt(), tint, grey, coverage});
     if (it == spots.remaining.end()) return false;
     spots.remaining.erase(it);
