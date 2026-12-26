@@ -68,6 +68,22 @@ bool PdfExportSettings::can_embed_thumbnails(Extension::Output const &output)
     return has_flag(output, "embedThumbnails");
 }
 
+bool PdfExportSettings::offers_fast_web_view(Extension::Output const &output)
+{
+    return has_flag(output, "fastWebView");
+}
+
+// A writer that exposes the option can keep it in presets even when its helper is missing.
+static bool fast_web_view_available(Extension::Output &output)
+{
+#ifdef WITH_CAPYPDF
+    if (auto pdf = dynamic_cast<Extension::Internal::PdfOutput *>(output.get_imp())) {
+        return pdf->fast_web_view_available();
+    }
+#endif
+    return PdfExportSettings::offers_fast_web_view(output);
+}
+
 bool PdfExportSettings::can_add_colour_bar(Extension::Output const &output)
 {
     return has_flag(output, "colourBars");
@@ -113,6 +129,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
     settings.layers = output.get_param_bool("preserveLayers", true);
     settings.thumbnails = output.get_param_bool("embedThumbnails", false);
+    settings.fast_web_view = output.get_param_bool("fastWebView", false);
     settings.compress_content = output.get_param_bool("compressContent", true);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
@@ -137,6 +154,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_bool("preserveHyperlinks", hyperlinks);
     output.set_param_bool("preserveLayers", layers);
     if (can_embed_thumbnails(output)) output.set_param_bool("embedThumbnails", thumbnails);
+    if (offers_fast_web_view(output)) output.set_param_bool("fastWebView", fast_web_view);
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
@@ -160,7 +178,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
         }
     }
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
-           compress_content != preset.compress_content ||
+           fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || registration_marks || colour_bar || page_information) &&
@@ -273,6 +291,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     flag("preserveHyperlinks", settings.hyperlinks);
     if (record.contains("preserveLayers")) flag("preserveLayers", settings.layers);
     if (record.contains("embedThumbnails")) flag("embedThumbnails", settings.thumbnails);
+    if (record.contains("fastWebView")) flag("fastWebView", settings.fast_web_view);
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
@@ -305,6 +324,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
             settings->version = PdfExportSettings::defaults(output).version;
         }
         if (!PdfExportSettings::can_embed_thumbnails(output)) settings->thumbnails = false;
+        if (!PdfExportSettings::offers_fast_web_view(output)) settings->fast_web_view = false;
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
@@ -388,6 +408,7 @@ void PdfPresets::commit()
         prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
         prefs->setBool(key("preserveLayers"), settings.layers);
         prefs->setBool(key("embedThumbnails"), settings.thumbnails);
+        prefs->setBool(key("fastWebView"), settings.fast_web_view);
         prefs->setBool(key("compressContent"), settings.compress_content);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
@@ -622,6 +643,8 @@ public:
         , _intent(intent_guidance(document))
         , _accept(settings ? _("OK") : _("Save PDF"))
         , _can_embed_thumbnails(PdfExportSettings::can_embed_thumbnails(output))
+        , _offers_fast_web_view(PdfExportSettings::offers_fast_web_view(output))
+        , _fast_web_view_available(_offers_fast_web_view && fast_web_view_available(output))
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
@@ -787,7 +810,21 @@ public:
         _thumbnails_detail.set_xalign(0);
         _thumbnails_detail.set_wrap();
         options.append(_thumbnails_detail);
-        options.append(*label(_("Editing capabilities and Fast Web View options will come in later versions.")));
+        _fast_web_view.set_name("PdfFastWebView");
+        _fast_web_view.set_label(_("Optimize for Fast _Web View"));
+        _fast_web_view.set_use_underline();
+        _fast_web_view.set_tooltip_text(_("Arrange the PDF so a web viewer can show the first page before "
+                                         "the whole file has downloaded."));
+        options.append(_fast_web_view);
+        _fast_web_detail.set_name("PdfFastWebDetail");
+        _fast_web_detail.set_xalign(0);
+        _fast_web_detail.set_wrap();
+        options.append(_fast_web_detail);
+        if (_offers_fast_web_view && !_fast_web_view_available) {
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(_fast_web_view.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                           _fast_web_detail.gobj(), nullptr, -1);
+        }
+        options.append(*label(_("Editing capabilities will come in a later version.")));
         _compress_content.set_name("PdfCompressContent");
         _compress_content.set_label(_("Co_mpress text and line art"));
         _compress_content.set_use_underline();
@@ -974,6 +1011,7 @@ public:
         _hyperlinks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _layers.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _thumbnails.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _fast_web_view.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         for (auto &amount : _bleed_amounts) {
@@ -1035,7 +1073,13 @@ public:
             buttons->append(*button);
         }
         save->signal_clicked().connect([this] {
-            if (read_typed()) response(Gtk::ResponseType::OK);
+            if (!read_typed()) return;
+            if (fast_web_blocked()) {
+                _sections.select_row(*_sections.get_row_at_index(0));
+                _fast_web_view.grab_focus();
+                return;
+            }
+            response(Gtk::ResponseType::OK);
         });
         cancel->signal_clicked().connect([this] { response(Gtk::ResponseType::CANCEL); });
         content->append(*buttons);
@@ -1057,6 +1101,11 @@ public:
     bool view_requested() const { return _settings.text != "LaTeX" && _view.get_active(); }
 
 private:
+    bool fast_web_blocked() const
+    {
+        return _settings.fast_web_view && _settings.text != "LaTeX" && !_fast_web_view_available;
+    }
+
     /// Put every option in its control, also in those that are hidden just now.
     void set_controls(PdfExportSettings const &settings)
     {
@@ -1066,6 +1115,7 @@ private:
         _hyperlinks.set_active(settings.hyperlinks);
         _layers.set_active(settings.layers);
         _thumbnails.set_active(settings.thumbnails);
+        _fast_web_view.set_active(settings.fast_web_view);
         _compress_content.set_active(settings.compress_content);
         _bleed.set_active(settings.page_bleed);
         _link_bleed.set_active(false);
@@ -1194,6 +1244,7 @@ private:
         _settings.hyperlinks = _hyperlinks.get_active();
         _settings.layers = _layers.get_active();
         _settings.thumbnails = _thumbnails.get_active();
+        _settings.fast_web_view = _fast_web_view.get_active();
         _settings.compress_content = _compress_content.get_active();
         _settings.page_bleed = _bleed.get_active();
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
@@ -1205,6 +1256,15 @@ private:
         // The choice is kept for when the text goes into the PDF again.
         _thumbnails.set_visible(_can_embed_thumbnails && !latex);
         _thumbnails_detail.set_visible(_can_embed_thumbnails && latex);
+        _fast_web_view.set_visible(_offers_fast_web_view && !latex);
+        // A saved choice must remain visible and reversible if the helper has gone away.
+        _fast_web_view.set_sensitive(_fast_web_view_available || _settings.fast_web_view);
+        _fast_web_detail.set_visible(_offers_fast_web_view && !_fast_web_view_available && !latex);
+        if (_fast_web_detail.get_visible()) {
+            _fast_web_detail.set_text(fast_web_blocked()
+                ? _("The qpdf helper is unavailable. Turn off Fast Web View to continue.")
+                : _("Fast Web View requires the qpdf helper, which is unavailable."));
+        }
         _compress_content.set_visible(_can_choose_compression && !latex);
         _compression_detail.set_visible(_can_choose_compression);
         _compression_detail.set_text(latex
@@ -1315,12 +1375,18 @@ private:
             text += "\n" + Glib::ustring(_settings.thumbnails && !latex ? _("Embed page thumbnails")
                                                                         : _("Do not embed page thumbnails"));
         }
+        if (_offers_fast_web_view && !latex) {
+            text += "\n" + (fast_web_blocked() ? _fast_web_detail.get_text()
+                         : Glib::ustring(_settings.fast_web_view ? _("Optimize for Fast Web View")
+                                                               : _("Do not optimize for Fast Web View")));
+        }
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
         if (_settings.strokes) text += "\n\n" + Glib::ustring(_("Strokes will be converted to outlines."));
         _summary.set_text(text);
-        _summary_title->set_text(_settings.has_warnings() || _intent.warning ? _("Summary!") : _("Summary"));
+        _summary_title->set_text(_settings.has_warnings() || _intent.warning || fast_web_blocked()
+                                     ? _("Summary!") : _("Summary"));
         show_preset();
     }
 
@@ -1330,6 +1396,8 @@ private:
     IntentGuidance const _intent;
     Glib::ustring const _accept; ///< What the button says that stores everything.
     bool const _can_embed_thumbnails;
+    bool const _offers_fast_web_view;
+    bool const _fast_web_view_available;
     bool const _can_choose_compression;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
@@ -1347,6 +1415,8 @@ private:
     Gtk::CheckButton _view;
     Gtk::CheckButton _thumbnails;
     Gtk::Label _thumbnails_detail;
+    Gtk::CheckButton _fast_web_view;
+    Gtk::Label _fast_web_detail;
     Gtk::CheckButton _compress_content;
     Gtk::Label _compression_detail;
     Gtk::CheckButton _bleed;

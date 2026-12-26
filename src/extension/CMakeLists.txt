@@ -219,6 +219,7 @@ if(WITH_CAPYPDF)
         internal/pdfoutput/page-bleed.h
         internal/pdfoutput/trim-marks.h
 	    internal/pdfoutput/pdf-output.cpp
+        internal/pdfoutput/fast-web-view.cpp
 	    internal/pdfoutput/pdf-update.cpp
 	    internal/pdfoutput/placed-pages.cpp
 	    internal/pdfoutput/remember-styles.cpp

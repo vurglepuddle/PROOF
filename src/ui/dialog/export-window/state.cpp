@@ -255,6 +255,7 @@ std::vector<Recipe> decode_rows(std::string const &data)
             recipe.options.emplace("preserveLayers", "true");
             recipe.options.emplace("compressContent", "true");
             recipe.options.emplace("embedThumbnails", "false");
+            recipe.options.emplace("fastWebView", "false");
             recipe.options.emplace("colourBars", "false");
             recipe.options.emplace("pageInformation", "false");
             for (auto side : Extension::Internal::PdfBuilder::PageBleed::KEYS) recipe.options.emplace(side, "0");

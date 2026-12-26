@@ -198,13 +198,13 @@ PdfOutput::AreaExport::~AreaExport()
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
-    // Thumbnails are for the standalone PDF only. The page of a native Illustrator file and the PDF
-    // that goes under LaTeX text never have them.
-    bool const thumbnails = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
-                            !mod->get_param_optiongroup_is("textToPath", "LaTeX") &&
-                            mod->get_param_bool("embedThumbnails", false);
-    if (!thumbnails) {
-        write_pdf(mod, doc, filename, false);
+    // Neither postprocessing step applies to the page inside an Illustrator file or a LaTeX pair.
+    bool const standalone = std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf" &&
+                            !mod->get_param_optiongroup_is("textToPath", "LaTeX");
+    bool const thumbnails = standalone && mod->get_param_bool("embedThumbnails", false);
+    bool const web = standalone && mod->get_param_bool("fastWebView", false);
+    if (!thumbnails && !web) {
+        write_pdf(mod, doc, filename, false, false);
         return;
     }
 
@@ -220,33 +220,50 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         // Written beside the file and put in its place only when whole, so a failure leaves any file
         // that was there as it was. CapyPDF first writes to the same name with .pdf~ for its last
         // extension, so this one ends in .pdf to make that name as unique.
-        std::string part = std::string(filename) + ".proof-XXXXXX.pdf";
-        int const fd = g_mkstemp(part.data());
-        if (fd < 0) refuse(_("The PDF could not be written beside its destination."));
-        std::string const draft = part + "~";
+        std::string part, draft, optimized;
         auto cleanup = scope_exit([&] {
-            g_unlink(part.c_str());
-            g_unlink(draft.c_str());
+            for (auto path : {&part, &draft, &optimized}) {
+                if (!path->empty()) g_unlink(path->c_str());
+            }
         });
-        if (!g_close(fd, nullptr)) refuse(_("The PDF could not be written beside its destination."));
-        // Whatever this opens is closed again when it returns.
-        write_pdf(mod, doc, part.c_str(), true);
-        if (g_rename(part.c_str(), filename) != 0) {
+        auto reserve = [&](std::string &path) {
+            std::string name = std::string(filename) + ".proof-XXXXXX.pdf";
+            int const fd = g_mkstemp(name.data());
+            if (fd < 0) refuse(_("The PDF could not be written beside its destination."));
+            path = std::move(name);
+            if (!g_close(fd, nullptr)) refuse(_("The PDF could not be written beside its destination."));
+        };
+        reserve(part);
+        draft = part + "~";
+        // Close the finished page, its placed art, inks and thumbnails before linearizing.
+        write_pdf(mod, doc, part.c_str(), thumbnails, true);
+        if (web) {
+            if (mod->export_report.has_errors() || !mod->export_report.written) {
+                refuse(_("Fast Web View requires a complete PDF without export errors."));
+            }
+            reserve(optimized);
+            if (export_test_failure("linearize", "(document)")) refuse("Injected Fast Web View failure.");
+            optimize_for_web(part, optimized);
+        }
+        auto &ready = web ? optimized : part;
+        if (g_rename(ready.c_str(), filename) != 0) {
             int const why = errno;
             refuse(std::string(_("The new PDF could not be put in place. The old file may be open or protected.")) +
                    " (" + g_strerror(why) + ")");
         }
+        ready.clear();
     } catch (std::exception const &ex) {
         mod->export_report.error("(document)", ex.what());
         unsaved();
-        throw;
+        throw Inkscape::Extension::Output::save_failed();
     } catch (...) {
         unsaved();
         throw;
     }
 }
 
-void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails)
+void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename,
+                          bool thumbnails, bool staged)
 {
     // Good for this save only, also when it fails.
     // Output::save has already converted stroked LaTeX runs on its copy.
@@ -440,7 +457,7 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         // PROOF: a PDF without the pages placed in it isn't kept: it would print without them.
         g_warning("Couldn't put the placed pages into the PDF: %s", ex.what());
         if (ex.file_written) g_unlink(filename);
-        if (thumbnails) pdf.report.error("(document)", ex.what());
+        if (staged) pdf.report.error("(document)", ex.what());
         throw Inkscape::Extension::Output::save_failed();
     } catch (PdfBuilder::ThumbnailsFailed const &ex) {
         // PROOF: the update may have been cut short. save() throws this file away.
@@ -449,7 +466,7 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         throw Inkscape::Extension::Output::save_failed();
     } catch (std::exception &ex) {
         g_warning("Couldn't save pdf file: %s", ex.what());
-        if (thumbnails) pdf.report.error("(document)", ex.what());
+        if (staged) pdf.report.error("(document)", ex.what());
         // PROOF: say so. Only warning left the save looking done with no file written.
         throw Inkscape::Extension::Output::save_failed();
     }
@@ -502,6 +519,7 @@ void PdfOutput::init()
             "<param name='pageInformation' gui-text='" N_("Page information") "' type='bool'>false</param>\n"
             "<param name='preserveHyperlinks' gui-text='" N_("Preserve hyperlinks") "' type='bool'>true</param>\n"
             "<param name='preserveLayers' gui-text='" N_("Preserve visible layers") "' type='bool'>true</param>\n"
+            "<param name='fastWebView' gui-text='" N_("Optimize for Fast Web View") "' type='bool'>false</param>\n"
 #if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
             "<param name='embedThumbnails' gui-text='" N_("Embed page thumbnails") "' type='bool'>false</param>\n"
 #endif

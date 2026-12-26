@@ -74,6 +74,7 @@ PdfExportSettings changed_settings()
     settings.hyperlinks = false;
     settings.layers = false;
     settings.thumbnails = true;
+    settings.fast_web_view = true;
     settings.compress_content = false;
     return settings;
 }
@@ -96,6 +97,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
     EXPECT_EQ(actual.layers, expected.layers);
     EXPECT_EQ(actual.thumbnails, expected.thumbnails);
+    EXPECT_EQ(actual.fast_web_view, expected.fast_web_view);
     EXPECT_EQ(actual.compress_content, expected.compress_content);
 }
 
@@ -226,8 +228,9 @@ protected:
     /// @arg colour_bar - The same for the colour bar.
     /// @arg page_information - The same for the number and size printed above the page.
     /// @arg compression - Whether compression can be switched off.
+    /// @arg fast_web_view - Whether the writer offers linearization.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
-                              bool page_information = true, bool compression = true)
+                              bool page_information = true, bool compression = true, bool fast_web_view = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -252,6 +255,7 @@ protected:
             "<param name='preserveHyperlinks' gui-text='Hyperlinks' type='bool'>true</param>"
             "<param name='preserveLayers' gui-text='Layers' type='bool'>true</param>";
         if (thumbnails) xml += "<param name='embedThumbnails' gui-text='Thumbnails' type='bool'>false</param>";
+        if (fast_web_view) xml += "<param name='fastWebView' gui-text='Fast Web View' type='bool'>false</param>";
         if (colour_bar) xml += "<param name='colourBars' gui-text='Colour bar' type='bool'>false</param>";
         if (page_information) xml += "<param name='pageInformation' gui-text='Page information' type='bool'>false</param>";
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
@@ -955,12 +959,14 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
     EXPECT_TRUE(modified(&PdfExportSettings::layers));
     EXPECT_TRUE(modified(&PdfExportSettings::thumbnails));
+    EXPECT_TRUE(modified(&PdfExportSettings::fast_web_view));
     EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
-    // Neither choice changes a PDF with a LaTeX overlay.
+    // These choices do not change a PDF with a LaTeX overlay.
     PdfExportSettings overlay;
     overlay.text = "LaTeX";
     auto chosen = overlay;
     chosen.thumbnails = true;
+    chosen.fast_web_view = true;
     chosen.compress_content = false;
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
@@ -1031,7 +1037,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
-                      "colourBars", "pageInformation", "compressContent", "blurToBitmap", "resolution",
+                      "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
                       "bleedTop", "bleedRight", "bleedBottom", "bleedLeft"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
@@ -1194,7 +1200,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"bleedTop", {}}, {"bleedRight", "1440.1"}, {"bleedBottom", "nan"}, {"bleedLeft", "-1"},
         {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
-        {"trimMarkOffset", "6,5"},
+        {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
@@ -1372,6 +1378,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         // Older writers have no switch for these options. Their rows keep the original defaults.
         auto expected = options;
         expected.emplace("embedThumbnails", "false");
+        expected.emplace("fastWebView", "false");
         expected.emplace("compressContent", "true");
         EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
@@ -1394,6 +1401,131 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
     rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
     ASSERT_EQ(rows.size(), 1u);
     EXPECT_EQ(rows[0].options, old);
+}
+
+TEST_F(PdfExportSettingsTest, FastWebViewDefaultsOffAndFollowsPresetsAndRows)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::offers_fast_web_view(*out));
+    EXPECT_FALSE(PdfExportSettings::offers_fast_web_view(*bare));
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(settings.fast_web_view);
+    settings.fast_web_view = true;
+    settings.apply(*out);
+    EXPECT_TRUE(PdfExportSettings::load(*out).fast_web_view);
+    EXPECT_NO_THROW(settings.apply(*bare));
+    EXPECT_FALSE(PdfExportSettings::load(*bare).fast_web_view);
+
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("Web", settings));
+    presets.commit();
+    prefs->remove(presets.list()[0].path + "/fastWebView");
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    EXPECT_FALSE(presets.list()[0].settings.fast_web_view);
+    EXPECT_TRUE(presets.list()[1].settings.fast_web_view);
+
+    Recipe web;
+    web.id = "org.inkscape.output.pdf.capypdf";
+    web.options = read_options(*out);
+    auto old = web;
+    ASSERT_EQ(old.options.erase("fastWebView"), 1u);
+    auto const rows = decode_rows(encode_rows({old, web}));
+    ASSERT_EQ(rows.size(), 2u);
+    apply_options(*out, rows.front().options);
+    EXPECT_FALSE(PdfExportSettings::load(*out).fast_web_view);
+    apply_options(*out, rows.back().options);
+    EXPECT_TRUE(PdfExportSettings::load(*out).fast_web_view);
+}
+
+TEST_F(PdfExportSettingsTest, FastWebViewIsStagedForStandalonePdf)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    PdfExportSettings::defaults(*out).apply(*out);
+    for (bool save : {false, true}) {
+        bool const accepted = run_options(*out, save ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto web = control<Gtk::CheckButton>(dialog, "PdfFastWebView");
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+            auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+            ASSERT_TRUE(web && preset && mode && summary);
+            EXPECT_TRUE(web->get_mapped() && web->is_sensitive() && web->grab_focus());
+            EXPECT_TRUE(web->get_use_underline() && !web->get_tooltip_text().empty());
+            EXPECT_FALSE(web->get_active());
+            ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(web->gobj())));
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
+            EXPECT_TRUE(summary->get_text().find(_("Optimize for Fast Web View")) != Glib::ustring::npos);
+            mode->set_active_id("LaTeX");
+            EXPECT_FALSE(web->get_visible());
+            EXPECT_TRUE(summary->get_text().find(_("Optimize for Fast Web View")) == Glib::ustring::npos);
+            mode->set_active_id("paths");
+            EXPECT_TRUE(web->is_visible() && web->get_active());
+            EXPECT_FALSE(out->get_param_bool("fastWebView"));
+        }, save);
+        EXPECT_EQ(accepted, save);
+        EXPECT_EQ(PdfExportSettings::load(*out).fast_web_view, save);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, FastWebViewKeepsTheRequestWhenTheHelperIsMissing)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    using Extension::Internal::PdfOutput;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    PdfOutput::init();
+    auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(out && PdfExportSettings::offers_fast_web_view(*out));
+    auto pdf = dynamic_cast<PdfOutput *>(out->get_imp());
+    ASSERT_TRUE(pdf);
+    if (pdf->fast_web_view_available()) GTEST_SKIP() << "The local helper is available";
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    settings.fast_web_view = true;
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Web", settings));
+    presets.commit();
+    auto const before = stored_values(PRESETS);
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto web = control<Gtk::CheckButton>(dialog, "PdfFastWebView");
+        auto detail = control<Gtk::Label>(dialog, "PdfFastWebDetail");
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        ASSERT_TRUE(web && detail && preset && summary && sections);
+        EXPECT_TRUE(web->get_mapped() && detail->get_mapped());
+        EXPECT_FALSE(web->get_active() || web->is_sensitive());
+        preset->set_active(1);
+        ASSERT_TRUE(web->get_active() && web->is_sensitive());
+        EXPECT_FALSE(detail->get_text().empty());
+        EXPECT_TRUE(summary->get_text().find(detail->get_text()) != Glib::ustring::npos);
+        sections->select_row(*sections->get_row_at_index(6));
+        bool responded = false;
+        auto connection = dialog.signal_response().connect([&](int) { responded = true; });
+        click(dialog, "PdfSave");
+        connection.disconnect();
+        ASSERT_FALSE(responded);
+        EXPECT_TRUE(UI::contains_focus(*web));
+        EXPECT_TRUE(gtk_widget_activate(GTK_WIDGET(web->gobj())));
+        EXPECT_FALSE(web->get_active() || web->is_sensitive());
+    }, false);
+    EXPECT_TRUE(accepted);
+    EXPECT_FALSE(out->get_param_bool("fastWebView"));
+    EXPECT_EQ(stored_values(PRESETS), before);
 }
 
 TEST_F(PdfExportSettingsTest, ContentCompressionDefaultsOnForOlderPresetsAndRows)

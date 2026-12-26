@@ -34,7 +34,8 @@ The command line never opens it.
   are PROOF preferences. Importing Adobe `.joboptions` is separate work.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
-  for hyperlinks, visible layers and page thumbnails. Compression controls
+  for hyperlinks, visible layers, page thumbnails and optional Fast Web
+  View. Compression controls
   the size of the drawing commands. Image compression options are pending.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
@@ -144,6 +145,49 @@ Illustrator pages and LaTeX overlays keep compressed commands.
 searchable text, embedded fonts, image samples and rendered pages for
 PDF 1.7 and 2.0. It also checks the two kinds of copied Form, a blank
 page, page thumbnails and the Illustrator and LaTeX exports.
+
+## Fast Web View
+
+Choose **Optimize for Fast Web View** in General for a standalone PDF
+that a web viewer can start displaying before it downloads every page.
+The web server and viewer must support this. The option starts off.
+Presets and Export rows remember it. It stays off in older rows and
+presets. A LaTeX overlay or the PDF page inside a native Illustrator
+file never uses this option.
+
+PROOF finishes the drawing, placed pages, spot images and optional
+thumbnails first. It then runs [qpdf](https://qpdf.readthedocs.io/en/stable/cli.html)
+on that draft with `--linearize --stream-data=preserve`. This preserves
+the PDF version and the compression choice for drawing commands.
+The file layout and object numbers can change. PROOF checks the version,
+linearization dictionary, length and hint tables before replacing the
+destination. Each helper call has a two-minute limit. A timeout, warning
+from qpdf or export error leaves the destination alone.
+
+### Optional Windows x64 helper
+
+This build checks for a local helper. It does not download or install
+one. If it is absent or fails verification, General explains why the
+option is unavailable. Clear an existing request to save an ordinary
+PDF. An explicit request in a noninteractive export fails in this case.
+
+1. Use the portable `qpdf-12.4.4-msvc64.zip` from
+   [the qpdf 12.4.4 release](https://github.com/qpdf/qpdf/releases/tag/v12.4.4).
+   Verify its SHA-256 against the signed release checksums. This build
+   expects `1923ff288877af3ed67dcf3cfa2ef17eebb7e7b230f6775beeb2aa85dbd6cdad`.
+2. Create a folder named `qpdf` beside the editor executable in a trusted
+   installation. From the archive’s `bin` folder copy only `qpdf.exe`,
+   `qpdf30.dll`, `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll`
+   into it. Keep this folder dedicated to those five files.
+3. Reopen PDF options. PROOF checks all five files before use. Another
+   copy of qpdf on the system search path has no effect.
+
+The focused check is `pdf-fast-web-view-smoke.py`. Use `--only unavailable`
+without the helper. With it, `--only enabled` compares PDF 1.7 and 2.0,
+including artwork, output profile, layers, links, printer’s marks and
+thumbnails. `--only ink` checks 16-bit spot samples, tint, coverage and
+the two excluded formats. `--only failure` checks new, existing and open
+destinations and an incomplete drawing. Give each run its own folder.
 
 ## Page thumbnails
 

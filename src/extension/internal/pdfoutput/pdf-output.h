@@ -29,6 +29,7 @@ public:
     void save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename) override;
     static void init();
     static bool supports_pdf17();
+    static bool fast_web_view_available();
 
     struct OutputIntent {
         enum class Kind { RGB, NoPress, Press, Unsupported };
@@ -79,9 +80,10 @@ public:
     };
 
 private:
-    /// Writes the PDF straight to `filename`. With thumbnails, that should be a file to throw away
-    /// when this fails.
-    void write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename, bool thumbnails);
+    static void optimize_for_web(std::string const &draft, std::string const &destination);
+    /// With thumbnails or Fast Web View this is a draft. Keep all diagnostics until publication.
+    void write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename,
+                   bool thumbnails, bool staged);
 
     bool _area_export = false;
     SPDocument *_dialog_document = nullptr;
