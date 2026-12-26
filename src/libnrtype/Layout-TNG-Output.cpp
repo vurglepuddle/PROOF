@@ -13,14 +13,19 @@
 #include "Layout-TNG.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <2geom/bezier-curve.h>
 #include "style-attachments.h"
 #include "display/drawing-text.h"
+#include "helper/geom-pathstroke.h"
 #include "print.h"
 #include "extension/print.h"
 #include "object/even-stroke.h"
 #include "livarot/Path.h"
+#include "livarot/path-description.h"
 #include "font-instance.h"
 #include "extension/internal/cairo-render-context.h"
 #include "path/path-curve.h"
@@ -351,6 +356,46 @@ static void add_decoration_line(Geom::PathVector &out, SPITextDecorationStyle co
     }
 }
 
+namespace {
+
+// Keep both sides of a decoration regular. A positive projection of the
+// three Bézier derivative controls onto the chord bounds the speed below.
+// |curvature| <= |acceleration| / speed², with the acceleration bounded by
+// its two controls. A reversal, cusp or very tight bend stays undecorated.
+bool regular_offset(Geom::CubicBezier const &curve, double distance)
+{
+    auto chord = curve[3] - curve[0];
+    if (!(chord.length() > Geom::EPSILON)) return false;
+    chord.normalize();
+    auto const a = 3 * (curve[1] - curve[0]);
+    auto const b = 3 * (curve[2] - curve[1]);
+    auto const c = 3 * (curve[3] - curve[2]);
+    auto const speed = std::min({Geom::dot(chord, a), Geom::dot(chord, b), Geom::dot(chord, c)});
+    auto const acceleration = 2 * std::max((b - a).length(), (c - b).length());
+    return std::isfinite(speed) && speed > Geom::EPSILON && distance * acceleration < .9 * speed * speed;
+}
+
+// The two parallel curves run along the actual baseline in its own direction.
+// Close their ends with flat caps so an adjacent undecorated span stays clear.
+void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width)
+{
+    if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
+    auto const *curve = dynamic_cast<Geom::CubicBezier const *>(&base.front());
+    if (!curve || !regular_offset(*curve, std::abs(offset) + width / 2)) return;
+    auto side = [&](double d) {
+        return d == 0 ? base : half_outline(base, d, 4, JOIN_BEVEL, width / 200);
+    };
+    auto line = side(offset - width / 2);
+    auto const other = side(offset + width / 2);
+    if (line.empty() || other.empty()) return;
+    line.appendNew<Geom::LineSegment>(other.finalPoint());
+    line.append(other.reversed());
+    line.close();
+    out.push_back(std::move(line));
+}
+
+} // namespace
+
 Layout::Decoration Layout::decoration(unsigned span_index) const
 {
     auto const &span = _spans[span_index];
@@ -362,6 +407,82 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
     double const size = style.font_size.computed;
     if (!(lines.underline || lines.overline || lines.line_through || lines.blink) || size <= 1.0e-32) {
         return {};
+    }
+
+    SPITextDecorationData data{};
+    _measureDecoration(span_index, data);
+    double const extent = (data.ascender + data.descender) / size;
+    double const underline = std::clamp(data.underline_thickness, extent / 30.0, extent / 10.0);
+    double const through = std::clamp(data.line_through_thickness, extent / 30.0, extent / 10.0);
+    if (underline <= 1.0e-32) return {};
+
+    // An ordinary straight baseline still uses the full decoration styles below.
+    if (_path_fitted && !(_path_fitted->descr_cmd.size() == 2 &&
+                          _path_fitted->descr_cmd[1]->getType() == descr_lineto)) {
+        auto const &commands = _path_fitted->descr_cmd;
+        auto const &pattern = style.text_decoration_style;
+        if (_path_fitted_closed || _path_auto_requested || commands.size() != 2 ||
+            commands[0]->getType() != descr_moveto || commands[1]->getType() != descr_cubicto ||
+            span.direction != LEFT_TO_RIGHT || span.block_progression != TOP_TO_BOTTOM ||
+            span.baseline_shift || span.y_offset || _lines.size() != 1 ||
+            pattern.isdouble || pattern.dotted || pattern.dashed || pattern.wavy ||
+            !(lines.underline || lines.line_through)) return {};
+
+        // fitToPathAlign keeps the aligned start and unbent character
+        // positions. Use just the visible advances, including internal spaces.
+        auto first = std::lower_bound(_glyphs.begin(), _glyphs.end(), span_index, [this](auto const &g, unsigned i) {
+            return _characters[g.in_character].in_span < i;
+        });
+        auto visible = _glyphs.end();
+        std::vector<double> distances;
+        double end = 0;
+        bool gap = false;
+        for (auto it = first; it != _glyphs.end(); ++it) {
+            auto const &c = _characters[it->in_character];
+            if (c.in_span != span_index) break;
+            if (it->hidden || c.in_glyph < 0) {
+                gap = !distances.empty();
+                continue;
+            }
+            if (gap || !(it->advance > 0) || it->vertical_scale != 1 ||
+                c.in_glyph != it - _glyphs.begin() || distances.size() > 4096) return {};
+            auto const x = double(span.x_start) + c.x;
+            if (distances.empty()) {
+                visible = it;
+                distances.push_back(std::max(0., x));
+            }
+            distances.push_back(x + it->advance / 2);
+            end = x + it->advance;
+        }
+        if (distances.empty()) return {};
+        distances.push_back(std::min(_path_fitted_length, end));
+        if (!std::ranges::all_of(distances, [](double n) { return std::isfinite(n); }) ||
+            !std::is_sorted(distances.begin(), distances.end())) return {};
+        int count = 0;
+        std::unique_ptr<Path::cut_position[], decltype(&g_free)> cuts(
+            const_cast<Path *>(_path_fitted)->CurvilignToPosition(distances.size(), distances.data(), count), g_free);
+        if (!cuts || count != int(distances.size())) return {};
+        auto const geometry = _path_fitted->MakePathVector();
+        if (geometry.size() != 1 || geometry.front().size() != 1) return {};
+        auto const &path = geometry.front();
+        for (int i = 0; i < count; ++i) {
+            auto const &cut = cuts[i];
+            if (cut.piece != 1 || !(cut.t >= 0 && cut.t <= 1)) return {};
+            if (i == 0 || i == count - 1) continue;
+            // The centre of an ordinary fitted advance is exactly on the
+            // path. Reject shifted or individually rotated glyphs and any
+            // clusters whose positioning is more complex than that.
+            auto const &g = *visible++;
+            auto const axis = Geom::Point(std::cos(g.rotation), std::sin(g.rotation));
+            auto const centre = g.transform(*this).translation() + axis * (g.advance / 2);
+            if (!Geom::are_near(centre, path.pointAt(cut.t), size * 1e-4)) return {};
+        }
+        auto const base = path.portion(cuts[0].t, cuts[count - 1].t);
+        if (base.size() != 1) return {};
+        Decoration result;
+        if (lines.underline) add_curved_line(result.under, base, data.underline_position * size, underline * size);
+        if (lines.line_through) add_curved_line(result.over, base, -data.line_through_position * size, through * size);
+        return result;
     }
 
     // The lines start at the leftmost letter of the span and run along with it.
@@ -397,15 +518,9 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
     }
     if (!start) return {};
 
-    SPITextDecorationData data{};
-    _measureDecoration(span_index, data);
     double const width = data.tspan_width / size;
     double const ascent = data.ascender / size;
-    double const extent = (data.ascender + data.descender) / size;
-    double const underline = std::clamp(data.underline_thickness, extent / 30.0, extent / 10.0);
-    double const through = std::clamp(data.line_through_thickness, extent / 30.0, extent / 10.0);
     double const phase = std::max(0.0, (start->translation().x() - *line_start) / size);
-    if (underline <= 1.0e-32) return {};
 
     Decoration result;
     auto add = [&](Geom::PathVector &out, double y, double thickness) {
