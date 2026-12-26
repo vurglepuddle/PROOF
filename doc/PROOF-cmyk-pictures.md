@@ -27,8 +27,20 @@ the black plate. The displayed copy leaves the original pixels available
 for embedding and export. A tint in a spot ink still uses that ink.
 An opacity mask needs the grey values themselves. Untagged neutral RGB,
 unbound preview pixels and grey TIFFs carrying their own ICC profile are
-outside this conversion. A PDF import that already lost a grey profile
-cannot recover it from untagged samples.
+outside this conversion.
+
+For a PDF picture in CalGray or a valid one-channel ICCBased space,
+Poppler has already applied the calibration to its display PNG. This
+includes a picture whose indexed palette uses one of these spaces.
+PROOF keeps that appearance in SVG. Its private `proof:calibrated-gray`
+marker is bound to the same PNG bytes as the retained samples. Replacing
+the picture or retaining fresh samples clears the marker. DeviceGray,
+a broken ICC fallback and a Black separation still use K paint. The PDF
+writer keeps the original grey levels on the black plate in all cases.
+The marker records the display conversion only. It cannot restore an
+ICC profile to a native Illustrator save or an older SVG. The six
+rows in `pdf-calibrated-grey-smoke.py` check appearance and every
+printed image placement.
 
 On native Illustrator opening, the temporary view used to compare against
 Poppler renders grey pictures as PDF DeviceGray. This keeps both sides of
@@ -55,6 +67,28 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | Pictures of an opened PDF (since 2026-12-24) | The same: CMYK and grey samples stay beside the RGB on screen and go to print, whatever profile the picture carried. Before, they printed as RGB, a grey picture on all four plates. Not kept: more than 8 bits a channel, pictures in several inks at once (`/DeviceN`: a duotone), and everything when "Convert Colors to sRGB" is on or "Embed Images" is off |
 | Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
+
+## A spot picture with its own soft mask
+
+When a PDF image and its `/SMask` have identical pixel grids, a simple
+spot picture can carry the opacity itself. The image must use one
+named ink with a straight tint from paper to a DeviceCMYK alternate.
+Both image and mask must have eight-bit samples, identity decoding,
+no interpolation and no matte. The mask must be DeviceGray. PROOF
+checks the decoded length of each plane before combining them. An
+accepted pair is decoded once each. The retained TIFF keeps the grey
+ink samples and straight alpha separately, including under transparent
+pixels. This lets the existing native Illustrator picture writer save it.
+
+Unsupported pairs keep the separate SVG mask and the existing native
+writer limits. These include different grids, nonlinear tints, explicit
+function ranges, nested masks, process and registration plates and
+short or overlong streams. This conversion requires embedded images
+without conversion to sRGB and stays out of patterns and mask groups.
+`spot-pictures-smoke.py --only '^soft-mask' --jobs 1` runs just the
+masked cases serially, with the same path arguments as the other cases.
+
+## Colour keys
 
 A picture cut out by a **colour key** in a PDF now opens as the PDF means it. Before 2026-12-24 the wrong
 pixels were transparent, often all of them.

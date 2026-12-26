@@ -29,6 +29,7 @@ class GestureClick;
 } // namespace Gtk
 
 class SPGradient;
+class SPStop;
 
 namespace Inkscape::UI::Widget {
 
@@ -46,10 +47,14 @@ public:
     // set selected stop handle (or pass -1 to deselect)
     void set_focused_stop(int index);
 
-    // stop has been selected
-    sigc::signal<void (size_t)>& signal_stop_selected() {
+    // A negative index means the selection was cleared.
+    sigc::signal<void (int)>& signal_stop_selected() {
         return _signal_stop_selected;
     }
+
+    // Also sent when the focused stop changes colour or disappears, without
+    // making a new selection or sending an edit back to the canvas.
+    sigc::signal<void (SPStop*)>& signal_stop_info() { return _signal_stop_info; }
 
     // request to change stop's offset
     sigc::signal<void (size_t, double)>& signal_stop_offset_changed() {
@@ -74,6 +79,7 @@ private:
     std::optional<bool> focus(Gtk::DirectionType direction) final;
 
     void modified();
+    void refresh_stop_info();
 
     // repaint widget
     void update();
@@ -122,7 +128,8 @@ private:
     sigc::scoped_connection _release;
     sigc::scoped_connection _modified;
     Gdk::RGBA _background_color;
-    sigc::signal<void (size_t)> _signal_stop_selected;
+    sigc::signal<void (int)> _signal_stop_selected;
+    sigc::signal<void (SPStop*)> _signal_stop_info;
     sigc::signal<void (size_t, double)> _signal_stop_offset_changed;
     sigc::signal<void (double)> _signal_add_stop_at;
     sigc::signal<void (size_t)> _signal_delete_stop;

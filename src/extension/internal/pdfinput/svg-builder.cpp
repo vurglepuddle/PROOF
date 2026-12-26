@@ -23,10 +23,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <optional>
 #include <string>
 
+#include <Dict.h>
 #include <Function.h>
 #include <GfxFont.h>
 #include <GfxState.h>
@@ -2649,9 +2651,7 @@ void SvgBuilder::endTextObject(GfxState *state)
 void png_write_vector(png_structp png_ptr, png_bytep data, png_size_t length)
 {
     auto *v_ptr = reinterpret_cast<std::vector<guchar> *>(png_get_io_ptr(png_ptr)); // Get pointer to stream
-    for ( unsigned i = 0 ; i < length ; i++ ) {
-        v_ptr->push_back(data[i]);
-    }
+    v_ptr->insert(v_ptr->end(), data, data + length);
 }
 
 /// PROOF: the space of a picture's samples, or of the palette they choose from.
@@ -2659,6 +2659,26 @@ static GfxColorSpace *picture_space(GfxImageColorMap *map)
 {
     auto *space = map->getColorSpace();
     return space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space)->getBase() : space;
+}
+
+/// The preview of a calibrated grey already went through getRGBLine(). DeviceGray
+/// and a picture on the Black separation still take the document's K preview.
+static bool calibrated_gray_picture(GfxImageColorMap *map)
+{
+    auto *space = picture_space(map);
+    if (space->getMode() == csCalGray) {
+        auto *gray = static_cast<GfxCalGrayColorSpace *>(space);
+        auto const positive = [](double v) { return v > 0 && std::isfinite(v); };
+        return positive(gray->getGamma()) && positive(gray->getWhiteX()) && gray->getWhiteY() == 1 &&
+               positive(gray->getWhiteZ());
+    }
+#if POPPLER_CHECK_VERSION(0, 90, 0) && USE_CMS
+    if (space->getMode() == csICCBased && space->getNComps() == 1) {
+        auto const profile = static_cast<GfxICCBasedColorSpace *>(space)->getProfile();
+        return profile && cmsGetColorSpace(profile.get()) == cmsSigGrayData;
+    }
+#endif
+    return false;
 }
 
 /// The one ink a picture is printed in, or nothing.
@@ -2734,6 +2754,49 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
     }
 }
 
+// For a single 8-bit channel, require exactly one decoded byte per pixel.
+// ImageStream can pad a short row, so check the stream directly.
+static bool read_spot_plane(Stream *stream, std::size_t pixels, std::string &bytes)
+{
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+    if (!stream->rewind()) return false;
+#else
+    stream->reset();
+#endif
+    bytes.resize(pixels);
+    std::size_t count = 0;
+    while (count < pixels) {
+        int const n = stream->doGetChars(static_cast<int>(std::min<std::size_t>(16384, pixels - count)),
+                                         reinterpret_cast<unsigned char *>(bytes.data() + count));
+        if (n <= 0) break;
+        count += n;
+    }
+    bool const complete = count == pixels && stream->getChar() == EOF;
+    stream->close();
+    return complete;
+}
+
+// A failed libpng write must not jump over a vector or an open image stream.
+// The caller owns the row buffers and handles, including the PNG destination.
+template <typename Write>
+static bool write_picture_png(Write const &write)
+{
+    auto png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) return false;
+    auto info = png_create_info_struct(png);
+    if (!info) {
+        png_destroy_write_struct(&png, nullptr);
+        return false;
+    }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_write_struct(&png, &info);
+        return false;
+    }
+    auto const ok = write(png, info);
+    png_destroy_write_struct(&png, &info);
+    return ok;
+}
+
 /**
  * \brief Creates an <image> element containing the given ImageStream as a PNG
  *
@@ -2741,8 +2804,13 @@ static void keep_own_samples(GfxImageColorMap *map, unsigned char const *row, in
 Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height,
                                               GfxImageColorMap *color_map, bool interpolate,
                                               int *mask_colors, bool alpha_only,
-                                              bool invert_alpha) {
+                                              bool invert_alpha, std::string own_alpha) {
 
+    if (!str || width <= 0 || height <= 0 || (!color_map && !alpha_only)) return nullptr;
+    auto const components = color_map ? color_map->getNumPixelComps() : 1;
+    if (components <= 0 || width > std::numeric_limits<int>::max() / components ||
+        std::size_t(width) > std::string{}.max_size() / height / 4) return nullptr;
+    auto const pixels = std::size_t(width) * height;
     if (color_map && !alpha_only && _mask_groups.empty()) {
         auto *space = color_map->getColorSpace();
         if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
@@ -2754,163 +2822,95 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // The PNG is RGB, for the screen. A CMYK or grey picture's own samples stay beside it for
     // print, as those of an .ai do: the ink amounts, and a grey picture on the black plate alone.
     // So does the ink of a picture printed in one.
-    std::string own, own_alpha;
+    std::string own;
     int const key_shift = color_map && color_map->getBits() > 8 ? color_map->getBits() - 8 : 0;
     int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
                                  _mask_groups.empty()
                              ? own_channels(color_map)
                              : 0;
-    if (channels) own.reserve(std::size_t(width) * height * channels);
-
-    // Create PNG write struct
-    png_structp png_ptr = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
-    if ( png_ptr == nullptr ) {
-        return nullptr;
-    }
-    // Create PNG info struct
-    png_infop info_ptr = png_create_info_struct(png_ptr);
-    if ( info_ptr == nullptr ) {
-        png_destroy_write_struct(&png_ptr, nullptr);
-        return nullptr;
-    }
-    // Set error handler
-    if (setjmp(png_jmpbuf(png_ptr))) {
-        png_destroy_write_struct(&png_ptr, &info_ptr);
-        return nullptr;
+    bool const folded = !own_alpha.empty();
+    if (folded) {
+        if (channels != 1 || mask_colors || invert_alpha || own_alpha.size() != pixels ||
+            !read_spot_plane(str, pixels, own)) return nullptr;
+    } else if (channels) {
+        own.reserve(pixels * channels);
+        if (mask_colors) own_alpha.reserve(pixels);
     }
 
-    // Set read/write functions
+    // All streams and C++ buffers stay outside libpng's error jump. The folded
+    // picture has already consumed its stream and uses the retained bytes below.
+    std::optional<ImageStream> image_stream;
+    if (!folded) {
+        image_stream.emplace(str, width, components, color_map ? color_map->getBits() : 1);
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+        if (!image_stream->rewind()) {
+            g_warning("ImageStream: Failed to rewind image stream");
+            return nullptr;
+        }
+#else
+        image_stream->reset();
+#endif
+    }
+
     std::vector<guchar> png_buffer;
-    FILE *fp = nullptr;
-    gchar *file_name = nullptr;
-    if (_embed_images) {
-        png_set_write_fn(png_ptr, &png_buffer, png_write_vector, nullptr);
-    } else {
+    std::unique_ptr<FILE, decltype(&std::fclose)> fp(nullptr, &std::fclose);
+    std::unique_ptr<gchar, decltype(&g_free)> file_name(nullptr, &g_free);
+    if (!_embed_images) {
         static int counter = 0;
-        file_name = g_strdup_printf("%s_img%d.png", _docname, counter++);
-        fp = fopen(file_name, "wb");
-        if ( fp == nullptr ) {
-            png_destroy_write_struct(&png_ptr, &info_ptr);
-            g_free(file_name);
+        file_name.reset(g_strdup_printf("%s_img%d.png", _docname, counter++));
+        fp.reset(fopen(file_name.get(), "wb"));
+        if (!fp) {
+            if (image_stream) image_stream->close();
             return nullptr;
         }
-        png_init_io(png_ptr, fp);
     }
 
-    // Set header data
-    if ( !invert_alpha && !alpha_only ) {
-        png_set_invert_alpha(png_ptr);
-    }
-    png_color_8 sig_bit;
-    if (alpha_only) {
-        png_set_IHDR(png_ptr, info_ptr,
-                     width,
-                     height,
-                     8, /* bit_depth */
-                     PNG_COLOR_TYPE_GRAY,
-                     PNG_INTERLACE_NONE,
-                     PNG_COMPRESSION_TYPE_BASE,
-                     PNG_FILTER_TYPE_BASE);
-        sig_bit.red = 0;
-        sig_bit.green = 0;
-        sig_bit.blue = 0;
-        sig_bit.gray = 8;
-        sig_bit.alpha = 0;
-    } else {
-        png_set_IHDR(png_ptr, info_ptr,
-                     width,
-                     height,
-                     8, /* bit_depth */
-                     PNG_COLOR_TYPE_RGB_ALPHA,
-                     PNG_INTERLACE_NONE,
-                     PNG_COMPRESSION_TYPE_BASE,
-                     PNG_FILTER_TYPE_BASE);
-        sig_bit.red = 8;
-        sig_bit.green = 8;
-        sig_bit.blue = 8;
-        sig_bit.alpha = 8;
-    }
-    png_set_sBIT(png_ptr, info_ptr, &sig_bit);
-    png_set_bgr(png_ptr);
-    // Write the file header
-    png_write_info(png_ptr, info_ptr);
-
-    // Convert pixels
-    ImageStream *image_stream;
-    if (alpha_only) {
-        if (color_map) {
-            image_stream = new ImageStream(str, width, color_map->getNumPixelComps(),
-                                           color_map->getBits());
+    std::vector<unsigned char> single(alpha_only || folded ? width : 0);
+    std::vector<unsigned int> rgb(alpha_only ? 0 : width);
+    std::vector<bool> keyed(mask_colors ? width : 0);
+    auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
+        if (_embed_images) {
+            png_set_write_fn(png_ptr, &png_buffer, png_write_vector, nullptr);
         } else {
-            image_stream = new ImageStream(str, width, 1, 1);
+            png_init_io(png_ptr, fp.get());
         }
-#if POPPLER_CHECK_VERSION(26, 0, 0)
-        if(!image_stream->rewind())
-        {
-            g_warning("ImageStream: Failed to rewind image stream");
-            png_destroy_write_struct(&png_ptr, &info_ptr);
-            if (!_embed_images) {
-                fclose(fp);
-                g_free(file_name);
-            }
-            delete image_stream;
-            return nullptr;
-        }
-#else
-        image_stream->reset();
-#endif
 
-        // Convert grayscale values
-        unsigned char *buffer = new unsigned char[width];
-        int invert_bit = invert_alpha ? 1 : 0;
-        for ( int y = 0 ; y < height ; y++ ) {
-            unsigned char *row = image_stream->getLine();
-            if (color_map) {
-                color_map->getGrayLine(row, buffer, width);
-            } else {
-                unsigned char *buf_ptr = buffer;
-                for ( int x = 0 ; x < width ; x++ ) {
-                    if ( row[x] ^ invert_bit ) {
-                        *buf_ptr++ = 0;
-                    } else {
-                        *buf_ptr++ = 255;
-                    }
+        if (!invert_alpha && !alpha_only) png_set_invert_alpha(png_ptr);
+        png_set_IHDR(png_ptr, info_ptr, width, height, 8, alpha_only ? PNG_COLOR_TYPE_GRAY : PNG_COLOR_TYPE_RGB_ALPHA,
+                     PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_BASE, PNG_FILTER_TYPE_BASE);
+        png_color_8 sig_bit{};
+        sig_bit.red = sig_bit.green = sig_bit.blue = sig_bit.gray = sig_bit.alpha = 8;
+        png_set_sBIT(png_ptr, info_ptr, &sig_bit);
+        png_set_bgr(png_ptr);
+        png_write_info(png_ptr, info_ptr);
+
+        for (int y = 0; y < height; ++y) {
+            auto const start = std::size_t(y) * width;
+            unsigned char *row;
+            if (folded) {
+                // Save straight ink separately from coverage. Poppler can modify its input row.
+                row = single.data();
+                for (int x = 0; x < width; ++x) {
+                    row[x] = static_cast<unsigned char>(own[start + x]);
+                    own[start + x] = char(255 - row[x]);
                 }
+            } else {
+                row = image_stream->getLine();
+                if (!row) return false;
             }
-            png_write_row(png_ptr, (png_bytep)buffer);
-        }
-        delete [] buffer;
-    } else if (color_map) {
-        image_stream = new ImageStream(str, width,
-                                       color_map->getNumPixelComps(),
-                                       color_map->getBits());
-#if POPPLER_CHECK_VERSION(26, 0, 0)
-        if(!image_stream->rewind())
-        {
-            g_warning("ImageStream: Failed to rewind image stream");
-            png_destroy_write_struct(&png_ptr, &info_ptr);
-            if (!_embed_images) {
-                fclose(fp);
-                g_free(file_name);
+            if (alpha_only) {
+                if (color_map) {
+                    color_map->getGrayLine(row, single.data(), width);
+                } else {
+                    for (int x = 0; x < width; ++x) single[x] = (row[x] ^ int(invert_alpha)) ? 0 : 255;
+                }
+                png_write_row(png_ptr, single.data());
+                continue;
             }
-            delete image_stream;
-            return nullptr;
-        }
-#else
-        image_stream->reset();
-#endif
 
-        // Convert RGB values
-        unsigned int *buffer = new unsigned int[width];
-        if (mask_colors) {
-            std::vector<bool> keyed(width);
-            for ( int y = 0 ; y < height ; y++ ) {
-                unsigned char *row = image_stream->getLine();
-                if (channels) keep_own_samples(color_map, row, width, channels, own);
-
-                // PROOF: a pixel is left out when every component lies in the key's range
-                // (ISO 32000, 8.9.6.4). The range is of the samples as the file has them, 16 bits
-                // cut to 8, so look before getRGBLine() puts the row through the Decode array.
+            if (channels && !folded) keep_own_samples(color_map, row, width, channels, own);
+            if (mask_colors) {
+                // ISO 32000, 8.9.6.4. Test the input samples before getRGBLine applies Decode.
                 int const step = color_map->getNumPixelComps();
                 for (int x = 0; x < width; ++x) {
                     bool in_range = true;
@@ -2920,39 +2920,24 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                     }
                     keyed[x] = in_range;
                 }
-                color_map->getRGBLine(row, buffer, width);
+            }
+            color_map->getRGBLine(row, rgb.data(), width);
+            if (folded || mask_colors) {
                 for (int x = 0; x < width; ++x) {
-                    // The PNG is written with its alpha inverted.
-                    if (keyed[x]) buffer[x] |= 0xff000000;
-                    if (channels) own_alpha.push_back(keyed[x] ? '\0' : '\xff');
+                    // libpng inverts the high byte on output. TIFF keeps straight coverage.
+                    unsigned const alpha = folded ? static_cast<unsigned char>(own_alpha[start + x])
+                                                  : (keyed[x] ? 0u : 255u);
+                    rgb[x] = (rgb[x] & 0x00ffffffu) | ((255u - alpha) << 24);
+                    if (mask_colors && channels) own_alpha.push_back(char(alpha));
                 }
-                // Write it to the PNG
-                png_write_row(png_ptr, (png_bytep)buffer);
             }
-        } else {
-            for ( int i = 0 ; i < height ; i++ ) {
-                unsigned char *row = image_stream->getLine();
-                if (channels) keep_own_samples(color_map, row, width, channels, own);
-                memset((void*)buffer, 0xff, sizeof(int) * width);
-                color_map->getRGBLine(row, buffer, width);
-                png_write_row(png_ptr, (png_bytep)buffer);
-            }
+            png_write_row(png_ptr, reinterpret_cast<png_bytep>(rgb.data()));
         }
-        delete [] buffer;
-
-    } else {    // A colormap must be provided, so quit
-        png_destroy_write_struct(&png_ptr, &info_ptr);
-        if (!_embed_images) {
-            fclose(fp);
-            g_free(file_name);
-        }
-        return nullptr;
-    }
-    delete image_stream;
-    str->close();
-    // Close PNG
-    png_write_end(png_ptr, info_ptr);
-    png_destroy_write_struct(&png_ptr, &info_ptr);
+        png_write_end(png_ptr, info_ptr);
+        return true;
+    });
+    if (image_stream) image_stream->close();
+    if (!written) return nullptr;
 
     // Create repr
     Inkscape::XML::Node *image_node = _xml_doc->createElement("svg:image");
@@ -2981,13 +2966,14 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
             auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, 1.0)) : std::nullopt;
             RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
                                   ink ? &*ink : nullptr);
+            if (channels == 1 && !space && calibrated_gray_picture(color_map)) {
+                RetainedSamples::mark_calibrated_gray(*image_node);
+            }
             // The ink is in the Swatches panel, as those of the shapes are.
             if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink);
         }
     } else {
-        fclose(fp);
-        image_node->setAttribute("xlink:href", file_name);
-        g_free(file_name);
+        image_node->setAttribute("xlink:href", file_name.get());
     }
 
     return image_node;
@@ -3102,10 +3088,65 @@ void SvgBuilder::addMaskedImage(GfxState *state, Stream *str, int width, int hei
     }
 }
 
+// A PDF image's own /SMask shares its unit square. With identical pixel grids,
+// no interpolation and no matte, its grey bytes are ordinary straight alpha.
+// Leave independent mask artwork and unsupported encodings as SVG masks.
+static std::string spot_picture_alpha(Stream *picture, GfxImageColorMap *map, Stream *mask,
+                                      GfxImageColorMap *coverage, int width, int height)
+{
+    // Stay within the native reader's limit for one image.
+    if (width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
+    auto const plain = [](GfxImageColorMap *m) {
+        return m && m->getBits() == 8 && m->getNumPixelComps() == 1 &&
+               m->getDecodeLow(0) == 0 && m->getDecodeHigh(0) == 1;
+    };
+    if (!plain(map) || !plain(coverage) || map->getColorSpace()->getMode() != csSeparation ||
+        coverage->getColorSpace()->getMode() != csDeviceGray) return {};
+    auto *ink = picture_ink(map);
+    if (!ink || process_plate(ink) >= 0 || !ink->getName()) return {};
+    auto const &name = ink->getName()->toStr();
+    if (name.empty() || name == "All" || name == "None" || name == "[Registration]") return {};
+
+    // The retained swatch describes a straight tint from paper to the full ink.
+    auto *func = ink->getFunc();
+    if (ink->getAlt()->getMode() != csDeviceCMYK || !func || func->getType() != _POPPLER_FUNCTION_TYPE_EXPONENTIAL ||
+        func->getInputSize() != 1 || func->getOutputSize() != 4 || func->getHasRange() ||
+        func->getDomainMin(0) != 0 || func->getDomainMax(0) != 1) return {};
+    auto *curve = static_cast<_POPPLER_CONST ExponentialFunction *>(func);
+    if (curve->getE() != 1) return {};
+    for (int i = 0; i < 4; ++i) {
+        if (curve->getC0()[i] != 0 || !(curve->getC1()[i] >= 0 && curve->getC1()[i] <= 1)) return {};
+    }
+
+    for (auto *stream : {picture, mask}) {
+        auto *dict = stream->getDict();
+        if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
+            dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
+    }
+    std::string bytes;
+    if (!read_spot_plane(mask, std::size_t(width) * height, bytes)) return {};
+    return bytes;
+}
+
 void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int height, GfxImageColorMap *color_map,
                                     bool interpolate, Stream *mask_str, int mask_width, int mask_height,
                                     GfxImageColorMap *mask_color_map, bool mask_interpolate)
 {
+    if (_is_top_level && _embed_images && !_convert_colors && _mask_groups.empty() && !interpolate &&
+        !mask_interpolate && width == mask_width && height == mask_height) {
+        auto alpha = spot_picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
+        if (!alpha.empty()) {
+            auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
+            if (node && node->attribute("proof:samples") && node->attribute("proof:ink")) {
+                _addToContainer(node);
+                _setBlendMode(node, state);
+                _setTransform(node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
+                _setClipPath(node);
+                return;
+            }
+            if (node) Inkscape::GC::release(node);
+        }
+    }
     Inkscape::XML::Node *mask_image_node = _createImage(mask_str, mask_width, mask_height,
                                                         mask_color_map, mask_interpolate, nullptr, true);
     Inkscape::XML::Node *image_node = _createImage(str, width, height, color_map, interpolate, nullptr);

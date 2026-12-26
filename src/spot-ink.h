@@ -48,6 +48,9 @@ Colors::Color display_color(Colors::Color const &alternate, double tint);
 /// picture. A stop given another colour than its ink shows prints that colour: it is in no ink.
 std::optional<Ink> read(XML::Node const *element);
 
+/// Another tint of this plate is fine. A different full-strength colour is not.
+bool conflicts(SPDocument *doc, Ink const &ink);
+
 /// Whether a colour is the one the ink shows at its tint, opacity aside.
 bool shows(Ink const &ink, Colors::Color const &color);
 

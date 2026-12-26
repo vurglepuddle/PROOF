@@ -24,6 +24,7 @@
 #include "spot-ink.h"
 
 class SPDocument;
+class SPImage;
 typedef struct _cairo_surface cairo_surface_t;
 
 namespace Inkscape::XML {
@@ -41,6 +42,11 @@ std::string binding(std::string_view display, bool in_ink);
 
 /// Notes the samples in `tiff` on `image`, which shows `display` (the bytes of its image file).
 void keep(XML::Node &image, std::string_view tiff, std::string_view display, SpotInk::Ink const *ink = nullptr);
+
+/// Poppler already applied the source grey calibration to this picture's display PNG.
+/// Use only for valid retained grey samples. Print still uses their original values.
+void mark_calibrated_gray(XML::Node &image);
+bool calibrated_gray(XML::Node const &image);
 
 /// Takes the samples and the ink off again.
 void drop(XML::Node &image);
@@ -69,6 +75,11 @@ std::string ink_png(RasterPixels const &grey, SpotInk::Ink const &ink, SPDocumen
 
 /// After its ink was given another colour: makes the PNG of an embedded picture anew.
 void redraw(XML::Node &image, SPDocument *document);
+
+enum class Assignment { Changed, Unchanged, Linked, InvalidSamples, UnsupportedInk, Conflict };
+
+/// Recolour only this embedded picture. The caller records undo on Changed.
+Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink);
 
 /// Turn the supplied ink pictures into process pictures together. If any picture cannot
 /// be converted from its own samples, leave them all unchanged.

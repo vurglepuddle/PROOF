@@ -40,6 +40,7 @@
 #include "object/sp-star.h"
 #include "preferences.h"
 #include "style.h"
+#include "xml/repr.h"
 
 using namespace Inkscape;
 using namespace Inkscape::XML;
@@ -1006,6 +1007,264 @@ TEST_F(GradientRenderingTest, ClassicMidpointsMatchIllustratorsReversedEncode)
             EXPECT_NEAR(PerceptualGradient::place_of(m, t), u, 1e-10);
         }
     }
+}
+
+TEST_F(GradientRenderingTest, AssignStopInkIsolatesSharedPaintAndUndoesInOneStep)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+          <defs><linearGradient id="ramp" x1="15%" x2="85%">
+            <stop id="left" offset="0" style="stop-color:device-cmyk(1 0 0 0)" proof:ink="Leaf"
+                  proof:ink-alternate="device-cmyk(1 0 0 0)"/>
+            <stop id="middle" offset=".5" style="stop-color:#ff0000;stop-opacity:0.375" proof:gradient-midpoint=".3"/>
+            <stop id="right" offset="1" style="stop-color:#ffffff"/>
+          </linearGradient></defs>
+          <rect id="one" width="20" height="10" style="fill:url(#ramp)"/>
+          <rect id="two" x="30" width="20" height="10" style="fill:url(#ramp)"/>
+        </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto one = cast<SPItem>(doc->getObjectById("one"));
+    auto two = cast<SPItem>(doc->getObjectById("two"));
+    ASSERT_TRUE(one && two);
+    auto original = getGradient(two, FOR_FILL);
+    ASSERT_TRUE(original);
+    ASSERT_EQ(getGradient(one, FOR_FILL), original);
+    auto const ink = SpotInk::Ink{"Stone", *Colors::Color::parse("device-cmyk(0 0 0 1)"), .5};
+    auto const pick = GradientStopHandle{one, POINT_LG_MID, 1, FOR_FILL};
+    using Result = GradientStopInkResult;
+    ASSERT_EQ(sp_gradient_assign_stop_ink({pick}, ink), Result::Changed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Assign spot ink to gradient stop"), "");
+    doc->ensureUpToDate();
+    auto const check = [](SPDocument &current) {
+        auto one = cast<SPItem>(current.getObjectById("one"));
+        auto two = cast<SPItem>(current.getObjectById("two"));
+        ASSERT_TRUE(one && two);
+        auto changed = getGradient(one, FOR_FILL);
+        auto original = getGradient(two, FOR_FILL);
+        ASSERT_TRUE(changed && original);
+        ASSERT_NE(changed, original);
+        EXPECT_EQ(original, current.getObjectById("ramp"));
+        EXPECT_STREQ(changed->getAttribute("x1"), "15%");
+        unsigned index = 0;
+        for (auto id : {"left", "middle", "right"}) {
+            auto old_stop = sp_get_nth_stop(original, index);
+            auto copy = sp_get_nth_stop(changed, index++);
+            ASSERT_TRUE(old_stop && copy && copy->getId());
+            EXPECT_EQ(current.getObjectById(id), old_stop);
+            EXPECT_STRNE(id, copy->getId());
+            EXPECT_EQ(current.getObjectById(copy->getId()), copy);
+        }
+        auto untouched = sp_get_nth_stop(original, 1);
+        ASSERT_TRUE(untouched);
+        EXPECT_FALSE(SpotInk::read(untouched->getRepr()));
+        EXPECT_NEAR(untouched->getColor().getValues()[0], 1, 1e-6);
+        auto stop = sp_get_nth_stop(changed, 1);
+        ASSERT_TRUE(stop);
+        auto assigned = SpotInk::read(stop->getRepr());
+        ASSERT_TRUE(assigned);
+        EXPECT_EQ(assigned->name, "Stone");
+        EXPECT_NEAR(assigned->tint, .5, 1e-6);
+        EXPECT_TRUE(assigned->alternate.isClose(*Colors::Color::parse("device-cmyk(0 0 0 1)"), 1e-3));
+        EXPECT_NEAR(stop->getColor().getOpacity(), .375, 1e-6);
+        EXPECT_NEAR(stop->offset, .5, 1e-6);
+        EXPECT_NEAR(PerceptualGradient::midpoint(*stop), .3, 1e-6);
+        auto ramp = GradientRendering::ink_ramp(changed);
+        ASSERT_TRUE(ramp);
+        ASSERT_EQ(ramp->inks.size(), 2u);
+        ASSERT_EQ(ramp->stops.size(), 3u);
+        EXPECT_EQ(ramp->inks[0].name, "Leaf");
+        EXPECT_NEAR(ramp->stops.front().tints[0], 1, 1e-6);
+        EXPECT_NEAR(ramp->stops[1].tints[1], .5, 1e-6);
+        EXPECT_NEAR(ramp->stops.back().tints[1], 0, 1e-6);
+        EXPECT_TRUE(current.getObjectById("ink-stone-t50"));
+    };
+    check(*doc);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({pick}, ink), Result::Unchanged);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(getGradient(one, FOR_FILL), original);
+    EXPECT_FALSE(doc->getObjectById("ink-stone-t50"));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    reopened->ensureUpToDate();
+    check(*reopened);
+}
+
+TEST_F(GradientRenderingTest, AssignStopInkMergesRadialHandlesAndSplitsSharedVector)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:proof="urn:x-proof:document:1">
+          <defs><linearGradient id="ramp">
+            <stop offset="0" stop-color="#ffffff"/>
+            <stop offset="1" stop-color="#808080" stop-opacity=".4"
+                  proof:ink="Old" proof:ink-alternate="#000000" proof:ink-tint=".5"/>
+          </linearGradient>
+          <radialGradient id="stroke" xlink:href="#ramp"/></defs>
+          <rect id="one" width="20" height="10" style="fill:url(#ramp);stroke:url(#stroke)"/>
+        </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("one"));
+    ASSERT_TRUE(item);
+    auto const red = SpotInk::Ink{"New", *Colors::Color::parse("#ff0000"), 1};
+    auto const swatch = SpotInk::ensure(doc.get(), red);
+    auto const existing = SpotInk::read(doc->getObjectById(swatch)->getRepr());
+    ASSERT_TRUE(existing);
+    auto const r1 = GradientStopHandle{item, POINT_RG_R1, 1, FOR_STROKE};
+    auto const r2 = GradientStopHandle{item, POINT_RG_R2, 1, FOR_STROKE};
+    ASSERT_EQ(sp_gradient_assign_stop_ink({r1, r2}, *existing), GradientStopInkResult::Changed);
+    doc->ensureUpToDate();
+    auto fill = getGradient(item, FOR_FILL);
+    auto stroke = getGradient(item, FOR_STROKE);
+    ASSERT_TRUE(fill && stroke && stroke->getVector());
+    EXPECT_NE(fill, stroke->getVector());
+    EXPECT_EQ(fill, doc->getObjectById("ramp"));
+    auto stop = sp_last_stop(stroke->getVector());
+    ASSERT_TRUE(stop);
+    auto assigned = SpotInk::read(stop->getRepr());
+    ASSERT_TRUE(assigned);
+    EXPECT_EQ(assigned->name, "New");
+    EXPECT_FALSE(stop->getAttribute("proof:ink-tint"));
+    EXPECT_NEAR(stop->getColor().getOpacity(), .4, 1e-6);
+    EXPECT_STREQ(sp_last_stop(fill)->getAttribute("proof:ink"), "Old");
+    EXPECT_FALSE(doc->getObjectById("ink-new-2"));
+}
+
+TEST_F(GradientRenderingTest, AssignStopInkKeepsIdStyledStopsWhenForking)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+          <style>
+            #left { stop-color: #0044ff; stop-opacity: 0.25 }
+            #middle { stop-color: #ff0000; stop-opacity: 0.375 }
+            .end { stop-color: #00ff00; stop-opacity: 0.75 }
+          </style>
+          <defs><linearGradient id="ramp">
+            <stop id="left" offset="0"/>
+            <stop id="middle" offset=".5"/>
+            <stop id="right" class="end" offset="1"/>
+          </linearGradient></defs>
+          <rect id="one" width="20" height="10" fill="url(#ramp)"/>
+          <rect id="two" x="30" width="20" height="10" fill="url(#ramp)"/>
+        </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto one = cast<SPItem>(doc->getObjectById("one"));
+    ASSERT_TRUE(one);
+    auto const ink = SpotInk::Ink{"Blue", *Colors::Color::parse("#0000ff"), .5};
+    ASSERT_EQ(sp_gradient_assign_stop_ink({{one, POINT_LG_MID, 1, FOR_FILL}}, ink), GradientStopInkResult::Changed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Assign spot ink to gradient stop"), "");
+    auto const check = [](SPDocument &doc) {
+        doc.ensureUpToDate();
+        auto changed = getGradient(cast<SPItem>(doc.getObjectById("one")), FOR_FILL);
+        auto original = getGradient(cast<SPItem>(doc.getObjectById("two")), FOR_FILL);
+        ASSERT_TRUE(changed && original && changed != original);
+        for (auto gradient : {original, changed}) {
+            auto first = sp_get_nth_stop(gradient, 0);
+            auto middle = sp_get_nth_stop(gradient, 1);
+            auto last = sp_get_nth_stop(gradient, 2);
+            ASSERT_TRUE(first && middle && last);
+            EXPECT_EQ(first->getColor().toRGBA() >> 8, 0x0044ffu);
+            EXPECT_NEAR(first->getColor().getOpacity(), .25, 1e-6);
+            EXPECT_NEAR(middle->getColor().getOpacity(), .375, 1e-6);
+            EXPECT_EQ(last->getColor().toRGBA() >> 8, 0x00ff00u);
+            EXPECT_NEAR(last->getColor().getOpacity(), .75, 1e-6);
+            EXPECT_EQ(last->style->stop_color.style_src, SPStyleSrc::STYLE_SHEET);
+            auto assigned = SpotInk::read(middle->getRepr());
+            if (gradient == original) {
+                EXPECT_FALSE(assigned);
+                EXPECT_EQ(middle->getColor().toRGBA() >> 8, 0xff0000u);
+                EXPECT_EQ(middle, doc.getObjectById("middle"));
+            } else {
+                ASSERT_TRUE(assigned);
+                EXPECT_EQ(assigned->name, "Blue");
+                EXPECT_NEAR(assigned->tint, .5, 1e-6);
+                EXPECT_TRUE(SpotInk::shows(*assigned, middle->getColor()));
+            }
+        }
+    };
+    check(*doc);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(getGradient(one, FOR_FILL), doc->getObjectById("ramp"));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(GradientRenderingTest, AssignStopInkHonoursImportantRulesWithoutWrites)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>
+            #left { stop-color: #ff0000 !important }
+            #one { fill: url(#ramp) !important }
+          </style>
+          <defs><linearGradient id="ramp">
+            <stop id="left" offset="0"/><stop offset="1" stop-color="#ffffff"/>
+          </linearGradient></defs>
+          <rect id="one" width="20" height="10"/>
+          <rect id="two" x="30" width="20" height="10" fill="url(#ramp)"/>
+        </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto one = cast<SPItem>(doc->getObjectById("one"));
+    auto two = cast<SPItem>(doc->getObjectById("two"));
+    ASSERT_TRUE(one && two && getGradient(one, FOR_FILL));
+    ASSERT_EQ(getGradient(one, FOR_FILL), getGradient(two, FOR_FILL));
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const ink = SpotInk::Ink{"Blue", *Colors::Color::parse("#0000ff"), .5};
+    EXPECT_EQ(sp_gradient_assign_stop_ink({{one, POINT_LG_END, 1, FOR_FILL}}, ink), GradientStopInkResult::Unsupported);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({{two, POINT_LG_BEGIN, 0, FOR_FILL}}, ink), GradientStopInkResult::Unsupported);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(GradientRenderingTest, AssignStopInkRefusesAmbiguityAndConflictsWithoutWrites)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+          <defs><linearGradient id="ramp">
+            <stop offset="0" stop-color="#ffffff"/>
+            <stop offset="1" stop-color="#000000" proof:ink="Stone" proof:ink-alternate="#000000"/>
+          </linearGradient></defs>
+          <rect id="one" width="20" height="10" style="fill:url(#ramp);stroke:url(#ramp)"/>
+        </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("one"));
+    ASSERT_TRUE(item);
+    using Result = GradientStopInkResult;
+    auto const ink = SpotInk::Ink{"Stone", *Colors::Color::parse("#ff0000"), .5};
+    auto const begin = GradientStopHandle{item, POINT_LG_BEGIN, 0, FOR_FILL};
+    auto const end = GradientStopHandle{item, POINT_LG_END, 1, FOR_FILL};
+    auto const stroke = GradientStopHandle{item, POINT_LG_BEGIN, 0, FOR_STROKE};
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_EQ(sp_gradient_assign_stop_ink({}, ink), Result::NotApplicable);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({begin, end}, ink), Result::Ambiguous);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({begin, stroke}, ink), Result::Ambiguous);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({begin}, ink), Result::Conflict);
+    EXPECT_EQ(sp_gradient_assign_stop_ink({{item, POINT_LG_MID, 5, FOR_FILL}}, ink), Result::Unsupported);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+
+    // A name collision in a separate document swatch must also be caught
+    // before cloning the shared gradient or adding a tint swatch.
+    SpotInk::ensure(doc.get(), {"Wood", *Colors::Color::parse("#00ff00"), 1});
+    auto const library = SpotInk::Ink{"Wood", *Colors::Color::parse("#ff0000"), .25};
+    auto const with_swatch = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_EQ(sp_gradient_assign_stop_ink({begin}, library), Result::Conflict);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), with_swatch);
 }
 
 TEST_F(GradientRenderingTest, AStopGivenAnotherColourLeavesItsInk)

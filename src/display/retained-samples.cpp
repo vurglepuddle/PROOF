@@ -26,6 +26,7 @@ namespace {
 
 constexpr char const *SAMPLES = "proof:samples";
 constexpr char const *BINDING = "proof:samples-for";
+constexpr char const *CALIBRATED_GRAY = "proof:calibrated-gray";
 /// Ends the binding of a picture in an ink. Its samples alone look like a black and white
 /// picture, and a program that doesn't know of the ink must not print them as one.
 constexpr char const *IN_INK = "-ink";
@@ -70,9 +71,21 @@ void keep(XML::Node &image, std::string_view tiff, std::string_view display, Spo
     image.setAttribute(BINDING, binding(display, ink));
 }
 
+void mark_calibrated_gray(XML::Node &image)
+{
+    auto const bound = image.attribute(BINDING);
+    if (bound && *bound && !image.attribute("proof:ink")) image.setAttribute(CALIBRATED_GRAY, bound);
+}
+
+bool calibrated_gray(XML::Node const &image)
+{
+    auto const marked = image.attribute(CALIBRATED_GRAY);
+    return marked && *marked && !image.attribute("proof:ink") && g_strcmp0(marked, image.attribute(BINDING)) == 0;
+}
+
 void drop(XML::Node &image)
 {
-    for (auto name : {SAMPLES, BINDING, "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
+    for (auto name : {SAMPLES, BINDING, CALIBRATED_GRAY, "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
         if (image.attribute(name)) image.removeAttribute(name);
     }
 }
@@ -166,6 +179,42 @@ std::string ink_png(RasterPixels const &grey, SpotInk::Ink const &ink, SPDocumen
         if (status != CAIRO_STATUS_SUCCESS) result.clear();
     }
     return result;
+}
+
+Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink)
+{
+    auto node = image.getRepr();
+    auto doc = image.document;
+    if (!node || !doc || image.cloned || image.isInMask()) return Assignment::InvalidSamples;
+    if (ink.name.empty() || ink.name == "All" || ink.name == "None" || ink.name == "[Registration]" ||
+        ink.name == "Cyan" || ink.name == "Magenta" || ink.name == "Yellow" || ink.name == "Black" ||
+        !(ink.tint >= 0 && ink.tint <= 1)) {
+        return Assignment::UnsupportedInk;
+    }
+    auto const href = getHrefAttribute(*node).second;
+    if (!href || g_ascii_strncasecmp(href, "data:", 5)) return Assignment::Linked;
+    if (image.missing || !image.pixbuf) return Assignment::InvalidSamples;
+    auto const [base64, type] = extract_uri_data(href);
+    if (type != Base64Data::RASTER) return Assignment::InvalidSamples;
+    // Never infer a grey plate from the RGB preview, even if all its pixels look neutral.
+    auto const kept = read(*node, decoded(base64), image.pixbuf->width(), image.pixbuf->height());
+    if (kept.state != State::Valid || kept.pixels->model != RasterPixels::Model::Gray || kept.pixels->bits != 8) {
+        return Assignment::InvalidSamples;
+    }
+    if (SpotInk::conflicts(doc, ink)) return Assignment::Conflict;
+    if (kept.ink && kept.ink->name == ink.name && std::abs(kept.ink->tint - ink.tint) < 1e-6) {
+        return Assignment::Unchanged;
+    }
+
+    // Validate and render before adding a swatch or replacing anything. setHrefAttribute
+    // clears the previous binding. Rebind the exact same TIFF, including straight alpha.
+    auto const png = ink_png(*kept.pixels, ink, doc);
+    if (png.empty()) return Assignment::InvalidSamples;
+    auto const uri = data_uri("image/png", png);
+    SpotInk::ensure(doc, ink);
+    setHrefAttribute(*node, uri);
+    keep(*node, kept.tiff, png, &ink);
+    return Assignment::Changed;
 }
 
 void redraw(XML::Node &image, SPDocument *document)

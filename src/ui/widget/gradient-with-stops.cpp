@@ -108,7 +108,15 @@ void GradientWithStops::modified() {
         }
     }
 
+    refresh_stop_info();
     update();
+}
+
+void GradientWithStops::refresh_stop_info()
+{
+    auto stop = _gradient && _focused_stop >= 0 ? _gradient->getFirstStop() : nullptr;
+    for (int i = 0; stop && i < _focused_stop; ++i) stop = stop->getNextStop();
+    _signal_stop_info.emit(stop);
 }
 
 void GradientWithStops::update() {
@@ -515,6 +523,7 @@ void GradientWithStops::set_focused_stop(int index) {
 
     _focused_stop = index;
     _signal_stop_selected.emit(index);
+    refresh_stop_info();
     update();
 }
 

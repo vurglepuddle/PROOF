@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "config.h"
+#include <algorithm>
+#include <cmath>
 #include <gtest/gtest.h>
+#include "colors/spaces/enum.h"
 #include "ui/dialog/export-window/window.h"
 #include "ui/dialog/fill-and-stroke.h"
+#include "object/sp-gradient.h"
 #include "object/sp-item.h"
 #include "document.h"
 #include "desktop.h"
@@ -12,7 +16,9 @@
 #include "extension/init.h"
 #include "extension/output.h"
 #include "inkscape.h"
+#include "ui/widget/gradient-editor.h"
 #include "ui/widget/gtk-registry.h"
+#include "ui/widget/ink-inspector.h"
 #include <glibmm/convert.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/main.h>
@@ -283,17 +289,48 @@ TEST(ExportWindowPictures, BothThemesAndWidths)
 
 namespace Inkscape::UI::Dialog {
 
+static void set_picture_theme(bool dark)
+{
+    g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita",
+#if GTK_CHECK_VERSION(4, 20, 0)
+                 "gtk-interface-color-scheme", dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT, nullptr);
+#else
+                 "gtk-application-prefer-dark-theme", dark, nullptr);
+#endif
+}
+
+static void wait_for_paint()
+{
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 30; ++i) {
+        for (int n = 0; n < 30 && context->iteration(false); ++n) {}
+        g_usleep(7000);
+    }
+}
+
+static GdkTexture *paint_picture(GtkWidget *root)
+{
+    auto w = gtk_widget_get_width(root);
+    auto h = gtk_widget_get_height(root);
+    auto paintable = gtk_widget_paintable_new(root);
+    auto shot = gtk_snapshot_new();
+    gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(shot), w, h);
+    g_object_unref(paintable);
+    auto node = gtk_snapshot_free_to_node(shot);
+    if (!node) return nullptr;
+    graphene_rect_t bounds;
+    graphene_rect_init(&bounds, 0, 0, w, h);
+    auto texture = gsk_renderer_render_texture(gtk_native_get_renderer(GTK_NATIVE(root)), node, &bounds);
+    gsk_render_node_unref(node);
+    return texture;
+}
+
 // Drive the real selection and notebook without sending any input.
 class PaintTabPictures {
 public:
     void capture(std::string const &folder, bool dark, SPDesktop &desktop)
     {
-        g_object_set(gtk_settings_get_default(), "gtk-theme-name", "Adwaita",
-#if GTK_CHECK_VERSION(4, 20, 0)
-                     "gtk-interface-color-scheme", dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT, nullptr);
-#else
-                     "gtk-application-prefer-dark-theme", dark, nullptr);
-#endif
+        set_picture_theme(dark);
         Gtk::Window window;
         FillAndStroke panel;
         panel.setDesktop(&desktop);
@@ -305,11 +342,7 @@ public:
             panel._notebook.set_current_page(width ? 2 : stroke ? 1 : 0);
             if (id) desktop.getSelection()->set(desktop.getDocument()->getObjectById(id));
             else desktop.getSelection()->clear();
-            auto context = Glib::MainContext::get_default();
-            for (int i = 0; i < 30; ++i) {
-                for (int n = 0; n < 30 && context->iteration(false); ++n) {}
-                g_usleep(7000);
-            }
+            wait_for_paint();
             auto root = GTK_WIDGET(window.gobj());
             int w = gtk_widget_get_width(root);
             int h = gtk_widget_get_height(root);
@@ -348,16 +381,8 @@ public:
                     EXPECT_LE(box.origin.y + box.size.height, h);
                 }
             }
-            auto paintable = gtk_widget_paintable_new(root);
-            auto shot = gtk_snapshot_new();
-            gdk_paintable_snapshot(paintable, GDK_SNAPSHOT(shot), w, h);
-            g_object_unref(paintable);
-            auto node = gtk_snapshot_free_to_node(shot);
-            ASSERT_TRUE(node);
-            graphene_rect_t bounds;
-            graphene_rect_init(&bounds, 0, 0, w, h);
-            auto texture = gsk_renderer_render_texture(gtk_native_get_renderer(GTK_NATIVE(root)), node, &bounds);
-            gsk_render_node_unref(node);
+            auto texture = paint_picture(root);
+            ASSERT_TRUE(texture);
             auto prefix = std::string(dark ? "dark-" : "light-") + (stroke ? "stroke-" : "fill-");
             auto path = Glib::build_filename(folder, prefix + name + ".png");
             EXPECT_TRUE(gdk_texture_save_to_png(texture, path.c_str()));
@@ -405,6 +430,113 @@ TEST(PaintTabPictures, OverprintBothThemes)
     g_print("Paint pictures in %s\n", temp);
     for (bool dark : {false, true}) PaintTabPictures().capture(temp, dark, desktop);
     g_free(temp);
+}
+
+// Check actual text pixels against the background, allowing for antialiasing.
+// Using percentiles keeps a single stray pixel from passing a blank readout.
+static void check_label_contrast(GdkTexture *texture, graphene_rect_t const &box, bool dark)
+{
+    auto const width = gdk_texture_get_width(texture);
+    auto const height = gdk_texture_get_height(texture);
+    ASSERT_GE(box.origin.x, 0);
+    ASSERT_GE(box.origin.y, 0);
+    ASSERT_LE(box.origin.x + box.size.width, width);
+    ASSERT_LE(box.origin.y + box.size.height, height);
+    std::vector<guint32> pixels(width * height);
+    gdk_texture_download(texture, reinterpret_cast<guchar *>(pixels.data()), width * sizeof(guint32));
+    auto linear = [](guint32 channel) {
+        auto c = (channel & 255) / 255.;
+        return c <= .04045 ? c / 12.92 : std::pow((c + .055) / 1.055, 2.4);
+    };
+    std::vector<double> light;
+    for (int y = std::ceil(box.origin.y); y < box.origin.y + box.size.height; ++y) {
+        for (int x = std::ceil(box.origin.x); x < box.origin.x + box.size.width; ++x) {
+            auto p = pixels[y * width + x]; // cairo ARGB32
+            light.push_back(.2126 * linear(p >> 16) + .7152 * linear(p >> 8) + .0722 * linear(p));
+        }
+    }
+    ASSERT_FALSE(light.empty());
+    std::sort(light.begin(), light.end());
+    EXPECT_EQ(light[light.size() / 2] < .18, dark);
+    auto contrast = (light[light.size() * 99 / 100] + .05) / (light[light.size() / 100] + .05);
+    EXPECT_GE(contrast, 4.5);
+    g_print("Ink inspector %s, %.0fx%.0f, text contrast %.1f:1\n", dark ? "dark" : "light",
+            box.size.width, box.size.height, contrast);
+}
+
+TEST(InkInspectorPictures, NarrowBothThemes)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto folder = g_getenv("INKSCAPE_PROFILE_DIR");
+    auto temp = folder ? nullptr : g_dir_make_tmp("proof-ink-pictures-XXXXXX", nullptr);
+    auto cleanup = scope_exit([&] { g_free(temp); });
+    if (!folder) folder = temp;
+    ASSERT_TRUE(folder);
+    g_print("Ink inspector pictures in %s\n", folder);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><linearGradient id="ramp">
+          <stop offset="0" stop-color="#ff9f9f" stop-opacity=".25" proof:ink-tint=".375"
+                proof:ink="Copper &amp; &lt;Foil&gt; MetallicOverprintSampleWithAnUnbrokenExtraLongInkName"
+                proof:ink-alternate="#ff0000"/>
+          <stop id="plain" offset="1" stop-color="#ffffff"/>
+        </linearGradient></defs>
+        <rect width="20" height="10" fill="url(#ramp)"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto ramp = cast<SPGradient>(doc->getObjectById("ramp"));
+    auto plain = cast<SPStop>(doc->getObjectById("plain"));
+    ASSERT_TRUE(ramp && plain);
+    auto spot = ramp->getFirstStop();
+    auto ink = Widget::stop_ink(spot);
+    ASSERT_TRUE(ink);
+    for (bool dark : {false, true}) {
+        SCOPED_TRACE(dark ? "dark" : "light");
+        set_picture_theme(dark);
+        Gtk::Window window;
+        Widget::GradientEditor editor("/gradient-editor", Colors::Space::Type::HSL, true, false);
+        Widget::InkInspector *label = nullptr;
+        for (auto w = editor.getColorBox().get_first_child(); w; w = w->get_next_sibling()) {
+            if (auto child = dynamic_cast<Widget::InkInspector *>(w)) label = child;
+        }
+        ASSERT_TRUE(label);
+        window.set_decorated(false);
+        window.set_child(editor);
+        auto close = scope_exit([&] { window.unset_child(); window.close(); });
+        window.set_default_size(320, 480);
+        editor.setGradient(ramp);
+        editor.selectStop(plain);
+        window.present();
+        wait_for_paint();
+        ASSERT_FALSE(label->get_mapped());
+        editor.selectStop(spot);
+        wait_for_paint();
+        ASSERT_TRUE(label->get_mapped());
+        EXPECT_EQ(label->get_text().raw(), Widget::ink_description(*ink).raw());
+        EXPECT_NE(label->get_text().raw().find("Copper & <Foil>"), std::string::npos);
+        EXPECT_TRUE(label->get_selectable());
+        auto layout = gtk_label_get_layout(label->gobj());
+        EXPECT_FALSE(pango_layout_is_ellipsized(layout));
+        EXPECT_GT(pango_layout_get_line_count(layout), 1);
+        int width, height;
+        pango_layout_get_pixel_size(layout, &width, &height);
+        EXPECT_LE(width, label->get_width() + 1);
+        EXPECT_LE(height, label->get_height() + 1);
+        EXPECT_LE(label->get_width(), 360);
+        auto root = GTK_WIDGET(window.gobj());
+        graphene_rect_t box;
+        ASSERT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(label->gobj()), root, &box));
+        auto texture = paint_picture(root);
+        ASSERT_TRUE(texture);
+        auto path = Glib::build_filename(folder, dark ? "ink-inspector-dark.png" : "ink-inspector-light.png");
+        EXPECT_TRUE(gdk_texture_save_to_png(texture, path.c_str())) << path;
+        check_label_contrast(texture, box, dark);
+        g_object_unref(texture);
+    }
 }
 
 } // namespace Inkscape::UI::Dialog

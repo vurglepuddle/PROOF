@@ -14,6 +14,8 @@
 
 #include <glib.h>
 #include <glibmm/i18n.h>
+#include <gtkmm/grid.h>
+#include <gtkmm/init.h>
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
@@ -35,6 +37,14 @@
 #include "spot-ink.h"
 #include "ui/dialog/ai-palette.h"
 #include "ui/dialog/global-palettes.h"
+#include "extension/init.h"
+#include "inkscape.h"
+#include "ui/themes.h"
+#include "ui/widget/gradient-editor.h"
+#include "ui/widget/gradient-with-stops.h"
+#include "ui/widget/gtk-registry.h"
+#include "ui/widget/image-properties.h"
+#include "ui/widget/ink-inspector.h"
 #include "xml/repr.h"
 
 using namespace Inkscape;
@@ -352,6 +362,53 @@ TEST_F(SpotInkTest, StopsAndPicturesFollowTheirInk)
     GC::release(stop);
     GC::release(gradient);
     GC::release(image);
+}
+
+TEST_F(SpotInkTest, InspectorOnlyNamesThePicturesOwnInk)
+{
+    using namespace UI::Widget;
+    SpotInk::Ink const ink{"Blue & <Foil> 50%", Color(Type::CMYK, {1, 0, 0, 0}), .375};
+    std::string png;
+    auto node = picture(ink, png);
+    ASSERT_TRUE(node);
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const shown = picture_ink(image);
+    ASSERT_TRUE(shown);
+    EXPECT_EQ(shown->name, ink.name);
+    EXPECT_DOUBLE_EQ(shown->tint, ink.tint);
+    auto const text = ink_description(*shown).raw();
+    EXPECT_NE(text.find(ink.name), std::string::npos);
+    EXPECT_NE(text.find(Glib::ustring::format(37.5, "%").raw()), std::string::npos);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(picture_ink(nullptr));
+    node->setAttribute("proof:samples-for", "stale");
+    EXPECT_FALSE(picture_ink(image));
+    node->setAttribute("proof:samples-for", RetainedSamples::binding(png, true));
+    ASSERT_EQ(SpotInk::make_process(doc.get(), ink), 1);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(picture_ink(image));
+}
+
+TEST_F(SpotInkTest, InspectorShowsStopTintIndependentlyOfOpacity)
+{
+    using namespace UI::Widget;
+    SpotInk::Ink const ink{"Copper", Color(Type::RGB, {1, 0, 0})};
+    auto swatch = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), ink)));
+    ASSERT_TRUE(swatch);
+    auto stop = swatch->getFirstStop();
+    ASSERT_TRUE(stop);
+    EXPECT_FALSE(stop_ink(nullptr));
+    EXPECT_FALSE(stop_ink(stop));
+    SpotInk::write(stop->getRepr(), ink);
+    stop->setAttribute("style", "stop-color:#ff0000;stop-opacity:0.25");
+    auto const shown = stop_ink(stop);
+    ASSERT_TRUE(shown);
+    EXPECT_EQ(shown->name, ink.name);
+    EXPECT_NE(ink_description(*shown).raw().find("100%"), std::string::npos);
+    stop->setAttribute("style", "stop-color:#0000ff");
+    EXPECT_FALSE(stop_ink(stop));
 }
 
 TEST_F(SpotInkTest, SpotSwitchTurnsSwatchesIntoInksAndBack)
@@ -872,4 +929,245 @@ TEST(SpotPaletteTest, AcbSpotBookMarksEveryColour)
     auto process = UI::Dialog::load_palette(write_temp("proof-process-test.acb", book("spflproc")));
     ASSERT_TRUE(process.palette) << process.error_message;
     EXPECT_TRUE(std::get_if<Color>(&process.palette->colors[0]));
+}
+
+TEST_F(SpotInkTest, InspectorWidgetsRefreshWithoutChangingArt)
+{
+    using namespace Inkscape::UI::Widget;
+    if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1") != 0) {
+        GTEST_SKIP() << "GUI test: set INKSCAPE_TEST_GUI=1";
+    }
+    if (!gtk_init_check()) GTEST_SKIP() << "GTK unavailable";
+    Gtk::init_gtkmm_internals();
+    Inkscape::UI::Widget::register_all();
+    Extension::init();
+    // ImageProperties subscribes to the theme. The headless fixture has none.
+    struct LocalTheme {
+        Inkscape::UI::ThemeContext context;
+        Inkscape::UI::ThemeContext *previous = INKSCAPE.themecontext;
+        LocalTheme() { INKSCAPE.themecontext = &context; }
+        ~LocalTheme() { INKSCAPE.themecontext = previous; }
+    } local_theme;
+
+    SpotInk::Ink const ink{"Blue & <Foil>", Color(Type::CMYK, {1, 0, 0, 0}), .375};
+    std::string png;
+    auto node = picture(ink, png);
+    ASSERT_TRUE(node);
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    ImageProperties panel;
+    auto *readout = dynamic_cast<InkInspector*>(panel.get_main().get_child_at(2, 1));
+    ASSERT_NE(readout, nullptr);
+    EXPECT_FALSE(readout->get_visible());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    panel.update(image);
+    EXPECT_TRUE(readout->get_visible());
+    EXPECT_EQ(readout->get_text().raw(), ink_description(ink).raw());
+    EXPECT_TRUE(readout->get_selectable());
+    panel.update(nullptr);
+    EXPECT_FALSE(readout->get_visible());
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    panel.update(image);
+
+    // A rename leaves the preview pixels alone. No re-selection is needed.
+    auto renamed = ink;
+    renamed.name = "A new <green> & colour";
+    ASSERT_EQ(SpotInk::rename(doc.get(), ink, renamed.name), 1);
+    for (int i = 0; i < 200 && readout->pending(); ++i) g_main_context_iteration(nullptr, false);
+    EXPECT_FALSE(readout->pending());
+    EXPECT_EQ(readout->get_text().raw(), ink_description(renamed).raw());
+    ASSERT_EQ(SpotInk::rename(doc.get(), renamed, ink.name), 1);
+    doc->ensureUpToDate();
+    panel.update(image);
+    EXPECT_EQ(readout->get_text().raw(), ink_description(ink).raw());
+
+    // Corrupted retained samples invalidate the readout even on the same PNG.
+    std::string const original_samples = node->attribute("proof:samples");
+    node->setAttribute("proof:samples", "data:image/tiff;base64,QUJD");
+    panel.update(image);
+    EXPECT_FALSE(readout->get_visible());
+    node->setAttribute("proof:samples", original_samples);
+    panel.update(image);
+    EXPECT_TRUE(readout->get_visible());
+    EXPECT_EQ(readout->get_text().raw(), ink_description(ink).raw());
+    node->setAttribute("proof:samples-for", "stale");
+    panel.update(image);
+    EXPECT_FALSE(readout->get_visible());
+    panel.update(nullptr);
+
+    SpotInk::Ink const other{"Copper", Color(Type::RGB, {1, 0, 0})};
+    auto swatch = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), other)));
+    ASSERT_TRUE(swatch);
+    auto stop = swatch->getFirstStop();
+    ASSERT_TRUE(stop);
+    SpotInk::write(stop->getRepr(), other);
+    stop->setAttribute("style", "stop-color:#ff0000;stop-opacity:0.25");
+    doc->ensureUpToDate();
+    InkInspector label;
+    GradientWithStops view;
+    view.signal_stop_info().connect([&](SPStop *s) { label.set_source(s); });
+    view.set_gradient(swatch);
+    view.set_focused_stop(0);
+    EXPECT_TRUE(label.get_visible());
+    EXPECT_EQ(label.get_text().raw(), ink_description(other).raw());
+    stop->setAttribute("proof:ink", "New copper");
+    for (int i = 0; i < 200 && label.pending(); ++i) g_main_context_iteration(nullptr, false);
+    EXPECT_FALSE(label.pending());
+    EXPECT_NE(label.get_text().raw().find("New copper"), std::string::npos);
+    view.set_focused_stop(-1);
+    EXPECT_FALSE(label.get_visible());
+    view.set_focused_stop(0);
+    EXPECT_TRUE(label.get_visible());
+    stop->setAttribute("proof:ink", "Second rename");
+    view.set_gradient(nullptr);
+    EXPECT_FALSE(label.pending());
+    EXPECT_FALSE(label.get_visible());
+
+    // Exercise the actual panel, with two paints sharing a vector. Looking
+    // at either stop used to fork it, leaving the readout on the old vector.
+    constexpr auto svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:proof="urn:x-proof:document:1">
+          <defs><linearGradient id="ramp">
+            <stop id="left" offset="0" stop-color="#ffffff"/>
+            <stop id="right" offset="1" stop-color="#ff0000" stop-opacity=".25"
+                  proof:ink="Copper" proof:ink-alternate="#ff0000"/>
+          </linearGradient>
+          <radialGradient id="stroke" xlink:href="#ramp"/></defs>
+          <rect id="one" width="20" height="10" fill="url(#ramp)" stroke="url(#stroke)"/>
+        </svg>)svg"sv;
+    auto shared = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(shared);
+    shared->ensureUpToDate();
+    auto rect = cast<SPItem>(shared->getObjectById("one"));
+    ASSERT_TRUE(rect);
+    auto radial = getGradient(rect, FOR_STROKE);
+    ASSERT_TRUE(radial);
+    ASSERT_EQ(radial->getVector(), getGradient(rect, FOR_FILL));
+    ASSERT_GT(radial->getVector()->hrefcount, 1u);
+    auto const before = sp_repr_save_buf(shared->getReprDoc());
+    GradientEditor editor("/gradient-editor", Type::HSL, true, false);
+    InkInspector *info = nullptr;
+    for (auto widget = editor.getColorBox().get_first_child(); widget; widget = widget->get_next_sibling()) {
+        if (auto child = dynamic_cast<InkInspector *>(widget)) info = child;
+    }
+    ASSERT_TRUE(info);
+    editor.setGradient(radial);
+    editor.selectStop(radial->getVector()->getFirstStop());
+    EXPECT_FALSE(info->get_visible());
+    editor.selectStop(sp_last_stop(radial->getVector()));
+    EXPECT_TRUE(info->get_visible());
+    EXPECT_EQ(info->get_text().raw(), ink_description(other).raw());
+    EXPECT_EQ(sp_repr_save_buf(shared->getReprDoc()), before);
+
+    auto const pick = GradientStopHandle{rect, POINT_RG_R2, 1, FOR_STROKE};
+    ASSERT_EQ(sp_gradient_assign_stop_ink({pick}, ink), GradientStopInkResult::Changed);
+    DocumentUndo::done(shared.get(), RC_("Undo", "Assign spot ink to gradient stop"), "");
+    auto const inspect = [&](SpotInk::Ink const &expected) {
+        shared->ensureUpToDate();
+        auto stroke = getGradient(rect, FOR_STROKE);
+        ASSERT_TRUE(stroke);
+        auto const xml = sp_repr_save_buf(shared->getReprDoc());
+        editor.setGradient(stroke);
+        editor.selectStop(sp_last_stop(stroke->getVector()));
+        EXPECT_TRUE(info->get_visible());
+        EXPECT_EQ(info->get_text().raw(), ink_description(expected).raw());
+        EXPECT_EQ(sp_repr_save_buf(shared->getReprDoc()), xml);
+    };
+    inspect(ink);
+    ASSERT_TRUE(DocumentUndo::undo(shared.get()));
+    inspect(other);
+    ASSERT_TRUE(DocumentUndo::redo(shared.get()));
+    inspect(ink);
+    editor.setGradient(nullptr);
+    EXPECT_FALSE(info->get_visible());
+}
+
+TEST_F(SpotInkTest, AssignPictureInkKeepsSamplesAndUndoesOnce)
+{
+    using Result = RetainedSamples::Assignment;
+    SpotInk::Ink const black{"Shadow", Color(Type::CMYK, {0, 0, 0, 1})};
+    SpotInk::Ink const lake{"Lake", Color(Type::CMYK, {1, .2, 0, 0}), .375};
+    std::string png;
+    auto node = picture(black, png, "href");
+    ASSERT_TRUE(node);
+    auto const tiff = samples_tiff(3, 1, "\0\x3f\xff"sv, 1, "\xff\x7f\0"sv);
+    ASSERT_TRUE(tiff);
+    RetainedSamples::keep(*node, *tiff, png);
+    RetainedSamples::mark_calibrated_gray(*node);
+    node->setAttribute("opacity", "0.75");
+    node->setAttribute("id", "grey");
+    std::string sibling_png;
+    auto sibling = picture(black, sibling_png);
+    ASSERT_TRUE(sibling);
+    doc->ensureUpToDate();
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    std::string const samples = node->attribute("proof:samples");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    ASSERT_EQ(RetainedSamples::assign_ink(*image, lake), Result::Changed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Assign spot ink to picture"), "");
+    auto const check = [&](SPDocument &document) {
+        document.ensureUpToDate();
+        auto painted = cast<SPImage>(document.getObjectById("grey"));
+        ASSERT_TRUE(painted);
+        auto ink = Inkscape::UI::Widget::picture_ink(painted);
+        ASSERT_TRUE(ink);
+        EXPECT_EQ(ink->name, lake.name);
+        EXPECT_DOUBLE_EQ(ink->tint, lake.tint);
+        EXPECT_STREQ(painted->getAttribute("proof:samples"), samples.c_str());
+        EXPECT_FALSE(painted->getAttribute("proof:calibrated-gray"));
+        EXPECT_FALSE(painted->getAttribute("xlink:href"));
+        EXPECT_STRNE(painted->getAttribute("href"), png_uri(png).c_str());
+        EXPECT_STREQ(painted->getAttribute("opacity"), "0.75");
+    };
+    check(*doc);
+    EXPECT_EQ(RetainedSamples::assign_ink(*image, lake), Result::Unchanged);
+    EXPECT_STREQ(sibling->attribute("proof:ink"), "Shadow");
+    EXPECT_STREQ(sibling->attribute("xlink:href"), png_uri(sibling_png).c_str());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(SpotInk::read(node));
+    EXPECT_STREQ(node->attribute("href"), png_uri(png).c_str());
+    EXPECT_TRUE(RetainedSamples::calibrated_gray(*node));
+    EXPECT_FALSE(Ink::InkTable::build(*doc)->find(lake.name));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(SpotInkTest, AssignPictureInkRejectsInvalidInputBeforeEditing)
+{
+    using Result = RetainedSamples::Assignment;
+    SpotInk::Ink const lake{"Lake", Color(Type::CMYK, {1, 0, 0, 0})};
+    SpotInk::Ink const gold{"Gold", Color(Type::CMYK, {0, .25, 1, 0})};
+    std::string png;
+    auto node = picture(lake, png);
+    ASSERT_TRUE(node);
+    auto image = cast<SPImage>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(image);
+    auto const refused = [&](SpotInk::Ink const &ink, Result expected) {
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        EXPECT_EQ(RetainedSamples::assign_ink(*image, ink), expected);
+        EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    };
+    refused({"All", gold.alternate}, Result::UnsupportedInk);
+    refused({"Lake", gold.alternate, .1}, Result::Conflict);
+    ASSERT_EQ(RetainedSamples::assign_ink(*image, gold), Result::Changed);
+    doc->ensureUpToDate();
+    EXPECT_STREQ(node->attribute("proof:ink"), "Gold");
+    node->setAttribute("proof:samples-for", "stale");
+    refused(lake, Result::InvalidSamples);
+    auto const cmyk = samples_tiff(3, 1, std::string(12, '\0'), 4);
+    ASSERT_TRUE(cmyk);
+    node->setAttribute("xlink:href", png_uri(png));
+    RetainedSamples::keep(*node, *cmyk, png);
+    doc->ensureUpToDate();
+    refused(lake, Result::InvalidSamples);
+    RetainedSamples::drop(*node);
+    refused(lake, Result::InvalidSamples);
+    node->setAttribute("xlink:href", "linked.png");
+    refused(lake, Result::Linked);
 }

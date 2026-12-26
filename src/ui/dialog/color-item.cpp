@@ -21,11 +21,15 @@
 
 #include "colors/spaces/base.h"
 #include "colors/document-colors.h"
+#include "desktop.h"
 #include "desktop-style.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
+#include "gradient-drag.h"
 #include "message-context.h"
+#include "object/sp-image.h"
 #include "preferences.h"
 #include "selection.h"
 #include "actions/actions-tools.h"
@@ -37,6 +41,7 @@
 #include "ui/dialog/dialog-container.h"
 #include "ui/icon-names.h"
 #include "ui/snapshot-utils.h"
+#include "ui/tools/tool-base.h"
 #include "ui/util.h"
 #include "util/value-utils.h"
 #include "util/variant-visitor.h"
@@ -45,6 +50,91 @@
 
 namespace Inkscape::UI::Dialog {
 namespace {
+
+// A spot swatch routed through the ordinary style setter reaches GrDrag
+// as a paint URL. At that point it would be reduced to an opaque colour.
+bool assign_selected_stop(SPDesktop *desktop, SpotInk::Ink const &ink)
+{
+    auto tool = desktop->getTool();
+    auto drag = tool ? tool->get_drag() : nullptr;
+    if (!drag || !drag->hasSelection()) return false;
+
+    std::vector<GradientStopHandle> handles;
+    for (auto knot : drag->selected) {
+        for (auto d : knot->draggables) {
+            handles.push_back({d->item, d->point_type, d->point_i, d->fill_or_stroke});
+        }
+    }
+
+    using Result = GradientStopInkResult;
+    auto const previous = drag->local_change;
+    drag->local_change = true;
+    auto const result = sp_gradient_assign_stop_ink(handles, ink);
+    if (result != Result::Changed) drag->local_change = previous;
+    switch (result) {
+        case Result::NotApplicable:
+            return false;
+        case Result::Changed:
+            DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Assign spot ink to gradient stop"),
+                               INKSCAPE_ICON("swatches"));
+            break;
+        case Result::Unchanged:
+            break;
+        case Result::Ambiguous:
+            desktop->showNotice(_("Select a single gradient stop to apply a spot ink."));
+            break;
+        case Result::Unsupported:
+            desktop->showNotice(_("This ink cannot be applied to the selected gradient stop."));
+            break;
+        case Result::Conflict:
+            desktop->showNotice(_("This document already uses the same ink name with a different colour."));
+            break;
+    }
+    return true;
+}
+
+// A picture has no SVG fill to change. Do not silently colour just the other
+// members of a mixed selection or modify an external file.
+bool assign_selected_picture(SPDesktop *desktop, SpotInk::Ink const &ink)
+{
+    auto selection = desktop->getSelection();
+    auto image = cast<SPImage>(selection->singleItem());
+    if (!image) {
+        for (auto item : selection->items()) {
+            if (!is<SPImage>(item)) continue;
+            desktop->showNotice(_("Select one embedded grey picture to assign a spot ink."));
+            return true;
+        }
+        return false;
+    }
+    using Result = RetainedSamples::Assignment;
+    switch (RetainedSamples::assign_ink(*image, ink)) {
+        case Result::Changed:
+            DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Assign spot ink to picture"),
+                               INKSCAPE_ICON("swatches"));
+            break;
+        case Result::Unchanged:
+            break;
+        case Result::Linked:
+            desktop->showNotice(_("Spot inks require an embedded picture. The linked picture was left unchanged."));
+            break;
+        case Result::InvalidSamples:
+            desktop->showNotice(_("Choose a picture with its original 8-bit grey samples intact."));
+            break;
+        case Result::UnsupportedInk:
+            desktop->showNotice(_("Choose a named spot ink for the picture."));
+            break;
+        case Result::Conflict:
+            desktop->showNotice(_("This document already uses the same ink name with a different colour."));
+            break;
+    }
+    return true;
+}
+
+bool assign_selected_ink(SPDesktop *desktop, SpotInk::Ink const &ink)
+{
+    return assign_selected_stop(desktop, ink) || assign_selected_picture(desktop, ink);
+}
 
 /// Get the "remove-color" image.
 Glib::RefPtr<Gtk::IconPaintable> get_removecolor(int size)
@@ -313,6 +403,19 @@ void ColorItem::on_motion_enter()
 
     mouse_inside = true;
     if (auto desktop = dialog->getDesktop()) {
+        auto tool = desktop->getTool();
+        auto drag = tool ? tool->get_drag() : nullptr;
+        if (drag && drag->singleSelectedDraggerNumDraggables() && is_spot() &&
+            drag->singleSelectedDraggerSingleDraggableType() < POINT_MG_CORNER) {
+            desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE,
+                _("<b>Click</b> to assign this ink to one selected gradient stop, <b>Shift+click</b> to set the object's stroke"));
+            return;
+        }
+        if (is_spot() && is<SPImage>(desktop->getSelection()->singleItem())) {
+            desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE,
+                _("<b>Click</b> to assign this ink to an embedded grey picture."));
+            return;
+        }
         auto msg = Glib::ustring::compose(_("Color: <b>%1</b>; <b>Click</b> to set fill, <b>Shift+click</b> to set stroke"), description);
         desktop->tipsMessageContext()->set(Inkscape::INFORMATION_MESSAGE, msg.c_str());
     }
@@ -371,7 +474,9 @@ void ColorItem::on_click(bool stroke)
     } else if (auto const color = std::get_if<Colors::Color>(&data); color && spot) {
         // PROOF: link to the ink's document swatch, creating it on first use.
         auto name = color->getName().empty() ? std::string(_("Unnamed ink")) : color->getName();
-        auto id = SpotInk::ensure(desktop->getDocument(), SpotInk::Ink{name, *color, spot_tint});
+        auto const ink = SpotInk::Ink{name, *color, spot_tint};
+        if (!stroke && assign_selected_ink(desktop, ink)) return;
+        auto id = SpotInk::ensure(desktop->getDocument(), ink);
         sp_repr_css_set_property_string(css.get(), attr_name, "url(#" + id + ")");
         description = stroke ? RC_("Undo", "Set stroke to spot ink") : RC_("Undo", "Set fill to spot ink");
     } else if (auto const color = std::get_if<Colors::Color>(&data)) {
@@ -380,6 +485,9 @@ void ColorItem::on_click(bool stroke)
     } else if (auto const graddata = std::get_if<GradientData>(&data)) {
         auto grad = graddata->gradient;
         if (!grad) return;
+        if (!stroke && grad->isSolid()) {
+            if (auto ink = SpotInk::read(grad->getRepr()); ink && assign_selected_ink(desktop, *ink)) return;
+        }
         auto colorspec = "url(#" + Glib::ustring(grad->getId()) + ")";
         sp_repr_css_set_property(css.get(), attr_name, colorspec.c_str());
         description = stroke ? RC_("Undo", "Set stroke color from swatch") : RC_("Undo", "Set fill color from swatch");

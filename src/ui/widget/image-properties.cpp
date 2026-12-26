@@ -8,6 +8,7 @@
  */
 
 #include "image-properties.h"
+#include "ink-inspector.h"
 
 #include <giomm/file.h>
 #include <glib/gi18n.h>
@@ -94,6 +95,11 @@ ImageProperties::ImageProperties() :
     _embed(get_widget<Gtk::Button>(_builder, "embed"))
 {
     append(_main);
+    // Object Attributes reparents this grid row by row. Keep the ink next
+    // to the picture summary, ahead of the controls for replacing the file.
+    _ink = Gtk::make_managed<InkInspector>();
+    _main.insert_row(1);
+    _main.attach(*_ink, 2, 1, 2, 1);
 
     // arbitrarily selected max preview size for image content:
     _preview_max_width = 120;
@@ -162,8 +168,15 @@ ImageProperties::~ImageProperties() = default;
 void ImageProperties::update(SPImage* image) {
     if (!image && !_image) return; // nothing to do
 
-    if (_image != image) {
+    // The same selected object can acquire a new pixbuf on relink, ink
+    // edits and undo. Avoid decoding its retained TIFF on every move.
+    if (_image != image || !image || !image->pixbuf || _preview_source.lock() != image->pixbuf) {
         reset_preview();
+        _preview_source.reset();
+        if (image) _preview_source = image->pixbuf;
+        _ink->set_source(image);
+    } else if (_ink->pending()) {
+        _ink->set_source(image);
     }
 
     _image = image;

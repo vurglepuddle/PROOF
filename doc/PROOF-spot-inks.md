@@ -20,6 +20,12 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   says so (`spflspot`). Every colour in them is then a spot ink.
 - Spot swatches show **Illustrator's spot marker**, a white corner triangle with
   a dot, in the palette bar and the Swatches panel.
+- **Assign a spot to one stop.** Select a Classic gradient handle on the canvas
+  with the Gradient tool and click a spot swatch. The handle identifies the
+  fill or stroke. Shift-click still sets the object's stroke.
+- **Read the ink and its tint** in the gradient editor for the focused stop
+  and in Object Attributes for a selected picture. The label is selectable
+  text and clears when the selection has no ink or the picture data is stale.
 - **`.ai` swatch libraries open as palettes** (2026-10-03). Put them in the
   palettes folder, or use the Swatches panel's open button. You get Illustrator's
   swatch order and groups, global colours as plain colours, and spot inks with
@@ -190,6 +196,27 @@ one level of 255. Two of the owner's files with pictures in a Lab-defined ink, w
 their PDF page for this reason, now open from their own art, the pictures on the plate as in
 Illustrator's page.
 
+## Swatches and a selected gradient stop
+
+Clicking a spot in the document or a palette keeps the stop's opacity, offset
+and midpoint. A 50% ink at a stop with 25% opacity still shows a 50% tint.
+The two radius handles of a radial gradient can represent one stop. Handles
+spanning more than one stop, object or paint give a notice and make no edit.
+This command needs a canvas handle. Focusing a stop only in the gradient
+editor displays its ink without changing the document.
+
+When another paint shares the stops, PROOF copies the ramp for the edited
+paint. The copy keeps the colours and opacities of stops styled by ID, even
+though it needs new IDs. Undo restores the shared ramp and removes any tint
+swatch created by the edit. A conflicting definition for the same ink name
+or a stylesheet rule that prevents the edit leaves the document unchanged.
+Registration, opacity masks, perceptual gradients and chains of indirect
+gradient references are outside this command.
+
+Use `GradientRenderingTest.AssignStopInk*` in `test_sp-gradient` and
+`SpotInkTest.Inspector*` in `test_spot-ink` for these controls.
+`INKSCAPE_TEST_GUI=1` enables the widget case without showing a window.
+
 ## PDF plates (2026-10-24)
 
 `Document::get_paint` (`pdfoutput/build-styles.cpp`) gives a spot swatch, outside
@@ -299,3 +326,21 @@ their existing refusals.
 
 `test_ai-native-import` checks the path operators and the fill and stroke
 read back from live type, and checks the opacity and tint independently.
+
+## Assigning an ink to a picture
+
+Select one embedded picture that has its original 8-bit grey samples and
+click a spot swatch. This works for grey pictures opened from PDF or AI
+and for pictures already in a spot ink. Object Attributes shows the ink
+and tint. The darkest sample uses the chosen tint. White stays paper.
+Both pixel transparency and the opacity of the object stay as they were.
+
+The edit replaces the display PNG and binds the original TIFF to it.
+It does not edit the old swatch or other pictures using that ink. Undo
+restores the previous preview, sample binding and swatches in one step.
+Choosing the same ink and tint again leaves the undo history alone.
+
+Linked files, a preview without matching grey samples, pictures inside a
+mask and mixed selections are left alone. A process plate, registration
+or a conflicting definition of an existing ink cannot be assigned this way.
+Shift-click keeps the usual stroke action.

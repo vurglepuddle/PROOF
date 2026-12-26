@@ -972,6 +972,123 @@ SPStop* sp_item_gradient_get_stop(SPItem *item, GrPointType point_type, guint po
     return nullptr;
 }
 
+GradientStopInkResult sp_gradient_assign_stop_ink(std::vector<GradientStopHandle> const &handles,
+                                                Inkscape::SpotInk::Ink const &ink)
+{
+    using Result = GradientStopInkResult;
+    namespace SpotInk = Inkscape::SpotInk;
+    auto const mesh = [](GradientStopHandle const &h) {
+        return h.type == POINT_MG_CORNER || h.type == POINT_MG_HANDLE || h.type == POINT_MG_TENSOR;
+    };
+    if (std::all_of(handles.begin(), handles.end(), mesh)) return Result::NotApplicable;
+
+    // A radial stop may have two selected handles. A coincident knot can also
+    // belong to different items or paints. Resolve all of them before writing.
+    auto const &first = handles.front();
+    auto item = first.item;
+    if (!item || !item->document || item->isInMask() || ink.name.empty() || ink.name == "All" || ink.name == "None" ||
+        !(ink.tint >= 0 && ink.tint <= 1)) {
+        return Result::Unsupported;
+    }
+    auto gradient = getGradient(item, first.paint);
+    if (!gradient || (!is<SPLinearGradient>(gradient) && !is<SPRadialGradient>(gradient)) ||
+        gradient->isSwatch() || Inkscape::PerceptualGradient::enabled(gradient)) {
+        return Result::Unsupported;
+    }
+    auto vector = gradient->getVector();
+    if (!vector || vector->isSwatch() || !vector->hasStops() ||
+        (gradient != vector && (!gradient->ref || gradient->ref->getObject() != vector))) {
+        return Result::Unsupported;
+    }
+    SPStop *stop = nullptr;
+    for (auto const &h : handles) {
+        if (h.item != item || h.paint != first.paint || mesh(h)) return Result::Ambiguous;
+        if (h.index < 0) return Result::Unsupported;
+        auto candidate = sp_item_gradient_get_stop(item, h.type, h.index, h.paint);
+        if (!candidate) return Result::Unsupported;
+        if (stop && stop != candidate) return Result::Ambiguous;
+        stop = candidate;
+    }
+    // A plate has one definition throughout the document. A library swatch
+    // must not introduce a second one, even at a different tint.
+    auto doc = item->document;
+    if (SpotInk::conflicts(doc, ink)) return Result::Conflict;
+    if (auto current = SpotInk::read(stop->getRepr());
+        current && current->name == ink.name && std::abs(current->tint - ink.tint) < 1e-6) {
+        return Result::Unchanged;
+    }
+    // A stylesheet's !important rule would override the new inline colour or
+    // keep the item linked to the old paint while the edit reports success.
+    bool const shared = gradient->hrefcount > 1;
+    auto const locked = [](auto const &property) {
+        return property.important && property.style_src == SPStyleSrc::STYLE_SHEET;
+    };
+    if (locked(stop->style->stop_color) ||
+        (shared && (first.paint == Inkscape::FOR_FILL ? locked(item->style->fill) : locked(item->style->stroke)))) {
+        return Result::Unsupported;
+    }
+    auto const colour = SpotInk::display_color(ink.alternate, ink.tint).toString(false);
+    auto const shown = Colors::Color::parse(colour);
+    if (!Colors::Color::parse(ink.alternate.toString(false)) || !shown || !SpotInk::shows(ink, *shown)) {
+        return Result::Unsupported;
+    }
+
+    // Isolate just this item and paint, including a directly shared gradient
+    // or two different paint servers pointing at the same stop vector. Copy
+    // the full representation to retain transforms and the other stops' data.
+    auto duplicate = [doc](SPGradient *source) {
+        auto repr = source->getRepr()->duplicate(doc->getReprDoc());
+        repr->setAttribute("id", doc->generate_unique_id("gradient"));
+        // Assign fresh stop ids before matching CSS. Otherwise the copy can
+        // appear to match the original's #id rules until the next reload.
+        for (auto child = repr->firstChild(); child; child = child->next()) {
+            if (g_strcmp0(child->name(), "svg:stop") == 0) child->removeAttribute("id");
+        }
+        doc->getDefs()->getRepr()->appendChild(repr);
+        auto copy = cast<SPGradient>(doc->getObjectByRepr(repr));
+        Inkscape::GC::release(repr);
+
+        // Only inline a value when changing the ids/ancestry lost its rule.
+        // A class that still supplies the same paint remains editable as CSS.
+        auto old = source->getFirstStop();
+        auto fresh = copy->getFirstStop();
+        for (; old && fresh; old = old->getNextStop(), fresh = fresh->getNextStop()) {
+            auto before = old->getColor();
+            auto after = fresh->getColor();
+            auto const opacity = before.stealOpacity();
+            auto const new_opacity = after.stealOpacity();
+            auto const changed = !before.isClose(after, 1e-9);
+            if (!changed && opacity == new_opacity) continue;
+            auto css = sp_repr_css_attr_new();
+            if (changed) sp_repr_css_set_property_string(css, "stop-color", before.toString(false));
+            if (opacity != new_opacity) sp_repr_css_set_property_double(css, "stop-opacity", opacity);
+            sp_repr_css_change(fresh->getRepr(), css, "style");
+            sp_repr_css_attr_unref(css);
+        }
+        return copy;
+    };
+    auto const index = sp_number_of_stops_before_stop(vector, stop);
+    if (shared) {
+        auto copy = duplicate(gradient);
+        sp_style_set_property_url(item, first.paint == Inkscape::FOR_FILL ? "fill" : "stroke", copy, false);
+        if (gradient == vector) vector = copy;
+        gradient = copy;
+    }
+    if (gradient != vector && (shared || vector->hrefcount > 1)) {
+        vector = duplicate(vector);
+        sp_gradient_repr_set_link(gradient->getRepr(), vector);
+    }
+    stop = sp_get_nth_stop(vector, index);
+    // Only replace the colour. Opacity may be inline or a presentation attribute.
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property_string(css, "stop-color", colour);
+    sp_repr_css_change(stop->getRepr(), css, "style");
+    sp_repr_css_attr_unref(css);
+    SpotInk::write(stop->getRepr(), ink);
+    SpotInk::ensure(doc, ink);
+    return Result::Changed;
+}
+
 Colors::Color sp_item_gradient_stop_query_style(SPItem *item, GrPointType point_type, guint point_i, Inkscape::PaintTarget fill_or_stroke)
 {
     SPGradient *gradient = getGradient(item, fill_or_stroke);

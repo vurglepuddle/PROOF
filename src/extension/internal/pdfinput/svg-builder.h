@@ -42,6 +42,7 @@ class AnySpace;
 
 #include <array>
 #include <optional>
+#include <string>
 #include <2geom/affine.h>
 #include <2geom/point.h>
 #include <cairo-ft.h>
@@ -216,7 +217,7 @@ private:
     Inkscape::XML::Node *_createImage(Stream *str, int width, int height,
                                       GfxImageColorMap *color_map, bool interpolate,
                                       int *mask_colors, bool alpha_only=false,
-                                      bool invert_alpha=false);
+                                      bool invert_alpha=false, std::string own_alpha={});
     Inkscape::XML::Node *_createMask(double width, double height);
     Inkscape::XML::Node *_createClip(const std::string &d, bool even_odd);
 

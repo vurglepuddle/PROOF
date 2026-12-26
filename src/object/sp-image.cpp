@@ -338,7 +338,9 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                                 delete pb;
                                 pb = new Inkscape::Pixbuf(surface);
                             }
-                        } else if (black_plate && kept.state == Inkscape::RetainedSamples::State::Valid) {
+                        } else if (black_plate && kept.state == Inkscape::RetainedSamples::State::Valid &&
+                                   !Inkscape::RetainedSamples::calibrated_gray(*getRepr())) {
+                            // A calibrated PDF grey already has its display conversion in the PNG.
                             show_black_plate(*pb, *kept.pixels, document);
                         }
                     }

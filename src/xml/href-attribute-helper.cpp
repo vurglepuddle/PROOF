@@ -11,6 +11,8 @@
 #include "href-attribute-helper.h"
 #include <cstring>
 
+#include "display/retained-samples.h"
+
 namespace Inkscape {
 
 /**
@@ -41,9 +43,7 @@ void setHrefAttribute(XML::Node &node, Util::const_char_ptr value)
     auto const replacement = value.data();
     if (std::strcmp(node.name(), "svg:image") == 0 &&
         ((!old != !replacement) || (old && replacement && std::strcmp(old, replacement) != 0))) {
-        for (auto name : {"proof:samples", "proof:samples-for", "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
-            node.removeAttribute(name);
-        }
+        RetainedSamples::drop(node);
     }
     if (node.attribute("href")) {
         node.setAttribute("href", value);

@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject, ByteStringObject, DecodedStreamObject, DictionaryObject, FloatObject,
+from pypdf.generic import (ArrayObject, BooleanObject, ByteStringObject, DecodedStreamObject, DictionaryObject, FloatObject,
                            NameObject, NumberObject)
 
 W, H, CELL = 8, 4, 20
@@ -36,7 +36,8 @@ def numbers(values):
     return ArrayObject(FloatObject(v) for v in values)
 
 
-def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mask=None, key=None, squares=AMOUNTS):
+def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mask=None, key=None, squares=AMOUNTS,
+         mask_variant=None, block=BLOCK):
     w = PdfWriter()
     page = w.add_blank_page(200, 220)
 
@@ -45,7 +46,7 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
         s.set_data(content)
         for k, value in keys.items():
             s[NameObject('/' + k)] = value
-        return w._add_object(s)
+        return w._add_object(s.flate_encode() if mask_variant == 'flate' and 'Width' in keys else s)
 
     space, paper, full = alternate
     base = NameObject(space)
@@ -54,20 +55,53 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
                                                    NameObject('/Range'): numbers((-128, 127, -128, 127))})])
     tint = DictionaryObject({NameObject('/FunctionType'): NumberObject(2), NameObject('/N'): NumberObject(1),
                              NameObject('/Domain'): numbers((0, 1)), NameObject('/C0'): numbers(paper), NameObject('/C1'): numbers(full)})
+    if mask_variant == 'nonlinear':
+        tint[NameObject('/N')] = NumberObject(2)
+    elif mask_variant == 'paper':
+        tint[NameObject('/C0')] = numbers((0, 0.1, 0, 0))
+    elif mask_variant == 'range':
+        tint[NameObject('/Range')] = numbers((0, 1) * 4)
     plate = w._add_object(ArrayObject([NameObject('/Separation'), NameObject('/' + ink), base, tint]))
     colour = plate
     if palette:
         colour = ArrayObject([NameObject('/Indexed'), plate, NumberObject(len(palette) - 1), ByteStringObject(palette)])
-    image = dict(Type=NameObject('/XObject'), Subtype=NameObject('/Image'), Width=NumberObject(W * BLOCK), Height=NumberObject(H * BLOCK))
+    image = dict(Type=NameObject('/XObject'), Subtype=NameObject('/Image'), Width=NumberObject(W * block), Height=NumberObject(H * block))
     keys = dict(image, BitsPerComponent=NumberObject(bits), ColorSpace=colour)
     if decode:
         keys['Decode'] = numbers(decode)
     if key:
         keys['Mask'] = ArrayObject(NumberObject(v) for v in key)
+    pixels = blocks(data, bits, block)
     if mask:
-        keys['SMask'] = stream(blocks(mask), **image, BitsPerComponent=NumberObject(8), ColorSpace=NameObject('/DeviceGray'))
+        grey = dict(image, BitsPerComponent=NumberObject(8), ColorSpace=NameObject('/DeviceGray'))
+        plane = blocks(mask, block=block)
+        if mask_variant == 'size':
+            grey['Width'] = NumberObject(W * block // 2)
+            plane = plane[::2]
+        elif mask_variant == 'bitmap':
+            grey['BitsPerComponent'] = NumberObject(1)
+            plane = blocks(bytes(v // 255 for v in mask), 1, block)
+        elif mask_variant == 'decode':
+            grey['Decode'] = numbers((1, 0))
+        elif mask_variant == 'matte':
+            grey['Matte'] = numbers((0,))
+        elif mask_variant == 'interpolate':
+            grey['Interpolate'] = BooleanObject(True)
+        elif mask_variant == 'image-interpolate':
+            keys['Interpolate'] = BooleanObject(True)
+        elif mask_variant == 'nested':
+            grey['SMask'] = stream(plane, **grey)
+        elif mask_variant == 'image-short':
+            pixels = pixels[:-1]
+        elif mask_variant == 'image-extra':
+            pixels += b'\0'
+        elif mask_variant == 'short':
+            plane = plane[:-1]
+        elif mask_variant == 'extra':
+            plane += b'\0'
+        keys['SMask'] = stream(plane, **grey)
     page[NameObject('/Resources')] = DictionaryObject({
-        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(blocks(data, bits), **keys)}),
+        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(pixels, **keys)}),
         NameObject('/ColorSpace'): DictionaryObject({NameObject('/Ink'): plate})})
     content = f'q {W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q /Ink cs\n'
     for i, amount in enumerate(squares):
@@ -76,13 +110,13 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
     w.write(path)
 
 
-def blocks(cells, bits=8):
-    """The cells' samples, one a byte, as rows of a picture with BLOCK by BLOCK pixels a cell."""
+def blocks(cells, bits=8, block=BLOCK):
+    """The cells' samples, one a byte, as rows of a picture with block by block pixels a cell."""
     out = bytearray()
     for y in range(H):
-        row = [v for v in cells[y * W:y * W + W] for _ in range(BLOCK)]
+        row = [v for v in cells[y * W:y * W + W] for _ in range(block)]
         per = 8 // bits
-        out += bytes(sum(v << (per - 1 - k) * bits for k, v in enumerate(row[i:i + per])) for i in range(0, len(row), per)) * BLOCK
+        out += bytes(sum(v << (per - 1 - k) * bits for k, v in enumerate(row[i:i + per])) for i in range(0, len(row), per)) * block
     return bytes(out)
 
 
@@ -94,7 +128,8 @@ def middles(im, scale, top):
 
 
 def middle_samples(im):
-    return bytes(im.getpixel(((i % W) * BLOCK + BLOCK // 2, i // W * BLOCK + BLOCK // 2)) for i in range(W * H))
+    block = im.width // W
+    return bytes(im.getpixel(((i % W) * block + block // 2, i // W * block + block // 2)) for i in range(W * H))
 
 
 def main():
@@ -102,7 +137,10 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'gs', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--only', help='a regular expression: the controls to run')
+    parser.add_argument('--jobs', type=int, default=6, help='number of concurrent cases (use 1 for a serial run)')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
 
@@ -114,6 +152,9 @@ def main():
     bitmap = bytes(255 * v for v in bits)
     half = bytes(round(v * 0.4) for v in AMOUNTS)
     mask = bytes([255, 255, 255, 255, 0, 0, 0, 0] * H)
+    partial = bytes([0, 16, 48, 84, 128, 164, 224, 255] * H)
+    # A 200 x 100 plane crosses the 16 KiB read boundary partway through a row.
+    asymmetric = bytes((37 * i + 11) % 256 for i in range(W * H))
     # name: (the plate's name, make()'s arguments)
     cases = {
         'cmyk': ('PROOF Red', dict(data=AMOUNTS)),
@@ -125,12 +166,21 @@ def main():
         'palette': ('PROOF Red', dict(data=entries, bits=4, palette=palette, squares=looked_up)),
         'bitmap': ('PROOF Red', dict(data=bits, bits=1, squares=bitmap)),
         'soft-mask': ('PROOF Red', dict(data=AMOUNTS, mask=mask)),
+        'soft-mask-partial': ('PROOF Red', dict(data=AMOUNTS, mask=partial)),
+        'soft-mask-flate': ('PROOF Red', dict(data=AMOUNTS, mask=asymmetric, mask_variant='flate', block=25)),
         'colour-key': ('PROOF Red', dict(data=AMOUNTS, key=(100, 255))),
         'registration': ('All', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1,) * 4))),
         'black': ('Black', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 0, 1)))),
         'cyan': ('Cyan', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1, 0, 0, 0)))),
         'yellow': ('Yellow', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 1, 0)))),
     }
+    # Each of these keeps a real SVG mask, so native writing must still refuse.
+    for variant in ('size', 'bitmap', 'decode', 'matte', 'interpolate', 'image-interpolate', 'nested',
+                    'short', 'extra', 'image-short', 'image-extra', 'nonlinear', 'paper', 'range'):
+        cases['soft-mask-keep-' + variant] = ('PROOF Red', dict(data=AMOUNTS, mask=mask, mask_variant=variant))
+    for variant in ('registration', 'cyan', 'palette', 'lab', 'bitmap', 'inverted', 'colour-key'):
+        ink, spec = cases[variant]
+        cases['soft-mask-keep-image-' + variant] = (ink, dict(spec, mask=mask))
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -154,12 +204,13 @@ def main():
                 wrong.append(' '.join(map(str, (what, *detail))))
 
         amounts = spec.get('squares', AMOUNTS)
-        shows = [True] * (W * H)
-        if spec.get('mask'):
-            shows = [v == 255 for v in spec['mask']]
+        block = spec.get('block', BLOCK)
+        coverage = spec.get('mask', bytes([255]) * (W * H))
         if spec.get('key'):
             a, b = spec['key']
-            shows = [not a <= v <= b for v in spec['data']]
+            coverage = bytes(0 if a <= v <= b else 255 for v in spec['data'])
+        separate_mask = name.startswith('soft-mask-keep-')
+        folded = bool(spec.get('mask')) and not separate_mask
         spot = ink not in process
         # Grey pictures in this CMYK document should look like K paint both before
         # saving and after opening the native records. Keep the native-open check too.
@@ -181,7 +232,7 @@ def main():
                     found[plate] = [[255 - v for v in middles(im, 1, top)] for top in (True, False)]
             for plate, (picture, squares) in found.items():
                 want = amounts if plate == ink or ink == 'All' else bytes(W * H)
-                expect(all(abs(p - (v if s else 0)) <= 1 for p, v, s in zip(picture, want, shows)),
+                expect(all(abs(p - round(v * a / 255)) <= 1 for p, v, a in zip(picture, want, coverage)),
                        label, 'picture on the plate', plate, picture[:8], list(want[:8]))
                 expect(all(abs(p - v) <= 1 for p, v in zip(squares, want)), label, 'squares on the plate', plate, squares[:8])
 
@@ -192,7 +243,8 @@ def main():
                 im = im.convert('RGB')
                 scale = im.width / 200
                 picture, squares = middles(im, scale, True), middles(im, scale, False)
-            apart = [max(abs(x - y) for x, y in zip(p, q if s else (255,) * 3)) for p, q, s in zip(picture, squares, shows)]
+            apart = [max(abs(x - round(255 - (255 - y) * a / 255)) for x, y in zip(p, q))
+                     for p, q, a in zip(picture, squares, coverage)]
             expect(max(apart) <= near, label, 'picture unlike the squares by', max(apart), picture[:3], squares[:3])
             return picture
 
@@ -205,36 +257,55 @@ def main():
             attrs = dict(re.findall(r'([\w:-]+)="([^"]*)"', tags[0]))
             with Image.open(io.BytesIO(base64.b64decode(attrs['proof:samples'].split(',', 1)[1]))) as im:
                 samples = im.mode, middle_samples(im.getchannel(process.index(ink) if im.mode == 'CMYK' else 0))
+                if folded:
+                    # Every pixel, even where it is invisible. Ink is never premultiplied by coverage.
+                    expect(im.mode == 'LA' and im.getchannel('A').tobytes() == blocks(coverage, block=block), svg.name, 'TIFF alpha')
+                    expect(im.getchannel(0).tobytes() == blocks(flipped, block=block), svg.name, 'straight ink samples')
+            if folded:
+                expect('mask' not in attrs and '<mask' not in text, svg.name, 'applies opacity twice')
+                href = attrs.get('xlink:href') or attrs['href']
+                with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as im:
+                    expect(im.convert('RGBA').getchannel('A').tobytes() == blocks(coverage, block=block), svg.name, 'PNG alpha')
             return samples, attrs
 
         original = home / 'original.pdf'
         make(original, ink, **spec)
-        plates(original, 'original')
+        if not separate_mask:
+            plates(original, 'original')
         svg = home / 'opened.svg'
         run('open', args.inkscape, original, f'--export-filename={svg}')
         samples, attrs = kept(svg)
         if samples:
             grey = bytes(255 - v for v in amounts)
             want = ('CMYK', bytes(amounts)) if ink in process[:3] else ('L', grey)
-            expect(samples[0] == ('LA' if spec.get('key') else want[0]) and all(abs(a - b) <= 1 for a, b in zip(samples[1], want[1])), 'samples', samples[0],
-                   samples[1][:8].hex(), want[1][:8].hex())
+            mode = 'LA' if folded or (spec.get('key') and not separate_mask) else want[0]
+            expect(samples[0] == mode and all(abs(a - b) <= 1 for a, b in zip(samples[1], want[1])),
+                   'samples', samples[0], samples[1][:8].hex(), want[1][:8].hex())
         expect(attrs.get('proof:ink') == (ink if spot else None), 'the ink of the picture', attrs.get('proof:ink'))
         expect(not spot or attrs.get('proof:samples-for', '').endswith('-ink'), 'a program that knows no ink prints it black')
-        shown = looks(svg, 'screen')
-        again = home / 'again.pdf'
-        run('print', args.inkscape, svg, f'--export-filename={again}')
-        plates(again, 'again')
-        refused = {'registration': b'pictures in Registration', 'soft-mask': b'pictures in opacity masks'}.get(name)
+        if separate_mask:
+            expect(attrs.get('mask', '').startswith('url(#'), name, 'lost the separate mask')
+        else:
+            shown = looks(svg, 'screen')
+            again = home / 'again.pdf'
+            run('print', args.inkscape, svg, f'--export-filename={again}')
+            plates(again, 'again')
+        refused = b'pictures in opacity masks' if separate_mask else {'registration': b'pictures in Registration'}.get(name)
         if refused:
             # Not written yet: the .ai writer says so.
             r = subprocess.run([str(args.inkscape), str(svg), NATIVE, f"--export-filename={home / 'saved.ai'}"], env=env,
                                capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+            (home / 'refusal.log').write_bytes(r.stdout + r.stderr)
+            expect(r.returncode != 0, 'native export unexpectedly succeeded')
+            expect(not (home / 'saved.ai').exists(), 'native refusal created a file')
             expect(refused in r.stdout + r.stderr, 'no word about', refused.decode())
             if wrong:
                 raise AssertionError(' | '.join(wrong))
             return
         ai = home / 'saved.ai'
         run('save', args.inkscape, svg, NATIVE, f'--export-filename={ai}')
+        if folded:
+            plates(ai, 'native-page')
         back = home / 'reopened.svg'
         text = run('reopen', args.inkscape, ai, f'--export-filename={back}')
         expect(b'PDF page' not in text, 'the .ai opened as its PDF page')
@@ -248,7 +319,7 @@ def main():
         run('print-ai', args.inkscape, back, f'--export-filename={last}')
         plates(last, 'last')
         images = [x.get_object() for x in walk(PdfReader(last).pages[0])]
-        expect(len([i for i in images if i['/Width'] == W * BLOCK]) == 1, 'pictures in the PDF:', len(images))
+        expect(len([i for i in images if i['/Width'] == W * block]) == 1, 'pictures in the PDF:', len(images))
         if wrong:
             raise AssertionError(' | '.join(wrong))
 
@@ -261,8 +332,11 @@ def main():
                 yield from walk(item)
 
     failed = 0
-    with ThreadPoolExecutor(6) as pool:
-        jobs = {name: pool.submit(check, name) for name in cases if not args.only or re.search(args.only, name)}
+    selected = [name for name in cases if not args.only or re.search(args.only, name)]
+    if not selected:
+        parser.error('--only did not match any picture controls')
+    with ThreadPoolExecutor(args.jobs) as pool:
+        jobs = {name: pool.submit(check, name) for name in selected}
         for name, job in jobs.items():
             try:
                 job.result()

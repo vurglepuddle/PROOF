@@ -17,6 +17,8 @@
 #include "display/retained-samples.h"
 #include "document.h"
 #include "object/sp-defs.h"
+#include "object/sp-object-iterator.h"
+#include "object/sp-root.h"
 #include "svg/css-ostringstream.h"
 #include "xml/document.h"
 #include "xml/node.h"
@@ -406,6 +408,17 @@ void follow_colour(XML::Node *stop, Colors::Color const &color)
     } else {
         make_process(stop);
     }
+}
+
+bool conflicts(SPDocument *doc, Ink const &ink)
+{
+    for (auto object : doc->getRoot()) {
+        auto name = object->getAttribute(ATTR_INK);
+        if (!name || ink.name != name) continue;
+        auto current = read(object->getRepr());
+        if (current && !current->alternate.isClose(ink.alternate, 1e-3)) return true;
+    }
+    return false;
 }
 
 int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)

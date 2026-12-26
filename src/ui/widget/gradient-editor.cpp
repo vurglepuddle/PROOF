@@ -22,6 +22,7 @@
 #include "document-undo.h"
 #include "gradient-chemistry.h"
 #include "gradient-selector.h"
+#include "ink-inspector.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-stop.h"
 #include "ui/builder-utils.h"
@@ -80,8 +81,13 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
 
     auto& gradBox = get_widget<Gtk::Box>(_builder, "gradientBox");
     // gradient stop selected in a gradient widget; sync list selection
-    _gradient_image.signal_stop_selected().connect([this](size_t index) {
-        select_stop(index);
+    _gradient_image.signal_stop_selected().connect([this](int index) {
+        if (index < 0) {
+            _current_stop_index = -1;
+            stop_selected();
+        } else {
+            select_stop(index);
+        }
         fire_stop_selected(current_stop());
     });
     _gradient_image.signal_stop_offset_changed().connect([this](size_t index, double offset) {
@@ -94,6 +100,12 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
         delete_stop(index);
     });
     gradBox.append(_gradient_image);
+
+    auto ink = Gtk::make_managed<InkInspector>();
+    _main_box.append(*ink);
+    _gradient_image.signal_stop_info().connect(sigc::track_object([ink](SPStop *stop) {
+        ink->set_source(stop);
+    }, *ink));
 
     if (show_colorwheel_expander) {
         auto expander = Gtk::make_managed<Gtk::Expander>();
@@ -156,7 +168,7 @@ GradientEditor::GradientEditor(const char* prefs, Space::Type space, bool show_t
 
 void GradientEditor::set_stop_color(Inkscape::Colors::Color const &color)
 {
-    if (_update.pending()) return;
+    if (_update.pending() || !current_stop()) return;
 
     SPGradient* vector = get_gradient_vector();
     if (!vector) return;
@@ -346,7 +358,11 @@ void GradientEditor::setGradient(SPGradient* gradient) {
     // meanwhile (left unused when a mesh replaced it): forget it then. A mesh point released on
     // the canvas reached a deleted one through selectStop and crashed (2026-10-17).
     _gradient_release.disconnect();
-    if (gradient) _gradient_release = gradient->connectRelease([this](auto) { _gradient = nullptr; });
+    if (gradient) _gradient_release = gradient->connectRelease([this](auto) {
+        _gradient = nullptr;
+        _document = nullptr;
+        _gradient_image.set_gradient(nullptr);
+    });
     set_gradient(gradient);
 }
 
@@ -397,7 +413,10 @@ ColorPickerPanel::PlateType GradientEditor::get_color_picker_plate() const {
 
 SPGradient* GradientEditor::get_gradient_vector() {
     if (!_gradient) return nullptr;
-    return sp_gradient_get_forked_vector_if_necessary(_gradient, false);
+    auto const previous = _gradient->getVector();
+    auto vector = sp_gradient_get_forked_vector_if_necessary(_gradient, false);
+    if (vector != previous) _gradient_image.set_gradient(vector);
+    return vector;
 }
 
 SPGradientType GradientEditor::get_type() const {
@@ -439,7 +458,7 @@ void GradientEditor::set_gradient(SPGradient* gradient) {
     _turn_gradient.set_sensitive(can_rotate);
     _angle_btn.set_sensitive(can_rotate);
 
-    select_stop(_current_stop_index);
+    if (!select_stop(_current_stop_index)) select_stop(0);
 }
 
 void GradientEditor::set_stop_offset(size_t index, double offset) {
@@ -460,7 +479,10 @@ void GradientEditor::set_stop_offset(size_t index, double offset) {
 
 // select the requested stop
 bool GradientEditor::select_stop(int index) {
-    if (get_nth_stop(index)) {
+    // Focusing a handle or showing the ink label must not fork a shared
+    // vector. get_nth_stop() obtains a writable vector for actual edits.
+    auto vector = _gradient ? _gradient->getVector() : nullptr;
+    if (index >= 0 && vector && sp_get_nth_stop(vector, index)) {
         _current_stop_index = index;
         // update related widgets
         stop_selected();

@@ -19,6 +19,8 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <vector>
+
 #include "fill-or-stroke.h"
 #include "object/sp-gradient.h"
 
@@ -31,6 +33,10 @@ namespace Inkscape::Colors {
 class Color;
 }
 using Inkscape::Colors::Color;
+
+namespace Inkscape::SpotInk {
+struct Ink;
+}
 
 /**
  * Either normalizes given gradient to vector, or returns fresh normalized
@@ -124,6 +130,19 @@ SPGradient *sp_item_gradient_get_vector(SPItem *item, Inkscape::PaintTarget fill
 SPGradientSpread sp_item_gradient_get_spread(SPItem *item, Inkscape::PaintTarget fill_or_stroke);
 
 SPStop* sp_item_gradient_get_stop(SPItem *item, GrPointType point_type, guint point_i, Inkscape::PaintTarget fill_or_stroke);
+
+struct GradientStopHandle {
+    SPItem *item;
+    GrPointType type;
+    int index;
+    Inkscape::PaintTarget paint;
+};
+
+enum class GradientStopInkResult { NotApplicable, Changed, Unchanged, Ambiguous, Unsupported, Conflict };
+
+/// Assign a swatch to one logical stop. Only Changed needs an undo entry.
+GradientStopInkResult sp_gradient_assign_stop_ink(std::vector<GradientStopHandle> const &handles,
+                                                Inkscape::SpotInk::Ink const &ink);
 
 void sp_item_gradient_stop_set_style(SPItem *item, GrPointType point_type, unsigned int point_i, Inkscape::PaintTarget fill_or_stroke, SPCSSAttr *stop);
 Color sp_item_gradient_stop_query_style(SPItem *item, GrPointType point_type, unsigned int point_i, Inkscape::PaintTarget fill_or_stroke);

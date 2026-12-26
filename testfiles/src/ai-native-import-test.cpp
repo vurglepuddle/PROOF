@@ -10496,6 +10496,50 @@ TEST_F(AiNativeImportTest, RetainedSamplesFailuresHaveFindingsAndRefuseNativeRep
 }
 #endif
 
+TEST_F(AiNativeImportTest, CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples)
+{
+    auto const source = png_uri(2, 1, {0,0,0,255,188,188,188,255});
+    auto doc = svg_document("<image id='picture' width='20' height='10' href='" + source + "'/>");
+    ASSERT_TRUE(doc && doc->getObjectById("picture"));
+    auto &image = *doc->getObjectById("picture")->getRepr();
+    gsize size = 0;
+    auto *bytes = g_base64_decode(source.substr(source.find(',') + 1).c_str(), &size);
+    std::string const png(reinterpret_cast<char const *>(bytes), size);
+    g_free(bytes);
+    auto const tiff = samples_tiff(2, 1, std::string("\0\x80", 2), 1);
+    ASSERT_TRUE(tiff);
+    RetainedSamples::keep(image, *tiff, png);
+    EXPECT_FALSE(RetainedSamples::calibrated_gray(image));
+    RetainedSamples::mark_calibrated_gray(image);
+    EXPECT_TRUE(RetainedSamples::calibrated_gray(image));
+    auto const kept = RetainedSamples::read(image, png, 2, 1);
+    ASSERT_EQ(kept.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(kept.tiff, *tiff);
+    EXPECT_FALSE(kept.ink);
+    image.setAttribute("proof:calibrated-gray", "old");
+    EXPECT_FALSE(RetainedSamples::calibrated_gray(image));
+    // Replacing the retained samples must clear the marker even for an identical PNG.
+    RetainedSamples::mark_calibrated_gray(image);
+    RetainedSamples::keep(image, *tiff, png);
+    EXPECT_FALSE(image.attribute("proof:calibrated-gray"));
+    RetainedSamples::mark_calibrated_gray(image);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Prepare calibrated picture"), "");
+    setHrefAttribute(image, source); // Writing the same href must leave the calibrated display alone.
+    EXPECT_TRUE(RetainedSamples::calibrated_gray(image));
+    setHrefAttribute(image, png_uri(2, 1, {0,255,0,255,0,255,0,255}));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Replace calibrated picture"), "");
+    EXPECT_FALSE(image.attribute("proof:calibrated-gray"));
+    EXPECT_FALSE(image.attribute("proof:samples"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_TRUE(RetainedSamples::calibrated_gray(image));
+    EXPECT_EQ(attr(&image, "href"), source);
+    EXPECT_EQ(RetainedSamples::read(image, png, 2, 1).tiff, *tiff);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_FALSE(image.attribute("proof:calibrated-gray"));
+    EXPECT_FALSE(image.attribute("proof:samples"));
+}
+
 TEST_F(AiNativeImportTest, RetainedSamplesBindingFollowsImageByteEdits)
 {
     auto const source = png_uri(2, 1, {255,0,0,255,255,0,0,255});

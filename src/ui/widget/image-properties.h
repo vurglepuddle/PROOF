@@ -3,6 +3,8 @@
 #ifndef SEEN_IMAGE_PROPERTIES_H
 #define SEEN_IMAGE_PROPERTIES_H
 
+#include <memory>
+
 #include <gtkmm/box.h>
 #include <gtkmm/sizegroup.h>
 
@@ -27,6 +29,7 @@ class Entry;
 
 namespace Inkscape::UI::Widget {
 class InkSpinButton;
+class InkInspector;
 class TextEntry;
 
 class ImageProperties final
@@ -61,6 +64,8 @@ private:
     int _preview_max_height;
     int _preview_max_width;
     SPImage* _image = nullptr;
+    InkInspector *_ink = nullptr;
+    std::weak_ptr<Inkscape::Pixbuf const> _preview_source;
     OperationBlocker _update;
     Cairo::RefPtr<Cairo::Surface> _preview_image;
     uint32_t _background_color = 0;
