@@ -9,16 +9,17 @@
 #include "selection.h"
 #include "util/units.h"
 #include "ui/dialog-run.h"
-#include "ui/util.h"
 
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
 #include <glib/gstdio.h>
+#include <gtk/gtk.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/messagedialog.h>
 #include <gtkmm/textview.h>
 #include <giomm/appinfo.h>
+#include <utility>
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
@@ -149,6 +150,42 @@ void ExportWindow::resize()
     }
 }
 
+ExportWindow::Coordinate::Coordinate()
+{
+    // A unit conversion can leave more precision in the adjustment than the two
+    // decimals on screen. Only a deliberate edit should replace that number.
+    set_update_policy(UpdatePolicy::IF_VALID);
+    signal_changed().connect([this] { _edited = true; });
+    signal_input().connect([this](double &value) {
+        _unfinished = !read(value);
+        return _unfinished ? GTK_INPUT_ERROR : 1;
+    }, false);
+    signal_output().connect([this] {
+        // A focus change can update an invalid spin before Export is clicked.
+        // Keep the text for correction as well as the last valid adjustment.
+        if (std::exchange(_unfinished, false)) return true;
+        char text[64];
+        g_snprintf(text, sizeof(text), "%.*f", int(get_digits()), get_value());
+        if (get_text() != text) set_text(text);
+        _edited = false;
+        return true;
+    }, false);
+}
+
+bool ExportWindow::Coordinate::read(double &value) const
+{
+    if (!_edited) {
+        value = get_value();
+        return true;
+    }
+    auto const text = get_text();
+    char *end = nullptr;
+    value = g_strtod(text.c_str(), &end);
+    double low, high;
+    get_range(low, high);
+    return end != text.c_str() && !*end && value >= low && value <= high;
+}
+
 void ExportWindow::build_left()
 {
     _left.append(_tabs);
@@ -212,12 +249,12 @@ void ExportWindow::build_left()
     _custom.append(_units);
     accessible(_units, _("Custom area units"));
     _units.signal_changed().connect([this] {
-        auto unit = _units.get_active_text().raw();
-        _updating = true;
-        for (auto &spin : _coords) spin.set_value(Util::Quantity::convert(spin.get_value(), _unit, unit));
-        _updating = false;
-        _unit = unit;
-        update_custom();
+        if (_updating) return;
+        if (!accept_custom(_units.get_active_text().raw())) {
+            _updating = true;
+            _units.set_active_text(_unit);
+            _updating = false;
+        }
     });
     _left.append(_grid);
     _left.append(_empty);
@@ -347,8 +384,54 @@ void ExportWindow::build_footer()
     _open.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::open_folder));
     _export.signal_clicked().connect([this] {
         if (_busy) cancel();
-        else start(false);
+        else submit();
     });
+}
+
+bool ExportWindow::accept_custom(std::string const &unit)
+{
+    bool const converting = unit != _unit;
+    if (!converting && _mode != Mode::Custom) return true;
+    std::array<double, 4> values;
+    // Ctrl+Enter runs in the capture phase. A click can arrive after focus
+    // moved. Check every coordinate in either case, including a previous error.
+    for (unsigned i = 0; i < _coords.size(); ++i) {
+        auto &spin = _coords[i];
+        auto &value = values[i];
+        if (!spin.read(value)) {
+            spin.grab_focus();
+            spin.select_region(0, -1);
+            status(_("Check the custom area value. Enter a number within the allowed range."));
+            return false;
+        }
+        if (converting) {
+            // A spin would clamp an unrepresentable dimension. Keep the whole
+            // rectangle in its previous unit until all four values fit.
+            value = Util::Quantity::convert(value, _unit, unit);
+            double low, high;
+            spin.get_range(low, high);
+            if (!(value >= low && value <= high)) {
+                status(Glib::ustring::compose(_("The custom area is outside the range for %1. "
+                                               "The values remain in %2."), unit, _unit).raw());
+                return false;
+            }
+        }
+    }
+    if (converting) {
+        _updating = true;
+        for (unsigned i = 0; i < _coords.size(); ++i) _coords[i].set_value(values[i]);
+        _updating = false;
+        _unit = unit;
+        update_custom();
+    } else {
+        for (auto &spin : _coords) spin.update();
+    }
+    return true;
+}
+
+void ExportWindow::submit()
+{
+    if (!_busy && !_closed && _doc && accept_custom(_unit) && _export.get_sensitive()) start(false);
 }
 
 bool ExportWindow::key(guint keyval, guint, Gdk::ModifierType mods)
@@ -369,27 +452,7 @@ bool ExportWindow::key(guint keyval, guint, Gdk::ModifierType mods)
         return true;
     }
     if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && bool(mods & Gdk::ModifierType::CONTROL_MASK)) {
-        if (_busy) return true;
-        if (_mode == Mode::Custom) {
-            // The capture shortcut runs before the focused spin button can
-            // commit its text. Leave the other coordinates at full precision.
-            for (auto &spin : _coords) {
-                if (!UI::contains_focus(spin)) continue;
-                auto text = spin.get_text();
-                char *end = nullptr;
-                auto value = g_strtod(text.c_str(), &end);
-                double low, high;
-                spin.get_range(low, high);
-                if (end == text.c_str() || *end || !(value >= low && value <= high)) {
-                    status(_("Check the custom area value. Enter a number within the allowed range."));
-                    spin.select_region(0, -1);
-                    return true;
-                }
-                spin.set_value(value);
-                break;
-            }
-        }
-        if (_export.get_sensitive()) start(false);
+        submit();
         return true;
     }
     return false;

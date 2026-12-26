@@ -26,9 +26,11 @@ rows reproduce the hinted file in that folder. A different name such as
 or a target without its own filename brings back the drawing name and
 folder. An edit to either field keeps that field under your control.
 
-**Ctrl+Enter** in a Custom area first checks the number you are typing.
-An invalid value stays selected for correction. A valid edit is included
-in this export, even before you leave the field.
+In a Custom area, both **Export** and **Ctrl+Enter** check all four
+coordinates, including any value you are still typing. An invalid entry
+stays selected for correction. Changing units preserves the full size
+even when the field displays a rounded value. If the area does not fit
+the new unit’s range, all four values stay in the previous unit.
 
 After the suggested scales have all been used, adding another PNG row
 starts at 1x with an empty suffix. Matching filenames still receive

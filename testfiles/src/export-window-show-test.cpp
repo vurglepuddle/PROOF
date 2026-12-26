@@ -613,7 +613,9 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
-    static void custom_area_shortcut()
+    enum class CustomSubmit { Shortcut, Converted, Click };
+
+    static void custom_area_shortcut(CustomSubmit how = CustomSubmit::Shortcut)
     {
         auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
         if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
@@ -637,8 +639,8 @@ public:
         // Deliver Ctrl+Enter before the spin receives Enter or loses focus.
         auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(win->gobj()));
         auto cleanup = scope_exit([&] { g_object_unref(controllers); });
-        auto submit = [&](char const *text) {
-            width.set_text(text);
+        auto submit = [&](char const *text = nullptr) {
+            if (text) width.set_text(text);
             gboolean handled = FALSE;
             for (guint i = 0; i < g_list_model_get_n_items(controllers) && !handled; ++i) {
                 auto controller = g_list_model_get_item(controllers, i);
@@ -652,22 +654,73 @@ public:
             win->_advance.disconnect();
             return handled;
         };
-        for (auto invalid : {"", "64bad", "0", "nan"}) {
-            SCOPED_TRACE(invalid);
-            ASSERT_TRUE(submit(invalid));
-            ASSERT_FALSE(win->_run);
-            EXPECT_DOUBLE_EQ(width.get_value(), 96);
-            EXPECT_EQ(width.get_text(), invalid);
+        if (how == CustomSubmit::Shortcut) {
+            for (auto invalid : {"", "64bad", "0", "nan"}) {
+                SCOPED_TRACE(invalid);
+                ASSERT_TRUE(submit(invalid));
+                ASSERT_FALSE(win->_run);
+                EXPECT_DOUBLE_EQ(width.get_value(), 96);
+                EXPECT_EQ(width.get_text(), invalid);
+            }
+            ASSERT_TRUE(submit("64"));
+        } else {
+            win->_formats.hint(600, 96);
+            if (how == CustomSubmit::Converted) {
+                // The width would clamp to .01 in. X and Y already fit but must not change either.
+                std::array const before{12., -24., .1, 48.};
+                for (unsigned i = 0; i < before.size(); ++i) win->_coords[i].set_value(before[i]);
+                win->_units.set_active_text("in");
+                EXPECT_EQ(win->_units.get_active_text(), "px");
+                EXPECT_EQ(win->_unit, "px");
+                for (unsigned i = 0; i < before.size(); ++i) EXPECT_DOUBLE_EQ(win->_coords[i].get_value(), before[i]);
+            }
+            width.set_value(100);
+            win->_units.set_active_text("in");
+            ASSERT_EQ(win->_units.get_active_text(), "in");
+            ASSERT_EQ(win->_unit, "in");
+            ASSERT_NEAR(width.get_value(), 100. / 96, 1e-10);
+            auto shown = width.get_text();
+            // Neither leaving a field nor submitting its rounded display is an edit.
+            width.update();
+            ASSERT_TRUE(win->_export.grab_focus());
+            ASSERT_TRUE(width.grab_focus());
+            ASSERT_NEAR(width.get_value(), 100. / 96, 1e-10);
+            if (how == CustomSubmit::Converted) {
+                ASSERT_TRUE(submit());
+            } else {
+                auto click = [&] {
+                    g_signal_emit_by_name(win->_export.gobj(), "clicked");
+                    win->_advance.disconnect();
+                };
+                for (auto invalid : {"", "bad", "0", "10000001"}) {
+                    SCOPED_TRACE(invalid);
+                    width.set_text(invalid);
+                    width.update();
+                    ASSERT_TRUE(win->_export.grab_focus());
+                    click();
+                    ASSERT_FALSE(win->_run);
+                    EXPECT_TRUE(UI::contains_focus(width));
+                    EXPECT_EQ(width.get_text(), invalid);
+                    EXPECT_NEAR(width.get_value(), 100. / 96, 1e-10);
+                }
+                // A unit change must not replace the unfinished edit with the old width.
+                win->_units.set_active_text("mm");
+                EXPECT_EQ(win->_units.get_active_text(), "in");
+                EXPECT_EQ(width.get_text(), "10000001");
+                // Entering the same rounded text deliberately means exactly 1.04 in.
+                width.set_text(shown);
+                click();
+            }
         }
-        ASSERT_TRUE(submit("64"));
         ASSERT_TRUE(win->_run);
         win->_run->cancel();
         ASSERT_EQ(win->_run->plan.outputs.size(), 1u);
         auto const &out = win->_run->plan.outputs.front();
-        EXPECT_DOUBLE_EQ(out.file.item.area.width(), 64);
+        auto const shortcut = how == CustomSubmit::Shortcut;
+        EXPECT_NEAR(out.file.item.area.width(), shortcut ? 64 : how == CustomSubmit::Converted ? 100 : 99.84, 1e-9);
         ASSERT_TRUE(out.pixels);
-        EXPECT_EQ(out.pixels->width, 64);
-        EXPECT_EQ(out.pixels->height, 48);
+        EXPECT_EQ(out.pixels->width, shortcut ? 64 : how == CustomSubmit::Converted ? 625 : 624);
+        EXPECT_EQ(out.pixels->height, shortcut ? 48 : 300);
         EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(out.file.filename).c_str(), G_FILE_TEST_EXISTS));
     }
 
@@ -1251,6 +1304,14 @@ TEST(ExportWindowPictures, CustomAreaShortcut)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::custom_area_shortcut();
+}
+
+TEST(ExportWindowPictures, CustomAreaPrecisionAndClick)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::custom_area_shortcut(WindowPictures::CustomSubmit::Converted);
+    WindowPictures::custom_area_shortcut(WindowPictures::CustomSubmit::Click);
 }
 
 TEST(ExportWindowPictures, ExhaustedPresets)

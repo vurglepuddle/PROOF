@@ -54,6 +54,8 @@ private:
     void schedule_refresh();
     void observe_art();
     void update_custom();
+    bool accept_custom(std::string const &unit);
+    void submit();
     void update_plan();
     void status(std::string const &text);
     void details();
@@ -122,7 +124,15 @@ private:
     Gtk::CheckButton _only{_("Show only the ticked objects")};
     Gtk::CheckButton _selected_only{_("Show only the selected objects")};
     Gtk::Box _custom{Gtk::Orientation::HORIZONTAL, 5};
-    std::array<Gtk::SpinButton, 4> _coords;
+    class Coordinate final : public Gtk::SpinButton {
+    public:
+        Coordinate();
+        bool read(double &value) const;
+    private:
+        bool _edited = false;
+        bool _unfinished = false;
+    };
+    std::array<Coordinate, 4> _coords;
     Gtk::ComboBoxText _units;
     std::string _unit = "px";
     ExportTileGrid _grid;
