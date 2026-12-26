@@ -281,14 +281,16 @@ Artwork below it does not take part in that multiplication.
 Extend the end colours and use ordinary paths or shapes in plain groups
 or layers. The fill can have a solid, opaque RGB outline painted after
 it. An assigned document RGB profile stays attached to that outline.
-One additional geometric clip can cut both the fill and its outline.
+Geometric clips can cut both the fill and its outline. A clip applied
+to another clip intersects their paths, each with its own winding rule.
 The outer half of the stroke stays visible wherever the clip allows it.
 The plate checks in `ink-gradient-clip-smoke.py` cover a transformed
-rectangle, a box-relative clip on a radial fill, an even-odd hole and a
-quarter-turn. An editable Illustrator save still requires a supported
+rectangle, a box-relative clip on a radial fill, even-odd holes, a
+quarter-turn and up to three intersecting clips. The checks compare
+plates after reopening the PDF as well. An editable Illustrator save still requires a supported
 native clip and a supported stroke transform.
 Other strokes, dashed or even strokes, hairlines, markers,
-clones, masks, a live text clip, multiple clip intersections, fades,
+clones, masks, a live text clip anywhere in the intersection, fades,
 explicit overprint, a focal circle,
 reflecting and repeating gradients, and blends of several spot inks
 remain outside this RGB case. Opening the PDF gives separate paints for

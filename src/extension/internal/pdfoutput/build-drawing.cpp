@@ -222,9 +222,8 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
             transform(tr);
             // This fill needs two shadings in the shape's own Form. Decide before
             // setting a single process pattern and reporting its loss of plates.
-            if (_form && !_soft_mask && _save_depth == 1 && !context_style && clips.size() <= 1) {
-                auto const clip = clips.empty() ? nullptr : &clips.front();
-                if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape, clip)) {
+            if (_form && !_soft_mask && _save_depth == 1 && !context_style) {
+                if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape, clips)) {
                     if (!shape->style->stroke.isNone()) {
                         // With no frame set_paint_style skips the already painted
                         // gradient and sets the ordinary solid outline only.
