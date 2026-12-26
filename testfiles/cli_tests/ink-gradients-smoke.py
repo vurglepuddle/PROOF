@@ -168,6 +168,9 @@ INHERITED_CASES = {
                                              focus=(65, -40), aspect=.25, backdrop=.25)),
     'rgb-document-inherited-alpha': ([(0, (RED, 1)), (1, '#3366cc')],
                                      dict(mode='RGB', paired=True, inherit_paint='implicit', fill_opacity=.5)),
+    'rgb-document-inherited-zero-width': ([(0, (RED, 1)), (1, '#3366cc')],
+                                          dict(mode='RGB', paired=True, inherit_paint='implicit',
+                                               fill_opacity=.5, zero_width=True)),
     'rgb-document-inherited-boundaries': ([], dict(boundaries=True, inherited_limits=True)),
 }
 
@@ -241,7 +244,8 @@ def svg(stops, options):
         box = ('x="6" y="15" width="100" height="20" transform="scale(2)"' if options.get('box') else
                f'x="{X0}" y="40" width="{LENGTH}" height="40"')
         fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
-        art = f'<g fill="url(#g)"{move}{fill}><rect {box}{keyword}/></g>'
+        stroke = ' stroke="#46bfe4" stroke-width="0"' if options.get('zero_width') else ''
+        art = f'<g fill="url(#g)"{move}{fill}><rect {box}{keyword}{stroke}/></g>'
     else:
         inherited = options.get('inherited')
         fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
@@ -362,6 +366,7 @@ def inherited_limits():
     cases = {
         'fading': ('', '', .4),
         'outline': ('', 'stroke="#3366cc"', 1),
+        'hairline': ('', 'stroke="#3366cc" stroke-width="0" style="-inkscape-stroke:hairline"', 1),
         'overprint': ('', 'proof:overprint="fill"', 1),
         'group-overprint': ('proof:overprint="fill"', '', 1),
         'masked': ('mask="url(#mask)"', '', 1),
@@ -380,6 +385,14 @@ def inherited_limits():
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
+def forms(obj):
+    for ref in obj.get('/Resources', {}).get('/XObject', {}).values():
+        form = ref.get_object()
+        if form.get('/Subtype') == '/Form':
+            yield form
+            yield from forms(form)
+
+
 def profiled_outline(svg, pdf, outline):
     """A native RGB document reopens tagged. Check the actual stroke's channels and profile."""
     profile = ElementTree.parse(svg).find('.//{*}color-profile')
@@ -388,12 +401,6 @@ def profiled_outline(svg, pdf, outline):
     icc = b64decode(profile.get('{http://www.w3.org/1999/xlink}href').split(',', 1)[1])
     reader = PdfReader(pdf)
     expected = bytes.fromhex(outline[1:])
-
-    def forms(obj):
-        for ref in obj.get('/Resources', {}).get('/XObject', {}).values():
-            form = ref.get_object()
-            yield form
-            yield from forms(form)
 
     for form in forms(reader.pages[0]):
         space = None
@@ -576,6 +583,14 @@ def main():
             expect(far <= 2, label, 'outline unlike the solid patch by', far)
 
         def plates(pdf, label, near=2):
+            if options.get('zero_width'):
+                # A PDF stroke at width zero prints as a device hairline.
+                # The centreline colour samples below cannot detect it.
+                reader = PdfReader(pdf)
+                page = reader.pages[0]
+                streams = [page.get_contents(), *(ContentStream(f, reader) for f in forms(page))]
+                expect(not any(op in (b'S', b's', b'B', b'B*', b'b', b'b*')
+                               for stream in streams for _, op in stream.operations), label, 'unexpected stroke')
             folder = home / (label + '-plates')
             folder.mkdir()
             # Ghostscript approximates a curved shading in device space. At 144 dpi even a

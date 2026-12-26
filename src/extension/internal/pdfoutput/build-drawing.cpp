@@ -225,7 +225,7 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
             // stream. The paired fill then needs an isolated Form of its own.
             if (_form && !_soft_mask && !context_style && item->style->fill.isPaintserver()) {
                 if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape, clips)) {
-                    if (!shape->style->stroke.isNone()) {
+                    if (!shape->style->stroke.isNone() && shape->style->stroke_width.computed > 0) {
                         // With no frame set_paint_style skips the already painted
                         // gradient and sets the ordinary solid outline only.
                         set_paint_style(style_map, shape->style, nullptr);

@@ -462,7 +462,11 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     auto const *gradient = cast<SPGradient>(style.getFillPaintServer());
     auto const *linear = cast<SPLinearGradient>(gradient);
     auto const *radial = cast<SPRadialGradient>(gradient);
-    bool const outline = !style.stroke.isNone();
+    // get_paint_layers omits a zero-width ordinary stroke, as does the
+    // native writer. Still validate its style below: a hairline prints
+    // even at zero, and the two writers differ on tiny positive widths.
+    bool const has_stroke = !style.stroke.isNone();
+    bool const outline = has_stroke && style.stroke_width.computed != 0;
     double const opacity = style.opacity.as_double();
     double const fill_opacity = style.fill_opacity.as_double(); // Includes inherited fill-opacity.
     // A shape painted directly in its parent's stream does not have
@@ -490,7 +494,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         auto const clip = shape.getClipObject();
         if (outline || (clip && (opacity != 1 || clips.size() != 1 || !single_user_clip(*clip)))) return false;
     }
-    if (outline) {
+    if (has_stroke) {
         if (!style.stroke.isColor() || style.stroke.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
             (style.stroke.href && style.stroke.href->getURI())) return false;
         auto const order = style.paint_order.get_layers();
@@ -504,7 +508,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
              space->getType() != Colors::Space::Type::CSSNAME &&
              space != Colors::DocumentColors::assignedSpace(shape.document)) ||
             colour.getOpacity() != 1 || style.stroke_opacity.as_double() != 1 ||
-            style.stroke_width.computed < 1e-9 || !std::isfinite(style.stroke_width.computed) ||
+            (outline && style.stroke_width.computed < 1e-9) || !std::isfinite(style.stroke_width.computed) ||
             !style.stroke_dasharray.get_computed().empty() ||
             style.stroke_extensions.hairline || style.vector_effect.stroke || uses_even_stroke(&style)) {
             return false;
