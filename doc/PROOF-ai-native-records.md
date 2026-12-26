@@ -289,6 +289,11 @@ Drawing anything else on the page or in the form keeps the visual check.
 An empty page or a large mismatch alone never selects this route.
 The complete warning text must match, allowing differences in spacing and
 kerning. A missing gradient or a picture skipped as damaged rules it out.
+Both PDF readers must find exactly one page. The form, placement and
+text matrices must be usable, a tile must intersect the page clip and
+the text must use a declared font with a visible rendering mode. PROOF
+also renders the trim once. A blank page still takes the normal comparison,
+even if it contains the expected words outside the clip or in white.
 An explicit artboard array must be complete. A skipped entry, empty
 array or degenerate second artboard must not masquerade as a single
 artboard. With no array, the original crop marks remain usable. A real

@@ -933,15 +933,33 @@ std::string const illustrator_warning =
     "0 -12 Td [(saving an Adobe Illustrator \\037le using the)]TJ 0 -12 Td [(Save As command.)]TJ ET";
 std::string const tiled_warning_page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 80 cm 0 TL/Fm0 Do Q "
                                        "q 1 0 0 -1 180 80 cm 0 TL/Fm0 Do Q Q";
+std::string const warning_bounds = "/BBox [0 0 200 100]";
 
 std::string warning_fixture(std::string const &native, std::vector<std::string> const &contents,
                             std::string const &body = illustrator_warning, bool roundtrip = false,
-                            std::string const &boxes = "/MediaBox [0 0 200 100]")
+                            std::string const &boxes = "/MediaBox [0 0 200 100]",
+                            std::string const &geometry = warning_bounds)
 {
-    std::string const form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
-                             "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
+    std::string const form = "<< /Type /XObject /Subtype /Form " + geometry +
+                             " /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
                              "/Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
     return fixture(native, contents, boxes, {}, {}, {}, {}, form, "Fm0", roundtrip);
+}
+
+void expect_warning_comparison(std::string const &page, std::string const &body = illustrator_warning,
+                               std::string const &geometry = warning_bounds)
+{
+    using namespace Extension::Internal;
+    SCOPED_TRACE(page);
+    SCOPED_TRACE(geometry);
+    auto const native = records(layer("0 g\n" + rect), boards(1));
+    auto const file = warning_fixture(native, {page}, body, false, "/MediaBox [0 0 200 100]", geometry);
+    std::string reason;
+    auto result = open_ai_native(file, reason, AiKeepDiffering::All);
+    ASSERT_TRUE(result) << reason;
+    EXPECT_FALSE(result->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
+    ASSERT_EQ(result->differences.size(), 1u);
+    EXPECT_GT(result->differences[0].lightness, AI_NATIVE_MAX_LIGHTNESS);
 }
 }
 
@@ -981,6 +999,70 @@ TEST_F(AiNativeImportTest, OnlyIllustratorsTiledWarningOpensWithoutAPageCheck)
                            "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
                            "%%BeginData: 12\nXI\nabcdefgh\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
     EXPECT_FALSE(open(page, warning));
+}
+
+TEST_F(AiNativeImportTest, InvisibleWarningTextCannotSkipPageChecks)
+{
+    auto const first_line = illustrator_warning.find("[(");
+    ASSERT_NE(first_line, std::string::npos);
+    auto const with_state = [&](std::string const &state) {
+        return std::string(illustrator_warning).insert(first_line, state + " ");
+    };
+    // An explicit default rendering mode, scale and text matrix still paint the warning.
+    auto const native = records(layer("0 g\n" + rect), boards(1));
+    auto const file = warning_fixture(native, {tiled_warning_page}, with_state("0 Tr 100 Tz 1 0 0 1 0 0 Tm"));
+    std::string reason;
+    auto result = Extension::Internal::open_ai_native(file, reason);
+    ASSERT_TRUE(result) << reason;
+    EXPECT_EQ(attr(result->document->getReprRoot(), Extension::Internal::AI_UNCHECKED_ATTRIBUTE), "no-pdf-content");
+
+    // Neither invisible nor clipping-only text paints any of these otherwise exact words.
+    for (auto const state : {"3 Tr", "7 Tr", "0 Tz", "/F1 0 Tf", "1 1 2 2 0 0 Tm"}) {
+        SCOPED_TRACE(state);
+        expect_warning_comparison(tiled_warning_page, with_state(state));
+    }
+    for (auto const state : {"0 0 Tr", "1 0 0 1 0 Tm", "/Missing 10 Tf", "/Missing gs"}) {
+        SCOPED_TRACE(state);
+        expect_warning_comparison(tiled_warning_page, with_state(state));
+    }
+    // The Form and clip still overlap, but no text is visible on the trim.
+    for (auto const state : {"0 1000 Td", "1 0 0 1 -5000 0 Tm", "1000 Ts", "0 0 0 0 k"}) {
+        SCOPED_TRACE(state);
+        expect_warning_comparison(tiled_warning_page, with_state(state));
+    }
+}
+
+TEST_F(AiNativeImportTest, DegenerateWarningTilesCannotSkipPageChecks)
+{
+    // Preserve the valid negative-height clip and vertical reflection in each unaffected operand.
+    auto const tiles = tiled_warning_page.substr(tiled_warning_page.find("q 1 0"));
+    expect_warning_comparison("q 0 100 0 -100 re W n " + tiles);
+    expect_warning_comparison("q 500 100 200 -100 re W n " + tiles);
+    expect_warning_comparison("q 0 100 200 -100 re W n q 1 1 2 2 20 80 cm 0 TL/Fm0 Do Q "
+                              "q 1 1 2 2 180 80 cm 0 TL/Fm0 Do Q Q");
+    // Both transforms are invertible but neither 200 x 100 form intersects the page.
+    expect_warning_comparison("q 0 100 200 -100 re W n q 1 0 0 -1 720 80 cm 0 TL/Fm0 Do Q "
+                              "q 1 0 0 -1 880 80 cm 0 TL/Fm0 Do Q Q");
+    // The bounding rectangles overlap, but each rotated tile lies entirely above y = x + 100.
+    expect_warning_comparison("q 0 100 200 -100 re W n q 1 1 -1 1 -50 70 cm 0 TL/Fm0 Do Q "
+                              "q 1 1 -1 1 -70 70 cm 0 TL/Fm0 Do Q Q");
+}
+
+TEST_F(AiNativeImportTest, WarningFormMatrixPrecedesTilePlacement)
+{
+    auto const shifted = warning_bounds + " /Matrix [1 0 0 1 0 400]";
+    // The page reflection cancels the form offset, reproducing the original visible tiles.
+    auto const page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 480 cm 0 TL/Fm0 Do Q "
+                      "q 1 0 0 -1 180 480 cm 0 TL/Fm0 Do Q Q";
+    auto const file = warning_fixture(records(layer("0 g\n" + rect), boards(1)), {page}, illustrator_warning,
+                                      false, "/MediaBox [0 0 200 100]", shifted);
+    std::string reason;
+    auto result = Extension::Internal::open_ai_native(file, reason);
+    ASSERT_TRUE(result) << reason;
+    EXPECT_EQ(attr(result->document->getReprRoot(), Extension::Internal::AI_UNCHECKED_ATTRIBUTE), "no-pdf-content");
+    expect_warning_comparison(tiled_warning_page, illustrator_warning, shifted);
+    expect_warning_comparison(tiled_warning_page, illustrator_warning, "/BBox [0 0 0 100]");
+    expect_warning_comparison(tiled_warning_page, illustrator_warning, warning_bounds + " /Matrix [1 1 2 2 0 0]");
 }
 
 TEST_F(AiNativeImportTest, UncheckedWarningRequiresAnIntactArtboardArrayIfPresent)
@@ -1030,6 +1112,13 @@ TEST_F(AiNativeImportTest, MultipleArtboardsCannotSkipPageChecksWithATiledWarnin
     ASSERT_EQ(result->differences.size(), 2u);
     EXPECT_GT(result->differences[0].lightness, AI_NATIVE_MAX_LIGHTNESS);
     EXPECT_LT(result->differences[1].lightness, AI_NATIVE_MAX_LIGHTNESS);
+    EXPECT_FALSE(result->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
+    auto const repeated = warning_fixture(native, {tiled_warning_page, tiled_warning_page});
+    result = open_ai_native(repeated, reason, AiKeepDiffering::All);
+    ASSERT_TRUE(result) << reason;
+    ASSERT_EQ(result->differences.size(), 2u);
+    EXPECT_GT(result->differences[0].lightness, AI_NATIVE_MAX_LIGHTNESS);
+    EXPECT_GT(result->differences[1].lightness, AI_NATIVE_MAX_LIGHTNESS);
     EXPECT_FALSE(result->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
 }
 

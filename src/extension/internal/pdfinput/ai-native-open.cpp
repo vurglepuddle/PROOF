@@ -779,6 +779,100 @@ std::string icc_profile(Object const &space, bool cmyk, int depth = 0)
     return bytes;
 }
 
+bool warning_number(Object const &token, double &value)
+{
+    if (!token.isNum()) return false;
+    value = token.getNum();
+    return std::isfinite(value);
+}
+
+bool warning_transform(Geom::Affine const &m)
+{
+    return std::isfinite(m.det()) && !m.isSingular() && std::isfinite(m[4]) && std::isfinite(m[5]);
+}
+
+/// A rectangular clip and repeated placements of the same form. Some tiles can
+/// lie outside the page, but the whole warning must not be clipped away.
+bool warning_tiles(::Parser &tiles, Page &page, Dict const &form)
+{
+    auto const bbox = form.lookup("BBox");
+    std::array<double, 4> b;
+    if (!bbox.isArray() || bbox.arrayGetLength() != 4) return false;
+    for (int i = 0; i < 4; ++i) {
+        if (!warning_number(bbox.arrayGet(i), b[i])) return false;
+    }
+    Geom::Rect const box(b[0], b[1], b[2], b[3]);
+    if (box.hasZeroArea()) return false;
+    Geom::Affine matrix;
+    auto const transform = form.lookup("Matrix");
+    if (!transform.isNull()) {
+        if (!transform.isArray() || transform.arrayGetLength() != 6) return false;
+        for (int i = 0; i < 6; ++i) {
+            if (!warning_number(transform.arrayGet(i), matrix[i])) return false;
+        }
+        if (!warning_transform(matrix)) return false;
+    }
+
+    auto const read = [&](auto &...values) { return (warning_number(tiles.getObj(), values) && ...); };
+    double x, y, w, h;
+    if (!tiles.getObj().isCmd("q") || !read(x, y, w, h) || !tiles.getObj().isCmd("re") ||
+        !tiles.getObj().isCmd("W") || !tiles.getObj().isCmd("n")) return false;
+    Geom::Rect const clip(x, y, x + w, y + h); // Illustrator can draw the clip downwards.
+    auto const &crop = page.getCropBox();
+    Geom::Rect const bounds(crop.x1, crop.y1, crop.x2, crop.y2);
+    if (!clip.isFinite() || !bounds.isFinite()) return false;
+    auto const visible = clip & bounds;
+    if (!visible || visible->hasZeroArea()) return false;
+
+    unsigned copies = 0;
+    bool on_page = false;
+    auto op = tiles.getObj();
+    while (op.isCmd("q")) {
+        Geom::Affine m;
+        double leading;
+        if (!read(m[0], m[1], m[2], m[3], m[4], m[5]) || !tiles.getObj().isCmd("cm") ||
+            !read(leading) || !tiles.getObj().isCmd("TL") || !tiles.getObj().isName("Fm0") ||
+            !tiles.getObj().isCmd("Do") || !tiles.getObj().isCmd("Q")) return false;
+        auto const placement = matrix * m;
+        if (!warning_transform(m) || !warning_transform(placement)) return false;
+        // Check overlap along both rectangles' axes. The enclosing rectangle in
+        // page space alone can overlap the clip while a rotated form misses it.
+        auto in_page = box;
+        auto in_form = *visible;
+        in_page *= placement;
+        in_form *= placement.inverse();
+        if (!in_page.isFinite() || !in_form.isFinite()) return false;
+        if (visible->interiorIntersects(in_page) && box.interiorIntersects(in_form)) on_page = true;
+        ++copies;
+        op = tiles.getObj();
+    }
+    return copies >= 2 && on_page && op.isCmd("Q") && tiles.getObj().isEOF();
+}
+
+/// Only the numeric operators in the warning text, with their own operands.
+bool warning_text_operator(::Parser &warning, Object token)
+{
+    std::array<double, 6> args;
+    unsigned n = 0;
+    while (token.isNum()) {
+        if (n == args.size() || !warning_number(token, args[n++])) return false;
+        token = warning.getObj();
+    }
+    if (token.isCmd("Tm")) {
+        return n == 6 && warning_transform({args[0], args[1], args[2], args[3], args[4], args[5]});
+    }
+    if (token.isCmd("Td")) return n == 2;
+    if (token.isCmd("k")) return n == 4;
+    if (n != 1) return false;
+    if (token.isCmd("Tr")) {
+        // Mode 3 is invisible and mode 7 only clips.
+        auto const mode = args[0];
+        return mode == 0 || mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6;
+    }
+    if (token.isCmd("Tz")) return args[0] != 0;
+    return token.isCmd("Tc") || token.isCmd("Tw") || token.isCmd("Ts");
+}
+
 /**
  * Illustrator's "Create PDF Compatible File" switched off leaves a page tiled
  * with copies of a warning. Only skip the visual check for this known layout,
@@ -817,38 +911,40 @@ bool warning_page(PDFDoc &pdf, Page &page)
     auto content = page.getContents();
     if (!small(content) || !small(form)) return false;
 
-    // The page clips to a rectangle, then does nothing but place this one form.
     ::Parser tiles(pdf.getXRef(), &content, false);
-    auto numbers = [&](int n) {
-        while (n-- > 0) {
-            if (!tiles.getObj().isNum()) return false;
-        }
-        return true;
-    };
-    if (!tiles.getObj().isCmd("q") || !numbers(4) || !tiles.getObj().isCmd("re") ||
-        !tiles.getObj().isCmd("W") || !tiles.getObj().isCmd("n")) return false;
-    unsigned copies = 0;
-    auto op = tiles.getObj();
-    while (op.isCmd("q")) {
-        if (!numbers(6) || !tiles.getObj().isCmd("cm") || !numbers(1) || !tiles.getObj().isCmd("TL") ||
-            !tiles.getObj().isName("Fm0") || !tiles.getObj().isCmd("Do") || !tiles.getObj().isCmd("Q")) return false;
-        ++copies;
-        op = tiles.getObj();
-    }
-    if (copies < 2 || !op.isCmd("Q") || !tiles.getObj().isEOF()) return false;
+    auto const &form_dict = *form.getStream()->getDict();
+    if (!warning_tiles(tiles, page, form_dict)) return false;
 
     // One text object. Join the fragments of each line across kerning adjustments.
+    auto const form_resources = form_dict.lookup("Resources");
+    if (!form_resources.isDict()) return false;
+    auto const fonts = form_resources.dictLookup("Font");
+    auto const states = form_resources.dictLookup("ExtGState");
+    if (!fonts.isDict()) return false;
+    bool font_selected = false;
     ::Parser warning(pdf.getXRef(), &form, false);
     if (!warning.getObj().isCmd("BT")) return false;
     std::string text;
     for (;;) {
         auto token = warning.getObj();
         if (token.isCmd("ET")) break;
-        if (token.isName() || token.isNum()) continue;
-        if (token.isArray()) {
+        if (token.isName()) {
+            auto const operand = warning.getObj();
+            if (operand.isCmd("gs")) {
+                if (!states.isDict() || !states.dictLookup(token.getName()).isDict()) return false;
+            } else {
+                double size;
+                if (!warning_number(operand, size) || size == 0 || !warning.getObj().isCmd("Tf") ||
+                    !fonts.dictLookup(token.getName()).isDict()) return false;
+                font_selected = true;
+            }
+        } else if (token.isNum()) {
+            if (!warning_text_operator(warning, std::move(token))) return false;
+        } else if (token.isArray()) {
+            if (!font_selected) return false;
             for (int i = 0; i < token.arrayGetLength(); ++i) {
                 auto part = token.arrayGet(i);
-                if (part.isNum()) continue;
+                if (part.isNum() && std::isfinite(part.getNum())) continue;
                 if (!part.isString()) return false;
 #if POPPLER_CHECK_VERSION(26, 4, 0)
                 text += part.getString();
@@ -858,9 +954,7 @@ bool warning_page(PDFDoc &pdf, Page &page)
                 if (text.size() > 1024) return false;
             }
             if (!warning.getObj().isCmd("TJ")) return false;
-        } else if (!token.isCmd("k") && !token.isCmd("gs") && !token.isCmd("Tf") && !token.isCmd("Tc") &&
-                   !token.isCmd("Tw") && !token.isCmd("Ts") && !token.isCmd("Tz") && !token.isCmd("Tr") &&
-                   !token.isCmd("Tm") && !token.isCmd("Td")) {
+        } else {
             return false;
         }
     }
@@ -1140,7 +1234,8 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         reason = "its PDF part can't be drawn to check the art against";
         return {};
     }
-    int const page_count = std::min(pdf->getNumPages(), poppler_document_get_n_pages(pages.get()));
+    int const core_pages = pdf->getNumPages(), drawn_pages = poppler_document_get_n_pages(pages.get());
+    int const page_count = std::min(core_pages, drawn_pages);
     if (boards.empty() || page_count < 1) {
         reason = "it has no artboard to check against its page";
         return {};
@@ -1206,21 +1301,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                                                                         num(std::max(0.0, left)));
         }
 
-        // Only for a fully read single artboard, after the count, rotation,
-        // dimensions and bleed checks. There is no image of the artwork to compare.
-        if (compared == 1 && allow_unchecked && warning_page(*pdf, *page)) {
-            view.reset();
-            result.notes.emplace_back("saved without PDF content, so its art wasn't checked against a page");
-            for (auto const &name : changed) {
-                result.notes.emplace_back("a linked picture has changed since the file was saved (" + name + ")");
-            }
-            for (auto &n : built->notes) result.notes.push_back(std::move(n));
-            doc->getReprRoot()->setAttribute(AI_UNCHECKED_ATTRIBUTE, "no-pdf-content");
-            result.document = std::move(built->document);
-            result.timings = std::move(timings);
-            return result;
-        }
-
+        bool const warning = core_pages == 1 && drawn_pages == 1 && allow_unchecked && warning_page(*pdf, *page);
         double const scale = std::min(4.0, LONGEST_SIDE / std::max(tw, th));
         int const w = std::max(1, int(std::ceil(tw * scale - 1e-6)));
         int const h = std::max(1, int(std::ceil(th * scale - 1e-6)));
@@ -1252,6 +1333,21 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
             page_picture = draw_timed(1, page_seconds);
             if (beside) beside->first_done();
             store.keep(page_name, page_picture, page_seconds);
+        }
+        // Even an exact warning form can be blank, for example when a text
+        // offset puts all its glyphs outside the clip. Require visible ink
+        // on the trim before excluding any linked pictures or missing fonts.
+        if (warning && std::any_of(page_picture.rgb.begin(), page_picture.rgb.end(), [](auto c) { return c < 255; })) {
+            view.reset();
+            result.notes.emplace_back("saved without PDF content, so its art wasn't checked against a page");
+            for (auto const &name : changed) {
+                result.notes.emplace_back("a linked picture has changed since the file was saved (" + name + ")");
+            }
+            for (auto &n : built->notes) result.notes.push_back(std::move(n));
+            doc->getReprRoot()->setAttribute(AI_UNCHECKED_ATTRIBUTE, "no-pdf-content");
+            result.document = std::move(built->document);
+            result.timings = std::move(timings);
+            return result;
         }
         if (!unweighed.empty()) {
             double const share = double(leave_out(page_picture, unweighed, board, scale)) / std::max(1.0, double(w) * h);
