@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "paint.h"
 
+#include <cmath>
+
 #include "colors/color.h"
 #include "colors/spaces/base.h"
 #include "object/sp-linear-gradient.h"
@@ -50,7 +52,9 @@ PaintInspection flat(Ink::InkColour const &paint)
 
 PaintInspection PaintInspector::gradient(SPGradient const &g)
 {
-    if (!is<SPLinearGradient>(&g) && !is<SPRadialGradient>(&g)) return {};
+    auto const *linear = cast<SPLinearGradient>(&g);
+    auto const *radial = cast<SPRadialGradient>(&g);
+    if (!linear && !radial) return {};
     auto const *source = g.getVector();
     if (!source || !source->hasStops()) return {};
     for (auto const *owner : {&g, source}) {
@@ -58,12 +62,27 @@ PaintInspection PaintInspector::gradient(SPGradient const &g)
             owner->getAttribute("proof:ink-alternate")) return {};
     }
 
+    // With no length, both canvas and PDF paint only the final stop, even
+    // for repeat or reflect. Geometry belongs to the referring gradient,
+    // while the original stop (including its ink and alpha) can live elsewhere.
+    auto const &children = source->children;
+    auto first = children.begin();
+    if ((linear && std::isfinite(linear->x1.computed) && std::isfinite(linear->y1.computed) &&
+         linear->x1.computed == linear->x2.computed && linear->y1.computed == linear->y2.computed) ||
+        (radial && radial->r.computed == 0)) {
+        first = children.end();
+        while (first != children.begin()) {
+            --first;
+            if (is<SPStop>(&*first)) break;
+        }
+    }
+
     // Resolve original stops separately. The full gradient resolver requires
     // a qualified common blending space, which an inventory need not assume.
     auto result = known(PaintModel::None);
     bool transparent = true;
-    for (auto const &child : source->children) {
-        auto const *stop = cast<SPStop>(&child);
+    for (auto it = first; it != children.end(); ++it) {
+        auto const *stop = cast<SPStop>(&*it);
         if (!stop) continue;
         auto paint = _resolver.gradient_stop(*stop);
         auto const *colour = std::get_if<Ink::InkColour>(&paint.value);

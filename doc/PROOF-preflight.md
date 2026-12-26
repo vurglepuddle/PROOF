@@ -17,7 +17,11 @@ Use 100% when the document already has its print dimensions. For a
 drawing made at half the intended width and height, use 200%. That
 halves the effective picture resolution and doubles type and stroke
 sizes. The starting values below are advisory. Enter your printer's
-limits if you have them.
+limits if you have them. If a limit is empty or out of range, Recheck
+selects the field and explains the allowed range. The previous valid
+setting remains available while you correct it. Resolution is a whole
+number. A type size exactly at the minimum passes, including after
+converting layout pixels back to points.
 
 | Setting | Starting value | What it checks |
 | --- | ---: | --- |
@@ -74,7 +78,11 @@ joins, narrow filled shapes and registration have separate concerns.
   warning.
 - **Not checked** covers uncertainty about source colours, placement
   or layout and the contents of patterns, markers and effects. A
-  blocked link is distinct from a missing file.
+  blocked link is distinct from a missing file. An unresolved paint
+  reference without a fallback can leave a shape unpainted. Check its
+  fill or stroke, including paint inherited from a group or clone.
+  An explicit empty paint needs no source. A zero-length linear ramp
+  or zero-radius radial ramp paints only its final stop.
 - A placement spanning pages can have a finding on each one. The
   placement count includes it once. Hidden content and objects entirely
   outside all page and bleed rectangles are skipped. Bounding boxes

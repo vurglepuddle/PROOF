@@ -132,6 +132,48 @@ TEST_F(PreflightPaintTest, InvisibleRampsAndTransparentEndpoints)
     EXPECT_TRUE(get(inspect, "r", false, doc->getObjectById("q")->style).has_rgb);
 }
 
+TEST_F(PreflightPaintTest, ZeroLengthGradientsUseOnlyTheLastStop)
+{
+    load(R"svg(<defs>
+      <linearGradient id="stops">
+        <stop stop-color="#123456"/>
+        <stop offset=".4" proof:ink="S" proof:ink-alternate="#ff0000" stop-color="#ff0000"/>
+        <stop offset=".8" stop-color="device-cmyk(0 0 0 1)"/>
+        <title>After the last stop</title>
+      </linearGradient>
+      <linearGradient id="point" xlink:href="#stops" x1=".25" y1=".5" x2=".25" y2=".5" spreadMethod="repeat"/>
+      <linearGradient id="short" xlink:href="#stops" x1=".25" y1=".5" x2=".25" y2=".5001"/>
+      <radialGradient id="gone" r="0" spreadMethod="reflect">
+        <stop proof:ink="S" proof:ink-alternate="#ff0000" stop-color="#ff0000"/>
+        <stop offset="1" stop-color="#123456" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="small" xlink:href="#gone" r=".0001"/>
+      <radialGradient id="spot" r="0">
+        <stop stop-color="#123456"/>
+        <stop offset="1" proof:ink="S" proof:ink-alternate="#ff0000" stop-color="#ff0000"/>
+      </radialGradient>
+      </defs>
+      <rect id="flat" fill="url(#point)" stroke="url(#gone)"/>
+      <rect id="near" fill="url(#short)" stroke="url(#small)"/>
+      <rect id="ink" fill="url(#spot)"/>)svg");
+    PaintInspector inspect(*doc);
+    auto const flat = get(inspect, "flat");
+    EXPECT_EQ(flat.model, PaintModel::CMYK);
+    EXPECT_FALSE(flat.incomplete || flat.has_rgb || flat.has_spot);
+    auto const gone = get(inspect, "flat", true);
+    EXPECT_EQ(gone.model, PaintModel::None);
+    EXPECT_FALSE(gone.incomplete || gone.has_rgb || gone.has_spot);
+    auto const ink = get(inspect, "ink");
+    EXPECT_EQ(ink.model, PaintModel::Spot);
+    EXPECT_TRUE(ink.has_spot);
+    EXPECT_FALSE(ink.incomplete || ink.has_rgb);
+    for (bool stroke : {false, true}) {
+        auto const ramp = get(inspect, "near", stroke);
+        EXPECT_TRUE(ramp.has_spot && ramp.has_rgb);
+        EXPECT_FALSE(ramp.incomplete);
+    }
+}
+
 TEST_F(PreflightPaintTest, AssignedPressKeepsSourceModel)
 {
     load("<g id='parent'><rect id='child'/></g>");
