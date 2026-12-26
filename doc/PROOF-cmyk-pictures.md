@@ -144,7 +144,7 @@ moved native picture with identical samples.
 for grey, including inverted inputs, a black-only image and an ambiguous
 PDF decode instruction.
 
-## A grey or spot picture with its own soft mask
+## A grey, spot or CMYK picture with its own soft mask
 
 When a PDF image and its `/SMask` have identical pixel grids, a simple
 grey or spot picture can carry the opacity itself. The image must
@@ -158,6 +158,14 @@ ink samples and straight alpha separately, including under transparent
 pixels. A DeviceGray sample is already black at zero. Only a separation
 tint needs to be inverted for the TIFF. The native Illustrator picture
 writer can save both as editable pictures with their own transparency.
+
+A direct DeviceCMYK picture can also carry its own straight alpha under
+the same grid, sample, decoding and opacity restrictions. For CMYK, both
+streams must be raw or single Flate without parameters. Their decoded
+samples together must fit in 64 MiB. The retained TIFF stores all four
+components, even where alpha is zero. A black-only pixel stays black-only.
+`pdf-cmyk-mask-smoke.py` checks the editable records, PDF, native reopen
+and reprint, plus the Illustrator 7 refusal and sixteen unsupported pairs.
 
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A

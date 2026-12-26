@@ -2922,8 +2922,8 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     bool const wide = inverted && read_picture_plane(str, 2 * pixels * channels, own);
     auto const reduced = channels && !wide && !folded ? reduced_device16_decode(color_map, channels) : std::nullopt;
     if (folded) {
-        if (channels != 1 || mask_colors || invert_alpha || own_alpha.size() != pixels ||
-            !read_picture_plane(str, pixels, own)) return nullptr;
+        if ((channels != 1 && channels != 4) || channels != components || mask_colors || invert_alpha ||
+            own_alpha.size() != pixels || !read_picture_plane(str, pixels * channels, own)) return nullptr;
     } else if (channels && !wide) {
         // A short or overlong 16-bit stream keeps the ordinary preview path.
         own.clear();
@@ -2967,7 +2967,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     }
 
     std::vector<unsigned char> single(keyed16 ? 2 * std::size_t(width) * components :
-                                      wide ? width * channels : alpha_only || folded ? width : 0);
+                                      wide || folded ? width * channels : alpha_only ? width : 0);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -3014,12 +3014,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                     row[i] = static_cast<unsigned char>(own[2 * (start * channels + i)]);
                 }
             } else if (folded) {
-                // Poppler can modify its input row. The TIFF is black at zero.
-                // Only a separation tint runs the other way, from paper to ink.
+                // Poppler can modify its input row. Keep straight ink even at
+                // zero alpha. Only a separation tint runs opposite to TIFF grey.
                 row = single.data();
-                for (int x = 0; x < width; ++x) {
-                    row[x] = static_cast<unsigned char>(own[start + x]);
-                    if (tint) own[start + x] = char(255 - row[x]);
+                std::copy_n(own.data() + start * channels, width * channels, row);
+                if (tint) {
+                    for (int x = 0; x < width; ++x) own[start + x] = char(255 - row[x]);
                 }
             } else {
                 row = image_stream->getLine();
@@ -3272,17 +3272,39 @@ static std::string picture_alpha(Stream *picture, GfxImageColorMap *map, Stream 
 {
     // Stay within the native reader's limit for one image.
     if (width <= 0 || height <= 0 || width > (1 << 25) / height) return {};
-    auto const plain = [](GfxImageColorMap *m) {
-        return m && m->getBits() == 8 && m->getNumPixelComps() == 1 &&
-               m->getDecodeLow(0) == 0 && m->getDecodeHigh(0) == 1;
+    auto const plain = [](GfxImageColorMap *m, int components) {
+        if (!m || m->getBits() != 8 || m->getNumPixelComps() != components) return false;
+        for (int c = 0; c < components; ++c) {
+            if (m->getDecodeLow(c) != 0 || m->getDecodeHigh(c) != 1) return false;
+        }
+        return true;
     };
-    if (!plain(map) || !plain(coverage) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
-    if (map->getColorSpace()->getMode() != csDeviceGray && !straight_spot_picture(map)) return {};
+    if (!map || !plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
+    bool const cmyk = map->getColorSpace()->getMode() == csDeviceCMYK;
+    if (!plain(map, cmyk ? 4 : 1)) return {};
+    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && !straight_spot_picture(map)) return {};
+    // Bound the four colour planes and coverage together to 64 MiB.
+    if (cmyk && std::size_t(width) * height > (64u << 20) / 5) return {};
 
     for (auto *stream : {picture, mask}) {
         auto *dict = stream->getDict();
         if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
+        if (cmyk) {
+            // Only plain XObjects with explicit device spaces. Leave predictors,
+            // JPEG colour transforms and ambiguous aliases to the ordinary path.
+            if (!dict->lookup("Subtype").isName("Image") ||
+                !dict->lookup("ColorSpace").isName(stream == mask ? "DeviceGray" : "DeviceCMYK") ||
+                dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
+                dict->hasKey("CS") || dict->hasKey("I") || dict->hasKey("BPC") ||
+                (dict->hasKey("Interpolate") && !dict->lookup("Interpolate").isBool()) ||
+                (dict->hasKey("Filter") &&
+                 (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate))) return {};
+            auto decode = dict->lookup("Decode");
+            if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != (stream == mask ? 2 : 8))) {
+                return {};
+            }
+        }
     }
     std::string bytes;
     if (!read_picture_plane(mask, std::size_t(width) * height, bytes)) return {};
@@ -3298,8 +3320,8 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
         auto alpha = picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
         if (!alpha.empty()) {
             auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
-            bool const grey = color_map->getColorSpace()->getMode() == csDeviceGray;
-            if (node && node->attribute("proof:samples") && (grey || node->attribute("proof:ink"))) {
+            bool const spot = color_map->getColorSpace()->getMode() == csSeparation;
+            if (node && node->attribute("proof:samples") && (!spot || node->attribute("proof:ink"))) {
                 set_picture_opacity(node, state);
                 _addToContainer(node);
                 _setBlendMode(node, state);

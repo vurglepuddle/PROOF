@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', help='a regular expression selecting picture controls')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -123,7 +124,12 @@ def main():
         run(args.inkscape, svg, f'--export-filename={again}')
         text = svg.read_text(encoding='utf-8')
         assert ('proof:samples=' in text) == bool(space), 'kept samples in the SVG'
-        assert len(re.findall('<image', text)) == (2 if spec.get('mask') else 1)
+        assert len(re.findall('<image', text)) == 1
+        if spec.get('mask'):
+            assert '<mask' not in text
+            png = base64.b64decode(re.search(r'xlink:href="data:image/png;base64,([^"]*)"', text)[1])
+            alpha = Image.open(io.BytesIO(png)).convert('RGBA').getchannel('A').tobytes()
+            assert alpha == bytes([0, 255] * (W * H // 2)), 'straight coverage on screen'
         if spec.get('key'):
             n = 1 if spec.get('palette') else {'/DeviceCMYK': 4, '/DeviceGray': 1, '/DeviceRGB': 3}[spec['space']]
             bits = spec.get('bits', 8)
@@ -134,7 +140,7 @@ def main():
             alpha = Image.open(io.BytesIO(png)).convert('RGBA').getchannel('A').tobytes()
             assert alpha == bytes(0 if x else 255 for x in inside) and 0 < sum(inside) < W * H, ('cut out on screen', alpha.hex())
         found = pictures(PdfReader(again).pages[0], [])
-        if spec.get('key') and space:
+        if (spec.get('key') or spec.get('mask')) and space:
             masks = [p['/SMask'].get_object().get_data() for p in found if '/SMask' in p]
             assert alpha in masks, 'cut out in print'
         if space:
@@ -149,6 +155,10 @@ def main():
             assert all(p['/ColorSpace'] != '/DeviceCMYK' for p in found)
         return name
 
+    if args.only:
+        cases = {name: spec for name, spec in cases.items() if re.search(args.only, name)}
+        if not cases:
+            parser.error('--only did not match any picture controls')
     failed = 0
     with ThreadPoolExecutor(4) as pool:
         jobs = {name: pool.submit(check, (name, case)) for name, case in cases.items()}
