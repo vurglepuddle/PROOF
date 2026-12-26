@@ -312,7 +312,7 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
 {
     std::uint64_t const pixels = std::uint64_t(w) * h;
     if (!pixels || pixels > MAX_PIXELS || (channels != 1 && channels != 4)) return {};
-    if (channels != 1 || (wide && !alpha.empty()) || !gray_profile_header(profile)) profile = {};
+    if (channels != 1 || !gray_profile_header(profile)) profile = {};
     unsigned const bytes = wide ? 2 : 1;
     auto const size = pixels * channels * bytes;
     if (colour.size() < size) return {};

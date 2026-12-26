@@ -3472,21 +3472,47 @@ static bool unit_intervals(Object const &values, int channels)
     return true;
 }
 
-// Poppler opened a real CMYK profile. Keep its samples as the same four
-// process amounts as an opaque ICCBased picture, with no remapping or
-// clipping of the profile's input range before applying straight alpha.
-static bool direct_cmyk_profile(Dict *dict)
+// Only accept direct grey or process calibration. No remapping or clipping
+// of the input levels before applying straight alpha.
+static bool direct_picture_calibration(Dict *dict, GfxColorSpace *space)
 {
-    auto space = dict->lookup("ColorSpace");
-    if (!space.isArray() || space.arrayGetLength() != 2 || !space.arrayGet(0).isName("ICCBased")) return false;
-    auto profile = space.arrayGet(1);
+    auto spec = dict->lookup("ColorSpace");
+    if (!spec.isArray() || spec.arrayGetLength() != 2) return false;
+    auto profile = spec.arrayGet(1);
+    if (space->getMode() == csCalGray) {
+        if (!spec.arrayGet(0).isName("CalGray") || !profile.isDict()) return false;
+        // Check the actual dictionary as a parser may have supplied
+        // defaults for malformed values.
+        auto *info = profile.getDict();
+        auto white = info->lookup("WhitePoint");
+        if (!white.isArray() || white.arrayGetLength() != 3) return false;
+        for (int i = 0; i < 3; ++i) {
+            auto v = white.arrayGet(i);
+            if (!v.isNum() || !std::isfinite(v.getNum()) || !(v.getNum() > 0) || (i == 1 && v.getNum() != 1)) return false;
+        }
+        if (info->hasKey("Gamma")) {
+            auto gamma = info->lookup("Gamma");
+            if (!gamma.isNum() || !std::isfinite(gamma.getNum()) || !(gamma.getNum() > 0)) return false;
+        }
+        if (info->hasKey("BlackPoint")) {
+            auto black = info->lookup("BlackPoint");
+            if (!black.isArray() || black.arrayGetLength() != 3) return false;
+            for (int i = 0; i < 3; ++i) {
+                auto v = black.arrayGet(i);
+                if (!v.isNum() || v.getNum() != 0) return false;
+            }
+        }
+        return true;
+    }
+    if (!spec.arrayGet(0).isName("ICCBased")) return false;
     if (!profile.isStream()) return false;
     auto *info = profile.getStream()->getDict();
     if (!info) return false;
     auto count = info->lookup("N");
-    return count.isInt() && count.getInt() == 4 &&
-           (!info->hasKey("Alternate") || info->lookup("Alternate").isName("DeviceCMYK")) &&
-           (!info->hasKey("Range") || unit_intervals(info->lookup("Range"), 4));
+    auto const channels = space->getNComps();
+    return count.isInt() && count.getInt() == channels &&
+           (!info->hasKey("Alternate") || info->lookup("Alternate").isName(channels == 1 ? "DeviceGray" : "DeviceCMYK")) &&
+           (!info->hasKey("Range") || unit_intervals(info->lookup("Range"), channels));
 }
 
 // A PDF image's own /SMask shares its unit square. With identical pixel grids,
@@ -3514,15 +3540,17 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
         return true;
     };
     if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
-    bool const profiled = picture_profile(map->getColorSpace(), 4);
-    bool const cmyk = profiled || map->getColorSpace()->getMode() == csDeviceCMYK;
-    bool const wide_spot = wide && map->getColorSpace()->getMode() == csSeparation;
+    auto const mode = map->getColorSpace()->getMode();
+    bool const cmyk = mode == csDeviceCMYK || picture_profile(map->getColorSpace(), 4);
+    bool const calibrated = (mode == csICCBased && cmyk) ||
+                            ((mode == csCalGray || mode == csICCBased) && calibrated_gray_picture(map));
+    bool const wide_spot = wide && mode == csSeparation;
     if (wide_spot) {
         if (depth != mask_depth || map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 ||
             !(0 <= map->getDecodeHigh(0) && map->getDecodeHigh(0) <= 1)) return {};
     } else {
         if (!plain(map, cmyk ? 4 : 1)) return {};
-        if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
+        if (!cmyk && !calibrated && mode != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
     }
     // Bound all colour planes and coverage together to 64 MiB.
     auto const pixels = std::size_t(width) * height;
@@ -3532,12 +3560,19 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
         auto *dict = stream->getDict();
         if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
-        if (cmyk || wide) {
+        // A reader can fall back to DeviceGray for an unusable profile.
+        // Do not promote that fallback into an exact plain eight-bit pair.
+        if (!wide && !cmyk && !calibrated && (stream == mask || mode == csDeviceGray)) {
+            auto spec = dict->lookup("ColorSpace");
+            if (spec.isArray() && spec.arrayGetLength() &&
+                (spec.arrayGet(0).isName("ICCBased") || spec.arrayGet(0).isName("CalGray"))) return {};
+        }
+        if (cmyk || calibrated || wide) {
             // Only plain XObjects with explicit colour spaces. Leave predictors,
             // JPEG colour transforms and ambiguous aliases to the ordinary path.
             bool const gray = stream == mask || !cmyk;
-            if ((wide || profiled) && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
-                                       dict->hasKey("W") || dict->hasKey("H"))) return {};
+            if ((wide || calibrated) && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+                                         dict->hasKey("W") || dict->hasKey("H"))) return {};
             if (!dict->lookup("Subtype").isName("Image") ||
                 dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
                 dict->hasKey("CS") || dict->hasKey("I") || dict->hasKey("BPC") ||
@@ -3547,11 +3582,11 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
             auto decode = dict->lookup("Decode");
             if (dict->hasKey("Decode")) {
                 if (!decode.isArray() || decode.arrayGetLength() != (gray ? 2 : 8)) return {};
-                if (profiled && !unit_intervals(decode, gray ? 1 : 4)) return {};
+                if (calibrated && !unit_intervals(decode, gray ? 1 : 4)) return {};
                 if (wide_spot && (!decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
             }
-            if (profiled && stream == picture) {
-                if (!direct_cmyk_profile(dict)) return {};
+            if (calibrated && stream == picture) {
+                if (!direct_picture_calibration(dict, map->getColorSpace())) return {};
             } else if (wide_spot && stream == picture) {
                 if (!straight_spot16_picture(map, dict)) return {};
             } else if (!dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK")) return {};

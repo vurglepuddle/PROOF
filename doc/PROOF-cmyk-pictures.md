@@ -110,7 +110,7 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | PDF | Its numbers unchanged, as `DeviceCMYK` under the document's output profile, at their own depth (8 or 16 bits), Flate-compressed (lossless). Not tagged with the picture's own profile, which a RIP would convert from |
 | Transparency | Straight in the image's SMask. Photoshop keeps CMYK transparency premultiplied (`ExtraSamples` 1): the inks are divided back out, so a soft edge keeps its full ink and fades by its mask |
 | `.ai` import | A linked CMYK TIFF whose own profile differs from the document's is named in the notes: "1 linked CMYK picture carries a profile other than the document's (name: profile); its numbers are kept, and shown through the document's profile" |
-| Pictures of an opened PDF (since 2026-12-24) | CMYK and grey samples stay beside the RGB preview and go to print. Most pictures retain eight bits per channel. Plain grey can retain sixteen, as described below. Duotones (`/DeviceN`) remain outside this route. Turning on "Convert Colors to sRGB" or turning off "Embed Images" disables sample retention. |
+| Pictures of an opened PDF (since 2026-12-24) | CMYK and grey samples stay beside the RGB preview and go to print. Supported pictures retain eight or sixteen bits per channel, including the soft masks described below. Duotones (`/DeviceN`) remain outside this route. Turning on "Convert Colors to sRGB" or turning off "Embed Images" disables sample retention. |
 | Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
 
@@ -176,12 +176,23 @@ reprint and the two parts of a modern Illustrator copy. Pass `--gs` and
 the Ghostscript executable to check the actual separations too.
 
 PROOF's editable picture record lacks an interpolation flag. When reopening
-one of its own single-page files, PROOF can recover nearest-neighbour
-sampling from the PDF. This requires one simple transparency group, one
-explicit `/Interpolate false` per opaque picture and a complete match of
-dimensions, rounded samples and multiplicities. The pictures must all be
-DeviceCMYK or all be plain DeviceGray. The limit is 64 pictures and
-16 MiB of samples. The regular visual comparison still runs.
+one of its own intact single-page files, PROOF can recover nearest-neighbour
+sampling from the PDF. This requires one simple transparency group with
+all pictures in DeviceCMYK or all in DeviceGray. Each 8-bit or 16-bit
+picture may have its own straight DeviceGray soft mask with the same
+dimensions and depth. Every picture and mask must use plain Flate
+compression and explicitly specify `/Interpolate false`.
+
+PROOF matches each placement to one editable picture by dimensions,
+colour and coverage together, including the colour of transparent pixels.
+It rounds 16-bit samples to eight bits for this check. A missing hint,
+an unmatched copy or a changed pairing rules out recovery for the whole
+page. The limit is 64 pictures and 16 MiB of decoded samples including
+coverage on each side. The independent visual comparison still checks
+the result against the PDF page, including where each picture appears.
+`pdf-mask16-smoke.py --only calibrated-comparison` checks a matching
+copy and eight changes, including a swap under zero coverage and a
+moved placement with identical samples.
 
 There is a separate check for 16-bit pictures in a single named spot ink
 with straight 16-bit coverage. Each picture and its soft mask must specify
@@ -208,10 +219,10 @@ PDF decode instruction.
 
 ## A grey, spot or CMYK picture with its own soft mask
 
-When a PDF image and its `/SMask` have identical pixel grids, a simple
-grey or spot picture can carry the opacity itself. The image must
-use DeviceGray directly or one named ink with a straight tint from
-paper to a DeviceCMYK alternate.
+When a PDF image and its `/SMask` have identical pixel grids, the
+picture can carry its own opacity. This works for DeviceGray and for
+one named ink with a straight tint from paper to a DeviceCMYK alternate.
+Calibrated grey has extra checks below.
 For the eight-bit route, both must have eight-bit samples, identity decoding,
 no interpolation and no matte. The mask must be DeviceGray. PROOF
 checks the decoded length of each plane before combining them. An
@@ -247,13 +258,37 @@ for opaque pictures applies. `pdf-mask16-smoke.py --only icc` checks
 the working picture, the printed values, editable Illustrator rounding
 and the refusal for an Illustrator 7 copy with transparency.
 
+**Calibrated grey** can also carry straight DeviceGray coverage at
+8 or 16 bits. Both streams must be ordinary image XObjects, raw or
+plain Flate without parameters, with identity decoding, matching pixel
+grids, no interpolation and no matte. The decoded samples together must
+fit in 64 MiB. Both must declare their colour spaces directly.
+
+- ICCBased requires a valid one-channel grey profile, a unit input range
+  and either DeviceGray or no explicit alternate.
+- CalGray requires a positive white point with Y equal to one. Gamma must
+  be positive if supplied. The black point must be absent or all zero.
+
+At matching depths the SVG keeps one picture with straight alpha.
+Calibration applies only to the grey preview. The retained TIFF keeps
+both planes and, for ICCBased, the original profile within the limits
+above. PDF and the PDF page of a modern Illustrator copy keep the full
+DeviceGray levels and coverage. Each export lists the pictures that
+lose calibration in one warning. For 16-bit sources the Illustrator
+writer rounds both planes to eight bits in the editable records
+and issues a separate depth warning.
+Illustrator 7 export still refuses picture transparency.
+`pdf-mask16-smoke.py --only calibrated` checks both depths, preview
+parity, ICC bytes, printed and reopened samples, warnings and ten
+pairs that must stay separate.
+
 For a 16-bit spot with a matched soft mask, only a straight CMYK tint
 from zero is eligible. See [Spot inks](PROOF-spot-inks.md) for the two
 accepted functions and the checks on the five printed plates.
 
-For otherwise matching DeviceGray, DeviceCMYK or profiled CMYK pictures
-with different image and mask depths, the SVG keeps the mask separate. The 16-bit
-plane can be the colour image or the coverage. A 16-bit mask has its
+When only the depths differ, the SVG keeps the mask separate for plain
+or calibrated grey and plain or profiled CMYK. Either the colour image
+or the coverage can be the 16-bit plane. A 16-bit mask has its
 own retained grey TIFF and uses the high byte for the screen preview.
 The printed PDF uses the original colour samples and the original
 coverage in a luminosity mask. Editable Illustrator export still refuses
@@ -262,6 +297,9 @@ colour or `--only coverage` for a 16-bit mask. Both check the association
 between image and mask and compare interior pixels.
 `--only icc-mixed` checks both combinations with a CMYK profile against
 the same ink amounts in DeviceCMYK.
+`--only calibrated-mixed` checks both combinations for ICCBased grey
+and CalGray against the original levels in DeviceGray. The calibration
+warning names only the pictures. The masks remain neutral coverage.
 
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A
@@ -272,9 +310,10 @@ group's own opacity applies once to the group.
 Unsupported pairs keep the separate SVG mask and the existing native
 writer limits. These include different grids, nonlinear tints, explicit
 function ranges, nested masks, process and registration plates and
-short or overlong streams. A calibrated grey or indexed grey with a
-soft mask also keeps a separate mask. This conversion requires embedded images
-without conversion to sRGB and stays out of patterns and mask groups.
+short or overlong streams. Indexed grey, broken ICC profiles and calibrated
+grey with reversed or scaled decoding also keep a separate mask.
+Exact retention requires embedded images with conversion to sRGB
+turned off. It stays out of patterns and mask groups.
 `spot-pictures-smoke.py --only '^soft-mask' --jobs 1` runs just the
 masked cases serially, with the same path arguments as the other cases.
 The `soft-mask-gray` control checks all 20,000 grey levels and alpha

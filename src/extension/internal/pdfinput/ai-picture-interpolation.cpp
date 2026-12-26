@@ -30,7 +30,7 @@ namespace {
 
 constexpr std::size_t MAX_SAMPLES = 16u << 20;
 constexpr std::size_t MAX_PICTURES = 64;
-using Pictures = std::multiset<std::tuple<int, int, std::string_view>>;
+using Pictures = std::multiset<std::tuple<int, int, std::string_view, std::string_view>>;
 
 // Bound the content streams before parsing and the image data before matching.
 bool flate(Object &obj, std::size_t limit, std::string *bytes = nullptr)
@@ -117,26 +117,47 @@ struct ProcessSpace
     char const *name;
 };
 
+bool nearest_plane(Dict *dict, int width, int height, int bits)
+{
+    auto hint = dict->lookup("Interpolate"), depth = dict->lookup("BitsPerComponent");
+    auto w = dict->lookup("Width"), h = dict->lookup("Height");
+    return dict->lookup("Type").isName("XObject") && dict->lookup("Subtype").isName("Image") &&
+           hint.isBool() && !hint.getBool() && depth.isInt() && depth.getInt() == bits &&
+           w.isInt() && w.getInt() == width && h.isInt() && h.getInt() == height;
+}
+
 bool match(Object &image, ProcessSpace space, Pictures &remaining, std::size_t &budget)
 {
     if (!image.isStream()) return false;
     auto *dict = image.getStream()->getDict();
-    // Exactly the seven entries below plus Filter and Length. Any Decode,
-    // mask, alternate or other extra entry leaves normal rendering in place.
-    if (!dict || dict->getLength() != 9 || !dict->lookup("Type").isName("XObject") ||
-        !dict->lookup("Subtype").isName("Image") || !dict->lookup("ColorSpace").isName(space.name)) return false;
-    auto hint = dict->lookup("Interpolate");
+    // Only the writer's plain process image and optional straight grey mask.
+    // Any Decode, Matte, alternate or extra entry leaves normal rendering in place.
+    if (!dict || !dict->lookup("ColorSpace").isName(space.name)) return false;
+    bool const masked = dict->hasKey("SMask");
+    if (dict->getLength() != 9 + int(masked)) return false;
     auto w = dict->lookup("Width"), h = dict->lookup("Height"), b = dict->lookup("BitsPerComponent");
-    if (!hint.isBool() || hint.getBool() || !w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1 ||
-        !b.isInt() || (b.getInt() != 8 && b.getInt() != 16)) return false;
+    if (!w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1 ||
+        !b.isInt() || (b.getInt() != 8 && b.getInt() != 16) ||
+        !nearest_plane(dict, w.getInt(), h.getInt(), b.getInt())) return false;
     auto const pixels = std::uint64_t(w.getInt()) * h.getInt();
-    auto const stride = space.channels * (b.getInt() / 8);
-    if (pixels > budget / stride) return false;
-    std::string bytes;
-    if (!flate(image, pixels * stride, &bytes)) return false;
-    budget -= bytes.size();
-    if (b.getInt() == 16) reduce16(bytes);
-    auto const it = remaining.find({w.getInt(), h.getInt(), bytes});
+    auto const unit = b.getInt() / 8;
+    if (pixels > budget / ((space.channels + int(masked)) * unit)) return false;
+    std::string bytes, coverage;
+    if (masked) {
+        auto mask = dict->lookup("SMask");
+        if (!mask.isStream()) return false;
+        auto *alpha = mask.getStream()->getDict();
+        if (!alpha || alpha->getLength() != 9 || !alpha->lookup("ColorSpace").isName("DeviceGray") ||
+            !nearest_plane(alpha, w.getInt(), h.getInt(), b.getInt()) ||
+            !flate(mask, pixels * unit, &coverage)) return false;
+    }
+    if (!flate(image, pixels * space.channels * unit, &bytes)) return false;
+    budget -= bytes.size() + coverage.size();
+    if (b.getInt() == 16) {
+        reduce16(bytes);
+        if (masked) reduce16(coverage);
+    }
+    auto const it = remaining.find({w.getInt(), h.getInt(), bytes, coverage});
     if (it == remaining.end()) return false;
     remaining.erase(it);
     return true;
@@ -224,13 +245,8 @@ bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
     if (!w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1) return false;
     auto const pixels = std::uint64_t(w.getInt()) * h.getInt();
     if (pixels > budget / 4) return false;
-    for (auto *plane : {dict, alpha}) {
-        auto hint = plane->lookup("Interpolate"), bits = plane->lookup("BitsPerComponent");
-        auto width = plane->lookup("Width"), height = plane->lookup("Height");
-        if (!plane->lookup("Type").isName("XObject") || !plane->lookup("Subtype").isName("Image") ||
-            !hint.isBool() || hint.getBool() || !bits.isInt() || bits.getInt() != 16 ||
-            !width.isInt() || width.getInt() != w.getInt() || !height.isInt() || height.getInt() != h.getInt()) return false;
-    }
+    if (!nearest_plane(dict, w.getInt(), h.getInt(), 16) ||
+        !nearest_plane(alpha, w.getInt(), h.getInt(), 16)) return false;
     double tint = 1;
     if (dict->hasKey("Decode")) {
         auto decode = dict->lookup("Decode");
@@ -272,10 +288,14 @@ bool proof_nearest_pictures(PDFDoc &pdf, AiNative::Document const &art)
         if (!collect_spots(art, spots)) return false;
     } else {
         for (auto const &img : art.images) {
-            if (img.channels != space.channels || img.space != space.name || img.bits != 8 || img.paint || !img.alpha.empty() ||
-                img.samples.size() > budget) return false;
-            budget -= img.samples.size();
-            remaining.emplace(img.width, img.height, img.samples);
+            if (img.channels != space.channels || img.space != space.name || img.bits != 8 || img.paint ||
+                img.width < 1 || img.height < 1) return false;
+            auto const pixels = std::uint64_t(img.width) * img.height;
+            if (pixels > budget / (space.channels + int(!img.alpha.empty())) ||
+                img.samples.size() != pixels * space.channels ||
+                (!img.alpha.empty() && img.alpha.size() != pixels)) return false;
+            budget -= img.samples.size() + img.alpha.size();
+            remaining.emplace(img.width, img.height, img.samples, img.alpha);
         }
     }
 

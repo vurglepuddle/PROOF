@@ -52,6 +52,14 @@ bool gray_profile()
     if (!kept || kept->bits != 16 || kept->channels() != 1 || kept->profile != profile ||
         !kept->alpha.empty() || kept->colour.size() != sizeof expected ||
         std::memcmp(kept->colour.data(), expected, sizeof expected)) return false;
+    std::string const alpha("\0\0\x80\x01\xff\xff", 6);
+    auto const masked = Inkscape::device16_tiff(3, 1, words, 1, 1, alpha, profile);
+    if (!masked) return false;
+    auto const tinted = Inkscape::read_tiff(*masked);
+    std::uint16_t const opacity[] = {0, 0x8001, 65535};
+    if (!tinted || tinted->bits != 16 || tinted->premultiplied || tinted->profile != profile ||
+        tinted->colour != kept->colour || tinted->alpha.size() != sizeof opacity ||
+        std::memcmp(tinted->alpha.data(), opacity, sizeof opacity)) return false;
 
     auto const plain = Inkscape::samples_tiff(3, 1, "abc", 1);
     auto const plain16 = Inkscape::device16_tiff(3, 1, words, 1, 1);

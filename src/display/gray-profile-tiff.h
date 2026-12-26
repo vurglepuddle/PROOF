@@ -19,7 +19,7 @@ std::optional<std::string> gray_profile_tiff(std::uint32_t width, std::uint32_t 
 
 /// PDF grey or CMYK with two big-endian bytes per sample,
 /// including any separate straight alpha plane. Bit c of inverted means
-/// Decode [1 0] for colour channel c, never for alpha. Opaque grey can
+/// Decode [1 0] for colour channel c, never for alpha. Grey pictures can
 /// carry the same already validated ICC profile as gray_profile_tiff.
 std::optional<std::string> device16_tiff(std::uint32_t width, std::uint32_t height, std::string big_endian,
                                          unsigned channels, unsigned inverted, std::string alpha = {},
