@@ -358,6 +358,10 @@ from SVG's start offset/alignment, reverses the path for `side="right"`, and
 allows a closed path's interval to run past its start once. The reader, glyph
 bounds and cursor follow those wrapped intervals too. Unsupported shifts,
 decorations, character placement and multi-path forms refuse by name.
+Rounding the SVG path and its end distance separately can leave the end
+just past the last point. On an open path, an overrun within the 0.01
+layout tolerance stops at the endpoint. Larger overruns and intervals
+starting at or beyond the end are refused. Only closed paths can wrap.
 With character scale, the supported path is a single straight horizontal
 segment in the story's own coordinates. Its brackets move with the line.
 The handles of a cubic can be anywhere in order along the segment, in

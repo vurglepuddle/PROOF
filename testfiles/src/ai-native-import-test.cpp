@@ -10039,6 +10039,58 @@ TEST_F(AiNativeImportTest, StretchedPathWriterRejectsFoldedOrBentControls)
     EXPECT_FALSE(unscaled.records.empty());
 }
 
+TEST_F(AiNativeImportTest, OpenPathEndRoundingDoesNotWrap)
+{
+    auto const font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    // The full 200 pt path becomes 133.333... local units. SVG coordinates
+    // use significant digits, the stored end distance uses decimal places.
+    auto const data = path_text_document("(HO\\r)", 3, font, "/6 1.5", {}, "0 1");
+    auto original = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"), text_setup(data)));
+    ASSERT_TRUE(original);
+    auto const written = AN::write_records(original->document.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const read = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(read->stories.at(0)) << read->errors[0];
+    auto const &story = *read->stories[0];
+    ASSERT_TRUE(story.path);
+    EXPECT_FALSE(story.path->outline.front().closed());
+    EXPECT_NEAR(story.path->start, 0, .001);
+    EXPECT_NEAR(story.path->end * story.to_art.expansionX(), 200, .001);
+    auto again = make(written.records);
+    ASSERT_TRUE(again);
+    expect_drawn_alike(original->document.get(), elements(original->document->getReprRoot(), "svg:text").at(0),
+                       again->document.get(), elements(again->document->getReprRoot(), "svg:text").at(0), .01);
+
+    // Exercise the same overrun independently of the user's SVG output precision.
+    auto const write = [](std::string const &start, std::string const &end, int scale) {
+        auto doc = svg_document("<defs><path id='p' d='M10 80 H210'/></defs>"
+                                "<text id='t' font-family='Arial' font-size='12' transform='scale(" +
+                                std::to_string(scale) + " 1)'><textPath href='#p' startOffset='" + start +
+                                "' proof:path-start='" + start + "' proof:path-end='" + end + "'>HO</textPath></text>",
+                                "width='600pt' height='160pt' viewBox='0 0 600 160'");
+        doc->ensureUpToDate();
+        return AN::write_records(doc.get());
+    };
+    for (int scale : {1, 2}) {
+        SCOPED_TRACE(scale);
+        auto const out = write("10", "200.001", scale);
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const parsed = AN::read_text_document(out.records, {});
+        ASSERT_TRUE(parsed->stories.at(0)) << parsed->errors[0];
+        auto const &line = *parsed->stories[0];
+        ASSERT_TRUE(line.path);
+        EXPECT_NEAR(line.path->start * line.to_art.expansionX(), 10 * scale, .002);
+        EXPECT_NEAR(line.path->end * line.to_art.expansionX(), 200 * scale, .001);
+    }
+    for (auto const &bad : {write("10", "200.011", 2), write("200", "200.001", 2)}) {
+        EXPECT_TRUE(bad.records.empty());
+        EXPECT_TRUE(std::any_of(bad.refused.begin(), bad.refused.end(), [](auto const &why) {
+            return why.find("brackets that can't be written") != std::string::npos;
+        }));
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenPathTypeKeepsItsPathAndBrackets)
 {
     auto const font = available_text_font();

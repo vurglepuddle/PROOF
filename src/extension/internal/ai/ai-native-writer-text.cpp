@@ -852,7 +852,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             char *after_start = nullptr, *after_end = nullptr;
             double const a = start ? g_ascii_strtod(start, &after_start) : -1, b = end ? g_ascii_strtod(end, &after_end) : -1;
             if (!start || !end || after_start == start || after_end == end || *after_start || *after_end || !std::isfinite(a) ||
-                !std::isfinite(b) || a < 0 || b <= a || a > path_length + 0.01 || b > (loop ? a : 0) + path_length + 0.01) {
+                !std::isfinite(b) || a < 0 || b <= a || (loop ? a > path_length + 0.01 : a >= path_length) ||
+                b > (loop ? a : 0) + path_length + 0.01) {
                 why.insert("type on a path with brackets that can't be written");
             } else if (std::abs((alignment == 2 ? (a + b) / 2 : alignment == 1 ? b : a) - at) > 0.01) {
                 why.insert("type on a path moved off its brackets");
@@ -1369,7 +1370,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         for (auto const &c : segments) {
             for (unsigned k = 0; k < 4; ++k) points += " " + real(c[k].x() * horizontal) + " " + real(c[k].y() * s);
         }
-        double const last = to > path_length ? segments.size() + bracket(segments, to - path_length) : bracket(segments, to);
+        // SVG path coordinates and bracket distances round independently. On an
+        // open path the layout clips a tolerated overrun at the last endpoint.
+        double const last = path->closed() && to > path_length
+                              ? segments.size() + bracket(segments, to - path_length)
+                              : bracket(segments, std::min(to, path_length));
         _frames.push_back(std::format("<< /1 << /0 [{} ] >> /2 << /0 2 /2 [ {} {} {} {} {} {} ] /6 [ {} {} ]{} >> >>", points,
                                       axis(0), axis(1), axis(2), axis(3), real(matrix[4]),
                                       real(matrix[5]), parameter(bracket(segments, from)), parameter(last), options));
