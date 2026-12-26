@@ -46,6 +46,7 @@
 #include "helper/geom.h"
 #include "libnrtype/Layout-TNG.h"
 #include "object/sp-clippath.h"
+#include "object/clip-transform.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
 #include "object/sp-image.h"
@@ -691,7 +692,7 @@ bool Writer::open_clip(SPItem const *item)
         refuse("clipping paths other than one path");
         return false;
     }
-    auto const affine = shapes[0]->transform * item->i2doc_affine() * _to_art;
+    auto const affine = shapes[0]->transform * Inkscape::clip_transform(*clip) * item->i2doc_affine() * _to_art;
     auto pv = pathv_to_linear_and_cubic_beziers(*shapes[0]->curve() * affine, QUARTER_ARCS);
     if (pv.empty()) {
         refuse("empty clipping paths");

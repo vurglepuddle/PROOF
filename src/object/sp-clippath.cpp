@@ -25,6 +25,7 @@
 #include "style.h"
 
 #include "sp-item.h"
+#include "clip-transform.h"
 #include "sp-item-group.h"
 #include "sp-defs.h"
 #include "sp-shape.h"
@@ -69,6 +70,9 @@ void SPClipPath::release()
 void SPClipPath::set(SPAttr key, char const *value)
 {
     switch (key) {
+        case SPAttr::TRANSFORM:
+            requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
+            break;
         case SPAttr::CLIPPATHUNITS:
             clipPathUnits = SP_CONTENT_UNITS_USERSPACEONUSE;
             clipPathUnits_set = false;
@@ -128,11 +132,11 @@ void SPClipPath::update(SPCtx *ctx, unsigned flags)
 
 void SPClipPath::update_view(View &v)
 {
+    auto tr = Inkscape::clip_transform(*this);
     if (clipPathUnits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && v.bbox) {
-        v.drawingitem->setChildTransform(Geom::Scale(v.bbox->dimensions()) * Geom::Translate(v.bbox->min()));
-    } else {
-        v.drawingitem->setChildTransform(Geom::identity());
+        tr *= Geom::Scale(v.bbox->dimensions()) * Geom::Translate(v.bbox->min());
     }
+    v.drawingitem->setChildTransform(tr);
 }
 
 void SPClipPath::modified(unsigned flags)
@@ -154,6 +158,10 @@ Inkscape::XML::Node *SPClipPath::write(Inkscape::XML::Document *xml_doc, Inkscap
     }
 
     SPObjectGroup::write(xml_doc, repr, flags);
+    if (repr != getRepr()) {
+        repr->setAttribute("transform", getAttribute("transform"));
+        repr->setAttribute("clipPathUnits", getAttribute("clipPathUnits"));
+    }
 
     return repr;
 }
@@ -215,9 +223,10 @@ void SPClipPath::setBBox(unsigned key, Geom::OptRect const &bbox)
 Geom::OptRect SPClipPath::geometricBounds(Geom::Affine const &transform) const
 {
     Geom::OptRect bbox;
+    auto const tr = Inkscape::clip_transform(*this) * transform;
     for (auto &child : children) {
         if (auto item = cast<SPItem>(&child)) {
-            bbox.unionWith(item->geometricBounds(item->transform * transform));
+            bbox.unionWith(item->geometricBounds(item->transform * tr));
         }
     }
     return bbox;
@@ -231,6 +240,17 @@ Geom::OptRect SPClipPath::visualBounds(Geom::Affine const &transform) const
 
 void SPClipPath::transform_multiply(Geom::Affine postmul, bool set)
 {
+    // When a path absorbs its transform the same change belongs outside
+    // the existing clip transform. In particular a translation must not
+    // be scaled a second time by the clip definition.
+    auto const tr = Inkscape::clip_transform(*this);
+    if (!tr.isIdentity()) {
+        if (set) {
+            getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(tr * postmul));
+            return;
+        }
+        if (!tr.isSingular()) postmul = tr * postmul * tr.inverse();
+    }
     for (auto &clip : children) {
         if (auto item = cast<SPItem>(&clip)) {
             if (set) {
@@ -360,6 +380,7 @@ std::vector<SPClipPath::Part> SPClipPath::getParts(Geom::OptRect const &bbox, Ge
         tr = Geom::Scale(bbox->dimensions()) * Geom::Translate(bbox->min()) * tr;
     }
 
+    tr = Inkscape::clip_transform(*this) * tr;
     std::vector<std::vector<Part>> shapes;
     for (auto const &child : children) {
         if (auto item = cast<SPItem>(&child)) collect(*item, item->transform * tr, {}, shapes);

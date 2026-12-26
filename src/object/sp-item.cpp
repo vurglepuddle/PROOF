@@ -46,6 +46,7 @@
 #include "snap-candidate.h"
 #include "snap-preferences.h"
 #include "sp-clippath.h"
+#include "clip-transform.h"
 #include "sp-desc.h"
 #include "sp-flowdiv.h"
 #include "sp-flowtext.h"
@@ -1167,6 +1168,8 @@ void SPItem::getSnappoints(std::vector<Inkscape::SnapCandidatePoint> &p, Inkscap
     });
 
     auto add_clip_or_mask_points = [&, this] (SPObject const *obj, bool contentunits) {
+        auto const clip = cast<SPClipPath>(obj);
+        auto const definition = clip ? Inkscape::clip_transform(*clip) : Geom::identity();
         // obj is a group object, the children are the actual clippers
         for (auto &child: obj->children) {
             if (auto item = cast<SPItem>(&child)) {
@@ -1177,11 +1180,11 @@ void SPItem::getSnappoints(std::vector<Inkscape::SnapCandidatePoint> &p, Inkscap
                 for (auto const &p_orig : p_clip_or_mask) {
                     // All snappoints are in desktop coordinates, but the item's transformation is
                     // in document coordinates. Hence the awkward construction below
-                    auto pt = p_orig.getPoint();
+                    auto pt = desktop->dt2doc(p_orig.getPoint()) * definition;
                     if (contentunits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && gbox()) {
                         pt *= Geom::Scale(gbox()->dimensions()) * Geom::Translate(gbox()->min());
                     }
-                    pt = desktop->dt2doc(pt) * i2dt_affine();
+                    pt *= i2dt_affine();
                     p.emplace_back(pt, p_orig.getSourceType(), p_orig.getTargetType());
                 }
             }

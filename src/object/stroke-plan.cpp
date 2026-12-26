@@ -11,6 +11,7 @@
 #include "object-set.h"
 #include "preferences.h"
 #include "sp-clippath.h"
+#include "clip-transform.h"
 #include "sp-ellipse.h"
 #include "sp-flowtext.h"
 #include "sp-flowregion.h"
@@ -313,6 +314,13 @@ void move_resource(SPItem &item, SPObject *resource, bool clip, bool bbox, Geom:
         sp_style_set_property_url(&item, clip ? "clip-path" : "mask", resource, false);
     }
     if (bbox) resource->setAttribute(clip ? "clipPathUnits" : "maskContentUnits", "userSpaceOnUse");
+    if (auto definition = cast<SPClipPath>(resource)) {
+        auto const tr = Inkscape::clip_transform(*definition);
+        if (!tr.isIdentity()) {
+            definition->getRepr()->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(tr * move));
+            return;
+        }
+    }
     for (auto &child : resource->children) {
         if (auto part = cast<SPItem>(&child)) {
             part->setAttribute("transform", sp_svg_transform_write(part->transform * move));

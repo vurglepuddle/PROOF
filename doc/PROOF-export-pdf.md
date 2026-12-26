@@ -157,8 +157,13 @@ Print. Until then a clip made of anything but one plain shape could print differ
 Shape Builder all ask it. Overlapping shapes are joined into one outline, so a clip stays a clip in the file
 and needs no transparency.
 
-Two things SVG allows are ignored on screen and in print alike: a `transform` on the `clipPath` itself,
-and a `clip-path` on the `clipPath` itself.
+An SVG `transform` on a `clipPath` applies to all its children, after their own transforms.
+With `objectBoundingBox` the result is then sized to the clipped object. The canvas, bounding
+box and printed outline use that same order. The native writer also applies the definition's
+transform to the supported single user-space path. It still refuses box-relative clips.
+`clip-definition-transform-smoke.py` compares both coordinate systems with hand-placed rectangles.
+
+A `clip-path` on the `clipPath` itself is still ignored on screen and in print.
 
 In EPS and from Print, masks were drawn at 72 ppi. They take the resolution of filter effects now, and that is
 300 ppi for Print (it was 72) and the default for EPS and PostScript (it was 96), as for PDF.

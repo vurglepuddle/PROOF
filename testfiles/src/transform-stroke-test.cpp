@@ -821,6 +821,46 @@ TEST_F(TransformStrokeTest, SharedClipForkAndRetainedSibling)
     EXPECT_EQ(n, 2u);
 }
 
+TEST_F(TransformStrokeTest, SharedClipDefinitionTransformSurvivesMoveAndUndo)
+{
+    constexpr auto style = "fill:#036;stroke:none;";
+    auto doc = load("<defs><clipPath id='cut' transform='scale(2 1)'>"
+                    "<rect x='10' y='20' width='20' height='20'/></clipPath></defs>"
+                    "<path id='item' clip-path='url(#cut)' d='M0 0H120V100H0Z'/>"
+                    "<path id='other' transform='translate(180 0)' clip-path='url(#cut)' d='M0 0H120V100H0Z'/>", style);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    Display view(*doc);
+    auto const before = view.pixels();
+    auto check = [&](int x, int y) {
+        auto truth = load("<rect x='" + std::to_string(x) + "' y='" + std::to_string(y) +
+                          "' width='40' height='20'/><rect x='205' y='24' width='40' height='20'/>", style);
+        truth->ensureUpToDate();
+        same(Display(*truth).pixels(), view.pixels());
+    };
+    auto cut = doc->getObjectById("cut");
+    ASSERT_TRUE(cut);
+    cut->setAttribute("transform", "matrix(2 0 0 1 5 4)");
+    doc->ensureUpToDate();
+    EXPECT_NE(before, view.pixels());
+    check(25, 24);
+    DocumentUndo::done(doc.get(), Util::Internal::ContextString("Adjust clip"), "");
+    auto item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+    ObjectSet objects(doc.get());
+    objects.set(item);
+    objects.applyAffine(Geom::Translate(16, 54));
+    doc->ensureUpToDate();
+    check(41, 78);
+    DocumentUndo::done(doc.get(), Util::Internal::ContextString("Move clipped path"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    check(25, 24);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    check(41, 78);
+}
+
 TEST_F(TransformStrokeTest, ResourceAndTypeDiagnostics)
 {
     auto doc = load("<defs><pattern id='p' patternUnits='userSpaceOnUse' width='20' height='20'>"
