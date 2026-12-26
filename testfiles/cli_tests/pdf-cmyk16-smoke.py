@@ -247,6 +247,7 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--illustrator-copies', action='store_true')
     parser.add_argument('--interpolation-controls', action='store_true')
+    parser.add_argument('--no-press', action='store_true', help='test DeviceCMYK without an installed working press')
     parser.add_argument('--only-icc', action='store_true', help='only paired 8/16-bit ICCBased CMYK import and reprint')
     args = parser.parse_args()
     out = args.output.resolve()
@@ -257,6 +258,12 @@ def main():
         path = out / key.lower()
         path.mkdir()
         env[key] = str(path)
+    if args.no_press:
+        # Suppress discovery of a machine-wide press only in this test's
+        # fresh profile, so this is reproducible on a prepress workstation.
+        (Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml').write_text(
+            '<inkscape><group id="options"><group id="workingcolors" cmyk="proof-test-no-press.icc"/>'
+            '</group></inkscape>', encoding='utf-8')
 
     def export(src, dst, *options):
         command = [args.inkscape.resolve(), out / src, *options, '--export-filename=' + str(out / dst)]
@@ -266,7 +273,10 @@ def main():
         return (run.stdout + run.stderr).decode(errors='replace')
 
     def images(src):
-        return ET.parse(out / src).findall('.//{http://www.w3.org/2000/svg}image')
+        tree = ET.parse(out / src)
+        if args.no_press:
+            assert not tree.findall('.//{http://www.w3.org/2000/svg}color-profile'), src
+        return tree.findall('.//{http://www.w3.org/2000/svg}image')
 
     if args.only_icc:
         icc_pictures(out, export, images)
@@ -294,6 +304,21 @@ def main():
     if args.illustrator_copies or args.interpolation_controls:
         affected = {node.attrib['id'] for name, node in zip(ROWS, nodes) if name != 'eight'}
         wanted = [samples(name, editable=True) for name in ROWS]
+
+        def check_working_preview(ai, nodes):
+            # The temporary comparison uses Poppler, but the editable
+            # picture must still have the unprofiled XI preview.
+            if not args.no_press:
+                return
+            assert not PdfReader(out / ai).trailer['/Root'].get('/OutputIntents'), ai
+            for node, (_, data) in zip(nodes, wanted):
+                href = node.get('href') or node.attrib['{http://www.w3.org/1999/xlink}href']
+                expected = bytes(round((255 - value) * (255 - data[i | 3]) / 255)
+                                 for i, value in enumerate(data) if i % 4 != 3)
+                with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
+                    assert png.convert('RGB').tobytes() == expected, (ai, node.attrib['id'])
+                    assert png.convert('RGBA').getchannel('A').getextrema() == (255, 255)
+
         for route in ('native', 'legacy7'):
             ai = route + '.ai'
             log = export('working.svg', ai, '--export-extension=org.inkscape.output.ai.' + route)
@@ -320,6 +345,7 @@ def main():
             assert 'opens from its PDF page' not in log, log[-1000:]
             reopened = images(name + '.svg')
             assert [retained(node) for node in reopened] == wanted
+            check_working_preview(name + '.ai', reopened)
             assert all('image-rendering:optimizeSpeed' in node.get('style', '') for node in reopened)
             print('PASS nearest-neighbour native reopen', name, flush=True)
 
@@ -333,6 +359,7 @@ def main():
         log = export('smooth.ai', 'reopened.svg')
         assert 'opens from its PDF page' not in log, log[-1000:]
         assert [retained(node) for node in images('reopened.svg')] == wanted
+        check_working_preview('smooth.ai', images('reopened.svg'))
         assert all('optimizeSpeed' not in node.get('style', '') for node in images('reopened.svg'))
         print('PASS native reopen of smooth CMYK copy and exact rounded channels')
         if args.interpolation_controls:

@@ -334,7 +334,7 @@ case "$scope" in
             AiNativeImportTest.GrayCalibrationWarningsFollowOnlyWrittenPictures \
             AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits
         run_pdf_check gray16 9 --illustrator-copies --interpolation-controls
-        run_pdf_check cmyk16 13 --interpolation-controls
+        run_pdf_check cmyk16 13 --interpolation-controls --no-press
         run_pdf_check cmyk16 1 --only-icc
         run_pdf_check colour-key 2
         run_pdf_check cmyk-mask 3

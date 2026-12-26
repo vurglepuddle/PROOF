@@ -184,6 +184,13 @@ See `pdf-spot16-mask-smoke.py --only native --interpolation-controls`.
 both depths and verifies fallback for absent, malformed or conflicting
 hints, another creator, different samples, an extra off-page copy and a
 moved native picture with identical samples.
+Use `--no-press` as well to exercise a computer without a working CMYK
+profile. For PROOF's own intact CMYK documents without a press, the
+temporary comparison draws unprofiled eight-bit CMYK pictures through
+Poppler's DeviceCMYK conversion using the editable picture's own samples.
+It processes up to 64 MiB of CMYK. No picture is copied from the PDF
+page. The working preview, retained ink levels and comparison thresholds
+stay the same.
 `pdf-gray16-smoke.py --interpolation-controls` checks the same reopen path
 for grey, including inverted inputs, a black-only image and an ambiguous
 PDF decode instruction.

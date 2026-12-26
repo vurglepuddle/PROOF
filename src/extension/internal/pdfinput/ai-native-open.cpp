@@ -28,6 +28,7 @@
 
 #include <Catalog.h>
 #include <Dict.h>
+#include <GfxState.h>
 #include <GlobalParams.h>
 #include <Object.h>
 #include <PDFDoc.h>
@@ -50,11 +51,13 @@
 
 #include "ai-picture-interpolation.h"
 #include "ai-private-data.h"
+#include "colors/document-colors.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-context.h"
 #include "display/drawing-image.h"
 #include "display/drawing-item.h"
 #include "display/drawing.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/ai/ai-native-import.h"
 #include "extension/internal/ai/ai-native-reader.h"
@@ -539,11 +542,50 @@ double difference_score(AiPageDifference const &d)
     return std::max(d.lightness / AI_NATIVE_MAX_LIGHTNESS, d.colour / AI_NATIVE_MAX_COLOUR);
 }
 
+// With no press installed, the canvas estimates RGB by multiplying the
+// colour and black transmittances. Poppler uses a different conversion
+// for DeviceCMYK. Draw the native picture's own rounded XI values through
+// that same colour space in the comparison view only. Leave the PNG, the
+// press settings and the picture used by the working document alone.
+void compare_device_cmyk(SPDocument *doc, unsigned key)
+{
+    GfxDeviceCMYKColorSpace device;
+    std::size_t remaining = 16u << 20; // At most 64 MiB of CMYK samples.
+    for (auto object : doc->getObjectsByElement("image")) {
+        auto image = cast<SPImage>(object);
+        if (!image || !image->pixbuf || image->missing || image->retainedState() != SPImage::RetainedState::CMYK) continue;
+        auto drawing = cast<DrawingImage>(image->get_arenaitem(key));
+        if (!drawing) continue;
+        auto const &source = *image->pixbuf;
+        auto const pixels = std::size_t(source.width()) * source.height();
+        if (!pixels || pixels > remaining) continue;
+        remaining -= pixels;
+        gsize length = 0;
+        std::string mime;
+        auto const data = source.getMimeData(length, mime);
+        if (!data) continue;
+        auto kept = RetainedSamples::read(*image->getRepr(), {reinterpret_cast<char const *>(data), length},
+                                          source.width(), source.height());
+        if (kept.state != RetainedSamples::State::Valid || !kept.pixels || kept.ink) continue;
+        std::string{}.swap(kept.tiff); // Release the encoded copy before allocating RGB and the surface.
+        auto &samples = *kept.pixels;
+        if (samples.model != RasterPixels::Model::CMYK || samples.bits != 8 || samples.colour.size() != pixels * 4 ||
+            !samples.profile.empty() || (!samples.alpha.empty() && samples.alpha.size() != pixels)) continue;
+        std::vector<std::uint8_t> rgb(3 * pixels);
+        device.getRGBLine(samples.colour.data(), rgb.data(), static_cast<int>(pixels));
+        samples.colour = std::move(rgb);
+        samples.model = RasterPixels::Model::RGB;
+        if (auto surface = raster_surface(samples, nullptr)) {
+            drawing->setPixbuf(std::make_shared<Pixbuf>(surface));
+        }
+    }
+}
+
 /// The built document, shown once and drawn artboard by artboard.
 class NativeView
 {
 public:
-    explicit NativeView(SPDocument *doc)
+    NativeView(SPDocument *doc, bool device_cmyk)
         : _doc(doc)
         , _key(SPItem::display_key_new(1))
     {
@@ -552,6 +594,7 @@ public:
         // preview belongs to the working canvas, not this temporary comparison view.
         _drawing.setRoot(doc->getRoot()->invoke_show(_drawing, _key,
                                                    SP_ITEM_SHOW_DISPLAY | DrawingImage::SHOW_PDF_DEVICE_GRAY));
+        if (device_cmyk) compare_device_cmyk(doc, _key);
         _drawing.setExact();
     }
     ~NativeView() { _doc->getRoot()->invoke_hide(_key); }
@@ -1204,6 +1247,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     // image when there is no independent page to catch the difference.
     bool const intact = ai->warnings.empty();
     bool const allow_unchecked = intact && !ai->incomplete_artboards;
+    bool const cmyk_pictures = proof && intact && ai->cmyk && !ai->images.empty() && source.profile.empty();
     source.nearest_matched_pictures = proof && intact && proof_nearest_pictures(*pdf, *ai);
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
@@ -1270,7 +1314,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     auto const doc_pages = doc->getPageManager().getPages();
     bool const non_printing = any_non_printing(doc);
     std::optional<NativeView> view;
-    view.emplace(doc);
+    view.emplace(doc, cmyk_pictures && !Colors::DocumentColors::assignedSpace(doc));
     std::size_t worst = 0;
     if (!diagnostic_directory.empty()) g_mkdir_with_parents(diagnostic_directory.c_str(), 0700);
     PageStore store(path, cache, page_preview ? "-rgb-overprint-3" : "");
