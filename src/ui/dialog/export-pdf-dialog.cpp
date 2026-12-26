@@ -5,13 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <glibmm/i18n.h>
+#include <glibmm/main.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/dialog.h>
+#include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/frame.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -23,6 +26,7 @@
 #include <gtkmm/stack.h>
 #include <gtkmm/stylecontext.h>
 #include <gtkmm/textview.h>
+#include <sigc++/scoped_connection.h>
 
 #include "desktop.h"
 #include "extension/internal/pdfoutput/trim-marks.h"
@@ -34,13 +38,19 @@ namespace Inkscape::UI::Dialog {
 
 namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
 
+PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
+{
+    PdfExportSettings settings;
+    if (!output.get_param_optiongroup_contains("PDFversion", settings.version.c_str())) settings.version = "PDF-2.0";
+    return settings;
+}
+
 PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
 {
     PdfExportSettings settings;
     settings.version = output.get_param_optiongroup("PDFversion");
-    bool const pdf17 = output.get_param_optiongroup_contains("PDFversion", "PDF-1.7");
     if (!output.get_param_optiongroup_contains("PDFversion", settings.version.c_str())) {
-        settings.version = pdf17 ? "PDF-1.7" : "PDF-2.0";
+        settings.version = defaults(output).version;
     }
     settings.text = output.get_param_optiongroup("textToPath");
     if (!output.get_param_optiongroup_contains("textToPath", settings.text.c_str())) settings.text = "embed";
@@ -71,6 +81,19 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
 
+bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
+{
+    // Two sizes are the same if the window shows them with the same two decimals. Stepping one up and
+    // down again may not give back exactly the number it had.
+    auto differ = [](double a, double b) { return std::abs(a - b) >= 0.005; };
+    return version != preset.version || text != preset.text || strokes != preset.strokes ||
+           rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
+           page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks ||
+           trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
+           ((trim_marks || registration_marks) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
+           (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
+}
+
 namespace {
 
 Gtk::Label *label(Glib::ustring const &text)
@@ -97,6 +120,7 @@ public:
     ExportPdfDialog(Extension::Output &output, bool settings)
         : Gtk::Dialog(_("Export PDF"), true)
         , _settings(PdfExportSettings::load(output))
+        , _defaults(PdfExportSettings::defaults(output))
     {
         set_name("ExportPdfDialog");
         _css = Gtk::CssProvider::create();
@@ -112,27 +136,35 @@ public:
         top->set_column_spacing(8);
         top->set_row_spacing(10);
         content->append(*top);
-        auto preset = Gtk::make_managed<Gtk::ComboBoxText>();
-        preset->append("[PROOF Default]");
-        preset->set_active(0);
-        preset->set_sensitive(false);
-        preset->set_hexpand();
+        _preset.set_name("PdfPreset");
+        _preset.append("default", _("[PROOF Default]"));
+        _preset.set_active_id("default");
+        _preset.set_hexpand();
+        // Without this the wheel could choose the preset, and drop every change, in passing.
+        auto wheel = Gtk::EventControllerScroll::create();
+        wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+        wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+        wheel->signal_scroll().connect([](double, double) { return true; }, false);
+        _preset.add_controller(wheel);
+        auto preset_label = label(_("PDF _Preset:"));
+        preset_label->set_use_underline();
+        preset_label->set_mnemonic_widget(_preset);
         auto standard = Gtk::make_managed<Gtk::ComboBoxText>();
         standard->append(_("None"));
         standard->set_active(0);
         standard->set_sensitive(false);
         standard->set_hexpand();
-        top->attach(*label(_("PDF Preset:")), 0, 0);
-        top->attach(*preset, 1, 0, 3, 1);
+        top->attach(*preset_label, 0, 0);
+        top->attach(_preset, 1, 0, 3, 1);
         top->attach(*label(_("Standard:")), 0, 1);
         top->attach(*standard, 1, 1);
         top->attach(*label(_("Compatibility:")), 2, 1);
         top->attach(_compatibility, 3, 1);
+        _compatibility.set_name("PdfCompatibility");
         if (output.get_param_optiongroup_contains("PDFversion", "PDF-1.7")) {
             _compatibility.append("PDF-1.7", _("Acrobat 8 (PDF 1.7)"));
         }
         _compatibility.append("PDF-2.0", _("PDF 2.0"));
-        _compatibility.set_active_id(_settings.version);
 
         auto body = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
         body->set_vexpand();
@@ -197,7 +229,6 @@ public:
         _hyperlinks.set_name("PdfPreserveHyperlinks");
         _hyperlinks.set_label(_("Preserve _hyperlinks"));
         _hyperlinks.set_use_underline();
-        _hyperlinks.set_active(_settings.hyperlinks);
         options.append(_hyperlinks);
         options.append(*label(_("Editing capabilities, viewing after saving, layers, thumbnails and Fast Web View options will come in later versions.")));
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
@@ -205,7 +236,6 @@ public:
         _bleed.set_name("PdfUsePageBleed");
         _bleed.set_label(_("Include _document bleed"));
         _bleed.set_use_underline();
-        _bleed.set_active(_settings.page_bleed);
         bleed.append(_bleed);
         _bleed_detail.set_xalign(0);
         _bleed_detail.set_wrap();
@@ -215,11 +245,9 @@ public:
         _marks.set_name("PdfTrimMarks");
         _marks.set_label(_("_Trim marks"));
         _marks.set_use_underline();
-        _marks.set_active(_settings.trim_marks);
         _registration.set_name("PdfRegistrationMarks");
         _registration.set_label(_("_Registration marks"));
         _registration.set_use_underline();
-        _registration.set_active(_settings.registration_marks);
         // Side by side, so the second option takes no row of its own.
         auto kinds = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
         kinds->append(_marks);
@@ -240,11 +268,9 @@ public:
         add_size(_mark_sizes, _("_Offset"), "PdfTrimMarkOffset", _mark_offset);
         _mark_offset.set_range(0, 144);
         _mark_offset.set_increments(1, 10);
-        _mark_offset.set_value(_settings.trim_mark_offset);
         add_size(_weight_size, _("Trim mark _weight"), "PdfTrimMarkWeight", _mark_weight);
         _mark_weight.set_range(0.1, 2);
         _mark_weight.set_increments(0.05, 0.25);
-        _mark_weight.set_value(_settings.trim_mark_weight);
         _weight_size.set_margin_start(12);
         _mark_sizes.append(_weight_size);
         marks.append(_mark_sizes);
@@ -259,33 +285,29 @@ public:
         _text.append("embed", _("Embed fonts"));
         _text.append("paths", _("Convert to outlines"));
         _text.append("LaTeX", _("Omit text, write a LaTeX file"));
-        _text.set_active_id(_settings.text);
         _text.set_hexpand();
         text_row->append(_text);
         auto &outlines = group(*pages[4], _("Outlines"));
         outlines.append(*text_row);
         _strokes.set_label(_("Convert strokes to outlines"));
-        _strokes.set_active(_settings.strokes);
         outlines.append(_strokes);
         outlines.append(*label(_("Layers and inks named for cutting (Cut, CutContour, Die line, Thru-cut, ...) are never converted.")));
         auto &effects_group = group(*pages[4], _("Effects"));
         _rasterize.set_label(_("Rasterize filter effects"));
-        _rasterize.set_active(_settings.rasterize);
         effects_group.append(_rasterize);
         auto effects = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
         effects->append(*label(_("Resolution:")));
+        _resolution_preset.set_name("PdfResolutionPreset");
         _resolution_preset.append("72", _("Screen (72 ppi)"));
         _resolution_preset.append("150", _("Medium (150 ppi)"));
         _resolution_preset.append("300", _("High (300 ppi)"));
         _resolution_preset.append("other", _("Other"));
-        auto const dpi = _settings.resolution;
-        _resolution_preset.set_active_id(dpi == 72 || dpi == 150 || dpi == 300 ? std::to_string(dpi) : "other");
         effects->append(_resolution_preset);
+        _resolution.set_name("PdfResolution");
         _resolution.set_range(1, 10000);
         _resolution.set_increments(1, 10);
         _resolution.set_digits(0);
         _resolution.set_numeric();
-        _resolution.set_value(_settings.resolution);
         _resolution.set_width_chars(5);
         _custom_resolution.append(_resolution);
         _custom_resolution.append(*label(_("ppi")));
@@ -302,6 +324,8 @@ public:
             if (row) _pages.set_visible_child(std::to_string(row->get_index()));
         });
         _sections.select_row(*_sections.get_row_at_index(0));
+        set_controls(_settings);
+        _preset.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::choose_preset));
         _compatibility.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -348,8 +372,55 @@ public:
     PdfExportSettings const &settings() const { return _settings; }
 
 private:
+    /// Put every option in its control, also in those that are hidden just now.
+    void set_controls(PdfExportSettings const &settings)
+    {
+        _compatibility.set_active_id(settings.version);
+        _text.set_active_id(settings.text);
+        _strokes.set_active(settings.strokes);
+        _hyperlinks.set_active(settings.hyperlinks);
+        _bleed.set_active(settings.page_bleed);
+        _marks.set_active(settings.trim_marks);
+        _registration.set_active(settings.registration_marks);
+        _mark_offset.set_value(settings.trim_mark_offset);
+        _mark_weight.set_value(settings.trim_mark_weight);
+        _rasterize.set_active(settings.rasterize);
+        auto const dpi = settings.resolution;
+        _resolution_preset.set_active_id(dpi == 72 || dpi == 150 || dpi == 300 ? std::to_string(dpi) : "other");
+        _resolution.set_value(dpi);
+    }
+
+    /// Go back to the preset when it is chosen from the list. Like any edit, only OK stores it.
+    void choose_preset()
+    {
+        if (!_modified || _preset.get_active_id() != "default") return;
+        _restoring = true;
+        set_controls(_defaults);
+        _restoring = false;
+        update();
+    }
+
+    /// Say whether the settings are still the preset's. The list is left alone until that changes.
+    void show_preset()
+    {
+        bool const modified = _settings.is_modified(_defaults);
+        if (modified == _modified) return;
+        _modified = modified;
+        if (modified && _preset.get_model()->children().size() < 2) {
+            _preset.append("modified", _("[PROOF Default] (Modified)"));
+        }
+        _preset.set_active_id(modified ? "modified" : "default");
+        if (modified) return;
+        // Choosing the preset leads here too. Let the list finish with that before it loses a row.
+        _remove_modified = Glib::signal_idle().connect([this] {
+            if (!_modified) _preset.remove_text(1);
+            return false;
+        });
+    }
+
     void update()
     {
+        if (_restoring) return;
         _settings.version = _compatibility.get_active_id();
         _settings.text = _text.get_active_id();
         _settings.strokes = _strokes.get_active();
@@ -414,10 +485,16 @@ private:
         if (_settings.strokes) text += "\n\n" + Glib::ustring(_("Strokes will be converted to outlines."));
         _summary.set_text(text);
         _summary_title->set_text(_settings.has_warnings() ? _("Summary!") : _("Summary"));
+        show_preset();
     }
 
     PdfExportSettings _settings;
+    PdfExportSettings const _defaults;
+    bool _modified = false;
+    bool _restoring = false;
     Glib::RefPtr<Gtk::CssProvider> _css;
+    Gtk::ComboBoxText _preset;
+    sigc::scoped_connection _remove_modified;
     Gtk::ComboBoxText _compatibility;
     Gtk::ComboBoxText _text;
     Gtk::CheckButton _strokes;

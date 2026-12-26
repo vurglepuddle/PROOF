@@ -227,6 +227,10 @@ case "$scope" in
             PdfExportSettingsTest.RegistrationMarksAreOffByDefaultAndIndependentOfTrimMarks \
             PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
+            PdfExportSettingsTest.PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17 \
+            PdfExportSettingsTest.PresetIsModifiedByEachOptionUntilItIsPutBack \
+            PdfExportSettingsTest.PresetCountsMarkSizesOnlyWithTheirMarks \
+            PdfExportSettingsTest.PresetMatchesAFreshWriter \
             PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
             PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet

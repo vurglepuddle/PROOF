@@ -14,8 +14,13 @@ its batch rows) the PDF format's gear holds one button, **PDF Options…**, whic
 window with **OK**; the panel's export then uses the stored values without a window each time.
 The command line never opens it.
 
-- Top: "PDF Preset:" (`[PROOF Default]`, a placeholder), "Standard:" (None, a placeholder) and
-  **Compatibility**: "Acrobat 8 (PDF 1.7)" or "PDF 2.0".
+- **PDF Preset** shows `[PROOF Default]` or `[PROOF Default] (Modified)`.
+  Choosing the default restores every field, including hidden sizes,
+  hyperlinks, bleed and raster effects at 300 ppi. Edits that leave the
+  same output, such as an offset with both marks off, keep the original
+  label. Cancel still discards a restore. Compatibility defaults to
+  Acrobat 8 (PDF 1.7) on builds that support it and PDF 2.0 otherwise.
+  Standard is currently fixed at None.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and includes a choice
   for hyperlinks. Compression, output options, colour bars and page

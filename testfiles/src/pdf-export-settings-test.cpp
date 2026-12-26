@@ -32,6 +32,39 @@ using UI::Dialog::PdfExportSettings;
 constexpr char const *MIGRATED = "/dialogs/export/pdf/compatibility_migrated";
 constexpr char const *VERSION = "/extensions/org.inkscape.output.pdf.capypdf.PDFversion";
 
+/// Settings with every option different from the factory settings.
+PdfExportSettings changed_settings()
+{
+    PdfExportSettings settings;
+    settings.version = "PDF-2.0";
+    settings.text = "paths";
+    settings.strokes = true;
+    settings.rasterize = false;
+    settings.resolution = 450;
+    settings.page_bleed = false;
+    settings.trim_marks = true;
+    settings.trim_mark_offset = 12.5;
+    settings.trim_mark_weight = 0.4;
+    settings.registration_marks = true;
+    settings.hyperlinks = false;
+    return settings;
+}
+
+void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &expected)
+{
+    EXPECT_EQ(actual.version, expected.version);
+    EXPECT_EQ(actual.text, expected.text);
+    EXPECT_EQ(actual.strokes, expected.strokes);
+    EXPECT_EQ(actual.rasterize, expected.rasterize);
+    EXPECT_EQ(actual.resolution, expected.resolution);
+    EXPECT_EQ(actual.page_bleed, expected.page_bleed);
+    EXPECT_EQ(actual.trim_marks, expected.trim_marks);
+    EXPECT_DOUBLE_EQ(actual.trim_mark_offset, expected.trim_mark_offset);
+    EXPECT_DOUBLE_EQ(actual.trim_mark_weight, expected.trim_mark_weight);
+    EXPECT_EQ(actual.registration_marks, expected.registration_marks);
+    EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
+}
+
 class PdfPrefsImplementation : public Extension::Implementation::Implementation
 {
 public:
@@ -249,6 +282,188 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), save ? 12 : 4.5);
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), save ? 0.4 : 0.5);
     }
+}
+
+TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const custom = changed_settings();
+    auto const factory = PdfExportSettings::defaults(*out);
+    custom.apply(*out);
+    // The first round chooses the preset and cancels. The second chooses and saves it. The third
+    // opens with it and is cancelled after some edits.
+    for (int round : {1, 2, 3}) {
+        SCOPED_TRACE(round);
+        bool const save = round == 2;
+        bool seen = false;
+        auto visit = [&] {
+            for (auto window : Gtk::Window::list_toplevels()) {
+                if (!window || !window->get_visible() || window->get_name() != "ExportPdfDialog") continue;
+                auto dialog = dynamic_cast<Gtk::Dialog *>(window);
+                ASSERT_TRUE(dialog);
+                auto close = scope_exit([&] { if (!seen) dialog->response(Gtk::ResponseType::CANCEL); });
+                auto named = [dialog](char const *name) { return UI::find_widget_by_name(*dialog, name, true); };
+                auto preset = dynamic_cast<Gtk::ComboBoxText *>(named("PdfPreset"));
+                auto version = dynamic_cast<Gtk::ComboBoxText *>(named("PdfCompatibility"));
+                auto resolution = dynamic_cast<Gtk::ComboBoxText *>(named("PdfResolutionPreset"));
+                auto links = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveHyperlinks"));
+                auto marks = dynamic_cast<Gtk::CheckButton *>(named("PdfTrimMarks"));
+                auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
+                ASSERT_TRUE(preset && version && resolution && links && marks && finish);
+                auto modified = [preset] {
+                    auto const text = preset->get_active_text();
+                    EXPECT_TRUE(text == _("[PROOF Default]") || text == _("[PROOF Default] (Modified)")) << text.raw();
+                    return text == _("[PROOF Default] (Modified)");
+                };
+                EXPECT_TRUE(preset->is_sensitive());
+                EXPECT_FALSE(preset->list_mnemonic_labels().empty());
+                EXPECT_EQ(modified(), round != 3);
+                if (round != 3) {
+                    auto offset = dynamic_cast<Gtk::SpinButton *>(named("PdfTrimMarkOffset"));
+                    auto dpi = dynamic_cast<Gtk::SpinButton *>(named("PdfResolution"));
+                    ASSERT_TRUE(offset && dpi);
+                    // Typed but not confirmed. It has to go with the rest.
+                    offset->set_text("20");
+                    preset->grab_focus();
+                    preset->set_active_id("default");
+                    EXPECT_FALSE(modified());
+                    EXPECT_TRUE(UI::contains_focus(*preset));
+                    EXPECT_EQ(version->get_active_id(), "PDF-1.7");
+                    EXPECT_EQ(resolution->get_active_id(), "300");
+                    EXPECT_FALSE(dpi->is_visible());
+                    EXPECT_TRUE(links->get_active());
+                    EXPECT_FALSE(marks->get_active());
+                    EXPECT_DOUBLE_EQ(offset->get_value(), 6);
+                } else {
+                    for (bool keep : {false, true}) {
+                        links->set_active(keep);
+                        EXPECT_EQ(modified(), !keep);
+                    }
+                    for (auto id : {"PDF-2.0", "PDF-1.7"}) {
+                        version->set_active_id(id);
+                        ASSERT_EQ(version->get_active_id(), id);
+                        EXPECT_EQ(modified(), id != factory.version);
+                    }
+                    resolution->set_active_id("150");
+                    EXPECT_TRUE(modified());
+                    // The same number is still the preset's when it is entered as another one.
+                    resolution->set_active_id("other");
+                    EXPECT_FALSE(modified());
+                    auto dpi = dynamic_cast<Gtk::SpinButton *>(named("PdfResolution"));
+                    ASSERT_TRUE(dpi);
+                    for (int value : {301, 300}) {
+                        dpi->set_value(value);
+                        EXPECT_EQ(modified(), value == 301);
+                    }
+                    marks->set_active(true);
+                    auto offset = dynamic_cast<Gtk::SpinButton *>(named("PdfTrimMarkOffset"));
+                    ASSERT_TRUE(offset);
+                    offset->set_value(9);
+                    EXPECT_TRUE(modified());
+                    // The size stays, but it does nothing without marks.
+                    marks->set_active(false);
+                    EXPECT_FALSE(modified());
+                    links->set_active(false);
+                    EXPECT_TRUE(modified());
+                    EXPECT_EQ(preset->get_model()->children().size(), 2u);
+                }
+                // Nothing is stored before the window closes.
+                expect_settings(PdfExportSettings::load(*out), round == 3 ? factory : custom);
+                seen = true;
+                g_signal_emit_by_name(finish->gobj(), "clicked");
+                return;
+            }
+            FAIL() << "PDF options did not open";
+        };
+        auto callback = Glib::signal_timeout().connect([&] { visit(); return false; }, 250);
+        EXPECT_EQ(UI::Dialog::export_pdf_dialog(*out, true), save);
+        callback.disconnect();
+        EXPECT_TRUE(seen);
+        expect_settings(PdfExportSettings::load(*out), round == 1 ? custom : factory);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17)
+{
+    for (bool pdf17 : {true, false}) {
+        SCOPED_TRACE(pdf17);
+        auto out = output(pdf17);
+        ASSERT_TRUE(out);
+        auto const custom = changed_settings();
+        custom.apply(*out);
+        PdfExportSettings factory;
+        if (!pdf17) factory.version = "PDF-2.0";
+        auto const preset = PdfExportSettings::defaults(*out);
+        expect_settings(preset, factory);
+        EXPECT_TRUE(PdfExportSettings::load(*out).is_modified(preset));
+        expect_settings(PdfExportSettings::load(*out), custom);
+        preset.apply(*out);
+        expect_settings(PdfExportSettings::load(*out), factory);
+        EXPECT_FALSE(PdfExportSettings::load(*out).is_modified(preset));
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
+{
+    PdfExportSettings const preset;
+    auto const custom = changed_settings();
+    auto modified = [&](auto option) {
+        auto settings = preset;
+        settings.*option = custom.*option;
+        bool const result = settings.is_modified(preset);
+        settings.*option = preset.*option;
+        EXPECT_FALSE(settings.is_modified(preset));
+        return result;
+    };
+    EXPECT_TRUE(modified(&PdfExportSettings::version));
+    EXPECT_TRUE(modified(&PdfExportSettings::text));
+    EXPECT_TRUE(modified(&PdfExportSettings::strokes));
+    EXPECT_TRUE(modified(&PdfExportSettings::rasterize));
+    EXPECT_TRUE(modified(&PdfExportSettings::resolution));
+    EXPECT_TRUE(modified(&PdfExportSettings::page_bleed));
+    EXPECT_TRUE(modified(&PdfExportSettings::trim_marks));
+    EXPECT_TRUE(modified(&PdfExportSettings::registration_marks));
+    EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
+}
+
+TEST_F(PdfExportSettingsTest, PresetCountsMarkSizesOnlyWithTheirMarks)
+{
+    for (bool trim : {false, true}) {
+        for (bool registration : {false, true}) {
+            PdfExportSettings preset;
+            preset.trim_marks = trim;
+            preset.registration_marks = registration;
+            auto settings = preset;
+            settings.trim_mark_offset = 12.5;
+            EXPECT_EQ(settings.is_modified(preset), trim || registration);
+            settings = preset;
+            settings.trim_mark_weight = 0.4;
+            EXPECT_EQ(settings.is_modified(preset), trim);
+            // What stepping up and down again can leave behind.
+            settings = preset;
+            settings.trim_mark_offset += 1e-9;
+            settings.trim_mark_weight -= 1e-9;
+            EXPECT_FALSE(settings.is_modified(preset));
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
+                      "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "blurToBitmap", "resolution"}) {
+        prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
+    }
+    Extension::Internal::PdfOutput::init();
+    auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(out);
+    expect_settings(PdfExportSettings::load(*out), PdfExportSettings::defaults(*out));
 }
 
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)

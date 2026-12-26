@@ -22,8 +22,12 @@ struct PdfExportSettings
     bool registration_marks = false;
     bool hyperlinks = true;
 
+    /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
+    static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;
+    /// Whether these give another PDF than the preset. Sizes don't count while their marks are off.
+    bool is_modified(PdfExportSettings const &preset) const;
     bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
 };
 
