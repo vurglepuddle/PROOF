@@ -77,6 +77,7 @@ target_sources(inkscape_base PRIVATE
   snapped-line.cpp
   snapped-point.cpp
   snapper.cpp
+  flat-ink-tint.cpp
   spot-ink.cpp
   style-internal.cpp
   style-text.cpp
@@ -177,6 +178,7 @@ target_sources(inkscape_base PRIVATE
   snapped-line.h
   snapped-point.h
   snapper.h
+  flat-ink-tint.h
   spot-ink.h
   streq.h
   strneq.h
