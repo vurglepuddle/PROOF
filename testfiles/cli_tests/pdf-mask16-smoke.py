@@ -20,6 +20,9 @@ from pypdf.generic import (ArrayObject as A, BooleanObject as B, ContentStream, 
 W, H = 128, 24
 LEVELS = (0, 1, 128, 129, 255, 256, 257, 0x1234, 0x7fff, 0x8000, 0x8080, 0x8081, 0xabcd, 0xfeff, 65534, 65535)
 ROWS = ('gray', 'gray-flate', 'process', 'black-flate')
+ICC = ('process-icc-8bit', 'black-icc-8bit-flate', 'process-icc-flate', 'black-icc')
+ICC_KEEP = ('process-icc-range', 'process-icc-broken', 'process-icc-8bit-broken', 'process-icc-8-mask',
+            'process-icc-8-colour', 'process-icc-inverted', 'process-icc-matte', 'process-icc-mask-smooth')
 MIXED = ('gray-8-mask', 'gray-flate-8-mask', 'process-8-mask', 'black-flate-8-mask')
 COVERAGE = ('gray-8-colour', 'gray-flate-8-colour', 'process-8-colour', 'black-flate-8-colour')
 KEEP = ('gray-8-mask', 'gray-8-colour', 'gray-matte', 'gray-inverted', 'gray-nested', 'gray-size',
@@ -35,13 +38,17 @@ def planes(name, editable=False):
     # adjacent values that differ only in the discarded low byte.
     indices = [(x // 8 + 3 * (y // 8)) % 16 for y in range(H) for x in range(W)]
     # Distinct masks catch a correct coverage plane applied to the wrong picture.
-    mixed = COVERAGE if name.endswith('-8-colour') else MIXED
+    mixed = ICC if name in ICC else COVERAGE if name.endswith('-8-colour') else MIXED
     shift = 3 * mixed.index(name) if name in mixed else 0
     alpha = [LEVELS[(i + shift) % 16] for i in indices]
     gray = name.startswith('gray')
     black = name.startswith('black')
     n = 1 if gray else 4
     ink = [0 if black and c < 3 else LEVELS[(i + 5 * c + 7) % 16] for i in indices for c in range(n)]
+    if name in ICC and not black:
+        # Full red under zero coverage and green under partial coverage.
+        ink[:8] = [0, 65535, 65535, 0, 65535, 0, 65535, 0]
+        alpha[:2] = [0, 0x8001]
 
     def plane(samples):
         if editable:
@@ -56,6 +63,19 @@ def generate(path, rows):
     writer.pdf_header = '%PDF-1.7'
     page = writer.add_blank_page(W, H * len(rows))
     images = D()
+    profiles = {}
+
+    def icc_space(name):
+        kind = 'broken' if name.endswith('-broken') else 'range' if name.endswith('-range') else 'valid'
+        if kind not in profiles:
+            press = Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc'
+            profile = DecodedStreamObject()
+            profile.update({N('/N'): I(4), N('/Alternate'): N('/DeviceCMYK')})
+            profile.set_data(b'not an ICC profile' if kind == 'broken' else press.read_bytes())
+            if kind == 'range':
+                profile[N('/Range')] = A([I(0), I(1)] * 3 + [I(0), I(2)])
+            profiles[kind] = A([N('/ICCBased'), writer._add_object(profile)])
+        return profiles[kind]
 
     def stream(data, channels, depth=16, width=W):
         obj = DecodedStreamObject()
@@ -76,16 +96,19 @@ def generate(path, rows):
             alpha = alpha[:-1]
         if name == 'process-mask-extra':
             alpha += b'x'
-        obj = stream(colour, n, 8 if name.endswith('-8-colour') else 16)
-        mask = stream(alpha, 1, 8 if name.endswith('-8-mask') else 16)
+        depth = 8 if '-8bit' in name else 16
+        obj = stream(colour, n, 8 if name.endswith('-8-colour') else depth)
+        mask = stream(alpha, 1, 8 if name.endswith('-8-mask') else depth)
+        if '-icc' in name:
+            obj[N('/ColorSpace')] = icc_space(name)
         if '-flate' in name:
             obj[N('/Decode')] = A([I(0), I(1)] * n)
             mask[N('/Decode')] = A([I(0), I(1)])
             mask = mask.flate_encode()
-        elif variant == 'gray-matte':
-            mask[N('/Matte')] = A([I(0)])
-        elif name == 'gray-inverted':
-            obj[N('/Decode')] = A([I(1), I(0)])
+        elif variant.endswith('-matte'):
+            mask[N('/Matte')] = A([I(0)] * n)
+        elif name.endswith('-inverted'):
+            obj[N('/Decode')] = A([I(1), I(0)] * n)
         elif name == 'gray-nested':
             mask[N('/SMask')] = writer._add_object(stream(alpha, 1))
         elif name == 'gray-size':
@@ -105,14 +128,14 @@ def generate(path, rows):
     writer.write(path)
 
 
-def check_svg(path):
+def check_svg(path, rows=ROWS):
     tree = ET.parse(path)
     nodes = tree.findall('.//{http://www.w3.org/2000/svg}image')
-    assert len(nodes) == len(ROWS) and not tree.findall('.//{http://www.w3.org/2000/svg}mask')
+    masks = tree.findall('.//{http://www.w3.org/2000/svg}mask')
+    assert len(nodes) == len(rows) and not masks, (len(nodes), 'pictures', len(masks), 'separate masks')
     groups = {1: set(), 4: set()}
-    for name, node in zip(ROWS, nodes):
+    for name, node in zip(rows, nodes):
         n, colour, alpha = planes(name)
-        groups[n].add(node.attrib['id'])
         assert 'mask' not in node.attrib and node.attrib[PROOF + 'samples-for']
         href = node.get('href') or node.attrib['{http://www.w3.org/1999/xlink}href']
         with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
@@ -125,27 +148,36 @@ def check_svg(path):
         tags = {tag: value for tag, _, _, value in
                 (struct.unpack_from('<HHII', data, offset + 2 + 12 * j) for j in range(count))}
         assert (tags[256], tags[257], tags[262], tags[277], tags[338]) == (W, H, 1 if n == 1 else 5, n + 1, 2)
-        assert tags[258] == 16 | (16 << 16) if n == 1 else struct.unpack_from('<5H', data, tags[258]) == (16,) * 5
         raw = zlib.decompress(data[tags[273]:tags[273] + tags[279]])
+        if '-8bit' in name:
+            assert n == 4 and struct.unpack_from('<5H', data, tags[258]) == (8,) * 5
+            assert raw[4::5] == alpha[::2] and bytes(v for k, v in enumerate(raw) if k % 5 != 4) == colour[::2], name
+            continue
+        groups[n].add(node.attrib['id'])
+        assert tags[258] == 16 | (16 << 16) if n == 1 else struct.unpack_from('<5H', data, tags[258]) == (16,) * 5
         words = struct.unpack(f'<{W * H * (n + 1)}H', raw)
         assert words[n::n + 1] == struct.unpack(f'>{W * H}H', alpha), name
         assert tuple(v for k, v in enumerate(words) if k % (n + 1) != n) == struct.unpack(f'>{W * H * n}H', colour), name
     return groups
 
 
-def check_pdf(path, editable=False):
+def check_pdf(path, editable=False, rows=ROWS):
     images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page = reader.pages[0]
     found = list(images(reader, page['/Contents'], page['/Resources']))
-    assert len(found) == len(ROWS)
-    for name, obj in zip(ROWS, found):
-        n, colour, alpha = planes(name, editable)
+    assert len(found) == len(rows)
+    for name, obj in zip(rows, found):
+        n, colour, alpha = planes(name, editable and '-8bit' not in name)
+        if '-8bit' in name:
+            colour, alpha = colour[::2], alpha[::2]
         assert obj['/ColorSpace'] == ('/DeviceGray' if n == 1 else '/DeviceCMYK'), name
         mask = obj['/SMask']
         assert mask['/ColorSpace'] == '/DeviceGray'
-        for image, data in ((obj, colour), (mask, alpha)):
-            assert (image['/Width'], image['/Height'], image['/BitsPerComponent']) == (W, H, 8 if editable else 16)
+        for image, data, components in ((obj, colour, n), (mask, alpha, 1)):
+            bits = 8 if editable or '-8bit' in name else 16
+            assert (image['/Width'], image['/Height'], image['/BitsPerComponent']) == (W, H, bits)
+            assert image.get('/Decode', [0, 1] * components) == [0, 1] * components
             assert image.get_data() == data, (name, path)
 
 
@@ -258,7 +290,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage'))
+    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -283,38 +315,46 @@ def main():
     for group in ('mixed', 'coverage'):
         if args.only in (None, group):
             check_mixed(out, args.dll_dir.resolve(), export, group == 'coverage')
-    if args.only not in (None, 'matched'):
+    if args.only not in (None, 'matched', 'icc'):
         return
-    generate(out / 'source.pdf', ROWS)
+    icc = args.only == 'icc'
+    rows, keep = (ICC, ICC_KEEP) if icc else (ROWS, KEEP)
+    generate(out / 'source.pdf', rows)
     export('source.pdf', 'working.svg')
-    groups = check_svg(out / 'working.svg')
+    groups = check_svg(out / 'working.svg', rows)
     export('working.svg', 'print.pdf')
-    check_pdf(out / 'print.pdf')
+    check_pdf(out / 'print.pdf', rows=rows)
     log = export('working.svg', 'native.ai', NATIVE)
-    check_pdf(out / 'native.ai')
+    check_pdf(out / 'native.ai', rows=rows)
     for n, text in ((1, '16-bit to 8-bit grey'), (4, '16 to 8 bits per CMYK channel')):
         hits = re.findall(r'Warning \[([^\]]*)\]: Editable Illustrator pictures were reduced from ' + text, log)
-        assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(groups[n]), log[-1000:]
-    print('PASS exact 16-bit gray, CMYK, K-only and straight mask bytes in SVG and both PDF pages', flush=True)
+        if groups[n]:
+            assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(groups[n]), log[-1000:]
+        else:
+            assert not hits, hits
+    if icc:
+        print('PASS ICCBased CMYK and K-only with exact straight 8/16-bit coverage in SVG and both PDF pages', flush=True)
+    else:
+        print('PASS exact 16-bit gray, CMYK, K-only and straight mask bytes in SVG and both PDF pages', flush=True)
     log = export('native.ai', 'reopened.svg')
     assert 'opens from its PDF page' not in log, log[-1000:]
     export('reopened.svg', 'reopened.pdf')
-    check_pdf(out / 'reopened.pdf', editable=True)
+    check_pdf(out / 'reopened.pdf', editable=True, rows=rows)
     export('working.svg', 'old.ai', '--export-extension=org.inkscape.output.ai.legacy7',
            refusal='picture transparency (Illustrator 7)')
     print('PASS grouped warnings, native rounded colour and coverage, Illustrator 7 refusal', flush=True)
-    generate(out / 'limits.pdf', KEEP)
+    generate(out / 'limits.pdf', keep)
     export('limits.pdf', 'separate.svg')
     tree = ET.parse(out / 'separate.svg')
     ns = '{http://www.w3.org/2000/svg}'
     nodes = [node for node in tree.iter(ns + 'image') if node.get('mask', '').startswith('url(#')]
-    assert len(nodes) == len(KEEP)
-    for name, node in zip(KEEP, nodes):
+    assert len(nodes) == len(keep), (len(nodes), 'separate masks', len(keep), 'expected')
+    for name, node in zip(keep, nodes):
         ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
         cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
         assert (PROOF + 'samples' in cover.attrib) == (name in COVERAGE), name
     export('separate.svg', 'limits.ai', NATIVE, refusal='pictures in opacity masks')
-    print('PASS', len(KEEP), 'unsupported or malformed pairs stay separate and refuse native output')
+    print('PASS', len(keep), 'unsupported or malformed pairs stay separate and refuse native output')
 
 
 if __name__ == '__main__':

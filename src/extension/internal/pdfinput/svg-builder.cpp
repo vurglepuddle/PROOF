@@ -3462,6 +3462,33 @@ static bool straight_spot16_picture(GfxImageColorMap *map, Dict *dict)
     return calculator.isStream() && straight_ink_calculator(calculator.getStream());
 }
 
+static bool unit_intervals(Object const &values, int channels)
+{
+    if (!values.isArray() || values.arrayGetLength() != 2 * channels) return false;
+    for (int i = 0; i < 2 * channels; ++i) {
+        auto value = values.arrayGet(i);
+        if (!value.isNum() || value.getNum() != i % 2) return false;
+    }
+    return true;
+}
+
+// Poppler opened a real CMYK profile. Keep its samples as the same four
+// process amounts as an opaque ICCBased picture, with no remapping or
+// clipping of the profile's input range before applying straight alpha.
+static bool direct_cmyk_profile(Dict *dict)
+{
+    auto space = dict->lookup("ColorSpace");
+    if (!space.isArray() || space.arrayGetLength() != 2 || !space.arrayGet(0).isName("ICCBased")) return false;
+    auto profile = space.arrayGet(1);
+    if (!profile.isStream()) return false;
+    auto *info = profile.getStream()->getDict();
+    if (!info) return false;
+    auto count = info->lookup("N");
+    return count.isInt() && count.getInt() == 4 &&
+           (!info->hasKey("Alternate") || info->lookup("Alternate").isName("DeviceCMYK")) &&
+           (!info->hasKey("Range") || unit_intervals(info->lookup("Range"), 4));
+}
+
 // A PDF image's own /SMask shares its unit square. With identical pixel grids,
 // no interpolation and no matte, its grey bytes are ordinary straight alpha.
 // Leave independent mask artwork and unsupported encodings as SVG masks.
@@ -3487,7 +3514,9 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
         return true;
     };
     if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
-    bool const cmyk = map->getColorSpace()->getMode() == csDeviceCMYK;
+    bool const profiled = picture_profile(map->getColorSpace(), 4);
+    if (profiled && depth != mask_depth) return {};
+    bool const cmyk = profiled || map->getColorSpace()->getMode() == csDeviceCMYK;
     bool const wide_spot = wide && map->getColorSpace()->getMode() == csSeparation;
     if (wide_spot) {
         if (depth != mask_depth || map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 ||
@@ -3508,8 +3537,8 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
             // Only plain XObjects with explicit colour spaces. Leave predictors,
             // JPEG colour transforms and ambiguous aliases to the ordinary path.
             bool const gray = stream == mask || !cmyk;
-            if (wide && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
-                         dict->hasKey("W") || dict->hasKey("H"))) return {};
+            if ((wide || profiled) && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+                                       dict->hasKey("W") || dict->hasKey("H"))) return {};
             if (!dict->lookup("Subtype").isName("Image") ||
                 dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
                 dict->hasKey("CS") || dict->hasKey("I") || dict->hasKey("BPC") ||
@@ -3519,9 +3548,12 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
             auto decode = dict->lookup("Decode");
             if (dict->hasKey("Decode")) {
                 if (!decode.isArray() || decode.arrayGetLength() != (gray ? 2 : 8)) return {};
+                if (profiled && !unit_intervals(decode, gray ? 1 : 4)) return {};
                 if (wide_spot && (!decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
             }
-            if (wide_spot && stream == picture) {
+            if (profiled && stream == picture) {
+                if (!direct_cmyk_profile(dict)) return {};
+            } else if (wide_spot && stream == picture) {
                 if (!straight_spot16_picture(map, dict)) return {};
             } else if (!dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK")) return {};
         }

@@ -239,6 +239,14 @@ The editable native record is eight bits per channel and gets a depth
 warning. `pdf-mask16-smoke.py` checks each plane, native reopen and the
 fallback for unsupported pairs.
 
+A CMYK ICCBased image with matching 8-bit or 16-bit coverage follows
+the same rule. It needs a valid four-channel CMYK profile with unit
+input ranges and either a DeviceCMYK alternate or no explicit alternate.
+Colour and coverage must both use identity decoding. The press policy
+for opaque pictures applies. `pdf-mask16-smoke.py --only icc` checks
+the working picture, the printed values, editable Illustrator rounding
+and the refusal for an Illustrator 7 copy with transparency.
+
 For a 16-bit spot with a matched soft mask, only a straight CMYK tint
 from zero is eligible. See [Spot inks](PROOF-spot-inks.md) for the two
 accepted functions and the checks on the five printed plates.
