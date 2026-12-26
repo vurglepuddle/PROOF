@@ -304,6 +304,14 @@ PROOF also uses Multiply for the second pass so a viewer that ignores
 overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
+A shape with this fill alone can have partial object opacity. It must
+have opaque stops, full fill opacity and no stroke or clip. The PDF
+applies the object's opacity once to the completed pair of shadings.
+This lets the underlying artwork show through both the process and
+spot plates. `ink-gradients-smoke.py --only '^rgb-document-opacity-'`
+checks a linear gradient, a radial gradient in a stretched ellipse
+and the warnings for unsupported combinations.
+
 Extend the end colours and use ordinary paths or shapes in plain groups
 or layers. The fill can have a solid, opaque RGB outline painted after
 it. An assigned document RGB profile stays attached to that outline.

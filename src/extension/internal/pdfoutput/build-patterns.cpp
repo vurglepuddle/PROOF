@@ -403,12 +403,13 @@ static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUni
 }
 
 /**
- * An opaque Classic fill with one spot beside RGB. Illustrator paints the
+ * A Classic fill with opaque stops and one spot beside RGB. Illustrator paints the
  * Separation first, then a DeviceRGB shading over it with overprint enabled.
  * In the shape's isolated Form the first pass knocks out the backdrop. The
  * second can therefore also use Multiply to show the same two ramps in
  * readers that ignore overprint, without multiplying against artwork below.
- * Keep other shapes on the ordinary gradient path, including its warnings.
+ * The object's own opacity applies once to that Form. Allow it on a
+ * fill alone. Keep other shapes on the ordinary gradient path with its warnings.
  */
 bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPath::Part> const &clips)
 {
@@ -416,18 +417,20 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     auto const *gradient = cast<SPGradient>(style.getFillPaintServer());
     auto const *linear = cast<SPLinearGradient>(gradient);
     auto const *radial = cast<SPRadialGradient>(gradient);
+    bool const outline = !style.stroke.isNone();
+    double const opacity = style.opacity.as_double();
     if ((!linear && !radial) || !gradient->isValid() || gradient->isSolid() ||
         gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
         !style.fill.isPaintserver() || style.fill_opacity.as_double() != 1 ||
-        style.opacity.as_double() != 1 || style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+        !(opacity > 0 && opacity <= 1) || (opacity != 1 && (outline || !clips.empty())) ||
+        style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
         shape.cloned || shape.hasMarkers() || shape.getMaskObject() || shape.isFiltered() ||
         shape.getAttribute("proof:overprint") || shape.getAttribute("proof:overprint-fill") ||
         shape.getAttribute("proof:overprint-stroke") || _doc._path_inks.contains(&shape) ||
         !shape.curve() || shape.curve()->empty()) {
         return false;
     }
-    bool const outline = !style.stroke.isNone();
     if (outline) {
         if (!style.stroke.isColor() || style.stroke.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
             (style.stroke.href && style.stroke.href->getURI())) return false;

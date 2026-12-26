@@ -130,6 +130,17 @@ CASES = {
 }
 
 
+# Exercise the shape's opacity separately from alpha on individual paints
+# or stops. These additional controls run only when requested with --only.
+OPACITY_CASES = {
+    'rgb-document-opacity-linear': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True, opacity=.5)),
+    'rgb-document-opacity-radial': ([(0, '#996633'), (1, (LEAF, .65))],
+                                    dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                         aspect=.25, backdrop=.25, opacity=.5)),
+    'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
+}
+
+
 def position(i):
     return X0 + LENGTH * (i + 0.5) / SAMPLES
 
@@ -166,6 +177,7 @@ def svg(stops, options):
             swatches += (f'<linearGradient id="s{i}" inkscape:swatch="solid" proof:ink={quoteattr(ink)} proof:ink-alternate="{INKS[ink]}" '
                          f'proof:ink-tint="{tint}"><stop offset="0" style="stop-color:{shown(ink, tint)}"/></linearGradient>')
             squares += f'<rect x="{X0 + i * LENGTH / SAMPLES}" y="100" width="{LENGTH / SAMPLES}" height="20" fill="url(#s{i})"/>'
+    alpha = f' opacity="{options["opacity"]}"' if 'opacity' in options else ''
     if options.get('stroke'):
         art = f'<path d="M {X0} 60 h {LENGTH}" fill="none" stroke="url(#g)" stroke-width="40"/>'
     elif outline := options.get('outline'):
@@ -181,14 +193,17 @@ def svg(stops, options):
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     else:
-        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"/>'
+        art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}/>'
     if options.get('paired'):
         # A process-only reference from exactly the same RGB colour to white.
         # Keep it on the same page so the RIP uses identical colour management.
         rgb = ''.join(stop(s[0], s[1] if isinstance(s[1], str) else '#ffffff', *s[2:]) for s in stops)
         gradient += f'<{kind} id="rgb" gradientUnits="userSpaceOnUse" {placement(110)}>{rgb}</{kind}>'
-        art = (f'<rect width="240" height="90" fill="#804020" opacity="{options.get("backdrop", 1)}"/>' + art +
-               f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"/>')
+        # At partial coverage the backdrop contributes to the process plates.
+        # Extend the same background under the process-only control.
+        height = 120 if alpha else 90
+        art = (f'<rect width="240" height="{height}" fill="#804020" opacity="{options.get("backdrop", 1)}"/>' + art +
+               f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"{alpha}/>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="240pt" height="140pt" viewBox="0 0 240 140" '
             f'proof:color-mode="{options.get("mode", "CMYK")}"><defs>{gradient}{swatches}</defs>{art}{squares}</svg>')
@@ -242,6 +257,23 @@ def boundaries():
                 f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/></g>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             'xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
+
+
+def opacity_limits():
+    cases = {
+        'object-stroke': ('opacity=".5" stroke="#3366cc"', 1, 1),
+        'fill-only': ('fill-opacity=".5"', 1, 1),
+        'object-fill': ('opacity=".5" fill-opacity=".5"', 1, 1),
+        'object-fade': ('opacity=".5"', 1, .4),
+        'uniform-stops': ('', .5, .5),
+    }
+    defs = art = ''
+    for i, (name, (attrs, first, last)) in enumerate(cases.items()):
+        ink = stop(0, (RED, 1), opacity=first).replace(RED, 'Edge ' + name)
+        defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc", opacity=last)}</linearGradient>'
+        art += f'<rect x="{i * 20 + 2}" y="2" width="14" height="14" fill="url(#g{i})" {attrs}/>'
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
@@ -304,14 +336,15 @@ def main():
     units = args.data_dir / 'inkscape' / 'ui' / 'units.xml'
     if not units.is_file():
         parser.error(f'--data-dir must be the installed share directory. Missing {units}')
-    selected = [name for name in CASES if not args.only or re.search(args.only, name)]
+    controls = {**CASES, **OPACITY_CASES} if args.only else CASES
+    selected = [name for name in controls if not args.only or re.search(args.only, name)]
     if not selected:
         parser.error('no matching controls')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
 
     def check(name):
-        stops, options = CASES[name]
+        stops, options = controls[name]
         home = out / name
         home.mkdir()
         env = dict(os.environ, LANG='C', LC_ALL='C', INKSCAPE_PROFILE_DIR=str(home / 'profile'),
@@ -365,7 +398,10 @@ def main():
             return
 
         if options.get('boundaries'):
-            source, cases = radial_limits() if options.get('radial') else boundaries()
+            if options.get('opacity_limits'):
+                source, cases = opacity_limits()
+            else:
+                source, cases = radial_limits() if options.get('radial') else boundaries()
             original = home / 'boundaries.svg'
             original.write_text(source, encoding='utf-8')
             pdf = home / 'boundaries.pdf'
@@ -472,6 +508,7 @@ def main():
                         continue
                     here = ramp(stops, t)
                     want = 255 * (here.get('All', 0) if 'All' in inks else here.get(plate, 0))
+                    want *= options.get('opacity', 1)
                     worst = max(worst, (abs(amount - want), (i, dy, amount, round(want))), key=lambda w: w[0])
                 expect(worst[0] <= near, label, 'plate', plate, 'off by', round(worst[0], 1), worst[1])
 
@@ -579,7 +616,7 @@ def main():
             if want:
                 plates(ai, 'native-page')
                 plates(last, 'last')
-                if radial_pair or options.get('outline'):
+                if radial_pair or options.get('outline') or 'opacity' in options:
                     # Compare each reader with itself. Ghostscript and the editor
                     # can use different profiles for the same CMYK ink alternate.
                     proof = looks(pdf, 'proof-first', ghostscript=True)
