@@ -220,6 +220,12 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
             // setting a single process pattern and reporting its loss of plates.
             if (_form && !_soft_mask && _save_depth == 1 && !context_style && clips.empty()) {
                 if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape)) {
+                    if (!shape->style->stroke.isNone()) {
+                        // With no frame set_paint_style skips the already painted
+                        // gradient and sets the ordinary solid outline only.
+                        set_paint_style(style_map, shape->style, nullptr);
+                        paint_shape(shape, nullptr, true);
+                    }
                     restore_state();
                     return;
                 }
@@ -390,7 +396,7 @@ void DrawContext::paint_group(CapyPDF_TransparencyGroupId child_id, SPStyle cons
  *
  * @param shape - The shape we want to paint
  */
-void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style)
+void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style, bool fill_done)
 {
     auto const style = shape->style;
     auto const found = _doc._path_inks.find(shape);
@@ -447,6 +453,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
 
     // Fill and stroke are always separate operations, PDF's own fill and stroke in one being atomic.
     for (auto layer : get_paint_layers(style, context_style, shape->hasMarkers())) {
+        if (fill_done && layer == PAINT_FILL) continue;
         if (layer == PAINT_MARKERS) {
             if (active) _ctx.cmd_gs(_doc.overprint_state(false, 1));
             // Markers can still be visible if no_stroke is true

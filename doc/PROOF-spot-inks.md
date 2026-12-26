@@ -278,8 +278,10 @@ PROOF also uses Multiply for the second pass so a viewer that ignores
 overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
-This case needs a fill on its own, with the end colours extended. Use
-ordinary paths or shapes in plain groups or layers. Strokes, markers,
+Extend the end colours and use ordinary paths or shapes in plain groups
+or layers. The fill can have a solid, opaque RGB outline painted after
+it. An assigned document RGB profile stays attached to that outline.
+Other strokes, dashed or even strokes, hairlines, markers,
 clones, masks, clipped shapes, fades, explicit overprint, a focal circle,
 reflecting and repeating gradients, and blends of several spot inks
 remain outside this RGB case. Opening the PDF gives separate paints for
@@ -328,6 +330,9 @@ circles and ellipses with both centred and offset foci. Three scanlines
 compare the spot plate with the calculated tints and the process plates
 with a separate RGB gradient. Another page checks the warning and the
 process plates for unsupported geometry.
+The two `-outline` cases check both sides of the stroke, including on
+the final print of a reopened native document. The script uses Pillow,
+pypdf and Ghostscript.
 
 Checks (`testfiles/cli_tests/pdf-spot-plates-smoke.py`): plates and Registration,
 alternates and functions in both modes, every tint used, type on its plate and a

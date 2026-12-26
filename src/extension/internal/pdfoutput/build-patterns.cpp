@@ -30,6 +30,7 @@
 #include "colors/spaces/base.h"
 #include "colors/spaces/cms.h"
 #include "display/drawing.h"
+#include "object/even-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-perceptual.h"
 #include "object/gradient-rendering.h"
@@ -418,13 +419,33 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     if ((!linear && !radial) || !gradient->isValid() || gradient->isSolid() ||
         gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
-        !style.fill.isPaintserver() || !style.stroke.isNone() || style.fill_opacity.as_double() != 1 ||
+        !style.fill.isPaintserver() || style.fill_opacity.as_double() != 1 ||
         style.opacity.as_double() != 1 || style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
         shape.cloned || shape.hasMarkers() || shape.getMaskObject() || shape.isFiltered() ||
         shape.getAttribute("proof:overprint") || shape.getAttribute("proof:overprint-fill") ||
         shape.getAttribute("proof:overprint-stroke") || _doc._path_inks.contains(&shape) ||
         !shape.curve() || shape.curve()->empty()) {
         return false;
+    }
+    bool const outline = !style.stroke.isNone();
+    if (outline) {
+        if (!style.stroke.isColor() || style.stroke.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
+            (style.stroke.href && style.stroke.href->getURI())) return false;
+        auto const order = style.paint_order.get_layers();
+        // A native RGB file can reopen with its own assigned profile. The
+        // ordinary stroke path will then emit ICCBased with the same values.
+        // Do not treat a foreign or unresolved profile as that assignment.
+        auto const &colour = style.stroke.getColor();
+        auto const space = colour.getSpace();
+        if (order[0] != SP_CSS_PAINT_ORDER_FILL || order[1] != SP_CSS_PAINT_ORDER_STROKE ||
+            (space->getType() != Colors::Space::Type::RGB &&
+             space != Colors::DocumentColors::assignedSpace(shape.document)) ||
+            colour.getOpacity() != 1 || style.stroke_opacity.as_double() != 1 ||
+            style.stroke_width.computed < 1e-9 || !std::isfinite(style.stroke_width.computed) ||
+            !style.stroke_dasharray.get_computed().empty() ||
+            style.stroke_extensions.hairline || style.vector_effect.stroke || uses_even_stroke(&style)) {
+            return false;
+        }
     }
     // Exclude mask, marker and pattern definitions as well as composited groups.
     auto parent = shape.parent;
@@ -512,6 +533,9 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     auto const check = [](auto ec) {
         if (ec) throw capypdf::PdfException(capy_error_message(ec));
     };
+    // A following outline needs its entire width, the object's transform
+    // and normal blend mode. Keep the clip and both paint states local.
+    if (outline) save_state();
     check(capy_dc_cmd_BMC(_ctx, "MultiChannelPaint"));
     ++_open_ocgs; // Close the marked content on export errors too.
     set_clip_path(*shape.curve(), style.fill_rule.computed == SP_WIND_RULE_EVENODD);
@@ -521,6 +545,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
     _ctx.cmd_gs(state);
     check(capy_dc_cmd_sh(_ctx, second));
     end_ocg();
+    if (outline) restore_state();
     return true;
 }
 

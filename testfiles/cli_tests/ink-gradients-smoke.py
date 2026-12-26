@@ -11,6 +11,7 @@ import argparse
 import os
 import re
 import subprocess
+from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 from math import hypot, log, sqrt
 from pathlib import Path
@@ -19,6 +20,8 @@ from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
 from PIL import Image
+from pypdf import PdfReader
+from pypdf.generic import ContentStream
 
 PROCESS = ('Cyan', 'Magenta', 'Yellow', 'Black')
 NATIVE = '--export-extension=org.inkscape.output.ai.native'
@@ -104,6 +107,11 @@ CASES = {
     'rgb-document': ([(0, (VIOLET, 1), 0.35), (1, (VIOLET, 0.1))], dict(mode='RGB')),
     'rgb-document-mixed': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True)),
     'rgb-document-mixed-reverse': ([(0, '#996633'), (1, (LEAF, .65))], dict(mode='RGB', paired=True, backdrop=.25)),
+    'rgb-document-mixed-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                   dict(mode='RGB', paired=True, outline='#46bfe4')),
+    'rgb-document-radial-outline': ([(0, '#996633'), (1, (LEAF, .65))],
+                                    dict(mode='RGB', paired=True, radial=True, focus=(65, -40), aspect=.25,
+                                         backdrop=.25, outline='#f5b756')),
     'rgb-document-mixed-fading': ([(0, (RED, 1)), (1, '#3366cc', None, .4)], dict(mode='RGB', converted=True)),
     'rgb-document-radial': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True, radial=True)),
     'rgb-document-radial-ellipse': ([(0, '#996633'), (1, (LEAF, .65))],
@@ -141,7 +149,12 @@ def svg(stops, options):
         return place
 
     spread = f' spreadMethod="{options["spread"]}"' if 'spread' in options else ''
-    gradient = f'<{kind} id="g" gradientUnits="userSpaceOnUse" {placement(60)}{spread}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
+    # In the linear outline control make the path's local coordinates equal
+    # to the reopened PDF's page coordinates. This exercises the importer's
+    # same-path fill/stroke merge without moving the sampled ramp.
+    page_path = options.get('outline') and not options.get('radial')
+    adjust = ' gradientTransform="scale(1.3333333333333333)"' if page_path else ''
+    gradient = f'<{kind} id="g" gradientUnits="userSpaceOnUse" {placement(60)}{adjust}{spread}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
     swatches = squares = ''
     if swatch_control(stops, options):
         # Under the gradient, swatches of the tints it goes through.
@@ -153,6 +166,13 @@ def svg(stops, options):
             squares += f'<rect x="{X0 + i * LENGTH / SAMPLES}" y="100" width="{LENGTH / SAMPLES}" height="20" fill="url(#s{i})"/>'
     if options.get('stroke'):
         art = f'<path d="M {X0} 60 h {LENGTH}" fill="none" stroke="url(#g)" stroke-width="40"/>'
+    elif outline := options.get('outline'):
+        # The ends of the ramp still fall inside the outline. Compare the
+        # stroke to a solid patch below, independent of colour management.
+        box = ('x="16" y="52" width="288" height="56" transform="scale(.75)" stroke-width="10.666666666666666"'
+               if page_path else f'x="{X0 - 8}" y="40" width="{LENGTH + 16}" height="40" stroke-width="8"')
+        art = (f'<rect {box} fill="url(#g)" stroke="{outline}"/>'
+               f'<rect y="100" width="12" height="20" fill="{outline}"/>')
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     else:
@@ -182,13 +202,24 @@ def boundaries():
     """One page of mixed RGB fills that must keep the ordinary fallback and warning."""
     cases = {
         'explicit': ('proof:overprint="fill" proof:overprint-mode="1"', ''),
-        'stroke': ('stroke="#000000"', ''),
+        'stroke-fade': ('stroke="#000000" stroke-opacity=".6"', ''),
+        'stroke-alpha': ('stroke="rgba(0, 0, 0, .6)"', ''),
+        'stroke-profile': ('stroke="#00ffff icc-color(Press, 1, 0, 0, 0)"', ''),
+        'stroke-first': ('stroke="#000000" style="paint-order:stroke fill markers"', ''),
+        'stroke-dash': ('stroke="#000000" stroke-dasharray="2 1"', ''),
+        'stroke-even': ('stroke="#000000" proof:even-stroke="true"', ''),
+        'stroke-over': ('stroke="#000000" proof:overprint="stroke"', ''),
+        'stroke-server': ('stroke="url(#plain)"', ''),
         'clip': ('clip-path="url(#clip)"', ''),
         'fade': ('fill-opacity=".5"', ''),
         'group': ('', 'opacity=".5"'),
         'isolate': ('', 'style="isolation:isolate"'),
     }
-    defs = '<clipPath id="clip"><rect width="10" height="10"/></clipPath>'
+    cmyk = Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc'
+    defs = (f'<color-profile name="Press" xlink:href="data:application/vnd.iccprofile;base64,'
+            f'{b64encode(cmyk.read_bytes()).decode()}"/>')
+    defs += '<clipPath id="clip"><rect width="10" height="10"/></clipPath>'
+    defs += f'<linearGradient id="plain">{stop(0, "#000000")}{stop(1, "#ffffff")}</linearGradient>'
     art = ''
     for i, (name, (attrs, group)) in enumerate(cases.items()):
         ink = stop(0, (RED, 1)).replace(RED, 'Edge ' + name)
@@ -196,7 +227,35 @@ def boundaries():
         art += (f'<g transform="translate({i * 20},0)" {group}>'
                 f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/></g>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
-            f'width="125" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
+            'xmlns:xlink="http://www.w3.org/1999/xlink" '
+            f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
+
+
+def profiled_outline(svg, pdf, outline):
+    """A native RGB document reopens tagged. Check the actual stroke's channels and profile."""
+    profile = ElementTree.parse(svg).find('.//{*}color-profile')
+    if profile is None:
+        return False
+    icc = b64decode(profile.get('{http://www.w3.org/1999/xlink}href').split(',', 1)[1])
+    reader = PdfReader(pdf)
+    expected = bytes.fromhex(outline[1:])
+
+    def forms(obj):
+        for ref in obj.get('/Resources', {}).get('/XObject', {}).values():
+            form = ref.get_object()
+            yield form
+            yield from forms(form)
+
+    for form in forms(reader.pages[0]):
+        space = None
+        for values, op in ContentStream(form, reader).operations:
+            if op == b'CS':
+                space = form['/Resources']['/ColorSpace'][values[0]]
+            if op == b'SCN' and space and space[0] == '/ICCBased':
+                stream = space[1].get_object()
+                return (stream['/N'] == len(values) == 3 and stream.get_data() == icc and
+                        all(abs(channel / 255 - float(value)) <= 1e-6 for channel, value in zip(expected, values)))
+    return False
 
 
 def radial_limits():
@@ -227,6 +286,10 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    # Without the unit table a page measured in points can become enormous.
+    units = args.data_dir / 'inkscape' / 'ui' / 'units.xml'
+    if not units.is_file():
+        parser.error(f'--data-dir must be the installed share directory. Missing {units}')
     selected = [name for name in CASES if not args.only or re.search(args.only, name)]
     if not selected:
         parser.error('no matching controls')
@@ -329,6 +392,19 @@ def main():
                 return 1 - t if spread == 'reflect' and turn % 2 else t
             return t
 
+        def check_outline(im, scale, label):
+            if not options.get('outline'):
+                return
+            # Both halves of the stroke, in and out of the gradient's clip.
+            # Neither Multiply nor the spot plate should remain underneath.
+            def pixel(x, y):
+                p = im.getpixel((round(x * scale), round(y * scale)))
+                return p if isinstance(p, tuple) else (p,)
+            solid = pixel(6, 110)
+            far = max(abs(a - b) for i in range(SAMPLES) for y in (38, 42, 78, 82)
+                      for a, b in zip(solid, pixel(position(i), y)))
+            expect(far <= 2, label, 'outline unlike the solid patch by', far)
+
         def plates(pdf, label, near=2):
             folder = home / (label + '-plates')
             folder.mkdir()
@@ -347,6 +423,7 @@ def main():
                     continue
                 with Image.open(path) as im:
                     im = im.convert('L')
+                    check_outline(im, resolution, label + ' ' + plate)
                     if options.get('text'):
                         darkest = 255 - im.getextrema()[0]
                         expect((darkest > 200) == (plate in spots), label, 'type on the plate', plate, darkest)
@@ -382,6 +459,7 @@ def main():
             with Image.open(png) as im:
                 im = im.convert('RGB')
                 scale = im.width / 240
+                check_outline(im, scale, label)
                 row = [im.getpixel((round(position(i) * scale), round((60 + dy) * scale))) for i, dy in samples]
                 if swatch_control(stops, options):
                     under = [im.getpixel((round(position(i) * scale), round(110 * scale))) for i in range(SAMPLES)]
@@ -459,13 +537,23 @@ def main():
             expect(b'PDF page' not in text, 'the .ai opened as its PDF page')
             if want and name != 'inside':
                 expect(kept(back) == want, 'stops from the .ai', kept(back), 'not', want)
+            if outline := options.get('outline'):
+                # A split path could print the right plates but lose the
+                # editable outline on the native gradient object.
+                styles = [dict(part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
+                          for node in ElementTree.parse(back).iter('{http://www.w3.org/2000/svg}path')]
+                expect(any(s.get('fill', '').startswith('url(') and s.get('stroke') == outline and
+                           float(s.get('stroke-width', 0)) == 8 for s in styles),
+                       'native gradient path lost its outline')
             alike(looks(back, 'reopened'), first, 'the .ai')
             last = home / 'last.pdf'
             run('print-ai', args.inkscape, back, f'--export-filename={last}')
+            if options.get('outline'):
+                expect(profiled_outline(back, last, options['outline']), 'native RGB stroke lost its channels or profile')
             if want:
                 plates(ai, 'native-page')
                 plates(last, 'last')
-                if radial_pair:
+                if radial_pair or options.get('outline'):
                     # Compare each reader with itself. Ghostscript and the editor
                     # can use different profiles for the same CMYK ink alternate.
                     proof = looks(pdf, 'proof-first', ghostscript=True)

@@ -50,7 +50,7 @@ public:
     /// PROOF: an item as a transparency group of its own, through its mask.
     void paint_grouped(SPItem const &item, SPStyle const *context_style = nullptr,
                        Geom::Affine const &tr = Geom::identity());
-    void paint_shape(SPShape const *shape, SPStyle const *context_style);
+    void paint_shape(SPShape const *shape, SPStyle const *context_style, bool fill_done = false);
     void paint_raster(SPImage const *image);
     void paint_item_to_raster(SPItem const *item, Geom::Affine const &tr, double resolution, bool antialias);
     void paint_text_layout(Text::Layout const &layout, SPStyle const *context_style, SPItem const &item);
