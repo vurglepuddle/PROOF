@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
 #include <limits>
+#include <locale>
+#include <map>
+#include <optional>
+#include <string>
 #include <vector>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
@@ -29,6 +33,8 @@
 namespace {
 using namespace Inkscape;
 using UI::Dialog::PdfExportSettings;
+using UI::Dialog::PdfPresets;
+constexpr char const *PRESETS = "/dialogs/export/pdf/presets";
 constexpr char const *MIGRATED = "/dialogs/export/pdf/compatibility_migrated";
 constexpr char const *VERSION = "/extensions/org.inkscape.output.pdf.capypdf.PDFversion";
 
@@ -64,6 +70,24 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.registration_marks, expected.registration_marks);
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
 }
+
+/// Every value in the preferences below a path, as it is stored.
+std::map<std::string, std::string> stored_values(Glib::ustring const &path = "")
+{
+    auto prefs = Preferences::get();
+    std::map<std::string, std::string> values;
+    for (auto const &entry : prefs->getAllEntries(path)) values[entry.getPath().raw()] = entry.getString().raw();
+    for (auto const &dir : prefs->getAllDirs(path)) values.merge(stored_values(dir));
+    return values;
+}
+
+/// Would write 2400 as 2.400 and 12.75 as 12,75.
+struct CommaNumbers : std::numpunct<char>
+{
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
 
 class PdfPrefsImplementation : public Extension::Implementation::Implementation
 {
@@ -464,6 +488,223 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
     ASSERT_TRUE(out);
     expect_settings(PdfExportSettings::load(*out), PdfExportSettings::defaults(*out));
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsKeepEveryOptionAndTheirNames)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto const locale = std::locale::global(std::locale(std::locale::classic(), new CommaNumbers));
+    auto reset = scope_exit([&] { std::locale::global(locale); });
+
+    auto changed = changed_settings();
+    changed.resolution = 2400;
+    changed.trim_mark_offset = 12.75;
+    // The sizes and the resolution do nothing here, but they are part of the preset.
+    auto hidden = changed;
+    hidden.trim_marks = hidden.registration_marks = false;
+    std::vector<std::pair<Glib::ustring, PdfExportSettings>> const saved = {
+        {"Größe A4 / 100% & <\"Beschnitt\">", changed}, {"印刷用 PDF", hidden}, {"%1 ../_x", PdfExportSettings{}}};
+
+    auto presets = PdfPresets::load(*out);
+    EXPECT_TRUE(presets.list().empty());
+    for (std::size_t i = 0; i < saved.size(); ++i) {
+        EXPECT_EQ(presets.stage(" " + saved[i].first + "\t", saved[i].second), i);
+    }
+    presets.commit();
+    auto const loaded = PdfPresets::load(*out);
+    ASSERT_EQ(loaded.list().size(), saved.size());
+    for (std::size_t i = 0; i < saved.size(); ++i) {
+        SCOPED_TRACE(i);
+        auto const &preset = loaded.list()[i];
+        EXPECT_EQ(preset.name, saved[i].first);
+        EXPECT_EQ(preset.path, presets.list()[i].path);
+        EXPECT_FALSE(preset.staged || presets.list()[i].staged);
+        expect_settings(preset.settings, saved[i].second);
+    }
+    auto const path = loaded.list()[0].path;
+    EXPECT_EQ(prefs->getString(path + "/resolution"), "2400");
+    EXPECT_EQ(prefs->getString(path + "/trimMarkOffset"), "12.75");
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetNamesAreChecked)
+{
+    using enum PdfPresets::NameCheck;
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Größe A4", {}));
+
+    std::vector<std::pair<Glib::ustring, PdfPresets::NameCheck>> const names = {
+        // The same name in other case, spacing or encoding, or with a character that doesn't show.
+        {"Größe A4", Exists}, {"  GRÖSSE a4 ", Exists}, {"Gro\u0308ße \u00a0A4", Exists}, {"Größe\u200b A4", Exists},
+        {"", Empty}, {" \t\u3000", Empty}, {"\u200b", Empty},
+        {std::string(PdfPresets::MAX_NAME + 1, 'x'), TooLong},
+        {"A\nB", Invalid}, {"A\u2028B", Invalid}, {"A\x7f", Invalid}, {"A\xef\xbf\xbf", Invalid}, {"A\xff", Invalid},
+        {"[PROOF Default]", Reserved}, {" [proof  default]", Reserved}, {"［PROOF Default］", Reserved},
+        {"[PROOF Default] (Modified)", Reserved}, {"Größe A4 (MODIFIED)", Reserved},
+        {PdfPresets::modified_label("Größe A4"), Reserved},
+        {std::string(PdfPresets::MAX_NAME, 'x'), Free}, {Glib::ustring(PdfPresets::MAX_NAME, gunichar(0xe9)), Free},
+        {"Größe A5", Free}, {"PROOF Default", Free}, {"(Modified) A4", Free}, {"A/B & C", Free}, {"فارسی", Free},
+        {"👩\u200d🎨", Free}};
+    for (auto const &[name, expected] : names) {
+        SCOPED_TRACE(name.raw());
+        EXPECT_EQ(presets.check(name), expected);
+        EXPECT_EQ(presets.find(name).has_value(), expected == Exists);
+        if (expected == Free) continue;
+        EXPECT_FALSE(presets.stage(name, changed_settings()));
+        // Only an existing name can be replaced.
+        if (expected != Exists) EXPECT_FALSE(presets.stage(name, changed_settings(), true));
+    }
+    ASSERT_EQ(presets.list().size(), 1u);
+    expect_settings(presets.list()[0].settings, {});
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsAreReplacedOnlyOnPurpose)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", {}));
+    ASSERT_TRUE(presets.stage("Press B", {}));
+    presets.commit();
+    auto const other = stored_values(presets.list()[1].path);
+
+    presets = PdfPresets::load(*out);
+    auto const changed = changed_settings();
+    EXPECT_FALSE(presets.stage("press a", changed));
+    expect_settings(presets.list()[0].settings, {});
+    EXPECT_EQ(presets.stage("press a", changed, true), 0u);
+    // A preset can be copied straight from the list.
+    EXPECT_EQ(presets.stage("Press C", presets.list()[0].settings), 2u);
+    presets.commit();
+    presets.commit();
+
+    EXPECT_EQ(prefs->getAllDirs(PRESETS).size(), 3u);
+    auto const loaded = PdfPresets::load(*out);
+    ASSERT_EQ(loaded.list().size(), 3u);
+    EXPECT_EQ(loaded.list()[0].name, "press a");
+    EXPECT_EQ(loaded.list()[2].name, "Press C");
+    expect_settings(loaded.list()[0].settings, changed);
+    expect_settings(loaded.list()[2].settings, changed);
+    EXPECT_EQ(stored_values(loaded.list()[1].path), other);
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsAreStoredOnlyOnCommit)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    prefs->setString("/dialogs/export-window/rows", "kept");
+    auto const before = stored_values();
+    auto const writer = PdfExportSettings::load(*out);
+    {
+        auto presets = PdfPresets::load(*out);
+        EXPECT_EQ(stored_values(), before);
+        ASSERT_TRUE(presets.stage("Press A", changed_settings()));
+        ASSERT_TRUE(presets.stage("Press A", {}, true));
+    }
+    EXPECT_EQ(stored_values(), before);
+    EXPECT_TRUE(PdfPresets::load(*out).list().empty());
+
+    auto presets = PdfPresets::load(*out);
+    presets.commit();
+    EXPECT_EQ(stored_values(), before);
+    ASSERT_TRUE(presets.stage("Press A", changed_settings()));
+    presets.commit();
+    auto after = stored_values();
+    EXPECT_GT(after.size(), before.size());
+    std::erase_if(after, [](auto const &value) { return value.first.starts_with(std::string(PRESETS) + "/"); });
+    EXPECT_EQ(after, before);
+    expect_settings(PdfExportSettings::load(*out), writer);
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    // What becomes of one value of each preset. Nothing means that it's missing.
+    std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
+        {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
+        {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"}, {"trimMarkOffset", "6,5"},
+        {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
+        {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Good", changed_settings()));
+    for (std::size_t i = 0; i < broken.size(); ++i) ASSERT_TRUE(presets.stage("Broken " + std::to_string(i), {}));
+    presets.commit();
+    for (std::size_t i = 0; i < broken.size(); ++i) {
+        auto const path = presets.list()[i + 1].path + "/" + broken[i].first;
+        if (broken[i].second) {
+            prefs->setString(path, *broken[i].second);
+        } else {
+            prefs->remove(path);
+        }
+    }
+    prefs->setString(std::string(PRESETS) + "/stray/value", "kept");
+    prefs->setString(std::string(PRESETS) + "/note", "kept");
+    auto const before = stored_values();
+
+    presets = PdfPresets::load(*out);
+    EXPECT_EQ(stored_values(), before);
+    ASSERT_EQ(presets.list().size(), 1u);
+    EXPECT_EQ(presets.list()[0].name, "Good");
+    expect_settings(presets.list()[0].settings, changed_settings());
+    for (std::size_t i = 0; i < broken.size(); ++i) {
+        SCOPED_TRACE(i);
+        // The name still belongs to what is stored, unless that is what went missing.
+        auto const name = "Broken " + std::to_string(i);
+        bool const named = broken[i].first != "name";
+        EXPECT_EQ(presets.check(name), named ? PdfPresets::NameCheck::Unreadable : PdfPresets::NameCheck::Free);
+        if (named) EXPECT_FALSE(presets.stage(name, {}, true));
+    }
+    ASSERT_TRUE(presets.stage("New", {}));
+    presets.commit();
+    auto const after = stored_values();
+    for (auto const &[path, value] : before) {
+        auto const found = after.find(path);
+        ASSERT_TRUE(found != after.end()) << path;
+        EXPECT_EQ(found->second, value) << path;
+    }
+    EXPECT_EQ(PdfPresets::load(*out).list().size(), 2u);
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsFitTheWriterAndKeepTheirVersion)
+{
+    auto out = output(), old = output(false);
+    ASSERT_TRUE(out && old);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", {}));
+    presets.commit();
+
+    presets = PdfPresets::load(*old);
+    ASSERT_EQ(presets.list().size(), 1u);
+    EXPECT_EQ(presets.list()[0].settings.version, "PDF-2.0");
+    EXPECT_FALSE(presets.list()[0].settings.is_modified(PdfExportSettings::defaults(*old)));
+    // Saving another one leaves this one as it was stored.
+    ASSERT_TRUE(presets.stage("Press B", presets.list()[0].settings));
+    presets.commit();
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    EXPECT_EQ(presets.list()[0].settings.version, "PDF-1.7");
+    EXPECT_EQ(presets.list()[1].settings.version, "PDF-2.0");
 }
 
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)

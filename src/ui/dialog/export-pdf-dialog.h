@@ -2,7 +2,11 @@
 #ifndef SEEN_UI_DIALOG_EXPORT_PDF_DIALOG_H
 #define SEEN_UI_DIALOG_EXPORT_PDF_DIALOG_H
 
+#include <cstddef>
+#include <optional>
 #include <string>
+#include <vector>
+#include <glibmm/ustring.h>
 
 namespace Inkscape::Extension { class Output; }
 
@@ -29,6 +33,58 @@ struct PdfExportSettings
     /// Whether these give another PDF than the preset. Sizes don't count while their marks are off.
     bool is_modified(PdfExportSettings const &preset) const;
     bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
+};
+
+/**
+ * The user's own presets, kept by name in the preferences.
+ *
+ * Load them when the window opens, stage() changes while it's open and commit() them once it is accepted.
+ * Without commit() nothing is stored. The factory preset isn't one of these.
+ */
+class PdfPresets
+{
+public:
+    struct Preset
+    {
+        Glib::ustring name; ///< Plain text from the user, never markup or a path.
+        PdfExportSettings settings;
+        Glib::ustring path; ///< Its group in the preferences. A new preset has none until commit().
+        bool staged = false;
+    };
+
+    enum class NameCheck
+    {
+        Free,
+        Exists,     ///< One of the presets has it. Ask before staging it with replace.
+        Empty,
+        TooLong,
+        Invalid,    ///< Has line breaks or other characters that aren't text.
+        Reserved,   ///< Reads like the factory preset or like a preset with changes.
+        Unreadable, ///< Belongs to a stored preset that can't be read here. It's kept, so pick another name.
+    };
+
+    static constexpr std::size_t MAX_NAME = 60; ///< In characters.
+
+    /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it.
+    static PdfPresets load(Extension::Output const &output);
+    /// What to call a preset whose settings have been changed.
+    static Glib::ustring modified_label(Glib::ustring const &name);
+
+    /// Positions in the list stay the same while presets are staged.
+    std::vector<Preset> const &list() const { return _list; }
+    /// Names are the same if they only differ in case, spacing or invisible characters.
+    std::optional<std::size_t> find(Glib::ustring const &name) const;
+    NameCheck check(Glib::ustring const &name) const;
+    /// Keep the settings under a name until commit(). Gives the position in the list, or nothing if the
+    /// name isn't Free. With replace, a name that Exists is taken over.
+    std::optional<std::size_t> stage(Glib::ustring const &name, PdfExportSettings const &settings,
+                                     bool replace = false);
+    /// Store what has been staged and nothing else.
+    void commit();
+
+private:
+    std::vector<Preset> _list;
+    std::vector<std::string> _unreadable;
 };
 
 bool export_pdf_dialog(Extension::Output &output, bool settings);

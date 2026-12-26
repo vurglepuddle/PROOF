@@ -5,7 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <initializer_list>
+#include <iterator>
+#include <map>
+#include <string_view>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/box.h>
@@ -32,6 +37,7 @@
 #include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
 #include "inkscape.h"
+#include "preferences.h"
 #include "ui/dialog-run.h"
 
 namespace Inkscape::UI::Dialog {
@@ -92,6 +98,206 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            ((trim_marks || registration_marks) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
            (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
+}
+
+namespace {
+
+// Each preset is a group in here, with its name as a value like the options. The options have the names of
+// the writer's parameters.
+constexpr char const *PRESETS = "/dialogs/export/pdf/presets";
+
+Glib::ustring trimmed(Glib::ustring const &text)
+{
+    auto begin = text.begin(), end = text.end();
+    while (begin != end && g_unichar_isspace(*begin)) ++begin;
+    while (end != begin && g_unichar_isspace(*std::prev(end))) --end;
+    return Glib::ustring(begin, end);
+}
+
+/// The same for names that look the same or differ only in case, and empty for one that shows nothing.
+std::string name_key(Glib::ustring const &name)
+{
+    if (!name.validate()) return {}; // GLib gives no text back for it.
+    Glib::ustring key;
+    bool space = false;
+    for (gunichar c : name.normalize(Glib::NormalizeMode::NFKC).casefold()) {
+        if (g_unichar_type(c) == G_UNICODE_FORMAT) continue;
+        if (g_unichar_isspace(c)) {
+            space = !key.empty();
+        } else {
+            if (space) key += ' ';
+            key += c;
+            space = false;
+        }
+    }
+    return key.raw();
+}
+
+/// Whether a name can be used at all, whatever presets there are.
+PdfPresets::NameCheck check_name(Glib::ustring const &text)
+{
+    using enum PdfPresets::NameCheck;
+    if (!text.validate()) return Invalid;
+    auto const name = trimmed(text);
+    auto const key = name_key(name);
+    if (key.empty()) return Empty;
+    if (name.length() > PdfPresets::MAX_NAME) return TooLong;
+    for (gunichar c : name) {
+        auto const type = g_unichar_type(c);
+        // XML has no way to write the last two. One of them would spoil the whole preferences file.
+        if (type == G_UNICODE_CONTROL || type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
+            c == 0xfffe || c == 0xffff) return Invalid;
+    }
+    // In English too, as a preset outlasts a change of language.
+    for (auto const &factory : {Glib::ustring("[PROOF Default]"), Glib::ustring(_("[PROOF Default]"))}) {
+        if (key == name_key(factory)) return Reserved;
+    }
+    for (auto const &mark : {Glib::ustring("(Modified)"), PdfPresets::modified_label("")}) {
+        if (key.ends_with(name_key(mark))) return Reserved;
+    }
+    return Free;
+}
+
+/// The settings of a stored preset. There are none unless every option is there with a value the window
+/// can show, since a guess would pass for what the user has saved.
+std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> const &record)
+{
+    PdfExportSettings settings;
+    bool valid = true;
+    auto raw = [&](char const *option) {
+        auto const found = record.find(option);
+        return found == record.end() ? std::string() : found->second;
+    };
+    auto choice = [&](char const *option, std::string &value, std::initializer_list<std::string_view> known) {
+        value = raw(option);
+        if (std::find(known.begin(), known.end(), value) == known.end()) valid = false;
+    };
+    auto flag = [&](char const *option, bool &value) {
+        auto const text = raw(option);
+        value = text == "1";
+        if (!value && text != "0") valid = false;
+    };
+    auto number = [&](char const *option, auto &value) {
+        auto const text = raw(option);
+        auto const end = text.data() + text.size();
+        auto const result = std::from_chars(text.data(), end, value);
+        if (result.ec != std::errc{} || result.ptr != end) valid = false;
+    };
+    choice("PDFversion", settings.version, {"PDF-1.7", "PDF-2.0"});
+    choice("textToPath", settings.text, {"embed", "paths", "LaTeX"});
+    flag("strokesToPath", settings.strokes);
+    flag("usePageBleed", settings.page_bleed);
+    flag("trimMarks", settings.trim_marks);
+    number("trimMarkOffset", settings.trim_mark_offset);
+    number("trimMarkWeight", settings.trim_mark_weight);
+    flag("registrationMarks", settings.registration_marks);
+    flag("preserveHyperlinks", settings.hyperlinks);
+    flag("blurToBitmap", settings.rasterize);
+    number("resolution", settings.resolution);
+    if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
+        settings.trim_mark_weight != TrimMarks::weight(settings.trim_mark_weight) ||
+        settings.resolution != std::clamp(settings.resolution, 1, 10000)) return {};
+    return settings;
+}
+
+} // namespace
+
+PdfPresets PdfPresets::load(Extension::Output const &output)
+{
+    PdfPresets presets;
+    auto prefs = Preferences::get();
+    for (auto const &path : prefs->getAllDirs(PRESETS)) {
+        std::map<std::string, std::string> record;
+        for (auto const &entry : prefs->getAllEntries(path)) {
+            record[entry.getEntryName().raw()] = entry.getString().raw();
+        }
+        Glib::ustring const name = record["name"];
+        if (check_name(name) != NameCheck::Free) continue;
+        auto settings = read_preset(record);
+        if (!settings) {
+            presets._unreadable.push_back(name_key(name));
+            continue;
+        }
+        if (presets.find(name)) continue;
+        if (!output.get_param_optiongroup_contains("PDFversion", settings->version.c_str())) {
+            settings->version = PdfExportSettings::defaults(output).version;
+        }
+        presets._list.push_back({trimmed(name), *settings, path, false});
+    }
+    return presets;
+}
+
+Glib::ustring PdfPresets::modified_label(Glib::ustring const &name)
+{
+    return Glib::ustring::compose(_("%1 (Modified)"), name);
+}
+
+std::optional<std::size_t> PdfPresets::find(Glib::ustring const &name) const
+{
+    auto const key = name_key(name);
+    for (std::size_t i = 0; i < _list.size(); ++i) {
+        if (name_key(_list[i].name) == key) return i;
+    }
+    return {};
+}
+
+PdfPresets::NameCheck PdfPresets::check(Glib::ustring const &name) const
+{
+    auto const result = check_name(name);
+    if (result != NameCheck::Free) return result;
+    if (find(name)) return NameCheck::Exists;
+    bool const unreadable = std::find(_unreadable.begin(), _unreadable.end(), name_key(name)) != _unreadable.end();
+    return unreadable ? NameCheck::Unreadable : NameCheck::Free;
+}
+
+std::optional<std::size_t> PdfPresets::stage(Glib::ustring const &name, PdfExportSettings const &settings,
+                                             bool replace)
+{
+    auto const result = check(name);
+    if (result != NameCheck::Free && !(replace && result == NameCheck::Exists)) return {};
+    // Complete before the list changes, as the arguments may come from there.
+    Preset preset{trimmed(name), settings, {}, true};
+    preset.settings.trim_mark_offset = TrimMarks::offset(settings.trim_mark_offset);
+    preset.settings.trim_mark_weight = TrimMarks::weight(settings.trim_mark_weight);
+    preset.settings.resolution = std::clamp(settings.resolution, 1, 10000);
+    if (auto const index = find(name)) {
+        preset.path = _list[*index].path;
+        _list[*index] = std::move(preset);
+        return index;
+    }
+    _list.push_back(std::move(preset));
+    return _list.size() - 1;
+}
+
+void PdfPresets::commit()
+{
+    auto prefs = Preferences::get();
+    for (auto &preset : _list) {
+        if (!preset.staged) continue;
+        if (preset.path.empty()) {
+            // Groups that couldn't be read count as used too.
+            auto const used = prefs->getAllDirs(PRESETS);
+            for (unsigned n = 1; preset.path.empty(); ++n) {
+                Glib::ustring const path = std::string(PRESETS) + "/preset" + std::to_string(n);
+                if (std::find(used.begin(), used.end(), path) == used.end()) preset.path = path;
+            }
+        }
+        auto const key = [&](char const *option) { return preset.path + '/' + option; };
+        auto const &settings = preset.settings;
+        prefs->setString(key("name"), preset.name);
+        prefs->setString(key("PDFversion"), settings.version);
+        prefs->setString(key("textToPath"), settings.text);
+        prefs->setBool(key("strokesToPath"), settings.strokes);
+        prefs->setBool(key("usePageBleed"), settings.page_bleed);
+        prefs->setBool(key("trimMarks"), settings.trim_marks);
+        prefs->setDouble(key("trimMarkOffset"), settings.trim_mark_offset);
+        prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
+        prefs->setBool(key("registrationMarks"), settings.registration_marks);
+        prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
+        prefs->setBool(key("blurToBitmap"), settings.rasterize);
+        prefs->setInt(key("resolution"), settings.resolution);
+        preset.staged = false;
+    }
 }
 
 namespace {
