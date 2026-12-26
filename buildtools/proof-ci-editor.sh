@@ -119,7 +119,7 @@ case "$scope" in
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
-                        test_pdf-export-settings test_export-window) ;;
+                        test_pdf-export-settings test_pdf-job-options test_export-window) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -248,6 +248,21 @@ PY
 
 case "$scope" in
     preflight)
+        run_suite test_pdf-job-options \
+            PdfJobOptions.ReadsCommonFieldsAndKeepsPageDeviceSeparate \
+            PdfJobOptions.ReadsBothCommonVersionsAndPreservesSuiteBleedOrder \
+            PdfJobOptions.SkipsUnrelatedNamespacesWithoutMergingTheirFields \
+            PdfJobOptions.StringsCommentsAndNestedDictionariesCannotSupplySettings \
+            PdfJobOptions.RefusesDuplicateFieldsAndSuiteContainers \
+            PdfJobOptions.RefusesUnknownRootsMalformedLiteralsAndExecutableSyntax \
+            PdfJobOptions.BoundsWholeInputAndNestedValues \
+            PdfJobOptions.ReadsOneLocalSettingsFileAndLeavesItsBytesIntact \
+            PdfJobOptions.DraftCopiesOnlyExplicitSettings \
+            PdfJobOptions.ExplicitDocumentBleedWinsAndMissingSidesStayUnchanged \
+            PdfJobOptions.UnsupportedValuesDoNotReconfigureTheWriter \
+            PdfJobOptions.MissingOptionsHonourWhatTheWriterDoesWithoutThem \
+            PdfJobOptions.RequestedBleedMarksAreReportedAsLeftOut \
+            PdfJobOptions.BadValueDiscardsTheWholeDraft
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
             PdfExportSettingsTest.AcceptanceAppliesAllOptionsWithoutMigration \
