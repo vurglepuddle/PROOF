@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 #include "bleed.h"
@@ -105,6 +107,39 @@ struct Capture {
         if (!result.truncated) {
             result.truncated = true;
             result.findings.push_back({Rule::Limits, Severity::NotChecked});
+        }
+    }
+
+    void ink_definitions()
+    {
+        // Use the same snapshot as paint inspection. The exporter's ink
+        // decisions include definitions in <defs>, even for an unused ink.
+        // Report a group once, independent of page and clone counts.
+        auto const &table = paints.inks();
+        auto &rows = result.findings;
+        for (auto const &conflict : table.conflicts()) {
+            if (rows.size() >= max_findings) return stop();
+            auto &row = rows.emplace_back(Finding{Rule::InkConflict, Severity::Warning});
+            row.inks.push_back(table.inks()[conflict.ink].name);
+            for (auto const &def : conflict.seen) row.definitions.push_back(def.carrier);
+        }
+        for (auto const &group : table.near_duplicates()) {
+            Finding row{Rule::SimilarInkNames, Severity::Warning};
+            for (auto id : group) {
+                auto const &ink = table.inks()[id];
+                // A broken alternate alone is not evidence of another plate.
+                if (ink.canonical || ink.process) row.inks.push_back(ink.name);
+            }
+            if (row.inks.size() < 2) continue;
+            if (rows.size() >= max_findings) return stop();
+            rows.push_back(std::move(row));
+        }
+        std::unordered_set<std::string_view> seen;
+        for (auto const &problem : table.problems()) {
+            if (!seen.insert(problem.carrier).second) continue;
+            if (rows.size() >= max_findings) return stop();
+            auto &row = rows.emplace_back(Finding{Rule::InkDefinition, Severity::NotChecked});
+            row.definitions.push_back(problem.carrier);
         }
     }
 
@@ -435,6 +470,7 @@ Report inspect(SPDocument &document, Policy const &policy)
     if (!policy.valid()) throw std::invalid_argument("Preflight limits and scale must be finite and positive");
     document.ensureUpToDate();
     Capture scan(document, policy);
+    if (!scan.result.truncated) scan.ink_definitions();
     if (!scan.result.truncated) scan.walk(*document.getRoot());
     auto &rows = scan.result.findings;
     std::stable_sort(rows.begin(), rows.end(), [](auto const &a, auto const &b) {

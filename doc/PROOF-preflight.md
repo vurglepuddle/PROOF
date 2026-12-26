@@ -41,6 +41,14 @@ joins, narrow filled shapes and registration have separate concerns.
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.
   A source in RGB can be intentional. Check how it will be converted.
+- **Ink definitions** are checked across the document, including unused
+  swatches and gradient stops. Two definitions of the same ink can
+  disagree on the solid colour or printing properties. Similar names
+  can also create distinct plates. The comparison accounts for case,
+  Unicode variants and spacing. PROOF keeps the original names and
+  never merges them here. These are warnings in the source check.
+  An invalid or incomplete definition is listed as unchecked. A
+  recoloured stop no longer claiming its old ink is excluded.
 - **Bleed** takes the amounts set with the Page tool. When the window
   opens, the check uses the saved PDF choice. Toggle **Include document
   bleed in this check** to compare with trim-only output. Changing the
@@ -90,10 +98,16 @@ before matching results to inputs.
 Version 1 uses `scope: document-source` and always sets `clean` to
 false. Scripts should use `counts`, `truncated`, `rule` and `severity`.
 The human-readable `message` can be translated. Pages start at one.
-Page zero means placement is unknown. Measurements use `low`, `high`
+Page zero means placement is unknown or the finding applies to the
+whole document. The `ink-conflict` and `similar-ink-names` rows list the
+original `inks`. An `ink-conflict` or `ink-definition` row includes the
+affected `definitions` by ID or source label. They have no object to
+select, and do not add to the count of painted inks. This inventory
+cannot establish the plate count in an exported file or a placed page.
+Measurements use `low`, `high`
 and `limit` in the units of the corresponding setting. A missing object
 ID means the result has no directly selectable target. Reports may
-include document IDs and font names. Treat them as private.
+include document IDs, font names and ink names. Treat them as private.
 
 A malformed option, failed input or failed inspection returns an error.
 Normally findings are advisory. With `--preflight-strict`, a `problem`

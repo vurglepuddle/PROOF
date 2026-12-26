@@ -38,6 +38,9 @@ Description description(Rule rule)
         case Rule::RgbStroke: return {"rgb-stroke", N_("The stroke uses RGB. Check its conversion for print.")};
         case Rule::RgbImage: return {"rgb-image", N_("The picture uses RGB. Check its conversion for print.")};
         case Rule::WhiteOverprint: return {"white-overprint", N_("White is set to overprint. It can disappear on the printed page.")};
+        case Rule::InkConflict: return {"ink-conflict", N_("The ink %1 has conflicting full-strength definitions. Compare %2 before printing.")};
+        case Rule::SimilarInkNames: return {"similar-ink-names", N_("Similar ink names %1 can produce separate plates. Check the names in Swatches.")};
+        case Rule::InkDefinition: return {"ink-definition", N_("The ink definition at %1 is incomplete or invalid. Check the ink name, alternate colour and tint.")};
         case Rule::PaintUnknown: return {"paint-unknown", N_("The source colours of this paint could not all be checked.")};
         case Rule::Effects: return {"effects", N_("This mask or filter can change the output. Its contents and rasterization were not assessed.")};
         case Rule::Marker: return {"marker", N_("Colours and line widths inside the marker were not checked.")};
@@ -99,6 +102,19 @@ std::string quote(std::string_view s)
     return result;
 }
 
+// Keep the window readable even if one ink has hundreds of definitions.
+// JSON carries every name verbatim, including significant spaces.
+Glib::ustring short_list(std::vector<std::string> const &names)
+{
+    Glib::ustring list;
+    constexpr std::size_t limit = 4;
+    for (std::size_t i = 0; i < std::min(limit, names.size()); ++i) {
+        if (i) list += ", ";
+        list += Glib::ustring::compose(_("“%1”"), names[i]);
+    }
+    return names.size() > limit ? Glib::ustring::compose(_("%1 and %2 more"), list, names.size() - limit) : list;
+}
+
 char const *severity_name(Severity value)
 {
     switch (value) {
@@ -118,6 +134,11 @@ char const *identifier(Rule rule)
 std::string describe(Finding const &f)
 {
     auto message = _(description(f.rule).message);
+    if (f.rule == Rule::InkConflict) {
+        return Glib::ustring::compose(message, short_list(f.inks), short_list(f.definitions)).raw();
+    }
+    if (f.rule == Rule::SimilarInkNames) return Glib::ustring::compose(message, short_list(f.inks)).raw();
+    if (f.rule == Rule::InkDefinition) return Glib::ustring::compose(message, short_list(f.definitions)).raw();
     if (f.value) {
         auto const width = f.rule == Rule::ThinStroke ? f.value->high : f.value->low;
         return Glib::ustring::compose(message, number(width), number(f.value->limit)).raw();
@@ -155,6 +176,12 @@ std::string json(Report const &report)
         first = false;
     }
     out << R"(],"findings":[)";
+    auto names = [&](char const *key, std::vector<std::string> const &values) {
+        if (values.empty()) return;
+        out << ',' << quote(key) << ":[" << quote(values.front());
+        for (std::size_t i = 1; i < values.size(); ++i) out << ',' << quote(values[i]);
+        out << ']';
+    };
     first = true;
     for (auto const &f : report.findings) {
         if (!first) out << ',';
@@ -167,6 +194,8 @@ std::string json(Report const &report)
         }
         if (!f.requested_font.empty()) out << R"(,"requested_font":)" << quote(f.requested_font);
         if (!f.actual_font.empty()) out << R"(,"actual_font":)" << quote(f.actual_font);
+        names("inks", f.inks);
+        names("definitions", f.definitions);
         out << '}';
         first = false;
     }

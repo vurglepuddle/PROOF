@@ -30,7 +30,7 @@ enum class Rule {
     PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
     MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout,
     ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
-    BleedOmitted, SolidCrossingOmitted,
+    BleedOmitted, SolidCrossingOmitted, InkConflict, SimilarInkNames, InkDefinition,
     UnknownItem, MissingSource, Limits, PageSize
 };
 
@@ -51,6 +51,10 @@ struct Finding {
     std::optional<Measurement> value;
     std::string requested_font;
     std::string actual_font;
+    // Document-wide ink findings can refer to swatches, stops and table
+    // entries. Their labels need not be selectable canvas object IDs.
+    std::vector<std::string> inks;
+    std::vector<std::string> definitions;
 };
 
 struct Page {

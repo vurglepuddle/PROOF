@@ -28,6 +28,7 @@ struct PaintInspection {
 class PaintInspector {
 public:
     explicit PaintInspector(SPDocument &doc) : _resolver(doc) {}
+    Ink::InkTable const &inks() const { return *_resolver.context().inks; }
     PaintInspection inspect(SPObject const &carrier, SPStyle const &style, bool stroke,
                             SPStyle const *context = nullptr);
 

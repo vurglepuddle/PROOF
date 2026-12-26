@@ -67,6 +67,58 @@ TEST_F(PreflightReportTest, RechecksLeaveDrawingAndPagesAlone)
     EXPECT_NE(json(report).find("\"clean\":false"), std::string::npos);
 }
 
+TEST_F(PreflightReportTest, DocumentInksAreGroupedWithoutCountingUnusedPlates)
+{
+    load(R"svg(<defs>
+        <linearGradient id="paper" proof:ink="Sun" proof:ink-alternate="#ff8800" proof:ink-tint=".1"/>
+        <linearGradient id="solid" proof:ink="Sun" proof:ink-alternate="#ff8800"/>
+        <linearGradient id="sunset" proof:ink="Sun" proof:ink-alternate="#ff3300"/>
+        <linearGradient id="other" proof:ink=" sun " proof:ink-alternate="#ff8800"/>
+        <linearGradient id="empty" proof:ink="SUN" proof:ink-tint="2"/>
+        <linearGradient id="key" proof:ink="BLACK" proof:ink-alternate="#202020"/>
+    </defs>)svg");
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const report = inspect(*doc);
+    ASSERT_EQ(report.findings.size(), 4u);
+    EXPECT_EQ(report.spot_paints, 0u);
+    EXPECT_EQ(count(report, Rule::InkConflict), 1u);
+    EXPECT_EQ(count(report, Rule::SimilarInkNames), 2u);
+    EXPECT_EQ(count(report, Rule::InkDefinition), 1u);
+    EXPECT_EQ(report.count(Severity::Warning), 3u);
+    EXPECT_EQ(report.count(Severity::NotChecked), 1u);
+    auto const &issue = report.findings.front();
+    EXPECT_EQ(issue.inks, std::vector<std::string>{"Sun"});
+    EXPECT_EQ(issue.definitions, (std::vector<std::string>{"paper", "solid", "sunset"}));
+    EXPECT_NE(describe(issue).find("sunset"), std::string::npos);
+    for (auto const &finding : report.findings) {
+        EXPECT_TRUE(finding.object.empty());
+        EXPECT_FALSE(finding.page);
+        if (finding.rule == Rule::SimilarInkNames) EXPECT_EQ(finding.inks.size(), 2u);
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+
+    doc->getObjectById("sunset")->getRepr()->setAttribute("proof:ink-alternate", "#ff8800");
+    EXPECT_EQ(count(inspect(*doc), Rule::InkConflict), 0u);
+    EXPECT_EQ(count(report, Rule::InkConflict), 1u);
+}
+
+TEST_F(PreflightReportTest, InvalidAndRecolouredStopsDoNotMakeAnExtraPlate)
+{
+    load(R"svg(<defs>
+        <linearGradient id="ramp">
+            <stop id="old" stop-color="blue" proof:ink="S" proof:ink-alternate="#ff0000"/>
+            <stop id="full" offset="1" stop-color="blue" proof:ink="S" proof:ink-alternate="#0000ff"/>
+        </linearGradient>
+        <linearGradient id="unknown" proof:ink="s"/>
+    </defs>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_EQ(count(report, Rule::InkConflict), 0u);
+    EXPECT_EQ(count(report, Rule::SimilarInkNames), 0u);
+    EXPECT_EQ(count(report, Rule::InkDefinition), 1u);
+}
+
 TEST_F(PreflightReportTest, PageIntersectionsAndClips)
 {
     load(R"svg(<defs>

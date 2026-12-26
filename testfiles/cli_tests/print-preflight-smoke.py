@@ -144,6 +144,32 @@ def links(run):
         assert not findings(report, 'low-resolution') and not findings(report, 'rgb-image'), report
 
 
+def inks(run):
+    # Definitions can conflict without any placements. These diagnostics
+    # belong to the source library and do not imply a printed plate count.
+    source = document('''<defs>
+      <linearGradient id="sun" proof:ink="Spot &quot;A&quot;" proof:ink-alternate="#ff0000"/>
+      <linearGradient id="rain" proof:ink="Spot &quot;A&quot;" proof:ink-alternate="#0000ff"/>
+      <linearGradient id="light" proof:ink="Spot &quot;A&quot;" proof:ink-alternate="#ff0000" proof:ink-tint=".3"/>
+      <linearGradient id="other" proof:ink="spot  &quot;a&quot;" proof:ink-alternate="#ff0000"/>
+      <linearGradient id="incomplete" proof:ink="Foil"/>
+    </defs>''')
+    safe = document('''<defs>
+      <linearGradient id="one" proof:ink="Ink" proof:ink-alternate="#ff0000"/>
+      <linearGradient id="pale" proof:ink="Ink" proof:ink-alternate="#ff0000" proof:ink-tint=".25"/>
+    </defs>''')
+    report, other = run('ink-library', [source, safe], '--preflight-strict')
+    conflict, = findings(report, 'ink-conflict')
+    similar, = findings(report, 'similar-ink-names')
+    invalid_ink, = findings(report, 'ink-definition')
+    assert conflict['inks'] == ['Spot "A"'] and conflict['definitions'] == ['sun', 'rain', 'light'], conflict
+    assert similar['inks'] == ['Spot "A"', 'spot  "a"'], similar
+    assert conflict['severity'] == similar['severity'] == 'warning'
+    assert invalid_ink['severity'] == 'not-checked' and invalid_ink['definitions'] == ['incomplete']
+    assert all(f['page'] == 0 and not f['object'] for f in (conflict, similar, invalid_ink))
+    assert not other['findings'] and report['counts']['spot_paints'] == 0
+
+
 def invalid(run):
     run('invalid-scale', [document('')], '--preflight-scale=2oops', fails=True, rejected=True)
     for flag in ('--preflight-ppi=nan', '--preflight-type=0', '--preflight-line=-1',
@@ -162,7 +188,7 @@ def limits(run):
         assert math.isclose(finding['measurement']['high'], measurement, abs_tol=.01), finding
 
 
-GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'links': links, 'limits': limits, 'invalid': invalid}
+GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'links': links, 'limits': limits, 'invalid': invalid, 'inks': inks}
 
 
 def main():
