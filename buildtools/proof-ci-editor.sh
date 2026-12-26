@@ -158,6 +158,12 @@ if [[ $scope == plates ]]; then
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/stack")" | tr -d '\r' | tee "$run/stack.log"
     grep -Fxq 'PASS nested PDF clips, Forms, masks and siblings 1350 samples' "$run/stack.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-trim-plates-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/trim")" | tr -d '\r' | tee "$run/trim.log"
+    grep -Fq 'PASS eight marks on ' "$run/trim.log"
+    grep -Fq 'PASS native .ai keeps its page and art without marks' "$run/trim.log"
     exit 0
 fi
 cd "$build"
@@ -211,9 +217,13 @@ case "$scope" in
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
             PdfExportSettingsTest.AcceptanceAppliesAllOptionsWithoutMigration \
-            PdfExportSettingsTest.IncludeDocumentBleedByDefaultAndWarnAtTrim
+            PdfExportSettingsTest.IncludeDocumentBleedByDefaultAndWarnAtTrim \
+            PdfExportSettingsTest.TrimMarksAreOffByDefaultAndKeptOnceAccepted \
+            PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
+            PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
-            ExportWindow.SelectedPdfPageBleed
+            ExportWindow.SelectedPdfPageBleed \
+            ExportWindow.TrimMarksOnlyOnArtboards
         run_suite test_preflight-bleed \
             PreflightBleedTest.OpenEdgesAfterRotationReflectionAndShear \
             PreflightBleedTest.BoundingBoxesAndGrazingAreInsufficient \
@@ -261,7 +271,7 @@ case "$scope" in
         for name in "${groups[@]}"; do
             grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
         done
-        run_pdf_check page-bleed 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check page-bleed 10 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \

@@ -23,6 +23,7 @@
 #include "build-drawing.h"
 #include "build-page.h"
 #include "build-text.h"
+#include "trim-marks.h"
 #include "colors/cms/profile.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
@@ -245,11 +246,17 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     return item_id;
 }
 
+Geom::Rect Document::page_bleed(SPPage const &page) const
+{
+    return _page_bleed ? page.getDocumentBleed() : page.getDocumentRect();
+}
+
 // Keep the page boxes, painted content and both ends of a link in the
 // same frame, including when adjacent pages have different bleed amounts.
 Geom::Rect Document::page_media(SPPage const &page) const
 {
-    return _page_bleed ? page.getDocumentBleed() : page.getDocumentRect();
+    auto const bleed = page_bleed(page);
+    return _trim_marks ? TrimMarks::sheet(page.getDocumentRect(), bleed) : bleed;
 }
 
 /**

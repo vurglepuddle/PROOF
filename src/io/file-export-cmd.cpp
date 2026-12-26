@@ -15,6 +15,13 @@
 #include "file-export-cmd.h"
 #include "file-export-status.h"
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+#ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/pdf-output.h"
+#endif
+
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -510,6 +517,11 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
         fit_to_export_area(copy_doc.get(), obj);
 
         try {
+#ifdef WITH_CAPYPDF
+            bool const area_only = obj || export_area_type == ExportAreaType::Drawing ||
+                                   export_area_type == ExportAreaType::Area;
+            Inkscape::Extension::Internal::PdfOutput::AreaExport area(extension, area_only);
+#endif
             extension.set_gui(false);
             Inkscape::Extension::save(&extension, copy_doc.get(),
                                       filename_out.c_str(), false, false,

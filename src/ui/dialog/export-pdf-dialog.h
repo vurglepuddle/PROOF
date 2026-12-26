@@ -16,6 +16,7 @@ struct PdfExportSettings
     bool rasterize = true;
     int resolution = 300;
     bool page_bleed = true;
+    bool trim_marks = false;
 
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;

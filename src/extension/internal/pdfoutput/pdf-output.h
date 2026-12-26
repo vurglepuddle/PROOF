@@ -28,6 +28,22 @@ public:
     void save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename) override;
     static void init();
     static bool supports_pdf17();
+
+    // The Export window and the command line can fit an artificial
+    // page to a selection or a drawing. Only the caller knows its origin.
+    class AreaExport {
+    public:
+        AreaExport(Inkscape::Extension::Output &output, bool area);
+        ~AreaExport();
+        AreaExport(AreaExport const &) = delete;
+        AreaExport &operator=(AreaExport const &) = delete;
+    private:
+        PdfOutput *_pdf;
+        bool _previous = false;
+    };
+
+private:
+    bool _area_export = false;
 };
 
 } // namespace Inkscape::Extension::Internal

@@ -172,6 +172,10 @@ public:
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
+    void set_trim_marks(bool enabled) { _trim_marks = enabled; }
+    /// How far the artwork of a page goes, its bleed when that is included and its trim otherwise.
+    Geom::Rect page_bleed(SPPage const &page) const;
+    /// The whole sheet, which has room for the trim marks around the bleed when they are on.
     Geom::Rect page_media(SPPage const &page) const;
 
     // Resolve once on the actual export tree, including each clone instance.
@@ -334,6 +338,7 @@ private:
     bool _text_enabled = true;
     bool _pdf17 = false;
     bool _page_bleed = true;
+    bool _trim_marks = false;
 };
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

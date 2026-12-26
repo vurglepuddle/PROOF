@@ -12,6 +12,7 @@
 #include "extension/db.h"
 #include "extension/implementation/implementation.h"
 #include "extension/internal/pdfoutput/pdf-output.h"
+#include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
 #include "extension/system.h"
 #include "inkscape.h"
@@ -72,6 +73,7 @@ protected:
             "<option value='paths'>Paths</option><option value='LaTeX'>LaTeX</option></param>"
             "<param name='strokesToPath' gui-text='Strokes' type='bool'>false</param>"
             "<param name='usePageBleed' gui-text='Bleed' type='bool'>true</param>"
+            "<param name='trimMarks' gui-text='Trim marks' type='bool'>false</param>"
             "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -105,10 +107,13 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 auto reminder = named("PdfTrimWarning");
                 auto fix = dynamic_cast<Gtk::Button *>(named("PdfIncludeBleed"));
                 auto bleed = dynamic_cast<Gtk::CheckButton *>(named("PdfUsePageBleed"));
+                auto marks = dynamic_cast<Gtk::CheckButton *>(named("PdfTrimMarks"));
                 auto mode = dynamic_cast<Gtk::ComboBoxText *>(named("PdfTextMode"));
                 auto sections = dynamic_cast<Gtk::ListBox *>(named("PdfSections"));
                 auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
-                ASSERT_TRUE(reminder && fix && bleed && mode && sections && finish);
+                ASSERT_TRUE(reminder && fix && bleed && marks && mode && sections && finish);
+                EXPECT_FALSE(marks->get_active());
+                EXPECT_TRUE(marks->get_use_underline());
                 EXPECT_TRUE(reminder->get_mapped());
                 EXPECT_TRUE(fix->get_mapped());
                 EXPECT_GE(fix->get_height(), 22);
@@ -118,16 +123,24 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_FALSE(reminder->get_visible());
                 sections->select_row(*sections->get_row_at_index(2));
                 EXPECT_TRUE(bleed->get_mapped());
+                EXPECT_TRUE(marks->get_mapped());
+                marks->set_active(true);
+                EXPECT_TRUE(bleed->get_active());
                 bleed->set_active(false);
                 EXPECT_TRUE(reminder->get_visible());
+                EXPECT_TRUE(marks->get_active());
                 mode->set_active_id("LaTeX");
                 EXPECT_FALSE(bleed->get_visible());
+                EXPECT_FALSE(marks->get_visible());
                 EXPECT_FALSE(reminder->get_visible());
                 mode->set_active_id("embed");
                 EXPECT_TRUE(bleed->get_visible());
                 EXPECT_FALSE(bleed->get_active());
+                EXPECT_TRUE(marks->get_visible());
+                EXPECT_TRUE(marks->get_active());
                 bleed->set_active(true);
                 EXPECT_FALSE(out->get_param_bool("usePageBleed"));
+                EXPECT_FALSE(out->get_param_bool("trimMarks"));
                 seen = true;
                 g_signal_emit_by_name(finish->gobj(), "clicked");
                 return;
@@ -139,6 +152,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
         callback.disconnect();
         EXPECT_TRUE(seen);
         EXPECT_EQ(out->get_param_bool("usePageBleed"), save);
+        EXPECT_EQ(out->get_param_bool("trimMarks"), save);
     }
 }
 
@@ -154,6 +168,8 @@ TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
         EXPECT_FALSE(settings.strokes);
         EXPECT_TRUE(settings.page_bleed);
         settings.page_bleed = false;
+        EXPECT_FALSE(settings.trim_marks);
+        settings.trim_marks = true;
         EXPECT_EQ(settings.resolution, 300);
         settings.text = "paths";
         settings.strokes = true;
@@ -166,6 +182,7 @@ TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
     EXPECT_TRUE(out->get_param_bool("blurToBitmap"));
     EXPECT_FALSE(out->get_param_bool("strokesToPath"));
     EXPECT_TRUE(out->get_param_bool("usePageBleed"));
+    EXPECT_FALSE(out->get_param_bool("trimMarks"));
     EXPECT_EQ(out->get_param_int("resolution"), 300);
     EXPECT_FALSE(Preferences::get()->getBool(MIGRATED));
 }
@@ -209,6 +226,67 @@ TEST_F(PdfExportSettingsTest, IncludeDocumentBleedByDefaultAndWarnAtTrim)
     settings.page_bleed = true;
     settings.apply(*out);
     EXPECT_TRUE(PdfExportSettings::load(*out).page_bleed);
+}
+
+TEST_F(PdfExportSettingsTest, TrimMarksAreOffByDefaultAndKeptOnceAccepted)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    EXPECT_FALSE(PdfExportSettings{}.trim_marks);
+    EXPECT_FALSE(settings.trim_marks);
+    settings.trim_marks = true;
+    EXPECT_FALSE(settings.has_warnings());
+    settings.apply(*out);
+    EXPECT_TRUE(PdfExportSettings::load(*out).trim_marks);
+    EXPECT_TRUE(PdfExportSettings::load(*out).page_bleed);
+    settings.trim_marks = false;
+    settings.apply(*out);
+    EXPECT_FALSE(PdfExportSettings::load(*out).trim_marks);
+}
+
+TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove("/extensions/org.inkscape.output.pdf.capypdf.trimMarks");
+    Extension::Internal::PdfOutput::init();
+    auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(out);
+    EXPECT_FALSE(out->get_param_bool("trimMarks"));
+}
+
+TEST(PdfTrimMarksTest, StartOutsideEachSideOfTheBleedAndFitTheSheet)
+{
+    namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+    // In CSS pixels 6 pt is 8 and 18 pt is 24. The page is away from the origin.
+    Geom::Rect const trim(240, -16, 320, 48);
+    // Bleed of 4 above, 12 on the right, 16 below and none on the left.
+    Geom::Rect const bleed(240, -20, 332, 64);
+    for (auto const &[art, inner] : {std::pair{bleed, Geom::Rect(232, -24, 332, 64)},
+                                     std::pair{trim, Geom::Rect(232, -24, 328, 56)}}) {
+        auto const sheet = TrimMarks::sheet(trim, art);
+        for (auto side : {Geom::X, Geom::Y}) {
+            EXPECT_NEAR(sheet[side].min(), inner[side].min() - 24, 1e-9);
+            EXPECT_NEAR(sheet[side].max(), inner[side].max() + 24, 1e-9);
+        }
+        unsigned across = 0;
+        for (auto const &[from, to] : TrimMarks::lines(trim, art)) {
+            EXPECT_NEAR(Geom::distance(from, to), 24, 1e-9);
+            EXPECT_TRUE(sheet.contains(from) && sheet.contains(to));
+            EXPECT_FALSE(art.interiorContains(from) || art.interiorContains(to));
+            auto const along = from[Geom::Y] == to[Geom::Y] ? Geom::X : Geom::Y;
+            auto const still = along == Geom::X ? Geom::Y : Geom::X;
+            across += along == Geom::X;
+            // In line with a side of the trim, from the inner box outwards.
+            EXPECT_EQ(from[still], to[still]);
+            EXPECT_TRUE(from[still] == trim[still].min() || from[still] == trim[still].max());
+            bool const low = to[along] < from[along];
+            EXPECT_NEAR(from[along], low ? inner[along].min() : inner[along].max(), 1e-9);
+        }
+        EXPECT_EQ(across, 4u);
+    }
 }
 
 TEST_F(PdfExportSettingsTest, FreshResolutionIsPrintQualityAndSaved96IsNotMigrated)

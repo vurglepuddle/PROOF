@@ -12,9 +12,31 @@
 
 #include "build-page.h"
 
+#include <stdexcept>
+
+#include "colors/color.h"
+#include "colors/document-colors.h"
+#include "colors/spaces/enum.h"
 #include "object/sp-page.h"
+#include "spot-ink.h"
+#include "trim-marks.h"
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
+
+namespace {
+
+/// Full strength of a Separation, which the bundled C++ Color wrapper omits.
+class RegistrationColor : public capypdf::Color
+{
+public:
+    explicit RegistrationColor(CapyPDF_SeparationId ink)
+    {
+        auto const error = capy_color_set_separation(*this, ink, 1.0);
+        if (error) throw capypdf::PdfException(capy_error_message(error));
+    }
+};
+
+} // namespace
 
 /**
  * Get the transformation for the given page.
@@ -67,10 +89,51 @@ void PageContext::set_blending_space(CapyPDF_Device_Colorspace space)
 
 /**
  * Paint the entire canvas as a transparency group.
+ *
+ * @arg clip - All of the canvas to show, in document coordinates. Without one it shows up to the media box.
  */
-void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Affine const &affine)
+void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Affine const &affine,
+                                Geom::OptRect const &clip)
 {
+    if (clip) {
+        _ctx.cmd_q();
+        set_clip_rectangle(*clip * page_tr);
+    }
     paint_group(drawing_id, nullptr, affine * page_tr);
+    if (clip) {
+        _ctx.cmd_Q();
+    }
+}
+
+/**
+ * PROOF: draw the page's trim marks in Registration, the ink that prints on every plate.
+ * They are drawn on the page itself and in points, so nothing in the document can scale them.
+ */
+void PageContext::paint_trim_marks(SPPage const &page)
+{
+    using Colors::Space::Type;
+    // The two definitions Document::ink_plate takes for Registration.
+    auto const alternate = Colors::DocumentColors::mode(page.document) == Type::CMYK
+                               ? Colors::Color(Type::CMYK, {1.0, 1.0, 1.0, 1.0})
+                               : Colors::Color(Type::RGB, {0.0, 0.0, 0.0});
+    auto const plate = _doc.ink_plate(SpotInk::Ink{"All", alternate}, page.document);
+    if (!plate) {
+        throw std::runtime_error("The PDF backend cannot write the trim marks in Registration.");
+    }
+    RegistrationColor color(*plate);
+
+    _ctx.cmd_q();
+    _ctx.set_stroke(color);
+    _ctx.cmd_w(TrimMarks::WEIGHT);
+    _ctx.cmd_J(CAPY_LC_BUTT);
+    for (auto const &line : TrimMarks::lines(page.getDocumentRect(), _doc.page_bleed(page))) {
+        auto const from = line[0] * page_tr;
+        auto const to = line[1] * page_tr;
+        _ctx.cmd_m(from.x(), from.y());
+        _ctx.cmd_l(to.x(), to.y());
+    }
+    _ctx.cmd_S();
+    _ctx.cmd_Q();
 }
 
 /**

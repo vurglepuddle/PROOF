@@ -2,6 +2,10 @@
 // Shared export preparation, originally in Export::exportVector.
 #include "export-file.h"
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -13,6 +17,9 @@
 #include "colors/color.h"
 #include "document.h"
 #include "extension/output.h"
+#ifdef WITH_CAPYPDF
+#include "extension/internal/pdfoutput/pdf-output.h"
+#endif
 #include "helper/png-write.h"
 #include "object/object-set.h"
 #include "object/sp-page.h"
@@ -110,7 +117,7 @@ Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dp
         }
         auto count = std::max<std::size_t>(1, file.item.pages.size());
         plan.replacements += file.conflict;
-        plan.outputs.push_back({std::move(file), row.format.extension, pixels, count});
+        plan.outputs.push_back({std::move(file), row.format.extension, pixels, count, input.mode != Mode::Pages});
     }
     return plan;
 }
@@ -313,6 +320,9 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
             render_raster(source, output, ext, background, stage, p);
         } else {
             auto copy = vector_copy(source, file.item);
+#ifdef WITH_CAPYPDF
+            Extension::Internal::PdfOutput::AreaExport area(ext, output.area_only);
+#endif
             ext.save(copy.get(), stage.c_str(), false, links);
         }
         GStatBuf info;

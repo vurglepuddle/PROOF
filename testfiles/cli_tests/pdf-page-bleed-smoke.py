@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check page bleed on asymmetric artboards, their trim interiors and a link."""
+"""Check page bleed and trim marks on asymmetric artboards, their trim interiors and a link."""
 import argparse
 import os
 from pathlib import Path
@@ -8,8 +8,11 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageChops
 from pypdf import PdfReader
+from pypdf.generic import ContentStream
 
 
+# The last two shapes must stay hidden beside the marks. One crosses the front page's bleed and
+# goes on past it, the other lies between the pages, near enough to be on both of their sheets.
 DRAWING = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
  xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="192" height="96" viewBox="0 0 192 96">
  <defs>
@@ -22,15 +25,107 @@ DRAWING = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.
  <rect fill="#2255cc" x="248" y="8" width="44" height="8"/>
  <rect fill="#111111" x="48" y="84" width="20" height="24"/>
  <rect fill="#ee8844" x="300" y="64" width="24" height="16"/>
+ <rect fill="#7733aa" x="120" y="90" width="20" height="60"/>
+ <rect fill="#aa2299" x="206" y="30" width="16" height="12"/>
+</svg>'''
+# The root viewport is itself a page, even without named artboards.
+PLAIN = '''<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">
+ <rect id="mark" fill="#d63621" x="40" y="16" width="40" height="32"/>
+ <rect fill="#2255cc" x="100" y="16" width="40" height="32"/>
 </svg>'''
 # Coordinates in CSS pixels. Top and bottom swap when a PDF page is written.
 SHEETS = [(192, 96, 4, 8, 12, 16), (80, 64, 8, 4, 4, 8)]
+# The marks' least distance from the trim and their length, 6 pt and 18 pt in CSS pixels.
+OFFSET, LENGTH = 8, 24
+LEFT_OUT = b'Trim marks were left out.'
 
 
 def check_box(label, actual, expected):
     box = tuple(map(float, actual))
     points = tuple(x * .75 for x in expected)
     assert len(box) == 4 and all(abs(x - y) < .001 for x, y in zip(box, points)), (label, box, points)
+
+
+def sides(index, bleed, marks):
+    """The bleed of a page and all that is around its trim, each as top, right, bottom and left."""
+    amounts = SHEETS[index][2:] if bleed is not False else (0, 0, 0, 0)
+    return amounts, tuple(max(OFFSET, x) + LENGTH for x in amounts) if marks else amounts
+
+
+def strokes(page, reader):
+    """The lines stroked by the page itself, outside the form that holds the artwork."""
+    state = {'moved': False, 'width': 1.0, 'cap': 0, 'space': None, 'tint': None}
+    stack, path, found, last = [], [], [], None
+    for operands, operator in ContentStream(page['/Contents'].get_object(), reader).operations:
+        if operator == b'q':
+            stack.append(dict(state))
+        elif operator == b'Q':
+            state = stack.pop()
+        elif operator == b'cm':
+            state['moved'] = True
+        elif operator == b'w':
+            state['width'] = float(operands[0])
+        elif operator == b'J':
+            state['cap'] = int(operands[0])
+        elif operator == b'CS':
+            state['space'] = page['/Resources']['/ColorSpace'][operands[0]].get_object()
+        elif operator in (b'SC', b'SCN'):
+            state['tint'] = [float(x) for x in operands]
+        elif operator == b'm':
+            last = tuple(map(float, operands))
+        elif operator == b'l':
+            point = tuple(map(float, operands))
+            path.append((last, point))
+            last = point
+        elif operator in (b'n', b'f', b'f*'):
+            path = []
+        elif operator in (b'S', b's'):
+            found += [(line, dict(state)) for line in path]
+            path = []
+    assert not stack, 'unbalanced graphics state'
+    return found
+
+
+def check_marks(label, page, reader, size, bleed, around):
+    width, height = size
+    top, right, bottom, left = around
+    # The trim and the box the marks start from, in CSS pixels from the bottom left of the sheet.
+    x1, y1, x2, y2 = left, bottom, left + width, bottom + height
+    gap = [max(OFFSET, amount) for amount in bleed]
+    expected = []
+    for x in (x1, x2):
+        expected += [((x, y2 + gap[0]), (x, y2 + top)), ((x, y1 - gap[2]), (x, 0))]
+    for y in (y1, y2):
+        expected += [((x2 + gap[1], y), (x2 + right, y)), ((x1 - gap[3], y), (0, y))]
+    found = strokes(page, reader)
+    assert len(found) == 8, (label, found)
+    for (start, end), state in found:
+        match = [line for line in expected if all(
+            abs(a - .75 * b) < .001 for p, q in zip((start, end), line) for a, b in zip(p, q))]
+        assert len(match) == 1, (label, start, end, expected)
+        expected.remove(match[0])
+        assert not state['moved'] and state['width'] == .25 and state['cap'] == 0, (label, state)
+        assert state['space'][0] == '/Separation' and state['space'][1] == '/All', (label, state)
+        assert state['tint'] == [1.0], (label, state)
+    assert not expected, (label, expected)
+
+
+def check_sheet(label, image, size, bleed, around):
+    """Only the marks may show outside the bleed."""
+    width, height = size
+    top, right, bottom, left = around
+    image = image.copy()
+    image.paste('white', (left - bleed[3], top - bleed[0], left + width + bleed[1], top + height + bleed[2]))
+    # A thin line can be moved to the middle of a pixel, so each mark is given one more.
+    gap = [max(OFFSET, amount) - 1 for amount in bleed]
+    for x in (left, left + width):
+        image.paste('white', (x - 1, 0, x + 1, top - gap[0]))
+        image.paste('white', (x - 1, top + height + gap[2], x + 1, image.height))
+    for y in (top, top + height):
+        image.paste('white', (0, y - 1, left - gap[3], y + 1))
+        image.paste('white', (left + width + gap[1], y - 1, image.width, y + 1))
+    stray = ImageChops.difference(image, Image.new('RGB', image.size, 'white')).getbbox()
+    assert not stray, (label, 'art outside the bleed', stray)
 
 
 def main():
@@ -53,34 +148,47 @@ def main():
         (root / (label + '.log')).write_bytes(result.stdout + result.stderr)
         assert not result.returncode, (label, result.returncode, result.stderr[-500:])
 
-    interiors = []
-    for label, setting in [('default', None), ('include', True), ('trim', False)]:
+    def export(label, drawing, saved, *options):
+        """Export with the saved settings of a profile of its own. Returns the PDF and the log."""
         for key in ('INKSCAPE_PROFILE_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
             path = root / label / key.lower()
             path.mkdir(parents=True)
             env[key] = str(path)
-        if setting is not None:
+        saved = {key: value for key, value in saved.items() if value is not None}
+        if saved:
             prefs = ET.Element('inkscape')
             ext = ET.SubElement(prefs, 'group', id='extensions')
-            ext.set('org.inkscape.output.pdf.capypdf.usePageBleed', str(setting).lower())
+            for key, value in saved.items():
+                ext.set('org.inkscape.output.pdf.capypdf.' + key, str(value).lower())
             ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
         target = root / (label + '.pdf')
-        run(label, args.inkscape.resolve(), source, '--export-pdf-version=1.7',
+        run(label, args.inkscape.resolve(), drawing, '--export-pdf-version=1.7', *options,
             f'--export-filename={target}')
-        log = (root / (label + '.log')).read_bytes()
+        return target, (root / (label + '.log')).read_bytes()
+
+    interiors = []
+    for label, setting, marks in [('default', None, None), ('include', True, False), ('trim', False, None),
+                                  ('marks', None, True), ('marks-trim', False, True)]:
+        target, log = export(label, source, {'usePageBleed': setting, 'trimMarks': marks})
         assert log.count(b'This PDF omits the page bleed.') == (setting is False), (label, log[-500:])
+        assert LEFT_OUT not in log, (label, log[-500:])
         assert (source.read_bytes(), source.stat().st_mtime_ns) == original
         reader = PdfReader(target)
         assert len(reader.pages) == 2, len(reader.pages)
         run(label + '-render', args.pdftocairo.resolve(), '-png', '-r', '96', target, root / label)
         for i, page in enumerate(reader.pages):
-            width, height, top, right, bottom, left = SHEETS[i]
-            if setting is False:
-                top = right = bottom = left = 0
+            width, height = SHEETS[i][:2]
+            bleed, around = sides(i, setting, marks)
+            top, right, bottom, left = around
             media = (0, 0, width + left + right, height + top + bottom)
             check_box((label, i, 'media'), page.mediabox, media)
-            check_box((label, i, 'bleed'), page.bleedbox, media)
+            check_box((label, i, 'bleed'), page.bleedbox,
+                      (left - bleed[3], bottom - bleed[2], left + width + bleed[1], bottom + height + bleed[0]))
             check_box((label, i, 'trim'), page.trimbox, (left, bottom, width + left, height + bottom))
+            if marks:
+                check_marks((label, i), page, reader, (width, height), bleed, around)
+            else:
+                assert not strokes(page, reader), (label, i, 'marks without being asked')
             with Image.open(root / f'{label}-{i + 1}.png') as image:
                 assert image.size == media[2:], (label, image.size, media)
                 page_image = image.convert('RGB')
@@ -91,7 +199,10 @@ def main():
                     assert not ImageChops.difference(interiors[i], crop).getbbox(), (label, i, 'trim moved')
                 if setting is not False:
                     x, y = (4, 28) if not i else (22, 3)
+                    x, y = x + left - bleed[3], y + top - bleed[0]
                     assert min(page_image.getpixel((x, y))) < 128, (label, i, 'empty bleed')
+                if marks:
+                    check_sheet((label, i), page_image, (width, height), bleed, around)
             if i == 0:
                 annotations = [a.get_object() for a in page.get('/Annots', [])]
                 links = [a for a in annotations if a['/Subtype'] == '/Link']
@@ -101,9 +212,38 @@ def main():
                           (80 + left, 44 + bottom, 92 + left, 56 + bottom))
                 dest = links[0]['/Dest']
                 assert dest[0] == reader.pages[1].indirect_reference and dest[1] == '/XYZ', (label, dest)
-                target_y = 56 + (0 if setting is False else SHEETS[1][4])
+                target_y = 56 + sides(1, setting, marks)[1][2]
                 assert abs(float(dest[3]) - .75 * target_y) < .001, (label, dest)
-        print('PASS', label, 'page boxes and trim placement', flush=True)
+        print('PASS', label, 'page boxes, trim placement and marks', flush=True)
+
+    plain = root / 'plain.svg'
+    plain.write_text(PLAIN, encoding='utf-8')
+    target, log = export('plain', plain, {'trimMarks': True})
+    assert LEFT_OUT not in log
+    reader = PdfReader(target)
+    assert len(reader.pages) == 1
+    page = reader.pages[0]
+    check_box('plain media', page.mediabox, (0, 0, 256, 160))
+    check_box('plain trim', page.trimbox, (32, 32, 224, 128))
+    check_marks('plain', page, reader, (192, 96), (0,) * 4, (32,) * 4)
+    print('PASS trim marks on a single unnamed page', flush=True)
+
+    # A fitted area must stay unmarked even if the source has explicit
+    # pages with bleed, or the user supplied the exact size of the page.
+    for label, drawing, option in [('drawing', plain, '--export-area-drawing'),
+                                   ('object', plain, '--export-id=mark'),
+                                   ('area', plain, '--export-area=0:0:192:96'),
+                                   ('with-views', source, '--export-id=destination')]:
+        pages = []
+        for marks in (False, True):
+            target, log = export(f'{label}-{"on" if marks else "off"}', drawing, {'trimMarks': marks}, option)
+            assert (LEFT_OUT in log) == marks, (label, marks, log[-500:])
+            reader = PdfReader(target)
+            assert reader.pages and all(not strokes(p, reader) for p in reader.pages), (label, 'marks without a page')
+            pages.append([{key: tuple(map(float, p[key])) for key in
+                           ('/MediaBox', '/BleedBox', '/TrimBox') if key in p} for p in reader.pages])
+        assert pages[0] == pages[1], (label, pages)
+        print('PASS', label, 'has no marks without a page', flush=True)
 
 
 if __name__ == '__main__':

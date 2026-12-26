@@ -299,6 +299,49 @@ TEST_F(ExportWindow, SelectedPdfPageBleed)
     check("trim-combined", 2, true, false);
     check("separate", 1, false, true);
 }
+
+TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(ext);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    auto const options = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
+    ASSERT_TRUE(options.contains("trimMarks"));
+    ext->set_gui(false);
+    ext->set_param_bool("trimMarks", true);
+    // Every output below has the same rectangle and an unnamed page.
+    // Its origin, not its dimensions or name, determines the marks.
+    unsigned sequence = 0;
+    for (auto mode : {Mode::Pages, Mode::Selection, Mode::Document, Mode::Custom, Mode::Layers, Mode::Pages}) {
+        Input input;
+        input.mode = mode;
+        Candidate c{"", "Test", area(0, 0, 100, 60), {}};
+        input.document = input.custom = c;
+        input.pages = {c};
+        c.id = "a";
+        input.selection = {c};
+        c.id = "art";
+        input.layers = {c};
+        auto plan = plan_files(input, {pdf}, 72, folder, "trim-" + std::to_string(++sequence));
+        ASSERT_EQ(plan.outputs.size(), 1u);
+        auto const &file = plan.outputs.front();
+        auto result = write_file(*doc, file, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        EXPECT_TRUE(ext->get_param_bool("trimMarks"));
+        EXPECT_EQ(result.report.findings.size(), mode == Mode::Pages ? 0u : 1u) << result.report.details(true);
+        auto path = Glib::filename_from_utf8(file.file.filename);
+        auto saved = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
+        ASSERT_TRUE(saved && saved->isOk());
+        ASSERT_EQ(saved->getNumPages(), 1);
+        auto const margin = mode == Mode::Pages ? 24 : 0;
+        EXPECT_NEAR(saved->getPageMediaWidth(1), 100 + 2 * margin, .01);
+        EXPECT_NEAR(saved->getPageMediaHeight(1), 60 + 2 * margin, .01);
+    }
+}
 #endif
 
 TEST_F(ExportWindow, Selection)

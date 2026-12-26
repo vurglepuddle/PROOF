@@ -18,8 +18,8 @@ The command line never opens it.
   **Compatibility**: "Acrobat 8 (PDF 1.7)" or "PDF 2.0".
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility. Compression, output
-  options and printer's marks are pending. Security explains the absence of
-  passwords and permissions. Summary flags warnings.
+  options and printer's marks other than trim marks are pending. Security
+  explains the absence of passwords and permissions. Summary flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Turning this off stops the PDF at trim. General
   offers an **Include bleed** button to restore the setting before saving.
@@ -39,6 +39,28 @@ GUI flag off (command line, scripted export), it opens nothing; otherwise it ask
 implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only the CapyPDF writer
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
+
+## Trim marks
+
+**Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
+page, in line with the trim. A mark starts 6 pt outside the trim, or at the edge of the bleed on a side
+where that is wider. It is 18 pt long and 0.25 pt thick. If the PDF leaves out the bleed, every mark
+starts at 6 pt. `trim-marks.h` holds these sizes and the window's text takes them from there.
+
+The marks are in Registration (`/Separation /All`), so they print on every plate. The page grows to hold
+them. TrimBox is still the page and BleedBox the bleed that is included. The artwork is clipped to the
+bleed, so nothing beyond it shows beside the marks. With the option off the PDF is written as before.
+
+Only pages of the document are marked. An export of a selection, a layer, the drawing or a custom area
+has no trim marks, and neither has a native Illustrator file or a PDF with a LaTeX overlay.
+For a drawing without named artboards, choose **Artboards** in Export to mark the root page.
+The default page export on the command line also uses the saved option. Area exports report
+when they leave out requested marks. They keep the saved choice for the next page export.
+
+`pdf-page-bleed-smoke.py` covers the page boxes, the marks and their ink, hidden artwork around the bleed
+and exports without a page. `test_pdf-export-settings` covers the setting and where the marks go.
+`pdf-trim-plates-smoke.py` measures all eight marks on four process plates and a named spot plate.
+It also checks that the same drawing saved as a native Illustrator file has no marks.
 
 ## Versions
 

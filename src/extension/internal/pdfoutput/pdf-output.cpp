@@ -15,6 +15,7 @@
 #include <glib/gstdio.h>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 #ifdef PROOF_CAPYPDF_PDF17
 #include "3rdparty/capypdf-version.h"
 #endif
@@ -96,11 +97,23 @@ std::optional<bool> PdfOutput::output_prefs(Inkscape::Extension::Output *module,
     return UI::Dialog::export_pdf_dialog(*module, settings);
 }
 
+PdfOutput::AreaExport::AreaExport(Inkscape::Extension::Output &output, bool area)
+    : _pdf(dynamic_cast<PdfOutput *>(output.get_imp()))
+{
+    if (_pdf) _previous = std::exchange(_pdf->_area_export, area);
+}
+
+PdfOutput::AreaExport::~AreaExport()
+{
+    if (_pdf) _pdf->_area_export = _previous;
+}
+
 /**
  * Save the PDF file
  */
 void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char const *filename)
 {
+    // Good for this save only, also when it fails.
     // Output::save has already converted stroked LaTeX runs on its copy.
     // A native Illustrator save has also started a report for the private
     // records. Carry the whole report through so a picture on both routes
@@ -153,8 +166,10 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
 
     auto pdf = PdfBuilder::Document(filename, opt);
     // The native page and the LaTeX overlay have their own coordinate
-    // contract. Only the standalone PDF dialog can omit document bleed.
-    if (!native && !latex && std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf") {
+    // contract. Only the standalone PDF dialog can omit document bleed
+    // or add trim marks.
+    bool const standalone = !native && !latex && std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf";
+    if (standalone) {
         pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
     }
     pdf.report = std::move(mod->export_report);
@@ -194,6 +209,14 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     auto &pm = doc->getPageManager();
     pm.enablePages();
 
+    bool const requested = standalone && mod->get_param_bool("trimMarks", false);
+    bool const trim_marks = requested && !_area_export;
+    if (requested && _area_export) {
+        pdf.report.add("(document)", _("Trim marks were left out. Choose an artboard to include them."),
+                       Severity::Warning);
+    }
+    pdf.set_trim_marks(trim_marks);
+
     uint32_t page = 0;
     // Step 3. Tell the PDF where to draw that whole plate on the PDF pages
     for (auto const &svg_page : pm.getPages()) {
@@ -204,14 +227,14 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
             pdf_page.set_blending_space(CAPY_DEVICE_CS_CMYK);
         }
 
-        if (!svg_page->isBarePage()) {
-            auto const media = pdf.page_media(*svg_page);
-            if (media != svg_page->getDocumentBleed()) {
+        auto const bleed = pdf.page_bleed(*svg_page);
+        if (trim_marks || !svg_page->isBarePage()) {
+            if (bleed != svg_page->getDocumentBleed()) {
                 pdf.report.add(svg_page->getId() ? svg_page->getId() : svg_page->defaultLabel(),
                                _("This PDF omits the page bleed. To include it, use Marks and Bleeds."),
                                Severity::Warning, true);
             }
-            pdf_page.set_pagebox(CAPY_BOX_BLEED, media);
+            pdf_page.set_pagebox(CAPY_BOX_BLEED, bleed);
             pdf_page.set_pagebox(CAPY_BOX_TRIM, svg_page->getDocumentRect());
             pdf_page.set_pagebox(CAPY_BOX_ART, svg_page->getDocumentMargin());
         }
@@ -221,7 +244,12 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         }
 
         if (drawing_id) {
-            pdf_page.paint_drawing(*drawing_id, doc->getRoot()->c2p);
+            // The media box no longer ends the artwork at the bleed once there are marks around it.
+            pdf_page.paint_drawing(*drawing_id, doc->getRoot()->c2p,
+                                   trim_marks ? Geom::OptRect(bleed) : Geom::OptRect());
+        }
+        if (trim_marks) {
+            pdf_page.paint_trim_marks(*svg_page);
         }
         // Page links / anchors / annotations are added in post processing.
         pdf_page.add_anchors_for_page(svg_page);
@@ -275,6 +303,7 @@ void PdfOutput::init()
             "</param>\n"
             "<param name='strokesToPath' gui-text='" N_("Convert strokes to outlines") "' type='bool'>false</param>\n"
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
+            "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"

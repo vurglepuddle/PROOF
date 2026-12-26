@@ -25,6 +25,7 @@
 #include <gtkmm/textview.h>
 
 #include "desktop.h"
+#include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
 #include "inkscape.h"
 #include "ui/dialog-run.h"
@@ -43,6 +44,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     if (!output.get_param_optiongroup_contains("textToPath", settings.text.c_str())) settings.text = "embed";
     settings.strokes = output.get_param_bool("strokesToPath");
     settings.page_bleed = output.get_param_bool("usePageBleed", true);
+    settings.trim_marks = output.get_param_bool("trimMarks", false);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -54,6 +56,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_optiongroup("textToPath", text.c_str());
     output.set_param_bool("strokesToPath", strokes);
     output.set_param_bool("usePageBleed", page_bleed);
+    output.set_param_bool("trimMarks", trim_marks);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -192,7 +195,15 @@ public:
         _bleed_detail.set_wrap();
         bleed.append(_bleed_detail);
         bleed.append(*label(_("Set the bleed amounts for each page with the Page tool. This option does not extend your artwork.")));
-        pages[2]->append(*label(_("Printer's marks are unavailable.")));
+        auto &marks = group(*pages[2], _("Printer's Marks"));
+        _marks.set_name("PdfTrimMarks");
+        _marks.set_label(_("_Trim marks"));
+        _marks.set_use_underline();
+        _marks.set_active(_settings.trim_marks);
+        marks.append(_marks);
+        _marks_detail.set_xalign(0);
+        _marks_detail.set_wrap();
+        marks.append(_marks_detail);
         pages[3]->append(*label(_("Color conversion, profiles and output intent options will come in later versions.")));
 
         auto text_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
@@ -247,6 +258,7 @@ public:
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rasterize.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _resolution_preset.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _resolution.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -297,6 +309,16 @@ private:
                 ? _("Each PDF page includes its document bleed, if set.")
                 : _("This PDF will stop at the trim edge. Did you mean to leave out the bleed?");
         _bleed_detail.set_text(bleed_description);
+        _settings.trim_marks = _marks.get_active();
+        _marks.set_visible(!latex);
+        namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+        _marks_detail.set_text(latex
+            ? Glib::ustring(_("A PDF with a LaTeX text overlay has no trim marks."))
+            : Glib::ustring::compose(
+                _("Adds two Roman marks at each corner of every page. They start %1 pt outside the trim, or at the edge "
+                  "of the bleed where that is wider. Each is %2 pt long and %3 pt thick. Exports of a selection, "
+                  "the drawing or an area have none."),
+                TrimMarks::OFFSET, TrimMarks::LENGTH, TrimMarks::WEIGHT));
         _settings.rasterize = _rasterize.get_active();
         auto const preset = _resolution_preset.get_active_id();
         bool const custom = preset == "other";
@@ -315,6 +337,7 @@ private:
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
         text += Glib::ustring("\n") + bleed_description;
+        text += Glib::ustring("\n") + (_settings.trim_marks && !latex ? _("Include trim marks") : _("No printer’s marks"));
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -331,6 +354,8 @@ private:
     Gtk::CheckButton _bleed;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;
+    Gtk::CheckButton _marks;
+    Gtk::Label _marks_detail;
     Gtk::CheckButton _rasterize;
     Gtk::ComboBoxText _resolution_preset;
     Gtk::Box _custom_resolution{Gtk::Orientation::HORIZONTAL, 6};

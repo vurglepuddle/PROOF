@@ -216,6 +216,7 @@ if(WITH_CAPYPDF)
 	    internal/pdfoutput/export-outlines.cpp
         internal/pdfoutput/static-font.cpp
         internal/pdfoutput/static-font.h
+        internal/pdfoutput/trim-marks.h
 	    internal/pdfoutput/pdf-output.cpp
 	    internal/pdfoutput/pdf-update.cpp
 	    internal/pdfoutput/placed-pages.cpp

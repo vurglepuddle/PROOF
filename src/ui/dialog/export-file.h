@@ -32,6 +32,7 @@ struct PlannedFile {
     std::string extension;
     std::optional<Pixels> pixels; // Empty for original-size vector files.
     std::size_t pages;
+    bool area_only = false;
 };
 enum class State { Ready, NothingTicked, NoSelection, NoFormats, MissingFolder, InvalidName, InvalidSize };
 struct Plan {
