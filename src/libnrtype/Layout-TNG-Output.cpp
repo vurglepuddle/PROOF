@@ -364,7 +364,7 @@ namespace {
 // three Bézier derivative controls onto the chord bounds the speed below.
 // |curvature| <= |acceleration| / speed², with the acceleration bounded by
 // its two controls. A reversal, cusp or very tight bend stays undecorated.
-bool regular_offset(Geom::CubicBezier const &curve, Geom::Point const &axis, double distance)
+bool regular_offset(Geom::CubicBezier const &curve, double distance, Geom::Point const *axis = nullptr)
 {
     auto chord = curve[3] - curve[0];
     if (!(chord.length() > Geom::EPSILON)) return false;
@@ -372,22 +372,26 @@ bool regular_offset(Geom::CubicBezier const &curve, Geom::Point const &axis, dou
     auto const a = 3 * (curve[1] - curve[0]);
     auto const b = 3 * (curve[2] - curve[1]);
     auto const c = 3 * (curve[3] - curve[2]);
-    // Also keep the whole decorated interval monotone on a common axis.
-    if (!(Geom::dot(axis, a) > 0 && Geom::dot(axis, b) > 0 && Geom::dot(axis, c) > 0)) return false;
+    // Open paths must also be monotone on a common axis.
+    if (axis && !(Geom::dot(*axis, a) > 0 && Geom::dot(*axis, b) > 0 && Geom::dot(*axis, c) > 0)) return false;
     auto const speed = std::min({Geom::dot(chord, a), Geom::dot(chord, b), Geom::dot(chord, c)});
     auto const acceleration = 2 * std::max((b - a).length(), (c - b).length());
     return std::isfinite(speed) && speed > Geom::EPSILON && distance * acceleration < .9 * speed * speed;
 }
 
-// Qualify the visible portion, not an unused bend beyond the last glyph.
 // Convert arcs only after cutting in the same parameters as the glyphs.
-std::optional<Geom::Path> smooth_baseline(Geom::Path const &portion, double tolerance)
+std::optional<Geom::Path> smooth_baseline(Geom::Path const &portion, double tolerance, bool loop)
 {
     Geom::Path base;
     for (auto const &curve : portion) {
         if (auto arc = dynamic_cast<Geom::EllipticalArc const *>(&curve)) {
             if (arc->isChord() || !std::isfinite(arc->sweepAngle())) return {};
             base.append(arc_to_cubics(*arc, M_PI / 4, tolerance));
+        } else if (loop && curve.isLineSegment() && Geom::are_near(curve.initialPoint(), curve.finalPoint(), 1e-9)) {
+            // A native ellipse can have a closing line the size of the
+            // rounding error in sin(2 pi). Keep the Livarot indices intact
+            // until after cutting, then join the cubics at the seam.
+            if (!base.empty()) base.setFinal(curve.finalPoint());
         } else {
             base.append(curve);
         }
@@ -397,9 +401,34 @@ std::optional<Geom::Path> smooth_baseline(Geom::Path const &portion, double tole
     return base;
 }
 
+// A loop has no common forward axis. Instead require a smooth convex turn
+// with enough room for the offset all the way round. The three derivative
+// controls project forward on the chord (regular_offset). Ordered strictly
+// by angle within that half-plane, they also give the derivative a single
+// turning direction. One full turn rules out multiply traced loops.
+bool convex_loop(Geom::Path const &base, double distance)
+{
+    if (!Geom::are_near(base.initialPoint(), base.finalPoint(), 1e-9)) return false;
+    auto previous = base.back().unitTangentAt(1);
+    double turn = 0;
+    for (auto const &curve : base) {
+        auto const cubic = dynamic_cast<Geom::CubicBezier const *>(&curve);
+        if (!cubic || !regular_offset(*cubic, distance)) return false;
+        auto const a = cubic->unitTangentAt(0);
+        auto const b = (*cubic)[2] - (*cubic)[1];
+        auto const c = cubic->unitTangentAt(1);
+        if (!Geom::are_near(previous, a, 1e-7)) return false;
+        auto const angle = std::atan2(Geom::cross(a, c), Geom::dot(a, c));
+        if (!(angle * Geom::cross(a, b) > 0 && angle * Geom::cross(b, c) > 0) || angle * turn < 0) return false;
+        turn += angle;
+        previous = c;
+    }
+    return std::abs(std::abs(turn) - 2 * M_PI) < 1e-6;
+}
+
 // The two parallel curves run along the actual baseline in its own direction.
 // Close their ends with flat caps so an adjacent undecorated span stays clear.
-void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width)
+void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width, bool loop)
 {
     if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
     auto axis = base.finalPoint() - base.initialPoint();
@@ -409,8 +438,8 @@ void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offse
     std::optional<Geom::Point> previous;
     for (auto const &curve : base) {
         if (auto cubic = dynamic_cast<Geom::CubicBezier const *>(&curve)) {
-            if (!regular_offset(*cubic, axis, distance)) return;
-        } else if (!curve.isLineSegment() ||
+            if (!regular_offset(*cubic, distance, loop ? nullptr : &axis)) return;
+        } else if (loop || !curve.isLineSegment() ||
                    !(Geom::dot(axis, curve.finalPoint() - curve.initialPoint()) > Geom::EPSILON)) {
             return;
         }
@@ -458,15 +487,19 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
                           _path_fitted->descr_cmd[1]->getType() == descr_lineto)) {
         auto const &commands = _path_fitted->descr_cmd;
         auto const &pattern = style.text_decoration_style;
-        if (_path_fitted_closed || _path_auto_requested || commands.size() < 2 || commands.size() > 33 ||
+        bool const loop = _path_fitted_closed;
+        if (_path_auto_requested || commands.size() < 2 || commands.size() > 33 ||
             commands[0]->getType() != descr_moveto ||
             span.direction != LEFT_TO_RIGHT || span.block_progression != TOP_TO_BOTTOM ||
             span.baseline_shift || span.y_offset || _lines.size() != 1 ||
             pattern.isdouble || pattern.dotted || pattern.dashed || pattern.wavy ||
             !(lines.underline || lines.line_through)) return {};
-        // One MoveTo followed by one segment per command. This makes each
+        // One MoveTo, one segment per command and an optional final Close.
+        // Reject implicit closing chords and extra subpaths. This makes each
         // Livarot piece index exactly the 2geom curve index plus one.
-        for (unsigned i = 1; i < commands.size(); ++i) {
+        if (loop && (commands.back()->getType() != descr_close || !(_path_fitted_length > Geom::EPSILON))) return {};
+        auto const segments = commands.size() - 1 - loop;
+        for (unsigned i = 1; i <= segments; ++i) {
             auto const type = commands[i]->getType();
             if (type != descr_cubicto && type != descr_lineto && type != descr_arcto) return {};
         }
@@ -492,44 +525,65 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             auto const x = double(span.x_start) + c.x;
             if (distances.empty()) {
                 visible = it;
-                distances.push_back(std::max(0., x));
+                distances.push_back(loop ? x : std::max(0., x));
             }
             distances.push_back(x + it->advance / 2);
             end = x + it->advance;
         }
         if (distances.empty()) return {};
-        distances.push_back(std::min(_path_fitted_length, end));
+        distances.push_back(loop ? end : std::min(_path_fitted_length, end));
         if (!std::ranges::all_of(distances, [](double n) { return std::isfinite(n); }) ||
             !std::is_sorted(distances.begin(), distances.end())) return {};
+        // Livarot sorts all cuts. A span shorter than a turn can cross the
+        // seam once. Remember the size of the wrapped tail to restore glyph
+        // order after cutting, including for negative aligned starts.
+        std::size_t wrapped = 0;
+        if (loop) {
+            if (!(end - distances.front() < _path_fitted_length)) return {};
+            for (auto &d : distances) {
+                d = _wrapOnFittedPath(d);
+                if (!(d >= 0 && d < _path_fitted_length)) return {};
+            }
+            wrapped = distances.end() - std::is_sorted_until(distances.begin(), distances.end());
+        }
         int count = 0;
         std::unique_ptr<Path::cut_position[], decltype(&g_free)> cuts(
             const_cast<Path *>(_path_fitted)->CurvilignToPosition(distances.size(), distances.data(), count), g_free);
         if (!cuts || count != int(distances.size())) return {};
         auto const geometry = _path_fitted->MakePathVector();
-        if (geometry.size() != 1 || geometry.front().size() != commands.size() - 1) return {};
+        if (geometry.size() != 1 || geometry.front().size() != segments) return {};
         auto const &path = geometry.front();
         auto time = [](Path::cut_position const &cut) { return Geom::PathTime(cut.piece - 1, cut.t); };
         for (int i = 0; i < count; ++i) {
             auto const &cut = cuts[i];
-            if (cut.piece < 1 || unsigned(cut.piece) >= commands.size() || !(cut.t >= 0 && cut.t <= 1) ||
+            if (cut.piece < 1 || unsigned(cut.piece) > segments || !(cut.t >= 0 && cut.t <= 1) ||
                 (i && time(cut) < time(cuts[i - 1]))) return {};
-            if (i == 0 || i == count - 1) continue;
+        }
+        if (wrapped) std::rotate(cuts.get(), cuts.get() + wrapped, cuts.get() + count);
+        for (int i = 1; i < count - 1; ++i) {
             // The centre of an ordinary fitted advance is exactly on the
             // path. Reject shifted or individually rotated glyphs and any
             // clusters whose positioning is more complex than that.
             auto const &g = *visible++;
             auto const axis = Geom::Point(std::cos(g.rotation), std::sin(g.rotation));
             auto const centre = g.transform(*this).translation() + axis * (g.advance / 2);
-            if (!Geom::are_near(centre, path.pointAt(time(cut)), size * 1e-4)) return {};
+            if (!Geom::are_near(centre, path.pointAt(time(cuts[i])), size * 1e-4)) return {};
         }
         auto const from = time(cuts[0]), to = time(cuts[count - 1]);
-        if (!(from < to)) return {};
+        if (wrapped ? !(to < from) : !(from < to)) return {};
         auto const em = span.font_size;
-        auto const base = smooth_baseline(path.portion(from, to), em * std::min(underline, through) / 500);
+        auto const tolerance = em * std::min(underline, through) / 500;
+        if (loop) {
+            auto const whole = smooth_baseline(path, tolerance, true);
+            auto const distance = std::max(lines.underline ? std::abs(data.underline_position) + underline / 2 : 0.,
+                                           lines.line_through ? std::abs(data.line_through_position) + through / 2 : 0.);
+            if (!whole || !convex_loop(*whole, em * distance)) return {};
+        }
+        auto const base = smooth_baseline(path.portion(from, to, wrapped != 0), tolerance, loop);
         if (!base) return {};
         Decoration result;
-        if (lines.underline) add_curved_line(result.under, *base, data.underline_position * em, underline * em);
-        if (lines.line_through) add_curved_line(result.over, *base, -data.line_through_position * em, through * em);
+        if (lines.underline) add_curved_line(result.under, *base, data.underline_position * em, underline * em, loop);
+        if (lines.line_through) add_curved_line(result.over, *base, -data.line_through_position * em, through * em, loop);
         return result;
     }
 

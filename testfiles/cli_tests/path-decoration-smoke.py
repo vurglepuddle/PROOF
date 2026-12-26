@@ -8,9 +8,10 @@ import subprocess
 import numpy as np
 from PIL import Image
 
-W, H, SCALE = 320, 100, 4
+W, H, LOOP_H, SCALE = 320, 100, 240, 4
 CURVE = 'M20 76 C100 8 220 8 300 76'
 LETTERS = 'H' * 15
+ROUND = 'A84 84 0 0 1 76 120 A84 84 0 0 1 244 120'
 PATHS = {
     'p': CURVE,
     'reverse': 'M300 76 C220 8 100 8 20 76',
@@ -26,12 +27,19 @@ PATHS = {
     'corner': 'M20 76 L160 25 L300 76',
     'cusp': 'M20 76 C60 42 110 25 160 25 C110 25 260 42 300 76',
     'separate': 'M20 76 C60 42 110 25 150 25 M170 25 C220 25 270 42 310 76',
+    'round': 'M244 120 ' + ROUND + ' Z',
+    'twice': 'M244 120 ' + ROUND + ' ' + ROUND + ' Z',
+    'tight': 'M284 120 A124 12 0 0 1 36 120 A124 12 0 0 1 284 120 Z',
+    'oval-reverse': 'M284 120 A124 84 0 0 0 36 120 A124 84 0 0 0 284 120 Z',
+    # Four cubic quarters, as in an outlined circle.
+    'quarters': ('M244 120 C244 166.392 206.392 204 160 204 C113.608 204 76 166.392 76 120 '
+                 'C76 73.608 113.608 36 160 36 C206.392 36 244 73.608 244 120 Z'),
 }
 
 
-def run_text(content=LETTERS, path='p', line='underline', start='50%', attrs='', extra=''):
+def run_text(content=LETTERS, path='p', line='underline', start='50%', attrs='', extra='', anchor=None):
     decoration = f'style="text-decoration:{line} #f00"' if line else ''
-    anchor = 'middle' if start == '50%' else 'start'
+    anchor = anchor or ('middle' if start == '50%' else 'start')
     return (f'<text text-anchor="{anchor}" {decoration} {attrs}>'
             f'<textPath xlink:href="#{path}" startOffset="{start}" {extra}>{content}</textPath></text>')
 
@@ -65,16 +73,38 @@ CASES = {
     'cusp': (run_text(path='cusp'), 0),
     'separate': (run_text(path='separate'), 0),
     'auto': (run_text(path='ellipse', extra='proof:path-spacing="auto"'), 0),
+    # Sign here is radial, positive outside the ellipse. A clockwise
+    # underline is inside, a strike or reversed underline outside.
+    'loop-circle': (run_text(path='native-circle', start='0%'), -1),
+    'loop-wrap': (run_text(path='round', start='95%'), -1),
+    'loop-cubic': (run_text(path='quarters', start='95%'), -1),
+    'loop-ellipse': (run_text(path='native-ellipse', start='95%'), -1),
+    'loop-reverse': (run_text(path='oval-reverse', start='95%'), 1),
+    'loop-right': (run_text(path='native-ellipse', start='95%', extra='side="right"'), 1),
+    'loop-strike': (run_text(path='round', line='line-through', start='95%'), 1),
+    'loop-centered': (run_text(path='round', start='0%', anchor='middle'), -1),
+    'loop-end': (run_text(path='round', start='0%', anchor='end'), -1),
+    'loop-long': (run_text('H' * 24, path='round', start='95%'), -1),
+    'loop-start': (run_text(path='round', start='100%'), -1),
+    'loop-selection': (run_text('HHHH<tspan style="text-decoration:underline #f00">HHHHHHH</tspan>HHHH',
+                                path='round', start='80%', line=''), -1),
+    'loop-cropped': (run_text(path='round', start='490', extra='proof:path-start="490" proof:path-end="595"'), -1),
+    'loop-hidden': (run_text(path='round', start='490', extra='proof:path-start="490" proof:path-end="494"'), 0),
+    'loop-twice': (run_text(path='twice', start='0'), 0),
+    'loop-tight': (run_text(path='tight', start='0'), 0),
+    'loop-overfull': (run_text('H' * 36, path='round', start='0'), 0),
+    'loop-auto': (run_text(path='round', start='0', extra='proof:path-spacing="auto"'), 0),
 }
 
 
-def sheet(names):
-    rows = ''.join(f'<g id="row-{name}" transform="translate(0 {i * H})">{CASES[name][0]}</g>'
-                   for i, name in enumerate(names))
+def sheet(names, heights):
+    rows = ''.join(f'<g id="row-{name}" transform="translate(0 {y})">{CASES[name][0]}</g>'
+                   for y, name in zip(heights, names))
     paths = ''.join(f'<path id="{name}" d="{d}"/>' for name, d in PATHS.items())
     return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-            f'xmlns:proof="urn:x-proof:document:1" width="{W}" height="{len(names) * H}">'
-            f'<defs>{paths}</defs>'
+            f'xmlns:proof="urn:x-proof:document:1" width="{W}" height="{heights[-1]}">'
+            f'<defs>{paths}<circle id="native-circle" cx="160" cy="120" r="84"/>'
+            '<ellipse id="native-ellipse" cx="160" cy="120" rx="124" ry="84"/></defs>'
             '<rect width="100%" height="100%" fill="white"/>'
             f'<g font-family="Arial" font-size="24" fill="#111">{rows}</g></svg>')
 
@@ -96,6 +126,44 @@ def baseline(x, name):
     return 76 - 204 * t + 204 * t ** 2
 
 
+def check_loop(name, side, x, y):
+    a = 124 if name in ('loop-ellipse', 'loop-reverse', 'loop-right') else 84
+    b = 84
+    dx, dy = x - 160, y - 120
+    theta = np.arctan2(dy / b, dx / a)
+    # Check every coloured pixel against the analytic ellipse, then
+    # unwrap the ring into distance along the path in reading order.
+    radius = np.hypot(a * np.cos(theta), b * np.sin(theta))
+    delta = side * (np.hypot(dx, dy) - radius)
+    low, high = (4, 11) if name == 'loop-strike' else (1, 6)
+    assert delta.min() > low and delta.max() < high, (delta.min(), delta.max())
+    if name in ('loop-reverse', 'loop-right'):
+        theta = -theta
+    angles = np.linspace(0, 2 * np.pi, 4097)
+    lengths = np.r_[0, np.cumsum(np.hypot(np.diff(a * np.cos(angles)), np.diff(b * np.sin(angles))))]
+    s = np.interp(theta % (2 * np.pi), angles, lengths)
+    period = lengths[-1]
+    # Allow the installed sans font's H advance to vary slightly.
+    start, end = .95 * period, .95 * period + 260
+    if name in ('loop-circle', 'loop-start'):
+        start, end = 0, 260
+    elif name == 'loop-centered':
+        start, end = -130, 130
+    elif name == 'loop-end':
+        start, end = -260, 0
+    elif name == 'loop-long':
+        end = start + 416
+    elif name == 'loop-selection':
+        start, end = .8 * period + 69, .8 * period + 191
+    elif name == 'loop-cropped':
+        start, end = 490, 594
+    s = np.sort((s - start + 20) % period + start - 20)
+    start_tolerance = 15 if name in ('loop-centered', 'loop-end', 'loop-selection') else 2
+    end_tolerance = 2 if name == 'loop-end' else 20 if name == 'loop-long' else 15
+    assert abs(s[0] - start) < start_tolerance and abs(s[-1] - end) < end_tolerance, (s[0], s[-1], start, end)
+    assert np.diff(s).max() < 1, f'gap along the curve of {np.diff(s).max():.2f}px'
+
+
 def check(row, name):
     rgb = np.asarray(row.convert('RGB'), dtype=np.int16)
     y, x = np.nonzero(rgb[:, :, 0] - rgb[:, :, 1] > 100)
@@ -106,9 +174,12 @@ def check(row, name):
         assert not len(x), f'{len(x)} unexpected decoration pixels'
         return None
     assert len(x) > 200, f'{len(x)} decoration pixels'
-    assert len(np.unique(x)) >= .98 * (x.max() - x.min() + 1), 'gaps in the line'
+    if not name.startswith('loop-'):
+        assert len(np.unique(x)) >= .98 * (x.max() - x.min() + 1), 'gaps in the line'
     x, y = (x + .5) / SCALE, (y + .5) / SCALE
-    if name == 'ordinary':
+    if name.startswith('loop-'):
+        check_loop(name, side, x, y)
+    elif name == 'ordinary':
         assert y.min() > 70 and y.max() < 78
     else:
         distance = side * (y - baseline(x, name))
@@ -148,13 +219,16 @@ def main():
         return result.stdout.decode('utf-8', 'replace')
 
     svg = out / 'screen.svg'
-    svg.write_text(sheet(names), encoding='utf-8')
+    heights = [0]
+    for name in names:
+        heights.append(heights[-1] + (LOOP_H if name.startswith('loop-') else H))
+    svg.write_text(sheet(names, heights), encoding='utf-8')
     run('screen', args.inkscape, svg, '--export-area-page', f'--export-dpi={96 * SCALE}', '--export-type=png,pdf,ps')
     run('outlines', args.inkscape, svg, '--actions=select-all:all;object-to-path;export-area-page;'
         f'export-dpi:{96 * SCALE};export-filename:{(out / "outlines.png").as_posix()};export-do')
     run('pdf', args.pdftoppm, '-singlefile', '-png', '-r', 96 * SCALE, out / 'screen.pdf', out / 'pdf')
     run('ps', args.gs, '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m', f'-r{96 * SCALE}',
-        f'-g{W * SCALE}x{H * SCALE * len(names)}', '-dGraphicsAlphaBits=4', '-dTextAlphaBits=4',
+        f'-g{W * SCALE}x{heights[-1] * SCALE}', '-dGraphicsAlphaBits=4', '-dTextAlphaBits=4',
         '-o', out / 'ps.png', out / 'screen.ps')
     rows = run('bounds', args.inkscape, svg, '--query-all').splitlines()
     boxes = {key: tuple(map(float, values)) for key, *values in (line.split(',') for line in rows)
@@ -166,13 +240,13 @@ def main():
         with Image.open(out / (kind + '.png')) as image:
             for i, name in enumerate(names):
                 try:
-                    bounds = check(image.crop((0, i * H * SCALE, W * SCALE, (i + 1) * H * SCALE)), name)
+                    bounds = check(image.crop((0, heights[i] * SCALE, W * SCALE, heights[i + 1] * SCALE)), name)
                     if bounds is not None:
                         reference = first.setdefault(name, bounds)
                         assert np.max(abs(reference - bounds)) <= 1, (reference, bounds)
                         if kind == 'screen':
                             x, y, w, h = boxes['row-' + name]
-                            y -= i * H
+                            y -= heights[i]
                             # Include the whole line in the visual bounds, allowing one sampled pixel.
                             assert (x - 1 / SCALE <= bounds[0] and bounds[1] <= x + w + 1 / SCALE and
                                     y - 1 / SCALE <= bounds[2] and bounds[3] <= y + h + 1 / SCALE), bounds

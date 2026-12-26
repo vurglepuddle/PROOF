@@ -98,9 +98,12 @@ joined lines and cubics and parts of circular and elliptical arcs. The
 visible run determines the ends. This works on screen, after conversion
 to outlines, and in PDF and PostScript. `path-decoration-smoke.py` checks
 these routes including reversed paths, cropped letters and spaces.
-The curved case requires a smooth run progressing along a common axis.
-Closed or disconnected paths, sharp turns, automatic spacing and
-individually shifted or rotated characters remain outside it. Native
+On open paths the visible curve must progress along one common axis.
+On a circle, ellipse or smooth convex cubic loop, a line can cross the
+seam in either direction. The path must turn once and leave enough room
+for both edges of the line. Each decorated span must be shorter than a
+full turn. Disconnected paths, sharp turns, automatic spacing and
+individually shifted or rotated characters remain outside these cases. Native
 Illustrator export refuses decorated path type with an explanation.
 
 - **Missing Fonts.** When a document opens with text whose font isn't
