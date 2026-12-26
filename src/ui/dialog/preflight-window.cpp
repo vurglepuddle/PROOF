@@ -2,13 +2,16 @@
 #include "preflight-window.h"
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
+#include <gtk/gtk.h>
 #include <gtkmm/adjustment.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
@@ -55,6 +58,36 @@ void readable(Gtk::Label &label)
     label.set_hexpand();
 }
 
+// Focus can leave an entry before Recheck runs. Keep the last valid
+// adjustment and leave an unfinished number visible for correction.
+class PolicyField final : public Gtk::SpinButton
+{
+public:
+    PolicyField()
+    {
+        set_update_policy(UpdatePolicy::IF_VALID);
+        signal_input().connect([this](double &value) {
+            _unfinished = !read(value);
+            return _unfinished ? GTK_INPUT_ERROR : 1;
+        }, false);
+        signal_output().connect([this] { return std::exchange(_unfinished, false); }, false);
+    }
+
+    bool read(double &value) const
+    {
+        auto const text = get_text();
+        char *end = nullptr;
+        value = g_strtod(text.c_str(), &end);
+        double low, high;
+        get_range(low, high);
+        return end != text.c_str() && !*end && std::isfinite(value) && low <= value && value <= high &&
+               (get_digits() || value == std::floor(value));
+    }
+
+private:
+    bool _unfinished = false;
+};
+
 class PreflightWindow final : public Gtk::Window, public std::enable_shared_from_this<PreflightWindow>
 {
 public:
@@ -82,7 +115,8 @@ private:
     Gtk::Box _heading{Gtk::Orientation::HORIZONTAL, 12};
     Gtk::Label _scope, _counts, _summary, _status, _range;
     Gtk::Grid _settings;
-    Gtk::SpinButton _scale, _ppi, _type, _line;
+    PolicyField _scale, _ppi, _type, _line;
+    Gtk::SpinButton *_invalid = nullptr;
     Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
     Gtk::CheckButton _custom{_("Use sa_ved custom PDF bleed in this check"), true}, _trim{_("Tr_im only"), true};
     PageBleed::Sides _saved_bleed{};
@@ -203,7 +237,17 @@ void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton 
     spin.set_increments(step, 10 * step);
     spin.set_width_chars(6);
     spin.set_value(value);
-    spin.signal_changed().connect([this] { changed(); });
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE,
+                                   _status.gobj(), nullptr, -1);
+    spin.signal_changed().connect([this] {
+        if (_invalid) {
+            _invalid->reset_state(Gtk::Accessible::State::INVALID);
+            _invalid->remove_css_class("error");
+            _invalid = nullptr;
+            _status.set_text(_("The document or limits changed. Recheck to see current findings."));
+        }
+        changed();
+    });
     spin.signal_value_changed().connect([this] { changed(); });
     _settings.attach(*label, x, y);
     _settings.attach(spin, x + 1, y);
@@ -262,10 +306,28 @@ void PreflightWindow::changed()
 void PreflightWindow::recheck()
 {
     if (!_doc || _pending.connected()) return;
-    // Let the active entry finish editing before disabling the settings.
     _recheck.grab_focus();
-    for (auto spin : {&_scale, &_ppi, &_type, &_line}) spin->update();
-    Preflight::Policy policy{_scale.get_value() / 100, _ppi.get_value(), _type.get_value(), _line.get_value()};
+    Preflight::Policy policy;
+    auto accept = [this](PolicyField &field, double &value, char const *message) {
+        if (field.read(value)) {
+            field.set_value(value);
+            return true;
+        }
+        changed();
+        _invalid = &field;
+        _status.set_text(message);
+        field.add_css_class("error");
+        gtk_accessible_update_state(GTK_ACCESSIBLE(field.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                    GTK_ACCESSIBLE_INVALID_TRUE, -1);
+        field.grab_focus();
+        field.select_region(0, -1);
+        return false;
+    };
+    if (!accept(_scale, policy.output_scale, _("Enter an output scale from 0.01% to 100000%.")) ||
+        !accept(_ppi, policy.minimum_ppi, _("For minimum resolution, enter a whole number from 1 to 100000 ppi.")) ||
+        !accept(_type, policy.minimum_em_pt, _("Enter a minimum type size from 0.01 to 100000 pt.")) ||
+        !accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt."))) return;
+    policy.output_scale /= 100;
     policy.include_page_bleed = _bleed.get_active();
     if (_custom.get_active()) policy.custom_bleed_pt = _saved_bleed;
     _report.reset();

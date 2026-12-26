@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <string>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
@@ -161,6 +162,87 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         EXPECT_FALSE(go->get_sensitive());
         g_signal_emit_by_name(recheck->gobj(), "clicked");
         // The desktop can go away before the queued check runs.
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, PendingLimitsOnRecheck)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    Glib::ustring const prefix = "/extensions/org.inkscape.output.pdf.capypdf.";
+    prefs->setBool(prefix + "usePageBleed", true);
+    prefs->setDouble(prefix + "bleedTop", 5);
+    // A 0.075 pt process stroke is just between two editable line limits.
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='100'>"
+        "<path id='line' d='M10 50H110' fill='none' stroke='device-cmyk(0 0 0 1)' stroke-width='.1'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto scale = dynamic_cast<Gtk::SpinButton *>(widget("PreflightScale"));
+        auto ppi = dynamic_cast<Gtk::SpinButton *>(widget("PreflightPpi"));
+        auto type = dynamic_cast<Gtk::SpinButton *>(widget("PreflightType"));
+        auto line = dynamic_cast<Gtk::SpinButton *>(widget("PreflightLine"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("PreflightStatus"));
+        ASSERT_TRUE(scale && ppi && type && line && recheck && list && counts && status);
+        ASSERT_TRUE(list->get_row_at_index(0));
+        auto check = [&] {
+            g_signal_emit_by_name(recheck->gobj(), "clicked");
+            settle();
+        };
+        auto reject = [&](Gtk::SpinButton &field, Glib::ustring const &bad, bool focus_out) {
+            SCOPED_TRACE(field.get_name().raw());
+            auto const previous = field.get_value();
+            ASSERT_TRUE(field.grab_focus());
+            field.set_text(bad);
+            if (focus_out) field.update();
+            auto const stale = status->get_text();
+            check();
+            EXPECT_TRUE(field.is_sensitive() && UI::contains_focus(field));
+            EXPECT_EQ(field.get_text(), bad);
+            EXPECT_DOUBLE_EQ(field.get_value(), previous);
+            EXPECT_TRUE(list->get_row_at_index(0) == nullptr && counts->get_text().empty());
+            EXPECT_TRUE(!status->get_text().empty() && status->get_text() != stale);
+            EXPECT_TRUE(field.has_css_class("error"));
+        };
+        reject(*ppi, "", true);
+        ppi->set_text("457");
+        EXPECT_FALSE(ppi->has_css_class("error"));
+        reject(*scale, "100001", false);
+        scale->set_text("100");
+        reject(*type, std::string(320, '9'), true);
+        type->set_text("6");
+        reject(*line, "0", false);
+        line->set_text("0.07");
+        check();
+        EXPECT_EQ(ppi->get_value_as_int(), 457);
+        EXPECT_DOUBLE_EQ(line->get_value(), .07);
+        EXPECT_FALSE(counts->get_text().empty());
+        EXPECT_FALSE(list->get_row_at_index(0));
+        line->set_text("0.08");
+        check();
+        EXPECT_TRUE(list->get_row_at_index(0));
+        EXPECT_FALSE(list->get_row_at_index(1));
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_TRUE(prefs->getBool(prefix + "usePageBleed", false));
+        EXPECT_DOUBLE_EQ(prefs->getDouble(prefix + "bleedTop"), 5);
     }
     settle();
     EXPECT_FALSE(visible_preflight());
