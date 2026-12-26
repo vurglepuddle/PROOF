@@ -10,6 +10,7 @@ import io
 import math
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -53,6 +54,20 @@ BANNER = '''<svg xmlns="http://www.w3.org/2000/svg" width="19200" height="96" vi
 # Plain enough for a native Illustrator file.
 NATIVE = '''<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">
  <rect fill="#d63621" x="8" y="8" width="32" height="32"/>
+</svg>'''
+# The middle page has two links. Only the red one still has a destination when exported alone.
+LINKED = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+ width="96" height="96" viewBox="0 0 96 96">
+ <defs>
+  <view id="first" viewBox="0 0 96 96"/>
+  <view id="middle" viewBox="144 0 192 96"/>
+  <view id="last" viewBox="384 0 64 128"/>
+ </defs>
+ <rect width="96" height="96"/>
+ <a id="local-link" xlink:href="#here"><rect x="160" y="16" width="32" height="32" fill="#d63621"/></a>
+ <a id="omitted-link" xlink:href="#away"><rect x="208" y="16" width="32" height="32" fill="#008800"/></a>
+ <rect id="here" x="272" y="24" width="40" height="56" fill="#2255cc"/>
+ <rect id="away" x="400" y="16" width="32" height="32"/>
 </svg>'''
 
 
@@ -155,7 +170,8 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('page',), help='check just the selected artboard')
+    parser.add_argument('--only', choices=('page', 'linked-page'),
+                        help='check just the selected artboard, or opt in to the linked page with a colour bar')
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -163,12 +179,14 @@ def main():
                INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
     env.pop('PROOF_TEST_PDF_FAILURE', None)
-    sources = {}
-    write_placed(root / 'placed.pdf')
-    for name, text in (('pages', DRAWING), ('banner', BANNER), ('native', NATIVE)):
+    if args.only == 'linked-page':
+        drawings = (('linked', LINKED),)
+    else:
+        write_placed(root / 'placed.pdf')
+        drawings = (('pages', DRAWING), ('banner', BANNER), ('native', NATIVE))
+    for name, text in drawings:
         (root / (name + '.svg')).write_text(text, encoding='utf-8')
-    for path in (root / 'placed.pdf', *root.glob('*.svg')):
-        sources[path] = path.read_bytes(), path.stat().st_mtime_ns
+    sources = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in root.iterdir()}
 
     def run(label, *command, inject=None, fails=False):
         """`inject` names a fault for the step that adds thumbnails, which only matters if it is reached."""
@@ -207,6 +225,52 @@ def main():
                 images.append(image.convert('RGB'))
         return images
 
+    def compare_render(label, target, thumb, page_number):
+        only = str(page_number)
+        drawn, = draw(label + '-same', target, '-f', only, '-l', only,
+                      '-scale-to-x', str(thumb.width), '-scale-to-y', str(thumb.height))
+        # The tool can round a sheet up by a pixel.
+        assert all(0 <= a - b <= 1 for a, b in zip(drawn.size, thumb.size)), (label, drawn.size, thumb.size)
+        drawn = drawn.crop((0, 0, *thumb.size))
+        off = ImageStat.Stat(ImageChops.difference(drawn, thumb)).mean
+        assert max(off) < 3, (label, 'not like the page', off)
+
+    if args.only == 'linked-page':
+        label = 'linked-page'
+        target, log = export(label, 'linked', {'embedThumbnails': True, 'trimMarks': True, 'trimMarkWeight': 1,
+                                               'colourBars': True, 'preserveHyperlinks': True}, '--export-page=2')
+        assert log.count(b'Missing hyperlink destination omitted from the PDF.') == 1, log[-500:]
+        assert b'omitted-link' in log and b'local-link' not in log, log[-500:]
+        check_update(label, target.read_bytes())
+        reader = PdfReader(target)
+        page, = reader.pages
+        # A 144 x 72 pt trim with 24 pt of marks and gap on each side and an extra 18 pt below.
+        assert near(page.mediabox, (0, 0, 192, 138), .001), page.mediabox
+        assert near(page.trimbox, (24, 42, 168, 114), .001), page.trimbox
+        link, = [a.get_object() for a in page.get('/Annots', [])]
+        assert link['/Subtype'] == '/Link' and '/A' not in link and not int(link.get('/F', 0)) & 39, link
+        assert near(link['/Rect'], (36, 78, 60, 102), .001), link
+        dest = link['/Dest']
+        assert dest[0] == reader.pages[0].indirect_reference and dest[1] == '/XYZ', dest
+        assert abs(float(dest[3]) - 96) < .001, dest
+
+        bar = runpy.run_path(str(Path(__file__).with_name('pdf-colour-bars-smoke.py')))
+        filled, stroked = bar['page_content'](page, reader)
+        assert stroked and len(filled) == len(bar['INKS']) == 8, (stroked, filled)
+        thumb = picture(label, page)
+        check_pixels(label, page, thumb, 144, {(176, 32): (214, 54, 33), (224, 32): (0, 136, 0),
+                                               (292, 52): (34, 85, 204)})
+        for i, (ink, box) in enumerate(filled):
+            x = 40 + 14 * i
+            assert ink == bar['INKS'][i] and near(box, (x, 2, x + 14, 16), .001), (i, ink, box)
+            # All eight patches must also show in the thumbnail's bottom strip.
+            pixel = thumb.getpixel((int((x + 7) * thumb.width / 192), int(129 * thumb.height / 138)))
+            assert min(pixel) < 220, (i, pixel)
+        compare_render(label, target, thumb, 1)
+        print('PASS the middle page keeps its local link, marks and colour bar in the final sheet and thumbnail',
+              flush=True)
+        return
+
     selected, _ = export('selected', 'pages', {'embedThumbnails': True, 'trimMarks': True}, '--export-page=2')
     back, = PdfReader(selected).pages
     preview = picture('selected', back)
@@ -240,14 +304,7 @@ def main():
             thumb = picture(label, page)
             thumb.save(root / (label + '-thumb.png'))
             check_pixels(label, page, thumb, start, pixels)
-            only = str(i + 1)
-            drawn, = draw(label + '-same', target, '-f', only, '-l', only,
-                          '-scale-to-x', str(thumb.width), '-scale-to-y', str(thumb.height))
-            # The tool can round a sheet up by a pixel.
-            assert all(0 <= a - b <= 1 for a, b in zip(drawn.size, thumb.size)), (label, drawn.size, thumb.size)
-            drawn = drawn.crop((0, 0, *thumb.size))
-            off = ImageStat.Stat(ImageChops.difference(drawn, thumb)).mean
-            assert max(off) < 3, (label, 'not like the page', off)
+            compare_render(label, target, thumb, i + 1)
         print('PASS', version, 'thumbnails show the art, placed page, bleed and marks, and nothing hidden', flush=True)
 
         pages = [draw(f'{name}-{version}-96', document, '-r', '96') for name, document in
