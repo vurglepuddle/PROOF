@@ -319,25 +319,28 @@ void SvgBuilder::setGroupOpacity(double opacity) {
 void SvgBuilder::saveState(GfxState *state)
 {
     _clip_history = _clip_history->save();
+    ++_graphics_depth;
 }
 
 void SvgBuilder::restoreState(GfxState *state) {
-    _clip_history = _clip_history->restore();
-
-    if (!_mask_groups.empty()) {
-        GfxState *mask_state = _mask_groups.back();
-        if (state == mask_state) {
+    auto close_masks = [&](std::size_t outer) {
+        while (_mask_groups.size() > outer && _mask_groups.back() == state) {
             popGroup(state);
             _mask_groups.pop_back();
         }
-    }
-    while (_clip_groups > 0) {
-        if (_container != _root) {
-            _clip_history = _clip_history->restore();
-        }
+    };
+    // Each extra clip has its own history entry and SVG group. Close
+    // those in reverse order, leaving the parent clip active for later
+    // siblings such as the stroke around a clipped gradient.
+    while (!_clip_groups.empty() && _clip_groups.back().depth == _graphics_depth) {
+        close_masks(_clip_groups.back().masks);
+        _clip_history = _clip_history->restore();
         popGroup(nullptr);
-        _clip_groups--;
+        _clip_groups.pop_back();
     }
+    _clip_history = _clip_history->restore();
+    if (_graphics_depth) --_graphics_depth;
+    close_masks(0);
 }
 
 Inkscape::XML::Node *SvgBuilder::_pushContainer(const char *name)
@@ -994,7 +997,7 @@ void SvgBuilder::setClip(GfxState *state, GfxClipType clip, bool is_bbox)
     // When there's already a clip path, we add clipping groups to handle them.
     if (!is_bbox && _clip_history->hasClipPath() && _group_by == GroupBy::BY_XOBJECT) {
         _pushContainer("svg:g");
-        _clip_groups++;
+        _clip_groups.push_back({_graphics_depth, _mask_groups.size()});
         _clip_history = _clip_history->save();
     }
     
@@ -1058,7 +1061,7 @@ Geom::PathVector SvgBuilder::_checkClip(const Inkscape::XML::Node *node, const G
     auto clip_pathv = maybeIntersect(_clip_history->getClipPath() * _page_affine, current_clip);
 
     // if this is a clipping or masking group situation, just return the clip
-    if (strcmp(node->name(), "svg:g") == 0 || _clip_groups > 0 || _mask_groups.size() > 0) {
+    if (strcmp(node->name(), "svg:g") == 0 || !_clip_groups.empty() || !_mask_groups.empty()) {
         return clip_pathv;
     }
 
@@ -3568,9 +3571,11 @@ void SvgBuilder::popGroup(GfxState *state)
         // Merge this opacity and remove unnecessary group
         auto child = parent->firstChild();
 
-        // Do not merge masked children with masked parents
-        // Clipping paths will be compounded in _checkClip
-        if (!(child->attribute("mask") && parent->attribute("mask"))) {
+        // A second clip on the same node would replace the first. Keep
+        // both coordinate systems and fill rules by keeping the wrapper.
+        bool const two_clips = child->attribute("clip-path") &&
+                               (parent->attribute("clip-path") || _clip_history->hasClipPath() || _clip_text);
+        if (!two_clips && !(child->attribute("mask") && parent->attribute("mask"))) {
             auto orig = child->getAttributeDouble("opacity", 1.0);
             auto grp = parent->getAttributeDouble("opacity", 1.0);
             child->setAttributeSvgDouble("opacity", orig * grp);

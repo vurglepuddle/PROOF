@@ -245,7 +245,13 @@ private:
     Inkscape::XML::Node *_popContainer();
     std::vector<Inkscape::XML::Node *> _node_stack;
     std::vector<GfxState *> _mask_groups;
-    int _clip_groups = 0;
+    // A clip can outlive an inner q/Q pair, including a nested Form.
+    struct ClipGroup {
+        std::size_t depth;
+        std::size_t masks;
+    };
+    std::vector<ClipGroup> _clip_groups;
+    std::size_t _graphics_depth = 0;
 
     Inkscape::XML::Node *_getClip(const Inkscape::XML::Node *node);
     Geom::PathVector _checkClip(const Inkscape::XML::Node *node, const Geom::Affine &node_tr) const;

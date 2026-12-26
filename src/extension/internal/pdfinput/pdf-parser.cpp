@@ -390,7 +390,14 @@ void PdfParser::parse(Object *obj, GBool topLevel) {
     	return;
   }
   parser = new _POPPLER_NEW_PARSER(xref, obj);
+  // Page operators need not be wrapped in q/Q. Close any groups they
+  // open before importing annotations or entering the next page.
+  auto const page_state = state;
+  if (topLevel) saveState();
   go(topLevel);
+  if (topLevel) {
+      while (state != page_state && state && state->hasSaves()) restoreState();
+  }
   delete parser;
   parser = nullptr;
 }
