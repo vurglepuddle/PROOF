@@ -14,7 +14,7 @@ import zlib
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject as A, BooleanObject, DecodedStreamObject, DictionaryObject as D,
+from pypdf.generic import (ArrayObject as A, BooleanObject, DecodedStreamObject, DictionaryObject as D, FloatObject as F,
                            NameObject as N, NumberObject as I)
 
 PROOF = '{urn:x-proof:document:1}'
@@ -81,17 +81,101 @@ def retained(node):
     return bits[0], raw
 
 
-def check_pdf(path, smooth=False, editable=False):
+def check_pdf(path, smooth=False, editable=False, expected=None):
+    if expected is None:
+        expected = [(name, samples(name, editable=editable)) for name in ROWS]
     pdf_images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page = reader.pages[0]
     printed = list(pdf_images(reader, page['/Contents'], page['/Resources']))
-    assert len(printed) == len(ROWS), (path, len(printed))
-    for name, obj in zip(ROWS, printed):
+    assert len(printed) == len(expected), (path, len(printed))
+    for (name, wanted), obj in zip(expected, printed):
         assert obj['/ColorSpace'] == '/DeviceCMYK' and '/SMask' not in obj
         assert obj['/Interpolate'] == smooth
         assert list(obj.get('/Decode', [0, 1] * 4)) == [0, 1] * 4
-        assert (obj['/BitsPerComponent'], obj.get_data()) == samples(name, editable=editable), (path, name)
+        assert (obj['/BitsPerComponent'], obj.get_data()) == wanted, (path, name)
+
+
+def icc_pictures(out, export, images):
+    # The same bundled press used by pdf-open-pictures-smoke.py. Neither
+    # the installed editor nor CI needs a machine-wide CMYK profile.
+    press = (Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc').read_bytes()
+    assert press[12:20] == b'prtrCMYK' and press[36:40] == b'acsp' and int.from_bytes(press[:4], 'big') == len(press)
+    writer = PdfWriter()
+    writer.pdf_header = '%PDF-1.7'
+
+    def space(profile):
+        stream = DecodedStreamObject()
+        stream.update({N('/N'): I(4), N('/Alternate'): N('/DeviceCMYK')})
+        stream.set_data(profile)
+        return A([N('/ICCBased'), writer._add_object(stream)])
+
+    managed, broken = space(press), space(b'not a profile')
+    cases = ('raw', 'invert-cy', 'invert-mk', 'black', 'scaled', 'broken')
+    height = 40 * len(cases)
+    page = writer.add_blank_page(160, height)
+    objects, commands, references = D(), [], []
+    for name in cases:
+        # Encode inverted components backwards so the press amounts should
+        # agree exactly across all three versions of the coloured ramp.
+        invert = {'invert-cy': (0, 2), 'invert-mk': (1, 3)}.get(name, ())
+        decode = [(1, 0) if c in invert else (0, 1) for c in range(4)]
+        if name == 'scaled':
+            decode = [(.25, .75), (.75, .25), (.125, .875), (.625, .125)]
+        raw = samples(name)[1]
+        encoded = bytes(v ^ 255 if i // 2 % 4 in invert else v for i, v in enumerate(raw))
+        references.append(bytes(round(255 * low + v * (high - low))
+                                for i, v in enumerate(encoded[::2]) for low, high in [decode[i % 4]]))
+        for bits in (8, 16):
+            row = len(commands)
+            obj = DecodedStreamObject()
+            obj.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/Width'): I(W),
+                        N('/Height'): I(H), N('/BitsPerComponent'): I(bits),
+                        N('/ColorSpace'): broken if name == 'broken' else managed})
+            obj.set_data(encoded if bits == 16 else encoded[::2])
+            if invert or name == 'scaled':
+                obj[N('/Decode')] = A(F(v) for pair in decode for v in pair)
+            if invert or name == 'broken':
+                obj = obj.flate_encode()
+            if name == 'broken':
+                # A filter array keeps this on the reduced path even if
+                # Poppler substitutes DeviceCMYK for the broken ICC space.
+                obj[N('/Filter')] = A([N('/FlateDecode')])
+            objects[N(f'/P{row}')] = writer._add_object(obj)
+            commands.append(f'q 160 0 0 20 0 {height - 20 * (row + 1)} cm /P{row} Do Q')
+    content = DecodedStreamObject()
+    content.set_data(('\n'.join(commands) + '\n').encode('ascii'))
+    page[N('/Resources')] = D({N('/XObject'): objects})
+    page[N('/Contents')] = writer._add_object(content)
+    writer.write(out / 'source.pdf')
+    export('source.pdf', 'working.svg')
+    nodes = images('working.svg')
+    assert len(nodes) == 2 * len(cases), len(nodes)
+    expected, affected, errors = [], [], []
+    for i, name in enumerate(cases):
+        reference, high = nodes[2 * i:2 * i + 2]
+        control = retained(reference)
+        assert control[0] == 8 and len(control[1]) == W * H * 4
+        assert max(abs(x - y) for x, y in zip(control[1], references[i])) <= (1 if name == 'scaled' else 0)
+        actual = retained(high)
+        wanted = control if name in ('scaled', 'broken') else samples(name)
+        if wanted[0] == 16:
+            affected.append(high.attrib['id'])
+        expected.extend([(name + '-8', control), (name + '-16', wanted)])
+        levels = actual[1][::actual[0] // 8]
+        difference = max(abs(x - y) for x, y in zip(control[1], levels))
+        print(name, 'retained bits', actual[0], 'maximum high-byte error', difference, flush=True)
+        if actual != wanted:
+            errors.append((name, actual[0], actual[1][:16].hex(), wanted[0], wanted[1][:16].hex()))
+    assert not errors, errors
+
+    assert WARNING not in export('working.svg', 'print.pdf')
+    check_pdf(out / 'print.pdf', expected=expected)
+    log = export('working.svg', 'native.ai', '--export-extension=org.inkscape.output.ai.native')
+    hits = re.findall(r'Warning \[([^\]]*)\]: ' + re.escape(WARNING), log)
+    assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(affected), log[-1000:]
+    check_pdf(out / 'native.ai', expected=expected)
+    print('PASS ICCBased CMYK to DeviceCMYK in PDF and AI, both directions, K only and paired 8-bit fallbacks')
 
 
 def private_records(path, dll):
@@ -163,6 +247,7 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--illustrator-copies', action='store_true')
     parser.add_argument('--interpolation-controls', action='store_true')
+    parser.add_argument('--only-icc', action='store_true', help='only paired 8/16-bit ICCBased CMYK import and reprint')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -182,6 +267,10 @@ def main():
 
     def images(src):
         return ET.parse(out / src).findall('.//{http://www.w3.org/2000/svg}image')
+
+    if args.only_icc:
+        icc_pictures(out, export, images)
+        return
 
     generate(out / 'source.pdf')
     export('source.pdf', 'working.svg')

@@ -155,6 +155,15 @@ the modern copy in PROOF and checks the Illustrator 7 raster records.
 yellow inversion, black alone, the four ink samples on PDF reopen, the
 interpolation flag and both kinds of editable picture record.
 
+A direct ICCBased picture with a valid four-channel CMYK profile can
+keep its 16-bit samples under the same stream, size and decoding limits.
+The press policy stays the same. PROOF sends the resulting numbers to
+DeviceCMYK without a second conversion from the picture profile. Other
+unit-range endpoints and broken profiles take the corrected eight-bit
+route. `pdf-cmyk16-smoke.py --only-icc` checks six pairs including a
+black-only ramp, reversed components, scaled endpoints and a damaged
+profile. It verifies the sample streams in both PDF and Illustrator.
+
 PROOF's editable picture record lacks an interpolation flag. When reopening
 one of its own single-page files, PROOF can recover nearest-neighbour
 sampling from the PDF. This requires one simple transparency group, one

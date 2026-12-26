@@ -2669,6 +2669,18 @@ static GfxColorSpace *picture_space(GfxImageColorMap *map)
     return space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space)->getBase() : space;
 }
 
+/// Require an opened profile for the declared number and kind of channels.
+static bool picture_profile(GfxColorSpace *space, int channels)
+{
+#if POPPLER_CHECK_VERSION(0, 90, 0) && USE_CMS
+    if (space->getMode() == csICCBased && space->getNComps() == channels) {
+        auto const profile = static_cast<GfxICCBasedColorSpace *>(space)->getProfile();
+        return profile && cmsGetColorSpace(profile.get()) == (channels == 1 ? cmsSigGrayData : cmsSigCmykData);
+    }
+#endif
+    return false;
+}
+
 /// The preview of a calibrated grey already went through getRGBLine(). DeviceGray
 /// and a picture on the Black separation still take the document's K preview.
 static bool calibrated_gray_picture(GfxImageColorMap *map)
@@ -2680,13 +2692,7 @@ static bool calibrated_gray_picture(GfxImageColorMap *map)
         return positive(gray->getGamma()) && positive(gray->getWhiteX()) && gray->getWhiteY() == 1 &&
                positive(gray->getWhiteZ());
     }
-#if POPPLER_CHECK_VERSION(0, 90, 0) && USE_CMS
-    if (space->getMode() == csICCBased && space->getNComps() == 1) {
-        auto const profile = static_cast<GfxICCBasedColorSpace *>(space)->getProfile();
-        return profile && cmsGetColorSpace(profile.get()) == cmsSigGrayData;
-    }
-#endif
-    return false;
+    return picture_profile(space, 1);
 }
 
 // Called only after Poppler has opened an actual grey profile. Keep the PDF
@@ -2858,8 +2864,8 @@ static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageC
     auto const mode = map->getColorSpace()->getMode();
     bool const spot = channels == 1 && named_picture_ink(map);
     // An indexed picture's words are palette indices, never grey levels.
-    bool const calibrated = channels == 1 && (mode == csCalGray || mode == csICCBased) &&
-                            calibrated_gray_picture(map);
+    bool const calibrated = channels == 1 ? (mode == csCalGray || mode == csICCBased) && calibrated_gray_picture(map)
+                                          : picture_profile(map->getColorSpace(), 4);
     if (!spot && !calibrated && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
     if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
@@ -2871,8 +2877,12 @@ static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageC
         if (dict->hasKey("D") || dict->hasKey("CS") || dict->hasKey("BPC") ||
             dict->hasKey("W") || dict->hasKey("H") || dict->hasKey("I")) return {};
         auto decode = dict->lookup("Decode");
-        if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != 2 ||
-                                       !decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
+        if (dict->hasKey("Decode")) {
+            if (!decode.isArray() || decode.arrayGetLength() != 2 * channels) return {};
+            for (int i = 0; i < 2 * channels; ++i) {
+                if (!decode.arrayGet(i).isNum()) return {};
+            }
+        }
     }
     if (spot) {
         // Zero tint means paper, but zero grey means full ink. Keep the
@@ -2903,10 +2913,11 @@ static std::optional<ReducedDecode> reduced_picture16_decode(GfxImageColorMap *m
     if (mode == csSeparation) {
         if (components != 1 || !picture_ink(map)) return {};
     } else {
-        // Even a broken one-channel ICC profile can fall back to grey. Its
-        // high byte is still an 8-bit sample, independent of calibration.
+        // A broken ICC profile can fall back to grey or CMYK. Its high
+        // bytes are still 8-bit samples, independent of calibration.
         bool const grey = channels == 1 && (mode == csDeviceGray || mode == csCalGray || mode == csICCBased);
-        if (components != channels || !(grey || (mode == csDeviceCMYK && channels == 4))) return {};
+        bool const cmyk = channels == 4 && (mode == csDeviceCMYK || mode == csICCBased);
+        if (components != channels || !(grey || cmyk)) return {};
     }
     ReducedDecode table{};
     for (int c = 0; c < components; ++c) {
