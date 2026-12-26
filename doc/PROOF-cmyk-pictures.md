@@ -107,6 +107,12 @@ for a CMYK channel. Other encodings, masks, patterns, indexed colours and
 calibrated greys continue through the existing eight-bit import path.
 Assigning a spot ink to a grey picture still requires eight-bit samples.
 
+When a 16-bit DeviceGray or DeviceCMYK image with ordinary unit-range
+Decode endpoints takes the eight-bit route, its high bytes are decoded
+on the eight-bit scale. Previously, solid ink could become just 1/255.
+`pdf-device16-fallback-smoke.py` compares six pairs of images, including
+scaled ranges and independently reversed CMYK channels.
+
 **Keep the working SVG for further editing.** The PDF page in a modern
 Illustrator copy retains the sixteen bits. The editable picture records
 in both modern and Illustrator 7 copies round each level to eight bits.

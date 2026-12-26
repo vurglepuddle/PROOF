@@ -2837,6 +2837,27 @@ static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColor
     return inverted;
 }
 
+// ImageStream gives the preview path the high byte of each 16-bit sample.
+// A 16-bit colour map's getColor() would decode it as a value in 0..65535,
+// turning full ink into 1/255. Use the same 0..255 domain as an eight-bit
+// image with these Decode endpoints. Leave the row intact for Poppler.
+using DeviceDecode = std::array<std::array<unsigned char, 256>, 4>;
+static std::optional<DeviceDecode> reduced_device16_decode(GfxImageColorMap *map, int channels)
+{
+    if (!map || map->getBits() != 16 || map->getNumPixelComps() != channels) return {};
+    auto const mode = map->getColorSpace()->getMode();
+    if (!((mode == csDeviceGray && channels == 1) || (mode == csDeviceCMYK && channels == 4))) return {};
+    DeviceDecode table{};
+    for (int c = 0; c < channels; ++c) {
+        auto const low = map->getDecodeLow(c), high = map->getDecodeHigh(c);
+        if (!(0 <= low && low <= 1 && 0 <= high && high <= 1)) return {};
+        for (unsigned i = 0; i < 256; ++i) {
+            table[c][i] = colToByte(dblToCol(low + (high - low) * i / 255.0));
+        }
+    }
+    return table;
+}
+
 // A failed libpng write must not jump over a vector or an open image stream.
 // The caller owns the row buffers and handles, including the PNG destination.
 template <typename Write>
@@ -2894,6 +2915,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     auto const inverted = channels && !folded && !mask_colors && !invert_alpha && _is_top_level
                               ? device16_inversions(str, color_map, channels, pixels) : std::nullopt;
     bool const wide = inverted && read_picture_plane(str, 2 * pixels * channels, own);
+    auto const reduced = channels && !wide && !folded ? reduced_device16_decode(color_map, channels) : std::nullopt;
     if (folded) {
         if (channels != 1 || mask_colors || invert_alpha || own_alpha.size() != pixels ||
             !read_picture_plane(str, pixels, own)) return nullptr;
@@ -2983,7 +3005,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 continue;
             }
 
-            if (channels && !folded && !wide) keep_own_samples(color_map, row, width, channels, own);
+            if (reduced) {
+                for (int x = 0; x < width; ++x) {
+                    for (int c = 0; c < channels; ++c) own.push_back(char((*reduced)[c][row[x * channels + c]]));
+                }
+            } else if (channels && !folded && !wide) {
+                keep_own_samples(color_map, row, width, channels, own);
+            }
             if (mask_colors) {
                 // ISO 32000, 8.9.6.4. Test the input samples before getRGBLine applies Decode.
                 int const step = color_map->getNumPixelComps();
