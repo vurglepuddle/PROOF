@@ -267,7 +267,7 @@ def check_luminosity(out, export, cairo, gs, env):
                     for i, (tint, _) in enumerate(ROWS.values()):
                         sample = ink.getpixel((ink.width - 12, ink.height // 2 + 24 * i + 12))
                         assert abs(255 - sample - 255 * tint) <= 1, (i, sample)
-    assert delta <= 18, levels
+    assert delta <= 2, levels
     print('PASS spot luminosity and coverage with the named plate confined to visible artwork', flush=True)
 
 

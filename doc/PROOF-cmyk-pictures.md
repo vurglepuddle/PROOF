@@ -302,18 +302,26 @@ and CalGray against the original levels in DeviceGray. The calibration
 warning names only the pictures. The masks remain neutral coverage.
 
 A separate case is using a calibrated picture as the artwork inside an
-SVG luminosity mask. PDF uses its display PNG and alpha to calculate
+SVG luminosity mask. PDF uses the displayed colour and alpha to calculate
 visibility, as the canvas does. Only visible art prints with the original
 grey ink levels and the warning about omitted calibration.
 `pdf-mask16-smoke.py --only calibrated-luminosity` with `--pdftocairo`
 checks both uses and samples 192 points across four masks.
 
-A retained picture in a spot ink also uses its display PNG inside
+A retained picture in a spot ink also uses its displayed colour inside
 a luminosity mask. The mask controls visibility without adding a
 named plate. The same picture in visible artwork keeps its ink,
 tint and 16-bit samples. `pdf-spot16-mask-smoke.py --only luminosity`
 with `--pdftocairo` compares the rendered lightness and checks the
 PDF colour spaces. Add `--gs` to check the spot plate itself.
+
+A CMYK picture inside a luminosity mask uses its colours through the
+current press. A lone picture in a mask uses the same brightness weights
+as the canvas. When several objects can blend, the PDF retains their
+display colours for compositing. Visible copies keep the original
+printing samples and their separate alpha. `pdf-mask16-smoke.py --only
+cmyk-luminosity` with `--pdftocairo` checks the levels and coverage for
+DeviceCMYK and ICCBased CMYK at 8 and 16 bits.
 
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A

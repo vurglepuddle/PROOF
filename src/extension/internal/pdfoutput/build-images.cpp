@@ -11,6 +11,8 @@
  */
 
 #include "bad-uri-exception.h"
+#include <algorithm>
+#include <cstring>
 #include <set>
 #include "colors/color.h"
 #include "colors/document-colors.h"
@@ -59,6 +61,58 @@ static CapyPDF_Image_Interpolation get_interpolation(SPImageRendering rendering)
             break;
     }
     return CAPY_INTERPOLATION_AUTO;
+}
+
+// Both the filter rasterizer and an SPImage's immutable canvas view
+// expose premultiplied Cairo pixels. PDF stores straight colour and
+// separate coverage. Read the existing surface without changing it.
+static capypdf::RasterImage display_picture(cairo_surface_t *surface, bool luminosity = false)
+{
+    cairo_surface_flush(surface);
+    auto data = cairo_image_surface_get_data(surface);
+    auto width = cairo_image_surface_get_width(surface);
+    auto height = cairo_image_surface_get_height(surface);
+    auto stride = cairo_image_surface_get_stride(surface);
+
+    auto builder = capypdf::RasterImageBuilder();
+    builder.set_size(width, height);
+    builder.set_colorspace(luminosity ? CAPY_IMAGE_CS_GRAY : CAPY_IMAGE_CS_RGB);
+    builder.set_pixel_depth(8);
+    builder.set_alpha_depth(8);
+
+    std::vector<char> pixels;
+    std::vector<char> alpha;
+    pixels.reserve(std::size_t(width) * height * (luminosity ? 1 : 3));
+    alpha.reserve(std::size_t(width) * height);
+
+    // Split the color and alpha from each other
+    for (int y = 0; y < height; y++) {
+        std::size_t p = std::size_t(y) * stride;
+        for (int x = 0; x < width; x++) {
+            // Cairo's ARGB32 word is in native byte order.
+            guint32 pixel;
+            std::memcpy(&pixel, data + p, sizeof(pixel));
+            auto const a = pixel >> 24;
+            auto const r = (pixel >> 16) & 255, g = (pixel >> 8) & 255, b = pixel & 255;
+            if (luminosity) {
+                // Match MaskLuminanceToAlpha on premultiplied canvas
+                // pixels. PDF would give red and blue different weights.
+                auto const light = (109 * r + 366 * g + 37 * b + 256) / 512;
+                pixels.push_back(unpremul_alpha(light, a));
+            } else {
+                pixels.push_back(unpremul_alpha(r, a));
+                pixels.push_back(unpremul_alpha(g, a));
+                pixels.push_back(unpremul_alpha(b, a));
+            }
+            alpha.push_back(a);
+            p += 4;
+        }
+    }
+
+    builder.set_pixel_data(pixels.data(), pixels.size());
+    builder.set_alpha_data(alpha.data(), alpha.size());
+
+    return builder.build();
 }
 
 /**
@@ -150,28 +204,32 @@ void DrawContext::paint_raster(SPImage const *image)
     // shows with (proof:samples, a TIFF); they go to print, while the picture is still theirs.
     auto const kept = RetainedSamples::read(*image->getRepr(),
         decoded ? std::string_view(decoded, decoded_len) : std::string_view{}, img_width, img_height);
-    // An SVG luminosity mask needs the brightness and alpha of the display
-    // PNG. Its contents must not create a spot plate or lose calibration.
-    // An image in a nested Form can be inside a mask even when _soft_mask
-    // is false for that Form.
-    bool const in_mask = _soft_mask || image->isInMask();
-    bool const calibrated = kept.state == RetainedSamples::State::Valid &&
-                            kept.pixels->model == RasterPixels::Model::Gray &&
-                            RetainedSamples::calibrated_gray(*image->getRepr());
+    // A nested Form may still be inside a luminosity mask. Use the
+    // brightness and alpha seen on the canvas there. In particular, the
+    // embedded PNG can predate the current document press or ink tint.
+    bool const valid = kept.state == RetainedSamples::State::Valid;
     std::optional<CapyPDF_TransparencyGroupId> inked;
-    if (kept.state == RetainedSamples::State::Valid && (kept.ink || (calibrated && in_mask))) {
-        if (!in_mask) {
-            auto const smooth = get_interpolation(image->style->image_rendering.computed);
-            inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
-                                                                             : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
-                                     image->document);
-            if (!inked) {
-                _doc.report.add(get_id(image), Glib::ustring::compose(
-                    _("The picture's ink %1 could not be named in the PDF. It was converted to RGB."), kept.ink->name).raw(),
-                    Severity::Warning);
-            }
+    if (valid && (_soft_mask || image->isInMask()) &&
+        (kept.ink || kept.pixels->model == RasterPixels::Model::CMYK ||
+         (kept.pixels->model == RasterPixels::Model::Gray && RetainedSamples::calibrated_gray(*image->getRepr())))) {
+        // A lone picture can supply the mask's brightness directly.
+        // Keep the RGB channels when other paints may blend with it.
+        bool const single = is<SPMask>(image->parent) && !image->isFiltered() &&
+                            image->style->mix_blend_mode.value == SP_CSS_BLEND_NORMAL &&
+                            std::none_of(image->parent->children.begin(), image->parent->children.end(),
+                                         [image](auto const &child) { return &child != image && is<SPItem>(&child); });
+        raster_id = _doc.add_picture(display_picture(image->pixbuf->getSurfaceRaw(), single), props);
+    } else if (valid && kept.ink) {
+        auto const smooth = get_interpolation(image->style->image_rendering.computed);
+        inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
+                                                                         : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
+                                 image->document);
+        if (!inked) {
+            _doc.report.add(get_id(image), Glib::ustring::compose(
+                _("The picture's ink %1 could not be named in the PDF. It was converted to RGB."), kept.ink->name).raw(),
+                Severity::Warning);
         }
-    } else if (kept.state == RetainedSamples::State::Valid) {
+    } else if (valid) {
         try {
             auto const id = _doc.add_own_pixels(kept.tiff, props, true);
             if (id) {
@@ -322,43 +380,9 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
         return;
     }
 
-    auto surface = pb->getSurfaceRaw();
-
-    cairo_surface_flush(surface);
-    // cairo_surface_write_to_png(surface, "/tmp/out.png");
-    auto data = cairo_image_surface_get_data(surface);
-    auto width = cairo_image_surface_get_width(surface);
-    auto height = cairo_image_surface_get_height(surface);
-    auto stride = cairo_image_surface_get_stride(surface);
-
-    auto builder = capypdf::RasterImageBuilder();
-    builder.set_size(width, pb->height());
-    builder.set_colorspace(CAPY_IMAGE_CS_RGB);
-    builder.set_pixel_depth(8);
-    builder.set_alpha_depth(8);
-
-    std::vector<char> pixels;
-    std::vector<char> alpha;
-    pixels.reserve(width * height * 3);
-    alpha.reserve(width * height * 1);
-
-    // Split the color and alpha from each other
-    for (int y = 0; y < height; y++) {
-        int p = y * stride;
-        for (int x = 0; x < width; x++) {
-            // Cairo surfaces are alpha pre-multiplied, PDF is not.
-            pixels.push_back(unpremul_alpha(data[p + 2], data[p + 3]));
-            pixels.push_back(unpremul_alpha(data[p + 1], data[p + 3]));
-            pixels.push_back(unpremul_alpha(data[p],     data[p + 3]));
-            alpha.push_back(data[p + 3]);
-            p += 4;
-        }
-    }
-
-    builder.set_pixel_data(pixels.data(), pixels.size());
-    builder.set_alpha_data(alpha.data(), alpha.size());
-
-    auto image = builder.build();
+    auto image = display_picture(pb->getSurfaceRaw());
+    auto const width = pb->width();
+    auto const height = pb->height();
 
     // The picture shows the item as it stands on the page, turned and stretched, so that is where it goes.
     // It is a whole number of pixels, which can be a little more than the box.

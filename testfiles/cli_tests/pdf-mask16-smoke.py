@@ -56,7 +56,13 @@ def planes(name, editable=False):
     ink = [0 if black and c < 3 else LEVELS[(i + 5 * c + 7) % 16] for i in indices for c in range(n)]
     if name.endswith('-luminosity'):
         # Sixteen flat tones at full, half and zero coverage.
-        ink = [4369 * (x // 8) for x in range(W)] * H
+        if gray:
+            ink = [4369 * (x // 8) for x in range(W)] * H
+        else:
+            patches = [(0, 0, 0, k) for k in (0, 32, 64, 96, 128, 160, 192, 255)]
+            patches += [(255, 0, 0, 0), (0, 255, 0, 0), (0, 0, 255, 0), (0, 255, 255, 0),
+                        (255, 0, 255, 0), (255, 255, 0, 0), (128, 128, 128, 0), (160, 120, 80, 192)]
+            ink = [257 * c for x in range(W) for c in patches[x // 8]] * H
         alpha = [(65535, 0x8001, 0)[y // 8] for y in range(H) for x in range(W)]
     if name.endswith('-distinct'):
         ink[0] = 0x3434  # Only the comparison pair differs under zero coverage.
@@ -410,6 +416,61 @@ def luminosity_masks(out, export, gray_profile, pdftocairo):
     print('PASS calibrated and DeviceGray luminosity masks agree at', len(expected), 'block centres', flush=True)
 
 
+def cmyk_luminosity_masks(out, export, pdftocairo):
+    rows = ('process-8bit-luminosity', 'process-icc-8bit-luminosity',
+            'process-luminosity', 'process-icc-flate-luminosity')
+    generate(out / 'source.pdf', rows)
+    export('source.pdf', 'pictures.svg')
+    check_svg(out / 'pictures.svg', rows)
+    ns = '{http://www.w3.org/2000/svg}'
+    xlink = 'http://www.w3.org/1999/xlink'
+    ET.register_namespace('', ns[1:-1])
+    ET.register_namespace('proof', PROOF[1:-1])
+    ET.register_namespace('xlink', xlink)
+    nodes = ET.parse(out / 'pictures.svg').findall('.//' + ns + 'image')
+    height = H * len(rows)
+    root = ET.Element(ns + 'svg', width=str(W), height=str(2 * height))
+    root.set(PROOF + 'color-mode', 'CMYK')
+    root.set(PROOF + 'color-profile', 'Press')
+    defs = ET.SubElement(root, ns + 'defs')
+    press = Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc'
+    ET.SubElement(defs, ns + 'color-profile', name='Press').set(f'{{{xlink}}}href', press.as_uri())
+    for i, node in enumerate(nodes):
+        box = dict(x='0', y=str(i * H), width=str(W), height=str(H))
+        mask = ET.SubElement(defs, ns + 'mask', id=f'm{i}', maskUnits='userSpaceOnUse', **box)
+        node.attrib.pop('transform', None)
+        node.attrib.update(box)
+        mask.append(node)
+        ET.SubElement(root, ns + 'rect', fill='white', mask=f'url(#m{i})', **box)
+        ET.SubElement(root, ns + 'image', dict(node.attrib, id=f'visible{i}', y=str(height + i * H)))
+    ET.ElementTree(root).write(out / 'masks.svg', encoding='utf-8')
+    export('masks.svg', 'canvas.png', '--export-background-opacity=0', f'--export-width={4 * W}')
+    export('masks.svg', 'masks.pdf')
+    check_pdf(out / 'masks.pdf', rows=rows)
+    print('PASS visible CMYK and straight alpha keep every sample at both depths', flush=True)
+    subprocess.run([pdftocairo, '-transp', '-png', '-singlefile', '-r', '384', out / 'masks.pdf', out / 'page'],
+                   check=True, timeout=30, stdin=subprocess.DEVNULL)
+    with Image.open(out / 'canvas.png') as canvas, Image.open(out / 'page.png') as page:
+        assert canvas.size == page.size == (4 * W, 8 * height)
+        canvas, page = canvas.convert('RGBA'), page.getchannel('A')
+        differences = []
+        for i, name in enumerate(rows):
+            for y in range(4, H, 8):
+                for x in range(4, W, 8):
+                    px, py = 4 * x + 2, 4 * (i * H + y) + 2
+                    shown, printed = canvas.getpixel((px, py))[3], page.getpixel((px, py))
+                    # The lower copy shows these numbers through the current
+                    # press. Check mask coverage against that lightness.
+                    r, g, b, a = canvas.getpixel((px, py + 4 * height))
+                    assert a == (255, 128, 0)[y // 8], (name, x, y, a)
+                    svg = round((109 * r + 366 * g + 37 * b) * a / (512 * 255))
+                    assert abs(shown - svg) <= 2, (name, x, y, shown, svg)
+                    if abs(printed - shown) > 2:
+                        differences.append((abs(printed - shown), name, x, y, shown, printed))
+        assert not differences, (len(differences), sorted(differences, reverse=True)[:5])
+    print('PASS DeviceCMYK and ICCBased masks follow press lightness and alpha at 192 block centres', flush=True)
+
+
 def comparison_cases(out, export, gray_profile):
     # The two eight-bit pictures differ in just one fully transparent pixel.
     rows = (CAL[0], CAL[1], CAL[2] + '-distinct', CAL[3])
@@ -476,11 +537,11 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc', 'icc-mixed',
                                            'calibrated', 'calibrated-mixed', 'calibrated-comparison',
-                                           'calibrated-luminosity'))
-    parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only calibrated-luminosity')
+                                           'calibrated-luminosity', 'cmyk-luminosity'))
+    parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for the luminosity checks')
     args = parser.parse_args()
-    if args.only == 'calibrated-luminosity' and not args.pdftocairo:
-        parser.error('--only calibrated-luminosity requires --pdftocairo')
+    if args.only in ('calibrated-luminosity', 'cmyk-luminosity') and not args.pdftocairo:
+        parser.error(f'--only {args.only} requires --pdftocairo')
     out = args.output.resolve()
     out.mkdir(parents=True)
     env = dict(os.environ, LANG='C', LC_ALL='C', OMP_NUM_THREADS='1', INKSCAPE_DATADIR=str(args.data_dir.resolve()),
@@ -508,6 +569,9 @@ def main():
         gray_profile = helper['profiles'](dll / 'liblcms2-2.dll' if os.name == 'nt' else 'liblcms2.so.2')[1]
     if args.only == 'calibrated-luminosity':
         luminosity_masks(out, export, gray_profile, args.pdftocairo.resolve())
+        return
+    if args.only == 'cmyk-luminosity':
+        cmyk_luminosity_masks(out, export, args.pdftocairo.resolve())
         return
     if args.only == 'calibrated-comparison':
         comparison_cases(out, export, gray_profile)
