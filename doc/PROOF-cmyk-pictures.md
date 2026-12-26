@@ -29,6 +29,13 @@ An opacity mask needs the grey values themselves. Untagged neutral RGB,
 unbound preview pixels and grey TIFFs carrying their own ICC profile are
 outside this conversion.
 
+For a directly embedded TIFF or PSD with a valid grey ICC profile, the
+printed page keeps the profile and levels. The editable Illustrator
+picture stores just the levels. Both Illustrator writers warn once for
+the affected pictures. Linked and untagged pictures are excluded.
+`pdf-calibrated-grey-smoke.py --embedded-illustrator` checks the profile
+bytes, the reopened levels and the grouped warning.
+
 For a PDF picture in CalGray or a valid one-channel ICCBased space,
 Poppler has already applied the calibration to its display PNG. This
 includes a picture whose indexed palette uses one of these spaces.

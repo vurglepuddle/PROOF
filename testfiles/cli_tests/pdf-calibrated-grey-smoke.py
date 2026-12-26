@@ -101,15 +101,90 @@ def check_warning(log, expected):
     assert set(hits[0].split(', ')) == expected, (hits, expected)
 
 
+def embedded_illustrator(out, exe, profile, psd, run):
+    # Directly placed originals differ from a calibrated PDF import. The PDF
+    # page keeps the profile even when an editable XI raster loses it.
+    ramp = Image.frombytes('L', (64, 4), pixels(GREYS))
+    tagged = out / 'linked.tif'
+    ramp.save(tagged, icc_profile=profile)
+    plain = io.BytesIO()
+    ramp.save(plain, format='TIFF')
+
+    def uri(data, mime='image/tiff'):
+        return 'data:' + mime + ';base64,' + base64.b64encode(data).decode('ascii')
+
+    rows = [('tagged', uri(tagged.read_bytes())), ('merged', uri(psd(ramp, profile), 'image/vnd.adobe.photoshop')),
+            ('plain', uri(plain.getvalue())), ('linked', tagged.as_uri())]
+
+    def source(name, placements):
+        path = out / (name + '.svg')
+        images = ''.join(f'<image id="{oid}" width="320" height="20" y="{20 * i}" href="{href}"/>'
+                         for i, (oid, href) in enumerate(placements))
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                        f'proof:color-mode="CMYK" width="320" height="{20 * len(placements)}">{images}</svg>',
+                        encoding='utf-8')
+        return path
+
+    def page(path):
+        reader = PdfReader(path)
+        first = reader.pages[0]
+        painted = list(pdf_images(reader, first['/Contents'], first['/Resources']))
+        assert len(painted) == len(rows)
+        for (oid, _), obj in zip(rows, painted):
+            assert obj.get_data() == ramp.tobytes(), oid
+            space = obj['/ColorSpace']
+            if oid == 'plain':
+                assert space == '/DeviceGray'
+            else:
+                assert space[0] == '/ICCBased' and space[1].get_object()['/N'] == 1, oid
+                assert space[1].get_object().get_data() == profile, oid
+
+    placed = source('placed', rows)
+    pdf = out / 'placed.pdf'
+    warning = 'Editable Illustrator pictures omit their embedded grey ICC profiles.'
+    assert warning not in run('placed-pdf', exe, placed, '--export-filename=' + str(pdf))
+    page(pdf)
+    for route, src in (('native', placed), ('legacy7', source('embedded', rows[:-1]))):
+        ai = out / (route + '.ai')
+        log = run(route, exe, src, '--export-extension=org.inkscape.output.ai.' + route, '--export-filename=' + str(ai))
+        hits = re.findall(r'Warning \[([^\]]*)\]: ' + re.escape(warning), log)
+        assert len(hits) == 1 and set(hits[0].split(', ')) == {'tagged', 'merged'}, log[-1000:]
+        if route == 'native':
+            page(ai)
+            reopened = out / 'reopened.svg'
+            log = run('reopen', exe, ai, '--export-filename=' + str(reopened))
+            assert 'opens from its PDF page' not in log, log[-1000:]
+            nodes = ET.parse(reopened).findall('.//{http://www.w3.org/2000/svg}image')
+            assert len(nodes) == len(rows)
+            for node in nodes[:-1]:
+                data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
+                with Image.open(io.BytesIO(data)) as retained:
+                    assert retained.mode == 'L' and retained.tobytes() == ramp.tobytes()
+                    assert not retained.info.get('icc_profile')
+            linked = nodes[-1].get('href') or nodes[-1].attrib['{http://www.w3.org/1999/xlink}href']
+            assert linked.endswith(tagged.name)
+        else:
+            data = ai.read_bytes().replace(b'\r\n', b'\n')
+            records = [bytes.fromhex(block.replace(b'%', b'').decode('ascii'))
+                       for block in re.findall(rb'\nXI\n((?:%[0-9A-F]+\n)+)%%EndData', data)]
+            assert records == [ramp.tobytes()] * 3
+        print('PASS', route, 'one warning for embedded grey TIFF and PSD, original levels and profiles on PDF pages')
+
+
 def main():
     parser = argparse.ArgumentParser()
-    for key in ('inkscape', 'dll-dir', 'data-dir', 'pdftoppm', 'output'):
+    for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--pdftoppm', type=Path)
     parser.add_argument('--profile-helper', type=Path,
                         default=Path(__file__).with_name('pdf-picture-profiles-smoke.py'))
     parser.add_argument('--illustrator-copies', action='store_true',
                         help='also check native and Illustrator 7 output and a native reopen')
+    parser.add_argument('--embedded-illustrator', action='store_true',
+                        help='check only direct embedded grey TIFF/PSD profiles and linked controls')
     args = parser.parse_args()
+    if not args.embedded_illustrator and not args.pdftoppm:
+        parser.error('--pdftoppm is required for the PDF import controls')
     out = args.output.resolve()
     out.mkdir(parents=True)
     dll = args.dll_dir.resolve()
@@ -127,7 +202,11 @@ def main():
         result.check_returncode()
         return (result.stdout + result.stderr).decode(errors='replace')
 
-    profile = runpy.run_path(str(args.profile_helper.resolve()))['profiles'](dll / 'liblcms2-2.dll')[1]
+    helper = runpy.run_path(str(args.profile_helper.resolve()))
+    profile = helper['profiles'](dll / 'liblcms2-2.dll')[1]
+    if args.embedded_illustrator:
+        embedded_illustrator(out, exe, profile, helper['psd'], run)
+        return
     source = out / 'source.pdf'
     svg = out / 'imported.svg'
     generate(source, profile)

@@ -348,6 +348,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     // CMYK numbers as they are: what an Illustrator picture brought for print, else the
     // picture's own when it is a TIFF, CMYK JPEG or Photoshop file.
     std::optional<Samples> samples;
+    bool embedded_gray_profile = false;
     auto const sized = [&](std::optional<RasterPixels> const &p) {
         return p && int(p->width) == w && int(p->height) == h;
     };
@@ -363,7 +364,14 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         auto own = read_tiff(*bytes);
         if (!own) own = read_psd(*bytes);
         if (!own) own = read_cmyk_jpeg(*bytes);
-        if (sized(own)) samples = from_raster(*own);
+        if (sized(own)) {
+            samples = from_raster(*own);
+            // A placed TIFF or PSD keeps its profile on the PDF page, but
+            // the editable grey XI record has only the unconverted levels.
+            embedded_gray_profile = report && kept.state == RetainedSamples::State::Absent && samples &&
+                                    samples->type == 1 && !own->profile.empty() &&
+                                    raster_profile_channels(own->profile) == 1;
+        }
     }
     if (!samples) samples = from_pixbuf(*image->pixbuf);
     if (samples->alpha.find_first_not_of('\xff') == std::string::npos) samples->alpha.clear();
@@ -374,7 +382,14 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
 
     bool const alpha = !samples->alpha.empty();
     if (legacy && alpha) return refused("picture transparency (Illustrator 7)");
-    if (report && samples->type == 1) report_gray_calibration(*report, *image->getRepr(), kept);
+    if (report && embedded_gray_profile) {
+        report->add(image->getId() ? image->getId() : "(unnamed)",
+                    _("Editable Illustrator pictures omit their embedded grey ICC profiles. "
+                      "They may look different when reopened. Keep an SVG copy to preserve the profiles."),
+                    Severity::Warning, true);
+    } else if (report && samples->type == 1) {
+        report_gray_calibration(*report, *image->getRepr(), kept);
+    }
     if (report && kept.state == RetainedSamples::State::Valid && !kept.ink && kept.pixels->bits == 16 &&
         (samples->type == 1 || samples->type == 4)) {
         auto const warning = samples->type == 1
