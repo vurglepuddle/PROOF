@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "window.h"
 
+#include <algorithm>
+#include <cmath>
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
 #include "desktop.h"
@@ -8,6 +10,7 @@
 #include "layer-manager.h"
 #include "object/sp-defs.h"
 #include "object/sp-image.h"
+#include "object/sp-namedview.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
 #include "page-manager.h"
@@ -22,6 +25,24 @@ namespace {
 // New documents have no persistent path. Their serial stays unique for
 // this process, even if the allocator reuses a closed document's address.
 std::map<unsigned long, std::string> session_folders;
+
+double export_dpi(SPDocument &doc, SPObject *target, bool preferences)
+{
+    // The size hint and filename are independent SVG attributes. A switch to
+    // an unhinted selection must forget the previous object's resolution.
+    for (auto object : {target, static_cast<SPObject *>(doc.getRoot())}) {
+        if (!object) continue;
+        auto dpi = object->getExportDpi();
+        for (double value : {dpi.x(), dpi.y()}) {
+            if (std::isfinite(value) && value > 0) return value;
+        }
+    }
+    if (preferences) {
+        double value = Preferences::get()->getDouble("/dialogs/export/defaultxdpi/value", 0);
+        if (std::isfinite(value) && value > 0 && value <= 6000) return value;
+    }
+    return one_x_dpi(doc);
+}
 
 Candidate candidate(SPItem *item)
 {
@@ -57,8 +78,16 @@ void ExportWindow::restore()
     _coords[3].set_value(bounds.height());
     _after.set_active(_preferences && prefs->getBool("/dialogs/export-window/open", false));
     auto recipes = _preferences ? decode_rows(prefs->getString("/dialogs/export-window/rows")) : std::vector<Recipe>{};
-    _remembered_rows = !recipes.empty();
-    _formats.reset(recipes);
+    _remembered_rows = std::any_of(recipes.begin(), recipes.end(), [](auto const &r) { return lookup(r.id); });
+    _formats.reset(std::move(recipes));
+    // The previous Export panel stored the background on the named view.
+    if (auto view = _doc->getNamedView()) {
+        if (auto color = Colors::Color::parse(view->getAttribute("inkscape:export-bgcolor"))) {
+            auto rgba = color->toRGBA();
+            _picker.setColor(*color);
+            _colour.set_active(!(rgba & 0xff) ? 0 : rgba == 0xffffffff ? 1 : rgba == 0x000000ff ? 2 : 3);
+        }
+    }
     _mode = _doc->getPageManager().hasPages() ? Mode::Pages : Mode::Document;
     hints(_doc->getRoot());
     if (_preferences) {
@@ -82,7 +111,8 @@ void ExportWindow::remember()
 {
     save_position(*this);
     auto prefs = Preferences::get();
-    prefs->setString("/dialogs/export-window/rows", encode_rows(_formats.recipes()));
+    // A document hint is not a user choice for every drawing opened later.
+    if (_rows_edited) prefs->setString("/dialogs/export-window/rows", encode_rows(_formats.recipes()));
     prefs->setBool("/dialogs/export-window/open", _after.get_active());
     if (_doc) {
         auto key = folder_key(_doc);
@@ -114,8 +144,6 @@ void ExportWindow::hints(SPObject *target)
     if (target == _doc->getRoot()) {
         if (auto previous = target->getAttribute("inkscape:export-batch-path")) folder = previous;
         if (auto previous = target->getAttribute("inkscape:export-batch-name")) filename = previous;
-    } else if (!_remembered_rows) {
-        _formats.hint(target->getExportDpi().x(), one_x_dpi(*_doc));
     }
     _name.set_text(filename);
     if (target == _doc->getRoot() || !folder_key(_doc).empty()) _folder.set_text(folder);
@@ -310,7 +338,11 @@ void ExportWindow::refresh_art()
     auto tiles = candidates();
     _empty.set_visible(_mode == Mode::Selection && tiles.empty());
     _grid.set_visible(!_empty.get_visible());
-    if (tiles.size() == 1 && !tiles[0].item.id.empty()) hints(_doc->getObjectById(tiles[0].item.id));
+    auto target = tiles.size() == 1 && !tiles[0].item.id.empty() ? _doc->getObjectById(tiles[0].item.id) : nullptr;
+    if (!_remembered_rows && !_rows_edited) {
+        _formats.hint(export_dpi(*_doc, target, _preferences), one_x_dpi(*_doc));
+    }
+    if (target) hints(target);
     _tiles.replace(_mode, std::move(tiles));
     _grid.refresh(_tiles, one_x_dpi(*_doc), [this](auto const &tile) { return render(tile); });
     _updating = false;

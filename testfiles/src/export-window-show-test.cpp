@@ -13,6 +13,7 @@
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
+#include "object/sp-namedview.h"
 #include "object/sp-text.h"
 #include "preferences.h"
 #include "type-settings.h"
@@ -38,6 +39,8 @@
 #include <glibmm/convert.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/main.h>
+#include <glib/gstdio.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gtkmm/init.h>
 #include <gtkmm/adjustment.h>
 #include <gtkmm/spinbutton.h>
@@ -58,6 +61,8 @@ static void setup_pictures()
     (void)ready;
 }
 
+static void wait_for_paint();
+
 } // namespace Inkscape::UI::Dialog
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
@@ -65,6 +70,181 @@ namespace Inkscape::UI::Dialog::ExportPlanning {
 // Only this test opens a window. No input, desktop, format dialogs or file exports.
 class WindowPictures {
 public:
+    static void background_write()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto uuid = g_uuid_string_random();
+        auto folder = Glib::build_filename(profile, std::string("export-check-") + uuid);
+        g_free(uuid);
+        ASSERT_EQ(g_mkdir(folder.c_str(), 0700), 0);
+        auto filename = Glib::build_filename(folder, "background.png");
+        auto cleanup = scope_exit([&] {
+            if (g_file_test(filename.c_str(), G_FILE_TEST_IS_DIR)) g_rmdir(filename.c_str());
+            else g_unlink(filename.c_str());
+            g_rmdir(folder.c_str());
+        });
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        prefs->remove("/dialogs/export-window/rows");
+        prefs->remove("/dialogs/export/defaultxdpi/value");
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="48px" height="32px">
+            <rect x="8" y="8" width="20" height="12" fill="red"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->mode(Mode::Pages);
+        win->_folder.set_text(Glib::filename_to_utf8(folder));
+        win->_name.set_text("background");
+        win->_after.set_active(false);
+        win->present();
+        wait_for_paint();
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        auto const original = sp_repr_save_buf(doc->getReprDoc());
+        win->_colour.set_active(3);
+        win->_picker.setColor(Colors::Color(0x2468acff));
+        ASSERT_EQ(win->background(), 0x2468acffu);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        for (auto outcome : {Outcome::Cancelled, Outcome::Failed, Outcome::Written}) {
+            SCOPED_TRACE(static_cast<int>(outcome));
+            ASSERT_EQ(win->_plan.outputs.size(), 1u);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_plan.outputs[0].file.filename), filename);
+            ASSERT_FALSE(g_file_test(filename.c_str(), G_FILE_TEST_EXISTS));
+            win->start(false);
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            if (outcome == Outcome::Cancelled) win->_run->cancel();
+            // Simulate the destination becoming unavailable after planning.
+            if (outcome == Outcome::Failed) ASSERT_EQ(g_mkdir(filename.c_str(), 0700), 0);
+            EXPECT_FALSE(win->advance());
+            ASSERT_EQ(win->_run->results[0].outcome, outcome) << win->_run->results[0].reason;
+            if (outcome == Outcome::Failed) ASSERT_EQ(g_rmdir(filename.c_str()), 0);
+            if (outcome != Outcome::Written) EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        }
+        auto img = gdk_pixbuf_new_from_file(filename.c_str(), nullptr);
+        ASSERT_TRUE(img);
+        auto rgba = gdk_pixbuf_get_pixels(img);
+        EXPECT_EQ(rgba[0], 0x24);
+        EXPECT_EQ(rgba[1], 0x68);
+        EXPECT_EQ(rgba[2], 0xac);
+        g_object_unref(img);
+        auto stored = Colors::Color::parse(doc->getNamedView()->getAttribute("inkscape:export-bgcolor"));
+        ASSERT_TRUE(stored);
+        EXPECT_EQ(stored->toRGBA(), 0x2468acffu);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    }
+
+    static void defaults()
+    {
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        constexpr char dpi_pref[] = "/dialogs/export/defaultxdpi/value";
+        constexpr char rows_pref[] = "/dialogs/export-window/rows";
+        prefs->remove(dpi_pref);
+        prefs->remove(rows_pref);
+        auto plain = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="72pt" height="36pt">
+            <rect width="96" height="48"/>
+          </svg>)svg"));
+        auto marked = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+               width="72pt" height="36pt" inkscape:export-xdpi="144">
+            <sodipodi:namedview inkscape:export-bgcolor="#2468ac80"/>
+            <rect id="hint" width="32" height="32" inkscape:export-xdpi="333"/>
+            <rect id="other" x="40" width="32" height="32"/>
+          </svg>)svg"));
+        ASSERT_TRUE(plain && marked);
+        plain->ensureUpToDate();
+        marked->ensureUpToDate();
+        SPDesktop a(plain->getNamedView());
+        SPDesktop b(marked->getNamedView());
+        INKSCAPE.add_desktop(&a);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&a); });
+        auto const original = sp_repr_save_buf(marked->getReprDoc());
+        auto const blank = sp_repr_save_buf(plain->getReprDoc());
+        auto expect_size = [](ExportWindow &window, SizeKind kind, double value) {
+            auto rows = window._formats.recipes();
+            ASSERT_EQ(rows.size(), 1u);
+            EXPECT_EQ(rows[0].row.size.kind, kind);
+            EXPECT_DOUBLE_EQ(rows[0].row.size.value, value);
+            ASSERT_EQ(window._plan.outputs.size(), 1u);
+            ASSERT_TRUE(window._plan.outputs[0].pixels);
+            EXPECT_DOUBLE_EQ(window._plan.outputs[0].pixels->dpi, kind == SizeKind::Scale ? 72 * value : value);
+        };
+        {
+            auto win = std::make_shared<ExportWindow>(*plain, &a);
+            expect_size(*win, SizeKind::Scale, 1);
+            EXPECT_EQ(win->background(), 0xffffff00u);
+            win->remember();
+            EXPECT_FALSE(prefs->hasPref(dpi_pref));
+            EXPECT_FALSE(prefs->hasPref(rows_pref));
+        }
+        prefs->setDouble(dpi_pref, 300);
+        {
+            auto win = std::make_shared<ExportWindow>(*plain, &a);
+            expect_size(*win, SizeKind::Dpi, 300);
+            win->remember();
+            EXPECT_FALSE(prefs->hasPref(rows_pref));
+        }
+        {
+            auto win = std::make_shared<ExportWindow>(*marked, &b);
+            win->present();
+            wait_for_paint();
+            expect_size(*win, SizeKind::Scale, 2);
+            EXPECT_EQ(win->background(), 0x2468ac80u);
+            EXPECT_TRUE(win->_picker.get_mapped());
+            auto hint = cast<SPItem>(marked->getObjectById("hint"));
+            auto other = cast<SPItem>(marked->getObjectById("other"));
+            ASSERT_TRUE(hint && other);
+            b.getSelection()->set(hint);
+            win->mode(Mode::Selection);
+            expect_size(*win, SizeKind::Dpi, 333);
+            b.getSelection()->set(other);
+            win->refresh_art();
+            expect_size(*win, SizeKind::Scale, 2);
+            b.getSelection()->set(hint);
+            win->refresh_art();
+            auto size = dynamic_cast<Gtk::ComboBoxText *>(UI::for_each_descendant(win->_formats, [](Gtk::Widget &w) {
+                auto combo = dynamic_cast<Gtk::ComboBoxText *>(&w);
+                return combo && combo->get_active_text() == _("DPI") ? UI::ForEachResult::_break
+                                                                    : UI::ForEachResult::_continue;
+            }));
+            ASSERT_TRUE(size);
+            size->set_active(4); // 3x
+            win->_colour.set_active(2); // black
+            win->mode(Mode::Document);
+            expect_size(*win, SizeKind::Scale, 3);
+            EXPECT_EQ(win->background(), 0x000000ffu);
+            win->close_document();
+            EXPECT_FALSE(win->get_visible());
+            EXPECT_TRUE(prefs->hasPref(rows_pref));
+            EXPECT_EQ(sp_repr_save_buf(marked->getReprDoc()), original);
+        }
+        {
+            auto win = std::make_shared<ExportWindow>(*plain, &a);
+            expect_size(*win, SizeKind::Scale, 3);
+            EXPECT_EQ(win->background(), 0xffffff00u);
+            EXPECT_FALSE(win->_picker.get_visible());
+            EXPECT_EQ(sp_repr_save_buf(plain->getReprDoc()), blank);
+        }
+        {
+            auto win = std::make_shared<ExportWindow>(*marked, &b);
+            win->mode(Mode::Selection);
+            expect_size(*win, SizeKind::Scale, 3);
+            EXPECT_EQ(win->background(), 0x2468ac80u);
+        }
+        EXPECT_DOUBLE_EQ(prefs->getDouble(dpi_pref), 300);
+    }
+
     // A hit test misses GTK undershoots. Compare the actual last 32 pixels
     // of each scroller with a second render suppressing their decoration.
     static void verify_edges(GtkWidget *child, GtkWidget *root, int width, int height,
@@ -258,6 +438,20 @@ public:
         win.hide();
     }
 };
+
+TEST(ExportWindowPictures, DefaultsAndDocumentHints)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::defaults();
+}
+
+TEST(ExportWindowPictures, BackgroundWriteAndUndo)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::background_write();
+}
 
 TEST(ExportWindowPictures, BothThemesAndWidths)
 {

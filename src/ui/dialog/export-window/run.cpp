@@ -6,6 +6,7 @@
 #include "document-undo.h"
 #include "extension/output.h"
 #include "object/sp-image.h"
+#include "object/sp-namedview.h"
 #include "object/sp-root.h"
 #include "preferences.h"
 #include "ui/dialog/link-missing.h"
@@ -193,13 +194,21 @@ void ExportWindow::commit_hints()
         if (!first) first = &out;
         auto const &id = out.file.item.hint_id;
         if (!id.empty()) record(_doc->getObjectById(id), out);
-        if (auto recent = Gtk::RecentManager::get_default()) {
-            recent->add_item(Glib::filename_to_uri(Glib::filename_from_utf8(out.file.filename)));
+        // Detached desktops do not own a user-facing recent-files list.
+        if (_desktop && _desktop->getDesktopWidget()) {
+            if (auto recent = Gtk::RecentManager::get_default()) {
+                recent->add_item(Glib::filename_to_uri(Glib::filename_from_utf8(out.file.filename)));
+            }
         }
     }
     if (!first) return;
     auto root = _doc->getRoot();
     record(root, *first);
+    if (_background_edited) {
+        if (auto view = _doc->getNamedView()) {
+            view->setAttribute("inkscape:export-bgcolor", Colors::Color(_back).toString());
+        }
+    }
     root->setAttribute("inkscape:export-batch-path", _destination);
     root->setAttribute("inkscape:export-batch-name", _name.get_text());
     DocumentUndo::done(_doc, RC_("Undo", "Set Export Options"), "export");

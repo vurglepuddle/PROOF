@@ -79,6 +79,8 @@ private:
     bool _confirming = false;
     bool _edited = false;
     bool _remembered_rows = false;
+    bool _rows_edited = false;
+    bool _background_edited = false;
     bool _narrow = false;
     bool _closed = false;
     bool _art_changed = false;

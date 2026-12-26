@@ -66,7 +66,9 @@ ExportWindow::ExportWindow(SPDocument &doc, SPDesktop *desktop)
     auto prefs = Preferences::get();
     set_title(Glib::ustring::compose(_("Export — %1"), doc.getDocumentName() ? doc.getDocumentName() : _("Untitled")));
     set_hide_on_close(true);
-    if (_desktop) set_transient_for(*_desktop->getInkscapeWindow());
+    if (_desktop && _desktop->getDesktopWidget()) {
+        if (auto owner = _desktop->getInkscapeWindow()) set_transient_for(*owner);
+    }
     set_default_size(prefs->getInt("/dialogs/export-window/width", 1180),
                      prefs->getInt("/dialogs/export-window/height", 1000));
     set_size_request(720, 540);
@@ -237,7 +239,10 @@ void ExportWindow::build_right()
     append(_sizes);
     append(_formats);
     _formats.changed = [this] {
-        if (!_updating) _edited = true;
+        if (!_updating) {
+            _edited = true;
+            _rows_edited = true;
+        }
         update_plan();
     };
     append(_background);
@@ -252,10 +257,14 @@ void ExportWindow::build_right()
     _picker.set_visible(false);
     _colour.set_active(0);
     _colour.signal_changed().connect([this] {
+        if (!_updating) _background_edited = true;
         _picker.set_visible(_colour.get_active_row_number() == 3);
         update_plan();
     });
-    _picker.connectChanged([this](auto const &) { update_plan(); });
+    _picker.connectChanged([this](auto const &) {
+        if (!_updating) _background_edited = true;
+        update_plan();
+    });
     _save.set_margin_top(10);
     append(_save);
     append(_folder_line);

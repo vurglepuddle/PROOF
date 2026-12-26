@@ -3192,9 +3192,9 @@ void InkscapePreferences::initPageBitmaps()
     _page_bitmaps.add_line( false, _("_SVG editor:"), _misc_svg_editor, "", "", true);
 
     _page_bitmaps.add_group_header( _("Export"));
-    _importexport_export_res.init("/dialogs/export/defaultxdpi/value", 0.0, 6000.0, 1.0, 1.0, Inkscape::Util::Quantity::convert(1, "in", "px"), true, false);
-    _page_bitmaps.add_line( false, _("Default export _resolution:"), _importexport_export_res, _("dpi"),
-                            _("Default image resolution (in dots per inch) in the Export dialog"), false);
+    _importexport_export_res.init("/dialogs/export/defaultxdpi/value", 0.0, 6000.0, 1.0, 1.0, 0.0, true, false);
+    _page_bitmaps.add_line( false, _("Default export _resolution:"), _importexport_export_res, _("dpi (0 = 1x)"),
+                            _("Use 0 for the document’s 1x size. Saved export sizes and document or object resolutions take precedence."), false);
     _page_bitmaps.add_group_header( _("Create"));
     _bitmap_copy_res.init("/options/createbitmap/resolution", 1.0, 6000.0, 1.0, 1.0, Inkscape::Util::Quantity::convert(1, "in", "px"), true, false);
     _page_bitmaps.add_line( false, _("Resolution for Create Bitmap _Copy:"), _bitmap_copy_res, _("dpi"),
