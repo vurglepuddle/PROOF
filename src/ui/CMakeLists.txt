@@ -150,6 +150,9 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/views.cpp
 	dialog/preflight-window.cpp
 	dialog/export-pdf-dialog.cpp
+	dialog/pdf-job-options.cpp
+	dialog/pdf-job-options-dialog.cpp
+	dialog/pdf-job-options-reader.cpp
 	dialog/pdf-viewer.cpp
 	dialog/extensions-gallery.cpp
 	dialog/fill-and-stroke.cpp
@@ -402,6 +405,9 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/views.h
 	dialog/preflight-window.h
 	dialog/export-pdf-dialog.h
+	dialog/pdf-job-options.h
+	dialog/pdf-job-options-dialog.h
+	dialog/pdf-job-options-reader.h
 	dialog/pdf-viewer.h
 	dialog/export-panel-plan.h
 	dialog/export-page-plan.h

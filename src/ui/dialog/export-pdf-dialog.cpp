@@ -2,6 +2,7 @@
 /** @file PROOF's PDF export options, shared by saving and the Export panel. */
 
 #include "export-pdf-dialog.h"
+#include "pdf-job-options-dialog.h"
 
 #include <algorithm>
 #include <array>
@@ -705,6 +706,11 @@ public:
         save_as->signal_clicked().connect(sigc::mem_fun(*this, &ExportPdfDialog::save_preset));
         auto preset_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         preset_row->append(_preset);
+        auto copy_from = Gtk::make_managed<Gtk::Button>(_("Copy from _File…"), true);
+        copy_from->set_name("PdfCopyJobOptions");
+        copy_from->set_tooltip_text(_("Review settings from a .joboptions file before copying them into these options."));
+        copy_from->signal_clicked().connect(sigc::mem_fun(*this, &ExportPdfDialog::copy_settings));
+        preset_row->append(*copy_from);
         preset_row->append(*save_as);
         auto standard = Gtk::make_managed<Gtk::ComboBoxText>();
         standard->append(_("None"));
@@ -1216,6 +1222,26 @@ private:
         _base = row;
         _restoring = true;
         set_controls(base_settings());
+        _restoring = false;
+        update();
+    }
+
+    void copy_settings()
+    {
+        if (!read_typed()) return;
+        auto const draft = JobOptions::choose(*this, _settings, {
+            .pdf17 = _defaults.version == "PDF-1.7",
+            .thumbnails = _can_embed_thumbnails,
+            .web = _fast_web_view_available,
+            .compression = _can_choose_compression,
+            .bars = _can_add_colour_bar,
+            .info = _can_add_page_information,
+        });
+        if (!draft) return;
+
+        // As with a manual edit, keep the original preset and the one-save viewer choice.
+        _restoring = true;
+        set_controls(*draft);
         _restoring = false;
         update();
     }

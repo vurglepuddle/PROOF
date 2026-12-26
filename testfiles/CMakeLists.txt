@@ -78,6 +78,7 @@ set(TEST_SOURCES
     preflight-text-test
     preflight-window-test
     export-window-test
+    pdf-job-options-test
     export-window-show-test
     ai-native-reader-test
     ai-native-import-test

@@ -39,6 +39,7 @@
 #include "inkscape.h"
 #include "preferences.h"
 #include "ui/dialog/export-pdf-dialog.h"
+#include "ui/dialog/pdf-job-options-dialog.h"
 #include "ui/dialog/pdf-viewer.h"
 #include "ui/dialog/export-window/state.h"
 #include "ui/util.h"
@@ -1409,6 +1410,62 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
     rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
     ASSERT_EQ(rows.size(), 1u);
     EXPECT_EQ(rows[0].options, old);
+}
+
+TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)
+{
+    namespace JO = UI::Dialog::JobOptions;
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const original = PdfExportSettings::load(*out);
+    auto const before = stored_values(PRESETS);
+
+    auto const accepted = run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto button = control<Gtk::Button>(dialog, "PdfCopyJobOptions");
+        ASSERT_TRUE(button && button->get_mapped() && button->is_sensitive());
+        EXPECT_TRUE(button->get_use_underline() && !button->get_tooltip_text().empty());
+        auto prompt = [&](JO::Preview const &draft, char const *action) {
+            bool reached = false;
+            auto callback = Glib::signal_timeout().connect([&] {
+                auto modal = open_window("PdfJobOptionsReview");
+                if (!modal) return true;
+                reached = true;
+                auto cancel = control<Gtk::Button>(*modal, draft.can_apply() ? "PdfJobOptionsCancel" : "PdfJobOptionsClose");
+                EXPECT_TRUE(cancel && modal->get_default_widget() == cancel);
+                EXPECT_EQ(control<Gtk::Button>(*modal, "PdfJobOptionsApply") != nullptr, draft.can_apply());
+                if (draft.can_apply()) {
+                    auto listed = control<Gtk::Label>(*modal, "PdfJobOptionsChoices");
+                    auto skipped = control<Gtk::Label>(*modal, "PdfJobOptionsSkipped");
+                    EXPECT_TRUE(listed && !listed->get_use_markup() && !listed->get_text().empty());
+                    EXPECT_TRUE(skipped && !skipped->get_text().empty());
+                } else {
+                    auto error = control<Gtk::Label>(*modal, "PdfJobOptionsError");
+                    EXPECT_TRUE(error && !error->get_use_markup() && !error->get_text().empty());
+                }
+                if (!click(*modal, action)) modal->response(Gtk::ResponseType::CANCEL);
+                return false;
+            }, 120);
+            auto const ok = JO::review(dialog, draft);
+            callback.disconnect();
+            EXPECT_TRUE(reached);
+            return ok;
+        };
+        JO::Capabilities all{true, true, true, true, true, true};
+        auto const valid = JO::preview("<< /DoThumbnails true /Unsupported 1 >> setdistillerparams", original, all);
+        ASSERT_TRUE(valid.can_apply());
+        EXPECT_FALSE(prompt(valid, "PdfJobOptionsCancel"));
+        EXPECT_TRUE(prompt(valid, "PdfJobOptionsApply"));
+        EXPECT_FALSE(prompt(JO::preview("<< /Bad (value) >> setdistillerparams", original, all), "PdfJobOptionsClose"));
+        EXPECT_FALSE(prompt(JO::preview("incomplete", original, all), "PdfJobOptionsClose"));
+    });
+    EXPECT_FALSE(accepted);
+    EXPECT_FALSE(PdfExportSettings::load(*out).is_modified(original));
+    EXPECT_EQ(stored_values(PRESETS), before);
 }
 
 TEST_F(PdfExportSettingsTest, FastWebViewDefaultsOffAndFollowsPresetsAndRows)

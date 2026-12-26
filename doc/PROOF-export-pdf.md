@@ -31,7 +31,8 @@ The command line never opens it.
   standalone PDF output is selected again.
 - Compatibility defaults to Acrobat 8 (PDF 1.7) on builds that support
   it and PDF 2.0 otherwise. Standard is currently fixed at None. These
-  are PROOF preferences. Importing Adobe `.joboptions` is separate work.
+  are PROOF preferences. Use **Copy from File…** to review and apply supported
+  settings from an Adobe `.joboptions` file.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers, page thumbnails and optional Fast Web
@@ -74,6 +75,44 @@ GUI flag off (command line, scripted export), it opens nothing; otherwise it ask
 implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only the CapyPDF writer
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
+
+## Copy settings from a .joboptions file
+
+Choose **Copy from File…** beside the PDF preset list. Select a local
+`.joboptions` file, read **Review PDF Settings** and choose **Apply** to
+edit the current options. Cancel leaves them as they were. To reuse the
+result under a name, choose **Save Preset** and accept the main PDF window.
+The source file, drawing and existing presets are left alone.
+
+PROOF copies only the choices it lists. It keeps the current output
+profile, colour handling, image quality, fonts and PDF standard. A
+PDF/X or PDF/A creation setting cannot make this a conforming file.
+An unavailable compatibility version leaves the selected version in
+place. Check the review before using the result for press work.
+
+| Settings in the file | Choices in PROOF |
+| --- | --- |
+| `CompatibilityLevel` | PDF 1.7 when available or PDF 2.0 |
+| `CompressPages`, `DoThumbnails`, `Optimize` | Text and line art compression, thumbnails, Fast Web View |
+| `IncludeHyperlinks`, `IncludeLayers` | Links and visible layers |
+| `AddCropMarks`, `AddRegMarks`, `AddColorBars`, `AddPageInfo` | Trim marks, registration marks, the CMYK bar and page information |
+| `MarksWeight`, `MarksOffset` | Trim mark weight and the offset shared by the marks |
+| `UseDocumentBleed`, `BleedOffset` | Document bleed or the four amounts in points |
+
+Document bleed takes precedence. For custom bleed, the reader accepts
+0 to 432 pt per side from the file and puts the top, left, bottom and
+right amounts in the correct fields. The review shows where
+distances were rounded to hundredths of a point. Bleed marks are separate
+from the bleed amounts and remain unavailable.
+
+The reader accepts a literal settings dictionary with the
+[Adobe Common settings](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/pdfcreation/PDF_Create_CommonSettings.html)
+and the [CreativeSuite 2.0 namespace](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/pdfcreation/PDF_Create_NewNamespaces.html).
+The [file structure](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/pdfcreation/index.html)
+allows a separate page device dictionary. PROOF leaves it out. It
+does not run PostScript. Duplicate keys, executable instructions,
+ambiguous values and files over 1 MiB are refused. Other namespaces
+are skipped. `PdfJobOptions` tests use generated examples.
 
 ## LaTeX text overlays
 
