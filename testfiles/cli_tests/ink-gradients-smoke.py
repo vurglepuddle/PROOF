@@ -13,7 +13,7 @@ import re
 import subprocess
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
-from math import hypot, log, sqrt
+from math import hypot, isclose, log, sqrt
 from pathlib import Path
 from xml.etree import ElementTree
 from urllib.parse import quote
@@ -157,6 +157,17 @@ OPACITY_CASES = {
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
 }
 
+DASH_CASES = {
+    'rgb-document-dashed-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                    dict(mode='RGB', paired=True, outline='#46bfe4', dashed=True)),
+    'rgb-document-dashed-outline-opacity': ([(0, '#996633'), (1, (LEAF, .65))],
+                                            dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                 aspect=.25, opacity=.5, backdrop=.25, outline='#f5b756', dashed=True)),
+    'rgb-document-dashed-outline-scaled': ([(0, (RED, 1)), (1, '#3366cc')],
+                                           dict(mode='RGB', paired=True, outline='#46bfe4', dashed=True, scaled=True)),
+    'rgb-document-dashed-phase-limits': ([], dict(boundaries=True, dash_phase=True)),
+}
+
 # Inheriting the paint server itself can put the shape in its parent's
 # drawing stream. These controls exercise that route independently of
 # inheriting only fill-opacity above.
@@ -215,6 +226,8 @@ def svg(stops, options):
     adjust = ' gradientTransform="scale(1.3333333333333333)"' if page_path else ''
     geometry = 'gradientUnits="objectBoundingBox" x1="0" x2="1"' if options.get('box') else (
         f'gradientUnits="userSpaceOnUse" {placement(60)}{adjust}{spread}')
+    if options.get('scaled'):
+        geometry = 'gradientUnits="userSpaceOnUse" x1=".02" x2=".22" y1="0" y2="0"'
     colours = [stop(*s) for s in stops]
     if label := options.get('stop_label'):
         alternate = f' proof:ink-alternate="{INKS[LEAF]}"' if label == 'recoloured' else ''
@@ -242,6 +255,15 @@ def svg(stops, options):
         # stroke to a solid patch below, independent of colour management.
         box = ('x="16" y="52" width="288" height="56" transform="scale(.75)" stroke-width="10.666666666666666"'
                if page_path else f'x="{X0 - 8}" y="40" width="{LENGTH + 16}" height="40" stroke-width="8"')
+        if options.get('scaled'):
+            # Split the first point of the 12 pt dash into a .5004 pt mark
+            # and a .4996 pt gap. Six decimals in local units lose both tails.
+            box = ('x=".012" y=".039" width=".216" height=".042" transform="scale(1000)" stroke-width=".008"'
+                   ' stroke-dasharray=".0005004 .0004996 .011 .012" stroke-dashoffset=".003"')
+        elif options.get('dashed'):
+            # The same 12 pt dash, 12 pt gap and 3 pt phase after the transform.
+            box += (' stroke-dasharray="16 16" stroke-dashoffset="4"' if page_path else
+                    ' stroke-dasharray="12 12" stroke-dashoffset="3"')
         # Use the CSS name only on the stroke. Keep the reference patch
         # and the expected native stroke channels independent of the name.
         stroke = options.get('outline_css', outline)
@@ -291,15 +313,17 @@ def swatch_control(stops, options):
     return not options and one_ink(stops) and all(len(s) < 4 or s[3] == 1 for s in stops)
 
 
-def boundaries():
+def boundaries(cases=None):
     """One page of mixed RGB fills that must keep the ordinary fallback and warning."""
-    cases = {
+    cases = cases or {
         'explicit': ('proof:overprint="fill" proof:overprint-mode="1"', ''),
         'stroke-fade': ('stroke="#000000" stroke-opacity=".6"', ''),
         'stroke-alpha': ('stroke="rgba(0, 0, 0, .6)"', ''),
         'stroke-profile': ('stroke="#00ffff icc-color(Press, 1, 0, 0, 0)"', ''),
         'stroke-first': ('stroke="#000000" style="paint-order:stroke fill markers"', ''),
-        'stroke-dash': ('stroke="#000000" stroke-dasharray="2 1"', ''),
+        # The native reader accepts at most 64 entries.
+        'stroke-dash-long': ('stroke="#000000" stroke-dasharray="' + ' '.join(['2', '1'] * 33) + '"', ''),
+        'stroke-dash-stretched': ('stroke="#000000" stroke-dasharray="2 1" transform="scale(.75 1)"', ''),
         'stroke-even': ('stroke="#000000" proof:even-stroke="true"', ''),
         'stroke-over': ('stroke="#000000" proof:overprint="stroke"', ''),
         'stroke-server': ('stroke="url(#plain)"', ''),
@@ -336,7 +360,7 @@ def boundaries():
 def opacity_limits():
     cases = {
         'stroke-fade': ('opacity=".5" stroke="#3366cc" stroke-opacity=".6"', 1, 1),
-        'stroke-dash': ('opacity=".5" stroke="#3366cc" stroke-dasharray="2 1"', 1, 1),
+        'stroke-dash-dot': ('opacity=".5" stroke="#3366cc" stroke-linecap="round" stroke-dasharray="0 3"', 1, 1),
         'clip-fade': ('opacity=".5" clip-path="url(#cut)" fill-opacity=".5"', 1, 1),
         'clip-type': ('opacity=".5" clip-path="url(#type)"', 1, 1),
         'fill-stroke': ('fill-opacity=".5" stroke="#3366cc"', 1, 1),
@@ -480,7 +504,7 @@ def main():
     units = args.data_dir / 'inkscape' / 'ui' / 'units.xml'
     if not units.is_file():
         parser.error(f'--data-dir must be the installed share directory. Missing {units}')
-    controls = {**CASES, **OPACITY_CASES, **INHERITED_CASES, **STOP_CASES} if args.only else CASES
+    controls = {**CASES, **OPACITY_CASES, **DASH_CASES, **INHERITED_CASES, **STOP_CASES} if args.only else CASES
     selected = [name for name in controls if not args.only or re.search(args.only, name)]
     if not selected:
         parser.error('no matching controls')
@@ -506,6 +530,22 @@ def main():
         def expect(ok, what, *detail):
             if not ok:
                 wrong.append(' '.join(map(str, (what, *detail))))
+
+        def check_dash_tokens(pdf, expected):
+            # Check raw PDF numbers before any reader normalizes them. The
+            # last value in each row is the phase, after the dash array.
+            page, = PdfReader(pdf).pages
+            rows = []
+            for stream in [page.get_contents(), *forms(page)]:
+                for lengths, phase in re.findall(rb'\[([^\[\]]*)\]\s+(\S+)\s+d\b', stream.get_data()):
+                    tokens = [*lengths.split(), phase]
+                    if not all(re.fullmatch(rb'[+-]?(?:\d+\.?\d*|\.\d+)', n) for n in tokens):
+                        expect(False, pdf.name, 'invalid PDF dash number', tokens)
+                        return
+                    rows.append(tuple(map(float, tokens)))
+            expect(len(rows) == len(expected) and
+                   all(len(row) == len(want) and all(isclose(a, b, rel_tol=2e-15) for a, b in zip(row, want))
+                       for row, want in zip(sorted(rows), sorted(expected))), pdf.name, 'PDF dashes and phase', rows)
 
         def process_only(pdf, label):
             run(label, args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep',
@@ -542,7 +582,17 @@ def main():
             return
 
         if options.get('boundaries'):
-            if options.get('inactive'):
+            if options.get('dash_phase'):
+                # At four native decimal places one phase disappears and
+                # another moves. With exact phases a tiny gap vanishes
+                # and an ordinary dash rounds on every repeat.
+                source, cases = boundaries({
+                    'tiny': ('stroke="#3366cc" stroke-dasharray="2 1" stroke-dashoffset=".000001"', ''),
+                    'rounded': ('stroke="#3366cc" stroke-dasharray="2 1" stroke-dashoffset="1.23456"', ''),
+                    'gap': ('stroke="#3366cc" stroke-dasharray="2 .0000014" stroke-dashoffset="2"', ''),
+                    'length': ('stroke="#3366cc" stroke-dasharray="1.23456 1" stroke-dashoffset="2"', ''),
+                })
+            elif options.get('inactive'):
                 source, cases = inactive_paints()
             elif options.get('inherited_limits'):
                 source, cases = inherited_limits()
@@ -557,6 +607,8 @@ def main():
             warnings = [line for line in log.splitlines() if b'lost their plates' in line]
             for case in cases:
                 expect(any(('Edge ' + case).encode() in line for line in warnings), 'missing fallback for', case)
+            if options.get('dash_phase'):
+                check_dash_tokens(pdf, [(2, 1, .000001), (2, 1, 1.23456), (2, .0000014, 2), (1.23456, 1, 2)])
             if options.get('inactive'):
                 expect(len(warnings) == 2 and any(b'[painted]' in line and b'Edge shared' in line for line in warnings),
                        'warnings for unused paints', warnings)
@@ -623,11 +675,31 @@ def main():
                 p = im.getpixel((round(x * scale), round(y * scale)))
                 return p if isinstance(p, tuple) else (p,)
             solid, backdrop = pixel(6, 110), pixel(6, 60)
+            if options.get('dashed'):
+                # Measure both directions around the rectangle. Stay 2 pt
+                # clear of dash ends while still detecting a missing phase.
+                height = 40 if radial_pair else 42
+                for x in range(24, 216):
+                    for distance, outer, inner in ((x - 12, 38, 42), (216 + height + 228 - x, 82, 78)):
+                        phase = (distance + 3) % 24
+                        if phase % 12 not in (2, 6, 10):
+                            continue
+                        on = phase < 12
+                        for y, reference in ((outer, solid if on else backdrop), (inner, solid if on else pixel(x, 60))):
+                            if not on and y == inner and radial_pair:
+                                continue  # Only an axial ramp is constant down this column.
+                            far = max(abs(a - b) for a, b in zip(reference, pixel(x, y)))
+                            if far > 2:
+                                expect(False, label, 'dash' if on else 'gap', x, y, 'off by', far)
+                                return
+                return
             far = max(abs(a - b) for i in range(SAMPLES) for y in (38, 42, 78, 82)
                       for a, b in zip(solid if inside(i) else backdrop, pixel(position(i), y)))
             expect(far <= 2, label, 'outline unlike the solid patch by', far)
 
         def plates(pdf, label, near=2):
+            if options.get('scaled') and label in ('first', 'native-page'):
+                check_dash_tokens(pdf, [(.0005004, .0004996, .011, .012, .003)])
             if options.get('zero_width'):
                 # A PDF stroke at width zero prints as a device hairline.
                 # The centreline colour samples below cannot detect it.
@@ -796,9 +868,14 @@ def main():
                 # editable outline on the native gradient object.
                 styles = [dict(part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
                           for node in ElementTree.parse(back).iter('{http://www.w3.org/2000/svg}path')]
-                expect(any(s.get('fill', '').startswith('url(') and s.get('stroke') == outline and
-                           float(s.get('stroke-width', 0)) == 8 for s in styles),
-                       'native gradient path lost its outline')
+                outlines = [s for s in styles if s.get('fill', '').startswith('url(') and s.get('stroke') == outline
+                            and float(s.get('stroke-width', 0)) == 8]
+                expect(outlines, 'native gradient path lost its outline')
+                if options.get('dashed'):
+                    lengths = [.5004, .4996, 11, 12] if options.get('scaled') else [12, 12]
+                    expect(any([float(n) for n in re.split(r'[,\s]+', s.get('stroke-dasharray', '0'))] == lengths
+                               and float(s.get('stroke-dashoffset', 0)) == 3 for s in outlines),
+                           'native gradient outline lost its dashes or phase')
             alike(looks(back, 'reopened'), first, 'the .ai')
             last = home / 'last.pdf'
             printed = run('print-ai', args.inkscape, back, f'--export-filename={last}')

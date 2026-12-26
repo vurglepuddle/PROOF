@@ -425,6 +425,34 @@ static bool has_print_flags(SPItem const &item)
            item.getAttribute("proof:overprint-stroke");
 }
 
+// The ordinary stroke pass sets the pattern and phase after restoring
+// the fill's graphics state. Keep to dashes that also survive native
+// save/reopen: one scale for the pen and at most 64 entries in Reader::dash.
+static bool ordinary_outline_dashes(SPShape const &shape)
+{
+    auto const &array = shape.style->stroke_dasharray;
+    auto const phase = shape.style->stroke_dashoffset.computed;
+    if (array.values.size() > 64 || !array.is_valid() || !std::isfinite(phase)) return false;
+    auto const to_points = shape.i2doc_affine().withoutTranslation() * px2pt;
+    if (!to_points.preservesAngles(1e-6)) return false;
+    double const scale = to_points.descrim() * stroke_scale(&shape);
+    // A changed phase shifts every dash. A rounded length adds up with
+    // each repeat. Use the native writer's pen scale and 0.0001 pt units,
+    // allowing for transform roundoff only.
+    auto const exact = [scale](double value) {
+        double const units = value * scale * 1e4;
+        return std::isfinite(units) && (value == 0 || units != 0) &&
+               std::abs(units - std::round(units)) <= 8 * std::numeric_limits<double>::epsilon() * std::abs(units);
+    };
+    if (!(scale > 0) || !exact(phase)) return false;
+    double total = 0;
+    for (auto const &dash : array.values) {
+        if (!(dash.computed > 0) || !exact(dash.computed)) return false;
+        total += dash.computed;
+    }
+    return std::isfinite(total) && std::isfinite(total * scale);
+}
+
 // A clipped shape saved as native artwork reopens with its opacity on
 // the clipping group. Its one opaque child paints into an empty backdrop
 // just as before. The group's clip and opacity still apply to the result
@@ -511,7 +539,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
              space != Colors::DocumentColors::assignedSpace(shape.document)) ||
             colour.getOpacity() != 1 || style.stroke_opacity.as_double() != 1 ||
             (outline && style.stroke_width.computed < 1e-9) || !std::isfinite(style.stroke_width.computed) ||
-            !style.stroke_dasharray.get_computed().empty() ||
+            (!style.stroke_dasharray.values.empty() && (!outline || !ordinary_outline_dashes(shape))) ||
             style.stroke_extensions.hairline || style.vector_effect.stroke || uses_even_stroke(&style)) {
             return false;
         }

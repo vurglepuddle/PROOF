@@ -109,6 +109,9 @@ explicit refusals include:
   unknown axis settings, fonts that aren't installed under the style's own name, and the
   remaining OpenType and decoration settings (the writer names each); type in
   patterns, opacity masks or the Illustrator 7 copy.
+- A visible stroke with more than 64 dash entries, or one where an active offset,
+  positive dash or gap would round away at the saved scale. Deliberate zero
+  lengths for dotted lines still work.
 - Unsupported appearances/filters; layer/root transparency;
   separate fill and stroke opacity when both paint.
 - Patterns sized to their object, view-box patterns, and gradients, pictures or
