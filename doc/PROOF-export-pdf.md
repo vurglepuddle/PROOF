@@ -237,8 +237,9 @@ colour of its own, which drew nothing, is drawn in the type's colour. **A shadow
 looked darker than set. They look lighter now, and print as they look.
 
 Type inside a marker, or in an object whose clone recolours it, can take its colour from the line or the clone (`context-fill`,
-`context-stroke`). It was missing on screen, in EPS and from Print, and is drawn now, as it already was in a PDF. Object to Path still
-loses such a colour.
+`context-stroke`). The canvas, EPS, Print and PDF draw it. Object to Path keeps the context
+keyword when outlining the source text. When it unlinks a clone, the new paths take their
+colours from that instance. The source and the other instances keep their own paints.
 
 `opacity` on a part of a text, not on all of it, does nothing on screen, as SVG has it. It does nothing in print and in outlines
 either now. An effect on a part of a text showed on screen and wasn't printed; it does nothing now. Fill and stroke opacity on a part work.
@@ -256,7 +257,9 @@ Two pens look different on screen at every zoom and are left alone: `vector-effe
 
 A marker that takes its colour from a line painted with a pattern shows no paint on screen and a pattern in the PDF. That is left as it is.
 
-Checks: `pdf-paint-smoke.py`, 208 kinds, screen against PDF and PostScript, and type against its own outlines. The pages of
+`pdf-paint-smoke.py` checks the screen against PDF and PostScript, and type against its
+own outlines. Use `--only context-text context-runs` for a clone with swapped fill and
+stroke and two differently coloured instances of nested text. The pages of
 Inkscape's own PDF test drawings (`testfiles/cli_tests/testcases/pdfoutput`) were compared with the screen as well. What still differs there is
 that marker, pictures enlarged a lot, and turned patterns in Poppler, which rounds their tiles; Ghostscript places them right.
 

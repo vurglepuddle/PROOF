@@ -1903,6 +1903,11 @@ SPIPaint::merge( const SPIBase* const parent ) {
         //    if( inherits ) {  Paint always inherits
         if( (!set || inherit) && p->set && !(p->inherit) ) {
             this->cascade( parent );  // Must call before setting 'set'
+            // A merge removes the parent. Its context keyword now has to
+            // be written on this element, for each clone to resolve anew.
+            if (isContext()) {
+                paintSource = paintOrigin;
+            }
             set     = p->set;
             inherit = p->inherit;
         }

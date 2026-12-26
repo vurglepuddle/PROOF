@@ -732,11 +732,37 @@ void SPUse::modified(unsigned flags)
     }
 }
 
-/// PROOF: overprint set on a clone goes onto what the clone becomes. Both trees come from the
-/// same nodes, but "shown" stands inside the clone, so its settings are the ones that print.
-static void take_overprint(SPObject &shown, SPObject &copy)
+/// Once a use disappears its context disappears too. Resolve only paints
+/// that ask for that context. A currentColor on the use means its own
+/// computed colour, not the colour of the text or path being copied.
+static void take_context_paint(SPStyle const &style, SPStyle const &context, SPObject &copy)
+{
+    // An inherited context is resolved on its ancestor. Keep the child
+    // inheriting, so editing the resulting group will still recolour it.
+    auto specified = [](SPIPaint const &paint) { return paint.isContext() && paint.set && !paint.inheritSource; };
+    if (!specified(style.fill) && !specified(style.stroke)) return;
+    auto css = sp_repr_css_attr_new();
+    auto resolve = [&](SPIPaint const &paint, char const *key) {
+        if (!specified(paint)) return;
+        auto const &from = paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                          ? static_cast<SPIPaint const &>(context.fill) : context.stroke;
+        if (from.isContext()) return;
+        auto const value = from.isColor() ? from.getColor().toString() :
+                           from.isPaintserver() ? from.get_value().raw() : "none";
+        sp_repr_css_set_property(css, key, value.c_str());
+    };
+    resolve(style.fill, "fill");
+    resolve(style.stroke, "stroke");
+    copy.changeCSS(css, "style");
+    sp_repr_css_attr_unref(css);
+}
+
+/// Both trees come from the same nodes, but "shown" stands inside
+/// the clone, so its paints and overprint are the ones that print.
+static void take_instance_style(SPObject &shown, SPObject &copy, SPStyle const &context)
 {
     using Inkscape::Ink::PaintResolver;
+    if (shown.style && is<SPItem>(&copy)) take_context_paint(*shown.style, context, copy);
     if (!is<SPGroup>(&shown)) {
         auto const flags = PaintResolver::instance_overprint(shown);
         auto const own = PaintResolver::overprint(copy);
@@ -752,7 +778,9 @@ static void take_overprint(SPObject &shown, SPObject &copy)
     // The children of a clone in here belong to its original.
     if (is<SPUse>(&copy)) return;
     auto a = shown.firstChild();
-    for (auto b = copy.firstChild(); a && b; a = a->getNext(), b = b->getNext()) take_overprint(*a, *b);
+    for (auto b = copy.firstChild(); a && b; a = a->getNext(), b = b->getNext()) {
+        take_instance_style(*a, *b, context);
+    }
 }
 
 /// PROOF: the pens the clone showed go onto what it becomes: their widths, times the scales of
@@ -884,7 +912,7 @@ SPItem *SPUse::unlink() {
     
     auto const mask_pen = Inkscape::clone_mask_pen(*orig);
     auto const source_mask = orig->getMaskObject();
-    take_overprint(*orig, *unlinked);
+    take_instance_style(*orig, *unlinked, *orig->parent->style);
 
     // Merge style from the use.
     unlinked->style->merge( this->style );

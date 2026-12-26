@@ -255,21 +255,27 @@ CASES.update({
 
 # See-through letters of one run that overlap: PDF paints them once, but Poppler doesn't know that rule.
 KNOCKOUT = {"text-tight-half", "text-tight-turned", "text-tight-parts"}
-# Object to Path makes one shape of letters placed one by one, and loses a clone's colours.
-OUTLINED = {"text-tight-turned", "context-text"}
+# One outline must still take different colours from two instances, even
+# when the context property belonged to a span that is being removed.
+CASES["context-runs"] = (
+    '<g id="ctx-runs"><text x="6" y="28" font-family="Arial" font-size="30" font-weight="bold">'
+    '<tspan fill="context-fill"><tspan>H</tspan></tspan><tspan fill="context-stroke">O</tspan>'
+    '<tspan fill="#087">P</tspan></text></g>'
+    '<use xlink:href="#ctx-runs" y="32" fill="#e32" stroke="#268"/>'
+    '<use xlink:href="#ctx-runs" y="64" fill="#268" stroke="#e32"/>'
+)
+# Object to Path makes one shape of letters placed one by one.
+OUTLINED = {"text-tight-turned"}
 COLS, Z = 16, 2
-ROWS = (len(CASES) + COLS - 1) // COLS
-W, H = COLS * 100, ROWS * 100
 
 
-def sheet(names):
+def sheet(names, width, height):
     body = ""
-    for name in names:
-        k = list(CASES).index(name)
+    for k, name in enumerate(names):
         body += f'<g transform="translate({k % COLS * 100} {k // COLS * 100})" clip-path="url(#cell)">{CASES[name]}</g>'
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-            f'width="{W}" height="{H}" viewBox="0 0 {W} {H}"><defs><clipPath id="cell"><rect width="100" height="100"/></clipPath>{DEFS}</defs>'
-            f'<rect width="{W}" height="{H}" fill="#fff"/>{body}</svg>')
+            f'width="{width}" height="{height}" viewBox="0 0 {width} {height}"><defs><clipPath id="cell"><rect width="100" height="100"/></clipPath>{DEFS}</defs>'
+            f'<rect width="{width}" height="{height}" fill="#fff"/>{body}</svg>')
 
 
 def main():
@@ -280,9 +286,11 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
-    names = args.only or list(CASES)
+    names = list(dict.fromkeys(args.only or CASES))
+    # In a scoped run rasterize only the rows and columns actually used.
+    W, H = min(COLS, len(names)) * 100, ((len(names) + COLS - 1) // COLS) * 100
     svg = out / "sheet.svg"
-    svg.write_text(sheet(names), encoding="utf-8")
+    svg.write_text(sheet(names, W, H), encoding="utf-8")
 
     def picture(kind):
         env = dict(os.environ, LANG="C", LC_ALL="C", INKSCAPE_DATADIR=str(args.data_dir.resolve()),
@@ -316,7 +324,7 @@ def main():
         if kind == "pdf" and KNOCKOUT & set(names):
             other = ghostscript(out / "pdf-gs.png", 2)
             for name in KNOCKOUT & set(names):
-                k = list(CASES).index(name)
+                k = names.index(name)
                 box = (k % COLS * 100 * Z, k // COLS * 100 * Z, (k % COLS + 1) * 100 * Z, (k // COLS + 1) * 100 * Z)
                 shot.paste(other.crop(box), box)
         return np.asarray(shot).astype(np.int16)
@@ -333,10 +341,9 @@ def main():
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 area &= np.roll(off, (dy, dx), (0, 1))
-        for name in names:
+        for k, name in enumerate(names):
             if kind == "outlines" and ("<text" not in CASES[name] or name in OUTLINED):
                 continue
-            k = list(CASES).index(name)
             x, y = k % COLS * 100 * Z, k // COLS * 100 * Z
             count = int(area[y:y + 100 * Z, x:x + 100 * Z].sum())
             # Thin lines have no area. Drawn at half their width, they change the average colour.

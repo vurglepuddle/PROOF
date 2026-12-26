@@ -1490,6 +1490,72 @@ TEST_F(TransformStrokeTest, ClonedSourceMaskKeepsItsOwnPen)
     }
 }
 
+TEST_F(TransformStrokeTest, UnlinkKeepsInstanceContextPaint)
+{
+    auto doc = load(
+        "<defs><rect id='source' x='20' y='10' width='100' height='70' color='#f0f'"
+        " fill='context-stroke' stroke='context-fill' stroke-width='6'/></defs>"
+        "<use id='item' xlink:href='#source' fill='currentColor' color='#d22' stroke='#06c'/>"
+        "<use id='other' xlink:href='#source' y='100' fill='none' stroke='#fb0'/>");
+    auto expected = load(
+        "<rect x='20' y='10' width='100' height='70' fill='#06c' stroke='#d22'/>"
+        "<rect x='20' y='110' width='100' height='70' fill='#fb0' stroke='none'/>");
+    doc->ensureUpToDate();
+    expected->ensureUpToDate();
+    auto const reference = Display(*expected).pixels();
+    Display display(*doc);
+    same(reference, display.pixels());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    for (auto id : {"item", "other"}) {
+        SCOPED_TRACE(id);
+        auto use = cast<SPUse>(doc->getObjectById(id));
+        ASSERT_TRUE(use);
+        ASSERT_TRUE(use->unlink());
+        doc->ensureUpToDate();
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Unlink"), "");
+        auto const shape = doc->getObjectById(id);
+        ASSERT_TRUE(is<SPRect>(shape));
+        EXPECT_FALSE(shape->style->fill.isContext());
+        EXPECT_FALSE(shape->style->stroke.isContext());
+        EXPECT_TRUE(doc->getObjectById("source")->style->fill.isContext());
+        same(reference, display.pixels());
+        auto saved = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(saved);
+        saved->ensureUpToDate();
+        same(reference, Display(*saved).pixels());
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        ASSERT_TRUE(is<SPUse>(doc->getObjectById(id)));
+        same(reference, display.pixels());
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        doc->ensureUpToDate();
+        same(reference, display.pixels());
+    }
+}
+
+TEST_F(TransformStrokeTest, UnlinkedGroupChildrenStillInheritContextPaint)
+{
+    auto doc = load(
+        "<defs><g id='source' fill='context-stroke'>"
+        "<rect x='20' y='10' width='100' height='70' stroke='none'/></g></defs>"
+        "<use id='item' xlink:href='#source' stroke='#06c'/>");
+    doc->ensureUpToDate();
+    auto use = cast<SPUse>(doc->getObjectById("item"));
+    ASSERT_TRUE(use);
+    auto group = use->unlink();
+    ASSERT_TRUE(group);
+    doc->ensureUpToDate();
+    auto child = group->firstChild();
+    ASSERT_TRUE(child && child->style->fill.isColor());
+    EXPECT_FALSE(child->style->fill.set);
+    auto const previous = child->style->fill.getColor();
+    group->setAttribute("style", "fill:#ee4433");
+    doc->ensureUpToDate();
+    EXPECT_TRUE(child->style->fill.isColor());
+    EXPECT_EQ(child->style->fill.getColor(), group->style->fill.getColor());
+    EXPECT_NE(child->style->fill.getColor(), previous);
+}
+
 TEST_F(TransformStrokeTest, ClonedMaskComposesAcrossEdits)
 {
     for (bool scale : {false, true}) {
