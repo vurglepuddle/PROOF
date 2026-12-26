@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file
- * PROOF: where the trim and registration marks of a PDF page go.
+ * PROOF: where the trim marks, registration marks and colour bar of a PDF page go.
  */
 
 #ifndef EXTENSION_INTERNAL_PDFOUTPUT_TRIM_MARKS_H
@@ -25,6 +25,18 @@ inline constexpr double TARGET_REACH = 7; ///< Half the length of the cross.
 inline constexpr double TARGET_WEIGHT = 0.25;
 inline constexpr double CLEARANCE = LENGTH / 2 - TARGET_REACH;
 
+// The colour bar is a row of square patches in a strip of its own, which is as wide as the others and
+// leaves them the same CLEARANCE.
+inline constexpr double PATCH = 2 * TARGET_REACH;
+/// The amounts of cyan, magenta, yellow and black in each patch, every ink alone at full strength and at
+/// half. They are plain ink amounts and not a calibration target.
+inline constexpr std::array<std::array<double, 4>, 8> PATCHES = {{
+    {1, 0, 0, 0}, {0.5, 0, 0, 0},
+    {0, 1, 0, 0}, {0, 0.5, 0, 0},
+    {0, 0, 1, 0}, {0, 0, 0.5, 0},
+    {0, 0, 0, 1}, {0, 0, 0, 0.5},
+}};
+
 inline double offset(double value)
 {
     return std::isfinite(value) ? std::clamp(value, 0.0, 144.0) : OFFSET;
@@ -40,6 +52,7 @@ struct Settings {
     double line_width = WEIGHT; ///< Of the trim marks alone.
     bool trim = true;
     bool registration = false;
+    bool colour_bar = false;
 };
 
 /// Document pixels in a point. The boxes below are in document pixels, with y pointing down.
@@ -101,12 +114,35 @@ inline Geom::Point strips(Geom::Rect const &trim, Geom::Rect const &bleed, Setti
     return {1, narrow && shallow ? 2.0 : 1.0};
 }
 
-/// The sheet with room for the registration marks too.
+/// The page with room for its trim and registration marks, and just the inner box without any.
+inline Geom::Rect marks_box(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    auto box = inner_box(trim, bleed, settings.gap);
+    if (settings.trim || settings.registration) {
+        auto const out = strips(trim, bleed, settings) * (LENGTH * PX_PER_PT);
+        box.expandBy(out.x(), out.y());
+    }
+    return box;
+}
+
+/// The colour bar, below everything else and in line with the middle of the trim.
+inline Geom::Rect colour_bar(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
+{
+    double const top = marks_box(trim, bleed, settings).bottom() + CLEARANCE * PX_PER_PT;
+    double const middle = trim.midpoint().x();
+    double const half = PATCH * PATCHES.size() / 2 * PX_PER_PT;
+    return Geom::Rect(middle - half, top, middle + half, top + PATCH * PX_PER_PT);
+}
+
+/// The sheet with room for all that is turned on. A colour bar makes one wider that is too narrow for it.
 inline Geom::Rect sheet(Geom::Rect const &trim, Geom::Rect const &bleed, Settings const &settings)
 {
-    auto const out = strips(trim, bleed, settings) * (LENGTH * PX_PER_PT);
-    auto box = inner_box(trim, bleed, settings.gap);
-    box.expandBy(out.x(), out.y());
+    auto box = marks_box(trim, bleed, settings);
+    if (settings.colour_bar) {
+        auto bar = colour_bar(trim, bleed, settings);
+        bar.expandBy(CLEARANCE * PX_PER_PT);
+        box.unionWith(bar);
+    }
     return box;
 }
 

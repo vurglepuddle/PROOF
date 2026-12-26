@@ -109,12 +109,31 @@ void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Af
 
 /**
  * PROOF: draw the page's trim and registration marks in Registration, the ink that prints on every
- * plate. They are drawn on the page itself and in points, so nothing in the document can scale them.
+ * plate, and its colour bar in the process inks. They are drawn on the page itself and in points, so
+ * nothing in the document can scale them.
  */
 void PageContext::paint_printer_marks(SPPage const &page)
 {
     if (!_doc._printer_marks) return;
     auto const &settings = *_doc._printer_marks;
+    auto const trim = page.getDocumentRect();
+    auto const bleed = _doc.page_bleed(page);
+    if (settings.colour_bar) {
+        auto const bar = TrimMarks::colour_bar(trim, bleed, settings) * page_tr;
+        double x = bar.left();
+        _ctx.cmd_q();
+        for (auto const &[c, m, y, k] : TrimMarks::PATCHES) {
+            // DeviceCMYK also in an RGB document, so each patch has just the ink it says.
+            _ctx.cmd_k(c, m, y, k);
+            _ctx.cmd_re(x, bar.top(), TrimMarks::PATCH, TrimMarks::PATCH);
+            _ctx.cmd_f();
+            x += TrimMarks::PATCH;
+        }
+        _ctx.cmd_Q();
+    }
+    // The bar alone needs no Registration plate.
+    if (!settings.trim && !settings.registration) return;
+
     using Colors::Space::Type;
     // The two definitions Document::ink_plate takes for Registration.
     auto const alternate = Colors::DocumentColors::mode(page.document) == Type::CMYK
@@ -125,8 +144,6 @@ void PageContext::paint_printer_marks(SPPage const &page)
         throw std::runtime_error("The PDF backend cannot write the printer's marks in Registration.");
     }
     RegistrationColor color(*plate);
-    auto const trim = page.getDocumentRect();
-    auto const bleed = _doc.page_bleed(page);
     auto draw_line = [this](Geom::Point const &from, Geom::Point const &to) {
         _ctx.cmd_m(from.x(), from.y());
         _ctx.cmd_l(to.x(), to.y());

@@ -272,15 +272,17 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
 
     bool const trim = standalone && mod->get_param_bool("trimMarks", false);
     bool const registration = standalone && mod->get_param_bool("registrationMarks", false);
-    bool const printer_marks = (trim || registration) && !_area_export;
-    if ((trim || registration) && _area_export) {
+    bool const colour_bar = standalone && mod->get_param_bool("colourBars", false);
+    bool const printer_marks = (trim || registration || colour_bar) && !_area_export;
+    if ((trim || registration || colour_bar) && _area_export) {
         pdf.report.add("(document)",
-                       registration ? _("Printer's marks were left out. Choose an artboard to include them.")
-                                    : _("Trim marks were left out. Choose an artboard to include them."),
+                       registration || colour_bar
+                           ? _("Printer's marks were left out. Choose an artboard to include them.")
+                           : _("Trim marks were left out. Choose an artboard to include them."),
                        Severity::Warning);
     }
     if (printer_marks) {
-        pdf.set_printer_marks(trim, registration,
+        pdf.set_printer_marks(trim, registration, colour_bar,
                               mod->get_param_float("trimMarkOffset", PdfBuilder::TrimMarks::OFFSET),
                               mod->get_param_float("trimMarkWeight", PdfBuilder::TrimMarks::WEIGHT));
     }
@@ -382,6 +384,7 @@ void PdfOutput::init()
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
             "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
             "<param name='registrationMarks' gui-text='" N_("Registration marks") "' type='bool'>false</param>\n"
+            "<param name='colourBars' gui-text='" N_("CMYK colour bar") "' type='bool'>false</param>\n"
             "<param name='preserveHyperlinks' gui-text='" N_("Preserve hyperlinks") "' type='bool'>true</param>\n"
             "<param name='preserveLayers' gui-text='" N_("Preserve visible layers") "' type='bool'>true</param>\n"
 #if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
