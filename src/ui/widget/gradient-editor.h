@@ -122,7 +122,7 @@ private:
     SPDesktop *_ink_desktop = nullptr;
     PaintTarget _ink_paint = FOR_FILL;
     SPStop *_ink_stop = nullptr;
-    sigc::scoped_connection _stop_release, _selection_change, _tool_change;
+    sigc::scoped_connection _stop_release, _selection_change, _tool_change, _canvas_change, _focus_change;
     SPDocument* _document = nullptr;
     OperationBlocker _update;
     OperationBlocker _notification;

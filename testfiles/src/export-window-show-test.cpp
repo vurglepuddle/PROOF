@@ -443,6 +443,30 @@ public:
         ASSERT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
         pick(true);
         ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        gtk_window_set_focus(window.gobj(), nullptr);
+        ASSERT_TRUE(stops->grab_focus());
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+
+        // A floating panel may keep focus while the canvas selects and
+        // then releases the same stop. Neither event restores a panel pick.
+        pick();
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        desktop.emit_gradient_stop_selected(sp_get_nth_stop(original, 1));
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        desktop.emit_gradient_stop_selected(nullptr);
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        check_tip("Set fill to this spot ink");
+
+        pick(true);
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        panel.set_visible(false);
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        panel.set_visible(true);
+        wait_for_paint();
+        ASSERT_TRUE(stops->grab_focus());
+        EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
+        pick(true);
+        ASSERT_TRUE(Widget::GradientEditor::focused_ink_editor(&desktop));
         desktop.setTool("/tools/select");
         EXPECT_FALSE(Widget::GradientEditor::focused_ink_editor(&desktop));
         pick();

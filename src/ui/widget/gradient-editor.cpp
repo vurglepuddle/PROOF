@@ -23,6 +23,7 @@
 #include "color-picker-panel.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
+#include "gradient-drag.h"
 #include "gradient-selector.h"
 #include "ink-inspector.h"
 #include "object/sp-linear-gradient.h"
@@ -30,6 +31,7 @@
 #include "selection.h"
 #include "ui/builder-utils.h"
 #include "ui/icon-names.h"
+#include "ui/tools/tool-base.h"
 #include "ui/util.h"
 #include "ui/widget/color-notebook.h"
 #include "ui/widget/generic/spin-button.h"
@@ -386,18 +388,37 @@ void GradientEditor::forget_ink_stop()
     _stop_release.disconnect();
     _selection_change.disconnect();
     _tool_change.disconnect();
+    _canvas_change.disconnect();
+    _focus_change.disconnect();
 }
 
 void GradientEditor::pick_ink_stop(int index)
 {
     forget_ink_stop();
     if (!_ink_desktop || index < 0 || _current_stop_index != index) return;
+    auto window = dynamic_cast<Gtk::Window *>(_gradient_image.get_root());
+    if (!window || window->get_focus() != &_gradient_image) return;
     if (auto previous = focused_ink_editor(_ink_desktop)) previous->forget_ink_stop();
+    // The Gradient tool may have selected a canvas handle synchronously
+    // for this pick. It takes priority, and toggling off the last handle
+    // doesn't always emit another stop selection.
+    auto tool = _ink_desktop->getTool();
+    auto drag = tool ? tool->get_drag() : nullptr;
+    if (drag && drag->hasSelection()) return;
+
     _ink_stop = current_stop();
     if (!_ink_stop) return;
     _stop_release = _ink_stop->connectRelease([this](auto) { forget_ink_stop(); });
     _selection_change = _ink_desktop->getSelection()->connectChanged([this](auto) { forget_ink_stop(); });
     _tool_change = _ink_desktop->connectEventContextChanged([this](auto, auto) { forget_ink_stop(); });
+    // A floating panel retains its own focus while a canvas handle is
+    // selected and deselected. Don't let the old panel target reappear.
+    _canvas_change = _ink_desktop->connect_gradient_stop_selected([this](auto) { forget_ink_stop(); });
+    // Moving to another control inside this window also cancels the pick.
+    // Activating a different window to click a swatch keeps it.
+    _focus_change = window->property_focus_widget().signal_changed().connect([this, window] {
+        if (window->get_focus() != &_gradient_image) forget_ink_stop();
+    });
 }
 
 GradientEditor *GradientEditor::focused_ink_editor(SPDesktop *desktop)
