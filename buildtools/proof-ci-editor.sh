@@ -35,8 +35,9 @@ prefix=$(cygpath -am "$MINGW_PREFIX")
 if [[ $scope == pictures ]]; then
     test -f "$prefix/bin/zstd.exe" || { echo "Missing zstd for picture records." >&2; exit 1; }
     test -f "$prefix/bin/liblcms2-2.dll" || { echo "Missing LittleCMS for picture profiles." >&2; exit 1; }
-elif [[ $scope == preflight ]]; then
-    test -f "$prefix/bin/pdftocairo.exe" || { echo "Missing pdftocairo for page checks." >&2; exit 1; }
+fi
+if [[ $scope == preflight || $scope == pictures ]]; then
+    test -f "$prefix/bin/pdftocairo.exe" || { echo "Missing pdftocairo for rendering PDFs." >&2; exit 1; }
 fi
 build=$PWD/build/proof-ci
 mkdir -p "$build/compat"
@@ -167,6 +168,17 @@ if [[ $scope == plates ]]; then
     grep -Fxq 'PASS registration four registration targets on five plates' "$run/trim.log"
     grep -Fxq 'PASS combined four registration targets on five plates' "$run/trim.log"
     grep -Fq 'PASS native .ai keeps its page and art without marks' "$run/trim.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-colour-bars-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/bars")" | tr -d '\r' | tee "$run/bars.log"
+    for name in alone marked rgb; do
+        grep -Fxq "PASS $name eight DeviceCMYK patches, page boxes and links" "$run/bars.log"
+        grep -Fxq "PASS $name each patch on its own plate, with the page as it was" "$run/bars.log"
+    done
+    for name in area latex native; do
+        grep -Fxq "PASS $name has no bar" "$run/bars.log"
+    done
     exit 0
 fi
 cd "$build"
@@ -225,6 +237,9 @@ case "$scope" in
             PdfExportSettingsTest.TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff \
             PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
             PdfExportSettingsTest.RegistrationMarksAreOffByDefaultAndIndependentOfTrimMarks \
+            PdfExportSettingsTest.ColourBarIsOffByDefaultAndStagedUntilAccepted \
+            PdfExportSettingsTest.ColourBarIsOffInPresetsFromBeforeTheOption \
+            PdfExportSettingsTest.ColourBarStaysWithItsExportRow \
             PdfExportSettingsTest.HyperlinksArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesHyperlinksAndKeepsASavedChoice \
             PdfExportSettingsTest.PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17 \
@@ -276,6 +291,7 @@ case "$scope" in
             PreflightPicture.FittedRectanglesAndViewBox \
             PreflightPicture.WorstDirectionAndSingular \
             PreflightPicture.RetainedPrintModelAndEdits \
+            PreflightPicture.RegistrationAndMaskArtworkDoNotCountAsNamedSpots \
             PreflightPicture.LinkedFileAndCachedPreview \
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
@@ -370,6 +386,7 @@ case "$scope" in
         run_pdf_check mask16 2 --only icc-mixed
         run_pdf_check mask16 3 --only calibrated
         run_pdf_check mask16 2 --only calibrated-mixed
+        run_pdf_check mask16 2 --only calibrated-luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check mask16 9 --only calibrated-comparison
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
@@ -377,5 +394,6 @@ case "$scope" in
         run_pdf_check calibrated-grey 2 --only-wide
         run_pdf_check spot16 5
         run_pdf_check spot16-mask 15 --interpolation-controls
+        run_pdf_check spot16-mask 2 --only luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
 esac
