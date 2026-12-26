@@ -54,7 +54,13 @@ def ramp(stops, t):
     full = []
     for s in stops:
         offset, colour, midpoint, opacity = (*s, None, 1)[:4] if len(s) == 2 else (*s, 1)[:4]
-        amounts = {colour[0]: colour[1]} if len(colour) == 2 else dict(zip(PROCESS, colour))
+        # RGB process amounts are measured against an independent RGB ramp below.
+        if isinstance(colour, str):
+            amounts = {}
+        elif len(colour) == 2:
+            amounts = {colour[0]: colour[1]}
+        else:
+            amounts = dict(zip(PROCESS, colour))
         full.append((offset, {k: v for k, v in amounts.items()}, midpoint or 0.5, opacity))
     if t <= full[0][0]:
         return {k: v * full[0][3] for k, v in full[0][1].items()}
@@ -96,7 +102,10 @@ CASES = {
     'text': ([(0, (RED, 1)), (1, (RED, 0.2))], dict(text=True)),
     'registration': ([(0, ('All', 1)), (1, ('All', 0.2))], {}),
     'rgb-document': ([(0, (VIOLET, 1), 0.35), (1, (VIOLET, 0.1))], dict(mode='RGB')),
-    'rgb-document-mixed': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', converted=True)),
+    'rgb-document-mixed': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True)),
+    'rgb-document-mixed-reverse': ([(0, '#996633'), (1, (LEAF, .65))], dict(mode='RGB', paired=True, backdrop=.25)),
+    'rgb-document-mixed-fading': ([(0, (RED, 1)), (1, '#3366cc', None, .4)], dict(mode='RGB', converted=True)),
+    'rgb-document-boundaries': ([], dict(boundaries=True)),
 }
 
 
@@ -125,6 +134,13 @@ def svg(stops, options):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     else:
         art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"/>'
+    if options.get('paired'):
+        # A process-only reference from exactly the same RGB colour to white.
+        # Keep it on the same page so the RIP uses identical colour management.
+        rgb = ''.join(stop(s[0], s[1] if isinstance(s[1], str) else '#ffffff', *s[2:]) for s in stops)
+        gradient += f'<linearGradient id="rgb" gradientUnits="userSpaceOnUse" {place}>{rgb}</linearGradient>'
+        art = (f'<rect width="240" height="90" fill="#804020" opacity="{options.get("backdrop", 1)}"/>' + art +
+               f'<rect x="{X0}" y="100" width="{LENGTH}" height="20" fill="url(#rgb)"/>')
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
             'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="240pt" height="140pt" viewBox="0 0 240 140" '
             f'proof:color-mode="{options.get("mode", "CMYK")}"><defs>{gradient}{swatches}</defs>{art}{squares}</svg>')
@@ -137,6 +153,27 @@ def one_ink(stops):
 def swatch_control(stops, options):
     # Transparency over white and a pale tint can give different screen colours.
     return not options and one_ink(stops) and all(len(s) < 4 or s[3] == 1 for s in stops)
+
+
+def boundaries():
+    """One page of mixed RGB fills that must keep the ordinary fallback and warning."""
+    cases = {
+        'explicit': ('proof:overprint="fill" proof:overprint-mode="1"', ''),
+        'stroke': ('stroke="#000000"', ''),
+        'clip': ('clip-path="url(#clip)"', ''),
+        'fade': ('fill-opacity=".5"', ''),
+        'group': ('', 'opacity=".5"'),
+        'isolate': ('', 'style="isolation:isolate"'),
+    }
+    defs = '<clipPath id="clip"><rect width="10" height="10"/></clipPath>'
+    art = ''
+    for i, (name, (attrs, group)) in enumerate(cases.items()):
+        ink = stop(0, (RED, 1)).replace(RED, 'Edge ' + name)
+        defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc")}</linearGradient>'
+        art += (f'<g transform="translate({i * 20},0)" {group}>'
+                f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/></g>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            f'width="125" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
 def main():
@@ -173,6 +210,22 @@ def main():
         def expect(ok, what, *detail):
             if not ok:
                 wrong.append(' '.join(map(str, (what, *detail))))
+
+        if options.get('boundaries'):
+            source, cases = boundaries()
+            original = home / 'boundaries.svg'
+            original.write_text(source, encoding='utf-8')
+            pdf = home / 'boundaries.pdf'
+            log = run('print', args.inkscape, original, f'--export-filename={pdf}')
+            warnings = [line for line in log.splitlines() if b'lost their plates' in line]
+            for case in cases:
+                expect(any(('Edge ' + case).encode() in line for line in warnings), 'missing fallback for', case)
+            run('separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep',
+                '-r72', f"-sOutputFile={home / 'p.tif'}", pdf)
+            expect(len(list(home.glob('p(*).tif'))) == 4, 'unexpected separation on fallback page')
+            if wrong:
+                raise AssertionError(' | '.join(wrong))
+            return
 
         inks = [s[1][0] for s in stops if len(s[1]) == 2]
         spots = [ink for ink in dict.fromkeys(inks) if ink != 'All']
@@ -211,6 +264,13 @@ def main():
                         expect((darkest > 200) == (plate in spots), label, 'type on the plate', plate, darkest)
                         continue
                     found = [255 - im.getpixel((round(position(i) * resolution), 4 if curved else 120)) for i in range(SAMPLES)]
+                    if options.get('paired'):
+                        reference = [255 - im.getpixel((round(position(i) * resolution), 220)) for i in range(SAMPLES)]
+                        if plate in PROCESS:
+                            far = max(abs(a - b) for a, b in zip(found, reference))
+                            expect(far <= near, label, plate, 'unlike the process-only ramp by', far)
+                            continue
+                        expect(max(reference) == 0, label, 'spot ink on the process-only ramp', plate)
                 worst = (0, None)
                 for i, amount in enumerate(found):
                     if (t := place(i)) is None or any(abs(t - s[0]) < 0.02 for s in stops if name == 'hard-edge'):
@@ -264,7 +324,12 @@ def main():
         if not options.get('converted'):
             opened = home / 'opened.svg'
             run('open', args.inkscape, pdf, f'--export-filename={opened}')
-            if name not in ('hard-edge', 'inside', 'paper') and not spread:
+            if options.get('paired'):
+                # The two PDF shadings open as two paints. Native records below
+                # must still have the single editable gradient with mixed stops.
+                expect([s[1] for s in kept(opened) if s[1]] == spots * len(stops),
+                       'missing separation ramp in the opened PDF', kept(opened))
+            elif name not in ('hard-edge', 'inside', 'paper') and not spread:
                 expect(kept(opened) == want, 'stops from the PDF', kept(opened), 'not', want)
             if name != 'text':
                 row = looks(opened, 'opened')

@@ -88,7 +88,11 @@ protected:
     void transform(Geom::Affine const &affine);
     bool should_rasterize(SPObject const &object, bool recursive = false);
 
-    capypdf::DrawContext _ctx;
+    // The C++ wrapper omits the C API's sh and BMC commands.
+    struct DrawingStream : capypdf::DrawContext {
+        using capypdf::DrawContext::operator CapyPDF_DrawContext *;
+    };
+    DrawingStream _ctx;
     Document &_doc;
 
     /// PROOF: a form (GroupContext) says all it is drawn with: some viewers start it from PDF's defaults, not from
@@ -97,6 +101,7 @@ protected:
 
 private:
     void export_item(SPItem const *item, std::function<void()> const &paint);
+    bool paint_rgb_ink_fill(SPShape const &shape);
     bool begin_layer(SPStyle const &style, bool stroke, SPStyle const *context_style, PaintFrame const &frame,
                      std::function<void(DrawContext &, PaintFrame const &)> const &paint);
     void paint_item_impl(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style);
@@ -116,7 +121,7 @@ private:
     bool set_shape_rectangle(Geom::Rect const &rect);
 
     bool _soft_mask = false;
-    /// PROOF: the layers' marked content open in this content stream, which may not nest.
+    /// The marked content open in this stream (layers or a paired shading).
     int _open_ocgs = 0;
 };
 

@@ -37,8 +37,11 @@
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
 #include "object/sp-pattern.h"
+#include "object/sp-root.h"
+#include "object/sp-shape.h"
 #include "object/sp-stop.h"
 #include "spot-ink.h"
+#include "style.h"
 #include "xml/node.h"
 #include "object/sp-radial-gradient.h"
 
@@ -97,6 +100,11 @@ static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector 
     return color_space;
 }
 
+static bool process_plate_name(std::string_view name)
+{
+    return name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black";
+}
+
 /**
  * PROOF: how a gradient with spot inks prints on their plates: tints of one ink in its Separation;
  * inks beside each other or beside process colour, in a CMYK document, in a DeviceN of them and the
@@ -111,7 +119,7 @@ std::optional<Document::InkShading> Document::ink_shading(SPGradient const *grad
     // An identically named spot would print on the process plate, or even
     // list that plate twice in DeviceN. Use the reported process fallback.
     for (auto const &ink : ramp->inks) {
-        if (ink.name == "Cyan" || ink.name == "Magenta" || ink.name == "Yellow" || ink.name == "Black") return {};
+        if (process_plate_name(ink.name)) return {};
     }
     std::vector<std::pair<std::string, CapyPDF_SeparationId>> plates;
     for (auto const &ink : ramp->inks) {
@@ -389,6 +397,107 @@ static Geom::Affine gradient_to_object(SPGradient const *gradient, SPGradientUni
     }
     // The canvas draws a gradient that is squashed flat, on a level line for one, unplaced.
     return m.inverse().isIdentity() && !m.isIdentity() ? Geom::identity() : m;
+}
+
+/**
+ * An opaque Classic fill with one spot beside RGB. Illustrator paints the
+ * Separation first, then a DeviceRGB shading over it with overprint enabled.
+ * In the shape's isolated Form the first pass knocks out the backdrop. The
+ * second can therefore also use Multiply to show the same two ramps in
+ * readers that ignore overprint, without multiplying against artwork below.
+ * Keep other shapes on the ordinary gradient path, including its warnings.
+ */
+bool DrawContext::paint_rgb_ink_fill(SPShape const &shape)
+{
+    auto const &style = *shape.style;
+    auto const *linear = cast<SPLinearGradient>(style.getFillPaintServer());
+    if (!linear || !linear->isValid() || linear->isSolid() || linear->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
+        Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
+        !style.fill.isPaintserver() || !style.stroke.isNone() || style.fill_opacity.as_double() != 1 ||
+        style.opacity.as_double() != 1 || style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+        shape.cloned || shape.hasMarkers() || shape.getMaskObject() || shape.isFiltered() ||
+        shape.getAttribute("proof:overprint") || shape.getAttribute("proof:overprint-fill") ||
+        shape.getAttribute("proof:overprint-stroke") || _doc._path_inks.contains(&shape) ||
+        !shape.curve() || shape.curve()->empty()) {
+        return false;
+    }
+    // Exclude mask, marker and pattern definitions as well as composited groups.
+    auto parent = shape.parent;
+    while (parent && !is<SPRoot>(parent)) {
+        auto group = cast<SPGroup>(parent);
+        if (!group || group->tag() != tag_of<SPGroup> || is_isolated(group)) return false;
+        parent = parent->parent;
+    }
+    if (!parent || parent->parent || is_isolated(cast<SPRoot>(parent))) return false;
+    auto const ramp = GradientRendering::ink_ramp(linear);
+    if (!ramp || ramp->inks.size() != 1 || ramp->one_ink() || ramp->stops.size() < 2) return false;
+    auto const &ink = ramp->inks.front();
+    if (ink.name == "All" || ink.name == "None" || process_plate_name(ink.name)) return false;
+    // Preserve note_gradient's diagnostics for an unreadable ink. The ramp
+    // alone would have treated that stop as an ordinary process colour.
+    for (auto const &child : linear->getVector()->children) {
+        if (is<SPStop>(&child) && child.getAttribute("proof:ink") && !SpotInk::read(child.getRepr())) return false;
+    }
+
+    auto const box = shape.geometricBounds();
+    auto const a = Geom::Point(linear->x1.computed, linear->y1.computed);
+    auto const b = Geom::Point(linear->x2.computed, linear->y2.computed);
+    if (!box || !box->width() || !box->height() || a == b || linear->gradientTransform.isSingular()) return false;
+    auto const cm = gradient_to_object(linear, linear->getUnits(), *box);
+    std::vector<double> offsets, midpoints;
+    for (auto const &stop : ramp->stops) {
+        if (stop.opacity != 1 || !(stop.tints[0] >= 0 && stop.tints[0] <= 1) ||
+            !std::ranges::all_of(stop.process, [](double c) { return c >= 0 && c <= 1; })) return false;
+        offsets.push_back(stop.offset);
+        midpoints.push_back(stop.midpoint);
+    }
+    auto const plate = _doc.ink_plate(ink, shape.document);
+    if (!plate) return false;
+    auto const space = _doc._gen.separation_space(*plate);
+    if (!space) return false;
+
+    // Both functions use exactly the same intervals and midpoint powers.
+    auto const tint = _doc.get_ramp_function(offsets, midpoints, [&](std::size_t i) {
+        capypdf::Color color;
+        auto value = ramp->stops[i].tints[0];
+        color.set_icc(*space, &value, 1);
+        return color;
+    });
+    auto const rgb = _doc.get_ramp_function(offsets, midpoints, [&](std::size_t i) {
+        auto const &v = ramp->stops[i].process; // amounts taken away from white
+        capypdf::Color color;
+        color.set_rgb(1 - v[0], 1 - v[1], 1 - v[2]);
+        return color;
+    });
+    if (!tint || !rgb) return false;
+    auto shading = [&](CapyPDF_FunctionId fn, std::optional<CapyPDF_IccColorSpaceId> profile) {
+        ProfiledShading<capypdf::Type2Shading> sh(CAPY_DEVICE_CS_RGB, a[X], a[Y], b[X], b[Y], fn);
+        sh.set_profile(profile);
+        sh.set_extend(true, true);
+        sh.set_domain(0, 1);
+        return _doc._gen.add_shading(sh);
+    };
+    auto const first = shading(*tint, space);
+    auto const second = shading(*rgb, {});
+    capypdf::GraphicsState over;
+    over.set_BM(CAPY_BM_MULTIPLY);
+    over.set_op(true);
+    over.set_OP(true);
+    over.set_OPM(1);
+    auto const state = _doc._gen.add_graphics_state(over);
+    auto const check = [](auto ec) {
+        if (ec) throw capypdf::PdfException(capy_error_message(ec));
+    };
+    check(capy_dc_cmd_BMC(_ctx, "MultiChannelPaint"));
+    ++_open_ocgs; // Close the marked content on export errors too.
+    set_clip_path(*shape.curve(), style.fill_rule.computed == SP_WIND_RULE_EVENODD);
+    transform(cm);
+    _ctx.cmd_gs(_doc.overprint_state(false, 1));
+    check(capy_dc_cmd_sh(_ctx, first));
+    _ctx.cmd_gs(state);
+    check(capy_dc_cmd_sh(_ctx, second));
+    end_ocg();
+    return true;
 }
 
 /**

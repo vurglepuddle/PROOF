@@ -216,6 +216,14 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
 
         if (!rasterize) {
             transform(tr);
+            // This fill needs two shadings in the shape's own Form. Decide before
+            // setting a single process pattern and reporting its loss of plates.
+            if (_form && !_soft_mask && _save_depth == 1 && !context_style && clips.empty()) {
+                if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape)) {
+                    restore_state();
+                    return;
+                }
+            }
             // Set styles for cascading
             // Gradient units refer to this shape's local geometric bounds, not
             // the union of all objects which happen to use the same paint server.

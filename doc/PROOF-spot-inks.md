@@ -52,7 +52,8 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   and the others are RGB. See "PDF plates" below.
 - **Classic gradients can print in spot inks.** One ink can fade to paper or
   another tint of itself. In CMYK it can also blend into a different ink or
-  a process colour. In RGB a mixed gradient prints in process colour and the
+  a process colour. In RGB an opaque linear fill can mix one ink with
+  process colour. Other mixed RGB gradients print in process colour and the
   export report names the inks that lost their plates. This fallback also
   applies above 32 channels in one ramp, counting the process plates it uses,
   or if a spot bears a process plate name (Cyan, Magenta, Yellow or Black).
@@ -238,6 +239,24 @@ spot's own definition. The same rules apply to the PDF page in a native
 `.ai`. A reader without those plates uses the alternate colours. Reopening
 that PDF can therefore give a Lab ink a CMYK alternate. The modern native
 records keep the Lab definition.
+
+In an RGB document, a plain shape filled with an opaque Classic linear
+gradient can have one named ink beside process colour. The PDF and the
+PDF page of a native `.ai` put two shadings inside a single clip. The
+`/Separation` shading carries the ink tints. The `/DeviceRGB` shading
+starts from white at each ink stop and overprints the first shading.
+Both use the same stop positions and midpoint curves. This follows
+Illustrator's `/MultiChannelPaint` order. PROOF also uses Multiply for
+the second pass so a viewer that ignores overprint can show both ramps.
+The shape has its own isolated group. Artwork below it does not take
+part in that multiplication.
+
+This case needs a fill on its own, with the end colours extended. Use
+ordinary paths or shapes in plain groups or layers. Strokes, markers,
+clones, masks, clipped shapes, fades, explicit overprint, radial,
+reflecting and repeating gradients, and blends of several spot inks
+remain outside this RGB case. Opening the PDF gives separate paints for
+the two shadings. The native records keep one editable mixed gradient.
 
 PDF import can recover named stops when each stop uses one ink or process
 colour, and the PDF supplies the ink definitions. Turning on colour conversion
