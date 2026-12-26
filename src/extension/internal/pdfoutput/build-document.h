@@ -171,6 +171,8 @@ public:
     /// PlacedPagesFailed when they can't, the rest of the file written.
     void write();
     void set_pdf17(bool value) { _pdf17 = value; }
+    void set_page_bleed(bool enabled) { _page_bleed = enabled; }
+    Geom::Rect page_media(SPPage const &page) const;
 
     // Resolve once on the actual export tree, including each clone instance.
     void prepare_overprint(SPDocument &doc, bool native);
@@ -331,6 +333,7 @@ private:
     unsigned _filter_resolution = 0; // Do not rasterise
     bool _text_enabled = true;
     bool _pdf17 = false;
+    bool _page_bleed = true;
 };
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

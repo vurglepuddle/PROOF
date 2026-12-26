@@ -152,6 +152,11 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
     opt.set_creator(creator.c_str());
 
     auto pdf = PdfBuilder::Document(filename, opt);
+    // The native page and the LaTeX overlay have their own coordinate
+    // contract. Only the standalone PDF dialog can omit document bleed.
+    if (!native && !latex && std::string_view(mod->get_id()) == "org.inkscape.output.pdf.capypdf") {
+        pdf.set_page_bleed(mod->get_param_bool("usePageBleed", true));
+    }
     pdf.report = std::move(mod->export_report);
     mod->export_report = {};
     pdf.missing_link_action = mod->missing_link_action;
@@ -200,7 +205,13 @@ void PdfOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, char con
         }
 
         if (!svg_page->isBarePage()) {
-            pdf_page.set_pagebox(CAPY_BOX_BLEED, svg_page->getDocumentBleed());
+            auto const media = pdf.page_media(*svg_page);
+            if (media != svg_page->getDocumentBleed()) {
+                pdf.report.add(svg_page->getId() ? svg_page->getId() : svg_page->defaultLabel(),
+                               _("This PDF omits the page bleed. To include it, use Marks and Bleeds."),
+                               Severity::Warning, true);
+            }
+            pdf_page.set_pagebox(CAPY_BOX_BLEED, media);
             pdf_page.set_pagebox(CAPY_BOX_TRIM, svg_page->getDocumentRect());
             pdf_page.set_pagebox(CAPY_BOX_ART, svg_page->getDocumentMargin());
         }
@@ -263,6 +274,7 @@ void PdfOutput::init()
                 "<option value=\"LaTeX\">" N_("Omit text in PDF and create LaTeX file") "</option>\n"
             "</param>\n"
             "<param name='strokesToPath' gui-text='" N_("Convert strokes to outlines") "' type='bool'>false</param>\n"
+            "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name=\"blurToBitmap\" gui-text=\"" N_("Rasterize filter effects") "\" type=\"bool\">true</param>\n"
             "<param name=\"resolution\" gui-text=\"" N_("Resolution for rasterization (dpi):") "\" type=\"int\" min=\"1\" max=\"10000\">300</param>\n"
             "<output is_exported='true' priority='4'>\n"

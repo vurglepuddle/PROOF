@@ -18,6 +18,7 @@
 #include "ui/dialog/export-file.h"
 #include "ui/dialog/export-window/state.h"
 #include "util/preview.h"
+#include "util/scope_exit.h"
 #include "util/units.h"
 #if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
 #include <GlobalParams.h>
@@ -212,6 +213,91 @@ TEST_F(ExportWindow, CombinedAndSeparatePdf)
             EXPECT_NEAR(saved->getPageMediaHeight(i + 1), second ? 80 : 30, .01);
         }
     }
+}
+
+TEST_F(ExportWindow, SelectedPdfPageBleed)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(ext);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    auto const options = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
+    ext->set_gui(false);
+    ASSERT_TRUE(options.contains("usePageBleed"));
+
+    doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     width="192" height="96" viewBox="0 0 192 96">
+  <defs>
+    <view id="front" viewBox="0 0 192 96"/>
+    <view id="back" viewBox="240 16 80 64" inkscape:bleed="4 8 12 16"/>
+    <view id="detail" viewBox="-160 120 128 64" inkscape:bleed="8 4 4 8"/>
+  </defs>
+  <rect id="edge" x="228" y="28" width="8" height="6" fill="#f40"/>
+  <rect x="248" y="26" width="24" height="24"/>
+  <rect x="-146" y="140" width="18" height="18"/>
+</svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto snapshot = doc->copy();
+    snapshot->ensureUpToDate();
+    auto check = [&](char const *name, unsigned count, bool combined, bool bleed) {
+        SCOPED_TRACE(name);
+        auto in = boards();
+        ASSERT_EQ(in.pages.size(), 3u);
+        in.pages.erase(in.pages.begin());
+        in.pages.resize(count);
+        pdf.format.one_pdf = combined;
+        auto plan = plan_files(in, {pdf}, 96, folder, name);
+        ASSERT_EQ(plan.outputs.size(), 1u);
+        auto const &file = plan.outputs.front();
+        ASSERT_EQ(file.pages, count);
+        if (count == 1 && bleed) {
+            auto prepared = vector_copy(*snapshot, file.file.item);
+            ASSERT_EQ(prepared->getPageManager().getPageCount(), 1);
+            EXPECT_TRUE(prepared->getObjectById("edge")); // Wholly within the left bleed.
+        }
+        apply_options(*ext, {{"usePageBleed", bleed ? "true" : "false"}});
+        ASSERT_EQ(ext->get_param_bool("usePageBleed"), bleed);
+        auto result = write_file(*snapshot, file, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        EXPECT_EQ(result.report.findings.size(), bleed ? 0u : count) << result.report.details(true);
+        EXPECT_FALSE(result.report.has_errors());
+        auto path = Glib::filename_from_utf8(file.file.filename);
+        auto saved = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
+        ASSERT_TRUE(saved && saved->isOk());
+        ASSERT_EQ(saved->getNumPages(), int(count));
+        for (unsigned i = 0; i < count; ++i) {
+            auto page = saved->getPage(i + 1);
+            ASSERT_TRUE(page);
+            // Page boxes are in points, measured from the lower left.
+            double const width = i ? 96 : 60;
+            double const left = bleed ? (i ? 6 : 12) : 0;
+            double const bottom = bleed ? (i ? 3 : 9) : 0;
+            double const media_width = width + (bleed ? (i ? 9 : 18) : 0);
+            double const media_height = 48 + (bleed ? (i ? 9 : 12) : 0);
+            EXPECT_NEAR(page->getMediaWidth(), media_width, .01);
+            EXPECT_NEAR(page->getMediaHeight(), media_height, .01);
+            auto const &box = page->getBleedBox();
+            EXPECT_NEAR(box.x1, 0, .01);
+            EXPECT_NEAR(box.y1, 0, .01);
+            EXPECT_NEAR(box.x2, media_width, .01);
+            EXPECT_NEAR(box.y2, media_height, .01);
+            auto const &trim = page->getTrimBox();
+            EXPECT_NEAR(trim.x1, left, .01);
+            EXPECT_NEAR(trim.y1, bottom, .01);
+            EXPECT_NEAR(trim.x2, left + width, .01);
+            EXPECT_NEAR(trim.y2, bottom + 48, .01);
+        }
+    };
+    check("combined", 2, true, true);
+    check("single", 1, true, true);
+    check("trim", 1, true, false);
+    check("trim-combined", 2, true, false);
+    check("separate", 1, false, true);
 }
 #endif
 

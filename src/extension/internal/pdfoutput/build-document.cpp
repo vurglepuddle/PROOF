@@ -245,6 +245,13 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
     return item_id;
 }
 
+// Keep the page boxes, painted content and both ends of a link in the
+// same frame, including when adjacent pages have different bleed amounts.
+Geom::Rect Document::page_media(SPPage const &page) const
+{
+    return _page_bleed ? page.getDocumentBleed() : page.getDocumentRect();
+}
+
 /**
  * Load an anchor link and add it to the page.
  *
@@ -253,7 +260,7 @@ std::optional<CapyPDF_TransparencyGroupId> Document::mask_to_transparency_group(
  */
 std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *page)
 {
-    auto page_tr = PageContext::page_transform(page);
+    auto page_tr = PageContext::page_transform(page_media(*page));
     std::vector<CapyPDF_AnnotationId> result;
     for (auto a : _anchors) {
         auto bbox = a->visualBounds(a->i2doc_affine() * page_tr, true, false, true);
@@ -273,8 +280,10 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
                 annot.set_destination(dest);
             } else if (auto item = cast<SPItem>(obj)) {
                 auto target_page = item->document->getPageManager().getPageFor(item, false);
-                auto target_tr = PageContext::page_transform(target_page);
+                if (!target_page) continue;
+                auto target_tr = PageContext::page_transform(page_media(*target_page));
                 auto item_box = item->visualBounds(item->i2doc_affine() * target_tr);
+                if (!item_box) continue;
                 dest.set_page_xyz(target_page->getPageIndex(), {}, item_box->bottom(), {});
                 annot.set_destination(dest);
             } else {

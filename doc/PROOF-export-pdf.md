@@ -16,10 +16,18 @@ The command line never opens it.
 
 - Top: "PDF Preset:" (`[PROOF Default]`, a placeholder), "Standard:" (None, a placeholder) and
   **Compatibility**: "Acrobat 8 (PDF 1.7)" or "PDF 2.0".
-- Sections, as Illustrator lists them: General (a description of the compatibility), Compression,
-  Marks and Bleeds, Output (each says what will come there; the bleed is each page's own, set with
-  the Page tool), Advanced, Security (passwords and permissions aren't offered: a note only, by the
-  owner's choice), Summary ("Summary!" when there are warnings).
+- The sections are General, Compression, Marks and Bleeds, Output, Advanced,
+  Security and Summary. General describes compatibility. Compression, output
+  options and printer's marks are pending. Security explains the absence of
+  passwords and permissions. Summary flags warnings.
+- **Marks and Bleeds** includes document bleed by default. Set each page's
+  amounts with the Page tool. Turning this off stops the PDF at trim. General
+  offers an **Include bleed** button to restore the setting before saving.
+  The export report names pages with omitted bleed. Nothing extends the
+  artwork automatically.
+- The page boxes, art and links all use the same choice, including links
+  between pages with different amounts of bleed. A native Illustrator
+  file's PDF page and the LaTeX text overlay always use document bleed.
 - Advanced holds what the writer could already do: Fonts, Text: Embed fonts, Convert to outlines,
   or Omit text and write a LaTeX file (`textToPath`); Effects: Rasterize filter effects at N ppi
   (`blurToBitmap`, `resolution`).

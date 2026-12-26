@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <glibmm/main.h>
+#include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
+#include <gtkmm/comboboxtext.h>
+#include <gtkmm/dialog.h>
+#include <gtkmm/init.h>
+#include <gtkmm/listbox.h>
+#include <gtkmm/listboxrow.h>
 
 #include "extension/db.h"
 #include "extension/implementation/implementation.h"
@@ -9,6 +17,8 @@
 #include "inkscape.h"
 #include "preferences.h"
 #include "ui/dialog/export-pdf-dialog.h"
+#include "ui/util.h"
+#include "util/scope_exit.h"
 
 namespace {
 using namespace Inkscape;
@@ -61,6 +71,7 @@ protected:
         xml += "</param><param name='textToPath' gui-text='Text' type='optiongroup'><option value='embed'>Embed</option>"
             "<option value='paths'>Paths</option><option value='LaTeX'>LaTeX</option></param>"
             "<param name='strokesToPath' gui-text='Strokes' type='bool'>false</param>"
+            "<param name='usePageBleed' gui-text='Bleed' type='bool'>true</param>"
             "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -74,6 +85,63 @@ protected:
     bool _migrated = false;
 };
 
+TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    out->set_param_bool("usePageBleed", false);
+    for (bool save : {false, true}) {
+        bool seen = false;
+        auto visit = [&] {
+            for (auto window : Gtk::Window::list_toplevels()) {
+                if (!window || !window->get_visible() || window->get_name() != "ExportPdfDialog") continue;
+                auto dialog = dynamic_cast<Gtk::Dialog *>(window);
+                ASSERT_TRUE(dialog);
+                auto close = scope_exit([&] { if (!seen) dialog->response(Gtk::ResponseType::CANCEL); });
+                auto named = [dialog](char const *name) { return UI::find_widget_by_name(*dialog, name, true); };
+                auto reminder = named("PdfTrimWarning");
+                auto fix = dynamic_cast<Gtk::Button *>(named("PdfIncludeBleed"));
+                auto bleed = dynamic_cast<Gtk::CheckButton *>(named("PdfUsePageBleed"));
+                auto mode = dynamic_cast<Gtk::ComboBoxText *>(named("PdfTextMode"));
+                auto sections = dynamic_cast<Gtk::ListBox *>(named("PdfSections"));
+                auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
+                ASSERT_TRUE(reminder && fix && bleed && mode && sections && finish);
+                EXPECT_TRUE(reminder->get_mapped());
+                EXPECT_TRUE(fix->get_mapped());
+                EXPECT_GE(fix->get_height(), 22);
+                EXPECT_FALSE(bleed->get_active());
+                g_signal_emit_by_name(fix->gobj(), "clicked");
+                EXPECT_TRUE(bleed->get_active());
+                EXPECT_FALSE(reminder->get_visible());
+                sections->select_row(*sections->get_row_at_index(2));
+                EXPECT_TRUE(bleed->get_mapped());
+                bleed->set_active(false);
+                EXPECT_TRUE(reminder->get_visible());
+                mode->set_active_id("LaTeX");
+                EXPECT_FALSE(bleed->get_visible());
+                EXPECT_FALSE(reminder->get_visible());
+                mode->set_active_id("embed");
+                EXPECT_TRUE(bleed->get_visible());
+                EXPECT_FALSE(bleed->get_active());
+                bleed->set_active(true);
+                EXPECT_FALSE(out->get_param_bool("usePageBleed"));
+                seen = true;
+                g_signal_emit_by_name(finish->gobj(), "clicked");
+                return;
+            }
+            FAIL() << "PDF options did not open";
+        };
+        auto callback = Glib::signal_timeout().connect([&] { visit(); return false; }, 250);
+        EXPECT_EQ(UI::Dialog::export_pdf_dialog(*out, true), save);
+        callback.disconnect();
+        EXPECT_TRUE(seen);
+        EXPECT_EQ(out->get_param_bool("usePageBleed"), save);
+    }
+}
+
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
 {
     auto out = output();
@@ -84,6 +152,8 @@ TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
         EXPECT_EQ(settings.text, "embed");
         EXPECT_TRUE(settings.rasterize);
         EXPECT_FALSE(settings.strokes);
+        EXPECT_TRUE(settings.page_bleed);
+        settings.page_bleed = false;
         EXPECT_EQ(settings.resolution, 300);
         settings.text = "paths";
         settings.strokes = true;
@@ -95,6 +165,7 @@ TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)
     EXPECT_TRUE(out->get_param_optiongroup_is("textToPath", "embed"));
     EXPECT_TRUE(out->get_param_bool("blurToBitmap"));
     EXPECT_FALSE(out->get_param_bool("strokesToPath"));
+    EXPECT_TRUE(out->get_param_bool("usePageBleed"));
     EXPECT_EQ(out->get_param_int("resolution"), 300);
     EXPECT_FALSE(Preferences::get()->getBool(MIGRATED));
 }
@@ -121,6 +192,23 @@ TEST_F(PdfExportSettingsTest, AcceptanceAppliesAllOptionsWithoutMigration)
     settings.version = "PDF-2.0";
     settings.apply(*out);
     EXPECT_EQ(PdfExportSettings::load(*out).version, "PDF-2.0");
+}
+
+TEST_F(PdfExportSettingsTest, IncludeDocumentBleedByDefaultAndWarnAtTrim)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    EXPECT_TRUE(settings.page_bleed);
+    EXPECT_FALSE(settings.has_warnings());
+    settings.page_bleed = false;
+    EXPECT_TRUE(settings.has_warnings());
+    settings.apply(*out);
+    EXPECT_FALSE(PdfExportSettings::load(*out).page_bleed);
+    settings.page_bleed = true;
+    settings.apply(*out);
+    EXPECT_TRUE(PdfExportSettings::load(*out).page_bleed);
 }
 
 TEST_F(PdfExportSettingsTest, FreshResolutionIsPrintQualityAndSaved96IsNotMigrated)

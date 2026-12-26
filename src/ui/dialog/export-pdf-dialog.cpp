@@ -42,6 +42,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.text = output.get_param_optiongroup("textToPath");
     if (!output.get_param_optiongroup_contains("textToPath", settings.text.c_str())) settings.text = "embed";
     settings.strokes = output.get_param_bool("strokesToPath");
+    settings.page_bleed = output.get_param_bool("usePageBleed", true);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -52,6 +53,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_optiongroup("PDFversion", version.c_str());
     output.set_param_optiongroup("textToPath", text.c_str());
     output.set_param_bool("strokesToPath", strokes);
+    output.set_param_bool("usePageBleed", page_bleed);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -128,6 +130,7 @@ public:
         body->append(*sidebar);
         _pages.set_hexpand();
         body->append(_pages);
+        _sections.set_name("PdfSections");
         _sections.set_selection_mode(Gtk::SelectionMode::SINGLE);
         _sections.set_activate_on_single_click();
 
@@ -164,13 +167,37 @@ public:
         scroll->set_child(_description);
         description->append(*scroll);
         pages[0]->append(*description);
+        _trim_warning.set_name("PdfTrimWarning");
+        auto reminder = label(_("This PDF will stop at the trim edge. Did you mean to leave out the document bleed?"));
+        reminder->set_hexpand();
+        _trim_warning.append(*reminder);
+        auto include = Gtk::make_managed<Gtk::Button>(_("Include _bleed"), true);
+        include->set_name("PdfIncludeBleed");
+        include->set_valign(Gtk::Align::CENTER);
+        include->signal_clicked().connect([this] {
+            _sections.get_row_at_index(0)->grab_focus();
+            _bleed.set_active(true);
+        });
+        _trim_warning.append(*include);
+        pages[0]->append(_trim_warning);
         group(*pages[0], _("Options")).append(*label(_("Editing capabilities, viewing after saving, layers, hyperlinks, thumbnails and Fast Web View options will come in later versions.")));
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
-        pages[2]->append(*label(_("Printer's marks and bleed options will come in later versions. The bleed is each page's own, set with the Page tool.")));
+        auto &bleed = group(*pages[2], _("Bleed"));
+        _bleed.set_name("PdfUsePageBleed");
+        _bleed.set_label(_("Include _document bleed"));
+        _bleed.set_use_underline();
+        _bleed.set_active(_settings.page_bleed);
+        bleed.append(_bleed);
+        _bleed_detail.set_xalign(0);
+        _bleed_detail.set_wrap();
+        bleed.append(_bleed_detail);
+        bleed.append(*label(_("Set the bleed amounts for each page with the Page tool. This option does not extend your artwork.")));
+        pages[2]->append(*label(_("Printer's marks are unavailable.")));
         pages[3]->append(*label(_("Color conversion, profiles and output intent options will come in later versions.")));
 
         auto text_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         text_row->append(*label(_("Text:")));
+        _text.set_name("PdfTextMode");
         _text.append("embed", _("Embed fonts"));
         _text.append("paths", _("Convert to outlines"));
         _text.append("LaTeX", _("Omit text, write a LaTeX file"));
@@ -219,6 +246,7 @@ public:
         _compatibility.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rasterize.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _resolution_preset.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _resolution.signal_value_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -229,6 +257,8 @@ public:
         buttons->set_margin_top(0);
         auto save = Gtk::make_managed<Gtk::Button>(settings ? _("OK") : _("Save PDF"));
         auto cancel = Gtk::make_managed<Gtk::Button>(_("Cancel"));
+        save->set_name("PdfSave");
+        cancel->set_name("PdfCancel");
         for (auto button : {save, cancel}) {
             button->set_size_request(90, -1);
             button->add_css_class("dialog-cmd-button");
@@ -257,6 +287,16 @@ private:
         _settings.version = _compatibility.get_active_id();
         _settings.text = _text.get_active_id();
         _settings.strokes = _strokes.get_active();
+        _settings.page_bleed = _bleed.get_active();
+        bool const latex = _settings.text == "LaTeX";
+        _bleed.set_visible(!latex);
+        _trim_warning.set_visible(!latex && !_settings.page_bleed);
+        auto const bleed_description = latex
+            ? _("LaTeX always uses the document bleed to align the text overlay.")
+            : _settings.page_bleed
+                ? _("Each PDF page includes its document bleed, if set.")
+                : _("This PDF will stop at the trim edge. Did you mean to leave out the bleed?");
+        _bleed_detail.set_text(bleed_description);
         _settings.rasterize = _rasterize.get_active();
         auto const preset = _resolution_preset.get_active_id();
         bool const custom = preset == "other";
@@ -274,6 +314,7 @@ private:
         text += _settings.rasterize
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
+        text += Glib::ustring("\n") + bleed_description;
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -287,6 +328,9 @@ private:
     Gtk::ComboBoxText _compatibility;
     Gtk::ComboBoxText _text;
     Gtk::CheckButton _strokes;
+    Gtk::CheckButton _bleed;
+    Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label _bleed_detail;
     Gtk::CheckButton _rasterize;
     Gtk::ComboBoxText _resolution_preset;
     Gtk::Box _custom_resolution{Gtk::Orientation::HORIZONTAL, 6};

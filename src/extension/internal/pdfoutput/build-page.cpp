@@ -20,10 +20,8 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
  * Get the transformation for the given page.
  * 96 to 72 dpi plus flip y axis (for PDF) plus this page's translation in the SVG document.
  */
-Geom::Affine PageContext::page_transform(SPPage const *page)
+Geom::Affine PageContext::page_transform(Geom::Rect const &media_box)
 {
-    // The position of the page in the svg document
-    auto media_box = page->getDocumentBleed();
     return Geom::Translate(-media_box.left(), -media_box.top())
            // Flip the Y-Axis because PDF is bottom-left
            * Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, media_box.height())
@@ -33,9 +31,9 @@ Geom::Affine PageContext::page_transform(SPPage const *page)
 
 PageContext::PageContext(Document &doc, SPPage const *page)
     : DrawContext(doc, doc.generator().new_page_context(), false)
-    , page_tr(page_transform(page))
+    , page_tr(page_transform(doc.page_media(*page)))
 {
-    set_pagebox(CAPY_BOX_MEDIA, page->getDocumentBleed());
+    set_pagebox(CAPY_BOX_MEDIA, doc.page_media(*page));
 }
 
 void PageContext::set_pagebox(CapyPDF_Page_Box type, Geom::Rect const &size)

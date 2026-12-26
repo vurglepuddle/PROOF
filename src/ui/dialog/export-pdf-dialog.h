@@ -15,10 +15,11 @@ struct PdfExportSettings
     bool strokes = false;
     bool rasterize = true;
     int resolution = 300;
+    bool page_bleed = true;
 
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;
-    bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes; }
+    bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
 };
 
 bool export_pdf_dialog(Extension::Output &output, bool settings);

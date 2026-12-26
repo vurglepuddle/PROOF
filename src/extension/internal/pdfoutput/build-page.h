@@ -20,7 +20,7 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 class PageContext : public DrawContext
 {
 public:
-    static Geom::Affine page_transform(SPPage const *page);
+    static Geom::Affine page_transform(Geom::Rect const &media_box);
 
     PageContext(Document &doc, SPPage const *page);
 
