@@ -140,7 +140,8 @@ if [[ $scope == plates ]]; then
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
-           rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries})
+           rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
+           rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink)
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -269,6 +270,7 @@ case "$scope" in
             PdfExportSettingsTest.PresetCountsMarkSizesOnlyWithTheirMarks \
             PdfExportSettingsTest.LaTeXPresetIgnoresHiddenMarksAndKeepsThem \
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
+            PdfExportSettingsTest.FastWebViewDefaultsOffAndFollowsPresetsAndRows \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
             PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
@@ -301,6 +303,8 @@ case "$scope" in
             ExportWindow.CloneSelectionPdf \
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
             ExportWindow.LegacyPdfRowsKeepTheirPrintDefaults \
+            ExportWindow.ExactSizeSurvivesReopen \
+            ExportWindow.InvalidExactSizeKeepsOtherRows \
             ExportWindow.LaTeXPlansBothNamesPerArtboard \
             ExportWindow.LaTeXCompanionUsesFinalGraphicName \
             ExportWindow.LaTeXPairCancellationAndReplacement \
@@ -327,6 +331,9 @@ case "$scope" in
             PreflightPaintTest.AssignedPressKeepsSourceModel
         run_suite test_preflight-picture \
             PreflightPicture.FittedRectanglesAndViewBox \
+            PreflightPicture.EmptyMarginsDoNotPrintOnAnotherPage \
+            PreflightPicture.RotatedClonesAndClipsUseFittedPictureBounds \
+            PreflightPicture.UncertainPicturesKeepIssuesInEmptyMargins \
             PreflightPicture.WorstDirectionAndSingular \
             PreflightPicture.RetainedPrintModelAndEdits \
             PreflightPicture.RegistrationAndMaskArtworkDoNotCountAsNamedSpots \
@@ -377,6 +384,7 @@ case "$scope" in
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check output-intent 9
+        run_pdf_check fast-web-view 3 --only unavailable
         run_pdf_check latex-page 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
