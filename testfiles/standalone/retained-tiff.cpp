@@ -62,7 +62,7 @@ bool gray16()
 {
     std::string const bytes("\0\0\0\1\0\xff\1\0\x7f\xff\x80\0\xff\xfe\xff\xff", 16);
     for (bool invert : {false, true}) {
-        auto const tiff = Inkscape::gray16_tiff(4, 2, bytes, invert);
+        auto const tiff = Inkscape::device16_tiff(4, 2, bytes, 1, invert);
         if (!tiff || Inkscape::is_plain_gray_tiff(*tiff)) return false;
         auto const read = Inkscape::read_tiff(*tiff);
         if (!read || read->bits != 16 || read->channels() != 1 || read->colour.size() != bytes.size() ||
@@ -74,8 +74,21 @@ bool gray16()
             if (sample != (invert ? 65535 - value : value)) return false;
         }
     }
-    return !Inkscape::gray16_tiff(4, 2, bytes.substr(1), false) &&
-           !Inkscape::gray16_tiff(4, 2, bytes + "x", true) && !Inkscape::gray16_tiff(0, 0, {}, false);
+    return !Inkscape::device16_tiff(4, 2, bytes.substr(1), 1, 0) &&
+           !Inkscape::device16_tiff(4, 2, bytes + "x", 1, 1) && !Inkscape::device16_tiff(0, 0, {}, 1, 0);
+}
+
+bool cmyk16()
+{
+    std::string const bytes("\0\0\x12\x34\xff\xfe\0\1\xfe\xff\xab\xcd\x7f\xff\x80\0", 16);
+    auto const tiff = Inkscape::device16_tiff(1, 2, bytes, 4, 5); // Reverse C and Y only.
+    if (!tiff) return false;
+    auto const read = Inkscape::read_tiff(*tiff);
+    std::uint16_t const expected[] = {65535, 0x1234, 1, 1, 0x100, 0xabcd, 0x8000, 0x8000};
+    return read && read->bits == 16 && read->channels() == 4 && read->alpha.empty() &&
+           read->colour.size() == sizeof expected && !std::memcmp(read->colour.data(), expected, sizeof expected) &&
+           !Inkscape::device16_tiff(1, 2, bytes, 4, 16) && !Inkscape::device16_tiff(1, 2, bytes, 3, 0) &&
+           !Inkscape::device16_tiff(1, 2, bytes.substr(1), 4, 0);
 }
 
 } // namespace
@@ -96,4 +109,6 @@ int main()
     std::cout << "PASS grey ICC bytes, straight alpha and invalid profile fallback\n";
     if (!gray16()) return 1;
     std::cout << "PASS exact 16-bit grey, both Decode directions and mismatched lengths\n";
+    if (!cmyk16()) return 1;
+    std::cout << "PASS 16-bit CMYK with independent channel inversion and invalid input checks\n";
 }

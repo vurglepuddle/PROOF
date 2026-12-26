@@ -2814,22 +2814,27 @@ static bool read_picture_plane(Stream *stream, std::size_t size, std::string &by
     return complete;
 }
 
-static bool plain_gray16_picture(Stream *stream, GfxImageColorMap *map, std::size_t pixels)
+static std::optional<unsigned> device16_inversions(Stream *stream, GfxImageColorMap *map, int channels, std::size_t pixels)
 {
     // An inline image shares its stream with the next drawing command. Only
-    // read to EOF for a separate image XObject, up to 64 MiB of grey samples.
-    if (pixels > (1u << 25) || map->getBits() != 16 || map->getNumPixelComps() != 1 ||
-        map->getColorSpace()->getMode() != csDeviceGray || dynamic_cast<EmbedStream *>(stream->getBaseStream())) {
-        return false;
-    }
+    // read to EOF for a separate image XObject, up to 64 MiB of samples.
+    if (map->getBits() != 16 || map->getNumPixelComps() != channels || (channels != 1 && channels != 4) ||
+        pixels > (1u << 25) / channels || dynamic_cast<EmbedStream *>(stream->getBaseStream())) return {};
+    auto const mode = map->getColorSpace()->getMode();
+    if (mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
     if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
         dict->hasKey("Matte") || dict->hasKey("ImageMask") || dict->hasKey("IM") || dict->hasKey("SMaskInData") ||
-        dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return false;
+        dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return {};
     if (dict->hasKey("Filter") &&
-        (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) return false;
-    auto const low = map->getDecodeLow(0), high = map->getDecodeHigh(0);
-    return (low == 0 && high == 1) || (low == 1 && high == 0);
+        (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) return {};
+    unsigned inverted = 0;
+    for (int c = 0; c < channels; ++c) {
+        auto const low = map->getDecodeLow(c), high = map->getDecodeHigh(c);
+        if (low == 1 && high == 0) inverted |= 1u << c;
+        else if (low != 0 || high != 1) return {};
+    }
+    return inverted;
 }
 
 // A failed libpng write must not jump over a vector or an open image stream.
@@ -2886,12 +2891,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                              : 0;
     bool const folded = !own_alpha.empty();
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
-    bool const gray16 = channels == 1 && !folded && !mask_colors && !invert_alpha && _is_top_level &&
-                        plain_gray16_picture(str, color_map, pixels) && read_picture_plane(str, 2 * pixels, own);
+    auto const inverted = channels && !folded && !mask_colors && !invert_alpha && _is_top_level
+                              ? device16_inversions(str, color_map, channels, pixels) : std::nullopt;
+    bool const wide = inverted && read_picture_plane(str, 2 * pixels * channels, own);
     if (folded) {
         if (channels != 1 || mask_colors || invert_alpha || own_alpha.size() != pixels ||
             !read_picture_plane(str, pixels, own)) return nullptr;
-    } else if (channels && !gray16) {
+    } else if (channels && !wide) {
         // A short or overlong 16-bit stream keeps the ordinary preview path.
         own.clear();
         own.reserve(pixels * channels);
@@ -2901,7 +2907,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // All streams and C++ buffers stay outside libpng's error jump. Pictures
     // already read in full use the retained bytes below.
     std::optional<ImageStream> image_stream;
-    if (!folded && !gray16) {
+    if (!folded && !wide) {
         image_stream.emplace(str, width, components, color_map ? color_map->getBits() : 1);
 #if POPPLER_CHECK_VERSION(26, 0, 0)
         if (!image_stream->rewind()) {
@@ -2926,7 +2932,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         }
     }
 
-    std::vector<unsigned char> single(alpha_only || folded || gray16 ? width : 0);
+    std::vector<unsigned char> single(wide ? width * channels : alpha_only || folded ? width : 0);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -2948,11 +2954,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         for (int y = 0; y < height; ++y) {
             auto const start = std::size_t(y) * width;
             unsigned char *row;
-            if (gray16) {
+            if (wide) {
                 // Give Poppler the same high byte as ImageStream. It applies
                 // Decode to the preview, leaving the print values untouched.
                 row = single.data();
-                for (int x = 0; x < width; ++x) row[x] = static_cast<unsigned char>(own[2 * (start + x)]);
+                for (int i = 0; i < width * channels; ++i) {
+                    row[i] = static_cast<unsigned char>(own[2 * (start * channels + i)]);
+                }
             } else if (folded) {
                 // Poppler can modify its input row. The TIFF is black at zero.
                 // Only a separation tint runs the other way, from paper to ink.
@@ -2975,7 +2983,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 continue;
             }
 
-            if (channels && !folded && !gray16) keep_own_samples(color_map, row, width, channels, own);
+            if (channels && !folded && !wide) keep_own_samples(color_map, row, width, channels, own);
             if (mask_colors) {
                 // ISO 32000, 8.9.6.4. Test the input samples before getRGBLine applies Decode.
                 int const step = color_map->getNumPixelComps();
@@ -3031,8 +3039,8 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         auto *space = channels ? picture_ink(color_map) : nullptr;
         bool const calibrated = channels == 1 && !space && calibrated_gray_picture(color_map);
         std::optional<std::string> tiff;
-        if (gray16) {
-            tiff = gray16_tiff(width, height, std::move(own), color_map->getDecodeLow(0) == 1);
+        if (wide) {
+            tiff = device16_tiff(width, height, std::move(own), channels, *inverted);
         } else if (calibrated) {
             auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
             tiff = gray_profile_tiff(width, height, own, own_alpha, profile);

@@ -374,14 +374,15 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
 
     bool const alpha = !samples->alpha.empty();
     if (legacy && alpha) return refused("picture transparency (Illustrator 7)");
-    if (report && samples->type == 1) {
-        report_gray_calibration(*report, *image->getRepr(), kept);
-        if (kept.state == RetainedSamples::State::Valid && !kept.ink && kept.pixels->bits == 16) {
-            report->add(image->getId() ? image->getId() : "(unnamed)",
-                        _("Editable Illustrator pictures were reduced from 16-bit to 8-bit grey. "
-                          "Keep an SVG copy to preserve all grey levels."),
-                        Severity::Warning, true);
-        }
+    if (report && samples->type == 1) report_gray_calibration(*report, *image->getRepr(), kept);
+    if (report && kept.state == RetainedSamples::State::Valid && !kept.ink && kept.pixels->bits == 16 &&
+        (samples->type == 1 || samples->type == 4)) {
+        auto const warning = samples->type == 1
+            ? _("Editable Illustrator pictures were reduced from 16-bit to 8-bit grey. "
+                "Keep an SVG copy to preserve all grey levels.")
+            : _("Editable Illustrator pictures were reduced from 16 to 8 bits per CMYK channel. "
+                "Keep an SVG copy to preserve all ink levels.");
+        report->add(image->getId() ? image->getId() : "(unnamed)", warning, Severity::Warning, true);
     }
     if (legacy) {
         // Adobe's 1998 specification, section 8: the original twelve operands after the

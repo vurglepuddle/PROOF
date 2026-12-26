@@ -297,12 +297,12 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
 }
 
 static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
-                                                 std::string_view alpha, std::string_view profile, bool gray16 = false)
+                                                 std::string_view alpha, std::string_view profile, bool wide = false)
 {
     std::uint64_t const pixels = std::uint64_t(w) * h;
     if (!pixels || pixels > MAX_PIXELS || (channels != 1 && channels != 4)) return {};
-    if (gray16 && (channels != 1 || !alpha.empty() || !profile.empty() || colour.size() != pixels * 2)) return {};
-    auto const size = pixels * (gray16 ? 2 : channels);
+    if (wide && (!alpha.empty() || !profile.empty())) return {};
+    auto const size = pixels * channels * (wide ? 2 : 1);
     if (colour.size() < size) return {};
     bool const with_alpha = alpha.size() >= pixels;
     std::uint16_t const spp = channels + (with_alpha ? 1 : 0);
@@ -346,7 +346,8 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
     std::uint32_t const strip = after_bits + std::uint32_t(profile.size());
     if (z.size() > std::numeric_limits<std::uint32_t>::max() - strip) return {};
     // Up to two shorts fit in the entry itself (TIFF 6.0, section 2).
-    e[2].value = gray16 ? 16u : spp > 2 ? bits : spp == 1 ? 8u : 8u | (8u << 16);
+    unsigned const depth = wide ? 16 : 8;
+    e[2].value = spp > 2 ? bits : spp == 1 ? depth : depth | (depth << 16);
     e[5].value = strip;
 
     std::string out = "II";
@@ -372,7 +373,7 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
         }
     }
     put32(0);
-    if (spp > 2) for (int i = 0; i < spp; ++i) put16(8);
+    if (spp > 2) for (int i = 0; i < spp; ++i) put16(depth);
     out += profile;
     out += z;
     return out;
@@ -384,18 +385,22 @@ std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::s
     return encode_samples(w, h, colour, channels, alpha, {});
 }
 
-std::optional<std::string> gray16_tiff(std::uint32_t w, std::uint32_t h, std::string big_endian, bool invert)
+std::optional<std::string> device16_tiff(std::uint32_t w, std::uint32_t h, std::string big_endian,
+                                         unsigned channels, unsigned inverted)
 {
     auto const pixels = std::uint64_t(w) * h;
-    if (!pixels || pixels > MAX_PIXELS || big_endian.size() != pixels * 2) return {};
+    if ((channels != 1 && channels != 4) || (inverted >> channels) || !pixels || pixels > MAX_PIXELS ||
+        big_endian.size() != pixels * channels * 2) return {};
     // Our retained TIFF uses little-endian samples on all hosts.
-    auto const flip = invert ? 0xff : 0;
-    for (std::size_t i = 0; i < big_endian.size(); i += 2) {
-        auto const high = big_endian[i];
-        big_endian[i] = char(big_endian[i + 1] ^ flip);
-        big_endian[i + 1] = char(high ^ flip);
+    for (std::size_t i = 0; i < big_endian.size();) {
+        for (unsigned c = 0; c < channels; ++c, i += 2) {
+            auto const flip = (inverted & (1u << c)) ? 0xff : 0;
+            auto const high = big_endian[i];
+            big_endian[i] = char(big_endian[i + 1] ^ flip);
+            big_endian[i + 1] = char(high ^ flip);
+        }
     }
-    return encode_samples(w, h, big_endian, 1, {}, {}, true);
+    return encode_samples(w, h, big_endian, channels, {}, {}, true);
 }
 
 std::optional<std::string> gray_profile_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour,

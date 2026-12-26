@@ -89,20 +89,21 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
 
-## Sixteen-bit grey from PDF
+## Sixteen-bit grey and CMYK from PDF
 
-For an embedded, opaque `/DeviceGray` picture PROOF can keep all 65,536
-levels on the black plate. The working SVG carries a losslessly compressed
+For opaque embedded `/DeviceGray` and `/DeviceCMYK` pictures, PROOF can keep
+all 65,536 levels of each ink. The working SVG carries a losslessly compressed
 16-bit TIFF bound to the picture's display PNG. The screen uses the high
-byte for each pixel. A PDF export writes both bytes in PDF order, including
+byte of each sample. A PDF export writes both bytes in PDF order, including
 when two levels look identical on screen.
 
-This applies to a separate image XObject with at most 33,554,432 pixels,
-uncompressed or using a single `/FlateDecode` filter without decode
-parameters. The decoded stream must have exactly two bytes per pixel.
-The default `/Decode [0 1]` keeps the values unchanged. With `[1 0]`
-PROOF subtracts each value from 65,535 once, so zero in the saved TIFF
-means black. Other encodings, masks, patterns, indexed colours and
+This applies to a separate image XObject of up to 64 MiB of decoded
+samples (33,554,432 grey or 8,388,608 CMYK pixels), uncompressed or using
+a single `/FlateDecode` filter without decode parameters. Each channel must
+have exactly two bytes per pixel. The default Decode pair `[0 1]` keeps
+the values unchanged. For each channel marked `[1 0]` PROOF subtracts
+each value from 65,535 once. Zero means black for DeviceGray and no ink
+for a CMYK channel. Other encodings, masks, patterns, indexed colours and
 calibrated greys continue through the existing eight-bit import path.
 Assigning a spot ink to a grey picture still requires eight-bit samples.
 
@@ -110,12 +111,17 @@ Assigning a spot ink to a grey picture still requires eight-bit samples.
 Illustrator copy retains the sixteen bits. The editable picture records
 in both modern and Illustrator 7 copies round each level to eight bits.
 Reopening the native records therefore gives an eight-bit picture.
-PROOF lists the affected pictures together in one export warning.
+PROOF groups the affected pictures by colour model in the export warnings.
 
 `pdf-gray16-smoke.py --illustrator-copies` checks both byte orders,
 inversion, near-black differences, the black-plate preview and the
 warning. It reads the actual image streams painted in the PDF, opens
 the modern copy in PROOF and checks the Illustrator 7 raster records.
+`pdf-cmyk16-smoke.py --illustrator-copies` also checks independent cyan and
+yellow inversion, black alone, the four ink samples on PDF reopen, the
+interpolation flag and both kinds of editable picture record. A nearest-
+neighbour preview can differ from a smooth native picture enough to
+trigger the existing visual fallback on reopen.
 
 ## A grey or spot picture with its own soft mask
 
