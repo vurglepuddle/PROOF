@@ -5,6 +5,8 @@
 #include "ui/dialog/pdf-viewer.h"
 
 #include <2geom/transforms.h>
+#include <charconv>
+#include <cmath>
 #include <glibmm/convert.h>
 #include <glibmm/miscutils.h>
 #include <iomanip>
@@ -29,6 +31,22 @@ Size hinted_size(double dpi, double base_dpi)
         if (std::abs(dpi - scale * base_dpi) < 1.e-6) return {SizeKind::Scale, scale};
     }
     return {SizeKind::Dpi, dpi};
+}
+
+std::string size_text(double value)
+{
+    // The shortest round-trip decimal keeps an exact DPI on its side of a half-pixel boundary.
+    char buffer[G_ASCII_DTOSTR_BUF_SIZE];
+    auto const result = std::to_chars(std::begin(buffer), std::end(buffer), value, std::chars_format::general);
+    return result.ec == std::errc{} ? std::string(buffer, result.ptr) : std::string{};
+}
+
+double read_size(char const *text)
+{
+    // Accept the local decimal separator and the dot used by size_text, including exponents.
+    char *end = nullptr;
+    auto value = g_strtod(text, &end);
+    return end != text && !*end && std::isfinite(value) ? value : 0;
 }
 
 int move_focus(int pos, int count, int columns, int rows, Move move)
@@ -183,7 +201,8 @@ std::string encode_rows(std::vector<Recipe> const &rows)
     os.imbue(std::locale::classic());
     os << std::setprecision(17);
     for (auto const &[row, id, options] : rows) {
-        os << std::quoted(id) << ' ' << int(row.size.kind) << ' ' << row.size.value << ' '
+        auto const value = std::isfinite(row.size.value) ? row.size.value : 0;
+        os << std::quoted(id) << ' ' << int(row.size.kind) << ' ' << value << ' '
            << std::quoted(row.format.suffix) << ' ' << row.format.one_pdf << ' ' << options.size() << ' ';
         for (auto const &[k, v] : options) os << std::quoted(k) << ' ' << std::quoted(v) << ' ';
     }
@@ -209,9 +228,15 @@ std::vector<Recipe> decode_rows(std::string const &data)
         int kind;
         std::size_t count;
         auto &row = recipe.row;
-        if (!(stream >> kind >> row.size.value >> std::quoted(row.format.suffix) >> row.format.one_pdf >> count) ||
+        std::string number;
+        if (!(stream >> kind >> number >> std::quoted(row.format.suffix) >> row.format.one_pdf >> count) ||
             kind < 0 || kind > int(SizeKind::Dpi)) return {};
         row.size.kind = SizeKind(kind);
+        // Older rows can contain inf or nan from a pasted value. Keep that row invalid for
+        // correction without letting a failed numeric extraction discard every other row.
+        char *end = nullptr;
+        auto value = g_ascii_strtod(number.c_str(), &end);
+        row.size.value = end == number.c_str() + number.size() && std::isfinite(value) ? value : 0;
         recipe.options.clear();
         for (std::size_t i = 0; i < count; ++i) {
             std::string k, v;

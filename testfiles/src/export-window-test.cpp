@@ -2,6 +2,7 @@
 #include "config.h"
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <gtest/gtest.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/convert.h>
@@ -1101,6 +1102,65 @@ TEST_F(ExportWindow, GridFocusOrder)
     EXPECT_EQ(move(39, Move::Home), 0);
     EXPECT_EQ(move(38, Move::Down), 39);
     EXPECT_EQ(move_focus(0, 0, 3, 2, Move::Right), -1);
+}
+
+TEST_F(ExportWindow, ExactSizeSurvivesReopen)
+{
+    auto inch = SPDocument::createNewDocFromMem(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1in' height='1in'/>"sv);
+    ASSERT_TRUE(inch);
+    inch->ensureUpToDate();
+    Input in;
+    in.document.area = *inch->preferredBounds();
+    auto const base = one_x_dpi(*inch);
+    // Ten significant digits used to turn the first value into 300.5 DPI, hence 301 px.
+    for (auto dpi : {300.49999999, 300.5, 300.50000001}) {
+        SCOPED_TRACE(size_text(dpi));
+        png.size = hinted_size(dpi, base);
+        EXPECT_EQ(png.size.kind, SizeKind::Dpi);
+        auto const saved = decode_rows(encode_rows({{png, "raster", {}}}));
+        ASSERT_EQ(saved.size(), 1u);
+        // The controls display the stored number and read it back on every row edit.
+        png.size.value = read_size(size_text(saved[0].row.size.value).c_str());
+        EXPECT_EQ(png.size.value, dpi);
+        auto const plan = plan_files(in, {png}, base, folder, "inch");
+        ASSERT_EQ(plan.outputs.size(), 1u);
+        ASSERT_TRUE(plan.outputs[0].pixels);
+        EXPECT_EQ(plan.outputs[0].pixels->width, dpi < 300.5 ? 300 : 301);
+    }
+    EXPECT_EQ(read_size("3.0049999999e+2"), 300.49999999);
+    EXPECT_EQ(size_text(1.5), "1.5");
+}
+
+TEST_F(ExportWindow, InvalidExactSizeKeepsOtherRows)
+{
+    for (auto entry : {"nan", "-inf", "1e999", "300px", ""}) {
+        EXPECT_EQ(read_size(entry), 0) << entry;
+    }
+    auto check = [&](std::string const &encoded) {
+        auto const rows = decode_rows(encoded);
+        ASSERT_EQ(rows.size(), 3u);
+        EXPECT_EQ(rows.front().row.size.value, 2);
+        EXPECT_EQ(rows.back().row.size.value, 3);
+        EXPECT_EQ(rows.back().row.format.suffix, "@3x");
+        auto const &bad = rows[1];
+        EXPECT_EQ(bad.row.size.kind, SizeKind::Dpi);
+        EXPECT_EQ(bad.row.size.value, 0);
+        EXPECT_EQ(bad.row.format.suffix, " fix me");
+        EXPECT_EQ(bad.options.at("quality"), "95");
+        png.size = bad.row.size;
+        EXPECT_EQ(plan_files(boards(), {png}, 72, folder, "invalid").state, State::InvalidSize);
+    };
+    // Profiles written before validation can still contain a non-finite value.
+    auto const old = R"("png" 0 2 "@2x" 1 0 "png" 3 inf " fix me" 1 1 "quality" "95" "png" 0 3 "@3x" 1 0 )"sv;
+    auto *encoded = g_base64_encode(reinterpret_cast<guchar const *>(old.data()), old.size());
+    auto cleanup = scope_exit([&] { g_free(encoded); });
+    check(encoded);
+    Row twice{{".png", "@2x"}, {SizeKind::Scale, 2}};
+    Row triple{{".png", "@3x"}, {SizeKind::Scale, 3}};
+    png.format.suffix = " fix me";
+    png.size = {SizeKind::Dpi, std::numeric_limits<double>::quiet_NaN()};
+    check(encode_rows({{twice, "png", {}}, {png, "png", {{"quality", "95"}}}, {triple, "png", {}}}));
 }
 
 TEST_F(ExportWindow, RowsRetainIndividualSettings)

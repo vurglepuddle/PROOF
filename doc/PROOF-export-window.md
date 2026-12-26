@@ -34,6 +34,11 @@ For raster output, the window uses the first applicable size in this order.
 3. A resolution stored on the drawing.
 4. **Default export resolution** in Preferences. Enter 0 to use **1x**.
 
+Width, height and DPI keep their precision when you reopen the window.
+A value just below a half pixel should produce the same pixel count
+again. A number too large to read leaves that row invalid until corrected.
+Other rows keep their sizes, suffixes and format settings.
+
 Switching between objects without editing the rows picks up the new target’s
 size. A stored resolution works without a stored filename. Opening a document
 with a size hint and closing Export does not change the next drawing’s defaults.

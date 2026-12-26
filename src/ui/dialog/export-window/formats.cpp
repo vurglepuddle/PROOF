@@ -41,11 +41,6 @@ void compact(Gtk::ComboBoxText &combo, int width)
     }
 }
 
-std::string number(double n)
-{
-    char buf[G_ASCII_DTOSTR_BUF_SIZE];
-    return g_ascii_formatd(buf, sizeof(buf), "%.10g", n);
-}
 }
 
 class ExportFormatRows::Line : public Gtk::Box {
@@ -72,7 +67,7 @@ public:
         _exact.set_max_width_chars(5);
         _exact.set_enable_undo();
         _exact.set_input_purpose(Gtk::InputPurpose::NUMBER);
-        for (auto factor : factors) _size.append(number(factor) + "x");
+        for (auto factor : factors) _size.append(size_text(factor) + "x");
         _size.append(_("Width"));
         _size.append(_("Height"));
         _size.append(_("DPI"));
@@ -160,10 +155,10 @@ public:
     {
         if (size.kind == SizeKind::Scale) {
             auto it = std::find(std::begin(factors), std::end(factors), size.value);
-            _size.set_active(it == std::end(factors) ? 1 : int(it - std::begin(factors)));
+            _size.set_active(it == std::end(factors) ? -1 : int(it - std::begin(factors)));
         } else {
             _size.set_active(width_index + int(size.kind) - 1);
-            _exact.set_text(number(size.value));
+            _exact.set_text(size_text(size.value));
         }
     }
 
@@ -192,12 +187,12 @@ public:
             text = Glib::ustring::compose(_("%1 %2 × %3 px"), first->file.item.label, p.width, p.height);
             switch (_recipe.row.size.kind) {
                 case SizeKind::Scale:
-                    text += Glib::ustring::compose(_(" · Each at %1x"), number(_recipe.row.size.value));
+                    text += Glib::ustring::compose(_(" · Each at %1x"), size_text(_recipe.row.size.value));
                     break;
                 case SizeKind::Width: text += _(" · Each at same width"); break;
                 case SizeKind::Height: text += _(" · Each at same height"); break;
                 case SizeKind::Dpi:
-                    text += Glib::ustring::compose(_(" · Each at %1 DPI"), number(p.dpi));
+                    text += Glib::ustring::compose(_(" · Each at %1 DPI"), size_text(p.dpi));
                     break;
             }
         }
@@ -237,12 +232,9 @@ private:
         _value.set_visible_child(exact ? static_cast<Gtk::Widget &>(_exact) : _dash);
         auto &row = _recipe.row;
         if (exact) {
-            auto text = _exact.get_text();
-            char *end = nullptr;
-            auto n = g_strtod(text.c_str(), &end);
-            row.size = {SizeKind(i - width_index + 1), end && !*end ? n : 0};
+            row.size = {SizeKind(i - width_index + 1), read_size(_exact.get_text().c_str())};
         } else {
-            row.size = {SizeKind::Scale, factors[std::max(0, i)]};
+            row.size = {SizeKind::Scale, i < 0 ? 0 : factors[i]};
         }
         row.format.suffix = _suffix.get_text();
         row.format.one_pdf = _one.get_active();

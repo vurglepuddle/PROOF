@@ -12,6 +12,9 @@ namespace Inkscape::UI::Dialog::ExportPlanning {
 
 std::string export_directory(std::string const &path, char const *base);
 Size hinted_size(double dpi, double base_dpi);
+// Exact entries are reparsed when a row is restored or another field changes.
+std::string size_text(double value);
+double read_size(char const *text);
 
 struct Tile {
     Candidate item;
