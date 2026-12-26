@@ -27,9 +27,12 @@
 #include "object/object-set.h"
 #include "object/sp-clippath.h"
 #include "object/sp-defs.h"
+#include "object/sp-marker.h"
 #include "object/sp-mask.h"
 #include "object/sp-page.h"
+#include "object/sp-pattern.h"
 #include "object/sp-root.h"
+#include "object/sp-shape.h"
 #include "object/sp-use.h"
 #include "object/weakptr.h"
 #include "page-manager.h"
@@ -145,10 +148,10 @@ Summary summarize(std::vector<Result> const &results)
     return summary;
 }
 
-// Clips and masks are definitions outside the selected subtree. A use in
-// one can need a shape from the drawing. Keep the shape while cropping,
+// Definitions outside the selected subtree can contain a use of a
+// shape in the drawing. Keep that shape while cropping,
 // without adding it to the selection or expanding the output bounds.
-static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &objects)
+static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &objects, bool selected)
 {
     auto keep = objects;
     auto pending = objects;
@@ -171,6 +174,26 @@ static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &
         pending.pop_back();
         if (!visited.insert(obj).second) continue;
         effects(obj);
+        if (selected) {
+            // Follow the resolved paint, including inherited styles. The
+            // ordinary dependency walk below will keep each use's target.
+            if (auto item = cast<SPItem>(obj); item && item->style) {
+                auto style = item->style;
+                for (auto server : {style->getFillPaintServer(), style->getStrokePaintServer()}) {
+                    if (auto pattern = cast<SPPattern>(server)) pending.push_back(pattern);
+                }
+            }
+            // Like rootPattern(), stop at the first pattern with content.
+            // Take one hop per visit so shared definitions are walked once.
+            if (auto pattern = cast<SPPattern>(obj); pattern && !pattern->firstChild()) {
+                if (auto next = pattern->ref.getObject()) pending.push_back(next);
+            }
+            if (auto shape = cast<SPShape>(obj)) {
+                for (auto marker : shape->_marker) {
+                    if (marker) pending.push_back(marker);
+                }
+            }
+        }
         for (auto linked : obj->getLinked(SPObject::LinkedObjectNature::DEPENDENCY)) {
             if (linked && targets.insert(linked).second) {
                 keep.push_back(linked);
@@ -326,7 +349,7 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
     }
 
     if (!objects.empty()) {
-        copy_doc->getRoot()->cropToObjects(crop_dependencies(objects));
+        copy_doc->getRoot()->cropToObjects(crop_dependencies(objects, !selected_ids.empty()));
         if (!selected_ids.empty()) keep_selection_paint(*copy_doc, objects);
         if (pages.empty()) {
             Inkscape::ObjectSet object_set(copy_doc);

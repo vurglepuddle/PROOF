@@ -294,6 +294,9 @@ case "$scope" in
             ExportWindow.CloneSelectionNestedPartialGroups \
             ExportWindow.CloneSelectionStylesheet \
             ExportWindow.CloneSelectionClippedUse \
+            ExportWindow.CloneSelectionPatternUse \
+            ExportWindow.CloneSelectionStrokePatternUse \
+            ExportWindow.CloneSelectionMarkerUse \
             ExportWindow.CloneSelectionPdf \
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
             ExportWindow.ShiftedViewport \

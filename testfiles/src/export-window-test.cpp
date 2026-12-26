@@ -288,6 +288,58 @@ TEST_F(ExportWindow, CloneSelectionClippedUse)
                      {{12, 0xff0000}, {29, 0xffffff}, {62, 0xff0000}, {79, 0x0000ff}, {89, 0xffffff}});
 }
 
+TEST_F(ExportWindow, CloneSelectionPatternUse)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <defs>
+        <pattern id="base" patternUnits="userSpaceOnUse" width="25" height="25">
+          <use id="tile" href="#motif" fill="blue"/>
+        </pattern>
+        <pattern id="alias" xlink:href="#base"/>
+      </defs>
+      <g fill="red"><rect id="motif" x="4" y="4" width="14" height="18"/></g>
+      <g fill="url(#alias)"><rect id="paint" x="50" width="50" height="25"/></g>)svg"));
+    // A child inherits a pattern whose tile comes from a second pattern.
+    // The tile uses its own colour. The source only draws when selected.
+    check_placements("pattern", {"paint"}, {{10, 0xffffff}, {60, 0x0000ff}, {71, 0xffffff}, {85, 0x0000ff}});
+    check_placements("pattern-both", {"motif", "paint"}, {{10, 0xff0000}, {60, 0x0000ff}, {85, 0x0000ff}});
+    auto copy = vector_copy(*doc, Item{"pattern", Geom::Rect(0, 0, 100, 50), {"paint"}, {}, {}});
+    auto tile = cast<SPUse>(copy->getObjectById("tile"));
+    ASSERT_TRUE(tile && tile->get_original());
+    EXPECT_EQ(tile->get_original(), copy->getObjectById("motif"));
+}
+
+TEST_F(ExportWindow, CloneSelectionStrokePatternUse)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <style>#right {fill:blue}</style>
+      <defs><pattern id="tile" patternUnits="userSpaceOnUse" width="40" height="25">
+        <use xlink:href="#motif" fill="lime"/>
+      </pattern></defs>
+      <g id="motif">
+        <rect id="left" x="4" y="4" width="10" height="19"/>
+        <rect id="right" x="19" y="4" width="12" height="19"/>
+      </g>
+      <path id="line" d="M40,15 H90" fill="none" stroke="url(#tile)" stroke-width="16"/>)svg"));
+    // The tile needs the whole group, including the stylesheet colour
+    // of the child whose original placement was excluded.
+    check_placements("stroke-tile", {"left", "line"},
+                     {{8, 0x000000}, {24, 0xffffff}, {48, 0x00ff00}, {64, 0x0000ff}, {76, 0xffffff}});
+}
+
+TEST_F(ExportWindow, CloneSelectionMarkerUse)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <style>#stamp {fill:lime}</style>
+      <defs><marker id="tip" markerUnits="userSpaceOnUse" refX="0" refY="15" markerWidth="25"
+                    markerHeight="30" viewBox="0 0 25 30" orient="0">
+        <use href="#stamp"/>
+      </marker></defs>
+      <rect id="stamp" x="5" y="6" width="14" height="18"/>
+      <path id="line" d="M35,15 H65" stroke="black" stroke-width="4" fill="none" marker-end="url(#tip)"/>)svg"));
+    check_placements("marker", {"line"}, {{10, 0xffffff}, {50, 0x000000}, {75, 0x00ff00}, {90, 0xffffff}});
+}
+
 TEST_F(ExportWindow, CloneSelectionNestedPartialGroups)
 {
     std::string const sources = R"svg(
