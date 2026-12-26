@@ -527,38 +527,17 @@ void Preferences::remove(Glib::ustring const &pref_path)
 {
     cachedEntry.erase(pref_path);
 
-    Inkscape::XML::Node *node = _getNode(pref_path, false);
-    if (node && node->parent()) {
+    if (auto node = _getNode(pref_path, false); node && node->parent()) {
         node->parent()->removeChild(node);
-    } else { //Handle to remove also attributes in path not only the container node
-        // verify path
-        g_assert( pref_path.at(0) == '/' );
-        if (_prefs_doc == nullptr){
-            return;
-        }
-        node = _prefs_doc->root();
-        Inkscape::XML::Node *child = nullptr;
-        gchar **splits = g_strsplit(pref_path.c_str(), "/", 0);
-        if ( splits ) {
-            for (int part_i = 0; splits[part_i]; ++part_i) {
-                // skip empty path segments
-                if (!splits[part_i][0]) {
-                    continue;
-                }
-                if (!node->firstChild()) {
-                    node->removeAttribute(splits[part_i]);
-                    g_strfreev(splits);
-                    return;
-                }
-                for (child = node->firstChild(); child; child = child->next()) {
-                    if (!strcmp(splits[part_i], child->attribute("id"))) {
-                        break;
-                    }
-                }
-                node = child;
-            }
-        }
-        g_strfreev(splits);
+        return;
+    }
+
+    // A preference may also be an attribute, even when its parent contains
+    // child groups. Resolve the complete parent path just as _getRawValue does.
+    Glib::ustring node_key, attr_key;
+    _keySplit(pref_path, node_key, attr_key);
+    if (auto parent = _getNode(node_key, false); parent && !attr_key.empty()) {
+        parent->removeAttribute(attr_key.c_str());
     }
 }
 

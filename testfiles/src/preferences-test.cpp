@@ -88,6 +88,25 @@ TEST_F(PreferencesTest, testRemove)
     }
 }
 
+TEST_F(PreferencesTest, RemoveMissingParent)
+{
+    auto guard = prefs->temporaryPreferences();
+    prefs->setString("/test/remove/sibling/value", "keep");
+    prefs->setString("/test/remove/missing", "attribute");
+
+    // The group is absent. A sibling group and an attribute with the same
+    // name as the missing group must both survive.
+    prefs->remove("/test/remove/missing/rows");
+    EXPECT_FALSE(prefs->isDir("/test/remove/missing"));
+    EXPECT_EQ(prefs->getString("/test/remove/missing"), "attribute");
+    EXPECT_EQ(prefs->getString("/test/remove/sibling/value"), "keep");
+
+    // Attribute removal still works on a parent with child groups.
+    prefs->remove("/test/remove/missing");
+    EXPECT_FALSE(prefs->hasPref("/test/remove/missing"));
+    EXPECT_EQ(prefs->getString("/test/remove/sibling/value"), "keep");
+}
+
 TEST_F(PreferencesTest, testOverwrite)
 {
     prefs->setInt("/test/intvalue", 123);
