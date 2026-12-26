@@ -185,7 +185,11 @@ def main():
         log = result.stdout + result.stderr
         (root / (label + '.log')).write_bytes(log)
         assert [p.read_bytes() for p in (source, placed)] == originals, (label, 'source changed')
-        assert list(folder.iterdir()) == ([] if refuse and not existing else [target]), (label, list(folder.iterdir()))
+        entries = os.listdir(folder)
+        expect_file = existing or not refuse
+        assert entries == ([target.name] if expect_file else []), (label, entries)
+        if expect_file:
+            assert target.is_file(), (label, target)
         assert bool(result.returncode) == refuse, (label, result.returncode, log[-600:])
         if refuse:
             if existing:
