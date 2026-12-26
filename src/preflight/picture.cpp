@@ -289,7 +289,10 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
         case State::Gray: result.model = Model::Gray; break;
         case State::RGB: result.model = Model::RGB; break;
         case State::CMYK: result.model = Model::CMYK; break;
-        case State::Spot: result.model = Model::Spot; break;
+        case State::Spot:
+            // A verified /All picture marks every plate, just like Registration paint.
+            result.model = g_strcmp0(node->attribute("proof:ink"), "All") == 0 ? Model::Registration : Model::Spot;
+            break;
         case State::Unassessed: result.issues.push_back(Issue::UnassessedContent); break;
         default: break; // Stale or unreadable samples leave the print colour unknown.
     }

@@ -17,7 +17,7 @@ struct PictureResolution {
     double ppi_max;
 };
 
-enum class PictureModel { Unknown, Gray, RGB, CMYK, Spot };
+enum class PictureModel { Unknown, Gray, RGB, CMYK, Spot, Registration };
 enum class PictureIssue {
     MissingLink,
     BlockedLink,

@@ -110,8 +110,12 @@ Page zero means placement is unknown or the finding applies to the
 whole document. The `ink-conflict` and `similar-ink-names` rows list the
 original `inks`. An `ink-conflict` or `ink-definition` row includes the
 affected `definitions` by ID or source label. They have no object to
-select, and do not add to the count of painted inks. This inventory
-cannot establish the plate count in an exported file or a placed page.
+select, and do not add to the count of painted inks. The `spot_paints`
+count includes a picture painted in a named spot ink. Registration
+pictures mark all plates and add no named spot. Pictures used only as
+mask artwork can still contribute to a definition warning without adding
+to the paint count. This inventory cannot establish the plate count in
+an exported file or a placed page.
 Measurements use `low`, `high`
 and `limit` in the units of the corresponding setting. A missing object
 ID means the result has no directly selectable target. Reports may

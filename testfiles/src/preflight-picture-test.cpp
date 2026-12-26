@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 #include <cairo.h>
 #include <glib/gstdio.h>
 #include <gtest/gtest.h>
@@ -17,6 +18,7 @@
 #include "object/sp-image.h"
 #include "object/uri.h"
 #include "preflight/picture.h"
+#include "preflight/report.h"
 #include "util/scope_exit.h"
 #include "xml/repr.h"
 
@@ -130,6 +132,55 @@ TEST_F(PreflightPicture, WorstDirectionAndSingular)
     for (double scale : {0., -1., inf}) {
         EXPECT_TRUE(has(inspect_picture(*image, Geom::identity(), scale), PictureIssue::InvalidPlacement));
     }
+}
+
+TEST_F(PreflightPicture, RegistrationAndMaskArtworkDoNotCountAsNamedSpots)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" width="100" height="50">
+        <defs>
+          <linearGradient id="unused" proof:ink="Lake" proof:ink-alternate="device-cmyk(1 0 0 0)"/>
+          <mask id="mask"><image id="coverage" width="4" height="2"/></mask>
+        </defs>
+        <rect width="4" height="2" mask="url(#mask)"/>
+        <image id="picture" x="10" width="4" height="2"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const image = cast<SPImage>(doc->getObjectById("picture"));
+    auto const coverage = cast<SPImage>(doc->getObjectById("coverage"));
+    ASSERT_TRUE(image && coverage);
+    auto const gray = samples_tiff(4, 2, "12345678", 1);
+    ASSERT_TRUE(gray);
+    SpotInk::Ink const registration{"All", Colors::Color(Colors::Space::Type::CMYK, {1, 1, 1, 1})};
+    SpotInk::Ink const named{"Lake", Colors::Color(Colors::Space::Type::CMYK, {1, .2, 0, 0})};
+    image->getRepr()->setAttribute("href", uri);
+    coverage->getRepr()->setAttribute("href", uri);
+    RetainedSamples::keep(*image->getRepr(), *gray, png, &registration);
+    RetainedSamples::keep(*coverage->getRepr(), *gray, png, &named);
+    doc->ensureUpToDate();
+
+    auto const result = inspect_picture(*image, Geom::identity(), 1);
+    EXPECT_EQ(result.model, PictureModel::Registration);
+    EXPECT_TRUE(result.issues.empty());
+    ASSERT_TRUE(result.resolution);
+    EXPECT_DOUBLE_EQ(result.resolution->ppi_min, 96);
+    auto const report = inspect(*doc);
+    EXPECT_EQ(report.pictures, 1u);
+    EXPECT_EQ(report.spot_paints, 0u);
+    // Mask artwork still contributes to the document-wide definition check.
+    auto const conflict = std::find_if(report.findings.begin(), report.findings.end(),
+                                       [](auto const &f) { return f.rule == Rule::InkConflict; });
+    ASSERT_NE(conflict, report.findings.end());
+    EXPECT_EQ(conflict->page, 0u);
+    EXPECT_EQ(conflict->definitions, (std::vector<std::string>{"unused", "coverage"}));
+
+    image->getRepr()->setAttribute("proof:samples-for", "stale");
+    doc->ensureUpToDate();
+    auto const stale = inspect_picture(*image, Geom::identity(), 1);
+    EXPECT_EQ(stale.model, PictureModel::Unknown);
+    EXPECT_TRUE(has(stale, PictureIssue::StaleSamples));
+    RetainedSamples::keep(*image->getRepr(), *gray, png, &named);
+    EXPECT_EQ(inspect(*doc).spot_paints, 1u);
 }
 
 TEST_F(PreflightPicture, RetainedPrintModelAndEdits)
