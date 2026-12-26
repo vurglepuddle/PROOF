@@ -20,21 +20,37 @@
 #include <gtkmm/singleselection.h>
 #include <ui/operation-blocker.h>
 
+#include <memory>
+#include <optional>
+
 #include "color-picker-panel.h"
 #include "edit-operation.h"
 #include "resizing-separator.h"
+#include "spot-ink.h"
 #include "object/sp-gradient.h"
 #include "ui/filtered-store.h"
 
+class SPItem;
+
 namespace Inkscape::UI::Widget {
+
+class InkTintDialog;
 
 class SwatchEditor : public Gtk::Box {
 public:
     SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path);
+    ~SwatchEditor() noexcept override;
 
     void set_desktop(SPDesktop* desktop);
     void set_document(SPDocument* document);
     void select_vector(SPGradient* vector);
+    /**
+     * PROOF: the object whose own fill or stroke is shown, and the server that paint names. Tint… changes
+     * that paint alone. The swatch selected in the list is never used for it. Without an object there is
+     * no Tint…
+     */
+    void set_tint_target(SPItem *item, bool fill, SPGradient *server);
+    /// The active swatch, which the controls below the list edit. The search can hide its row.
     SPGradient* get_selected_vector() const;
     void set_color_picker_plate(ColorPickerPanel::PlateType type);
     ColorPickerPanel::PlateType get_color_picker_plate() const;
@@ -58,6 +74,10 @@ private:
     // PROOF: spot-ink switch and description for the selected swatch.
     void update_spot_ui(SPGradient* swatch);
     void toggle_spot();
+    // PROOF: another tint for the one paint shown.
+    std::optional<SpotInk::Ink> tint_ink() const;
+    std::optional<SpotInk::Ink> update_tint();
+    void edit_tint();
 
     Glib::RefPtr<Gtk::Builder> _builder;
     SPDesktop* _desktop = nullptr;
@@ -79,7 +99,7 @@ private:
     Gtk::Button& _export_btn;
     Gtk::Button& _clean_btn;
     Gtk::Popover& _settings;
-    std::string _cur_swatch_id;
+    std::string _cur_swatch_id; ///< The active swatch in _document, listed or not.
     sigc::signal<void (SPGradient*, EditOperation, SPGradient*)> _signal_changed;
     sigc::signal<void (SPGradient*, const Colors::Color&)> _signal_color_changed;
     sigc::signal<void (SPGradient*, const Glib::ustring&)> _signal_label_changed;
@@ -94,6 +114,16 @@ private:
     Gtk::Box _spot_box;
     Gtk::CheckButton _spot_toggle;
     Gtk::Label _spot_info;
+    Gtk::Button *_tint = nullptr;
+    // Both are set or neither is. They are cleared as soon as one of them is released.
+    SPItem *_tint_item = nullptr;
+    SPGradient *_tint_server = nullptr;
+    bool _tint_fill = true;
+    std::optional<SpotInk::Ink> _tint_before; ///< The ink the dialog was opened with.
+    std::unique_ptr<InkTintDialog> _tint_dialog;
+    sigc::scoped_connection _tint_item_release;
+    sigc::scoped_connection _tint_server_release;
+    sigc::scoped_connection _tint_selection;
 };
 
 } // namespace

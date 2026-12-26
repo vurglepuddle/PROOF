@@ -26,6 +26,7 @@
 #include "ui/widget/pattern-editor.h"
 #include "ui/widget/swatch-editor.h"
 #include "object/sp-hatch.h"
+#include "object/sp-item.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
 #include "object/sp-pattern.h"
@@ -36,6 +37,8 @@
 #include "mesh-editor.h"
 #include "paint-inherited.h"
 #include "pattern-manager.h"
+#include "selection.h"
+#include "style.h"
 #include "widget-group.h"
 #include "actions/actions-tools.h"
 
@@ -168,6 +171,7 @@ public:
         _gradient.set_ink_target(desktop, _gradient_target);
 
         _swatch.set_desktop(desktop);
+        update_tint_target();
 
         if (desktop) {
             _desktop_destroyed = desktop->connectDestroy([this](auto) { set_desktop(nullptr); });
@@ -192,7 +196,10 @@ public:
     }
 
     void set_document(SPDocument* document) override {
-        if (_document != document) _gradient.set_ink_target(nullptr, FOR_FILL);
+        if (_document != document) {
+            _gradient.set_ink_target(nullptr, FOR_FILL);
+            _swatch_paint = nullptr; // The swatch editor lets go of its target as well.
+        }
         _document = document;
         _mesh.set_document(document);
         _swatch.set_document(document);
@@ -203,6 +210,20 @@ public:
         _stack.set_visible_child(_placeholder);
         _mode = PaintMode::None;
         _mode_group.set_active(reset_toggles);
+        _swatch_paint = nullptr;
+        update_tint_target();
+    }
+
+    /// PROOF: offer another tint only when the paint shown is the sole selected object's own. That of a
+    /// text's span, an extra paint in Appearance or a style made for a query can name the same server,
+    /// but it is kept elsewhere.
+    void update_tint_target() {
+        auto const item = _desktop && _swatch_paint ? _desktop->getSelection()->singleItem() : nullptr;
+        auto const own = item && item->style ? item->style->getFillOrStroke(_swatch_fill) : nullptr;
+        // The server itself and not its vector, which can be a swatch that this paint only refers to.
+        auto const server = own && own == _swatch_paint && own->isPaintserver()
+            ? cast<SPGradient>(own->href->getObject()) : nullptr;
+        _swatch.set_tint_target(server ? item : nullptr, _swatch_fill, server);
     }
 
     // called from the outside to update UI
@@ -342,6 +363,10 @@ public:
     PaintTarget _gradient_target = FOR_FILL;
     PatternEditor _pattern{"/pattern-editor", PatternManager::get()};
     SwatchEditor _swatch{get_color_type(), "/swatch-editor"};
+    /// The swatch paint shown last. It may be gone, so it is only ever compared. A dialog can supply the
+    /// selection before the desktop, and this is what tells then whose paint it was.
+    SPIPaint const *_swatch_paint = nullptr;
+    bool _swatch_fill = true;
     MeshEditor _mesh;
     PaintInherited& _inherited;
     Gtk::Button& _fill_rule_btn;
@@ -585,6 +610,10 @@ void PaintSwitchImpl::set_mode(PaintMode mode) {
 
 void PaintSwitchImpl::_set_mode(PaintMode mode) {
     _mode = mode;
+    if (mode != PaintMode::Swatch) {
+        _swatch_paint = nullptr;
+        update_tint_target();
+    }
     bool has_color_picker = false;
 
     // show the corresponding editor page
@@ -661,6 +690,11 @@ std::optional<ColorPickerPanel::PlateType> PaintSwitchImpl::get_plate_type(Gtk::
 
 void PaintSwitchImpl::update_from_paint(const SPIPaint& paint) {
     auto scoped(_update.block());
+
+    _swatch_paint = _mode == PaintMode::Swatch && paint.isPaintserver() ? &paint : nullptr;
+    _swatch_fill = paint.id() != SPAttr::STROKE;
+    // Before the list follows, so that the button doesn't hide in between and lose the keyboard focus.
+    update_tint_target();
 
     if (auto server = paint.isPaintserver() ? paint.href->getObject() : nullptr) {
         if (is<SPGradient>(server) && cast<SPGradient>(server)->getVector()->isSwatch()) {

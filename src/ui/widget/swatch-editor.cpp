@@ -5,7 +5,6 @@
 
 #include "swatch-editor.h"
 
-#include <cmath>
 #include <giomm/file.h>
 #include <glib/gi18n.h>
 #include <glibmm/main.h>
@@ -21,13 +20,18 @@
 #include "desktop.h"
 #include "document-undo.h"
 #include "document.h"
+#include "flat-ink-tint.h"
 #include "gradient-chemistry.h"
+#include "ink-tint.h"
+#include "selection.h"
 #include "spot-ink.h"
 #include "colors/spaces/base.h"
 #include "preferences.h"
 #include "object/sp-defs.h"
+#include "object/sp-item.h"
 #include "object/sp-stop.h"
 #include "ui/builder-utils.h"
+#include "ui/icon-names.h"
 #include "ui/monitor.h"
 #include "ui/util.h"
 #include "ui/dialog/choose-file.h"
@@ -115,6 +119,24 @@ int get_max_gridview_height() {
     return max_height;
 }
 
+/// Why a fill or stroke didn't take the tint, or nothing when it did.
+Glib::ustring tint_refusal(FlatInkTint::Result result)
+{
+    using Result = FlatInkTint::Result;
+    switch (result) {
+        case Result::Changed:
+        case Result::Unchanged:
+            return {};
+        case Result::Stale:
+            return InkTintDialog::changed();
+        case Result::Conflict:
+            return _("This document already uses the same ink name with a different colour.");
+        case Result::Unsupported:
+            break;
+    }
+    return _("The tint of this fill or stroke cannot be changed.");
+}
+
 } // namespace
 
 SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
@@ -141,6 +163,8 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     set_name("SwatchEditor");
 
     // PROOF: Illustrator's "Color Type: Spot / Process", below the swatch name.
+    _spot_toggle.set_name("SwatchSpotInk");
+    _spot_info.set_name("SwatchSpotInfo");
     _spot_toggle.set_tooltip_text(_("A spot ink prints on its own plate. Turning it off converts all its "
                                     "tints, gradient stops and pictures in this document to process colour."));
     _spot_info.set_halign(Gtk::Align::START);
@@ -148,9 +172,16 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     _spot_info.add_css_class("dim-label");
     _spot_box.append(_spot_toggle);
     _spot_box.append(_spot_info);
+    // Tint… goes under the switch, not beside it. The switch is for the ink everywhere in the document,
+    // and a narrow panel has no room for both and the description.
+    _tint = make_tint_button({});
+    auto rows = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 4);
+    rows->append(_spot_box);
+    rows->append(*_tint);
     if (auto grid = dynamic_cast<Gtk::Grid *>(_label.get_parent())) {
-        grid->attach(_spot_box, 1, 2);
+        grid->attach(*rows, 1, 2);
     }
+    _tint->signal_clicked().connect([this] { edit_tint(); });
     _spot_toggle.signal_toggled().connect([this] { toggle_spot(); });
 
     _separator.set_orientation(ResizingSeparator::Orientation::Vertical);
@@ -220,6 +251,8 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     append(_main);
 }
 
+SwatchEditor::~SwatchEditor() noexcept = default;
+
 void SwatchEditor::build_grid() {
     auto factory = Gtk::SignalListItemFactory::create();
 
@@ -277,6 +310,7 @@ void SwatchEditor::build_grid() {
         // fire selection changed
         if (auto item = std::dynamic_pointer_cast<ListItem>(_selection_model->get_selected_item())) {
             if (auto swatch = cast<SPGradient>(_document->getObjectById(item->id))) {
+                _cur_swatch_id = item->id;
                 _signal_changed.emit(swatch, EditOperation::Change, nullptr);
             }
         }
@@ -314,14 +348,19 @@ void SwatchEditor::build_settings() {
 }
 
 void SwatchEditor::set_desktop(SPDesktop* desktop) {
+    set_tint_target(nullptr, _tint_fill, nullptr);
     _desktop = desktop;
-    _cur_swatch_id.clear();
+    // A dialog may have supplied the selection before the desktop. The active swatch belongs to the
+    // document, and changing that forgets it.
+    if (!desktop) _cur_swatch_id.clear();
 }
 
 void SwatchEditor::set_document(SPDocument* document) {
     if (_document == document) return;
 
+    set_tint_target(nullptr, _tint_fill, nullptr);
     _document = document;
+    _cur_swatch_id.clear();
     _rsrc_changed.disconnect();
     _defs_changed.disconnect();
 
@@ -369,9 +408,7 @@ void SwatchEditor::select_vector(SPGradient* vector) {
     update_spot_ui(vector);
     // todo
 
-    if (vector && vector->getId()) {
-        update_selection(vector->getId());
-    }
+    update_selection(_cur_swatch_id);
 }
 
 void SwatchEditor::update_spot_ui(SPGradient* swatch) {
@@ -388,7 +425,7 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
     auto const space = ink->alternate.getSpace()->getName();
     auto text = ink->tint < 1.0
         ? Glib::ustring::compose(_("%1 tint of %2 · defined in %3"),
-                                 std::to_string(static_cast<int>(std::lround(ink->tint * 100))) + "%", ink->name, space)
+                                 InkTintDialog::percent_text(ink->tint * 100) + "%", ink->name, space)
         : Glib::ustring::compose(_("defined in %1"), space);
     _spot_info.set_text(text);
     _spot_info.set_tooltip_text(Glib::ustring::compose(_("Ink: %1\nDefinition: %2"), ink->name,
@@ -415,15 +452,91 @@ void SwatchEditor::toggle_spot() {
         }
     }
     update_spot_ui(swatch);
+    update_tint();
+}
+
+void SwatchEditor::set_tint_target(SPItem *item, bool fill, SPGradient *server) {
+    if (!item || !server) {
+        item = nullptr;
+        server = nullptr;
+    }
+    // The panel sets this again with every change of the object, such as a move. Only another paint
+    // makes an open dialog useless.
+    if (item != _tint_item || server != _tint_server || fill != _tint_fill) {
+        if (_tint_dialog) _tint_dialog->expire();
+        _tint_item = item;
+        _tint_server = server;
+        _tint_fill = fill;
+        auto const forget = [this](SPObject *) { set_tint_target(nullptr, _tint_fill, nullptr); };
+        _tint_item_release = item ? item->connectRelease(forget) : sigc::connection{};
+        _tint_server_release = server ? server->connectRelease(forget) : sigc::connection{};
+        // Selecting something else ends the dialog, also when this object is selected again after it.
+        // The panel may have followed the selection already or do so later. Either order works, because
+        // this keeps the target and only looks whether it still is the one selected.
+        _tint_selection = item && _desktop ? _desktop->getSelection()->connectChanged([this](auto) {
+            if (_tint_dialog) _tint_dialog->expire();
+            update_tint();
+        }) : sigc::connection{};
+        _tint->set_tooltip_text(fill ? _("Change the tint of the ink in the selected object's fill only.")
+                                     : _("Change the tint of the ink in the selected object's stroke only."));
+    }
+    update_tint();
+}
+
+/// The ink that Tint… would change now, if there is one.
+std::optional<SpotInk::Ink> SwatchEditor::tint_ink() const {
+    if (!_desktop || !_tint_item || _tint_item->document != _document ||
+        _desktop->getSelection()->singleItem() != _tint_item) return {};
+    auto ink = FlatInkTint::inspect(_tint_item, _tint_fill, _tint_server);
+    if (!can_choose_tint(ink, false)) return {};
+    return ink;
+}
+
+std::optional<SpotInk::Ink> SwatchEditor::update_tint() {
+    auto ink = tint_ink();
+    if (_tint_dialog && _tint_before && !same_ink(ink, *_tint_before)) _tint_dialog->expire();
+    _tint->set_visible(ink.has_value());
+    return ink;
+}
+
+void SwatchEditor::edit_tint() {
+    auto const ink = update_tint();
+    if (!ink) return;
+
+    _tint_before = ink;
+    _tint_dialog = std::make_unique<InkTintDialog>(*ink,
+        _tint_fill ? _("Only the selected object's fill changes. Its stroke and other uses of the ink stay as they are.")
+                   : _("Only the selected object's stroke changes. Its fill and other uses of the ink stay as they are."),
+        [this, item = _tint_item, server = _tint_server, fill = _tint_fill, before = *ink]
+        (SpotInk::Ink const &chosen) -> Glib::ustring {
+            // Either may be gone. They are only compared until they prove to be the current target.
+            if (item != _tint_item || server != _tint_server || fill != _tint_fill || !same_ink(tint_ink(), before)) {
+                return InkTintDialog::changed();
+            }
+            // The list follows the paint to its new swatch. That must not assign the swatch once more.
+            auto scoped(_update.block());
+            auto const document = item->document;
+            auto const result = FlatInkTint::apply(item, fill, server, before, chosen.tint);
+            if (result == FlatInkTint::Result::Changed) {
+                DocumentUndo::done(document, fill ? RC_("Undo", "Change ink tint of fill")
+                                                  : RC_("Undo", "Change ink tint of stroke"), INKSCAPE_ICON("swatches"));
+            }
+            return tint_refusal(result);
+        });
+    _tint_dialog->show_over(*_tint);
 }
 
 void SwatchEditor::update_selection(const std::string& id) {
+    // PROOF: the list only shows what is painted already. Without the block, selecting a row here
+    // counted as the user's pick and assigned that swatch.
+    auto scoped(_update.block());
     int pos = -1;
     if (!id.empty()) {
+        // Positions are those of the rows the search lets through, not of all swatches.
         auto N = _selection_model->get_n_items();
         for (int i = 0; i < N; ++i) {
-            auto item = std::dynamic_pointer_cast<ListItem>(_store->get_object(i));
-            if (item->id == id) {
+            auto item = std::dynamic_pointer_cast<ListItem>(_selection_model->get_object(i));
+            if (item && item->id == id) {
                 pos = i;
                 break;
             }
@@ -434,23 +547,18 @@ void SwatchEditor::update_selection(const std::string& id) {
         _gridview.scroll_to(pos);
     }
     else {
-        // unselect
-        _selection_model->set_selected(GTK_INVALID_LIST_POSITION);
+        // A filtered-out paint must leave no other swatch highlighted.
+        // Only allow clearing the row while synchronizing with the artwork.
+        _selection_model->set_can_unselect(true);
+        _selection_model->unselect_all();
+        _selection_model->set_can_unselect(false);
     }
 }
 
 SPGradient* SwatchEditor::get_selected_vector() const {
-    std::string id;
-    if (auto item = std::dynamic_pointer_cast<ListItem>(_selection_model->get_selected_item())) {
-        id = item->id;
-    }
-    else {
-        // due to filtering, the selection can be empty
-        id = _cur_swatch_id;
-    }
-
-    if (_document && !id.empty()) {
-        return cast<SPGradient>(_document->getObjectById(id));
+    // PROOF: not the row selected in the list, because the search can hide the active swatch.
+    if (_document && !_cur_swatch_id.empty()) {
+        return cast<SPGradient>(_document->getObjectById(_cur_swatch_id));
     }
 
     return nullptr;
@@ -562,6 +670,7 @@ void SwatchEditor::update_store() {
     }
     // Undo and redo can change only the ink metadata, leaving the list colours and labels intact.
     update_spot_ui(get_selected_vector());
+    update_tint();
 }
 
 bool SwatchEditor::is_item_visible(const Glib::RefPtr<Glib::ObjectBase>& item) const {
@@ -579,26 +688,26 @@ bool SwatchEditor::is_item_visible(const Glib::RefPtr<Glib::ObjectBase>& item) c
 }
 
 void SwatchEditor::refilter() {
+    auto scoped(_update.block());
     // When a new expression is set in the BoolFilter, it emits signal_changed(),
     // and the FilterListModel re-evaluates the filter.
     auto expression = Gtk::ClosureExpression<bool>::create([this](auto& item){ return is_item_visible(item); });
     // filter results
     _filter->set_expression(expression);
+
+    // selection gets cleared when its row is filtered out;
+    // also, selection might have come before we updated our list of swatches;
+    // select the active swatch if it is listed now, and nothing otherwise
+    update_selection(_cur_swatch_id);
 }
 
 void SwatchEditor::rebuild() {
+    auto scoped(_update.block());
     // remove all
     auto none = Gtk::ClosureExpression<bool>::create([this](auto& item){ return false; });
     _filter->set_expression(none);
     // restore
     refilter();
-
-    // selection gets cleared after refiltering;
-    // also, selection might have come before we updated our list of swatches;
-    // try to select swatch now
-    if (!_cur_swatch_id.empty() && !_selection_model->get_selected_item()) {
-        update_selection(_cur_swatch_id);
-    }
 }
 
 void SwatchEditor::set_view_list_mode(bool list) {

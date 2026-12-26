@@ -32,10 +32,17 @@
 #include "extension/output.h"
 #include "inkscape.h"
 #include "ui/util.h"
+#include "xml/attribute-record.h"
 #include "xml/repr.h"
 #include "ui/widget/gradient-editor.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/ink-inspector.h"
+#include "ui/widget/ink-tint.h"
+#include "ui/widget/paint-switch.h"
+#include "ui/widget/swatch-editor.h"
+#include "desktop-style.h"
+#include "spot-ink.h"
+#include "style.h"
 #include <glibmm/convert.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/main.h>
@@ -45,6 +52,7 @@
 #include <gtkmm/adjustment.h>
 #include <gtkmm/spinbutton.h>
 #include <gtkmm/togglebutton.h>
+#include <pangomm/layout.h>
 
 namespace Inkscape::UI::Dialog {
 
@@ -1416,6 +1424,14 @@ static void wait_for_paint()
     }
 }
 
+// GTK shows a button pressed for a moment before a keyboard activation clicks it.
+template <typename Ready>
+static bool wait_until(Ready const &ready)
+{
+    for (int i = 0; i < 10 && !ready(); ++i) wait_for_paint();
+    return ready();
+}
+
 static GdkTexture *paint_picture(GtkWidget *root)
 {
     auto w = gtk_widget_get_width(root);
@@ -1594,6 +1610,533 @@ public:
         EXPECT_FALSE(Widget::picture_ink(image));
     }
 
+    template <typename T>
+    static T *part(Gtk::Widget &parent, char const *name)
+    {
+        return dynamic_cast<T *>(UI::find_widget_by_name(parent, name, false));
+    }
+
+    // The gradient page has a button of the same name for its stops.
+    static Gtk::Button *tint_button(Gtk::Widget &paint_switch)
+    {
+        auto editor = UI::find_widget_by_name(paint_switch, "SwatchEditor", false);
+        return editor ? part<Gtk::Button>(*editor, "InkTintButton") : nullptr;
+    }
+
+    // The dialog that can still apply a tint, if there is one.
+    static Widget::InkTintDialog *tint_dialog()
+    {
+        for (auto window : Gtk::Window::list_toplevels()) {
+            auto dialog = dynamic_cast<Widget::InkTintDialog *>(window);
+            if (dialog && dialog->waiting()) return dialog;
+        }
+        return nullptr;
+    }
+
+    static void click(Gtk::Button *button)
+    {
+        ASSERT_TRUE(button);
+        g_signal_emit_by_name(button->gobj(), "clicked");
+        wait_for_paint();
+    }
+
+    // Both objects are filled and stroked with this one swatch, a 50% tint.
+    static void tints(SPDesktop &desktop, SPGradient *swatch)
+    {
+        auto doc = desktop.getDocument();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        auto other = cast<SPItem>(doc->getObjectById("other"));
+        ASSERT_TRUE(item && other);
+        // The panel opens on an object that is selected already.
+        desktop.getSelection()->set(item);
+
+        Gtk::Window window;
+        FillAndStroke panel;
+        panel.setDesktop(&desktop);
+        window.set_child(panel);
+        auto close = scope_exit([&] { window.unset_child(); window.close(); });
+        window.set_default_size(390, 650);
+        window.present();
+        panel._notebook.set_current_page(0);
+        wait_for_paint();
+        auto fill = tint_button(*panel._fill_switch);
+        auto stroke = tint_button(*panel._stroke_switch);
+        ASSERT_TRUE(fill && stroke);
+        for (bool dark : {true, false}) {
+            SCOPED_TRACE(dark ? "dark" : "light");
+            set_picture_theme(dark);
+            wait_for_paint();
+            ASSERT_TRUE(fill->get_mapped());
+            EXPECT_TRUE(fill->is_sensitive());
+            EXPECT_TRUE(fill->get_focusable());
+            auto root = GTK_WIDGET(window.gobj());
+            graphene_rect_t box;
+            ASSERT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(fill->gobj()), root, &box));
+            EXPECT_GE(box.origin.x, 0);
+            EXPECT_LE(box.origin.x + box.size.width, gtk_widget_get_width(root));
+        }
+        EXPECT_NE(fill->get_tooltip_text().raw(), stroke->get_tooltip_text().raw());
+
+        auto check = [&](double fill_tint, double stroke_tint) {
+            auto tint = [](SPItem *painted, PaintTarget target) {
+                auto server = getGradient(painted, target);
+                auto ink = server ? SpotInk::read(server->getRepr()) : std::nullopt;
+                return ink && ink->name == "Lake" ? ink->tint : -1.;
+            };
+            EXPECT_NEAR(tint(item, FOR_FILL), fill_tint, 1e-6);
+            EXPECT_NEAR(tint(item, FOR_STROKE), stroke_tint, 1e-6);
+            EXPECT_EQ(getGradient(item, FOR_FILL) == swatch, fill_tint == .5);
+            EXPECT_EQ(getGradient(item, FOR_STROKE) == swatch, stroke_tint == .5);
+            EXPECT_NEAR(item->style->fill_opacity.as_double(), .25, 1e-5);
+            // Every other use of the swatch stays, and so does the swatch.
+            EXPECT_EQ(getGradient(other, FOR_FILL), swatch);
+            EXPECT_EQ(getGradient(other, FOR_STROKE), swatch);
+            EXPECT_NEAR(tint(other, FOR_FILL), .5, 1e-9);
+        };
+        // Get the number the dialog starts with, and leave it again.
+        auto shown = [&](Gtk::Button *button) {
+            click(button);
+            auto dialog = tint_dialog();
+            if (!dialog) return std::string("no dialog");
+            auto text = part<Gtk::Entry>(*dialog, "InkTintValue")->get_text().raw();
+            click(part<Gtk::Button>(*dialog, "InkTintCancel"));
+            EXPECT_FALSE(dialog->waiting());
+            EXPECT_FALSE(dialog->get_visible());
+            return std::string(text);
+        };
+
+        check(.5, .5);
+        auto const original = sp_repr_save_buf(doc->getReprDoc());
+        click(fill);
+        auto dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        EXPECT_TRUE(dialog->get_mapped());
+        EXPECT_EQ(dialog->get_transient_for(), &window);
+        part<Gtk::Scale>(*dialog, "InkTintSlider")->set_value(10);
+        EXPECT_EQ(part<Gtk::Entry>(*dialog, "InkTintValue")->get_text().raw(), "10");
+        click(part<Gtk::Button>(*dialog, "InkTintCancel"));
+        EXPECT_FALSE(dialog->waiting());
+        EXPECT_FALSE(dialog->get_visible());
+        EXPECT_EQ(shown(fill), "50");
+        // The tint it already has is no change, and no undo step.
+        click(fill);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        click(part<Gtk::Button>(*dialog, "InkTintApply"));
+        EXPECT_FALSE(dialog->get_visible());
+        EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_FALSE(DocumentUndo::undo(doc));
+
+        // With the keyboard: activate the button, type a number, and press Enter in it.
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(fill->gobj())));
+        ASSERT_TRUE(wait_until([] { return tint_dialog() != nullptr; }));
+        dialog = tint_dialog();
+        auto value = part<Gtk::Entry>(*dialog, "InkTintValue");
+        ASSERT_TRUE(value);
+        value->set_text("62");
+        auto text = gtk_editable_get_delegate(GTK_EDITABLE(value->gobj()));
+        ASSERT_TRUE(text);
+        g_signal_emit_by_name(text, "activate");
+        ASSERT_TRUE(wait_until([&] { return !dialog->waiting(); }));
+        wait_for_paint();
+        EXPECT_FALSE(dialog->get_visible());
+        check(.62, .5);
+        EXPECT_TRUE(fill->get_mapped());
+        EXPECT_EQ(shown(fill), "62");
+        // One step only. The list following to the new swatch would have added another.
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        check(.5, .5);
+        EXPECT_EQ(shown(fill), "50");
+        EXPECT_FALSE(DocumentUndo::undo(doc));
+        ASSERT_TRUE(DocumentUndo::redo(doc));
+        wait_for_paint();
+        check(.62, .5);
+        EXPECT_EQ(shown(fill), "62");
+
+        panel._notebook.set_current_page(1);
+        wait_for_paint();
+        ASSERT_TRUE(stroke->get_mapped());
+        click(stroke);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("20");
+        click(part<Gtk::Button>(*dialog, "InkTintApply"));
+        EXPECT_FALSE(dialog->get_visible());
+        check(.62, .2);
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        check(.62, .5);
+
+        // Another object was selected in between, although this one is again.
+        auto refused = [&](Widget::InkTintDialog *stale) {
+            auto const before = sp_repr_save_buf(doc->getReprDoc());
+            stale->response(Gtk::ResponseType::APPLY);
+            EXPECT_FALSE(stale->waiting());
+            EXPECT_TRUE(stale->get_visible());
+            EXPECT_EQ(part<Gtk::Label>(*stale, "InkTintMessage")->get_text().raw(), Widget::InkTintDialog::changed().raw());
+            EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+            click(part<Gtk::Button>(*stale, "InkTintCancel"));
+            EXPECT_FALSE(stale->get_visible());
+        };
+        click(stroke);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("20");
+        desktop.getSelection()->set(other);
+        desktop.getSelection()->set(item);
+        EXPECT_FALSE(dialog->waiting());
+        refused(dialog);
+        EXPECT_TRUE(stroke->get_mapped());
+
+        // The stroke got another paint behind the dialog.
+        std::string const paint = other->getAttribute("stroke");
+        click(stroke);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        part<Gtk::Entry>(*dialog, "InkTintValue")->set_text("20");
+        item->getRepr()->setAttribute("stroke", "#00ff00");
+        doc->ensureUpToDate();
+        refused(dialog);
+        EXPECT_FALSE(stroke->get_mapped());
+        item->getRepr()->setAttribute("stroke", paint);
+        doc->ensureUpToDate();
+        wait_for_paint();
+        EXPECT_TRUE(stroke->get_mapped());
+        check(.62, .5);
+
+        // Two objects with the very same stroke are not one.
+        desktop.getSelection()->add(other);
+        wait_for_paint();
+        EXPECT_FALSE(stroke->get_mapped());
+        desktop.getSelection()->set(doc->getObjectById("flat"));
+        wait_for_paint();
+        EXPECT_FALSE(stroke->get_mapped());
+        desktop.getSelection()->set(item);
+        wait_for_paint();
+        EXPECT_TRUE(stroke->get_mapped());
+
+        // Other panels show paints that aren't the object's own, such as a query's copy with the same swatch.
+        auto extra = Widget::PaintSwitch::create(true, true);
+        extra->set_document(doc);
+        extra->set_desktop(&desktop);
+        auto button = tint_button(*extra);
+        ASSERT_TRUE(button);
+        SPStyle query(doc);
+        sp_desktop_query_style(&desktop, &query, QUERY_STYLE_PROPERTY_STROKE);
+        ASSERT_TRUE(query.getFillOrStroke(false)->isPaintserver());
+        extra->set_mode(Widget::PaintMode::Swatch);
+        extra->update_from_paint(*query.getFillOrStroke(false));
+        EXPECT_FALSE(button->get_visible());
+        auto const &own = *item->style->getFillOrStroke(false);
+        extra->update_from_paint(own);
+        EXPECT_TRUE(button->get_visible());
+
+        // Showing the same paint again, as with every move of the object, keeps the dialog. Closing the
+        // document or the panel doesn't.
+        click(button);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        extra->update_from_paint(own);
+        EXPECT_TRUE(dialog->waiting());
+        extra->set_document(nullptr);
+        EXPECT_FALSE(dialog->waiting());
+        EXPECT_FALSE(button->get_visible());
+        extra->set_document(doc);
+        EXPECT_FALSE(button->get_visible());
+        extra->update_from_paint(own);
+        click(button);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        extra->set_desktop(nullptr);
+        EXPECT_FALSE(dialog->waiting());
+        EXPECT_FALSE(button->get_visible());
+        // A dialog may supply the selection before the desktop.
+        extra->set_desktop(&desktop);
+        EXPECT_TRUE(button->get_visible());
+        click(button);
+        dialog = tint_dialog();
+        ASSERT_TRUE(dialog);
+        extra->set_mode(Widget::PaintMode::Solid);
+        EXPECT_FALSE(dialog->waiting());
+        EXPECT_FALSE(button->get_visible());
+        extra->set_desktop(nullptr);
+        check(.62, .5);
+    }
+
+    // A part that has an id in the editor's .ui file, but no widget name.
+    static GtkWidget *built(GtkWidget *parent, char const *id, GType type)
+    {
+        if (g_type_is_a(G_OBJECT_TYPE(parent), type) &&
+            !g_strcmp0(gtk_buildable_get_buildable_id(GTK_BUILDABLE(parent)), id)) return parent;
+        for (auto child = gtk_widget_get_first_child(parent); child; child = gtk_widget_get_next_sibling(child)) {
+            if (auto found = built(child, id, type)) return found;
+        }
+        return nullptr;
+    }
+
+    // Three swatches, each an ink of its own. In the order of the list they fill the objects a, b and c.
+    // Every two names share a word that the third one lacks.
+    static void filtered(SPDesktop &desktop)
+    {
+        auto const doc = desktop.getDocument();
+        auto const all = [&] {
+            std::vector<std::string> ids;
+            for (auto swatch : sp_collect_all_swatches(doc)) ids.emplace_back(swatch->getId());
+            return ids;
+        };
+        auto const ids = all();
+        ASSERT_EQ(ids.size(), 3u);
+        auto const first = ids[0];
+        auto const second = ids[1];
+        auto const third = ids[2];
+        auto const attribute = [&](std::string const &id, char const *name) {
+            auto object = doc->getObjectById(id);
+            auto value = object ? object->getAttribute(name) : nullptr;
+            return std::string(value ? value : "none");
+        };
+        auto const percent = [&](std::string const &id) {
+            auto const name = attribute(id, "proof:ink");
+            return std::string(name.starts_with("Rust") ? "62.5%" : name.starts_with("Moss") ? "99.9999%" : "37%");
+        };
+        std::string without_first;
+        for (auto word : {"north", "east", "west"}) {
+            auto const has = [&](std::string const &id) {
+                return attribute(id, "inkscape:label").find(word) != std::string::npos;
+            };
+            if (!has(first) && has(second) && has(third)) without_first = word;
+        }
+        ASSERT_FALSE(without_first.empty());
+
+        desktop.getSelection()->set(doc->getObjectById("b"));
+        Gtk::Window window;
+        FillAndStroke panel;
+        panel.setDesktop(&desktop);
+        window.set_child(panel);
+        auto close = scope_exit([&] { window.unset_child(); window.close(); });
+        window.set_default_size(390, 650);
+        window.present();
+        panel._notebook.set_current_page(0);
+        wait_for_paint();
+        auto editor = part<Widget::SwatchEditor>(*panel._fill_switch, "SwatchEditor");
+        ASSERT_TRUE(editor && editor->get_mapped());
+        auto spot = part<Gtk::CheckButton>(*editor, "SwatchSpotInk");
+        auto info = part<Gtk::Label>(*editor, "SwatchSpotInfo");
+        ASSERT_TRUE(spot && info);
+        auto const parts = GTK_WIDGET(editor->gobj());
+        auto const query = built(parts, "search", GTK_TYPE_SEARCH_ENTRY);
+        auto const list = built(parts, "gridview", GTK_TYPE_GRID_VIEW);
+        auto const name = built(parts, "label", GTK_TYPE_ENTRY);
+        auto const remove = built(parts, "delete-btn", GTK_TYPE_BUTTON);
+        auto const labels = built(parts, "show-labels", GTK_TYPE_CHECK_BUTTON);
+        ASSERT_TRUE(query && list && name && remove && labels);
+        auto const root = GTK_WIDGET(window.gobj());
+        auto const width = gtk_widget_get_width(root);
+
+        auto const show = [&](char const *object) {
+            desktop.getSelection()->set(doc->getObjectById(object));
+            wait_for_paint();
+        };
+        auto const search = [&](std::string const &text) {
+            gtk_editable_set_text(GTK_EDITABLE(query), text.c_str());
+            wait_for_paint(); // This is longer than the entry waits for more typing.
+        };
+        // The rows as the list has them, with a star for the selected one.
+        auto const rows = [&] {
+            auto const text = [](auto &self, GtkWidget *widget) -> std::string {
+                if (GTK_IS_LABEL(widget)) return gtk_label_get_text(GTK_LABEL(widget));
+                for (auto child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+                    if (auto found = self(self, child); !found.empty()) return found;
+                }
+                return {};
+            };
+            std::vector<std::string> result;
+            for (auto row = gtk_widget_get_first_child(list); row; row = gtk_widget_get_next_sibling(row)) {
+                bool const selected = gtk_widget_get_state_flags(row) & GTK_STATE_FLAG_SELECTED;
+                result.push_back((selected ? "*" : "") + text(text, row));
+            }
+            return result;
+        };
+        auto const listed = [&](std::string const &active, std::string const &hidden = {}) {
+            std::vector<std::string> expected;
+            for (auto const &id : all()) {
+                if (id != hidden) expected.push_back((id == active ? "*" : "") + attribute(id, "inkscape:label"));
+            }
+            wait_until([&] { return rows() == expected; });
+            EXPECT_EQ(rows(), expected) << "Active swatch " << active;
+        };
+        // Everything below the list is about this swatch, listed or not, and fits the narrow panel.
+        auto const shown = [&](std::string const &id) {
+            auto const target = editor->get_selected_vector();
+            ASSERT_TRUE(target);
+            EXPECT_EQ(id, target->getId());
+            EXPECT_EQ(attribute(id, "inkscape:label"), gtk_editable_get_text(GTK_EDITABLE(name)));
+            EXPECT_TRUE(spot->is_sensitive());
+            EXPECT_TRUE(spot->get_active());
+            std::string text = info->get_text().raw();
+            std::replace(text.begin(), text.end(), ',', '.'); // The locale's decimal separator.
+            EXPECT_NE(text.find(percent(id)), std::string::npos) << text;
+            graphene_rect_t box;
+            ASSERT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(info->gobj()), root, &box));
+            EXPECT_GE(box.origin.x, 0);
+            EXPECT_LE(box.origin.x + box.size.width, gtk_widget_get_width(root));
+            EXPECT_EQ(gtk_widget_get_width(root), width);
+            // The end of the description may be left out, but never a part of the number.
+            int needed = 0, height = 0;
+            info->create_pango_layout(percent(id) + "…")->get_pixel_size(needed, height);
+            EXPECT_LE(needed, info->get_width());
+        };
+        auto const ink_of = [&](std::string const &id) {
+            auto swatch = doc->getObjectById(id);
+            if (!swatch) return std::string("gone");
+            std::string text;
+            for (auto key : {"inkscape:label", "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
+                text += attribute(id, key) + "; ";
+            }
+            auto stop = swatch->getRepr()->firstChild();
+            auto style = stop ? stop->attribute("style") : nullptr;
+            return text + (style ? style : "none");
+        };
+        auto const painted = [&](char const *object) {
+            auto server = getGradient(cast<SPItem>(doc->getObjectById(object)), FOR_FILL);
+            auto vector = server ? server->getVector() : nullptr;
+            return std::string(vector && vector->getId() ? vector->getId() : "none");
+        };
+        auto const others = ink_of(second) + ink_of(third);
+        auto const others_kept = [&] {
+            EXPECT_EQ(others, ink_of(second) + ink_of(third));
+            EXPECT_EQ(painted("b"), second);
+            EXPECT_EQ(painted("c"), third);
+        };
+        // Undo can reinsert an attribute in a different position. Compare every node,
+        // value and child position, sorting only the attributes on the same element.
+        auto const snapshot = [&] {
+            std::vector<std::string> result;
+            auto visit = [&](auto &self, XML::Node const *node) -> void {
+                result.emplace_back(node->name());
+                result.emplace_back(node->content() ? node->content() : "");
+                auto const start = result.size();
+                for (auto const &attr : node->attributeList()) {
+                    std::string key = g_quark_to_string(attr.key);
+                    result.push_back(key + "=" + node->attribute(key.c_str()));
+                }
+                std::sort(result.begin() + start, result.end());
+                result.emplace_back(">");
+                for (auto child = node->firstChild(); child; child = child->next()) self(self, child);
+                result.emplace_back("</>");
+            };
+            visit(visit, doc->getReprDoc()->root());
+            return result;
+        };
+        auto const original = snapshot();
+        auto const untouched = [&] {
+            EXPECT_EQ(original, snapshot());
+            EXPECT_FALSE(DocumentUndo::undo(doc));
+        };
+        // One step takes back everything, and object a is shown again.
+        auto const undone = [&] {
+            ASSERT_TRUE(DocumentUndo::undo(doc));
+            doc->ensureUpToDate();
+            wait_for_paint();
+            untouched();
+            desktop.getSelection()->clear();
+            show("a");
+            shown(first);
+        };
+        auto const rebuild = [&] {
+            for (bool with_labels : {false, true}) {
+                gtk_check_button_set_active(GTK_CHECK_BUTTON(labels), with_labels);
+                wait_for_paint();
+                untouched();
+            }
+        };
+        // What GTK does for a click on a row.
+        auto const pick = [&](guint row) {
+            ASSERT_TRUE(gtk_selection_model_select_item(gtk_grid_view_get_model(GTK_GRID_VIEW(list)), row, TRUE));
+            wait_for_paint();
+        };
+
+        listed(second);
+        shown(second);
+        untouched();
+        // Without the first row, the place of each swatch among all is that of the next one in the list.
+        search(without_first);
+        listed(second, first);
+        shown(second);
+        show("c");
+        listed(third, first);
+        shown(third);
+        show("b");
+        listed(second, first);
+        shown(second);
+        untouched();
+        rebuild();
+        listed(second, first);
+        shown(second);
+
+        // Now the search hides the swatch of the object itself.
+        show("a");
+        listed({}, first);
+        shown(first);
+        EXPECT_TRUE(tint_button(*panel._fill_switch)->get_mapped());
+        untouched();
+        rebuild();
+        panel._fill_switch->set_desktop(&desktop); // As when the dialog is attached again.
+        wait_for_paint();
+        listed({}, first);
+        shown(first);
+        search({});
+        listed(first);
+        shown(first);
+        untouched();
+        search(without_first);
+        listed({}, first);
+        shown(first);
+        untouched();
+
+        // Its controls still change that swatch, and no other.
+        gtk_editable_set_text(GTK_EDITABLE(name), "Slate");
+        wait_for_paint();
+        EXPECT_EQ(attribute(first, "proof:ink"), "Slate");
+        EXPECT_EQ(painted("a"), first);
+        others_kept();
+        undone();
+        spot->set_active(false);
+        wait_for_paint();
+        EXPECT_NE(ink_of(first), "gone");
+        EXPECT_EQ(attribute(first, "proof:ink"), "none");
+        EXPECT_EQ(painted("a"), first);
+        others_kept();
+        undone();
+        ASSERT_TRUE(gtk_widget_is_sensitive(remove));
+        click(Glib::wrap(GTK_BUTTON(remove)));
+        EXPECT_EQ(ink_of(first), "gone");
+        EXPECT_NE(painted("a"), first);
+        others_kept();
+        undone();
+        listed({}, first);
+
+        // A row picked by the user is assigned, with and without a search.
+        pick(0);
+        EXPECT_EQ(painted("a"), second);
+        listed(second, first);
+        shown(second);
+        others_kept();
+        undone();
+        listed({}, first);
+        search({});
+        listed(first);
+        untouched();
+        auto const order = all();
+        pick(std::find(order.begin(), order.end(), third) - order.begin());
+        EXPECT_EQ(painted("a"), third);
+        listed(third);
+        shown(third);
+        others_kept();
+        undone();
+        listed(first);
+    }
+
     void capture(std::string const &folder, bool dark, SPDesktop &desktop)
     {
         set_picture_theme(dark);
@@ -1708,6 +2251,82 @@ TEST(PaintTabPictures, SpotSwatchTargets)
     auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
     DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
     PaintTabPictures::swatches(desktop, swatch);
+}
+
+TEST(PaintTabPictures, SolidSpotTintChangesOnePaint)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs/>
+        <rect id="item" width="40" height="30" fill-opacity=".25"/>
+        <rect id="other" x="50" width="30" height="20"/>
+        <rect id="flat" x="90" width="30" height="20" fill="red" stroke="red"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const lake{"Lake", Colors::Color(Colors::Space::Type::CMYK, {1, .2, 0, 0}), .5};
+    auto const id = SpotInk::ensure(doc.get(), lake);
+    auto swatch = cast<SPGradient>(doc->getObjectById(id));
+    ASSERT_TRUE(swatch);
+    for (auto name : {"item", "other"}) {
+        auto node = doc->getObjectById(name)->getRepr();
+        node->setAttribute("fill", "url(#" + id + ")");
+        node->setAttribute("stroke", "url(#" + id + ")");
+    }
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    PaintTabPictures::tints(desktop, swatch);
+}
+
+TEST(PaintTabPictures, FilteredSwatchKeepsItsTarget)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/swatch-editor/show-labels", true);
+    prefs->setInt("/swatch-editor/tile-size", 16);
+    prefs->setInt("/swatch-editor/list-height", 200);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs/>
+        <rect id="a" width="40" height="30"/>
+        <rect id="b" x="50" width="30" height="20"/>
+        <rect id="c" x="90" width="30" height="20"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const cmyk = Colors::Space::Type::CMYK;
+    SpotInk::Ink const rust{"Rust north east", Colors::Color(cmyk, {0, .7, 1, .2}), .625};
+    SpotInk::Ink const moss{"Moss north west", Colors::Color(cmyk, {.6, .1, 1, .3}), 1};
+    SpotInk::Ink const dusk{"Dusk east west", Colors::Color(cmyk, {.7, .8, .1, .1}), .37};
+    SpotInk::ensure(doc.get(), rust);
+    auto const almost = SpotInk::ensure(doc.get(), moss);
+    SpotInk::ensure(doc.get(), dusk);
+    // ensure() takes a tint this close for full ink. The Tint… dialog keeps it.
+    doc->getObjectById(almost)->getRepr()->setAttribute("proof:ink-tint", "0.999999");
+    auto const swatches = sp_collect_all_swatches(doc.get());
+    ASSERT_EQ(swatches.size(), 3u);
+    int n = 0;
+    for (auto name : {"a", "b", "c"}) {
+        auto const paint = std::string("fill:url(#") + swatches[n++]->getId() + ");fill-opacity:.25";
+        doc->getObjectById(name)->getRepr()->setAttribute("style", paint);
+    }
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    PaintTabPictures::filtered(desktop);
 }
 
 TEST(TextToolbarPictures, CharacterLines)
@@ -2162,7 +2781,7 @@ TEST(InkInspectorPictures, NarrowBothThemes)
                 proof:ink-alternate="#ff0000"/>
           <stop id="plain" offset="1" stop-color="#ffffff"/>
         </linearGradient></defs>
-        <rect width="20" height="10" fill="url(#ramp)"/>
+        <rect id="ink-panel-owner" width="20" height="10" fill="url(#ramp)"/>
       </svg>)svg"));
     ASSERT_TRUE(doc);
     doc->ensureUpToDate();
@@ -2172,6 +2791,10 @@ TEST(InkInspectorPictures, NarrowBothThemes)
     auto spot = ramp->getFirstStop();
     auto ink = Widget::stop_ink(spot);
     ASSERT_TRUE(ink);
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister_desktop = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    desktop.getSelection()->set(doc->getObjectById("ink-panel-owner"));
     for (bool dark : {false, true}) {
         SCOPED_TRACE(dark ? "dark" : "light");
         set_picture_theme(dark);
@@ -2186,14 +2809,19 @@ TEST(InkInspectorPictures, NarrowBothThemes)
         window.set_child(editor);
         auto close = scope_exit([&] { window.unset_child(); window.close(); });
         window.set_default_size(320, 480);
+        editor.set_ink_target(&desktop, FOR_FILL);
         editor.setGradient(ramp);
         editor.selectStop(plain);
         window.present();
         wait_for_paint();
         ASSERT_FALSE(label->get_mapped());
+        auto button = PaintTabPictures::part<Gtk::Button>(editor, "InkTintButton");
+        ASSERT_TRUE(button);
+        EXPECT_FALSE(button->get_mapped());
         editor.selectStop(spot);
         wait_for_paint();
         ASSERT_TRUE(label->get_mapped());
+        ASSERT_TRUE(button->get_mapped());
         EXPECT_EQ(label->get_text().raw(), Widget::ink_description(*ink).raw());
         EXPECT_NE(label->get_text().raw().find("Copper & <Foil>"), std::string::npos);
         EXPECT_TRUE(label->get_selectable());
@@ -2214,6 +2842,24 @@ TEST(InkInspectorPictures, NarrowBothThemes)
         EXPECT_TRUE(gdk_texture_save_to_png(texture, path.c_str())) << path;
         check_label_contrast(texture, box, dark);
         g_object_unref(texture);
+
+        PaintTabPictures::click(button);
+        auto dialog = PaintTabPictures::tint_dialog();
+        ASSERT_TRUE(dialog);
+        auto value = PaintTabPictures::part<Gtk::Entry>(*dialog, "InkTintValue");
+        ASSERT_TRUE(value && value->get_mapped());
+        EXPECT_EQ(value->get_text().raw(), Widget::InkTintDialog::percent_text(37.5));
+        auto tint = paint_picture(GTK_WIDGET(dialog->gobj()));
+        ASSERT_TRUE(tint);
+        auto file = Glib::build_filename(folder, dark ? "ink-tint-dark.png" : "ink-tint-light.png");
+        EXPECT_TRUE(gdk_texture_save_to_png(tint, file.c_str())) << file;
+        g_object_unref(tint);
+        dialog->response(Gtk::ResponseType::CANCEL);
+        wait_for_paint();
+        EXPECT_FALSE(PaintTabPictures::tint_dialog());
+        auto after = Widget::stop_ink(spot);
+        ASSERT_TRUE(after);
+        EXPECT_EQ(after->tint, ink->tint);
     }
 }
 
