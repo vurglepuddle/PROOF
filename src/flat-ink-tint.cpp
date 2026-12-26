@@ -65,19 +65,13 @@ std::optional<SpotInk::Ink> editable(SPItem *item, bool fill, SPGradient *expect
 
 SPGradient *new_swatch(SPDocument *doc, SPGradient *source, SpotInk::Ink const &ink)
 {
-    // Use the ordinary swatch builder and the document's id space, but
-    // isolate its fuzzy lookup. Even 99.9999% is a distinct requested tint.
+    // Use the document's id space, but validate the new stop and the exact
+    // alternate before assigning it to this one paint.
     auto draft = sp_repr_document_new("svg:defs");
     auto release = scope_exit([&] { GC::release(draft); });
-    SpotInk::ensure(draft, draft->root(), doc, ink);
+    SpotInk::ensure(draft, draft->root(), doc, ink, SpotInk::TintMatch::Precise);
     auto node = draft->root()->firstChild();
     node->setAttribute("proof:ink-alternate", source->getAttribute("proof:ink-alternate"));
-    if (ink.tint < 1) {
-        char number[G_ASCII_DTOSTR_BUF_SIZE];
-        node->setAttribute("proof:ink-tint", g_ascii_dtostr(number, sizeof number, ink.tint));
-        // ensure() labels a tint just below full strength as full ink.
-        node->setAttribute("inkscape:label", SpotInk::label_for(ink.name, ink.tint));
-    }
 
     auto defs = doc->getDefs()->getRepr();
     auto repr = node->duplicate(doc->getReprDoc());

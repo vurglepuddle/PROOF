@@ -61,13 +61,18 @@ bool recoloured(XML::Node const *stop);
 /// changed), or another, which takes the stop out of the ink.
 void follow_colour(XML::Node *stop, Colors::Color const &color);
 
-/// Note the ink on an element: a swatch, a gradient stop, or a picture printed in it.
-void write(XML::Node *node, Ink const &ink);
+/// Palette lookup can group close colours. Imported and explicitly chosen
+/// strengths must also distinguish e.g. 99.9999% from full ink.
+enum class TintMatch { Grouped, Precise };
+
+/// Note the ink on a swatch, gradient stop or picture. Stops and pictures always keep their own strength.
+void write(XML::Node *node, Ink const &ink, TintMatch match = TintMatch::Grouped);
 
 /// Find a swatch in defs for this ink name, alternate and tint, or create one.
 /// Returns the swatch element's id.
-std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink);
-std::string ensure(SPDocument *doc, Ink const &ink);
+std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink,
+                   TintMatch match = TintMatch::Grouped);
+std::string ensure(SPDocument *doc, Ink const &ink, TintMatch match = TintMatch::Grouped);
 
 /// Lower-case, hyphenated id stem for an ink name ("PANTONE 185 C" -> "pantone-185-c").
 std::string id_stem(std::string const &name);

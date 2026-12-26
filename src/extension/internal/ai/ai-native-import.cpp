@@ -1686,7 +1686,8 @@ std::string Builder::ink_swatch(Ink const &ink, double tint)
         id = process_swatch(ink, tint);
     } else {
         auto const name = ink.kind == Ink::Kind::Registration ? std::string(REGISTRATION_INK) : ink.name;
-        id = SpotInk::ensure(_xml, _defs, _doc, SpotInk::Ink{name, definition(ink.color), tint});
+        id = SpotInk::ensure(_xml, _defs, _doc, SpotInk::Ink{name, definition(ink.color), tint},
+                             SpotInk::TintMatch::Precise);
     }
     return "url(#" + id + ")";
 }
@@ -1748,10 +1749,9 @@ void Builder::add_stop(XML::Node *vector, double offset, StopPaint const &paint,
     if (paint.ink >= 0 && paint.ink < static_cast<int>(_ai.inks.size())) {
         auto const &ink = _ai.inks[paint.ink];
         if (ink.kind != Ink::Kind::Process) {
-            // The stop is a tint of a spot ink: keep which, as a swatch does.
-            stop->setAttribute("proof:ink", ink.kind == Ink::Kind::Registration ? REGISTRATION_INK : ink.name.c_str());
-            stop->setAttribute("proof:ink-alternate", definition(ink.color).toString(false));
-            if (paint.tint < 1.0 - 1e-4) stop->setAttribute("proof:ink-tint", num(paint.tint));
+            // Stops carry their own tint, even immediately below full strength.
+            auto const &name = ink.kind == Ink::Kind::Registration ? REGISTRATION_INK : ink.name;
+            SpotInk::write(stop, {name, definition(ink.color), paint.tint});
         }
     }
     append(vector, stop);

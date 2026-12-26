@@ -152,9 +152,9 @@ bool standard_rgb_profile(Colors::CMS::Profile const &profile)
 
 namespace {
 
-std::string num(double v)
+std::string num(double v, int places = 4)
 {
-    auto s = std::format("{:.4f}", v);
+    auto s = std::format("{:.{}f}", v, places);
     s.erase(s.find_last_not_of('0') + 1);
     if (s.back() == '.') s.pop_back();
     return s == "-0" ? "0" : s;
@@ -713,8 +713,11 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
             if (!ink_bytes) return refused("ink names outside Windows-1252 (Illustrator 7)");
             if (!std::isfinite(ink->tint)) return refused("out-of-range gradient colours");
             auto const &cmyk = defined.cmyk;
+            // Four decimal places in the percentage need six in the tint
+            // operand. The stand-in and the named stop must agree.
+            auto const tint = num(1.0 - ink->tint, 6);
             auto const stand_in = std::format("{} {} {} {} {} {} 3", num(cmyk[0]), num(cmyk[1]), num(cmyk[2]),
-                                              num(cmyk[3]), ps_string(*ink_bytes), num(1.0 - ink->tint));
+                                              num(cmyk[3]), ps_string(*ink_bytes), tint);
             if (process) {
                 stops.push_back(stand_in + tail);
             } else {
@@ -726,7 +729,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
                 auto const operands = ink_operands(defined, a, ink->tint, shape->document);
                 if (operands.empty()) return refused("spot inks without a CMYK equivalent");
                 stops.push_back(stand_in + after + " %_BS\n%_" + operands + " " + ps_string(*ink_bytes) + " " +
-                                num(1.0 - ink->tint) + " " + std::to_string(static_cast<int>(defined.model)) + " 4" +
+                                tint + " " + std::to_string(static_cast<int>(defined.model)) + " 4" +
                                 after + " Bs\n");
             }
             out.inks.emplace_back(ink->name, defined);

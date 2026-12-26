@@ -494,10 +494,11 @@ std::optional<std::string> Writer::ink_paint(SpotInk::Ink const &ink, bool fill)
     auto const head = operands + " " + encoded_name(ink.name, "ink names");
     // The operand is the tint taken from 1: 0 is the ink at full strength.
     // Illustrator 7 uses x/X for CMYK spots at every tint. Its Xx/XX form is RGB only.
-    if (_legacy) return head + " " + num(1.0 - ink.tint) + " " + (fill ? "x" : "X");
+    auto const complement = precise(1.0 - ink.tint);
+    if (_legacy) return head + " " + complement + " " + (fill ? "x" : "X");
     // x knows only CMYK: an RGB or Lab ink is Xx with its type at full strength too.
-    if (process && ink.tint >= 1.0 - 1e-6) return head + " 0 " + (fill ? "x" : "X");
-    return head + " " + num(1.0 - ink.tint) + " " + std::to_string(static_cast<int>(defined.model)) +
+    if (process && ink.tint == 1.0) return head + " 0 " + (fill ? "x" : "X");
+    return head + " " + complement + " " + std::to_string(static_cast<int>(defined.model)) +
            (fill ? " Xx" : " XX");
 }
 

@@ -221,7 +221,7 @@ Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink)
     auto const png = ink_png(*kept.pixels, ink, doc);
     if (png.empty()) return Assignment::InvalidSamples;
     auto const uri = data_uri("image/png", png);
-    SpotInk::ensure(doc, ink);
+    SpotInk::ensure(doc, ink, SpotInk::TintMatch::Precise);
     setHrefAttribute(*node, uri);
     keep(*node, kept.tiff, png, &ink);
     return Assignment::Changed;

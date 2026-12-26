@@ -274,12 +274,12 @@ bool recoloured(XML::Node const *stop)
     return ink && is_element(stop, "svg:stop") && other_colour(stop, *ink);
 }
 
-void write(XML::Node *node, Ink const &ink)
+void write(XML::Node *node, Ink const &ink, TintMatch match)
 {
     auto const tint = clamp01(ink.tint);
     node->setAttribute(ATTR_INK, ink.name);
     node->setAttribute(ATTR_ALTERNATE, ink.alternate.toString(false));
-    if (tint < 1.0 && (is_element(node, "svg:image") || is_element(node, "svg:stop"))) {
+    if (tint < 1.0 && (match == TintMatch::Precise || is_element(node, "svg:image") || is_element(node, "svg:stop"))) {
         // Swatch grouping must not discard levels in a 16-bit picture or
         // round a chosen stop tint just below full strength up to 100%.
         char value[G_ASCII_DTOSTR_BUF_SIZE];
@@ -291,14 +291,16 @@ void write(XML::Node *node, Ink const &ink)
     }
 }
 
-std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink)
+std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink const &ink, TintMatch match)
 {
     auto const tint = clamp01(ink.tint);
+    // The complement stored in a native file can leave a few bits of rounding error.
+    double const tolerance = match == TintMatch::Precise ? 1e-12 : TINT_EPSILON;
 
     // Reuse an existing swatch for the same ink, definition and tint.
     for (auto child = defs->firstChild(); child; child = child->next()) {
         if (auto existing = read(child)) {
-            if (existing->name == ink.name && std::fabs(existing->tint - tint) < TINT_EPSILON &&
+            if (existing->name == ink.name && std::fabs(existing->tint - tint) < tolerance &&
                 existing->alternate.isClose(ink.alternate, 1e-3)) {
                 if (auto id = child->attribute("id")) {
                     return id;
@@ -308,7 +310,7 @@ std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink
     }
 
     auto stem = id_stem(ink.name);
-    bool const tinted = tint < 1.0 - TINT_EPSILON; // write() stores anything closer as full ink.
+    bool const tinted = match == TintMatch::Precise ? tint < 1.0 : tint < 1.0 - TINT_EPSILON;
     auto const label = label_for(ink.name, tinted ? tint : 1.0);
     if (tinted) {
         stem += "-t" + std::to_string(static_cast<int>(std::lround(tint * 100)));
@@ -319,7 +321,7 @@ std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink
     grad->setAttribute("id", id);
     grad->setAttribute("inkscape:swatch", "solid");
     grad->setAttribute("inkscape:label", label);
-    write(grad, ink);
+    write(grad, ink, match);
 
     auto stop = xml_doc->createElement("svg:stop");
     stop->setAttribute("offset", "0");
@@ -333,9 +335,9 @@ std::string ensure(XML::Document *xml_doc, XML::Node *defs, SPDocument *doc, Ink
     return id;
 }
 
-std::string ensure(SPDocument *doc, Ink const &ink)
+std::string ensure(SPDocument *doc, Ink const &ink, TintMatch match)
 {
-    return ensure(doc->getReprDoc(), doc->getDefs()->getRepr(), doc, ink);
+    return ensure(doc->getReprDoc(), doc->getDefs()->getRepr(), doc, ink, match);
 }
 
 std::string label_for(std::string const &name, double tint)

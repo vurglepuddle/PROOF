@@ -7000,6 +7000,49 @@ TEST_F(AiNativeImportTest, WrittenSolidSwatchOpacityIsSeparateFromTint)
     }
 }
 
+TEST_F(AiNativeImportTest, SolidSpotTintsKeepFourDecimalPercent)
+{
+    using Match = SpotInk::TintMatch;
+    auto const alternate = Colors::Color(Type::CMYK, {0, 1, 0, 0});
+    std::array<double, 6> const tints{0, .000001, .5, .500001, .999999, 1};
+    for (auto version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+        SCOPED_TRACE(version == AN::RecordsVersion::Modern ? "modern" : "legacy");
+        auto doc = svg_document(R"(<rect id="a" x="5" y="5" width="20" height="20"/>
+            <rect id="b" x="35" y="5" width="20" height="20"/>
+            <rect id="c" x="65" y="5" width="20" height="20"/>)");
+        ASSERT_TRUE(doc);
+        std::set<std::string> ids;
+        for (std::size_t i = 0; i < tints.size(); ++i) {
+            SpotInk::Ink const ink{"Lake", alternate, tints[i]};
+            auto const id = SpotInk::ensure(doc.get(), ink, Match::Precise);
+            EXPECT_TRUE(ids.insert(id).second);
+            EXPECT_EQ(id, SpotInk::ensure(doc.get(), ink, Match::Precise));
+            auto shape = doc->getObjectById(std::array{"a", "b", "c"}[i / 2]);
+            ASSERT_TRUE(shape);
+            shape->setAttribute(i % 2 ? "stroke" : "fill", "url(#" + id + ")");
+        }
+        for (int pass : {1, 2}) {
+            SCOPED_TRACE(pass);
+            doc->ensureUpToDate();
+            auto const written = AN::write_records(doc.get(), version);
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            for (auto complement : {"0.999999", "0.499999", "0.000001"}) {
+                EXPECT_NE(written.records.find(std::string("(Lake) ") + complement + " "), std::string::npos);
+            }
+            auto built = make(written.records);
+            ASSERT_TRUE(built);
+            doc = std::move(built->document);
+            std::vector<double> strengths;
+            for (auto grad : elements(doc->getReprRoot(), "svg:linearGradient")) {
+                if (auto ink = SpotInk::read(grad); ink && ink->name == "Lake") strengths.push_back(ink->tint);
+            }
+            std::sort(strengths.begin(), strengths.end());
+            ASSERT_EQ(strengths.size(), tints.size());
+            for (std::size_t i = 0; i < tints.size(); ++i) EXPECT_NEAR(strengths[i], tints[i], 1e-12);
+        }
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenRecordsKeepSpotInksClipsAndArtboards)
 {
     auto doc = svg_document(
@@ -7331,6 +7374,57 @@ std::string box(int x, int y, int w, int h)
 }
 
 } // namespace
+
+TEST_F(AiNativeImportTest, GradientSpotTintsKeepFourDecimalPercent)
+{
+    constexpr std::array<double, 6> tints{.000001, .1234, .5, .500001, .999999, 1};
+    for (bool rgb : {false, true}) {
+        SCOPED_TRACE(rgb ? "RGB" : "CMYK");
+        auto const alternate = rgb ? Colors::Color(Type::RGB, {0, 0, 1}) : Colors::Color(Type::CMYK, {0, 1, 0, 0});
+        auto doc = svg_document(R"svg(
+            <defs><linearGradient id="ramp" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0">
+              <stop offset="0"/><stop offset=".2"/><stop offset=".4"/>
+              <stop offset=".6"/><stop offset=".8"/><stop offset="1"/>
+            </linearGradient></defs>
+            <rect width="100" height="60" fill="url(#ramp)"/>)svg");
+        ASSERT_TRUE(doc);
+        auto const stops = elements(doc->getReprRoot(), "svg:stop");
+        ASSERT_EQ(stops.size(), tints.size());
+        for (std::size_t i = 0; i < stops.size(); ++i) {
+            auto const shown = SpotInk::display_color(alternate, tints[i]);
+            stops[i]->setAttribute("style", "stop-color:" + shown.toString(false));
+            SpotInk::write(stops[i], {"Lake", alternate, tints[i]});
+        }
+
+        for (int pass : {1, 2}) {
+            SCOPED_TRACE(pass);
+            auto const written = AN::write_records(doc.get());
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            // The CMYK stand-in and the exact RGB stop have the same complement.
+            for (auto operand : {"0.999999", "0.8766", "0.5", "0.499999", "0.000001", "0"}) {
+                auto const prefix = std::string("(Lake) ") + operand;
+                EXPECT_EQ(occurrences(written.records, prefix + " 3 "), 1u) << prefix;
+                EXPECT_EQ(occurrences(written.records, prefix + " 1 4 "), rgb ? 1u : 0u) << prefix;
+            }
+            auto reopened = make(written.records);
+            ASSERT_TRUE(reopened);
+            doc = std::move(reopened->document);
+            std::size_t i = 0;
+            for (auto stop : elements(doc->getReprRoot(), "svg:stop")) {
+                if (!stop->attribute("proof:ink")) continue; // Exclude solid swatches.
+                ASSERT_LT(i, tints.size());
+                auto const ink = SpotInk::read(stop);
+                ASSERT_TRUE(ink) << i;
+                EXPECT_EQ(ink->name, "Lake");
+                EXPECT_EQ(ink->alternate.getSpace()->getComponentType(), rgb ? Type::RGB : Type::CMYK);
+                EXPECT_TRUE(ink->alternate.isClose(alternate, 1e-9));
+                EXPECT_NEAR(ink->tint, tints[i], 1e-12);
+                ++i;
+            }
+            EXPECT_EQ(i, tints.size());
+        }
+    }
+}
 
 TEST_F(AiNativeImportTest, PerceptualGradientRendersOklabAndRetainsEditableStops)
 {

@@ -1085,7 +1085,7 @@ GradientStopInkResult sp_gradient_assign_stop_ink(std::vector<GradientStopHandle
     sp_repr_css_change(stop->getRepr(), css, "style");
     sp_repr_css_attr_unref(css);
     SpotInk::write(stop->getRepr(), ink);
-    SpotInk::ensure(doc, ink);
+    SpotInk::ensure(doc, ink, SpotInk::TintMatch::Precise);
     return Result::Changed;
 }
 

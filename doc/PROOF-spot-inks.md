@@ -92,6 +92,12 @@ another visible swatch to assign it. A new tint label can show up to four
 decimal places. Renaming an ink keeps each swatch's own tint suffix,
 including an older rounded suffix already in use.
 
+Editable native Illustrator records for solid spot paints and named
+Classic stops keep four decimal places in the percentage. This includes
+strengths very close to paper or full ink. Reopening a PDF instead can
+round fine differences in its solid colours and gradient stops. Keep
+the working SVG when those exact strengths matter.
+
 Other users keep their own tints. A solid fill or stroke links to a
 matching tint swatch. A shared gradient can split so only the chosen
 paint changes. A picture keeps its original grey samples. Editing the
