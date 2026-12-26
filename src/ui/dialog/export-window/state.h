@@ -16,6 +16,8 @@ struct Tile {
     Candidate item;
     bool checked = true;
     bool missing = false;
+    // No filter shows the whole drawing. An empty filter shows no objects.
+    std::optional<std::vector<std::string>> objects = std::nullopt;
 };
 
 class ExportTileModel {
@@ -23,6 +25,7 @@ public:
     void replace(Mode mode, std::vector<Tile> tiles);
     void toggle(std::size_t position, bool range);
     void all(bool on);
+    void filter(bool only, std::vector<Candidate> const &selection, Geom::Point page_origin);
     std::size_t count() const;
     Input input(bool each, bool only, std::vector<Candidate> const &selection) const;
     Mode mode() const { return _mode; }
@@ -47,6 +50,7 @@ public:
 private:
     struct Entry {
         Geom::Rect area;
+        std::optional<std::vector<std::string>> objects;
         Surface surface;
     };
     std::map<std::string, Entry> _cache;

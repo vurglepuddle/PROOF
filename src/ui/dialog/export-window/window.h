@@ -47,6 +47,7 @@ private:
     void open_folder();
     void mode(Mode mode);
     void refresh_art();
+    void refresh_pictures();
     void schedule_refresh();
     void observe_art();
     void update_custom();

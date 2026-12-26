@@ -181,9 +181,9 @@ void ExportWindow::build_left()
     _options.append(_each);
     _options.append(_only);
     _options.append(_selected_only);
-    _selected_only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
+    _selected_only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::refresh_pictures));
     _each.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
-    _only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
+    _only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::refresh_pictures));
     _left.append(_custom);
     unsigned i = 0;
     for (auto text : {"X", "Y", "W", "H"}) {
@@ -256,15 +256,22 @@ void ExportWindow::build_right()
     _background.append(_picker);
     _picker.set_visible(false);
     _colour.set_active(0);
-    _colour.signal_changed().connect([this] {
-        if (!_updating) _background_edited = true;
+    auto change_background = [this] {
+        _grid.set_background(background());
+        if (_updating || _busy || !_doc || _closed) return;
+        _background_edited = true;
+        // A colour drag cannot change any names or sizes. Only recheck files
+        // when leaving a completed run, whose retry used a frozen background.
+        if (_run && !_after.get_visible()) {
+            _snapshot.reset();
+            update_plan();
+        }
+    };
+    _colour.signal_changed().connect([this, change_background] {
         _picker.set_visible(_colour.get_active_row_number() == 3);
-        update_plan();
+        change_background();
     });
-    _picker.connectChanged([this](auto const &) {
-        if (!_updating) _background_edited = true;
-        update_plan();
-    });
+    _picker.connectChanged([change_background](auto const &) { change_background(); });
     _save.set_margin_top(10);
     append(_save);
     append(_folder_line);

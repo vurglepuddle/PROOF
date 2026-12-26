@@ -62,6 +62,7 @@ static void setup_pictures()
 }
 
 static void wait_for_paint();
+static GdkTexture *paint_picture(GtkWidget *root);
 
 } // namespace Inkscape::UI::Dialog
 
@@ -70,6 +71,163 @@ namespace Inkscape::UI::Dialog::ExportPlanning {
 // Only this test opens a window. No input, desktop, format dialogs or file exports.
 class WindowPictures {
 public:
+    static void previews()
+    {
+        auto restore = Preferences::get()->temporaryPreferences();
+        Preferences::get()->remove("/dialogs/export-window/rows");
+        std::string svg = R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+               width="100px" height="50px" viewBox="300 150 100 50">
+            <sodipodi:namedview inkscape:export-bgcolor="#2468ac"/>
+            <defs>)svg";
+        for (int i = 0; i < 20; ++i) {
+            svg += "<view id='page" + std::to_string(i) + "' viewBox='" + std::to_string(300 + i * 120) +
+                   " 150 100 50'/>";
+        }
+        svg += R"svg(</defs>
+            <g id="layer" inkscape:groupmode="layer">
+              <g opacity="0.5"><rect id="red" x="310" y="165" width="50" height="20" fill="red"/></g>
+              <rect id="blue" x="340" y="155" width="20" height="40" fill="blue"/>
+            </g>
+            <rect id="other" x="460" y="165" width="20" height="20" fill="green"/>
+          </svg>)svg";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto red = cast<SPItem>(doc->getObjectById("red"));
+        auto blue = cast<SPItem>(doc->getObjectById("blue"));
+        ASSERT_TRUE(red && blue);
+        desktop.getSelection()->set(red);
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->set_default_size(1180, 880);
+        win->present();
+        auto const original = sp_repr_save_buf(doc->getReprDoc());
+
+        // Keep old surfaces alive. Every actual render creates a new one.
+        auto surfaces = [&] {
+            wait_for_paint();
+            std::vector<Surface> images;
+            for (auto const &tile : win->_tiles.tiles()) {
+                auto image = win->_grid.thumbnails.get(tile, [](Tile const &) {
+                    ADD_FAILURE() << "Thumbnail idle did not finish";
+                    return Surface{};
+                });
+                EXPECT_TRUE(image);
+                images.push_back(image);
+            }
+            return images;
+        };
+        auto pixel = [](Surface const &image, int x, int y) -> uint32_t {
+            if (!image) return 0;
+            auto row = image->get_data() + (image->get_height() * y / 100) * image->get_stride();
+            return reinterpret_cast<uint32_t const *>(row)[image->get_width() * x / 100];
+        };
+        auto pages = surfaces();
+        ASSERT_EQ(pages.size(), 20u);
+        ASSERT_TRUE(pages[0]);
+        EXPECT_EQ(pages[0]->get_width(), 2 * pages[0]->get_height());
+        EXPECT_EQ(pixel(pages[0], 50, 50), 0xff0000ffu);
+        EXPECT_EQ(pixel(pages[0], 80, 50), 0u);
+        EXPECT_EQ(pixel(pages[1], 50, 50), 0xff008000u);
+
+        // Sample the real composited card, including its letterbox margin.
+        auto root = GTK_WIDGET(win->gobj());
+        auto picture = UI::for_each_descendant(win->_grid, [](Gtk::Widget &w) {
+            return w.has_css_class("export-picture") && w.get_mapped()
+                 ? UI::ForEachResult::_break : UI::ForEachResult::_continue;
+        });
+        ASSERT_TRUE(picture);
+        graphene_rect_t bounds;
+        ASSERT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(picture->gobj()), root, &bounds));
+        auto sample = [&] {
+            auto texture = paint_picture(root);
+            if (!texture) {
+                ADD_FAILURE() << "Could not snapshot the tile";
+                return std::pair<uint32_t, uint32_t>{};
+            }
+            auto width = gdk_texture_get_width(texture);
+            std::vector<uint32_t> pixels(width * gdk_texture_get_height(texture));
+            gdk_texture_download(texture, reinterpret_cast<guchar *>(pixels.data()), 4 * width);
+            g_object_unref(texture);
+            auto x = int(bounds.origin.x + .8 * bounds.size.width);
+            return std::pair{pixels.at(width * int(bounds.origin.y + .5 * bounds.size.height) + x),
+                             pixels.at(width * int(bounds.origin.y + 6) + x)};
+        };
+        auto initial = sample();
+        EXPECT_EQ(initial.first, 0xff2468acu);
+        win->_colour.set_active(2);
+        EXPECT_EQ(surfaces(), pages);
+        auto black = sample();
+        EXPECT_EQ(black.first, 0xff000000u);
+        EXPECT_EQ(black.second, initial.second);
+        win->_picker.setColor(Colors::Color(0x00ff0080));
+        win->_colour.set_active(3);
+        EXPECT_EQ(surfaces(), pages);
+        auto tint = sample().first;
+        EXPECT_GT((tint >> 8) & 255, (tint & 255) + 120);
+
+        auto adjustment = win->_grid.get_vadjustment();
+        adjustment->set_value(180);
+        wait_for_paint();
+        auto scroll = adjustment->get_value();
+        ASSERT_GT(scroll, 0);
+        win->_grid.tick(4, false);
+        win->_folder.set_text("preview-folder");
+        auto suffix = dynamic_cast<Gtk::Entry *>(UI::for_each_descendant(win->_formats, [](Gtk::Widget &w) {
+            auto entry = dynamic_cast<Gtk::Entry *>(&w);
+            return entry && entry->get_placeholder_text() == _("Suffix") ? UI::ForEachResult::_break
+                                                                         : UI::ForEachResult::_continue;
+        }));
+        ASSERT_TRUE(suffix);
+        suffix->set_text("-preview");
+        EXPECT_EQ(surfaces(), pages);
+        win->_selected_only.set_active(true);
+        auto selected = surfaces();
+        ASSERT_EQ(selected.size(), pages.size());
+        EXPECT_NE(selected[0], pages[0]);
+        EXPECT_EQ(pixel(selected[0], 50, 50), 0x80800000u);
+        EXPECT_EQ(pixel(selected[1], 50, 50), 0u);
+        desktop.getSelection()->set(blue);
+        auto changed = surfaces();
+        ASSERT_EQ(changed.size(), pages.size());
+        EXPECT_NE(changed[0], selected[0]);
+        EXPECT_EQ(pixel(changed[0], 50, 50), 0xff0000ffu);
+        EXPECT_EQ(pixel(changed[0], 20, 50), 0u);
+        for (unsigned i = 1; i < selected.size(); ++i) EXPECT_EQ(changed[i], selected[i]);
+        EXPECT_FALSE(win->_tiles.tiles()[4].checked);
+        EXPECT_DOUBLE_EQ(adjustment->get_value(), scroll);
+        EXPECT_EQ(win->_folder.get_text(), "preview-folder");
+        EXPECT_EQ(suffix->get_text(), "-preview");
+        EXPECT_EQ(win->background(), 0x00ff0080u);
+        desktop.getSelection()->clear();
+        auto blank = surfaces();
+        ASSERT_EQ(blank.size(), pages.size());
+        EXPECT_EQ(pixel(blank[0], 50, 50), 0u);
+        EXPECT_EQ(win->_plan.state, State::NoSelection);
+        desktop.getSelection()->set(red);
+        win->mode(Mode::Layers);
+        auto layer = surfaces();
+        ASSERT_EQ(layer.size(), 1u);
+        EXPECT_EQ(pixel(layer[0], 80, 50), 0x80800000u);
+        win->_selected_only.set_active(false);
+        EXPECT_EQ(pixel(surfaces().at(0), 80, 50), 0xff0000ffu);
+        win->mode(Mode::Selection);
+        EXPECT_EQ(pixel(surfaces().at(0), 80, 50), 0xff0000ffu);
+        win->_only.set_active(true);
+        auto isolated = surfaces();
+        ASSERT_EQ(isolated.size(), 1u);
+        EXPECT_EQ(pixel(isolated[0], 80, 50), 0x80800000u);
+        win->_each.set_active(true);
+        win->_grid.tick(0, false);
+        EXPECT_EQ(surfaces(), isolated);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    }
+
     static void background_write()
     {
         auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
@@ -107,9 +265,8 @@ public:
         wait_for_paint();
         DocumentUndo::setUndoSensitive(doc.get(), true);
         auto const original = sp_repr_save_buf(doc->getReprDoc());
-        win->_colour.set_active(3);
-        win->_picker.setColor(Colors::Color(0x2468acff));
-        ASSERT_EQ(win->background(), 0x2468acffu);
+        win->_colour.set_active(2);
+        ASSERT_EQ(win->background(), 0x000000ffu);
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
         for (auto outcome : {Outcome::Cancelled, Outcome::Failed, Outcome::Written}) {
             SCOPED_TRACE(static_cast<int>(outcome));
@@ -124,7 +281,18 @@ public:
             if (outcome == Outcome::Failed) ASSERT_EQ(g_mkdir(filename.c_str(), 0700), 0);
             EXPECT_FALSE(win->advance());
             ASSERT_EQ(win->_run->results[0].outcome, outcome) << win->_run->results[0].reason;
-            if (outcome == Outcome::Failed) ASSERT_EQ(g_rmdir(filename.c_str()), 0);
+            if (outcome == Outcome::Failed) {
+                ASSERT_EQ(g_rmdir(filename.c_str()), 0);
+                ASSERT_TRUE(win->_retry.get_visible());
+                ASSERT_TRUE(win->_snapshot);
+                ASSERT_EQ(win->_back, 0x000000ffu);
+                win->_picker.setColor(Colors::Color(0x2468acff));
+                win->_colour.set_active(3);
+                ASSERT_EQ(win->background(), 0x2468acffu);
+                EXPECT_FALSE(win->_retry.get_visible());
+                EXPECT_FALSE(win->_snapshot);
+                EXPECT_TRUE(win->_after.get_visible());
+            }
             if (outcome != Outcome::Written) EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
         }
         auto img = gdk_pixbuf_new_from_file(filename.c_str(), nullptr);
@@ -438,6 +606,13 @@ public:
         win.hide();
     }
 };
+
+TEST(ExportWindowPictures, PreviewFiltersAndBackground)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::previews();
+}
 
 TEST(ExportWindowPictures, DefaultsAndDocumentHints)
 {

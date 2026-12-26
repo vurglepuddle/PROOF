@@ -20,6 +20,7 @@ public:
     ExportTileGrid();
     ~ExportTileGrid() override;
     void refresh(ExportTileModel const &model, double dpi, ExportThumbnails::Render render);
+    void set_background(uint32_t rgba);
     void ticks();
     void detach();
     ExportThumbnails thumbnails;
@@ -36,6 +37,7 @@ private:
     ExportThumbnails::Render _render;
     sigc::scoped_connection _idle, _columns, _align;
     double _dpi = 96;
+    uint32_t _background = 0xffffff00;
     unsigned _next = 0;
 };
 

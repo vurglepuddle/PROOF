@@ -5,7 +5,11 @@
 #include <cmath>
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
+#include <unordered_set>
 #include "desktop.h"
+#include "display/drawing.h"
+#include "display/drawing-context.h"
+#include "display/drawing-item.h"
 #include "document.h"
 #include "layer-manager.h"
 #include "object/sp-defs.h"
@@ -16,7 +20,7 @@
 #include "page-manager.h"
 #include "preferences.h"
 #include "selection.h"
-#include "util/preview.h"
+#include "util/scope_exit.h"
 #include "util/units.h"
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
@@ -238,7 +242,7 @@ void ExportWindow::observe_art()
         for (auto const &[id, box] : from) {
             auto it = to.find(id);
             if (_dirty.contains(id) || it == to.end() || it->second != box) {
-                if (_mode == Mode::Pages) {
+                if (_mode == Mode::Pages && _doc->getPageManager().hasPages()) {
                     auto origin = _doc->getViewBox().min() * _doc->getDocumentScale();
                     _grid.thumbnails.invalidate(box * Geom::Translate(origin));
                 } else {
@@ -276,7 +280,7 @@ std::vector<Tile> ExportWindow::candidates()
     std::vector<Tile> result;
     auto missing = sp_images_missing(_doc);
     auto append = [&](Candidate c, SPItem *item = nullptr) {
-        auto box = _mode == Mode::Pages ? viewport(*_doc, c.area) : c.area;
+        auto box = _mode == Mode::Pages && !c.id.empty() ? viewport(*_doc, c.area) : c.area;
         bool alert = std::any_of(missing.begin(), missing.end(), [&](SPImage *image) {
             if (item) return image == item || item->isAncestorOf(image);
             auto bounds = image->documentVisualBounds();
@@ -344,8 +348,16 @@ void ExportWindow::refresh_art()
     }
     if (target) hints(target);
     _tiles.replace(_mode, std::move(tiles));
-    _grid.refresh(_tiles, one_x_dpi(*_doc), [this](auto const &tile) { return render(tile); });
     _updating = false;
+    refresh_pictures();
+}
+
+void ExportWindow::refresh_pictures()
+{
+    if (_updating || _busy || !_doc || _closed) return;
+    auto only = _mode == Mode::Selection ? _only.get_active() : _selected_only.get_active();
+    _tiles.filter(only, _selected, _doc->getViewBox().min() * _doc->getDocumentScale());
+    _grid.refresh(_tiles, one_x_dpi(*_doc), [this](auto const &tile) { return render(tile); });
     update_plan();
 }
 
@@ -363,13 +375,61 @@ Surface ExportWindow::render(Tile const &tile)
         }
         _drawing->setRoot(root);
     }
-    DrawingItem *only = nullptr;
-    if (_mode == Mode::Selection || _mode == Mode::Layers) {
-        auto item = cast<SPItem>(_doc->getObjectById(tile.item.id));
-        if (!item || !(only = item->get_arenaitem(_vision))) return {};
+    auto area = tile.item.area;
+    if (_mode == Mode::Pages && !tile.item.id.empty()) area = viewport(*_doc, area);
+    auto scale = std::min(300. / area.width(), 248. / area.height());
+    if (!(scale > 0) || !std::isfinite(scale)) return {};
+    auto w = std::max(1, int(std::round(area.width() * scale)));
+    auto h = std::max(1, int(std::round(area.height() * scale)));
+    auto transform = Geom::Scale(w / area.width(), h / area.height());
+    auto box = area * transform;
+    try {
+        // Keep an alpha surface at the actual crop aspect ratio. The shared
+        // preview helper bakes in a checkerboard which cannot be recoloured.
+        auto image = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
+        if (tile.objects && tile.objects->empty()) return image;
+
+        // Visibility skips geometry updates. Update all siblings first, so a
+        // second tile at the same scale can reveal a different set of them.
+        _drawing->root()->setTransform(transform);
+        _drawing->update();
+
+        // Render from the root to preserve ancestor clips, masks and opacity.
+        // Hide siblings only in this window's private drawing for this call.
+        std::vector<DrawingItem *> hidden;
+        auto restore = scope_exit([&] {
+            for (auto item : hidden) item->setVisible(true);
+        });
+        if (tile.objects) {
+            std::unordered_set<SPObject *> keep, parents;
+            for (auto const &id : *tile.objects) {
+                auto item = cast<SPItem>(_doc->getObjectById(id));
+                if (!item) continue;
+                keep.insert(item);
+                for (auto p = item->parent; p && parents.insert(p).second; p = p->parent) {}
+            }
+            if (keep.empty()) return image;
+            for (auto parent : parents) {
+                if (keep.contains(parent)) continue;
+                for (auto &child : parent->children) {
+                    auto item = cast<SPItem>(&child);
+                    if (!item || keep.contains(item) || parents.contains(item)) continue;
+                    if (auto view = item->get_arenaitem(_vision); view && view->visible()) {
+                        hidden.push_back(view);
+                        view->setVisible(false);
+                    }
+                }
+            }
+        }
+        DrawingContext dc(image->cobj(), box.min());
+        _drawing->render(dc, box.roundOutwards());
+        image->flush();
+        return image;
+    } catch (std::bad_alloc const &) {
+        return {};
+    } catch (Cairo::logic_error const &) {
+        return {};
     }
-    auto area = _mode == Mode::Pages ? viewport(*_doc, tile.item.area) : tile.item.area;
-    return UI::Preview::render_preview(_doc, _drawing, 0xffffff00, only, 300, 248, area);
 }
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning

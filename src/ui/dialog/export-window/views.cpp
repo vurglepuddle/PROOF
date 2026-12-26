@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "views.h"
+#include "colors/utils.h"
+#include "display/cairo-utils.h"
 
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/drawingarea.h>
@@ -146,6 +148,8 @@ public:
         _picture.queue_draw();
     }
 
+    void redraw() { _picture.queue_draw(); }
+
     unsigned index = 0;
 private:
     bool key(guint keyval, guint, Gdk::ModifierType mods)
@@ -189,6 +193,17 @@ private:
         double y = std::floor((h - height * s) / 2);
         cr->save();
         cr->translate(x, y);
+        // Paint inside the export area only. The cached art stays transparent,
+        // so even a drag in the colour picker never redraws the document.
+        cr->rectangle(0, 0, width * s, height * s);
+        cr->clip();
+        auto bg = _owner._background;
+        if (SP_RGBA32_A_F(bg) < 1) {
+            cr->set_source(ink_cairo_pattern_create_checkerboard(0xffffff00, false));
+            cr->paint();
+        }
+        cr->set_source_rgba(SP_RGBA32_R_F(bg), SP_RGBA32_G_F(bg), SP_RGBA32_B_F(bg), SP_RGBA32_A_F(bg));
+        cr->paint();
         cr->scale(s, s);
         cr->set_source(_surface, 0, 0);
         cr->paint();
@@ -286,6 +301,13 @@ void ExportTileGrid::refresh(ExportTileModel const &model, double dpi, ExportThu
     for (auto [i, card] : _bound) bind(*card, i);
     _next = 0;
     _idle = Glib::signal_idle().connect(sigc::mem_fun(*this, &ExportTileGrid::draw_one));
+}
+
+void ExportTileGrid::set_background(uint32_t rgba)
+{
+    if (_background == rgba) return;
+    _background = rgba;
+    for (auto const &[i, card] : _bound) card->redraw();
 }
 
 void ExportTileGrid::ticks()

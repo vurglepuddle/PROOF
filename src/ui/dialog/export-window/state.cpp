@@ -2,6 +2,7 @@
 #include "state.h"
 #include "extension/output.h"
 
+#include <2geom/transforms.h>
 #include <glibmm/convert.h>
 #include <glibmm/miscutils.h>
 #include <iomanip>
@@ -73,6 +74,30 @@ void ExportTileModel::all(bool on)
     for (auto &tile : _tiles) tile.checked = on;
 }
 
+void ExportTileModel::filter(bool only, std::vector<Candidate> const &selection, Geom::Point page_origin)
+{
+    for (auto &tile : _tiles) {
+        auto const &c = tile.item;
+        tile.objects.reset();
+        if (!only && _mode != Mode::Layers) continue;
+        auto &ids = tile.objects.emplace();
+        if (_mode == Mode::Layers && only) {
+            ids = c.selected_children;
+        } else if (_mode == Mode::Layers || _mode == Mode::Selection) {
+            // Each tile identifies a candidate, even before it is ticked.
+            // The file list combines checked objects when requested.
+            ids.push_back(c.id);
+        } else {
+            auto area = c.area;
+            if (_mode == Mode::Pages && !c.id.empty()) area *= Geom::Translate(-page_origin);
+            for (auto const &item : selection) {
+                if (area.intersects(item.area)) ids.push_back(item.id);
+            }
+        }
+        std::sort(ids.begin(), ids.end());
+    }
+}
+
 std::size_t ExportTileModel::count() const
 {
     return std::count_if(_tiles.begin(), _tiles.end(), [](auto const &tile) { return tile.checked; });
@@ -101,12 +126,12 @@ Input ExportTileModel::input(bool each, bool only, std::vector<Candidate> const 
 bool ExportThumbnails::needs(Tile const &tile) const
 {
     auto it = _cache.find(tile.item.id);
-    return it == _cache.end() || it->second.area != tile.item.area;
+    return it == _cache.end() || it->second.area != tile.item.area || it->second.objects != tile.objects;
 }
 
 Surface ExportThumbnails::get(Tile const &tile, Render const &render)
 {
-    if (needs(tile)) _cache[tile.item.id] = {tile.item.area, render(tile)};
+    if (needs(tile)) _cache[tile.item.id] = {tile.item.area, tile.objects, render(tile)};
     return _cache.at(tile.item.id).surface;
 }
 

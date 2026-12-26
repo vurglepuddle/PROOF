@@ -20,7 +20,18 @@ opacity. Without a saved colour it starts transparent. A deliberate change
 is written back with the other export options when a file is successfully
 written. One Undo restores those options. It leaves exported files on disk.
 
+The tiles show the raster background inside the export area, with a
+checkerboard where it is transparent. Changing the colour repaints the
+backdrop without rendering the artwork again. If a write failed, changing
+the background clears the old retry so the next write uses the new choice.
+
+Selected-only previews follow the current selection. A page with none of
+those objects appears blank. In Selection mode each tile identifies a
+candidate, even when several ticked objects will share one file. With
+**Show only the ticked objects** off, overlapping art appears too.
+
 The isolated widget controls in `test_export-window-show` are
-`ExportWindowPictures.DefaultsAndDocumentHints` and
-`ExportWindowPictures.BackgroundWriteAndUndo`. The latter checks a PNG
-pixel, a cancelled export, a write failure and document Undo.
+`ExportWindowPictures.DefaultsAndDocumentHints`,
+`ExportWindowPictures.BackgroundWriteAndUndo` and
+`ExportWindowPictures.PreviewFiltersAndBackground`. They check a PNG pixel,
+a cancelled export, a write failure, document Undo and previews on 20 pages.
