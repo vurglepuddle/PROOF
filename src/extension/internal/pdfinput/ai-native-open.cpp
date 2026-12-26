@@ -48,6 +48,7 @@
 #include <2geom/rect.h>
 #include <2geom/transforms.h>
 
+#include "ai-picture-interpolation.h"
 #include "ai-private-data.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-context.h"
@@ -1052,6 +1053,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         return {};
     }
     timed("records");
+    bool const proof = records->text.starts_with("%!PS-Adobe-3.0 \n%%Creator: PROOF\n%%AI8_CreatorVersion: 29.2.1\n");
     auto ai = AiNative::read(records->text, error);
     records.reset();
     if (!ai) {
@@ -1107,6 +1109,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     // Do not substitute a plain colour for an absent gradient or drop a damaged
     // image when there is no independent page to catch the difference.
     bool const intact = ai->warnings.empty();
+    source.nearest_cmyk = proof && intact && proof_nearest_cmyk(*pdf, *ai);
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
     if (!built) {

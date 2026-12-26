@@ -125,9 +125,19 @@ warning. It reads the actual image streams painted in the PDF, opens
 the modern copy in PROOF and checks the Illustrator 7 raster records.
 `pdf-cmyk16-smoke.py --illustrator-copies` also checks independent cyan and
 yellow inversion, black alone, the four ink samples on PDF reopen, the
-interpolation flag and both kinds of editable picture record. A nearest-
-neighbour preview can differ from a smooth native picture enough to
-trigger the existing visual fallback on reopen.
+interpolation flag and both kinds of editable picture record.
+
+PROOF's editable picture record lacks an interpolation flag. When reopening
+one of its own single-page files, PROOF can recover nearest-neighbour
+sampling from the PDF. This requires one simple transparency group, one
+explicit `/Interpolate false` per opaque DeviceCMYK picture and a complete
+match of dimensions, rounded samples and multiplicities. The limit is 64
+pictures and 16 MiB of samples. The regular visual comparison still runs.
+
+`pdf-cmyk16-smoke.py --interpolation-controls` checks native reopening at
+both depths and verifies fallback for absent, malformed or conflicting
+hints, another creator, different samples, an extra off-page copy and a
+moved native picture with identical samples.
 
 ## A grey or spot picture with its own soft mask
 

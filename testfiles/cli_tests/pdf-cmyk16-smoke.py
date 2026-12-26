@@ -14,7 +14,7 @@ import zlib
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject as A, DecodedStreamObject, DictionaryObject as D,
+from pypdf.generic import (ArrayObject as A, BooleanObject, DecodedStreamObject, DictionaryObject as D,
                            NameObject as N, NumberObject as I)
 
 PROOF = '{urn:x-proof:document:1}'
@@ -81,7 +81,7 @@ def retained(node):
     return bits[0], raw
 
 
-def check_pdf(path, smooth=False):
+def check_pdf(path, smooth=False, editable=False):
     pdf_images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page = reader.pages[0]
@@ -89,9 +89,9 @@ def check_pdf(path, smooth=False):
     assert len(printed) == len(ROWS), (path, len(printed))
     for name, obj in zip(ROWS, printed):
         assert obj['/ColorSpace'] == '/DeviceCMYK' and '/SMask' not in obj
-        assert obj.get('/Interpolate', False) == smooth
+        assert obj['/Interpolate'] == smooth
         assert list(obj.get('/Decode', [0, 1] * 4)) == [0, 1] * 4
-        assert (obj['/BitsPerComponent'], obj.get_data()) == samples(name), (path, name)
+        assert (obj['/BitsPerComponent'], obj.get_data()) == samples(name, editable=editable), (path, name)
 
 
 def private_records(path, dll):
@@ -108,11 +108,61 @@ def private_records(path, dll):
     return [(8, data[m.end():m.end() + int(m[1]) - 3]) for m in re.finditer(record, data)]
 
 
+def interpolation_controls(out, dll, export):
+    # Every case starts with the same enlarged picture. Without a complete
+    # uniform match the smoother native drawing still fails the page check.
+    zstd = dll / ('zstd.exe' if os.name == 'nt' else 'zstd')
+
+    def codec(data, *options):
+        return subprocess.run([zstd, '-c', *options], input=data, timeout=30, capture_output=True, check=True).stdout
+
+    for case in ('mixed', 'missing', 'malformed', 'external', 'offboard', 'sample', 'moved'):
+        writer = PdfWriter(clone_from=out / 'native.ai')
+        page = writer.pages[0]
+        group, = page['/Resources']['/XObject'].values()
+        images = group.get_object()['/Resources']['/XObject']
+        first, second, *_ = (images[k] for k in sorted(images, key=lambda k: int(k[6:])))
+        assert first.get_data() == second.get_data()
+        if case == 'mixed':
+            second[N('/Interpolate')] = BooleanObject(True)
+        elif case == 'missing':
+            del second['/Interpolate']
+        elif case == 'malformed':
+            second[N('/Interpolate')] = I(0)
+        else:
+            private = page['/PieceInfo']['/Illustrator']['/Private']
+            assert private['/NumBlock'] == 1
+            block = private['/AIPrivateData1']
+            header = b'%AI24_ZStandard_Data'
+            assert block.get_data().startswith(header)
+            records = codec(block.get_data()[len(header):], '-d')
+            if case == 'external':
+                changed = records.replace(b'%%Creator: PROOF\n', b'%%Creator: OTHER\n', 1)
+            elif case == 'sample':
+                pos = records.index(b'\nXI\n') + 4
+                changed = records[:pos] + bytes([records[pos] ^ 1]) + records[pos + 1:]
+            else:
+                raster = re.search(rb'%AI5_File:\n%AI5_BeginRaster\n.*?%AI5_EndRaster\nN\n', records, re.S)[0]
+                moved = raster.replace(b' 0 0 ]', b' 800 0 ]', 2)
+                assert moved != raster
+                # An extra, identical off-board placement must prevent matching.
+                # Moving the first instead preserves all matched samples. The
+                # normal page comparison must still reject the missing row.
+                changed = records.replace(raster, raster + moved if case == 'offboard' else moved, 1)
+            assert changed != records
+            block.set_data(header + codec(changed))
+        writer.write(out / (case + '.ai'))
+        log = export(case + '.ai', case + '.svg')
+        assert 'opens from its PDF page: its own art draws differently' in log, (case, log[-1000:])
+        print('PASS comparison fallback', case, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--illustrator-copies', action='store_true')
+    parser.add_argument('--interpolation-controls', action='store_true')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -152,7 +202,7 @@ def main():
     assert [retained(node) for node in images('roundtrip.svg')] == [samples(name) for name in ROWS]
     print('PASS exact 16-bit CMYK, independent C/Y inversion, black-only and 8-bit control in SVG, PDF and reopen')
 
-    if args.illustrator_copies:
+    if args.illustrator_copies or args.interpolation_controls:
         affected = {node.attrib['id'] for name, node in zip(ROWS, nodes) if name != 'eight'}
         wanted = [samples(name, editable=True) for name in ROWS]
         for route in ('native', 'legacy7'):
@@ -170,10 +220,20 @@ def main():
             assert records == wanted, route
             print('PASS', route, 'one grouped warning and exact rounded CMYK samples')
 
-        # Native records use smooth rendering. An enlarged nearest-neighbour
-        # checker can fall back to its PDF page at either sample depth. Keep
-        # the exact nearest-neighbour checks above and also exercise a real
-        # native reopen with the same samples and smooth interpolation.
+        # Native XI records are eight bits and have no interpolation hint.
+        # The nearest-neighbour PDF page must match every enlarged placement,
+        # both before and after saving the editable eight-bit records again.
+        for name in ('native', 'native8'):
+            if name == 'native8':
+                export('native.svg', 'native8.ai', '--export-extension=org.inkscape.output.ai.native')
+                check_pdf(out / 'native8.ai', editable=True)
+            log = export(name + '.ai', name + '.svg')
+            assert 'opens from its PDF page' not in log, log[-1000:]
+            reopened = images(name + '.svg')
+            assert [retained(node) for node in reopened] == wanted
+            assert all('image-rendering:optimizeSpeed' in node.get('style', '') for node in reopened)
+            print('PASS nearest-neighbour native reopen', name, flush=True)
+
         xml = (out / 'working.svg').read_text(encoding='utf-8')
         assert xml.count('image-rendering:optimizeSpeed') == len(ROWS)
         (out / 'smooth.svg').write_text(xml.replace('image-rendering:optimizeSpeed', 'image-rendering:optimizeQuality'),
@@ -184,7 +244,10 @@ def main():
         log = export('smooth.ai', 'reopened.svg')
         assert 'opens from its PDF page' not in log, log[-1000:]
         assert [retained(node) for node in images('reopened.svg')] == wanted
+        assert all('optimizeSpeed' not in node.get('style', '') for node in images('reopened.svg'))
         print('PASS native reopen of smooth CMYK copy and exact rounded channels')
+        if args.interpolation_controls:
+            interpolation_controls(out, args.dll_dir.resolve(), export)
 
 
 if __name__ == '__main__':
