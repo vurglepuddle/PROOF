@@ -387,6 +387,13 @@ become ordinary RGB pictures of their current colours. If any ink picture is
 linked, unreadable, no longer matches its samples or cannot be converted,
 the switch stays on and nothing changes.
 
+A retained 16-bit picture can also become process when its ink has
+a direct CMYK definition. PROOF scales each component by the picture
+tint and the full grey value, then rounds once to 16 bits. This works
+in either document mode. Coverage keeps all its bits. The combined
+CMYK and coverage planes must fit in 64 MiB. A 16-bit picture in an RGB
+or Lab ink keeps the whole family from converting.
+
 **Undo** restores the whole ink in one step. Turning the switch on again
 creates a full-strength ink from the selected swatch alone. Editing the
 colour of a single gradient stop still releases just that stop.
@@ -438,6 +445,5 @@ takes precedence. Removing it restores the `xlink:href` fallback.
 Linked files, a preview without matching grey samples, pictures inside a
 mask and mixed selections are left alone. A process plate, registration
 or a conflicting definition of an existing ink cannot be assigned this way.
-The 16-bit path still excludes pictures with pixel transparency and
-conversion of a spot picture to process colours.
+The 16-bit assignment path still excludes pictures with pixel transparency.
 Shift-click keeps the usual stroke action.

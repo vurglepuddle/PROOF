@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cairo.h>
 #include <cmath>
+#include <cstring>
 #include <glib.h>
 #include <glibmm/i18n.h>
 
@@ -14,6 +15,7 @@
 #include "colors/spaces/base.h"
 #include "colors/utils.h"
 #include "display/cairo-utils.h"
+#include "display/gray-profile-tiff.h"
 #include "document.h"
 #include "object/gradient-rendering.h"
 #include "object/sp-image.h"
@@ -255,12 +257,52 @@ std::optional<ProcessPicture> as_process(SPDocument *document, XML::Node *image)
     if (type != Base64Data::RASTER) return {};
     auto display = decoded(base64);
     auto const kept = read(*image, display, item->pixbuf->width(), item->pixbuf->height());
-    if (kept.state != State::Valid || !kept.ink || kept.pixels->bits != 8) return {};
+    if (kept.state != State::Valid || !kept.ink) return {};
     auto const &grey = *kept.pixels;
+
+    using Colors::Space::Type;
+    if (grey.bits == 16) {
+        // Only a direct CMYK definition can be scaled without the eight-bit
+        // tint table or a colour conversion. Keep the original display PNG.
+        auto const &ink = *kept.ink;
+        auto const &components = ink.alternate.getValues();
+        if (ink.alternate.getSpace()->getComponentType() != Type::CMYK || components.size() < 4 ||
+            ink.alternate.getOpacity() != 1 || !(ink.tint >= 0 && ink.tint <= 1)) return {};
+        for (unsigned c = 0; c < 4; ++c) {
+            if (!(components[c] >= 0 && components[c] <= 1)) return {};
+        }
+
+        // Match PDF import's 64 MiB budget for colour and coverage together.
+        auto const pixels = std::uint64_t(grey.width) * grey.height;
+        if (pixels > (64u << 20) / (grey.alpha.empty() ? 8 : 10) || grey.colour.size() != 2 * pixels ||
+            (!grey.alpha.empty() && grey.alpha.size() != 2 * pixels)) return {};
+        auto word = [](std::uint8_t const *bytes) {
+            std::uint16_t value;
+            std::memcpy(&value, bytes, sizeof(value)); // RasterPixels uses native order.
+            return value;
+        };
+        auto append = [](std::string &plane, std::uint16_t value) {
+            plane.push_back(char(value >> 8));
+            plane.push_back(char(value & 255));
+        };
+        std::string cmyk, alpha;
+        cmyk.reserve(grey.colour.size() * 4);
+        alpha.reserve(grey.alpha.size());
+        for (std::size_t i = 0; i < grey.colour.size(); i += 2) {
+            double const amount = (65535 - word(grey.colour.data() + i)) * ink.tint;
+            for (unsigned c = 0; c < 4; ++c) {
+                append(cmyk, std::uint16_t(std::lround(amount * components[c])));
+            }
+            if (!grey.alpha.empty()) append(alpha, word(grey.alpha.data() + i));
+        }
+        auto tiff = device16_tiff(grey.width, grey.height, std::move(cmyk), 4, 0, std::move(alpha));
+        if (!tiff) return {};
+        return ProcessPicture{image, std::move(display), std::move(*tiff)};
+    }
+    if (grey.bits != 8) return {};
 
     // A CMYK definition keeps its own numbers even in an RGB document. Other definitions
     // in RGB become the picture as it looks now (the imported PNG may use another profile).
-    using Colors::Space::Type;
     if (Colors::DocumentColors::mode(document) != Type::CMYK &&
         kept.ink->alternate.getSpace()->getComponentType() != Type::CMYK) {
         auto png = ink_png(grey, *kept.ink, document);

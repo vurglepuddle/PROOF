@@ -728,6 +728,127 @@ TEST_F(SpotInkTest, LabPictureUsesEachTintInACmykDocument)
     }
 }
 
+TEST_F(SpotInkTest, ProcessSpot16KeepsStraightCoverageAndRoundsOnce)
+{
+    doc->getReprRoot()->setAttribute("proof:color-mode", "CMYK");
+    SpotInk::Ink const base{"Marine", Color(Type::CMYK, {1, .5, .25, .125})};
+    SpotInk::Ink const partial{base.name, base.alternate, .75};
+    auto const swatch = SpotInk::ensure(doc.get(), base);
+    std::vector<std::uint16_t> const gray{0, 1, 0x7f00, 0x7f01, 0x8000, 65533, 65534, 65535};
+    std::vector<std::uint16_t> const alpha{0, 1, 0x8001, 0x8000, 0x7f01, 0x7f00, 65534, 65535};
+    std::string samples, coverage, png;
+    std::vector<std::uint16_t> expected;
+    for (auto value : gray) {
+        put16(samples, value);
+        // 3/4 tint times the four channel fractions. At grey 65534,
+        // rounding the tinted amount before multiplying would add magenta.
+        for (unsigned denom : {4, 8, 16, 32}) {
+            expected.push_back((3u * (65535 - value) + denom / 2) / denom);
+        }
+    }
+    for (auto value : alpha) put16(coverage, value);
+    auto const tiff = device16_tiff(8, 1, samples, 1, 0, coverage);
+    ASSERT_TRUE(tiff);
+    auto image = picture_from_tiff(partial, png, *tiff, "href");
+    ASSERT_TRUE(image);
+    image->setAttribute("id", "marine");
+    doc->ensureUpToDate();
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    ASSERT_EQ(SpotInk::make_process(doc.get(), base), 2);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Convert spot ink to process colour"), "");
+
+    auto check = [&](SPDocument &document) {
+        document.ensureUpToDate();
+        auto object = document.getObjectById("marine");
+        ASSERT_TRUE(object);
+        auto node = object->getRepr();
+        EXPECT_EQ(node->attribute("href"), png_uri(png));
+        EXPECT_EQ(node->attribute("proof:samples-for"), RetainedSamples::binding(png, false));
+        EXPECT_FALSE(SpotInk::read(node));
+        auto const kept = RetainedSamples::read(*node, png, 8, 1);
+        ASSERT_EQ(kept.state, RetainedSamples::State::Valid);
+        ASSERT_FALSE(kept.ink);
+        ASSERT_EQ(kept.pixels->model, RasterPixels::Model::CMYK);
+        ASSERT_EQ(kept.pixels->bits, 16);
+        auto words = [](auto const &bytes) {
+            std::vector<std::uint16_t> result(bytes.size() / 2);
+            if (!result.empty()) std::memcpy(result.data(), bytes.data(), result.size() * 2);
+            return result;
+        };
+        EXPECT_EQ(words(kept.pixels->colour), expected);
+        EXPECT_EQ(words(kept.pixels->alpha), alpha);
+    };
+    check(*doc);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    auto original = RetainedSamples::read(*image, png, 8, 1);
+    ASSERT_EQ(original.state, RetainedSamples::State::Valid);
+    ASSERT_TRUE(original.ink);
+    EXPECT_DOUBLE_EQ(original.ink->tint, partial.tint);
+    EXPECT_EQ(original.tiff, *tiff);
+    EXPECT_TRUE(SpotInk::read(doc->getObjectById(swatch)->getRepr()));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(SpotInkTest, ProcessSpot16KeepsKOnlyAndRefusesAStaleSibling)
+{
+    SpotInk::Ink const ink{"Slate", Color(Type::CMYK, {0, 0, 0, 1}), .99995};
+    SpotInk::ensure(doc.get(), ink);
+    std::string samples, png, other_png;
+    for (auto value : {0, 0x7f00, 0x7f01, 65534}) put16(samples, value);
+    auto const tiff = device16_tiff(4, 1, samples, 1, 0);
+    ASSERT_TRUE(tiff);
+    auto image = picture_from_tiff(ink, png, *tiff);
+    auto other = picture(ink, other_png);
+    ASSERT_TRUE(image && other);
+    other->setAttribute("proof:samples-for", "stale-ink");
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_EQ(SpotInk::make_process(doc.get(), ink), 0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    other->setAttribute("proof:samples-for", RetainedSamples::binding(other_png, true));
+    ASSERT_EQ(SpotInk::make_process(doc.get(), ink), 3);
+    auto const kept = RetainedSamples::read(*image, png, 4, 1);
+    ASSERT_EQ(kept.state, RetainedSamples::State::Valid);
+    ASSERT_EQ(kept.pixels->bits, 16);
+    EXPECT_TRUE(kept.pixels->alpha.empty());
+    // Even in an RGB drawing the original black-only definition is exact.
+    std::uint16_t const expected[]{0, 0, 0, 65532, 0, 0, 0, 33021, 0, 0, 0, 33020, 0, 0, 0, 1};
+    ASSERT_EQ(kept.pixels->colour.size(), sizeof(expected));
+    EXPECT_EQ(std::memcmp(kept.pixels->colour.data(), expected, sizeof(expected)), 0);
+    auto const sibling = RetainedSamples::read(*other, other_png, 3, 1);
+    ASSERT_EQ(sibling.state, RetainedSamples::State::Valid);
+    EXPECT_EQ(sibling.pixels->bits, 8);
+    EXPECT_FALSE(sibling.ink);
+}
+
+TEST_F(SpotInkTest, ProcessSpot16RefusesNonCmykWithoutReducingTheFamily)
+{
+    auto const tiff = device16_tiff(3, 1, std::string("\0\x01\x7f\x01\xff\xfe", 6), 1, 0);
+    ASSERT_TRUE(tiff);
+    for (auto const &ink : {SpotInk::Ink{"Red", Color(Type::RGB, {1, 0, 0})},
+                            SpotInk::Ink{"Violet", Color(Type::LAB, {.4, 178. / 255, 68. / 255})}}) {
+        SCOPED_TRACE(ink.name);
+        SpotInk::ensure(doc.get(), ink);
+        std::string png;
+        ASSERT_TRUE(picture(ink, png));
+        auto wide = picture_from_tiff(ink, png, *tiff);
+        ASSERT_TRUE(wide);
+        auto const actual = SpotInk::read(wide);
+        ASSERT_TRUE(actual);
+        for (auto mode : {"RGB", "CMYK"}) {
+            doc->getReprRoot()->setAttribute("proof:color-mode", mode);
+            doc->ensureUpToDate();
+            auto const before = sp_repr_save_buf(doc->getReprDoc());
+            EXPECT_EQ(SpotInk::make_process(doc.get(), *actual), 0);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        }
+    }
+}
+
 TEST_F(SpotInkTest, StaleOrLinkedPictureLeavesEntireInkUnchanged)
 {
     SpotInk::Ink const cyan{"Cyan ink", Color(Type::CMYK, {1, 0, 0, 0})};
