@@ -2,6 +2,7 @@
 #ifndef SEEN_UI_DIALOG_EXPORT_PDF_DIALOG_H
 #define SEEN_UI_DIALOG_EXPORT_PDF_DIALOG_H
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -20,6 +21,7 @@ struct PdfExportSettings
     bool rasterize = true;
     int resolution = 300;
     bool page_bleed = true;
+    std::array<double, 4> custom_bleed{}; ///< Top, right, bottom and left in points when not using document bleed.
     bool trim_marks = false;
     double trim_mark_offset = 6; ///< In points, shared by all the printer's marks.
     double trim_mark_weight = 0.25;
@@ -44,7 +46,8 @@ struct PdfExportSettings
     /// Whether these give another PDF than the preset. Sizes don't count while their marks are off, nor
     /// do thumbnails or the compression choice with a LaTeX overlay.
     bool is_modified(PdfExportSettings const &preset) const;
-    bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
+    bool trim_only() const { return text != "LaTeX" && !page_bleed && custom_bleed == std::array<double, 4>{}; }
+    bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || trim_only(); }
 };
 
 /**

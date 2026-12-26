@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "state.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/output.h"
 
 #include <2geom/transforms.h>
@@ -216,6 +217,7 @@ std::vector<Recipe> decode_rows(std::string const &data)
             recipe.options.emplace("embedThumbnails", "false");
             recipe.options.emplace("colourBars", "false");
             recipe.options.emplace("pageInformation", "false");
+            for (auto side : Extension::Internal::PdfBuilder::PageBleed::KEYS) recipe.options.emplace(side, "0");
         }
         rows.push_back(recipe);
     }

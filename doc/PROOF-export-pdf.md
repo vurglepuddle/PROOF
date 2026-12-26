@@ -36,10 +36,10 @@ The command line never opens it.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
-  amounts with the Page tool. Turning this off stops the PDF at trim. General
-  offers an **Include bleed** button to restore the setting before saving.
-  The export report names pages with omitted bleed. Nothing extends the
-  artwork automatically.
+  amounts with the Page tool. Clear **Use document bleed** to enter
+  amounts for this PDF. With all four sides at zero the PDF stops
+  at trim. General then offers **Include bleed** to restore the document
+  setting before saving.
 - The page boxes, art and links all use the same choice, including links
   between pages with different amounts of bleed. A native Illustrator
   file's PDF page and the LaTeX text overlay always use document bleed.
@@ -138,6 +138,27 @@ choose fewer pages or turn off the option. On failure the old file stays
 in place. The checks in `pdf-thumbnails-smoke.py` compare the previews
 against rendered pages and verify links, page objects, content, file
 replacement and error handling for generated documents.
+
+## Per-side bleed
+
+In Marks and Bleeds, turn off **Use document bleed** to set the top,
+right, bottom and left independently in points, from 0 to 1440 pt per
+side. These physical amounts apply to every exported artboard. **Link
+sides** applies your next edit to all four sides. Turning the link on
+leaves the current values alone. Loading a preset unlinks the fields.
+
+Each named preset and Export row keeps its own amounts. Older settings
+with document bleed off keep zero on every side. An export that drops any
+of the document's bleed warns for the affected page. A wider boundary
+can include artwork or hyperlinks that were outside the saved bleed.
+PROOF leaves the artwork and document settings unchanged. Extra space
+is blank wherever the artwork ends.
+
+An export fitted to an area omits the override. The PDF inside a native
+Illustrator file and the PDF used with a LaTeX overlay keep the document
+bleed. The tests in `pdf-custom-bleed-smoke.py` compare the page boxes,
+art, links, printer’s marks and thumbnails. Its `--only selected` case
+checks a band that also lies inside an omitted artboard.
 
 ## Printer’s marks
 

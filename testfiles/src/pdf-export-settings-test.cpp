@@ -24,6 +24,7 @@
 
 #include "extension/db.h"
 #include "extension/implementation/implementation.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/internal/pdfoutput/pdf-output.h"
 #include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
@@ -39,6 +40,7 @@ namespace {
 using namespace Inkscape;
 using UI::Dialog::PdfExportSettings;
 using UI::Dialog::PdfPresets;
+namespace PageBleed = Extension::Internal::PdfBuilder::PageBleed;
 constexpr char const *PRESETS = "/dialogs/export/pdf/presets";
 constexpr char const *MIGRATED = "/dialogs/export/pdf/compatibility_migrated";
 constexpr char const *VERSION = "/extensions/org.inkscape.output.pdf.capypdf.PDFversion";
@@ -53,6 +55,7 @@ PdfExportSettings changed_settings()
     settings.rasterize = false;
     settings.resolution = 450;
     settings.page_bleed = false;
+    settings.custom_bleed = {3, 6.5, 9.25, 12};
     settings.trim_marks = true;
     settings.trim_mark_offset = 12.5;
     settings.trim_mark_weight = 0.4;
@@ -74,6 +77,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.rasterize, expected.rasterize);
     EXPECT_EQ(actual.resolution, expected.resolution);
     EXPECT_EQ(actual.page_bleed, expected.page_bleed);
+    EXPECT_EQ(actual.custom_bleed, expected.custom_bleed);
     EXPECT_EQ(actual.trim_marks, expected.trim_marks);
     EXPECT_DOUBLE_EQ(actual.trim_mark_offset, expected.trim_mark_offset);
     EXPECT_DOUBLE_EQ(actual.trim_mark_weight, expected.trim_mark_weight);
@@ -222,6 +226,10 @@ protected:
             "<option value='paths'>Paths</option><option value='LaTeX'>LaTeX</option></param>"
             "<param name='strokesToPath' gui-text='Strokes' type='bool'>false</param>"
             "<param name='usePageBleed' gui-text='Bleed' type='bool'>true</param>"
+            "<param name='bleedTop' gui-text='Top' type='float' min='0' max='1440' precision='2'>0</param>"
+            "<param name='bleedRight' gui-text='Right' type='float' min='0' max='1440' precision='2'>0</param>"
+            "<param name='bleedBottom' gui-text='Bottom' type='float' min='0' max='1440' precision='2'>0</param>"
+            "<param name='bleedLeft' gui-text='Left' type='float' min='0' max='1440' precision='2'>0</param>"
             "<param name='trimMarks' gui-text='Trim marks' type='bool'>false</param>"
             "<param name='trimMarkOffset' gui-text='Offset' type='float' min='0' max='144' precision='2'>6</param>"
             "<param name='trimMarkWeight' gui-text='Weight' type='float' min='0.1' max='2' precision='2'>0.25</param>"
@@ -973,7 +981,8 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
-                      "colourBars", "pageInformation", "compressContent", "blurToBitmap", "resolution"}) {
+                      "colourBars", "pageInformation", "compressContent", "blurToBitmap", "resolution",
+                      "bleedTop", "bleedRight", "bleedBottom", "bleedLeft"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1132,6 +1141,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
     // What becomes of one value of each preset. Nothing means that it's missing.
     std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
         {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
+        {"bleedTop", {}}, {"bleedRight", "1440.1"}, {"bleedBottom", "nan"}, {"bleedLeft", "-1"},
         {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
         {"trimMarkOffset", "6,5"},
@@ -1696,6 +1706,7 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
     // Every warning and both of the other marks, for the longest summary there is.
     auto opened = changed_settings();
     opened.colour_bar = opened.page_information = false;
+    opened.custom_bleed = {}; // Keep the trim-only reminder in this layout check.
     for (bool settings : {true, false}) {
         for (bool save : {false, true}) {
             SCOPED_TRACE(std::string(settings ? "settings" : "save as") + (save ? ", accepted" : ", cancelled"));
@@ -2117,6 +2128,153 @@ TEST_F(PdfExportSettingsTest, AcceptanceAppliesAllOptionsWithoutMigration)
     settings.version = "PDF-2.0";
     settings.apply(*out);
     EXPECT_EQ(PdfExportSettings::load(*out).version, "PDF-2.0");
+}
+
+TEST_F(PdfExportSettingsTest, CustomBleedKeepsOlderTrimOnlyPresetsAndRowsAtZero)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    PdfExportSettings trim;
+    trim.page_bleed = false;
+    auto custom = trim;
+    custom.custom_bleed = {3, 6.5, 9.25, 12};
+    EXPECT_TRUE(trim.trim_only() && trim.has_warnings());
+    EXPECT_FALSE(custom.trim_only() || custom.has_warnings());
+    EXPECT_TRUE(custom.is_modified(trim));
+    auto inactive = custom;
+    inactive.page_bleed = true;
+    EXPECT_FALSE(inactive.is_modified({}));
+    inactive = custom;
+    inactive.text = "LaTeX";
+    auto overlay = inactive;
+    overlay.custom_bleed = {};
+    EXPECT_FALSE(inactive.is_modified(overlay));
+
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", custom));
+    ASSERT_TRUE(presets.stage("New", custom));
+    presets.commit();
+    custom.apply(*out);
+    Recipe current;
+    current.id = "org.inkscape.output.pdf.capypdf";
+    current.options = read_options(*out);
+    auto old = current;
+    for (auto key : PageBleed::KEYS) {
+        prefs->remove(presets.list()[0].path + "/" + key);
+        ASSERT_EQ(old.options.erase(key), 1u);
+    }
+    auto const loaded = PdfPresets::load(*out);
+    ASSERT_EQ(loaded.list().size(), 2u);
+    expect_settings(loaded.list()[0].settings, trim);
+    expect_settings(loaded.list()[1].settings, custom);
+    auto const rows = decode_rows(encode_rows({old, current}));
+    ASSERT_EQ(rows.size(), 2u);
+    apply_options(*out, rows[0].options);
+    expect_settings(PdfExportSettings::load(*out), trim);
+    apply_options(*out, rows[1].options);
+    expect_settings(PdfExportSettings::load(*out), custom);
+}
+
+TEST_F(PdfExportSettingsTest, CustomBleedLinksOnlyEditsAndValidatesActiveSides)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto expected = PdfExportSettings::defaults(*out);
+    expected.apply(*out);
+    expected.page_bleed = false;
+    expected.custom_bleed = {3, 6, 9, 12};
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Asymmetric", expected));
+    presets.commit();
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto document = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+        auto link = control<Gtk::CheckButton>(dialog, "PdfLinkBleedSides");
+        auto reminder = control<Gtk::Widget>(dialog, "PdfTrimWarning");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        auto warning = control<Gtk::Label>(dialog, "PdfNumberWarning");
+        ASSERT_TRUE(sections && preset && mode && document && link && reminder && summary && warning);
+        std::array fields{control<Gtk::SpinButton>(dialog, "PdfBleedTop"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedRight"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedBottom"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedLeft")};
+        for (auto field : fields) ASSERT_TRUE(field);
+        sections->select_row(*sections->get_row_at_index(2));
+        EXPECT_FALSE(link->is_visible() || fields[0]->is_visible());
+        document->set_active(false);
+        EXPECT_TRUE(reminder->get_visible());
+        EXPECT_TRUE(link->get_mapped() && !link->get_active() && link->grab_focus());
+        EXPECT_TRUE(link->get_use_underline() && !link->get_tooltip_text().empty());
+        for (auto field : fields) {
+            EXPECT_TRUE(field->is_visible() && !field->list_mnemonic_labels().empty());
+            EXPECT_DOUBLE_EQ(field->get_value(), 0);
+        }
+        int minimum, natural;
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nullptr, nullptr);
+        EXPECT_LE(minimum, 665);
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(link->gobj())));
+        fields[3]->set_value(8.5);
+        for (auto field : fields) EXPECT_DOUBLE_EQ(field->get_value(), 8.5);
+        EXPECT_FALSE(reminder->get_visible());
+        preset->set_active(1);
+        EXPECT_FALSE(link->get_active());
+        link->set_active(true);
+        for (unsigned i = 0; i < fields.size(); ++i) EXPECT_DOUBLE_EQ(fields[i]->get_value(), expected.custom_bleed[i]);
+        auto const line = Glib::ustring::compose(_("Bleed on every page is %1 pt at the top, %2 pt at the right, "
+                                                   "%3 pt at the bottom and %4 pt at the left."), 3, 6, 9, 12);
+        EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(link->is_visible() || fields[1]->is_visible());
+        EXPECT_TRUE(summary->get_text().find(line) == Glib::ustring::npos);
+        mode->set_active_id("embed");
+        fields[1]->set_text("7.25");
+        ask_name(dialog, [&](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            ASSERT_TRUE(entry);
+            ASSERT_TRUE(entry->grab_focus());
+            entry->set_text("Equal sides");
+            click(ask, "PdfPresetAccept");
+            EXPECT_EQ(ask.get_focus(), nullptr);
+        });
+        for (auto field : fields) EXPECT_DOUBLE_EQ(field->get_value(), 7.25);
+        link->set_active(false);
+        fields[2]->set_text("1441");
+        ask_name(dialog, [](auto &) {}, false);
+        EXPECT_TRUE(UI::contains_focus(*fields[2]) && !warning->get_text().empty());
+        fields[2]->set_text("11.5");
+        expect_settings(PdfExportSettings::load(*out), {});
+    }, false);
+    ASSERT_TRUE(accepted);
+    auto const saved = PdfPresets::load(*out);
+    ASSERT_EQ(saved.list().size(), 2u);
+    expect_settings(saved.list()[0].settings, expected);
+    expected.custom_bleed.fill(7.25);
+    expect_settings(saved.list()[1].settings, expected);
+    expected.custom_bleed[2] = 11.5;
+    expect_settings(PdfExportSettings::load(*out), expected);
+
+    // Hiding an unfinished field keeps the last valid number and must not block OK.
+    EXPECT_TRUE(run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto top = control<Gtk::SpinButton>(dialog, "PdfBleedTop");
+        auto document = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+        ASSERT_TRUE(top && document);
+        top->set_text("");
+        document->set_active(true);
+    }));
+    expected.page_bleed = true;
+    expect_settings(PdfExportSettings::load(*out), expected);
 }
 
 TEST_F(PdfExportSettingsTest, IncludeDocumentBleedByDefaultAndWarnAtTrim)

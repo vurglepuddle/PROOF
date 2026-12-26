@@ -38,6 +38,7 @@
 #include <sigc++/scoped_connection.h>
 
 #include "desktop.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/internal/pdfoutput/trim-marks.h"
 #include "extension/output.h"
 #include "inkscape.h"
@@ -47,6 +48,7 @@
 namespace Inkscape::UI::Dialog {
 
 namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+namespace PageBleed = Extension::Internal::PdfBuilder::PageBleed;
 
 static bool has_flag(Extension::Output const &output, char const *option)
 {
@@ -96,6 +98,9 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     if (!output.get_param_optiongroup_contains("textToPath", settings.text.c_str())) settings.text = "embed";
     settings.strokes = output.get_param_bool("strokesToPath");
     settings.page_bleed = output.get_param_bool("usePageBleed", true);
+    for (unsigned i = 0; i < PageBleed::KEYS.size(); ++i) {
+        settings.custom_bleed[i] = PageBleed::points(output.get_param_float(PageBleed::KEYS[i], 0));
+    }
     settings.trim_marks = output.get_param_bool("trimMarks", false);
     settings.trim_mark_offset = TrimMarks::offset(output.get_param_float("trimMarkOffset", TrimMarks::OFFSET));
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
@@ -117,6 +122,9 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_optiongroup("textToPath", text.c_str());
     output.set_param_bool("strokesToPath", strokes);
     output.set_param_bool("usePageBleed", page_bleed);
+    for (unsigned i = 0; i < PageBleed::KEYS.size(); ++i) {
+        output.set_param_float(PageBleed::KEYS[i], PageBleed::points(custom_bleed[i]));
+    }
     output.set_param_bool("trimMarks", trim_marks);
     output.set_param_float("trimMarkOffset", TrimMarks::offset(trim_mark_offset));
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
@@ -136,9 +144,15 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     // Two sizes are the same if the window shows them with the same two decimals. Stepping one up and
     // down again may not give back exactly the number it had.
     auto differ = [](double a, double b) { return std::abs(a - b) >= 0.005; };
+    if (text != "LaTeX" && !page_bleed) {
+        for (unsigned i = 0; i < custom_bleed.size(); ++i) {
+            if (differ(custom_bleed[i], preset.custom_bleed[i])) return true;
+        }
+    }
     return version != preset.version || text != preset.text || strokes != preset.strokes ||
            rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
-           page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks || layers != preset.layers ||
+           (text != "LaTeX" && page_bleed != preset.page_bleed) ||
+           hyperlinks != preset.hyperlinks || layers != preset.layers ||
            (text != "LaTeX" && (thumbnails != preset.thumbnails || compress_content != preset.compress_content)) ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
@@ -235,6 +249,14 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     choice("textToPath", settings.text, {"embed", "paths", "LaTeX"});
     flag("strokesToPath", settings.strokes);
     flag("usePageBleed", settings.page_bleed);
+    // Old presets have no sides. Once present, the four amounts form a single setting.
+    if (std::ranges::any_of(PageBleed::KEYS, [&](auto key) { return record.contains(key); })) {
+        for (unsigned i = 0; i < PageBleed::KEYS.size(); ++i) {
+            auto &side = settings.custom_bleed[i];
+            number(PageBleed::KEYS[i], side);
+            if (side != PageBleed::points(side)) return {};
+        }
+    }
     flag("trimMarks", settings.trim_marks);
     number("trimMarkOffset", settings.trim_mark_offset);
     number("trimMarkWeight", settings.trim_mark_weight);
@@ -314,6 +336,7 @@ std::optional<std::size_t> PdfPresets::stage(Glib::ustring const &name, PdfExpor
     if (result != NameCheck::Free && !(replace && result == NameCheck::Exists)) return {};
     // Complete before the list changes, as the arguments may come from there.
     Preset preset{trimmed(name), settings, {}, true};
+    for (auto &side : preset.settings.custom_bleed) side = PageBleed::points(side);
     preset.settings.trim_mark_offset = TrimMarks::offset(settings.trim_mark_offset);
     preset.settings.trim_mark_weight = TrimMarks::weight(settings.trim_mark_weight);
     preset.settings.resolution = std::clamp(settings.resolution, 1, 10000);
@@ -346,6 +369,9 @@ void PdfPresets::commit()
         prefs->setString(key("textToPath"), settings.text);
         prefs->setBool(key("strokesToPath"), settings.strokes);
         prefs->setBool(key("usePageBleed"), settings.page_bleed);
+        for (unsigned i = 0; i < PageBleed::KEYS.size(); ++i) {
+            prefs->setDouble(key(PageBleed::KEYS[i]), settings.custom_bleed[i]);
+        }
         prefs->setBool(key("trimMarks"), settings.trim_marks);
         prefs->setDouble(key("trimMarkOffset"), settings.trim_mark_offset);
         prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
@@ -382,6 +408,18 @@ Gtk::Box &group(Gtk::Box &page, Glib::ustring const &title)
     return *box;
 }
 
+// Let the input method detach while the window still has a surface.
+// In particular, returning from Save Preset can immediately focus a
+// different numeric entry in the parent dialog.
+void clear_focus_on_close(Gtk::Dialog &dialog)
+{
+    dialog.signal_response().connect([&dialog](int) { dialog.unset_focus(); }, false);
+    dialog.signal_close_request().connect([&dialog] {
+        dialog.unset_focus();
+        return false;
+    }, false);
+}
+
 /// Asks for the name of a preset. It says what is wrong with a name, and when a preset would be replaced.
 class PresetNameDialog : public Gtk::Dialog
 {
@@ -393,6 +431,7 @@ public:
         , _presets(presets)
     {
         set_name("PdfPresetNameDialog");
+        clear_focus_on_close(*this);
         set_resizable(false);
         auto content = get_content_area();
         content->set_margin(10);
@@ -537,6 +576,7 @@ public:
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
     {
         set_name("ExportPdfDialog");
+        clear_focus_on_close(*this);
         _css = Gtk::CssProvider::create();
         _css->load_from_data("#ExportPdfDialog, #ExportPdfDialog *, #PdfPresetNameDialog, #PdfPresetNameDialog * "
                              "{ border-radius: 0; }");
@@ -700,13 +740,43 @@ public:
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
-        _bleed.set_label(_("Include _document bleed"));
+        _bleed.set_label(_("Use _document bleed"));
         _bleed.set_use_underline();
-        bleed.append(_bleed);
+        _bleed.set_tooltip_text(_("Clear to set the bleed for this PDF without changing the document."));
+        _link_bleed.set_name("PdfLinkBleedSides");
+        _link_bleed.set_label(_("Lin_k sides"));
+        _link_bleed.set_use_underline();
+        _link_bleed.set_tooltip_text(_("The next amount you change will apply to all four sides."));
+        auto bleed_options = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
+        bleed_options->append(_bleed);
+        bleed_options->append(_link_bleed);
+        bleed.append(*bleed_options);
+        _bleed_sizes.set_column_spacing(6);
+        _bleed_sizes.set_row_spacing(6);
+        auto side = [this](unsigned i, int column, int row, char const *title, char const *name) {
+            auto &amount = _bleed_amounts[i];
+            amount.set_name(name);
+            amount.set_digits(2);
+            amount.set_numeric();
+            amount.set_width_chars(7);
+            amount.set_range(0, PageBleed::MAXIMUM);
+            amount.set_increments(1, 10);
+            auto caption = label(title);
+            caption->set_mnemonic_widget(amount);
+            if (column) caption->set_margin_start(12);
+            _bleed_sizes.attach(*caption, column, row);
+            _bleed_sizes.attach(amount, column + 1, row);
+            _bleed_sizes.attach(*label(_("pt")), column + 2, row);
+        };
+        // Opposite sides share a row. The writer stores them clockwise from the top.
+        side(0, 0, 0, _("Top"), "PdfBleedTop");
+        side(2, 3, 0, _("Bottom"), "PdfBleedBottom");
+        side(3, 0, 1, _("Left"), "PdfBleedLeft");
+        side(1, 3, 1, _("Right"), "PdfBleedRight");
+        bleed.append(_bleed_sizes);
         _bleed_detail.set_xalign(0);
         _bleed_detail.set_wrap();
         bleed.append(_bleed_detail);
-        bleed.append(*label(_("Set the bleed amounts for each page with the Page tool. This option does not extend your artwork.")));
         auto &marks = group(*pages[2], _("Printer's Marks"));
         _all_marks.set_name("PdfAllPrinterMarks");
         _all_marks.set_label(_("_All printer’s marks"));
@@ -738,7 +808,7 @@ public:
         kinds->attach(_page_information, 1, 1);
         // Keep GTK's accessible mnemonic labels and allow long translations to wrap.
         // CheckButton::get_child() only returns a custom child.
-        for (auto kind : {&_all_marks, &_marks, &_registration, &_colour_bar, &_page_information}) {
+        for (auto kind : {&_bleed, &_link_bleed, &_all_marks, &_marks, &_registration, &_colour_bar, &_page_information}) {
             for (auto child = kind->get_first_child(); child; child = child->get_next_sibling()) {
                 if (auto text = dynamic_cast<Gtk::Label *>(child)) {
                     text->set_ellipsize(Pango::EllipsizeMode::NONE);
@@ -837,6 +907,21 @@ public:
         _thumbnails.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        for (auto &amount : _bleed_amounts) {
+            amount.signal_value_changed().connect([this, &amount] {
+                if (_restoring) return;
+                // Linking affects edits only. Choosing a preset or enabling the link must never
+                // replace four different amounts with whichever side happened to be set last.
+                if (_bleed_sizes.get_visible() && _link_bleed.get_active()) {
+                    _restoring = true;
+                    for (auto &other : _bleed_amounts) {
+                        if (&other != &amount) other.set_value(amount.get_value());
+                    }
+                    _restoring = false;
+                }
+                update();
+            });
+        }
         _all_marks.signal_toggled().connect([this] {
             if (_restoring) return;
             // Update the preset and summary only once for the whole change.
@@ -864,11 +949,13 @@ public:
         _number_warning.set_hexpand();
         _number_warning.set_wrap();
         buttons->append(_number_warning);
-        for (auto field : {&_resolution, &_mark_offset, &_mark_weight}) {
-            field->signal_changed().connect([this] { _number_warning.set_text({}); });
-            gtk_accessible_update_relation(GTK_ACCESSIBLE(field->gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+        auto describe_number = [this](PdfNumber &field) {
+            field.signal_changed().connect([this] { _number_warning.set_text({}); });
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(field.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                            _number_warning.gobj(), nullptr, -1);
-        }
+        };
+        for (auto field : {&_resolution, &_mark_offset, &_mark_weight}) describe_number(*field);
+        for (auto &field : _bleed_amounts) describe_number(field);
         auto save = Gtk::make_managed<Gtk::Button>(_accept);
         auto cancel = Gtk::make_managed<Gtk::Button>(_("Cancel"));
         save->set_name("PdfSave");
@@ -910,6 +997,10 @@ private:
         _thumbnails.set_active(settings.thumbnails);
         _compress_content.set_active(settings.compress_content);
         _bleed.set_active(settings.page_bleed);
+        _link_bleed.set_active(false);
+        for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
+            _bleed_amounts[i].set_value(settings.custom_bleed[i]);
+        }
         _marks.set_active(settings.trim_marks);
         _registration.set_active(settings.registration_marks);
         _colour_bar.set_active(settings.colour_bar);
@@ -937,6 +1028,11 @@ private:
             field.update();
             return true;
         };
+        if (_bleed_sizes.get_visible()) {
+            for (auto &field : _bleed_amounts) {
+                if (!accept(field, 2, _("Enter a bleed from 0 to 1440 pt."))) return false;
+            }
+        }
         if (_mark_sizes.get_visible() &&
             !accept(_mark_offset, 2, _("Enter an offset from 0 to 144 pt."))) return false;
         if (_weight_size.get_visible() &&
@@ -1029,6 +1125,9 @@ private:
         _settings.thumbnails = _thumbnails.get_active();
         _settings.compress_content = _compress_content.get_active();
         _settings.page_bleed = _bleed.get_active();
+        for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
+            _settings.custom_bleed[i] = _bleed_amounts[i].get_value();
+        }
         bool const latex = _settings.text == "LaTeX";
         // The choice is kept for when the text goes into the PDF again.
         _thumbnails.set_visible(_can_embed_thumbnails && !latex);
@@ -1041,13 +1140,26 @@ private:
                 "placed PDF pages. Picture data and fonts are handled separately. Turning this off may make the "
                 "PDF larger."));
         _bleed.set_visible(!latex);
-        _trim_warning.set_visible(!latex && !_settings.page_bleed);
-        auto const bleed_description = latex
-            ? _("LaTeX always uses the document bleed to align the text overlay.")
-            : _settings.page_bleed
-                ? _("Each PDF page includes its document bleed, if set.")
-                : _("This PDF will stop at the trim edge. Did you mean to leave out the bleed?");
-        _bleed_detail.set_text(bleed_description);
+        _bleed_sizes.set_visible(!latex && !_settings.page_bleed);
+        _link_bleed.set_visible(_bleed_sizes.get_visible());
+        _trim_warning.set_visible(_settings.trim_only());
+        Glib::ustring bleed_description;
+        if (latex) {
+            bleed_description = _("LaTeX always uses the document bleed to align the text overlay.");
+            _bleed_detail.set_text(bleed_description);
+        } else if (_settings.page_bleed) {
+            bleed_description = _("Each PDF page includes its document bleed, if set.");
+            _bleed_detail.set_text(_("Set each page’s bleed with the Page tool. Clear the checkbox to enter amounts "
+                                     "for this PDF. Bleed does not extend the artwork."));
+        } else {
+            auto const &[top, right, bottom, left] = _settings.custom_bleed;
+            bleed_description = _settings.trim_only()
+                ? Glib::ustring(_("This PDF will stop at the trim edge. Did you mean to leave out the bleed?"))
+                : Glib::ustring::compose(_("Bleed on every page is %1 pt at the top, %2 pt at the right, "
+                                           "%3 pt at the bottom and %4 pt at the left."), top, right, bottom, left);
+            _bleed_detail.set_text(_("These amounts apply to every exported artboard. Use zero on all sides to stop "
+                                     "at trim. Bleed does not extend the artwork."));
+        }
         _settings.trim_marks = _marks.get_active();
         _settings.trim_mark_offset = _mark_offset.get_value();
         _settings.trim_mark_weight = _mark_weight.get_value();
@@ -1162,6 +1274,9 @@ private:
     Gtk::CheckButton _compress_content;
     Gtk::Label _compression_detail;
     Gtk::CheckButton _bleed;
+    Gtk::CheckButton _link_bleed;
+    Gtk::Grid _bleed_sizes;
+    std::array<PdfNumber, 4> _bleed_amounts;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;
     Gtk::CheckButton _all_marks;
