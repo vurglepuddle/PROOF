@@ -404,25 +404,28 @@ void ExportFileList::range()
 void ExportFileList::refresh(Plan const &plan, std::vector<Result> const *results)
 {
     std::vector<Line> next;
-    for (auto const &out : plan.outputs) {
-        auto const &file = out.file;
-        auto size = out.pixels ? dimensions(out.pixels->width, out.pixels->height) :
-            Glib::ustring::compose(ngettext("%1 page", "%1 pages", out.pages), out.pages).raw();
-        std::string state = file.conflict ? _("! Replace") : _("New");
-        std::string detail = file.filename;
-        bool alert = file.conflict;
-        if (results) {
-            auto const &r = results->at(next.size());
-            alert = r.outcome == Outcome::Failed || !r.report.findings.empty();
-            if (r.outcome == Outcome::Failed) {
-                state = _("! Failed");
-                size = r.reason;
+    for (std::size_t i = 0; i < plan.outputs.size(); ++i) {
+        auto const &out = plan.outputs[i];
+        auto add = [&](std::string const &name, bool conflict, std::string size) {
+            std::string state = conflict ? _("! Replace") : _("New");
+            std::string detail = name;
+            bool alert = conflict;
+            if (results) {
+                auto const &r = results->at(i);
+                alert = r.outcome == Outcome::Failed || !r.report.findings.empty();
+                if (r.outcome == Outcome::Failed) {
+                    state = _("! Failed");
+                    size = r.reason;
+                }
+                else if (r.outcome == Outcome::Cancelled) state = _("Cancelled");
+                else state = alert ? _("! Findings") : _("Written");
+                detail += "\n" + r.reason + r.report.details(true);
             }
-            else if (r.outcome == Outcome::Cancelled) state = _("Cancelled");
-            else state = alert ? _("! Findings") : _("Written");
-            detail += "\n" + r.reason + r.report.details(true);
-        }
-        next.push_back({Glib::path_get_basename(file.filename), size, state, detail, alert});
+            next.push_back({Glib::path_get_basename(name), size, state, detail, alert});
+        };
+        add(out.file.filename, out.file.conflict, out.pixels ? dimensions(out.pixels->width, out.pixels->height) :
+            Glib::ustring::compose(ngettext("%1 page", "%1 pages", out.pages), out.pages).raw());
+        if (out.latex_conflict) add(out.latex_name(), *out.latex_conflict, _("LaTeX text"));
     }
     std::size_t first = 0;
     while (first < next.size() && first < _lines.size() && next[first] == _lines[first]) ++first;

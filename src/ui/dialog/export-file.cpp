@@ -41,6 +41,7 @@
 #include "util/units.h"
 #include "xml/document.h"
 #include "xml/href-attribute-helper.h"
+#include "export-latex-pair.h"
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
@@ -99,6 +100,32 @@ static std::optional<Pixels> resolve_pixels(Geom::Rect const &area, Size size, d
     return Pixels{std::max(1, int(w)), std::max(1, int(h)), dpi};
 }
 
+bool latex_writer(std::string_view id)
+{
+    return id == "org.inkscape.output.pdf.capypdf" || id == "org.inkscape.output.pdf.cairorenderer" ||
+           id == SP_MODULE_KEY_PRINT_CAIRO_PS || id == SP_MODULE_KEY_PRINT_CAIRO_EPS;
+}
+
+std::size_t Plan::file_count() const
+{
+    std::size_t count = 0;
+    for (auto const &output : outputs) count += output.file_count();
+    return count;
+}
+
+static bool destination_exists(std::string const &path)
+{
+    auto const name = Glib::filename_from_utf8(path);
+    return g_file_test(name.c_str(), GFileTest(G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK));
+}
+
+std::size_t PlannedFile::refresh_conflicts()
+{
+    file.conflict = destination_exists(file.filename);
+    if (latex_conflict) latex_conflict = destination_exists(latex_name());
+    return file.conflict + latex_conflict.value_or(false);
+}
+
 Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
                 std::string const &folder, std::string const &name)
 {
@@ -120,8 +147,7 @@ Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dp
     }
     auto directory = Glib::filename_from_utf8(folder);
     Plan plan{g_file_test(directory.c_str(), G_FILE_TEST_IS_DIR) ? State::Ready : State::MissingFolder, {}};
-    auto exists = [](auto const &p) { return g_file_test(Glib::filename_from_utf8(p).c_str(), G_FILE_TEST_EXISTS); };
-    for (auto &file : files(chosen, formats, input.mode, folder, name, exists, true)) {
+    for (auto &file : files(chosen, formats, input.mode, folder, name, destination_exists, true)) {
         auto const &row = rows[file.format];
         std::optional<Pixels> pixels;
         if (row.format.raster) {
@@ -131,6 +157,11 @@ Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dp
         auto count = std::max<std::size_t>(1, file.item.pages.size());
         plan.replacements += file.conflict;
         plan.outputs.push_back({std::move(file), row.format.extension, pixels, count, input.mode != Mode::Pages});
+        if (row.format.latex) {
+            auto &out = plan.outputs.back();
+            out.latex_conflict = destination_exists(out.latex_name());
+            plan.replacements += *out.latex_conflict;
+        }
     }
     return plan;
 }
@@ -470,7 +501,7 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
 {
     using Output = Extension::Output;
     auto const &file = output.file;
-    if (links == Extension::MissingLinkAction::Cancel || (file.conflict && !replace) ||
+    if (links == Extension::MissingLinkAction::Cancel || (!replace && (file.conflict || output.latex_conflict.value_or(false))) ||
         (progress && !progress(0))) return {Outcome::Cancelled, {}, {}};
     ext.export_report = {};
     auto fail = [&](std::string reason) {
@@ -478,20 +509,30 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
         return Result{Outcome::Failed, std::move(reason), ext.export_report};
     };
     try {
-        if (!ext.get_extension() || output.extension != ext.get_extension() || ext.is_raster() != bool(output.pixels))
+        bool const latex = ext.get_id() && latex_writer(ext.get_id()) && ext.get_param_optiongroup_is("textToPath", "LaTeX");
+        if (!ext.get_extension() || output.extension != ext.get_extension() || ext.is_raster() != bool(output.pixels) ||
+            latex != output.latex_conflict.has_value())
             throw std::runtime_error(_("The output format changed. Review the file list."));
+        if (latex && (output.pages != 1 || file.item.pages.size() > 1 || output.pixels))
+            throw std::runtime_error(_("Export one page per LaTeX file."));
         auto path = Glib::filename_from_utf8(file.filename);
         bool overwrite = file.conflict && replace;
-        if (g_file_test(path.c_str(), G_FILE_TEST_IS_DIR))
-            throw std::runtime_error(_("The output name belongs to a folder."));
-        if (!overwrite && g_file_test(path.c_str(), G_FILE_TEST_EXISTS))
-            throw std::runtime_error(_("A new file appeared. Review replacements before exporting."));
-        // Some extensions only log a failed copy. Require a new, nonempty
-        // output before publishing. Stay beside the target for relative links.
-        auto uuid = g_uuid_string_random();
-        auto stage = Glib::build_filename(Glib::path_get_dirname(path), std::string(".proof-") + uuid + output.extension);
-        g_free(uuid);
-        auto cleanup = scope_exit([&] { g_unlink(stage.c_str()); });
+        std::optional<LatexPair> pair;
+        std::string stage;
+        if (latex) {
+            pair.emplace(path, file.conflict, *output.latex_conflict);
+            stage = pair->graphic();
+        } else {
+            if (g_file_test(path.c_str(), G_FILE_TEST_IS_DIR))
+                throw std::runtime_error(_("The output name belongs to a folder."));
+            if (!overwrite && g_file_test(path.c_str(), G_FILE_TEST_EXISTS))
+                throw std::runtime_error(_("A new file appeared. Review replacements before exporting."));
+            // Stay beside the target for relative links.
+            auto uuid = g_uuid_string_random();
+            stage = Glib::build_filename(Glib::path_get_dirname(path), std::string(".proof-") + uuid + output.extension);
+            g_free(uuid);
+        }
+        auto cleanup = scope_exit([&] { if (!pair) g_unlink(stage.c_str()); });
         if (output.pixels) {
             Progress p{progress};
             render_raster(source, output, ext, background, stage, p);
@@ -502,13 +543,23 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
 #endif
             ext.save(copy.get(), stage.c_str(), false, links);
         }
-        GStatBuf info;
-        if (g_stat(stage.c_str(), &info) != 0 || info.st_size <= 0)
-            throw std::runtime_error(_("The output format did not produce a file."));
+        // Some extensions only log a failed copy. Require new, nonempty files.
+        if (pair) {
+            if (ext.export_report.has_errors()) throw Output::save_failed();
+            pair->check_output();
+        } else {
+            GStatBuf info;
+            if (g_stat(stage.c_str(), &info) != 0 || info.st_size <= 0)
+                throw std::runtime_error(_("The output format did not produce a file."));
+        }
         if (progress && !progress(1)) throw Output::save_cancelled();
-        auto destination = Gio::File::create_for_path(path);
-        auto flags = overwrite ? Gio::File::CopyFlags::OVERWRITE : Gio::File::CopyFlags::NONE;
-        if (!Gio::File::create_for_path(stage)->move(destination, flags)) throw Output::save_failed();
+        if (pair) {
+            pair->publish(file.filename, ext.export_report);
+        } else {
+            auto destination = Gio::File::create_for_path(path);
+            auto flags = overwrite ? Gio::File::CopyFlags::OVERWRITE : Gio::File::CopyFlags::NONE;
+            if (!Gio::File::create_for_path(stage)->move(destination, flags)) throw Output::save_failed();
+        }
         ext.export_report.written = true;
         return {Outcome::Written, {}, ext.export_report};
     } catch (Output::save_cancelled const &) {

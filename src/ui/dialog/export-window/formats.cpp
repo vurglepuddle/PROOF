@@ -170,6 +170,14 @@ public:
     void describe(PlannedFile const *first, unsigned n, Mode mode)
     {
         auto const &f = _recipe.row.format;
+        if (_recipe.planned_row().format.latex) {
+            _info.set_visible_child(_description);
+            auto const text = mode == Mode::Pages ? _("Graphic and LaTeX text per artboard")
+                                                  : _("Graphic and LaTeX text");
+            _description.set_text(text);
+            _description.set_tooltip_text(text);
+            return;
+        }
         if (!f.raster && f.extension == ".pdf" && mode == Mode::Pages) {
             _info.set_visible_child(_combined);
             auto pages = first ? first->pages : 0;

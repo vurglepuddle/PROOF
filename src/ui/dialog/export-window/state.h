@@ -62,6 +62,7 @@ struct Recipe {
     Row row;
     std::string id;
     Options options;
+    Row planned_row() const;
 };
 Options read_options(Extension::Output &ext);
 void apply_options(Extension::Output &ext, Options const &options);

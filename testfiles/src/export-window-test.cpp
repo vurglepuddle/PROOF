@@ -10,6 +10,7 @@
 #include "colors/color.h"
 #include "document.h"
 #include "extension/db.h"
+#include "extension/internal/cairo-ps-out.h"
 #include "extension/internal/png-output.h"
 #include "extension/internal/svg.h"
 #include "extension/output.h"
@@ -1097,6 +1098,167 @@ TEST_F(ExportWindow, WriterSettingsAreScopedToTheRow)
     apply_options(*ext, original);
     EXPECT_EQ(read_options(*ext), original);
 }
+
+TEST_F(ExportWindow, LaTeXPlansBothNamesPerArtboard)
+{
+    Recipe saved{pdf, "org.inkscape.output.pdf.capypdf", {{"textToPath", "LaTeX"}}};
+    auto decoded = decode_rows(encode_rows({saved}));
+    ASSERT_EQ(decoded.size(), 1u);
+    // The format selector resolves the extension from the installed ID on reload.
+    decoded.front().row.format.extension = ".pdf";
+    decoded.front().row.format.raster = false;
+    auto const pair = decoded.front().planned_row();
+    ASSERT_TRUE(pair.format.latex);
+    auto const input = boards();
+    auto plan = plan_files(input, {pair, pdf}, 72, folder, "drawing");
+    ASSERT_EQ(plan.state, State::Ready);
+    ASSERT_EQ(plan.outputs.size(), 4u);
+    EXPECT_EQ(plan.file_count(), 7u);
+    for (unsigned i = 0; i < 3; ++i) {
+        auto const &out = plan.outputs[i];
+        EXPECT_EQ(out.pages, 1u);
+        EXPECT_EQ(out.latex_conflict, false);
+        EXPECT_TRUE(out.latex_name().ends_with("-" + input.pages[i].label + ".pdf_tex"));
+    }
+    EXPECT_EQ(plan.outputs.back().pages, 3u);
+    EXPECT_FALSE(plan.outputs.back().latex_conflict);
+    auto const side = Glib::filename_from_utf8(plan.outputs[1].latex_name());
+    Glib::file_set_contents(side, "prior text");
+    ExportRun run(plan_files(input, {pair}, 72, folder, "drawing"));
+    ASSERT_EQ(run.plan.replacements, 1u);
+    EXPECT_FALSE(run.plan.outputs[1].file.conflict);
+    EXPECT_EQ(run.plan.outputs[1].latex_conflict, true);
+    run.results[1].outcome = Outcome::Failed;
+    Glib::file_set_contents(Glib::filename_from_utf8(run.plan.outputs[1].file.filename), "prior graphic");
+    run.retry();
+    EXPECT_EQ(run.pending, std::vector<std::size_t>{1});
+    EXPECT_EQ(run.plan.replacements, 2u);
+    EXPECT_TRUE(run.plan.outputs[1].file.conflict);
+    EXPECT_EQ(Glib::file_get_contents(side), "prior text");
+
+    // Reserve the companion name even if a distinct writer could use it as a main file.
+    Row separate{{".pdf_tex", "", 96, false}, {}};
+    for (auto rows : {std::vector{pair, separate}, std::vector{separate, pair}}) {
+        auto both = plan_files(input, rows, 72, folder, "drawing");
+        ASSERT_EQ(both.outputs.size(), 6u);
+        EXPECT_EQ(both.file_count(), 9u);
+        EXPECT_TRUE(both.outputs[3].file.filename.ends_with("-2" + rows.back().format.extension));
+    }
+    saved.id = "other";
+    EXPECT_FALSE(saved.planned_row().format.latex);
+}
+
+TEST_F(ExportWindow, LaTeXCompanionUsesFinalGraphicName)
+{
+    // Test the real renderers. A UUID in includegraphics makes a pair unusable.
+    if (!Extension::db.get(SP_MODULE_KEY_PRINT_CAIRO_PS)) Extension::Internal::CairoPsOutput::init();
+    if (!Extension::db.get(SP_MODULE_KEY_PRINT_CAIRO_EPS)) Extension::Internal::CairoEpsOutput::init();
+    std::vector<char const *> writers{SP_MODULE_KEY_PRINT_CAIRO_PS, SP_MODULE_KEY_PRINT_CAIRO_EPS};
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    writers.push_back("org.inkscape.output.pdf.capypdf");
+#endif
+    load_placements(R"svg(<rect x="5" y="5" width="20" height="24" fill="blue"/>
+      <text x="35" y="20" font-family="sans-serif">Proof</text>)svg");
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Input input;
+    input.document = {"drawing", "Drawing", {Geom::Point(0, 0), Geom::Point(100, 50)}, {}};
+    for (auto id : writers) {
+        SCOPED_TRACE(id);
+        auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(id));
+        ASSERT_TRUE(ext);
+        auto const original = read_options(*ext);
+        auto const gui = ext->get_gui();
+        auto restore = scope_exit([&] { apply_options(*ext, original); ext->set_gui(gui); });
+        ext->set_gui(false);
+        apply_options(*ext, {{"textToPath", "LaTeX"}});
+        Recipe recipe{{{ext->get_extension(), "", 96, false}, {}}, id, read_options(*ext)};
+        ASSERT_TRUE(recipe.planned_row().format.latex);
+        auto p = plan_files(input, {recipe.planned_row()}, 72, folder, "Two parts");
+        ASSERT_EQ(p.outputs.size(), 1u);
+        auto const &out = p.outputs.front();
+        auto r = write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(r.outcome, Outcome::Written) << r.reason;
+        EXPECT_TRUE(r.report.written);
+        auto const main = Glib::filename_from_utf8(out.file.filename);
+        EXPECT_FALSE(Glib::file_get_contents(main).empty());
+        auto const tex = Glib::file_get_contents(main + "_tex");
+        EXPECT_NE(tex.find("Proof"), std::string::npos);
+        EXPECT_NE(tex.find("\\includegraphics["), std::string::npos);
+        EXPECT_NE(tex.find("]{" + Glib::path_get_basename(main) + "}"), std::string::npos);
+        EXPECT_EQ(tex.find(".proof-"), std::string::npos);
+    }
+    for (auto const &name : Glib::Dir(Glib::filename_from_utf8(folder))) EXPECT_FALSE(name.starts_with(".proof-"));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
+TEST_F(ExportWindow, LaTeXPairCancellationAndReplacement)
+{
+    auto constexpr id = "org.inkscape.output.pdf.capypdf";
+    if (!Extension::db.get(id)) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(id));
+    ASSERT_TRUE(ext);
+    auto const original = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, original); ext->set_gui(gui); });
+    ext->set_gui(false);
+    apply_options(*ext, {{"textToPath", "LaTeX"}});
+    Recipe recipe{pdf, id, read_options(*ext)};
+    auto input = boards();
+    input.pages.resize(1);
+    auto p = plan_files(input, {recipe.planned_row()}, 72, folder, "pair");
+    ASSERT_EQ(p.outputs.size(), 1u);
+    auto &out = p.outputs.front();
+    ASSERT_EQ(out.latex_conflict, false);
+    auto const graphic = Glib::filename_from_utf8(out.file.filename);
+    std::string const tex = graphic + "_tex";
+    auto write = [&](bool replace, ExportRun::Progress const &poll = {}) {
+        return write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, replace, poll);
+    };
+    EXPECT_EQ(write(false, [](float value) { return value < 1; }).outcome, Outcome::Cancelled);
+    EXPECT_FALSE(g_file_test(graphic.c_str(), G_FILE_TEST_EXISTS));
+    EXPECT_FALSE(g_file_test(tex.c_str(), G_FILE_TEST_EXISTS));
+
+    // An arrival after the prompt cannot become an approved replacement.
+    auto late = write(true, [&](float value) {
+        if (value == 1) Glib::file_set_contents(tex, "arrived");
+        return true;
+    });
+    EXPECT_EQ(late.outcome, Outcome::Failed);
+    EXPECT_FALSE(g_file_test(graphic.c_str(), G_FILE_TEST_EXISTS));
+    EXPECT_EQ(Glib::file_get_contents(tex), "arrived");
+    EXPECT_EQ(out.refresh_conflicts(), 1u);
+    EXPECT_EQ(write(false).outcome, Outcome::Cancelled);
+    Glib::file_set_contents(graphic, "old graphic");
+    EXPECT_EQ(out.refresh_conflicts(), 2u);
+    {
+        auto const key = "PROOF_TEST_PDF_FAILURE";
+        std::optional<std::string> prior;
+        if (auto old = g_getenv(key)) prior = old;
+        auto reset = scope_exit([&] { if (prior) g_setenv(key, prior->c_str(), true); else g_unsetenv(key); });
+        g_setenv(key, ("latex-companion:" + out.file.filename).c_str(), true);
+        auto failed = write(true);
+        EXPECT_EQ(failed.outcome, Outcome::Failed);
+        EXPECT_FALSE(failed.report.written);
+        EXPECT_NE(failed.reason.find("LaTeX companion"), std::string::npos) << failed.reason;
+        EXPECT_EQ(Glib::file_get_contents(graphic), "old graphic");
+        EXPECT_EQ(Glib::file_get_contents(tex), "arrived");
+    }
+    auto success = write(true);
+    ASSERT_EQ(success.outcome, Outcome::Written) << success.reason;
+    EXPECT_TRUE(Glib::file_get_contents(graphic).starts_with("%PDF-"));
+    EXPECT_NE(Glib::file_get_contents(tex).find("]{pair.pdf}"), std::string::npos);
+    for (auto const &name : Glib::Dir(Glib::filename_from_utf8(folder))) EXPECT_FALSE(name.starts_with(".proof-"));
+
+    // Ignore neither a stale paired plan nor an unplanned side file.
+    out.latex_conflict.reset();
+    EXPECT_EQ(write(true).outcome, Outcome::Failed);
+    out.latex_conflict = true;
+    apply_options(*ext, {{"textToPath", "embed"}});
+    EXPECT_EQ(write(true).outcome, Outcome::Failed);
+}
+#endif
 
 TEST_F(ExportWindow, RetryOnlyFailuresAndRecheckDestinations)
 {

@@ -142,6 +142,14 @@ void ExportThumbnails::invalidate(Geom::Rect const &area)
     std::erase_if(_cache, [&](auto const &entry) { return area.intersects(entry.second.area); });
 }
 
+Row Recipe::planned_row() const
+{
+    auto result = row;
+    auto const mode = options.find("textToPath");
+    result.format.latex = latex_writer(id) && mode != options.end() && mode->second == "LaTeX";
+    return result;
+}
+
 Options read_options(Extension::Output &ext)
 {
     std::list<std::string> parameters;
@@ -258,7 +266,7 @@ std::string ExportRun::viewable_pdf(std::string_view writer, std::string_view te
         writer != "org.inkscape.output.pdf.capypdf" || (text_mode != "embed" && text_mode != "paths")) return {};
     auto const &output = plan.outputs.front();
     auto const &result = results.front();
-    if (output.extension != ".pdf" || output.pixels || result.outcome != Outcome::Written ||
+    if (output.extension != ".pdf" || output.pixels || output.latex_conflict || result.outcome != Outcome::Written ||
         !result.report.written || result.report.has_errors()) return {};
     try {
         auto path = Glib::filename_from_utf8(output.file.filename);
@@ -275,11 +283,7 @@ void ExportRun::retry()
     position = 0;
     _cancelled = false;
     plan.replacements = 0;
-    for (auto i : pending) {
-        auto &file = plan.outputs[i].file;
-        file.conflict = g_file_test(Glib::filename_from_utf8(file.filename).c_str(), G_FILE_TEST_EXISTS);
-        plan.replacements += file.conflict;
-    }
+    for (auto i : pending) plan.replacements += plan.outputs[i].refresh_conflicts();
 }
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning

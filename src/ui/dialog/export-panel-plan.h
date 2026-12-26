@@ -23,7 +23,7 @@ struct Item {
     std::vector<std::string> objects, pages;
     std::string hint_id;
 };
-struct Format { std::string extension, suffix; double dpi = 96; bool raster = true, one_pdf = true; };
+struct Format { std::string extension, suffix; double dpi = 96; bool raster = true, one_pdf = true, latex = false; };
 struct File { Item item; std::size_t format; std::string filename; bool conflict; };
 
 inline std::vector<Item> items(Input const &in)
@@ -78,7 +78,7 @@ inline std::vector<File> files(std::vector<Item> const &items, std::vector<Forma
     std::set<std::string> used;
     for (std::size_t r = 0; r < formats.size() && !items.empty(); ++r) {
         auto const &format = formats[r];
-        bool const combined = mode == Mode::Pages && format.extension == ".pdf" && format.one_pdf;
+        bool const combined = mode == Mode::Pages && format.extension == ".pdf" && format.one_pdf && !format.latex;
         auto row_items = items;
         if (combined) {
             Item item = items.front();
@@ -111,8 +111,15 @@ inline std::vector<File> files(std::vector<Item> const &items, std::vector<Forma
                 if (!suffix.empty()) base += "-" + suffix;
             }
             auto leaf = base + format.extension;
-            for (unsigned n = 2; !used.insert(Glib::ustring(leaf).casefold().raw()).second; ++n)
+            for (unsigned n = 2; ; ++n) {
+                auto key = Glib::ustring(leaf).casefold().raw();
+                if (!used.contains(key) && (!format.latex || !used.contains(key + "_tex"))) {
+                    used.insert(key);
+                    if (format.latex) used.insert(key + "_tex");
+                    break;
+                }
                 leaf = base + "-" + std::to_string(n) + format.extension;
+            }
             auto path = Glib::build_filename(folder, leaf);
             out.push_back({item, r, path, exists(path)});
         }

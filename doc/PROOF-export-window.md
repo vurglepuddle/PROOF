@@ -10,6 +10,18 @@ The button appears only after a successful standalone PDF export.
 For multiple files, use **Open folder**. Changing the export plan
 or starting a new export clears the previous PDF button.
 
+When you choose LaTeX text in PDF, EPS or PostScript options, Export
+lists the graphic and its text file together. Each artboard gets a
+separate pair. For example, `diagram.pdf_tex` refers to `diagram.pdf`.
+Keep them in the same folder.
+
+Review both names in the replacement prompt. If either file changes
+during export, check the destination before retrying. Cancellation
+before publication leaves the originals in place. A failure while
+publishing the second file rolls back the pair. If another change
+prevents recovery, the error names the folder holding the previous
+files. On Unix, this operation requires a filesystem with hard links.
+
 For raster output, the window uses the first applicable size in this order.
 
 1. A row size the user entered or saved.

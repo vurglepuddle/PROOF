@@ -44,10 +44,11 @@ std::string ExportWindow::idle_status() const
         case ExportPlanning::State::Ready: break;
     }
     for (auto const &file : _plan.outputs) {
-        if (file.file.conflict) {
+        if (file.file.conflict || file.latex_conflict.value_or(false)) {
+            auto const path = file.file.conflict ? file.file.filename : file.latex_name();
             return Glib::ustring::compose(ngettext("Replace %1? You will be asked first.",
                 "%2 replacements including %1. You will be asked first.", _plan.replacements),
-                Glib::path_get_basename(file.file.filename), _plan.replacements).raw();
+                Glib::path_get_basename(path), _plan.replacements).raw();
         }
     }
     return _("Ready.");
@@ -60,7 +61,7 @@ void ExportWindow::update_plan()
     bool only = _mode == Mode::Selection ? _only.get_active() : _selected_only.get_active();
     auto input = _tiles.input(_each.get_active(), only, _selected);
     std::vector<Row> rows;
-    for (auto const &recipe : _formats.recipes()) rows.push_back(recipe.row);
+    for (auto const &recipe : _formats.recipes()) rows.push_back(recipe.planned_row());
     _sizes.set_text(Glib::ustring::compose(_("Sizes and formats (%1)"), rows.size()));
     _plan = plan_files(input, rows, one_x_dpi(*_doc), directory(), _name.get_text());
     _count.set_text(Glib::ustring::compose(_("%1 of %2 ticked"), _tiles.count(), _tiles.tiles().size()));
@@ -70,7 +71,7 @@ void ExportWindow::update_plan()
     _create.set_sensitive(missing && !_folder.get_text().empty());
     _create.set_opacity(missing ? 1 : 0);
     _export.set_sensitive(_plan.state == ExportPlanning::State::Ready);
-    auto n = _plan.outputs.size();
+    auto n = _plan.file_count();
     _export.set_label(Glib::ustring::compose(ngettext("Export %1 file", "Export %1 files", n), n));
     _show_details.set_visible(false);
     _retry.set_visible(false);
@@ -110,10 +111,13 @@ void ExportWindow::start(bool retry)
     if (_run->plan.replacements) {
         std::string text;
         unsigned shown = 0;
+        auto show = [&](std::string const &path) {
+            if (++shown <= 8) text += Glib::path_get_basename(path) + "\n";
+        };
         for (auto i : _run->pending) {
-            auto const &file = _run->plan.outputs[i].file;
-            if (!file.conflict) continue;
-            if (++shown <= 8) text += Glib::path_get_basename(file.filename) + "\n";
+            auto const &output = _run->plan.outputs[i];
+            if (output.file.conflict) show(output.file.filename);
+            if (output.latex_conflict.value_or(false)) show(output.latex_name());
         }
         if (shown > 8) text += Glib::ustring::compose(_("and %1 more"), shown - 8).raw() + "\n";
         text += _("Cancel exports nothing.");
@@ -235,31 +239,38 @@ void ExportWindow::finish(std::string pdf)
     if (_art_changed) refresh_art();
     _halves.set_sensitive(true);
     _progress.set_visible(false);
-    auto total = summarize(_run->results);
-    if (_preferences && total.written) Preferences::get()->setString("/dialogs/export-window/last-folder", _destination);
-    auto n = _run->results.size();
+    auto const n = _run->plan.file_count();
     _export.set_label(Glib::ustring::compose(ngettext("Export %1 file", "Export %1 files", n), n));
-    auto message = Glib::ustring::compose(ngettext("%1 file exported", "%1 files exported", total.written), total.written);
-    if (!total.failed.empty()) message = Glib::ustring::compose(_("%1 exported, %2 failed"), total.written, total.failed.size());
-    if (total.cancelled) message += Glib::ustring::compose(_(" · %1 cancelled"), total.cancelled);
+    std::size_t written = 0, failed = 0, cancelled = 0;
     _details.clear();
-    for (unsigned i = 0; i < n; ++i) {
+    for (std::size_t i = 0; i < _run->results.size(); ++i) {
         auto const &r = _run->results[i];
-        if (r.reason.empty() && r.report.findings.empty()) continue;
         auto const &out = _run->plan.outputs[i];
-        _details += out.file.filename + "\n" + r.reason + r.report.details(true) + "\n\n";
+        switch (r.outcome) {
+            case Outcome::Written: written += out.file_count(); break;
+            case Outcome::Failed: failed += out.file_count(); break;
+            case Outcome::Cancelled: cancelled += out.file_count(); break;
+        }
+        if (r.reason.empty() && r.report.findings.empty()) continue;
+        _details += out.file.filename + "\n";
+        if (out.latex_conflict) _details += out.latex_name() + "\n";
+        _details += r.reason + r.report.details(true) + "\n\n";
     }
+    auto message = Glib::ustring::compose(ngettext("%1 file exported", "%1 files exported", written), written);
+    if (failed) message = Glib::ustring::compose(_("%1 exported, %2 failed"), written, failed);
+    if (cancelled) message += Glib::ustring::compose(_(" · %1 cancelled"), cancelled);
     if (!_details.empty()) message += _(" · See details");
     _show_details.set_visible(!_details.empty());
-    _retry.set_visible(!total.failed.empty());
-    _open.set_visible(total.written > 0);
+    if (_preferences && written) Preferences::get()->setString("/dialogs/export-window/last-folder", _destination);
+    _retry.set_visible(failed != 0);
+    _open.set_visible(written > 0);
     if (!_art_changed) set_pdf_action(std::move(pdf));
     _after.set_visible(false);
     _files.refresh(_run->plan, &_run->results);
     if (_art_changed) message += _(" · Document changed during export");
     status(message.raw());
-    if (total.written == n && _after.get_active() && _preferences) open_folder();
-    if (total.failed.empty()) _snapshot.reset();
+    if (written == n && _after.get_active() && _preferences) open_folder();
+    if (!failed) _snapshot.reset();
 }
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning

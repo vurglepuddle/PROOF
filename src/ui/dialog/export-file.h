@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 #include "export-panel-plan.h"
 #include "extension/export-report.h"
 
@@ -33,16 +34,24 @@ struct PlannedFile {
     std::optional<Pixels> pixels; // Empty for original-size vector files.
     std::size_t pages;
     bool area_only = false;
+    // The graphic and the LaTeX companion form one result and retry together.
+    // No value for a standalone file. Otherwise record a second conflict.
+    std::optional<bool> latex_conflict = std::nullopt;
+    std::size_t file_count() const { return latex_conflict ? 2 : 1; }
+    std::string latex_name() const { return file.filename + "_tex"; }
+    std::size_t refresh_conflicts();
 };
 enum class State { Ready, NothingTicked, NoSelection, NoFormats, MissingFolder, InvalidName, InvalidSize };
 struct Plan {
     State state;
     std::vector<PlannedFile> outputs;
     std::size_t replacements = 0;
+    std::size_t file_count() const;
 };
 
 // Item rectangles are in CSS pixels. No desktop, selection or mutable extension
 // state is needed to recalculate a file list.
+bool latex_writer(std::string_view id);
 double one_x_dpi(SPDocument const &doc);
 std::optional<Row> next_size(std::vector<Row> const &rows, Format format);
 Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
