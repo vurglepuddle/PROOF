@@ -13,6 +13,7 @@
 #include <glibmm/i18n.h>
 #include <glibmm/miscutils.h>
 #include <glibmm/main.h>
+#include <gtk/gtk.h>
 #include <gtkmm/button.h>
 #include <gtkmm/cellrenderertext.h>
 #include <gtkmm/checkbutton.h>
@@ -1438,11 +1439,16 @@ TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)
         auto button = control<Gtk::Button>(dialog, "PdfCopyJobOptions");
         ASSERT_TRUE(button && button->get_mapped() && button->is_sensitive());
         EXPECT_TRUE(button->get_use_underline() && !button->get_tooltip_text().empty());
-        auto prompt = [&](JO::Preview const &draft, char const *action) {
-            bool reached = false;
+        auto prompt = [&](JO::Preview const &draft, char const *action, bool narrow = false) {
+            bool reached = false, resized = false;
             auto callback = Glib::signal_timeout().connect([&] {
                 auto modal = open_window("PdfJobOptionsReview");
                 if (!modal) return true;
+                if (narrow && !resized) {
+                    modal->set_default_size(320, -1);
+                    resized = true;
+                    return true; // Let GTK wrap the labels at the new width.
+                }
                 reached = true;
                 auto cancel = control<Gtk::Button>(*modal, draft.can_apply() ? "PdfJobOptionsCancel" : "PdfJobOptionsClose");
                 EXPECT_TRUE(cancel && modal->get_default_widget() == cancel);
@@ -1452,6 +1458,21 @@ TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)
                     auto skipped = control<Gtk::Label>(*modal, "PdfJobOptionsSkipped");
                     EXPECT_TRUE(listed && !listed->get_use_markup() && !listed->get_text().empty());
                     EXPECT_TRUE(skipped && !skipped->get_text().empty());
+                    if (narrow) {
+                        auto warnings = control<Gtk::Label>(*modal, "PdfJobOptionsWarnings");
+                        for (auto label : {listed, warnings}) {
+                            EXPECT_TRUE(label && label->get_mapped() && label->get_wrap() && label->get_selectable() &&
+                                        !label->get_use_markup() && !label->get_layout()->is_ellipsized());
+                        }
+                        if (listed && warnings) {
+                            auto const choices = listed->get_text().raw();
+                            auto const detail = warnings->get_text().raw();
+                            EXPECT_NE(choices.find(draft.choices.front().raw()), std::string::npos);
+                            EXPECT_NE(detail.find(draft.warnings.front().raw()), std::string::npos);
+                            auto const shown = choices + "\n" + detail;
+                            for (auto term : {"150", "225", "PNG"}) EXPECT_NE(shown.find(term), std::string::npos);
+                        }
+                    }
                 } else {
                     auto error = control<Gtk::Label>(*modal, "PdfJobOptionsError");
                     EXPECT_TRUE(error && !error->get_use_markup() && !error->get_text().empty());
@@ -1464,17 +1485,181 @@ TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)
             EXPECT_TRUE(reached);
             return ok;
         };
-        JO::Capabilities all{true, true, true, true, true, true};
+        JO::Capabilities all{true, true, true, true, true, true, true};
         auto const valid = JO::preview("<< /DoThumbnails true /Unsupported 1 >> setdistillerparams", original, all);
         ASSERT_TRUE(valid.can_apply());
         EXPECT_FALSE(prompt(valid, "PdfJobOptionsCancel"));
         EXPECT_TRUE(prompt(valid, "PdfJobOptionsApply"));
+        auto const rgb = JO::preview("<< /DownsampleColorImages true /ColorImageDownsampleType /Bicubic "
+                                     "/ColorImageResolution 150 /ColorImageDownsampleThreshold 1.5 >> setdistillerparams",
+                                     original, all);
+        ASSERT_TRUE(rgb.can_apply());
+        ASSERT_FALSE(rgb.warnings.empty());
+        EXPECT_EQ(rgb.skipped, 0u);
+        auto expected = original;
+        expected.downsample_rgb = "150";
+        expect_settings(rgb.settings, expected);
+        // The review returns a choice to the surrounding dialog. Neither
+        // button commits it to the writer or saves a preset.
+        EXPECT_FALSE(prompt(rgb, "PdfJobOptionsCancel", true));
+        expect_settings(PdfExportSettings::load(*out), original);
+        EXPECT_EQ(stored_values(PRESETS), before);
+        EXPECT_TRUE(prompt(rgb, "PdfJobOptionsApply", true));
+        expect_settings(PdfExportSettings::load(*out), original);
+        EXPECT_EQ(stored_values(PRESETS), before);
         EXPECT_FALSE(prompt(JO::preview("<< /Bad (value) >> setdistillerparams", original, all), "PdfJobOptionsClose"));
         EXPECT_FALSE(prompt(JO::preview("incomplete", original, all), "PdfJobOptionsClose"));
     });
     EXPECT_FALSE(accepted);
     EXPECT_FALSE(PdfExportSettings::load(*out).is_modified(original));
     EXPECT_EQ(stored_values(PRESETS), before);
+}
+
+TEST_F(PdfExportSettingsTest, LongJobOptionsReviewShowsWarningsWithoutScrolling)
+{
+    namespace JO = UI::Dialog::JobOptions;
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const original = PdfExportSettings::load(*out);
+    auto current = original;
+    current.downsample_rgb = "96";
+    auto draft = JO::preview(R"ps(
+        << /CompatibilityLevel 1.7 /CompressPages true /Optimize false /DoThumbnails true
+           /DownsampleColorImages true /ColorImageDownsampleType /Average
+           /ColorImageResolution 300 /ColorImageDownsampleThreshold 1.5
+           /OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)]
+             /AddCropMarks true /AddRegMarks true /AddColorBars true /AddPageInfo true
+             /MarksOffset 6 /MarksWeight .25 /IncludeHyperlinks true /IncludeLayers true
+             /UseDocumentBleed false /BleedOffset [9 9 9 9]
+           >>]
+        >> setdistillerparams
+    )ps", current, JO::Capabilities{true, true, true, true, true, true, true});
+    ASSERT_TRUE(draft.can_apply()) << draft.error;
+    EXPECT_EQ(draft.choices.size(), 13u);
+    EXPECT_EQ(draft.skipped, 4u);
+    ASSERT_EQ(draft.warnings.size(), 1u);
+    // Make the list too long for the window with any font.
+    for (int i = 1; i <= 20; ++i) draft.choices.emplace_back("Synthetic setting " + std::to_string(i));
+
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto inspect = [&](Gtk::Dialog &modal) {
+            auto cancel = control<Gtk::Button>(modal, "PdfJobOptionsCancel");
+            auto title = control<Gtk::Label>(modal, "PdfJobOptionsWarningsTitle");
+            auto warnings = control<Gtk::Label>(modal, "PdfJobOptionsWarnings");
+            auto heading = control<Gtk::Label>(modal, "PdfJobOptionsChoicesTitle");
+            auto choices = control<Gtk::Label>(modal, "PdfJobOptionsChoices");
+            ASSERT_TRUE(cancel && title && warnings && heading && choices);
+            EXPECT_TRUE(modal.get_modal());
+            EXPECT_TRUE(modal.get_default_widget() == cancel);
+            EXPECT_TRUE(modal.get_focus() == cancel);
+            // The numbers that stay active, not the 300 ppi the file asks for.
+            for (auto number : {"96", "144"}) {
+                EXPECT_NE(warnings->get_text().raw().find(number), std::string::npos) << number;
+            }
+
+            auto view = gtk_widget_get_ancestor(GTK_WIDGET(warnings->gobj()), GTK_TYPE_SCROLLED_WINDOW);
+            ASSERT_TRUE(view);
+            auto adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+            EXPECT_DOUBLE_EQ(gtk_adjustment_get_value(adjustment), 0);
+            // If everything fitted, the order would prove nothing.
+            ASSERT_GT(gtk_adjustment_get_upper(adjustment), gtk_adjustment_get_page_size(adjustment));
+            auto bounds = [view](Gtk::Label &label) {
+                graphene_rect_t box{};
+                EXPECT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(label.gobj()), view, &box));
+                return box;
+            };
+            auto const height = gtk_widget_get_height(view);
+            for (auto label : {title, warnings}) {
+                auto const box = bounds(*label);
+                EXPECT_TRUE(label->get_mapped());
+                EXPECT_GT(box.size.height, 0);
+                EXPECT_GE(box.origin.y, 0);
+                EXPECT_LE(box.origin.y + box.size.height, height) << label->get_text().raw();
+            }
+            auto const list = bounds(*choices);
+            EXPECT_LT(bounds(*warnings).origin.y, bounds(*heading).origin.y);
+            EXPECT_GT(list.origin.y + list.size.height, height);
+        };
+        bool reached = false;
+        int ticks = 0;
+        auto callback = Glib::signal_timeout().connect([&] {
+            auto modal = open_window("PdfJobOptionsReview");
+            if (!modal || ++ticks < 3) return true; // Let GTK lay out the labels.
+            reached = true;
+            inspect(*modal);
+            if (!click(*modal, "PdfJobOptionsCancel")) modal->response(Gtk::ResponseType::CANCEL);
+            return false;
+        }, 120);
+        EXPECT_FALSE(JO::review(dialog, draft));
+        callback.disconnect();
+        EXPECT_TRUE(reached);
+    }));
+    expect_settings(PdfExportSettings::load(*out), original);
+}
+
+TEST_F(PdfExportSettingsTest, WheelLeavesClosedListsAloneAndKeysStillChangeThem)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const original = PdfExportSettings::defaults(*out);
+    original.apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        ASSERT_TRUE(sections);
+        struct Row { char const *name; int section; char const *next; };
+        for (auto const &row : {Row{"PdfCompatibility", 0, "PDF-2.0"}, Row{"PdfTextMode", 4, "paths"},
+                                Row{"PdfResolutionPreset", 4, "other"}}) {
+            SCOPED_TRACE(row.name);
+            sections->select_row(*sections->get_row_at_index(row.section));
+            auto combo = control<Gtk::ComboBoxText>(dialog, row.name);
+            ASSERT_TRUE(combo && combo->get_mapped() && combo->is_sensitive());
+            auto const before = combo->get_active_id();
+            auto const widget = GTK_WIDGET(combo->gobj());
+
+            unsigned guards = 0;
+            auto controllers = gtk_widget_observe_controllers(widget);
+            for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+                auto item = g_list_model_get_item(controllers, i);
+                auto unref = scope_exit([&] { g_object_unref(item); });
+                if (!GTK_IS_EVENT_CONTROLLER_SCROLL(item)) continue;
+                auto wheel = GTK_EVENT_CONTROLLER(item);
+                if (gtk_event_controller_get_propagation_phase(wheel) != GTK_PHASE_CAPTURE) continue;
+                ++guards;
+                // With this limit GTK keeps events for the open list away from the guard.
+                EXPECT_EQ(gtk_event_controller_get_propagation_limit(wheel), GTK_LIMIT_SAME_NATIVE);
+                gboolean handled = FALSE;
+                g_signal_emit_by_name(wheel, "scroll", 0., 1., &handled);
+                EXPECT_TRUE(handled);
+            }
+            g_object_unref(controllers);
+            EXPECT_EQ(guards, 1u);
+            EXPECT_EQ(combo->get_active_id(), before);
+
+            // That only holds if the list really has a surface of its own.
+            unsigned lists = 0;
+            for (auto child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+                if (!GTK_IS_POPOVER(child)) continue;
+                ++lists;
+                EXPECT_TRUE(gtk_widget_get_native(child) != gtk_widget_get_native(widget));
+            }
+            EXPECT_EQ(lists, 1u);
+
+            // GTK's own action for the arrow keys.
+            g_signal_emit_by_name(widget, "move-active", GTK_SCROLL_STEP_DOWN);
+            EXPECT_EQ(combo->get_active_id(), row.next);
+        }
+    }));
+    expect_settings(PdfExportSettings::load(*out), original);
 }
 
 TEST_F(PdfExportSettingsTest, FastWebViewDefaultsOffAndFollowsPresetsAndRows)

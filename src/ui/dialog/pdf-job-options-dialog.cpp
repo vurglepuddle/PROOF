@@ -128,15 +128,18 @@ bool review(Gtk::Window &parent, Preview const &draft)
     } else {
         if (draft.can_apply()) {
             label("PdfJobOptionsNote", _("Only the listed settings will be copied. PROOF keeps its current PDF "
-                                         "standard, color, image quality and font settings."));
-            label("PdfJobOptionsChoicesTitle", _("Settings to copy"), true);
-            label("PdfJobOptionsChoices", lines(draft.choices));
+                                         "standard, color and font settings."));
         } else {
             label("PdfJobOptionsError", _("This file contains no PDF settings that PROOF can copy."));
         }
+        // Apply is always in view, so a long list of settings must not push the warnings out of it.
         if (!draft.warnings.empty()) {
             label("PdfJobOptionsWarningsTitle", _("Warnings"), true);
             label("PdfJobOptionsWarnings", lines(draft.warnings));
+        }
+        if (draft.can_apply()) {
+            label("PdfJobOptionsChoicesTitle", _("Settings to copy"), true);
+            label("PdfJobOptionsChoices", lines(draft.choices));
         }
         label("PdfJobOptionsSkipped", Glib::ustring::compose(
             ngettext("%1 setting skipped", "%1 settings skipped", draft.skipped), draft.skipped));

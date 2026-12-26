@@ -106,13 +106,6 @@ bool PdfExportSettings::can_predict_rgb(Extension::Output const &output)
 }
 
 namespace {
-struct RgbSize {
-    char const *ppi;
-    int above;
-};
-
-constexpr RgbSize RGB_SIZES[] = {{"96", 144}, {"150", 225}, {"300", 450}};
-
 bool known_rgb_size(std::string_view value)
 {
     return value == "off" || std::ranges::any_of(RGB_SIZES, [=](auto size) { return size.ppi == value; });
@@ -474,12 +467,15 @@ Gtk::Label *label(Glib::ustring const &text)
     return widget;
 }
 
-// A wheel scroll over a combo must not replace the preset or turn on a lossy export.
+// A wheel scroll over a closed combo must not replace the preset or change what is exported.
+// Keys don't come through here.
 void guard_scroll(Gtk::ComboBoxText &combo)
 {
     auto wheel = Gtk::EventControllerScroll::create();
     wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
     wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    // The open list is a child of the combo with a surface of its own. Leave the wheel to it there.
+    gtk_event_controller_set_propagation_limit(GTK_EVENT_CONTROLLER(wheel->gobj()), GTK_LIMIT_SAME_NATIVE);
     wheel->signal_scroll().connect([](double, double) { return true; }, false);
     combo.add_controller(wheel);
 }
@@ -770,6 +766,7 @@ public:
             _compatibility.append("PDF-1.7", _("Acrobat 8 (PDF 1.7)"));
         }
         _compatibility.append("PDF-2.0", _("PDF 2.0"));
+        guard_scroll(_compatibility);
 
         auto body = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
         body->set_vexpand();
@@ -1050,6 +1047,7 @@ public:
         _text.append("embed", _("Embed fonts"));
         _text.append("paths", _("Convert to outlines"));
         _text.append("LaTeX", _("Omit text, write a LaTeX file"));
+        guard_scroll(_text);
         _text.set_hexpand();
         text_row->append(_text);
         auto &outlines = group(*pages[4], _("Outlines"));
@@ -1067,6 +1065,7 @@ public:
         _resolution_preset.append("150", _("Medium (150 ppi)"));
         _resolution_preset.append("300", _("High (300 ppi)"));
         _resolution_preset.append("other", _("Other"));
+        guard_scroll(_resolution_preset);
         effects->append(_resolution_preset);
         _resolution.set_name("PdfResolution");
         _resolution.set_range(1, 10000);
@@ -1301,6 +1300,7 @@ private:
             .compression = _can_choose_compression,
             .bars = _can_add_colour_bar,
             .info = _can_add_page_information,
+            .downsample_rgb = _can_downsample_rgb,
         });
         if (!draft) return;
 

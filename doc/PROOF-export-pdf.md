@@ -86,7 +86,7 @@ result under a name, choose **Save Preset** and accept the main PDF window.
 The source file, drawing and existing presets are left alone.
 
 PROOF copies only the choices it lists. It keeps the current output
-profile, colour handling, image quality, fonts and PDF standard. A
+profile, colour handling, JPEG quality, fonts and PDF standard. A
 PDF/X or PDF/A creation setting cannot make this a conforming file.
 An unavailable compatibility version leaves the selected version in
 place. Check the review before using the result for press work.
@@ -94,11 +94,23 @@ place. Check the review before using the result for press work.
 | Settings in the file | Choices in PROOF |
 | --- | --- |
 | `CompatibilityLevel` | PDF 1.7 when available or PDF 2.0 |
+| `DownsampleColorImages`, `ColorImageDownsampleType`, `ColorImageResolution`, `ColorImageDownsampleThreshold` | Turn off RGB reduction or copy a matching bicubic choice |
 | `CompressPages`, `DoThumbnails`, `Optimize` | Text and line art compression, thumbnails, Fast Web View |
 | `IncludeHyperlinks`, `IncludeLayers` | Links and visible layers |
 | `AddCropMarks`, `AddRegMarks`, `AddColorBars`, `AddPageInfo` | Trim marks, registration marks, the CMYK bar and page information |
 | `MarksWeight`, `MarksOffset` | Trim mark weight and the offset shared by the marks |
 | `UseDocumentBleed`, `BleedOffset` | Document bleed or the four amounts in points |
+
+Choosing a lower resolution loses detail in the exported copy. An
+explicit `false` or `/None` turns reduction off. Turning it on requires
+all four settings together, including `true`, `/Bicubic`, one of 96,
+150 or 300 ppi, and a threshold ratio of 1.5. The review shows the
+resolution above which the choice applies and warns that only
+[eligible RGB PNGs](#reduce-picture-resolution) will change. Other
+methods, sizes, ratios and incomplete requests keep your current
+choice. If that choice would still reduce pictures, the review
+shows the retained resolution even if the file says nothing about it.
+LaTeX keeps its own picture rules.
 
 Document bleed takes precedence. For custom bleed, the reader accepts
 0 to 432 pt per side from the file and puts the top, left, bottom and

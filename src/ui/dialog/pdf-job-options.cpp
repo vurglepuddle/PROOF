@@ -83,6 +83,74 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
                 _("PDF %1 is unavailable here. Compatibility will stay at %2."), *level, settings.version));
         }
     }
+    // Image reduction throws away detail. Copy a complete match to the option
+    // the user can choose manually. A fragment must never turn it on.
+    auto sampling = [&] {
+        auto const flag = find(common, "DownsampleColorImages");
+        auto const mode = find(common, "ColorImageDownsampleType");
+        auto const resolution = find(common, "ColorImageResolution");
+        auto const threshold = find(common, "ColorImageDownsampleThreshold");
+        // A reduction that is already on stays on unless the file replaces it, so give its actual numbers.
+        // Nothing is reduced by a writer without the option, with LaTeX or at a saved size that isn't offered.
+        RgbSize const *active = nullptr;
+        if (available.downsample_rgb && settings.text != "LaTeX") {
+            for (auto const &size : RGB_SIZES) {
+                if (settings.downsample_rgb == size.ppi) active = &size;
+            }
+        }
+        if (!flag && !mode && !resolution && !threshold) {
+            if (active) {
+                draft.warnings.emplace_back(Glib::ustring::compose(
+                    _("This file does not set color image downsampling. Eligible RGB PNGs above %1 ppi will still be "
+                      "reduced to %2 ppi."), active->above, active->ppi));
+            }
+            return;
+        }
+
+        auto const on = flag ? std::get_if<bool>(flag) : nullptr;
+        auto const method = mode ? std::get_if<DownsampleType>(mode) : nullptr;
+        if (flag && !on) return invalid("DownsampleColorImages");
+        if ((on && !*on) || (method && *method == DownsampleType::None)) {
+            // The other parameters are inactive. Keep those in the skipped count.
+            settings.downsample_rgb = "off";
+            copied(_("Downsample RGB PNGs off"));
+            if (on && method && *method == DownsampleType::None) --draft.skipped;
+            return;
+        }
+        if (mode && !method) return invalid("ColorImageDownsampleType");
+        auto const ppi = resolution ? std::get_if<double>(resolution) : nullptr;
+        auto const ratio = threshold ? std::get_if<double>(threshold) : nullptr;
+        if (resolution && (!ppi || !std::isfinite(*ppi) || *ppi < 9 || *ppi > 2400 || std::trunc(*ppi) != *ppi)) {
+            return invalid("ColorImageResolution");
+        }
+        if (threshold && (!ratio || !std::isfinite(*ratio) || *ratio < 1 || *ratio > 10)) {
+            return invalid("ColorImageDownsampleThreshold");
+        }
+        if (available.downsample_rgb && settings.text != "LaTeX" && on && method && *method == DownsampleType::Bicubic &&
+            ppi && ratio) {
+            auto const target = std::to_string(static_cast<int>(*ppi));
+            for (auto size : RGB_SIZES) {
+                if (target != size.ppi || *ratio != double(size.above) / *ppi) continue;
+                settings.downsample_rgb = target;
+                copied(Glib::ustring::compose(_("Bicubic downsampling of RGB PNGs to %1 ppi above %2 ppi"),
+                                              target, size.above));
+                draft.skipped -= 3; // Four explicit fields describe this one choice.
+                draft.warnings.emplace_back(_("Downsampling removes detail. It applies only to eligible opaque "
+                                              "8-bit RGB PNGs without a color profile."));
+                return;
+            }
+        }
+        if (active) {
+            draft.warnings.emplace_back(Glib::ustring::compose(
+                _("PROOF cannot copy this combination of color image settings here. Eligible RGB PNGs above %1 ppi "
+                  "will still be reduced to %2 ppi."), active->above, active->ppi));
+        } else {
+            draft.warnings.emplace_back(_("PROOF cannot copy this combination of color image settings here. "
+                                          "RGB PNG downsampling will stay unchanged."));
+        }
+    };
+    sampling();
+
     flag(common, "CompressPages", _("Compress text and line art"), settings.compress_content, available.compression, true);
     flag(common, "DoThumbnails", _("Embed page thumbnails"), settings.thumbnails, available.thumbnails);
     flag(common, "Optimize", _("Fast Web View"), settings.fast_web_view, available.web);

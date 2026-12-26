@@ -14,6 +14,7 @@ struct Capabilities {
     bool compression;
     bool bars;
     bool info;
+    bool downsample_rgb = false;
 };
 
 struct Preview {

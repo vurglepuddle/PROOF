@@ -27,6 +27,15 @@ bool common(Namespace const &id)
     return id.size() == 3 && id[0] == "Adobe" && id[1] == "Common" && (id[2] == "1.0" || id[2] == "2.0");
 }
 
+DownsampleType downsample_type(std::string_view name)
+{
+    if (name == "Bicubic") return DownsampleType::Bicubic;
+    if (name == "None") return DownsampleType::None;
+    if (name == "Subsample") return DownsampleType::Subsample;
+    if (name == "Average") return DownsampleType::Average;
+    return DownsampleType::Other;
+}
+
 // Only two fixed trailers are accepted. Nested dictionaries and mixed
 // arrays are checked for syntax without building a tree of their contents.
 class Reader {
@@ -166,6 +175,8 @@ private:
             } else if (scope != Scope::Nested && key == "OtherNamespaces") {
                 require(scope == Scope::Common && take("["));
                 while (!take("]")) dictionary(depth + 2, Scope::Other);
+            } else if (scope == Scope::Common && key == "ColorImageDownsampleType" && take("/")) {
+                fields.emplace(key, downsample_type(word()));
             } else {
                 auto field = value(depth + 1, scope != Scope::Nested);
                 if (scope != Scope::Nested) fields.emplace(key, std::move(field));

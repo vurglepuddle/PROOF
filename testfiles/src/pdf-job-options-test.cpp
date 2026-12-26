@@ -2,7 +2,11 @@
 /** @file Headless checks for the literal .joboptions reader, using synthetic data. */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -129,7 +133,7 @@ TEST(PdfJobOptions, BoundsWholeInputAndNestedValues)
 }
 
 namespace {
-constexpr JO::Capabilities complete{true, true, true, true, true, true};
+constexpr JO::Capabilities complete{true, true, true, true, true, true, true};
 
 JO::Preview suite(std::string_view entries, Inkscape::UI::Dialog::PdfExportSettings current = {},
                   JO::Capabilities available = complete)
@@ -266,6 +270,191 @@ TEST(PdfJobOptions, MissingOptionsHonourWhatTheWriterDoesWithoutThem)
         EXPECT_EQ(result.skipped, 1u) << entry;
         EXPECT_TRUE(result.settings.compress_content && result.settings.fast_web_view) << entry;
         EXPECT_FALSE(result.settings.thumbnails) << entry;
+    }
+}
+
+TEST(PdfJobOptions, ColorSamplingNeedsADirectLiteralName)
+{
+    using Mode = JO::DownsampleType;
+    for (auto [token, wanted] : {std::pair{"/Bicubic", Mode::Bicubic}, {"/None", Mode::None},
+                                 {"/Subsample", Mode::Subsample}, {"/Average", Mode::Average},
+                                 {"/BICUBIC", Mode::Other}}) {
+        auto file = JO::parse(std::string("<< /ColorImageDownsampleType ") + token + " >> setdistillerparams");
+        ASSERT_TRUE(file) << token;
+        EXPECT_EQ(file->common.at("ColorImageDownsampleType"), JO::Value(wanted)) << token;
+    }
+    auto file = JO::parse(R"ps(<< /Description << /ColorImageDownsampleType /Bicubic >>
+        /OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)] /ColorImageDownsampleType /Bicubic >>]
+        >> setdistillerparams)ps");
+    ASSERT_TRUE(file);
+    EXPECT_FALSE(file->common.contains("ColorImageDownsampleType"));
+    EXPECT_EQ(file->suite.at("ColorImageDownsampleType"), JO::Value{});
+    for (auto bad : {"Bicubic", "{ /Bicubic }", "/Bicubic /ColorImageDownsampleType /None"}) {
+        EXPECT_FALSE(JO::parse(std::string("<< /ColorImageDownsampleType ") + bad + " >> setdistillerparams"));
+    }
+}
+
+namespace {
+std::string color_sampling(std::string method, std::string resolution, std::string ratio)
+{
+    return "<< /DownsampleColorImages true /ColorImageDownsampleType /" + method +
+           " /ColorImageResolution " + resolution + " /ColorImageDownsampleThreshold " + ratio +
+           " >> setdistillerparams";
+}
+} // namespace
+
+TEST(PdfJobOptions, ColorSamplingMatchesOnlyReviewedRgbSizes)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.rgb_prediction = true;
+    current.resolution = 175; // Rasterized effects are a different setting.
+    for (auto [size, threshold] : {std::pair{"96", "144"}, {"150", "225"}, {"300", "450"}}) {
+        auto result = JO::preview(color_sampling("Bicubic", size, "1.500"), current, complete);
+        ASSERT_TRUE(result.can_apply()) << result.error;
+        EXPECT_EQ(result.settings.downsample_rgb, size);
+        EXPECT_EQ(result.settings.resolution, 175);
+        EXPECT_TRUE(result.settings.rgb_prediction);
+        ASSERT_EQ(result.choices.size(), 1u);
+        EXPECT_NE(result.choices.front().raw().find(size), std::string::npos);
+        EXPECT_NE(result.choices.front().raw().find(threshold), std::string::npos);
+        EXPECT_FALSE(result.warnings.empty());
+        EXPECT_EQ(result.skipped, 0u);
+        EXPECT_EQ(current.downsample_rgb, "off");
+    }
+}
+
+TEST(PdfJobOptions, ColorSamplingOffClearsASavedReduction)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_rgb = "96";
+    for (auto fields : {"/DownsampleColorImages false", "/ColorImageDownsampleType /None",
+                        "/DownsampleColorImages true /ColorImageDownsampleType /None"}) {
+        auto off = JO::preview(std::string("<< ") + fields + " >> setdistillerparams", current, complete);
+        ASSERT_TRUE(off.can_apply());
+        EXPECT_EQ(off.settings.downsample_rgb, "off");
+        EXPECT_EQ(off.skipped, 0u);
+    }
+    auto off = JO::preview(R"ps(<< /DownsampleColorImages false /ColorImageResolution 300
+        /ColorImageDownsampleType /Bicubic /ColorImageDownsampleThreshold 1.5 >> setdistillerparams)ps", current, {});
+    EXPECT_TRUE(off.can_apply());
+    EXPECT_EQ(off.settings.downsample_rgb, "off");
+    EXPECT_EQ(off.skipped, 3u);
+}
+
+TEST(PdfJobOptions, UnsupportedSamplingLeavesTheDraftAlone)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_rgb = "300";
+    auto const valid = color_sampling("Bicubic", "96", "1.5");
+    auto unchanged = [&](std::string const &data, JO::Capabilities capabilities = complete) {
+        auto draft = JO::preview(data, current, capabilities);
+        EXPECT_TRUE(draft.error.empty()) << data;
+        EXPECT_FALSE(draft.can_apply()) << data;
+        EXPECT_GT(draft.skipped, 0u) << data;
+        EXPECT_FALSE(draft.warnings.empty()) << data;
+        EXPECT_EQ(draft.settings.downsample_rgb, "300") << data;
+    };
+    unchanged("<< /ColorImageResolution 96 >> setdistillerparams");
+    unchanged("<< /DownsampleColorImages true /ColorImageResolution 96 /ColorImageDownsampleType /Bicubic "
+              ">> setdistillerparams");
+    for (auto mode : {"Average", "Subsample", "BICUBIC"}) unchanged(color_sampling(mode, "96", "1.5"));
+    unchanged(color_sampling("Bicubic", "72", "1.5"));
+    unchanged(color_sampling("Bicubic", "96", "1.6"));
+    unchanged(valid, {});
+    current.text = "LaTeX";
+    unchanged(valid);
+    auto other = JO::preview("<< /DoThumbnails true /DownsampleColorImages true >> setdistillerparams",
+                             current, complete);
+    ASSERT_TRUE(other.can_apply());
+    EXPECT_TRUE(other.settings.thumbnails);
+    EXPECT_EQ(other.skipped, 1u);
+    EXPECT_EQ(other.settings.downsample_rgb, "300");
+}
+
+TEST(PdfJobOptions, MissingOrPartialSamplingWarnsWithTheActiveSizeAndThreshold)
+{
+    auto const mentions = [](JO::Preview const &draft, std::string const &number) {
+        return std::ranges::any_of(draft.warnings, [&](auto const &warning) {
+            return warning.raw().find(number) != std::string::npos;
+        });
+    };
+    // The size a file asks for in vain. It must not be mistaken for the one that stays active.
+    auto const partial = [](std::string const &wanted) {
+        return "<< /DoThumbnails true /ColorImageResolution " + wanted + " >> setdistillerparams";
+    };
+    auto const unsupported = [](std::string const &wanted) {
+        return "<< /DoThumbnails true /DownsampleColorImages true /ColorImageDownsampleType /Average "
+               "/ColorImageResolution " + wanted + " /ColorImageDownsampleThreshold 1.5 >> setdistillerparams";
+    };
+    std::string const missing = "<< /DoThumbnails true >> setdistillerparams";
+
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    for (auto const &[size, above, wanted] : {std::array{"96", "144", "300"}, std::array{"150", "225", "300"},
+                                              std::array{"300", "450", "96"}}) {
+        current.downsample_rgb = size;
+        for (auto const &[data, skipped] : {std::pair{missing, 0u}, std::pair{partial(wanted), 1u},
+                                            std::pair{unsupported(wanted), 4u}}) {
+            SCOPED_TRACE(std::string(size) + ": " + data);
+            auto const draft = JO::preview(data, current, complete);
+            ASSERT_TRUE(draft.can_apply()) << draft.error;
+            EXPECT_EQ(draft.settings.downsample_rgb, size);
+            EXPECT_TRUE(draft.settings.thumbnails);
+            EXPECT_EQ(draft.choices.size(), 1u);
+            EXPECT_EQ(draft.skipped, skipped);
+            EXPECT_EQ(draft.warnings.size(), 1u);
+            EXPECT_TRUE(mentions(draft, size) && mentions(draft, above));
+            EXPECT_FALSE(mentions(draft, wanted));
+        }
+    }
+
+    // Nothing is reduced in these cases, so there is no size to warn about, and the saved one is kept.
+    auto bare = complete;
+    bare.downsample_rgb = false;
+    struct Inactive { char const *size, *text; JO::Capabilities available; std::size_t others; };
+    for (auto const &[size, text, available, others] : {
+             Inactive{"off", "embed", complete, 0}, Inactive{"96", "embed", bare, 0},
+             Inactive{"72", "embed", complete, 0}, Inactive{"96", "LaTeX", complete, 1}}) {
+        SCOPED_TRACE(std::string(size) + " " + text);
+        current.downsample_rgb = size;
+        current.text = text;
+        auto const absent = JO::preview(missing, current, available);
+        EXPECT_EQ(absent.warnings.size(), others);
+        EXPECT_EQ(absent.settings.downsample_rgb, size);
+        for (auto const &data : {partial("300"), unsupported("300")}) {
+            auto const draft = JO::preview(data, current, available);
+            EXPECT_EQ(draft.warnings.size(), others + 1) << data;
+            for (auto number : {"72", "96", "144"}) EXPECT_FALSE(mentions(draft, number)) << data;
+            EXPECT_EQ(draft.settings.downsample_rgb, size) << data;
+        }
+    }
+
+    // A file that sets the reduction itself leaves nothing of the old one to report.
+    current.text = "embed";
+    current.downsample_rgb = "96";
+    auto const replaced = JO::preview(color_sampling("Bicubic", "300", "1.5"), current, complete);
+    EXPECT_EQ(replaced.settings.downsample_rgb, "300");
+    EXPECT_FALSE(mentions(replaced, "96") || mentions(replaced, "144"));
+    auto const off = JO::preview("<< /DownsampleColorImages false >> setdistillerparams", current, complete);
+    EXPECT_EQ(off.settings.downsample_rgb, "off");
+    EXPECT_TRUE(off.warnings.empty());
+    auto const rejected = JO::preview("<< /DoThumbnails 1 >> setdistillerparams", current, complete);
+    EXPECT_FALSE(rejected.error.empty());
+    EXPECT_TRUE(rejected.warnings.empty());
+}
+
+TEST(PdfJobOptions, InvalidSamplingRejectsTheEntireDraft)
+{
+    for (auto bad : {"/DownsampleColorImages 1", "/ColorImageDownsampleType (Bicubic)",
+                     "/ColorImageDownsampleType [/Bicubic]", "/ColorImageResolution 0",
+                     "/ColorImageResolution 2401", "/ColorImageResolution 150.1", "/ColorImageResolution true",
+                     "/ColorImageDownsampleThreshold (1.5)", "/ColorImageDownsampleThreshold 0.9",
+                     "/ColorImageDownsampleThreshold 10.1"}) {
+        auto draft = JO::preview(std::string("<< /CompatibilityLevel 2.0 ") + bad + " >> setdistillerparams",
+                                 {}, complete);
+        EXPECT_FALSE(draft.can_apply()) << bad;
+        EXPECT_FALSE(draft.error.empty()) << bad;
+        EXPECT_TRUE(draft.choices.empty()) << bad;
+        EXPECT_EQ(draft.settings.version, "PDF-1.7") << bad;
     }
 }
 

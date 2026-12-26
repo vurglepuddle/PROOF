@@ -11,9 +11,13 @@
 
 namespace Inkscape::UI::Dialog::JobOptions {
 
+/// Literal names for the direct Common ColorImageDownsampleType setting.
+/// Other denotes an unrecognized name. Strings remain unmapped.
+enum class DownsampleType { Bicubic, None, Subsample, Average, Other };
+
 /// Direct keys omit the slash. Unmapped literal types still have an entry
 /// so the caller can account for settings it didn't import.
-using Value = std::variant<std::monostate, bool, double, std::vector<double>>;
+using Value = std::variant<std::monostate, bool, double, std::vector<double>, DownsampleType>;
 using Fields = std::map<std::string, Value>;
 
 struct File {

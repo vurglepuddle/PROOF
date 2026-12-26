@@ -14,6 +14,14 @@ namespace Inkscape::Extension { class Output; }
 
 namespace Inkscape::UI::Dialog {
 
+// Shared by the Compression tab and the review of Adobe PDF settings.
+struct RgbSize {
+    char const *ppi;
+    int above;
+};
+
+inline constexpr RgbSize RGB_SIZES[] = {{"96", 144}, {"150", 225}, {"300", 450}};
+
 struct PdfExportSettings
 {
     std::string version = "PDF-1.7";
