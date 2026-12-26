@@ -174,6 +174,8 @@ public:
     void set_pdf17(bool value) { _pdf17 = value; }
     void set_page_bleed(bool enabled) { _page_bleed = enabled; }
     void set_hyperlinks(bool enabled) { _hyperlinks = enabled; }
+    /// Whether named layers become layers of the PDF. What is in them is drawn the same without.
+    void set_layers(bool enabled) { _layers = enabled; }
     void set_printer_marks(bool trim, bool registration, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration};
@@ -344,6 +346,7 @@ private:
     bool _text_enabled = true;
     bool _pdf17 = false;
     bool _page_bleed = true;
+    bool _layers = true; ///< Only standalone PDF exports can leave them out.
     std::optional<TrimMarks::Settings> _printer_marks;
 };
 

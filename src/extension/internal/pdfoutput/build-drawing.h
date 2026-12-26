@@ -124,6 +124,8 @@ private:
     bool _soft_mask = false;
     /// The marked content open in this stream (layers or a paired shading).
     int _open_ocgs = 0;
+    /// The named layers being painted in this stream, whether or not they are marked in the PDF.
+    int _open_layers = 0;
 };
 
 bool is_isolated(SPItem const *item);

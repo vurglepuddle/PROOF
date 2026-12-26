@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check page bleed, trim and registration marks on asymmetric artboards, their trim interiors and links."""
+"""Check page bleed, trim and registration marks on asymmetric artboards, their trim interiors and links.
+
+With --only layers, check instead that PDF layers can be left out with nothing else changed."""
 import argparse
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageChops
 from pypdf import PdfReader
-from pypdf.generic import ContentStream
+from pypdf.generic import ContentStream, NameObject
 
 
 # The last two shapes must stay hidden beside the marks. One crosses the front page's bleed and
@@ -75,6 +77,55 @@ ALONE = [
     {'media': (0, 0, 241, 90), 'bleed': (24, 31, 208, 65), 'trim': (44, 37, 204, 53), 'lines': [],
      'targets': [(124, 78), (124, 12), (12, 45), (229, 45)],
      'link': (144, 41, 156, 47), 'destination': 109}]
+# Two artboards with a layer in a layer, a layer with opacity and a clip, hidden layers, a layer without
+# a name and a group that has a name but is no layer. Black is only used for what is hidden.
+LAYERS = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+ width="160" height="96" viewBox="0 0 160 96">
+ <defs>
+  <view id="front" viewBox="0 0 160 96"/>
+  <view id="back" viewBox="200 0 120 96"/>
+  <clipPath id="window"><rect x="104" y="16" width="24" height="24"/></clipPath>
+ </defs>
+ <rect fill="#ddeecc" x="0" y="0" width="160" height="96"/>
+ <g inkscape:groupmode="layer" inkscape:label="Front art">
+  <rect fill="#d63621" x="8" y="16" width="48" height="32"/>
+  <g inkscape:groupmode="layer" inkscape:label="Details">
+   <rect fill="#2255cc" x="32" y="32" width="40" height="32" style="mix-blend-mode:multiply"/>
+   <g><rect fill="#008800" x="60" y="70" width="16" height="16"/></g>
+  </g>
+  <g inkscape:groupmode="layer" inkscape:label="Hidden details" style="display:none">
+   <rect fill="#000000" x="84" y="52" width="16" height="16"/>
+  </g>
+ </g>
+ <g inkscape:groupmode="layer" inkscape:label="Faded" style="opacity:0.5" clip-path="url(#window)">
+  <rect fill="#7733aa" x="96" y="8" width="40" height="40"/>
+  <rect fill="#ee8844" x="116" y="28" width="24" height="24"/>
+ </g>
+ <g inkscape:groupmode="layer" inkscape:label="Hidden art" style="display:none">
+  <rect fill="#000000" x="8" y="64" width="24" height="24"/>
+ </g>
+ <g inkscape:groupmode="layer"><rect fill="#e6b800" x="84" y="76" width="16" height="12"/></g>
+ <g inkscape:label="No layer"><rect fill="#00aacc" x="136" y="64" width="16" height="16"/></g>
+ <g inkscape:groupmode="layer" inkscape:label="Back art">
+  <rect fill="#2255cc" x="216" y="24" width="40" height="32"/>
+ </g>
+</svg>'''
+# The layers around each visible shape of that drawing, in the order they are drawn.
+LAYERED = [(), ('Front art',), ('Front art', 'Details'), ('Front art', 'Details'), ('Faded',), ('Faded',), (), (),
+           ('Back art',)]
+# A pixel in each artboard and its colour. The first page shows its background where artwork is hidden or clipped.
+LAYER_PIXELS = [
+    [((16, 24), (214, 54, 33)), ((68, 78), (0, 136, 0)), ((92, 82), (230, 184, 0)), ((144, 72), (0, 170, 204)),
+     ((92, 60), (221, 238, 204)), ((20, 76), (221, 238, 204)), ((99, 11), (221, 238, 204))],
+    [((36, 40), (34, 85, 204)), ((8, 8), (255, 255, 255))]]
+# Plain enough for a native Illustrator file.
+LAYERS_AI = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+ width="96" height="64" viewBox="0 0 96 64">
+ <g inkscape:groupmode="layer" inkscape:label="Front art">
+  <rect fill="#d63621" x="8" y="8" width="32" height="32"/>
+  <g inkscape:groupmode="layer" inkscape:label="Details"><rect fill="#2255cc" x="48" y="8" width="32" height="32"/></g>
+ </g>
+</svg>'''
 
 
 def check_box(label, actual, expected):
@@ -185,11 +236,62 @@ def check_printer_marks(label, page, reader, lines, targets, weight):
     assert not expected, (label, 'missing marks', expected)
 
 
+def plain(value):
+    """A PDF value in a form that can be compared with one from another file."""
+    value = value.get_object() if hasattr(value, 'get_object') else value
+    if isinstance(value, dict):
+        return {str(key): plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(item) for item in value]
+    return round(float(value), 6) if isinstance(value, (int, float)) else str(value)
+
+
+def drawn(holder, reader, layers=()):
+    """All that a page or form draws, and the layers around each filled shape in it.
+
+    The marks of layers are left out of the first. Names of resources are only numbered there, since they
+    come from object numbers, and those move when a PDF has layers.
+    """
+    resources = holder['/Resources']
+    stream = holder['/Contents'].get_object() if '/Contents' in holder else holder
+    marked, names, operations, shapes = [], {}, [], []
+    for operands, operator in ContentStream(stream, reader).operations:
+        if operator in (b'BDC', b'BMC'):
+            layer = resources['/Properties'].raw_get(operands[1]) if operands[0] == '/OC' else None
+            marked.append(layer)
+            if layer is not None:
+                assert layer.get_object()['/Type'] == '/OCG', layer.get_object()
+                continue
+        elif operator == b'EMC' and marked.pop() is not None:
+            continue
+        around = layers + tuple(layer for layer in marked if layer is not None)
+        if operator == b'Do':
+            form = resources['/XObject'][operands[0]]
+            assert form['/Subtype'] == '/Form' and '/OC' not in form, form
+            inside, more = drawn(form, reader, around)
+            operations.append((operator, [plain(form.get(key)) for key in ('/BBox', '/Matrix', '/Group')], inside))
+            shapes += more
+        elif operator == b'gs':
+            operations.append((operator, plain(resources['/ExtGState'][operands[0]])))
+        else:
+            operations.append((operator, [names.setdefault(str(x), f'name {len(names)}')
+                                          if isinstance(x, NameObject) else plain(x) for x in operands]))
+        if operator in (b'f', b'f*'):
+            shapes.append(around)
+    assert not marked, 'unbalanced marked content'
+    return operations, shapes
+
+
+def layer_names(layers):
+    return tuple(str(layer.get_object()['/Name']) for layer in layers)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration', 'links'])
+    parser.add_argument('--only', choices=['fitted', 'sizes', 'registration', 'links', 'layers'],
+                        help='run one group of checks. The layers are only checked when asked for here')
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -206,8 +308,8 @@ def main():
         (root / (label + '.log')).write_bytes(result.stdout + result.stderr)
         assert not result.returncode, (label, result.returncode, result.stderr[-500:])
 
-    def export(label, drawing, saved, *options):
-        """Export with the saved settings of a profile of its own. Returns the PDF and the log."""
+    def export(label, drawing, saved, *options, suffix='.pdf'):
+        """Export with the saved PDF settings of a profile of its own. Returns the file and the log."""
         for key in ('INKSCAPE_PROFILE_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
             path = root / label / key.lower()
             path.mkdir(parents=True)
@@ -219,7 +321,7 @@ def main():
             for key, value in saved.items():
                 ext.set('org.inkscape.output.pdf.capypdf.' + key, str(value).lower())
             ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
-        target = root / (label + '.pdf')
+        target = root / (label + suffix)
         run(label, args.inkscape.resolve(), drawing, '--export-pdf-version=1.7', *options,
             f'--export-filename={target}')
         return target, (root / (label + '.log')).read_bytes()
@@ -371,6 +473,64 @@ def main():
         assert (drawing.read_bytes(), drawing.stat().st_mtime_ns) == before
         print('PASS hyperlinks, bounds, destinations, warnings and identical pages with links disabled', flush=True)
 
+    def check_layers():
+        drawing = root / 'layers.svg'
+        drawing.write_text(LAYERS, encoding='utf-8')
+        before = drawing.read_bytes(), drawing.stat().st_mtime_ns
+        contents = []
+        for label, keep in [('layers-default', None), ('layers-off', False)]:
+            target, _ = export(label, drawing, {'preserveLayers': keep})
+            reader = PdfReader(target)
+            assert len(reader.pages) == 2, (label, len(reader.pages))
+            catalog = reader.trailer['/Root']
+            listed = []
+            if keep is None:
+                assert '/OCProperties' in catalog, (label, 'no layers')
+                listed = list(catalog['/OCProperties']['/OCGs'])
+                # Once each, although both pages show the drawing. What is hidden or has no name is no layer.
+                names = sorted(layer_names(listed))
+                assert names == sorted({name for names in LAYERED for name in names}), (label, names)
+            else:
+                assert '/OCProperties' not in catalog, (label, catalog['/OCProperties'])
+            for i, page in enumerate(reader.pages):
+                operations, shapes = drawn(page, reader)
+                assert all(layer in listed for layers in shapes for layer in layers), (label, i, 'unlisted layer')
+                found = [layer_names(layers) for layers in shapes]
+                assert found == (LAYERED if keep is None else [()] * len(LAYERED)), (label, i, found)
+                contents.append(operations)
+            run(label + '-render', args.pdftocairo.resolve(), '-png', '-r', '96', target, root / label)
+        # Forms, clips, opacity, blending, colours and coordinates are the same, not only what they look like.
+        assert contents[:2] == contents[2:], 'more than the layers changed'
+        print('PASS named, nested, hidden and unnamed layers, and the same drawing without them', flush=True)
+
+        for i, size in enumerate([(160, 96), (120, 96)]):
+            with Image.open(root / f'layers-default-{i + 1}.png') as on, \
+                    Image.open(root / f'layers-off-{i + 1}.png') as off:
+                on, off = on.convert('RGB'), off.convert('RGB')
+            assert on.size == off.size == size, (i, on.size, off.size)
+            assert ImageChops.difference(on, off).getbbox() is None, (i, 'rendered pages differ')
+            for point, colour in LAYER_PIXELS[i]:
+                assert off.getpixel(point) == colour, (i, point, off.getpixel(point), colour)
+            if not i:
+                # Inside the clip, and half as strong as its fill.
+                assert off.getpixel((108, 20)) not in ((221, 238, 204), (119, 51, 170)), off.getpixel((108, 20))
+        assert (drawing.read_bytes(), drawing.stat().st_mtime_ns) == before
+        print('PASS identical pages with and without layers', flush=True)
+
+        # The saved choice is for PDFs. The page of an Illustrator file keeps its layers.
+        native = root / 'layers-ai.svg'
+        native.write_text(LAYERS_AI, encoding='utf-8')
+        target, _ = export('layers-native', native, {'preserveLayers': False},
+                           '--export-extension=org.inkscape.output.ai.native', suffix='.ai')
+        catalog = PdfReader(target).trailer['/Root']
+        assert '/OCProperties' in catalog, 'no layers in the native file'
+        names = sorted(layer_names(catalog['/OCProperties']['/OCGs']))
+        assert names == ['Details', 'Front art'], names
+        print('PASS native Illustrator file keeps its layers', flush=True)
+
+    if args.only == 'layers':
+        check_layers()
+        return
     if args.only == 'links':
         check_links()
         return

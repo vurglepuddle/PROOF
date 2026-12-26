@@ -74,6 +74,21 @@ overlay. It does not change the hidden annotations in an Illustrator copy.
 `pdf-page-bleed-smoke.py --only links` checks the targets and areas on two
 pages. It also compares the rendered sheets with and without hyperlinks.
 
+## Layers
+
+**Preserve visible layers** in General starts on. Visible named layers
+are then optional content groups in the PDF. A PDF viewer can offer
+them as switches. Turn the option off to omit these switches. The
+artwork, clipping and blending stay the same. Hidden artwork stays out.
+Ordinary groups and unnamed layers have no switches. Layers embedded
+inside a placed PDF have their own rules.
+
+The choice belongs to the PDF preset and to each PDF row in Export.
+Presets saved before the option was added keep the previous default.
+The PDF page in a native Illustrator copy keeps its layers independently.
+`pdf-page-bleed-smoke.py --only layers` reads the marked content around
+each painted shape, checks the catalogue and compares two rendered pages.
+
 ## Trim and registration marks
 
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every

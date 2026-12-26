@@ -270,14 +270,15 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     } else if (auto group = cast<SPGroup>(item)) { // SPSymbol, SPRoot, SPMarker
 
         // Optional Content Group tracks layers
-        bool has_ocg = false;
-        if (group->isLayer()) {
-            if (auto label = group->label()) {
-                auto ocg = capypdf::OptionalContentGroup(label);
-                start_ocg(_doc._gen.add_optional_content_group(ocg));
-                has_ocg = true;
-            }
+        char const *const label = group->isLayer() ? group->label() : nullptr;
+        bool const has_ocg = label && _doc._layers;
+        if (has_ocg) {
+            auto ocg = capypdf::OptionalContentGroup(label);
+            start_ocg(_doc._gen.add_optional_content_group(ocg));
         }
+        // Counted without its marked content too, so that the layers in it are drawn the same either way.
+        if (label) ++_open_layers;
+        auto leave_layer = scope_exit([&] { if (label) --_open_layers; });
 
         // PROOF: a symbol's own space is fitted to the size it is shown at.
         if (auto symbol = cast<SPSymbol>(group)) transform(symbol->c2p);
@@ -319,7 +320,7 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                 } else if (is<SPGroup>(child_item) && !is<SPAnchor>(child_item) && !is<SPSymbol>(child_item) &&
                            !is<SPMarker>(child_item) && !masked && links.empty() && !is_isolated(child_item) &&
                            !style_needs_group(child_item->style) &&
-                           !(cast<SPGroup>(child_item)->isLayer() && _open_ocgs > 0)) {
+                           !(cast<SPGroup>(child_item)->isLayer() && _open_layers > 0)) {
                     // PROOF: a group with nothing of its own to apply (a layer, a plain or clipped group)
                     // is drawn where it is, as Illustrator's pages draw one. A non-isolated transparency
                     // group of its own is the same in PDF, but Poppler's Cairo backend, which PROOF's

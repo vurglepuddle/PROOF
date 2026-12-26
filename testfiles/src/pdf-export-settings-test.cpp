@@ -31,6 +31,7 @@
 #include "inkscape.h"
 #include "preferences.h"
 #include "ui/dialog/export-pdf-dialog.h"
+#include "ui/dialog/export-window/state.h"
 #include "ui/util.h"
 #include "util/scope_exit.h"
 
@@ -57,6 +58,7 @@ PdfExportSettings changed_settings()
     settings.trim_mark_weight = 0.4;
     settings.registration_marks = true;
     settings.hyperlinks = false;
+    settings.layers = false;
     return settings;
 }
 
@@ -73,6 +75,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_DOUBLE_EQ(actual.trim_mark_weight, expected.trim_mark_weight);
     EXPECT_EQ(actual.registration_marks, expected.registration_marks);
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
+    EXPECT_EQ(actual.layers, expected.layers);
 }
 
 /// Every value in the preferences below a path, as it is stored.
@@ -206,6 +209,7 @@ protected:
             "<param name='trimMarkWeight' gui-text='Weight' type='float' min='0.1' max='2' precision='2'>0.25</param>"
             "<param name='registrationMarks' gui-text='Registration marks' type='bool'>false</param>"
             "<param name='preserveHyperlinks' gui-text='Hyperlinks' type='bool'>true</param>"
+            "<param name='preserveLayers' gui-text='Layers' type='bool'>true</param>"
             "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -241,16 +245,21 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 auto reminder = named("PdfTrimWarning");
                 auto fix = dynamic_cast<Gtk::Button *>(named("PdfIncludeBleed"));
                 auto links = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveHyperlinks"));
+                auto layers = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveLayers"));
                 auto bleed = dynamic_cast<Gtk::CheckButton *>(named("PdfUsePageBleed"));
                 auto marks = dynamic_cast<Gtk::CheckButton *>(named("PdfTrimMarks"));
                 auto registration = dynamic_cast<Gtk::CheckButton *>(named("PdfRegistrationMarks"));
                 auto mode = dynamic_cast<Gtk::ComboBoxText *>(named("PdfTextMode"));
                 auto sections = dynamic_cast<Gtk::ListBox *>(named("PdfSections"));
                 auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
-                ASSERT_TRUE(reminder && fix && links && bleed && marks && registration && mode && sections && finish);
-                // On in the second round too, as the first one was cancelled with it off.
-                EXPECT_TRUE(links->get_mapped() && links->get_active());
-                EXPECT_TRUE(links->get_use_underline() && links->get_label().find("_") != Glib::ustring::npos);
+                ASSERT_TRUE(reminder && fix && links && layers && bleed && marks && registration && mode && sections &&
+                            finish);
+                // On in the second round too, as the first one was cancelled with them off.
+                for (auto option : {links, layers}) {
+                    EXPECT_TRUE(option->get_mapped() && option->get_active());
+                    EXPECT_TRUE(option->get_use_underline() && option->get_label().find("_") != Glib::ustring::npos);
+                }
+                EXPECT_FALSE(layers->get_tooltip_text().empty());
                 EXPECT_FALSE(marks->get_active() || registration->get_active());
                 EXPECT_TRUE(marks->get_use_underline() && registration->get_use_underline());
                 EXPECT_TRUE(reminder->get_mapped());
@@ -277,6 +286,13 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                     links->set_active(keep);
                     EXPECT_EQ(says(_("Preserve hyperlinks")), keep);
                     EXPECT_EQ(says(_("Do not preserve hyperlinks")), !keep);
+                }
+                EXPECT_TRUE(says(_("Preserve visible layers")));
+                for (bool keep : {false, true, false}) {
+                    layers->set_active(keep);
+                    EXPECT_EQ(says(_("Preserve visible layers")), keep);
+                    EXPECT_EQ(says(_("Do not preserve layers")), !keep);
+                    EXPECT_FALSE(links->get_active());
                 }
                 // The second round shows that Cancel left the stored sizes alone.
                 EXPECT_DOUBLE_EQ(offset->get_value(), 4.5);
@@ -334,11 +350,12 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_FALSE(marks->get_visible() || registration->get_visible());
                 EXPECT_FALSE(offset->is_visible() || weight->is_visible());
                 EXPECT_FALSE(reminder->get_visible());
-                // Unlike the marks, links are still the user's choice with a LaTeX overlay.
+                // Unlike the marks, links and layers are still the user's choice with a LaTeX overlay.
                 EXPECT_TRUE(links->get_visible() && links->is_sensitive());
-                EXPECT_TRUE(says(_("Do not preserve hyperlinks")));
+                EXPECT_TRUE(layers->get_visible() && layers->is_sensitive());
+                EXPECT_TRUE(says(_("Do not preserve hyperlinks")) && says(_("Do not preserve layers")));
                 mode->set_active_id("embed");
-                EXPECT_FALSE(links->get_active());
+                EXPECT_FALSE(links->get_active() || layers->get_active());
                 EXPECT_TRUE(bleed->get_visible());
                 EXPECT_FALSE(bleed->get_active());
                 EXPECT_TRUE(marks->get_visible() && registration->get_visible());
@@ -352,7 +369,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 EXPECT_FALSE(out->get_param_bool("usePageBleed"));
                 EXPECT_FALSE(out->get_param_bool("trimMarks"));
                 EXPECT_FALSE(out->get_param_bool("registrationMarks"));
-                EXPECT_TRUE(out->get_param_bool("preserveHyperlinks"));
+                EXPECT_TRUE(out->get_param_bool("preserveHyperlinks") && out->get_param_bool("preserveLayers"));
                 EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 4.5);
                 EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.5);
                 seen = true;
@@ -369,6 +386,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
         EXPECT_EQ(out->get_param_bool("trimMarks"), save);
         EXPECT_EQ(out->get_param_bool("registrationMarks"), save);
         EXPECT_EQ(out->get_param_bool("preserveHyperlinks"), !save);
+        EXPECT_EQ(out->get_param_bool("preserveLayers"), !save);
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), save ? 12 : 4.5);
         EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), save ? 0.4 : 0.5);
     }
@@ -405,9 +423,10 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
                 auto version = dynamic_cast<Gtk::ComboBoxText *>(named("PdfCompatibility"));
                 auto resolution = dynamic_cast<Gtk::ComboBoxText *>(named("PdfResolutionPreset"));
                 auto links = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveHyperlinks"));
+                auto layers = dynamic_cast<Gtk::CheckButton *>(named("PdfPreserveLayers"));
                 auto marks = dynamic_cast<Gtk::CheckButton *>(named("PdfTrimMarks"));
                 auto finish = dynamic_cast<Gtk::Button *>(named(save ? "PdfSave" : "PdfCancel"));
-                ASSERT_TRUE(preset && version && resolution && links && marks && finish);
+                ASSERT_TRUE(preset && version && resolution && links && layers && marks && finish);
                 auto modified = [preset] {
                     auto const text = preset->get_active_text();
                     EXPECT_TRUE(text == _("[PROOF Default]") || text == _("[PROOF Default] (Modified)")) << text.raw();
@@ -429,13 +448,15 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
                     EXPECT_EQ(version->get_active_id(), "PDF-1.7");
                     EXPECT_EQ(resolution->get_active_id(), "300");
                     EXPECT_FALSE(dpi->is_visible());
-                    EXPECT_TRUE(links->get_active());
+                    EXPECT_TRUE(links->get_active() && layers->get_active());
                     EXPECT_FALSE(marks->get_active());
                     EXPECT_DOUBLE_EQ(offset->get_value(), 6);
                 } else {
-                    for (bool keep : {false, true}) {
-                        links->set_active(keep);
-                        EXPECT_EQ(modified(), !keep);
+                    for (auto option : {links, layers}) {
+                        for (bool keep : {false, true}) {
+                            option->set_active(keep);
+                            EXPECT_EQ(modified(), !keep);
+                        }
                     }
                     for (auto id : {"PDF-2.0", "PDF-1.7"}) {
                         version->set_active_id(id);
@@ -792,6 +813,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::trim_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::registration_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
+    EXPECT_TRUE(modified(&PdfExportSettings::layers));
 }
 
 TEST_F(PdfExportSettingsTest, PresetCountsMarkSizesOnlyWithTheirMarks)
@@ -821,7 +843,8 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
-                      "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "blurToBitmap", "resolution"}) {
+                      "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "blurToBitmap",
+                      "resolution"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -980,6 +1003,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
     // What becomes of one value of each preset. Nothing means that it's missing.
     std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
         {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
+        {"preserveLayers", "maybe"},
         {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"}, {"trimMarkOffset", "6,5"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
@@ -1045,6 +1069,137 @@ TEST_F(PdfExportSettingsTest, SavedPresetsFitTheWriterAndKeepTheirVersion)
     ASSERT_EQ(presets.list().size(), 2u);
     EXPECT_EQ(presets.list()[0].settings.version, "PDF-1.7");
     EXPECT_EQ(presets.list()[1].settings.version, "PDF-2.0");
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsFromBeforeTheLayersOptionKeepLayers)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", changed_settings()));
+    ASSERT_TRUE(presets.stage("Flat", changed_settings()));
+    presets.commit();
+    auto const path = presets.list()[0].path;
+    prefs->remove(path + "/preserveLayers");
+    // The answer of the last export has no part in this.
+    out->set_param_bool("preserveLayers", false);
+    auto const before = stored_values();
+    ASSERT_FALSE(before.contains(path.raw() + "/preserveLayers"));
+
+    presets = PdfPresets::load(*out);
+    EXPECT_EQ(stored_values(), before);
+    EXPECT_EQ(presets.check("Old"), PdfPresets::NameCheck::Exists);
+    ASSERT_EQ(presets.list().size(), 2u);
+    auto expected = changed_settings();
+    expected.layers = true;
+    expect_settings(presets.list()[0].settings, expected);
+    expect_settings(presets.list()[1].settings, changed_settings());
+
+    // Saving another preset leaves the old one alone, and replacing it stores the answer.
+    ASSERT_TRUE(presets.stage("Flat", {}, true));
+    presets.commit();
+    EXPECT_FALSE(stored_values(path).contains(path.raw() + "/preserveLayers"));
+    ASSERT_TRUE(presets.stage("Old", changed_settings(), true));
+    presets.commit();
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    expect_settings(presets.list()[0].settings, changed_settings());
+    expect_settings(presets.list()[1].settings, {});
+}
+
+TEST_F(PdfExportSettingsTest, LayersArePreservedByDefaultAndStagedUntilAccepted)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::load(*out);
+    settings.version = "PDF-1.7";
+    EXPECT_TRUE(PdfExportSettings{}.layers);
+    EXPECT_TRUE(settings.layers);
+    settings.layers = false;
+    // The artwork is all there, so this is nothing to warn about.
+    EXPECT_FALSE(settings.has_warnings());
+    EXPECT_TRUE(out->get_param_bool("preserveLayers"));
+    for (auto text : {"embed", "paths", "LaTeX"}) {
+        for (bool keep : {false, true}) {
+            settings.text = text;
+            settings.layers = keep;
+            settings.apply(*out);
+            auto const loaded = PdfExportSettings::load(*out);
+            EXPECT_EQ(loaded.text, text);
+            EXPECT_EQ(loaded.layers, keep);
+            EXPECT_TRUE(loaded.hyperlinks);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, FreshWriterPreservesLayersAndKeepsASavedChoice)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    char const *layers = "/extensions/org.inkscape.output.pdf.capypdf.preserveLayers";
+    for (bool saved : {true, false}) {
+        if (saved) {
+            prefs->setBool(layers, false);
+        } else {
+            prefs->remove(layers);
+        }
+        Extension::Internal::PdfOutput::init();
+        auto out = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+        ASSERT_TRUE(out);
+        // The other answer stands in for a writer that doesn't have the option.
+        EXPECT_EQ(out->get_param_bool("preserveLayers", saved), !saved);
+        EXPECT_EQ(PdfExportSettings::load(*out).layers, !saved);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    constexpr char const *id = "org.inkscape.output.pdf.capypdf";
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(std::string("/extensions/") + id + ".preserveLayers");
+    Extension::Internal::PdfOutput::init();
+    auto out = dynamic_cast<Extension::Output *>(Extension::db.get(id));
+    ASSERT_TRUE(out);
+    auto encode = [&](Options const &options, char const *writer) {
+        Recipe recipe;
+        recipe.row.format.suffix = "-print";
+        recipe.id = writer;
+        recipe.options = options;
+        return encode_rows({recipe});
+    };
+    for (bool keep : {false, true}) {
+        SCOPED_TRACE(keep);
+        out->set_param_bool("preserveLayers", keep);
+        auto const options = read_options(*out);
+        ASSERT_TRUE(options.contains("preserveLayers"));
+        auto const rows = decode_rows(encode(options, id));
+        ASSERT_EQ(rows.size(), 1u);
+        EXPECT_EQ(rows[0].options, options);
+        // The row decides, whatever was chosen for another PDF since.
+        out->set_param_bool("preserveLayers", !keep);
+        apply_options(*out, rows[0].options);
+        EXPECT_EQ(PdfExportSettings::load(*out).layers, keep);
+    }
+    // A row from before the option has layers, also after a PDF without them.
+    auto old = read_options(*out);
+    ASSERT_EQ(old.erase("preserveLayers"), 1u);
+    auto rows = decode_rows(encode(old, id));
+    ASSERT_EQ(rows.size(), 1u);
+    out->set_param_bool("preserveLayers", false);
+    apply_options(*out, rows[0].options);
+    EXPECT_TRUE(PdfExportSettings::load(*out).layers);
+    // Nothing is added to a row without options of its own, or to another writer's.
+    rows = decode_rows(encode({}, id));
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_TRUE(rows[0].options.empty());
+    rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].options, old);
 }
 
 TEST_F(PdfExportSettingsTest, StagingAndDiscardDoNotChangeParametersOrMigration)

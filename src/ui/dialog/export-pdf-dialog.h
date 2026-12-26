@@ -25,6 +25,7 @@ struct PdfExportSettings
     double trim_mark_weight = 0.25;
     bool registration_marks = false;
     bool hyperlinks = true;
+    bool layers = true; ///< Visible layers with a name become layers of the PDF. Their artwork is there either way.
 
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
@@ -65,7 +66,8 @@ public:
 
     static constexpr std::size_t MAX_NAME = 60; ///< In characters.
 
-    /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it.
+    /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it. One from
+    /// before there was a choice about layers keeps them.
     static PdfPresets load(Extension::Output const &output);
     /// What to call a preset whose settings have been changed.
     static Glib::ustring modified_label(Glib::ustring const &name);

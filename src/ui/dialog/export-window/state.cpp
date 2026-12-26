@@ -208,6 +208,9 @@ std::vector<Recipe> decode_rows(std::string const &data)
             if (!(stream >> std::quoted(k) >> std::quoted(v))) return {};
             recipe.options.emplace(k, v);
         }
+        // A PDF row from before there was a choice about layers has them, as it did. Without this it would
+        // take the answer of the last PDF that was saved.
+        if (count && recipe.id == "org.inkscape.output.pdf.capypdf") recipe.options.emplace("preserveLayers", "true");
         rows.push_back(recipe);
     }
     return rows;

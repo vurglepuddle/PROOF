@@ -70,6 +70,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
     settings.hyperlinks = output.get_param_bool("preserveHyperlinks", true);
+    settings.layers = output.get_param_bool("preserveLayers", true);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -86,6 +87,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
     output.set_param_bool("registrationMarks", registration_marks);
     output.set_param_bool("preserveHyperlinks", hyperlinks);
+    output.set_param_bool("preserveLayers", layers);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -97,7 +99,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     auto differ = [](double a, double b) { return std::abs(a - b) >= 0.005; };
     return version != preset.version || text != preset.text || strokes != preset.strokes ||
            rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
-           page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks ||
+           page_bleed != preset.page_bleed || hyperlinks != preset.hyperlinks || layers != preset.layers ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            ((trim_marks || registration_marks) && differ(trim_mark_offset, preset.trim_mark_offset)) ||
            (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
@@ -162,7 +164,8 @@ PdfPresets::NameCheck check_name(Glib::ustring const &text)
 }
 
 /// The settings of a stored preset. There are none unless every option is there with a value the window
-/// can show, since a guess would pass for what the user has saved.
+/// can show, since a guess would pass for what the user has saved. Only an option that came later than
+/// the presets may be missing, and then it is what PDFs had before.
 std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> const &record)
 {
     PdfExportSettings settings;
@@ -195,6 +198,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     number("trimMarkWeight", settings.trim_mark_weight);
     flag("registrationMarks", settings.registration_marks);
     flag("preserveHyperlinks", settings.hyperlinks);
+    if (record.contains("preserveLayers")) flag("preserveLayers", settings.layers);
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
     if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
@@ -297,6 +301,7 @@ void PdfPresets::commit()
         prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
         prefs->setBool(key("registrationMarks"), settings.registration_marks);
         prefs->setBool(key("preserveHyperlinks"), settings.hyperlinks);
+        prefs->setBool(key("preserveLayers"), settings.layers);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
         preset.staged = false;
@@ -563,8 +568,18 @@ public:
         _hyperlinks.set_name("PdfPreserveHyperlinks");
         _hyperlinks.set_label(_("Preserve _hyperlinks"));
         _hyperlinks.set_use_underline();
-        options.append(_hyperlinks);
-        options.append(*label(_("Editing capabilities, viewing after saving, layers, thumbnails and Fast Web View options will come in later versions.")));
+        _layers.set_name("PdfPreserveLayers");
+        _layers.set_label(_("Preserve visible _layers"));
+        _layers.set_use_underline();
+        _layers.set_tooltip_text(_("Visible layers that have a name can be shown and hidden in PDF viewers that support "
+                                   "layers. Without this, the PDF has the same artwork but no layers. Hidden layers are "
+                                   "never included."));
+        // Side by side like the marks, so the page needs no more height.
+        auto kept = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
+        kept->append(_hyperlinks);
+        kept->append(_layers);
+        options.append(*kept);
+        options.append(*label(_("Editing capabilities, viewing after saving, thumbnails and Fast Web View options will come in later versions.")));
         pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
@@ -672,6 +687,7 @@ public:
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _strokes.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _hyperlinks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _layers.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -723,6 +739,7 @@ private:
         _text.set_active_id(settings.text);
         _strokes.set_active(settings.strokes);
         _hyperlinks.set_active(settings.hyperlinks);
+        _layers.set_active(settings.layers);
         _bleed.set_active(settings.page_bleed);
         _marks.set_active(settings.trim_marks);
         _registration.set_active(settings.registration_marks);
@@ -820,6 +837,7 @@ private:
         _settings.text = _text.get_active_id();
         _settings.strokes = _strokes.get_active();
         _settings.hyperlinks = _hyperlinks.get_active();
+        _settings.layers = _layers.get_active();
         _settings.page_bleed = _bleed.get_active();
         bool const latex = _settings.text == "LaTeX";
         _bleed.set_visible(!latex);
@@ -874,6 +892,7 @@ private:
         }
         if (!trim && !registration) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
+        text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
         if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
         if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
         if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
@@ -897,6 +916,7 @@ private:
     Gtk::ComboBoxText _text;
     Gtk::CheckButton _strokes;
     Gtk::CheckButton _hyperlinks;
+    Gtk::CheckButton _layers;
     Gtk::CheckButton _bleed;
     Gtk::Box _trim_warning{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label _bleed_detail;
