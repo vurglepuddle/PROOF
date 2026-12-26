@@ -450,12 +450,14 @@ case "$scope" in
         run_pdf_check mask16 9 --only calibrated-comparison
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
+        run_pdf_check png-depth 1 --only-interpolation
         run_pdf_check device16-fallback 1
         run_pdf_check calibrated-grey 2 --only-wide
         run_pdf_check spot16 5
         run_pdf_check spot16-mask 15 --interpolation-controls
         run_pdf_check spot16-mask 7 --only resave --interpolation-controls hidden-ink \
             --interpolation-controls tint --interpolation-controls missing-mask
+        run_pdf_check spot16-mask 3 --only tinted-reprint
         run_pdf_check spot16-mask 2 --only luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
 esac
