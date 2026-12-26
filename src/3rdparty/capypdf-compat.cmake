@@ -32,6 +32,22 @@ function(proof_capypdf_overlay name needle replacement)
     file(CONFIGURE OUTPUT "${CAPYPDF_PROOF_DIR}/${name}" CONTENT "${text}" @ONLY)
 endfunction()
 
+# The format 6 map carries one big-endian glyph id per subset entry.
+# append_bytes accepts a byte span, not a vector of uint16_t.
+proof_capypdf_overlay(ft_subsetter.cpp
+    "    append_bytes(buf, glyphids);"
+    "    append_bytes(buf, std::as_bytes(std::span{glyphids}));")
+
+# Match a TrueType subset to its PDF descriptor. Only CFF uses
+# FontFile3 and its mandatory subtype. Length1 is already present.
+proof_capypdf_overlay(pdfwriter.cpp
+    [==[        fmt.add_token_pair("/Subtype", "/OpenType");
+        fmt.end_dict();]==]
+    [==[        fmt.end_dict();]==])
+proof_capypdf_overlay(pdfwriter.cpp
+    [==[    fmt.add_token("/FontFile3");]==]
+    [==[    fmt.add_token(font.fontdata.in_cff_format() ? "/FontFile3" : "/FontFile2");]==])
+
 proof_capypdf_overlay(ft_subsetter.hpp
     [==[    void set_num_glyphs(uint16_t glyph_count);
     void swap_endian();]==]

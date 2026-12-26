@@ -204,12 +204,19 @@ def main():
             check(label + ": four distinct embedded instances", len(embedded) == len(instances))
             got_bounds = []
             for fontkind, blob in embedded:
-                # CapyPDF also uses FontFile3/OpenType for an sfnt with TrueType outlines.
                 if blob[:4] in (b"\0\1\0\0", b"OTTO"):
                     with TTFont(BytesIO(blob)) as font:
+                        check(label + ": TrueType descriptor", fontkind == "/FontFile2")
+                        cmap = font.getTableData("cmap")
+                        glyphs = font["maxp"].numGlyphs
+                        ids = b"".join(i.to_bytes(2, "big") for i in range(glyphs))
+                        check(label + ": matching TrueType glyph map",
+                              cmap[12:14] == b"\0\6" and int.from_bytes(cmap[14:16], "big") == 10 + len(ids)
+                              and int.from_bytes(cmap[20:22], "big") == glyphs and cmap[22:] == ids)
                         check(label + ": embedded TrueType is static", "fvar" not in font and "gvar" not in font)
                         got_bounds.append(bounds(font.getGlyphSet()[font.getGlyphOrder()[1]]))
                 else:
+                    check(label + ": CFF descriptor", fontkind == "/FontFile3")
                     font = CFFFontSet()
                     font.decompile(BytesIO(blob), None)
                     check(label + ": embedded CFF1 is static", font.major == 1)

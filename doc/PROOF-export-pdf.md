@@ -458,9 +458,12 @@ still paths). Left: the font as CapyPDF writes it, a CID font by glyph ids whose
 `cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca` and `maxp`. Native `.ai` saving isn't affected:
 Illustrator reads its records.
 
-Poppler also warns "Mismatch between font type and embedded font file" for every TrueType font
-CapyPDF embeds (`/FontFile3 /OpenType`, valid from PDF 1.6); PDF 1.3 to 1.5 and PDF/X-1a/-3 will
-need `/FontFile2`.
+PROOF now embeds the TrueType subset under `/FontFile2`, with its decoded
+length and a format 6 `cmap` carrying the actual subset glyph numbers. This
+removes Poppler’s font-type warning. CFF subsets still use `/FontFile3`
+with `/CIDFontType0C`. The synthetic checks in `variable-font-export-smoke.py`
+verify the embedded fonts on the PDF and native Illustrator pages. Editable
+text on opening a standalone PDF in Illustrator remains a separate issue.
 
 ## Next
 
