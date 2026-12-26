@@ -7780,6 +7780,77 @@ TEST_F(AiNativeImportTest, WrittenNamesOfMaskWrappersClippedLayersAndIllustrator
     EXPECT_NE(legacy.records.find("(Art) Ln\n"), std::string::npos);
 }
 
+TEST_F(AiNativeImportTest, ProcessLabWarningsFollowWrittenPaint)
+{
+    auto doc = svg_document(R"svg(
+        <defs>
+          <linearGradient id="sw" inkscape:swatch="solid"><stop stop-color="lab(55 20 -30)"/></linearGradient>
+          <rect id="unused" width="10" height="10" fill="lab(55 20 -30)"/>
+        </defs>
+        <rect id="flat" width="20" height="20" fill="lab(55 20 -30)" stroke="lab(65 -12 31)" stroke-width="3"/>
+        <rect id="current" x="30" width="20" height="20" color="lab(45 10 10)" fill="currentColor"/>
+        <rect id="solid" x="60" width="20" height="20" fill="url(#sw)"/>
+        <rect id="idle" x="90" width="20" height="20" color="lab(50 0 0)" fill="device-cmyk(0 1 0 0)"
+              stroke="lab(50 0 0)" stroke-width="0"/>
+        <text id="type" x="10" y="50" style="font-family:Arial;font-size:14px">A<tspan id="run"
+              style="stroke:lab(60 -5 10);stroke-width:0.5">B</tspan></text>
+        <text id="swatchtype" x="10" y="80" style="font-family:Arial;font-size:14px;fill:url(#sw)">C</text>
+    )svg");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Extension::ExportReport report;
+    auto const written = AN::write_records(doc.get(), AN::RecordsVersion::Modern, &report);
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_NE(written.records.find(" Xa\n"), std::string::npos);
+    EXPECT_NE(written.records.find(" XA\n"), std::string::npos);
+    auto const texts = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(texts->error.empty()) << texts->error;
+    ASSERT_EQ(texts->stories.size(), 2u);
+    for (auto const &e : texts->errors) ASSERT_TRUE(e.empty()) << e;
+    auto const &stroke = texts->stories[0]->lines.at(0).runs.at(1).style.stroke;
+    auto const &fill = texts->stories[1]->lines.at(0).runs.at(0).style.fill;
+    ASSERT_TRUE(stroke && fill);
+    EXPECT_EQ(stroke->model, AN::Color::Model::Rgb);
+    EXPECT_EQ(fill->model, AN::Color::Model::Rgb);
+
+    auto const full = report.details(true);
+    ASSERT_EQ(report.findings.size(), 5u) << full;
+    EXPECT_FALSE(report.has_errors());
+    auto const &reason = report.findings.front().reason;
+    EXPECT_NE(reason.find("process Lab"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("RGB"), std::string::npos) << reason;
+    EXPECT_NE(full.find("[current, flat, solid, swatchtype, type]"), std::string::npos) << full;
+    EXPECT_EQ(full.find(reason), full.rfind(reason)) << full;
+}
+
+TEST_F(AiNativeImportTest, ProcessLabWarningsRequireAcceptedRecords)
+{
+    std::string const path = R"svg(<rect id="ink" width="20" height="20" fill="none" stroke="lab(50 20 30)"/>)svg";
+    auto doc = svg_document(path);
+    ASSERT_TRUE(doc);
+    Extension::ExportReport report;
+    auto const legacy = AN::write_records(doc.get(), AN::RecordsVersion::Illustrator7, &report);
+    ASSERT_TRUE(legacy.refused.empty()) << legacy.refused.front();
+    EXPECT_NE(legacy.records.find(" XA\n"), std::string::npos);
+    ASSERT_EQ(report.findings.size(), 1u);
+    EXPECT_EQ(report.findings.front().object, "ink");
+    EXPECT_EQ(report.findings.front().severity, Extension::Severity::Warning);
+
+    // The first path was prepared, but the following text cannot be written.
+    auto refused = svg_document(path + R"svg(<text x="10" y="60"
+        style="font-family:Arial;font-size:14px;fill:lab(50 0 0);fill-opacity:0.5">A</text>)svg");
+    ASSERT_TRUE(refused);
+    for (auto version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+        Extension::ExportReport failed;
+        auto const written = AN::write_records(refused.get(), version, &failed);
+        EXPECT_FALSE(written.refused.empty());
+        EXPECT_TRUE(written.records.empty());
+        EXPECT_TRUE(failed.findings.empty()) << failed.details(true);
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenRecordsKeepInksDefinedInLabAndRgb)
 {
     auto doc = svg_document(R"(<g inkscape:groupmode="layer" inkscape:label="Ink">)"
@@ -7800,8 +7871,10 @@ TEST_F(AiNativeImportTest, WrittenRecordsKeepInksDefinedInLabAndRgb)
     doc->getObjectById("cmyk")->setAttribute("style", "fill:url(#" + cmyk + ")");
     doc->ensureUpToDate();
 
-    auto const written = AN::write_records(doc.get());
+    Extension::ExportReport report;
+    auto const written = AN::write_records(doc.get(), AN::RecordsVersion::Modern, &report);
     ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_TRUE(report.findings.empty()) << report.details(true);
     auto const &records = written.records;
     // Every name, then CMYK inks by their CMYK and RGB and Lab inks by their RGB, that list last;
     // all after the format, as Illustrator writes them. Before it, a `%%+` line left Illustrator
@@ -9279,8 +9352,10 @@ TEST_F(AiNativeImportTest, WrittenTypeInInksNamesTheirArtStylesAndReadsBack)
     doc->getObjectById("again")->setAttribute("style", "fill:url(#" + cmyk + ")");
     doc->ensureUpToDate();
 
-    auto const written = AN::write_records(doc.get());
+    Extension::ExportReport report;
+    auto const written = AN::write_records(doc.get(), AN::RecordsVersion::Modern, &report);
     ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    EXPECT_TRUE(report.findings.empty()) << report.details(true);
     auto const &records = written.records;
     // One art style for each ink and tint, the line a path in it has, before the text
     // documents; the ink declared as for a path.

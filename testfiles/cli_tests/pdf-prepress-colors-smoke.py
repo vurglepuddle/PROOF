@@ -110,6 +110,9 @@ def main():
             (out / (label + '-ai.log')).write_bytes(saved.stdout + saved.stderr)
             if label == 'flat':
                 check('native page: Lab space retained', saved.returncode == 0 and ai.is_file() and b'/Lab' in serialized(ai))
+                warning = b'Editable Illustrator artwork stores process Lab fills and strokes as RGB.'
+                check('native process Lab conversion reported once for the path and type',
+                      saved.stderr.count(warning) == 1 and b'Warning [flat, type]: ' + warning in saved.stderr)
             else:
                 check('empty name: native refusal preserves destination', saved.returncode != 0 and ai.read_bytes() == previous and
                       b'Error [target]: Spot ink name is empty.' in saved.stderr)

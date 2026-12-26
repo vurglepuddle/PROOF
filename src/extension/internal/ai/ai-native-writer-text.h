@@ -28,6 +28,7 @@ struct WrittenStory
     std::size_t story = 0;            ///< Its index among the typed stories.
     bool empty = false;               ///< Nothing is typed in it: there is nothing to write.
     bool scaled = false;              ///< A stretch was factored into character scale.
+    bool lab_to_rgb = false;          ///< A process fill or stroke in this story was converted from Lab.
     std::vector<std::string> refused; ///< Why it can't be written; then nothing was added.
     /// Area type's frame, or the path type is set on, in the text's own coordinates. The text
     /// object carries it too, as its `/Art` path.

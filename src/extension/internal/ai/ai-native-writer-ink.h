@@ -26,8 +26,8 @@ class Color;
 
 namespace Inkscape::Extension::Internal::AiNative {
 
-/// A solid process swatch on a shape or on type. Keep CMYK numbers out of the RGB preview.
-Colors::Color process_swatch_colour(SPGradient &swatch);
+/// Keep CMYK numbers on a solid process swatch. Flag a Lab stop before taking its RGB preview.
+Colors::Color process_swatch_colour(SPGradient &swatch, bool &lab_to_rgb);
 
 struct InkDefinition
 {

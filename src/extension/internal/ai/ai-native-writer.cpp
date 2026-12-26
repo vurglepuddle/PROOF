@@ -210,11 +210,13 @@ private:
     std::vector<std::string> path_types(SPShape const *shape, Geom::PathVector const &paths, Geom::Affine const &affine);
     void path_data(Geom::Path const &path, std::string_view types);
     void state(std::string &cache, std::string const &line);
-    std::optional<std::string> paint(SPIPaint const &p, SPStyle const *style, bool fill, Geom::Affine const &affine);
+    std::optional<std::string> paint(SPIPaint const &p, SPObject const *owner, bool fill, Geom::Affine const &affine);
     std::optional<std::string> ink_paint(SpotInk::Ink const &ink, bool fill);
     std::optional<std::string> pattern_paint(SPPattern const *pattern, Geom::Affine const &affine, bool fill);
     std::optional<std::string> define_pattern(SPPattern const *root, double width, double height);
     std::optional<std::string> colour(Colors::Color const &c, bool fill);
+    void note_lab_conversion(SPObject const &owner);
+    void report_lab_conversions() const;
     bool declare_ink(std::string const &name, InkDefinition const &ink);
     std::string encoded_name(std::string const &text, std::string_view what);
     void ink_comments(std::ostream &head);
@@ -234,6 +236,7 @@ private:
     std::string check_frames(std::string_view text_records) const;
     std::ostringstream _body;
     std::set<std::string> _refused;
+    std::set<std::string> _lab_to_rgb;
     std::map<std::string, InkDefinition> _spots;
     /// Registration used as defined in CMYK (Xs), and as an RGB document defines it, in RGB (Xz).
     bool _registration = false;
@@ -337,18 +340,43 @@ std::optional<std::string> Writer::colour(Colors::Color const &c, bool fill)
     return {};
 }
 
+void Writer::note_lab_conversion(SPObject const &owner)
+{
+    if (!_report) return;
+    auto const id = owner.getAttribute("id");
+    _lab_to_rgb.emplace(id ? id : "(unnamed)");
+}
+
+// Wait until the entire record stream is accepted, including any stretched
+// frames. A refusal elsewhere in the drawing leaves no converted copy.
+void Writer::report_lab_conversions() const
+{
+    if (!_report || _report->has_errors()) return;
+    for (auto const &id : _lab_to_rgb) {
+        _report->add(id, _("Editable Illustrator artwork stores process Lab fills and strokes as RGB. "
+                           "Keep an SVG copy to preserve the Lab values."), Severity::Warning, true);
+    }
+}
+
 /// The operator that sets this paint, or nothing for none (and for what is refused). `affine`
 /// places the painted object in art space, as a pattern needs.
-std::optional<std::string> Writer::paint(SPIPaint const &p, SPStyle const *style, bool fill, Geom::Affine const &affine)
+std::optional<std::string> Writer::paint(SPIPaint const &p, SPObject const *owner, bool fill, Geom::Affine const &affine)
 {
     _alpha = 1.0;
     if (p.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL || p.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) {
         refuse("context paint");
         return {};
     }
-    if (p.paintOrigin == SP_CSS_PAINT_ORIGIN_CURRENT_COLOR) return colour(style->color.getColor(), fill);
+    auto process = [&](Colors::Color const &c, bool lab_swatch = false) {
+        auto result = colour(c, fill);
+        if (result && owner && _masks.empty() && (lab_swatch || c.getSpace()->getType() == Type::LAB)) {
+            note_lab_conversion(*owner);
+        }
+        return result;
+    };
+    if (p.paintOrigin == SP_CSS_PAINT_ORIGIN_CURRENT_COLOR) return process(owner->style->color.getColor());
     if (p.isNone()) return {};
-    if (p.isColor()) return colour(p.getColor(), fill);
+    if (p.isColor()) return process(p.getColor());
     auto server = p.isPaintserver() && p.href ? p.href->getObject() : nullptr;
     auto swatch = cast<SPGradient>(server);
     if (swatch && swatch->isSolid()) {
@@ -371,7 +399,10 @@ std::optional<std::string> Writer::paint(SPIPaint const &p, SPStyle const *style
                 refuse("malformed Registration ink definitions");
                 return {};
             }
-            return colour(_masks.empty() ? process_swatch_colour(*swatch) : swatch->getPreviewAverageColor(), fill);
+            if (!_masks.empty()) return colour(swatch->getPreviewAverageColor(), fill);
+            bool lab = false;
+            auto const c = process_swatch_colour(*swatch, lab);
+            return process(c, lab);
         }
         if (!_masks.empty()) {
             refuse("spot inks in opacity masks");
@@ -782,12 +813,12 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
     if (stroke_gradient) stroke_instance = prepare_gradient(true);
     // A compound path's early contours need a plain paint before its final gradient.
     double fill_alpha = 1.0, stroke_alpha = 1.0;
-    fill = fill_gradient ? std::optional<std::string>("0 g") : paint(style->fill, style, true, affine);
+    fill = fill_gradient ? std::optional<std::string>("0 g") : paint(style->fill, owner, true, affine);
     if (!fill_gradient) fill_alpha = _alpha;
     if (stroke_gradient) {
         stroke = "0 G";
     } else if (style->stroke_width.computed > 0) {
-        stroke = paint(style->stroke, style, false, affine);
+        stroke = paint(style->stroke, owner, false, affine);
         stroke_alpha = _alpha;
     }
     fill_alpha *= scale24(style->fill_opacity.value);
@@ -1049,6 +1080,7 @@ void Writer::text_object(SPText const *text, bool clipped, bool masked, std::str
         else refuse(why);
     }
     if (!written.refused.empty() || written.empty) return;
+    if (written.lab_to_rgb) note_lab_conversion(*text);
     if (written.scaled && written.frame) _scaled_frames.emplace(written.story, text);
     state(_transparency, clipped ? std::string(OPAQUE) : own);
     _body << "/AI11Text :\n0 /FreeUndo ,\n0 /FrameIndex ,\n" << written.story << " /StoryIndex ,\n";
@@ -1705,6 +1737,7 @@ WrittenRecords Writer::write()
         }
         head << "%%EndSetup\n";
         out.records = head.str() + _body.str() + "%%PageTrailer\n%%Trailer\n%%EOF\n";
+        report_lab_conversions();
         return out;
     }
 
@@ -1784,6 +1817,7 @@ WrittenRecords Writer::write()
 
     out.records = head.str() + _body.str() +
                   "%%PageTrailer\ngsave annotatepage grestore showpage\n%%Trailer\n%%EOF\n";
+    report_lab_conversions();
     return out;
 }
 

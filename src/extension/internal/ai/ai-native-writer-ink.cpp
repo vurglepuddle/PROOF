@@ -74,11 +74,12 @@ std::optional<std::array<double, 4>> process(Colors::Color const &definition, SP
 
 } // namespace
 
-Colors::Color process_swatch_colour(SPGradient &swatch)
+Colors::Color process_swatch_colour(SPGradient &swatch, bool &lab_to_rgb)
 {
     // A solid swatch has a single stop. Its preview colour has already lost the plate
     // amounts, even when the swatch was pure black.
     auto const colour = swatch.getFirstStop()->getColor();
+    if (colour.getSpace()->getType() == Type::LAB) lab_to_rgb = true;
     return colour.getSpace()->getComponentType() == Type::CMYK ? colour : swatch.getPreviewAverageColor();
 }
 

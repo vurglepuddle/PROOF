@@ -123,20 +123,28 @@ for exact geometric/format bounds; source checks remain authoritative.
 
 ## Colour and rendering contracts
 
-Document ICC profiles are saved byte for byte. Process numbers, spot definitions
-and tints remain editable. Illustrator's profile assignment is a separate,
-owner-deferred qualification item; preserved profile bytes alone do not prove
-Illustrator applies the intended profile in every route.
+Document ICC profiles are saved byte for byte. CMYK process numbers, spot
+definitions and tints remain editable. The owner deferred qualification
+of Illustrator's profile assignment. The profile bytes alone cannot show
+which profile Illustrator applies in every route.
+
+**Process Lab fills and strokes.** Keep an SVG copy to preserve Lab values.
+The editable Illustrator records use RGB for these paints on paths and
+type. Saving a copy groups the affected objects in a warning, including
+when the colour comes from a solid swatch or the current colour. A named
+spot ink with a Lab definition keeps that definition. The PDF page can
+also retain Lab on ordinary flat process fills and strokes.
 
 Classic gradients blend in the document's mode; a CMYK document's canvas uses
 profile-converted CMYK samples. CMYK meshes similarly blend their channels
 before display conversion. The native records keep supported stops in their
 own colour models, with their midpoints, tints and opacity. In the PDF page
 a single ink's tints print on its plate. In CMYK, blends with other inks or
-process colour print on the plates they use. In RGB, a mixed gradient uses
-process colour and the export warns which inks lost their plates. Full CMYK transparency
-compositing and knockout appearance on PROOF's canvas remain limited; retaining
-the native blend/knockout records is not screen parity.
+process colour print on the plates they use. In RGB, supported [Classic
+gradients with one spot ink](PROOF-spot-inks.md) print with a separate
+spot plate. The export warns about inks lost to process colour in other
+combinations. The canvas has limited support for CMYK transparency and
+knockout even when the editable file retains the settings.
 
 <a id="native-oklab-gradients-2026-10-22"></a>
 ### Oklab / Perceptual gradients

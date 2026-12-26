@@ -211,7 +211,8 @@ std::optional<std::string> colour_values(Colors::Color const &c)
 /// A paint on type, as its dictionary; nothing for none, and for what is refused. `by_ink`
 /// names the art style of an ink's swatch (TextStories::ink_operator), or refuses it.
 std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, double opacity, std::set<std::string> &why,
-                                      std::function<std::optional<std::string>(SPIPaint const &)> const &by_ink)
+                                      std::function<std::optional<std::string>(SPIPaint const &)> const &by_ink,
+                                      bool &lab_to_rgb)
 {
     if (p.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL || p.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE) {
         why.insert("context paint on type");
@@ -245,7 +246,7 @@ std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, d
                 if (!name) return {};
                 return "<< /99 /CAITextPaint /5 " + utf16(*name) + " /0 " + *shown + " >>";
             }
-            c = process_swatch_colour(*swatch);
+            c = process_swatch_colour(*swatch, lab_to_rgb);
         } else if (is<SPPattern>(server)) {
             why.insert("patterns on type");
             return {};
@@ -259,7 +260,12 @@ std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, d
         why.insert("translucent fills or strokes on type");
         return {};
     }
-    if (auto const values = colour_values(*c)) return "<< /99 /SimplePaint /0 " + *values + " >>";
+    if (auto const values = colour_values(*c)) {
+        // A named ink keeps its definition in the art style above. Only a
+        // simple paint loses its Lab channels in the character features.
+        if (c->getSpace()->getType() == Type::LAB) lab_to_rgb = true;
+        return "<< /99 /SimplePaint /0 " + *values + " >>";
+    }
     why.insert("colours on type that are neither CMYK nor RGB");
     return {};
 }
@@ -1162,7 +1168,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         f[12] = transform == SP_CSS_TEXT_TRANSFORM_UPPERCASE ? "2" : caps == SP_CSS_FONT_VARIANT_CAPS_SMALL ? "1" : "0";
         // Fill and stroke. Illustrator strokes characters over their fill.
-        auto const fill = type_paint(st->fill, st, st->fill_opacity.value / double(SP_SCALE24_MAX), own, by_ink);
+        auto const fill = type_paint(st->fill, st, st->fill_opacity.value / double(SP_SCALE24_MAX), own, by_ink, out.lab_to_rgb);
         // Illustrator 29.2.1 stores these character features separately from paint.
         auto const over = Inkscape::Ink::PaintResolver::instance_overprint(*owner);
         if (!over.unknown.empty()) own.insert("invalid overprint on type");
@@ -1172,7 +1178,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (fill) f[53] = *fill;
         std::optional<std::string> stroke;
         if (!st->stroke.isNone() && st->stroke_width.computed > 0) {
-            stroke = type_paint(st->stroke, st, st->stroke_opacity.value / double(SP_SCALE24_MAX), own, by_ink);
+            stroke = type_paint(st->stroke, st, st->stroke_opacity.value / double(SP_SCALE24_MAX), own, by_ink, out.lab_to_rgb);
         }
         f[57] = stroke ? "true" : "false";
         if (stroke) {
