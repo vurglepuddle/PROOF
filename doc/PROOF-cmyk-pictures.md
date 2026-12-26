@@ -194,6 +194,13 @@ The editable native record is eight bits per channel and gets a depth
 warning. `pdf-mask16-smoke.py` checks each plane, native reopen and the
 fallback for unsupported pairs.
 
+For a matching eight-bit mask on a 16-bit DeviceGray or DeviceCMYK
+image, the SVG keeps the mask separate. This preserves both depths.
+The printed PDF uses the original colour samples and draws the original
+eight-bit coverage in a luminosity mask. Editable Illustrator export
+still refuses the separate mask. `pdf-mask16-smoke.py --only mixed`
+checks the image and mask association and the interior pixel colours.
+
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A
 half-opaque image behind a 50% mask prints at 25% coverage. The stored

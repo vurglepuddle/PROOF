@@ -14,12 +14,13 @@ import zlib
 
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject as A, BooleanObject as B, DecodedStreamObject,
+from pypdf.generic import (ArrayObject as A, BooleanObject as B, ContentStream, DecodedStreamObject,
                            DictionaryObject as D, NameObject as N, NumberObject as I)
 
 W, H = 128, 24
 LEVELS = (0, 1, 128, 129, 255, 256, 257, 0x1234, 0x7fff, 0x8000, 0x8080, 0x8081, 0xabcd, 0xfeff, 65534, 65535)
 ROWS = ('gray', 'gray-flate', 'process', 'black-flate')
+MIXED = ('gray-8-mask', 'gray-flate-8-mask', 'process-8-mask', 'black-flate-8-mask')
 KEEP = ('gray-8-mask', 'gray-8-colour', 'gray-matte', 'gray-inverted', 'gray-nested', 'gray-size',
         'process-8-mask', 'process-8-colour', 'process-colour-smooth', 'process-mask-smooth', 'process-params',
         'gray-short', 'gray-extra', 'process-mask-short', 'process-mask-extra')
@@ -31,7 +32,9 @@ def planes(name, editable=False):
     # Colour varies independently of coverage, including white, black and
     # adjacent values that differ only in the discarded low byte.
     indices = [(x // 8 + 3 * (y // 8)) % 16 for y in range(H) for x in range(W)]
-    alpha = [LEVELS[i] for i in indices]
+    # Distinct masks catch a correct coverage plane applied to the wrong picture.
+    shift = 3 * MIXED.index(name) if name in MIXED else 0
+    alpha = [LEVELS[(i + shift) % 16] for i in indices]
     gray = name.startswith('gray')
     black = name.startswith('black')
     n = 1 if gray else 4
@@ -71,7 +74,7 @@ def generate(path, rows):
             alpha += b'x'
         obj = stream(colour, n, 8 if name.endswith('-8-colour') else 16)
         mask = stream(alpha, 1, 8 if name.endswith('-8-mask') else 16)
-        if name.endswith('-flate'):
+        if '-flate' in name:
             obj[N('/Decode')] = A([I(0), I(1)] * n)
             mask[N('/Decode')] = A([I(0), I(1)])
             mask = mask.flate_encode()
@@ -89,7 +92,7 @@ def generate(path, rows):
             mask = mask.flate_encode()
             mask[N('/DecodeParms')] = D({N('/Predictor'): I(1)})
         obj[N('/SMask')] = writer._add_object(mask)
-        images[N(f'/P{i}')] = writer._add_object(obj.flate_encode() if name.endswith('-flate') else obj)
+        images[N(f'/P{i}')] = writer._add_object(obj.flate_encode() if '-flate' in name else obj)
     content = DecodedStreamObject()
     content.set_data(''.join(f'q {W} 0 0 {H} 0 {H * (len(rows) - i - 1)} cm /P{i} Do Q\n'
                              for i in range(len(rows))).encode('ascii'))
@@ -142,10 +145,89 @@ def check_pdf(path, editable=False):
             assert image.get_data() == data, (name, path)
 
 
+def check_mixed(out, dll, export):
+    """Keep the 16-bit image and 8-bit coverage editable separately."""
+    generate(out / 'mixed.pdf', MIXED)
+    export('mixed.pdf', 'mixed.svg')
+    tree = ET.parse(out / 'mixed.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    nodes = [node for node in tree.iter(ns + 'image') if 'mask' in node.attrib]
+    assert len(nodes) == len(MIXED)
+    for name, node in zip(MIXED, nodes):
+        n, colour, alpha = planes(name)
+        assert node.attrib[PROOF + 'samples-for']
+        data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
+        assert data[:4] == b'II*\0'
+        offset, = struct.unpack_from('<I', data, 4)
+        count, = struct.unpack_from('<H', data, offset)
+        tags = {tag: value for tag, _, _, value in
+                (struct.unpack_from('<HHII', data, offset + 2 + 12 * j) for j in range(count))}
+        assert tags[277] == n and 338 not in tags
+        bits = (tags[258],) if n == 1 else struct.unpack_from('<4H', data, tags[258])
+        assert bits == (16,) * n
+        raw = zlib.decompress(data[tags[273]:tags[273] + tags[279]])
+        assert struct.unpack(f'<{W * H * n}H', raw) == struct.unpack(f'>{W * H * n}H', colour), name
+        ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
+        cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
+        href = cover.get('href') or cover.attrib['{http://www.w3.org/1999/xlink}href']
+        with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
+            assert png.mode == 'L' and png.tobytes() == alpha[::2], name
+
+    export('mixed.svg', 'mixed-print.pdf')
+    reader = PdfReader(out / 'mixed-print.pdf')
+    page = reader.pages[0]
+    images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
+
+    def placed(contents, resources, mask=None):
+        # Follow the painted form and the active graphics state at that
+        # invocation. Merely finding both planes in Resources is insufficient.
+        saved = []
+        for args, op in ContentStream(contents, reader).operations:
+            if op == b'q':
+                saved.append(mask)
+            elif op == b'Q':
+                mask = saved.pop()
+            elif op == b'gs':
+                state = resources['/ExtGState'][args[0]]
+                if '/SMask' in state:
+                    soft = state['/SMask']
+                    assert soft['/S'] == '/Luminosity'
+                    group = soft['/G']
+                    mask, = images(reader, group, group['/Resources'])
+            elif op == b'Do':
+                obj = resources['/XObject'][args[0]]
+                if obj['/Subtype'] == '/Image':
+                    yield obj, mask
+                else:
+                    yield from placed(obj, obj['/Resources'], mask)
+
+    found = list(placed(page['/Contents'], page['/Resources']))
+    assert len(found) == len(MIXED)
+    for name, (obj, mask) in zip(MIXED, found):
+        n, colour, alpha = planes(name)
+        assert obj['/ColorSpace'] == ('/DeviceGray' if n == 1 else '/DeviceCMYK')
+        assert obj['/BitsPerComponent'] == 16 and obj.get_data() == colour, name
+        assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == 8
+        assert mask.get_data() == alpha[::2], name
+
+    def centres(file):
+        tool = dll / ('pdftoppm.exe' if os.name == 'nt' else 'pdftoppm')
+        p = subprocess.run([tool, '-png', '-singlefile', '-r', '288', out / file], capture_output=True,
+                           timeout=30, check=True, stdin=subprocess.DEVNULL)
+        with Image.open(io.BytesIO(p.stdout)) as result:
+            assert result.size == (W * 4, H * len(MIXED) * 4)
+            return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(MIXED)) for x in range(W)]
+
+    assert centres('mixed.pdf') == centres('mixed-print.pdf')
+    export('mixed.svg', 'mixed.ai', NATIVE, refusal='pictures in opacity masks')
+    print('PASS separate 16-bit inks and 8-bit coverage, exact printed sample centres and native refusal', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--only', choices=('matched', 'mixed'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -167,6 +249,10 @@ def main():
             run.check_returncode()
         return log
 
+    if args.only != 'matched':
+        check_mixed(out, args.dll_dir.resolve(), export)
+        if args.only == 'mixed':
+            return
     generate(out / 'source.pdf', ROWS)
     export('source.pdf', 'working.svg')
     groups = check_svg(out / 'working.svg')
