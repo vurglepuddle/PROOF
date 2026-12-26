@@ -305,6 +305,10 @@ case "$scope" in
             PreflightBleedTest.BoundingBoxesAndGrazingAreInsufficient \
             PreflightBleedTest.PaperSpecialInksAndPaintServers \
             PreflightBleedTest.DoesNotSeeThroughLaterArtwork \
+            PreflightBleedTest.DisjointRectanglesAtEveryAncestor \
+            PreflightBleedTest.OnlyTheExposedWitnessQualifies \
+            PreflightBleedTest.TouchingOrUncertainLaterArtwork \
+            PreflightBleedTest.LaterSiblingBudgetSpansGroups \
             PreflightBleedTest.ComplexGeometryAndCompositingRemainQuestions
         run_suite test_preflight-paint \
             PreflightPaintTest.FlatPaintAndInheritedText \

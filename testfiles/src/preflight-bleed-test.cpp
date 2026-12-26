@@ -10,6 +10,7 @@
 #include "object/sp-use.h"
 #include "preflight/bleed.h"
 #include "preflight/paint.h"
+#include "preflight/report.h"
 
 namespace {
 using namespace Inkscape;
@@ -24,7 +25,8 @@ struct PreflightBleedTest : DocPerCaseTest {
         return "<rect id='target' x='-5' y='20' width='10' height='30' " + attrs + "/>";
     }
 
-    std::optional<Geom::Point> witness(std::string const &body, std::optional<Geom::Affine> placement = {}) const
+    std::optional<Geom::Point> witness(std::string const &body, std::optional<Geom::Affine> placement = {},
+                                       std::optional<TrimEdge> edge = {}) const
     {
         auto doc = SPDocument::createNewDocFromMem(
             "<svg xmlns='http://www.w3.org/2000/svg' xmlns:proof='urn:x-proof:document:1' "
@@ -37,7 +39,7 @@ struct PreflightBleedTest : DocPerCaseTest {
         if (!item || !item->style) throw std::runtime_error("Missing target");
         PaintInspector inspector(*doc);
         return bleed_witness(*item, placement.value_or(item->i2doc_affine()), trim,
-                             inspector.inspect(*item, *item->style, false));
+                             inspector.inspect(*item, *item->style, false), edge);
     }
 };
 
@@ -106,6 +108,67 @@ TEST_F(PreflightBleedTest, DoesNotSeeThroughLaterArtwork)
     EXPECT_FALSE(witness("<g>" + crossing() + "</g>" + cover));
     EXPECT_FALSE(witness("<defs><rect id='base' x='-5' y='20' width='10' height='30'/></defs>"
                          "<use id='target' xlink:href='#base'/>"));
+}
+
+TEST_F(PreflightBleedTest, DisjointRectanglesAtEveryAncestor)
+{
+    // The first white patch overlaps the source higher up the same trim
+    // edge. The next would cover the witness without its parent transform.
+    auto const body = "<g transform='translate(-20 0)'><g transform='translate(20 0)'>" + crossing() +
+        "<rect x='-4' y='21' width='8' height='6' fill='white'/></g>"
+        "<rect x='-5' y='31' width='10' height='8' fill='white'/></g>"
+        "<rect transform='matrix(-1 .5 .25 1 70 30)' width='10' height='10' fill='white'/>";
+    auto const point = witness(body);
+    ASSERT_TRUE(point);
+    EXPECT_EQ(point->x(), 0);
+    EXPECT_DOUBLE_EQ(point->y(), 35);
+
+    // A later sibling of the group lands on the witness in document space.
+    EXPECT_FALSE(witness("<g transform='translate(-20 0)'><g transform='translate(20 0)'>" + crossing() +
+                         "</g><rect x='17' y='30' width='6' height='10' fill='white'/></g>"));
+    EXPECT_FALSE(witness(body + "<rect transform='matrix(-1 1 1 1 0 25)' width='10' height='10' fill='white'/>"));
+}
+
+TEST_F(PreflightBleedTest, OnlyTheExposedWitnessQualifies)
+{
+    std::string const corner = "<rect id='target' x='-5' y='-5' width='15' height='15' fill='black'/>"
+                               "<rect x='4' y='-1' width='2' height='2' fill='white'/>";
+    EXPECT_FALSE(witness(corner, {}, TrimEdge::Top));
+    EXPECT_TRUE(witness(corner, {}, TrimEdge::Left));
+    auto const point = witness(corner);
+    ASSERT_TRUE(point);
+    EXPECT_EQ(point->x(), 0);
+    EXPECT_GT(point->y(), 0);
+}
+
+TEST_F(PreflightBleedTest, TouchingOrUncertainLaterArtwork)
+{
+    EXPECT_FALSE(witness(crossing() + "<rect x='0' y='30' width='10' height='10'/>"));
+    // Nearest rounding can put 3 * .1 - .3 just above zero.
+    EXPECT_FALSE(witness(crossing() +
+        "<rect x='3' width='10' height='10' transform='matrix(.1 0 0 1 -.3 30)'/>"));
+    std::string const defs = "<defs><filter id='blur'><feGaussianBlur stdDeviation='3'/></filter>"
+                             "<clipPath id='clip'><rect width='30' height='50'/></clipPath>"
+                             "<mask id='mask'><rect width='30' height='50' fill='white'/></mask>"
+                             "<marker id='m'><rect width='3' height='3'/></marker></defs>";
+    for (auto attrs : {"stroke='white' stroke-width='8'", "filter='url(#blur)'", "marker-start='url(#m)'",
+                       "mask='url(#mask)'", "clip-path='url(#clip)'", "rx='2'", "opacity='.5'",
+                       "transform='matrix(0 0 0 1 10 0)'", "style='mix-blend-mode:multiply'"}) {
+        SCOPED_TRACE(attrs);
+        EXPECT_FALSE(witness(defs + crossing() +
+                             "<rect x='2' y='30' width='10' height='10' " + attrs + "/>"));
+    }
+    EXPECT_FALSE(witness(crossing() + "<g><rect x='80' width='5' height='5'/></g>"));
+    EXPECT_FALSE(witness(crossing() + "<circle cx='80' cy='20' r='5'/>"));
+}
+
+TEST_F(PreflightBleedTest, LaterSiblingBudgetSpansGroups)
+{
+    std::string row;
+    for (int i = 0; i < 40; ++i) row += "<rect x='50' width='5' height='5'/>";
+    auto const group = "<g>" + crossing() + row + "</g>";
+    EXPECT_TRUE(witness(group));
+    EXPECT_FALSE(witness(group + row));
 }
 
 TEST_F(PreflightBleedTest, ComplexGeometryAndCompositingRemainQuestions)

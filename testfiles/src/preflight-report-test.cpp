@@ -223,9 +223,10 @@ TEST_F(PreflightReportTest, AsymmetricBleedChecksOnlyUncoveredEdges)
 TEST_F(PreflightReportTest, CustomBleedOnBarePageIncludesThePrintedBand)
 {
     // Only a topmost rectangle can prove that the fill crosses trim.
-    load(R"svg(<rect id="band" x="-15" y="32" width="4" height="8" fill="blue"/>
-        <rect id="beyond" x="-22" y="32" width="4" height="8" fill="red"/>
-        <rect id="edge" x="-2" y="8" width="32" height="12" fill="device-cmyk(0 0 0 1)"/>)svg");
+    // Later artwork in the band is clear of this solid crossing.
+    load(R"svg(<rect id="edge" x="-2" y="8" width="32" height="12" fill="device-cmyk(0 0 0 1)"/>
+        <rect id="band" x="-15" y="32" width="4" height="8" fill="blue"/>
+        <rect id="beyond" x="-22" y="32" width="4" height="8" fill="red"/>)svg");
     doc->setModifiedSinceSave(false);
     auto const before = sp_repr_save_buf(doc->getReprDoc());
     Policy plan;

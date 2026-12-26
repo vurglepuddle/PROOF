@@ -66,7 +66,10 @@ joins, narrow filled shapes and registration have separate concerns.
   unobstructed opaque rectangle can establish that fill really crosses
   an edge. The check requires a point strictly inside the transformed
   fill and on the open trim edge. Touching the edge is insufficient.
-  Clipping, later artwork, special inks and uncertain paint leave a
+  A later plain rectangle can be ruled out if its entire transformed
+  bounds miss the crossing point. The check considers up to 64 later
+  shapes, including siblings of parent groups. Touching bounds,
+  unverified artwork above the fill, clipping or special inks leave a
   question. Neither finding measures how far the bleed extends.
 - With different bleed amounts on different sides, the check still
   looks for artwork crossing a side with zero bleed. It names the

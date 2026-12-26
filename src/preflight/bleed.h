@@ -13,8 +13,10 @@ struct PaintInspection;
 enum class TrimEdge : unsigned;
 
 /// For an unshared page, find a point on an open trim edge strictly inside
-/// a topmost solid source fill. Supply this item's inspected fill, placement
-/// and trim in document pixels. No result leaves the crossing undecided.
+/// a solid source fill with no later artwork at that point. Only plain
+/// rectangles with strictly disjoint bounds can be ruled out. Supply this
+/// item's inspected fill, placement and trim in document pixels. No result
+/// leaves the crossing undecided.
 std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const &local_to_document_px,
                                          Geom::Rect const &trim, PaintInspection const &fill,
                                          std::optional<TrimEdge> edge = {});

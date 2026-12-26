@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numeric>
 #include <stdexcept>
+#include <string_view>
 #include <2geom/affine.h>
 #include <2geom/rect.h>
 #include <boost/numeric/interval.hpp>
@@ -19,41 +20,40 @@
 namespace Inkscape::Preflight {
 namespace {
 
-// An ordinary opaque shape above everything else needs no scene compositor.
-// Even an apparently distant higher sibling might carry a filter or marker.
-bool unobstructed(SPRect const &rect)
+using Range = boost::numeric::interval<double>;
+
+bool plain(SPItem const &item)
 {
-    if (!rect.document || rect.hasPathEffectRecursive()) return false;
-    for (SPItem const *item = &rect; item; item = cast<SPItem>(item->parent)) {
-        auto const *style = item->style;
-        if (!style || item->cloned || item->isHidden() || style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE ||
-            style->opacity.as_double() != 1 || style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
-            style->isolation.value == SP_CSS_ISOLATION_ISOLATE || style->getFilterURI() ||
-            item->getClipObject() || item->getMaskObject() || item->getAttribute("clip-path") ||
-            item->getAttribute("mask") || item->getAttribute("inkscape:path-effect") ||
-            item->getAttribute("proof:knockout") || item->getAttribute("proof:overprint") ||
-            item->getAttribute("proof:overprint-fill") || item->getAttribute("proof:overprint-stroke")) return false;
-        if (item == rect.document->getRoot()) return true;
-        if (!item->parent || (item != &rect && item->tag() != tag_of<SPGroup>)) return false;
-        auto const &siblings = item->parent->children;
-        for (auto it = siblings.iterator_to(*item); ++it != siblings.end();) {
-            if (is<SPItem>(&*it)) return false;
-        }
+    auto const *style = item.style;
+    return style && !item.cloned && !item.isHidden() && style->visibility.computed == SP_CSS_VISIBILITY_VISIBLE &&
+           style->opacity.as_double() == 1 && style->mix_blend_mode.value == SP_CSS_BLEND_NORMAL &&
+           style->isolation.value != SP_CSS_ISOLATION_ISOLATE && !style->getFilterURI() &&
+           !item.getClipObject() && !item.getMaskObject() && !item.getAttribute("clip-path") &&
+           !item.getAttribute("mask") && !item.getAttribute("inkscape:path-effect") &&
+           !item.getAttribute("proof:knockout") && !item.getAttribute("proof:overprint") &&
+           !item.getAttribute("proof:overprint-fill") && !item.getAttribute("proof:overprint-stroke");
+}
+
+bool plain_rectangle(SPRect const &rect)
+{
+    if (!rect.document || !plain(rect) || rect.hasPathEffectRecursive() || rect.hasMarkers() ||
+        rect.getAttribute("proof:ink") || rect.getAttribute("proof:ink-tint") ||
+        rect.getAttribute("proof:ink-alternate")) return false;
+    auto const &style = *rect.style;
+    for (auto const *marker : style.marker_ptrs) {
+        if (auto const *value = marker->value(); value && std::string_view(value) != "none") return false;
     }
-    return false;
+    return style.stroke.isNone() && !(style.stroke.href && style.stroke.href->getURI()) &&
+           style.fill_opacity.as_double() == 1 && style.fill.isColor() &&
+           style.fill.paintOrigin == SP_CSS_PAINT_ORIGIN_NORMAL && !(style.fill.href && style.fill.href->getURI()) &&
+           style.fill.getColor().getOpacity() == 1;
 }
 
 bool solid(SPRect const &rect, PaintInspection const &fill)
 {
-    if (fill.incomplete || fill.white || fill.has_spot || rect.hasMarkers() ||
-        rect.getAttribute("proof:ink") || rect.getAttribute("proof:ink-tint") ||
-        rect.getAttribute("proof:ink-alternate")) return false;
+    if (fill.incomplete || fill.white || fill.has_spot || !plain_rectangle(rect)) return false;
     auto const &style = *rect.style;
-    if (!style.stroke.isNone() || style.fill_opacity.as_double() != 1 || !style.fill.isColor() ||
-        style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
-        (style.fill.href && style.fill.href->getURI())) return false;
     auto const &colour = style.fill.getColor();
-    if (colour.getOpacity() != 1) return false;
     using Colors::Space::Type;
     auto const type = colour.getSpace()->getType();
     return (fill.model == PaintModel::CMYK && type == Type::CMYK) ||
@@ -82,6 +82,54 @@ std::optional<Geom::Rect> rectangle(SPRect const &rect)
             path[i].finalPoint() != box.corner((i + 1) % 4)) return {};
     }
     return box;
+}
+
+std::optional<Range> determinant(Geom::Affine const &m)
+{
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!std::isfinite(m[i])) return {};
+    }
+    auto const det = Range(m[0]) * m[3] - Range(m[1]) * m[2];
+    if (!std::isfinite(det.lower()) || !std::isfinite(det.upper()) ||
+        !(det.lower() > 0 || det.upper() < 0)) return {};
+    return det;
+}
+
+// Only a plain rectangle has no paint beyond this enclosure. Use outward
+// rounding throughout the transform. The point must miss the closed bounds.
+bool misses(SPItem const &item, Geom::Point const &point)
+{
+    auto const *rect = cast<SPRect>(&item);
+    if (!rect || !plain_rectangle(*rect)) return false;
+    auto const box = rectangle(*rect);
+    if (!box) return false;
+    auto const m = rect->i2doc_affine();
+    if (!determinant(m)) return false;
+    Range const x(box->left(), box->right()), y(box->top(), box->bottom());
+    auto const u = x * m[0] + y * m[2] + m[4];
+    auto const v = x * m[1] + y * m[3] + m[5];
+    if (!std::isfinite(u.lower()) || !std::isfinite(u.upper()) ||
+        !std::isfinite(v.lower()) || !std::isfinite(v.upper())) return false;
+    return point.x() < u.lower() || point.x() > u.upper() || point.y() < v.lower() || point.y() > v.upper();
+}
+
+bool unobstructed(SPRect const &rect, Geom::Point const &point)
+{
+    // Bound the work per candidate even on a sheet with many crossings.
+    unsigned remaining = 64;
+    for (SPItem const *item = &rect; item; item = cast<SPItem>(item->parent)) {
+        if (item != &rect && !plain(*item)) return false;
+        if (item == rect.document->getRoot()) return true;
+        if (!item->parent || (item != &rect && item->tag() != tag_of<SPGroup>)) return false;
+        auto const &siblings = item->parent->children;
+        for (auto it = siblings.iterator_to(*item); ++it != siblings.end();) {
+            auto const *later = cast<SPItem>(&*it);
+            if (!later) continue;
+            if (!remaining || !misses(*later, point)) return false;
+            --remaining;
+        }
+    }
+    return false;
 }
 
 // Intersect the preimage of a trim edge with the two local coordinate
@@ -113,21 +161,16 @@ std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const 
                                          std::optional<TrimEdge> edge)
 {
     auto const *rect = cast<SPRect>(&item);
-    if (!rect || !valid(trim) || !unobstructed(*rect) || !solid(*rect, fill)) return {};
+    if (!rect || !valid(trim) || !solid(*rect, fill)) return {};
     auto const box = rectangle(*rect);
     if (!box) return {};
-    for (unsigned i = 0; i < 6; ++i) {
-        if (!std::isfinite(m[i])) return {};
-    }
 
     // Independently enclose the inverse image with outward rounding. A
     // strictly interior point and a nonsingular map imply an open patch of
     // solid fill on both sides. Merely grazing the edge cannot qualify.
     try {
-        using Range = boost::numeric::interval<double>;
-        auto const det = Range(m[0]) * m[3] - Range(m[1]) * m[2];
-        if (!std::isfinite(det.lower()) || !std::isfinite(det.upper()) ||
-            !(det.lower() > 0 || det.upper() < 0)) return {};
+        auto const det = determinant(m);
+        if (!det) return {};
         auto const inverse = m.inverse();
         for (unsigned i = 0; i < 4; ++i) {
             if (edge && unsigned(*edge) != i) continue;
@@ -137,10 +180,10 @@ std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const 
             auto const along = a.x() == b.x() ? Geom::Y : Geom::X;
             if (!trim[along].interiorContains((*p)[along])) continue;
             auto const dx = Range(p->x()) - m[4], dy = Range(p->y()) - m[5];
-            auto const x = (dx * m[3] - dy * m[2]) / det;
-            auto const y = (dy * m[0] - dx * m[1]) / det;
+            auto const x = (dx * m[3] - dy * m[2]) / *det;
+            auto const y = (dy * m[0] - dx * m[1]) / *det;
             if (box->left() < x.lower() && x.upper() < box->right() &&
-                box->top() < y.lower() && y.upper() < box->bottom()) return p;
+                box->top() < y.lower() && y.upper() < box->bottom() && unobstructed(*rect, *p)) return p;
         }
     } catch (std::invalid_argument const &) {
         return {}; // Invalid interval input.
