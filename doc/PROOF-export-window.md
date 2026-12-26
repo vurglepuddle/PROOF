@@ -46,7 +46,17 @@ those objects appears blank. In Selection mode each tile identifies a
 candidate, even when several ticked objects will share one file. With
 **Show only the ticked objects** off, overlapping art appears too.
 
+When exporting a clone alone to SVG or PDF, the source still supplies its
+shape and paint. Its original placement appears only if selected too.
+Ordinary clone chains stay linked in SVG. When the selection includes
+just part of a source group and a clone of that whole group, the export
+copy unlinks that clone to preserve its full appearance. This leaves
+the original drawing unchanged. `ExportWindow.CloneSelection*` checks
+the prepared artwork, both SVG formats and a rendered PDF.
+
 The isolated widget controls in `test_export-window-show` are
+`ExportWindowPictures.ReopenNamedRows`,
+`ExportWindowPictures.TickedPageResolution`,
 `ExportWindowPictures.DefaultsAndDocumentHints`,
 `ExportWindowPictures.UseDrawingDefaults`,
 `ExportWindowPictures.BackgroundWriteAndUndo` and

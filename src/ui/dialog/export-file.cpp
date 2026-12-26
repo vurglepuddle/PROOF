@@ -24,10 +24,12 @@
 #include "object/object-set.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/sp-use.h"
 #include "object/weakptr.h"
 #include "page-manager.h"
 #include "util/scope_exit.h"
 #include "util/units.h"
+#include "xml/document.h"
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
@@ -135,6 +137,52 @@ Summary summarize(std::vector<Result> const &results)
     return summary;
 }
 
+// cropToObjects preserves what the selection refers to. A dependency in
+// the drawing must still resolve, without painting a second placement.
+static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> &selected)
+{
+    auto root = doc.getRoot();
+    std::vector<SPObject *> extra;
+    root->getObjectsExcept(extra, selected);
+    if (extra.empty()) return;
+
+    // A selected child can share its parent group with a clone of the
+    // entire group. Removing a sibling from the original would also cut
+    // it out of that clone. Give just those uses their full contents first.
+    std::set<SPObject *> partial;
+    for (auto obj : extra) {
+        for (auto p = obj->parent; p && p != root; p = p->parent) {
+            if (!partial.insert(p).second) break;
+        }
+    }
+    if (!partial.empty()) {
+        for (auto obj : doc.getObjectsByElement("use")) {
+            auto use = cast<SPUse>(obj);
+            if (!use || !partial.contains(use->get_original())) continue;
+            auto full = use->unlink();
+            if (!full) throw std::runtime_error(_("A clone's full source could not be included in the export."));
+            std::replace(selected.begin(), selected.end(), obj, static_cast<SPObject *>(full));
+        }
+        extra.clear();
+        root->getObjectsExcept(extra, selected);
+    }
+
+    // Keep IDs and transforms in their original parent. Hiding the
+    // source itself with display:none would hide all its uses as well.
+    for (auto obj : extra) {
+        auto repr = obj->getRepr();
+        auto parent = repr->parent();
+        auto defs = doc.getReprDoc()->createElement("svg:defs");
+        parent->addChild(defs, repr->prev());
+        GC::anchor(repr);
+        parent->removeChild(repr);
+        defs->appendChild(repr);
+        GC::release(repr);
+        GC::release(defs);
+    }
+    doc.ensureUpToDate();
+}
+
 void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &selected_ids,
                     std::vector<SPPage const *> const &pages)
 {
@@ -184,6 +232,7 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
 
     if (!objects.empty()) {
         copy_doc->getRoot()->cropToObjects(objects);
+        if (!selected_ids.empty()) keep_selection_paint(*copy_doc, objects);
         if (pages.empty()) {
             Inkscape::ObjectSet object_set(copy_doc);
             for (auto obj : objects) object_set.add(obj, true);

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "config.h"
+#include <cstdint>
+#include <cstring>
 #include <gtest/gtest.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/convert.h>
@@ -14,15 +16,18 @@
 #include "inkscape.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/sp-use.h"
 #include "page-manager.h"
 #include "ui/dialog/export-file.h"
 #include "ui/dialog/export-window/state.h"
 #include "util/preview.h"
 #include "util/scope_exit.h"
 #include "util/units.h"
+#include "xml/repr.h"
 #if defined(WITH_CAPYPDF) && defined(WITH_POPPLER)
 #include <GlobalParams.h>
 #include <PDFDoc.h>
+#include "extension/internal/pdfinput/placed-page.h"
 #include "extension/internal/pdfinput/poppler-transition-api.h"
 #include "extension/internal/pdfoutput/pdf-output.h"
 #endif
@@ -31,6 +36,24 @@ namespace {
 using namespace Inkscape;
 using namespace Inkscape::UI::Dialog::ExportPlanning;
 using namespace std::literals;
+
+constexpr auto single_clone = R"svg(
+  <rect id="source" x="5" y="5" width="25" height="25" fill="red"/>
+  <use id="copy" href="#source" x="50"/>
+)svg";
+
+// The 100 x 50 test page, sampled inside the rectangles at y=15. PDF
+// previews are transparent where the SVG preview has a white background.
+std::uint32_t placement_rgb(cairo_surface_t *surface, int x)
+{
+    cairo_surface_flush(surface);
+    auto const col = x * cairo_image_surface_get_width(surface) / 100;
+    auto const row = 15 * cairo_image_surface_get_height(surface) / 50;
+    auto const data = cairo_image_surface_get_data(surface) + row * cairo_image_surface_get_stride(surface);
+    std::uint32_t pixel;
+    std::memcpy(&pixel, data + col * sizeof(pixel), sizeof(pixel));
+    return (pixel & 0xffffff) + (255 - (pixel >> 24)) * 0x010101;
+}
 
 class ExportWindow : public ::testing::Test {
 protected:
@@ -132,7 +155,132 @@ protected:
         }
         return input;
     }
+
+    void load_placements(std::string const &body)
+    {
+        doc = SPDocument::createNewDocFromMem(
+            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+            "width='100' height='50' viewBox='0 0 100 50'>" + body + "</svg>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+    }
+
+    void check_placements(std::string const &label, std::vector<std::string> const &ids,
+                          std::initializer_list<std::pair<int, std::uint32_t>> samples)
+    {
+        SCOPED_TRACE(label);
+        auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+        Item const item{label, Geom::Rect(0, 0, 100, 50), ids, {}, {}};
+        auto const check_pixels = [&](SPDocument &copy) {
+            copy.ensureUpToDate();
+            auto drawing = std::make_shared<Drawing>();
+            auto const key = SPItem::display_key_new(1);
+            drawing->setRoot(copy.getRoot()->invoke_show(*drawing, key, SP_ITEM_SHOW_DISPLAY));
+            auto hide = scope_exit([&] { copy.getRoot()->invoke_hide(key); });
+            auto image = UI::Preview::render_preview(&copy, drawing, 0xffffffff, nullptr, 100, 50, item.area);
+            ASSERT_TRUE(image);
+            for (auto const &[x, rgb] : samples) {
+                EXPECT_EQ(placement_rgb(image->cobj(), x), rgb) << "x=" << x;
+            }
+        };
+        // Both PDF and SVG receive this copy. Check actual paint, since an
+        // unselected source can still be needed by a selected placement.
+        auto copy = vector_copy(*doc, item);
+        ASSERT_TRUE(copy);
+        check_pixels(*copy);
+        for (auto key : {SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE, SP_MODULE_KEY_OUTPUT_SVG}) {
+            SCOPED_TRACE(key);
+            auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(key));
+            ASSERT_TRUE(ext);
+            auto path = Glib::build_filename(folder, label + key + ".svg");
+            PlannedFile out{{item, 0, path, false}, ".svg", {}, 1};
+            auto result = write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+            ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+            auto reopened = SPDocument::createNewDocFromMem(Glib::file_get_contents(Glib::filename_from_utf8(path)));
+            ASSERT_TRUE(reopened);
+            check_pixels(*reopened);
+        }
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    }
 };
+
+TEST_F(ExportWindow, CloneSelectionOnlyOrBoth)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(single_clone));
+    check_placements("only", {"copy"}, {{15, 0xffffff}, {65, 0xff0000}});
+    check_placements("both", {"source", "copy"}, {{15, 0xff0000}, {65, 0xff0000}});
+}
+
+TEST_F(ExportWindow, CloneSelectionChain)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <rect id="source" fill="red" x="5" y="5" width="18" height="20"/>
+      <use id="middle" href="#source" x="25"/>
+      <use id="end" xlink:href="#middle" x="35"/>)svg"));
+    check_placements("chain", {"end"}, {{14, 0xffffff}, {38, 0xffffff}, {72, 0xff0000}});
+    check_placements("pair", {"middle", "end"}, {{14, 0xffffff}, {38, 0xff0000}, {72, 0xff0000}});
+    auto copy = vector_copy(*doc, Item{"chain", Geom::Rect(0, 0, 100, 50), {"end"}, {}, {}});
+    auto end = cast<SPUse>(copy->getObjectById("end"));
+    auto middle = cast<SPUse>(copy->getObjectById("middle"));
+    ASSERT_TRUE(end && middle);
+    EXPECT_EQ(end->get_original(), middle);
+    ASSERT_TRUE(middle->get_original());
+    EXPECT_EQ(middle->get_original(), copy->getObjectById("source"));
+}
+
+TEST_F(ExportWindow, CloneSelectionSharedTransformedSource)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <g fill="red">
+        <rect id="source" transform="translate(5 5) scale(2 1)" width="10" height="20"/>
+      </g>
+      <g id="placements" transform="translate(5 0)" fill="blue">
+        <use id="first" href="#source" x="25"/>
+        <use id="second" xlink:href="#source" x="60" fill="lime"/>
+      </g>)svg"));
+    // The placements inherit their own colours. Both retain the source's 2x width.
+    check_placements("shared", {"placements"},
+                     {{15, 0xffffff}, {33, 0xffffff}, {36, 0x0000ff}, {53, 0x0000ff}, {60, 0xffffff},
+                      {71, 0x00ff00}, {89, 0x00ff00}, {92, 0xffffff}});
+}
+
+TEST_F(ExportWindow, CloneSelectionChildAndWholeGroupUse)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <g id="source" transform="translate(5 5)" fill="red">
+        <rect id="child" width="15" height="20"/>
+        <rect id="sibling" x="20" width="15" height="20" fill="blue"/>
+      </g>
+      <use id="copy" href="#source" x="50"/>)svg"));
+    // The sibling is only visible in the complete copy of the group.
+    check_placements("partial", {"child", "copy"},
+                     {{12, 0xff0000}, {32, 0xffffff}, {62, 0xff0000}, {82, 0x0000ff}});
+}
+
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+TEST_F(ExportWindow, CloneSelectionPdf)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+    ASSERT_TRUE(ext);
+    ext->set_gui(false);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    ASSERT_NO_FATAL_FAILURE(load_placements(single_clone));
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    Item const item{"only", Geom::Rect(0, 0, 100, 50), {"copy"}, {}, {}};
+    auto path = Glib::build_filename(folder, "only.pdf");
+    PlannedFile out{{item, 0, path, false}, ".pdf", {}, 1, true};
+    auto result = write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+    ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+    auto image = Extension::Internal::placed_page_surface(Glib::file_get_contents(Glib::filename_from_utf8(path)));
+    ASSERT_TRUE(image);
+    auto cleanup = scope_exit([&] { cairo_surface_destroy(image); });
+    EXPECT_EQ(placement_rgb(image, 15), 0xffffffu);
+    EXPECT_NE(placement_rgb(image, 65), 0xffffffu);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+}
+#endif
 
 TEST_F(ExportWindow, Artboards)
 {
