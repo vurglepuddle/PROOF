@@ -122,12 +122,16 @@ if [[ $scope == plates ]]; then
     export XDG_CONFIG_HOME="$(cygpath -am "$run/config")"
     export XDG_DATA_HOME="$(cygpath -am "$run/data")"
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
+    cases=(rgb-document-mixed{,-reverse,-fading} rgb-document-boundaries
+           rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits}
+           rgb-document-pair-{shared,unrelated})
+    selection=$(IFS='|'; echo "${cases[*]}")
     python -I -B testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/results")" --jobs 1 \
-        --only '^rgb-document-(mixed(-reverse|-fading)?|radial(-ellipse|-offset)?|boundaries)$' | tr -d '\r' | tee "$run/cases.log"
-    for name in rgb-document-mixed{,-reverse,-fading} rgb-document-radial{,-ellipse,-offset} rgb-document-boundaries; do
+        --only "^($selection)$" | tr -d '\r' | tee "$run/cases.log"
+    for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
     exit 0
