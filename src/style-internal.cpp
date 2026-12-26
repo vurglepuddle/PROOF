@@ -1784,11 +1784,14 @@ SPIPaint::read( gchar const *str ) {
 const Glib::ustring SPIPaint::get_value() const
 {
     if (this->inherit) return Glib::ustring("inherit");
-    if (this->noneSet) return Glib::ustring("none");
     // url must go first as other values can serve as fallbacks
     auto ret = Glib::ustring("");
     if (this->href && this->href->getURI()) {
         ret += this->href->getURI()->cssStr();
+    }
+    if (this->noneSet) {
+        if (!ret.empty()) ret += " ";
+        return ret + "none";
     }
     switch(this->paintSource) {
         case SP_CSS_PAINT_ORIGIN_CURRENT_COLOR:

@@ -186,6 +186,8 @@ case "$scope" in
             TransformStrokeTest.SharedClipForkAndRetainedSibling \
             TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
             TransformStrokeTest.UnlinkKeepsInstanceContextPaint \
+            TransformStrokeTest.UnlinkKeepsGradientWithNoneFallback \
+            TransformStrokeTest.UnlinkLeavesInheritedPaintOpenToDependentUses \
             TransformStrokeTest.UnlinkedGroupChildrenStillInheritContextPaint \
             TransformStrokeTest.HairlineBelongsToTheClone \
             TransformStrokeTest.ClonedSourceMaskKeepsItsOwnPen \

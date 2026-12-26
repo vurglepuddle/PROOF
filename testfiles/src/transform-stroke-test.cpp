@@ -1533,6 +1533,54 @@ TEST_F(TransformStrokeTest, UnlinkKeepsInstanceContextPaint)
     }
 }
 
+TEST_F(TransformStrokeTest, UnlinkKeepsGradientWithNoneFallback)
+{
+    auto doc = load(
+        "<defs><linearGradient id='g'><stop stop-color='red'/>"
+        "<stop offset='1' stop-color='blue'/></linearGradient>"
+        "<rect id='source' x='20' y='10' width='100' height='70' fill='context-fill'/></defs>"
+        "<use id='item' xlink:href='#source' fill='url(#g) none'/>", "stroke:none");
+    doc->ensureUpToDate();
+    auto use = cast<SPUse>(doc->getObjectById("item"));
+    ASSERT_TRUE(use && use->style->fill.isPaintserver());
+    EXPECT_TRUE(use->style->fill.isNoneSet());
+    Display display(*doc);
+    auto const original = display.pixels();
+    auto shape = use->unlink();
+    ASSERT_TRUE(shape);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(shape->style->fill.isPaintserver());
+    same(original, display.pixels());
+    auto saved = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(saved);
+    saved->ensureUpToDate();
+    same(original, Display(*saved).pixels());
+}
+
+TEST_F(TransformStrokeTest, UnlinkLeavesInheritedPaintOpenToDependentUses)
+{
+    auto doc = load(
+        "<defs><rect id='source' x='20' y='10' width='60' height='40' fill='context-fill'/></defs>"
+        "<g fill='#d22'><use id='item' xlink:href='#source'/></g>"
+        "<use id='other' x='80' xlink:href='#item' fill='#06c'/>", "stroke:none");
+    auto expected = load(
+        "<rect x='20' y='10' width='60' height='40' fill='#d22'/>"
+        "<rect x='100' y='10' width='60' height='40' fill='#06c'/>", "stroke:none");
+    doc->ensureUpToDate();
+    expected->ensureUpToDate();
+    auto const reference = Display(*expected).pixels();
+    Display display(*doc);
+    same(reference, display.pixels());
+    auto use = cast<SPUse>(doc->getObjectById("item"));
+    ASSERT_TRUE(use && use->unlink());
+    doc->ensureUpToDate();
+    same(reference, display.pixels());
+    auto saved = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(saved);
+    saved->ensureUpToDate();
+    same(reference, Display(*saved).pixels());
+}
+
 TEST_F(TransformStrokeTest, UnlinkedGroupChildrenStillInheritContextPaint)
 {
     auto doc = load(
