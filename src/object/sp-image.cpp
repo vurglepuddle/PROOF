@@ -252,7 +252,9 @@ cairo_user_data_key_t grey_preview;
 void show_black_plate(Inkscape::Pixbuf &original, Inkscape::RasterPixels const &grey, SPDocument *document)
 {
     using namespace Inkscape;
-    if (grey.model != RasterPixels::Model::Gray || grey.bits != 8 || !grey.profile.empty() ||
+    // A retained PDF grey can be 16-bit. ink_surface uses its high byte
+    // for the preview only. Plain TIFF sources still use is_plain_gray_tiff.
+    if (grey.model != RasterPixels::Model::Gray || !grey.profile.empty() ||
         grey.width != unsigned(original.width()) || grey.height != unsigned(original.height())) return;
 
     SpotInk::Ink const black{"", Colors::Color(Colors::Space::Type::CMYK, {0, 0, 0, 1})};

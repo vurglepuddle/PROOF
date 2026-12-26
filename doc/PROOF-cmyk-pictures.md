@@ -85,9 +85,37 @@ policy "Preserve Numbers (Ignore Linked Profiles)" has it:
 | PDF | Its numbers unchanged, as `DeviceCMYK` under the document's output profile, at their own depth (8 or 16 bits), Flate-compressed (lossless). Not tagged with the picture's own profile, which a RIP would convert from |
 | Transparency | Straight in the image's SMask. Photoshop keeps CMYK transparency premultiplied (`ExtraSamples` 1): the inks are divided back out, so a soft edge keeps its full ink and fades by its mask |
 | `.ai` import | A linked CMYK TIFF whose own profile differs from the document's is named in the notes: "1 linked CMYK picture carries a profile other than the document's (name: profile); its numbers are kept, and shown through the document's profile" |
-| Pictures of an opened PDF (since 2026-12-24) | The same: CMYK and grey samples stay beside the RGB on screen and go to print, whatever profile the picture carried. Before, they printed as RGB, a grey picture on all four plates. Not kept: more than 8 bits a channel, pictures in several inks at once (`/DeviceN`: a duotone), and everything when "Convert Colors to sRGB" is on or "Embed Images" is off |
+| Pictures of an opened PDF (since 2026-12-24) | CMYK and grey samples stay beside the RGB preview and go to print. Most pictures retain eight bits per channel. Plain grey can retain sixteen, as described below. Duotones (`/DeviceN`) remain outside this route. Turning on "Convert Colors to sRGB" or turning off "Embed Images" disables sample retention. |
 | Pictures in a spot ink (since 2026-12-25) | Opened from a PDF's `/Separation` or an `.ai`'s coloured picture, shown in the ink, printed on its plate: "Pictures in an ink" in [PROOF-spot-inks.md](PROOF-spot-inks.md) |
 | `.ai` embedded CMYK pictures | Their CMYK samples, kept in `proof:samples` beside the RGB they show with, go to the PDF (while the picture is still theirs: the same size). Before, they printed as their RGB |
+
+## Sixteen-bit grey from PDF
+
+For an embedded, opaque `/DeviceGray` picture PROOF can keep all 65,536
+levels on the black plate. The working SVG carries a losslessly compressed
+16-bit TIFF bound to the picture's display PNG. The screen uses the high
+byte for each pixel. A PDF export writes both bytes in PDF order, including
+when two levels look identical on screen.
+
+This applies to a separate image XObject with at most 33,554,432 pixels,
+uncompressed or using a single `/FlateDecode` filter without decode
+parameters. The decoded stream must have exactly two bytes per pixel.
+The default `/Decode [0 1]` keeps the values unchanged. With `[1 0]`
+PROOF subtracts each value from 65,535 once, so zero in the saved TIFF
+means black. Other encodings, masks, patterns, indexed colours and
+calibrated greys continue through the existing eight-bit import path.
+Assigning a spot ink to a grey picture still requires eight-bit samples.
+
+**Keep the working SVG for further editing.** The PDF page in a modern
+Illustrator copy retains the sixteen bits. The editable picture records
+in both modern and Illustrator 7 copies round each level to eight bits.
+Reopening the native records therefore gives an eight-bit picture.
+PROOF lists the affected pictures together in one export warning.
+
+`pdf-gray16-smoke.py --illustrator-copies` checks both byte orders,
+inversion, near-black differences, the black-plate preview and the
+warning. It reads the actual image streams painted in the PDF, opens
+the modern copy in PROOF and checks the Illustrator 7 raster records.
 
 ## A grey or spot picture with its own soft mask
 

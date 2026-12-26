@@ -17,6 +17,10 @@ inline constexpr std::size_t MAX_GRAY_PROFILE_BYTES = 1024 * 1024;
 std::optional<std::string> gray_profile_tiff(std::uint32_t width, std::uint32_t height, std::string_view colour,
                                              std::string_view alpha, std::string_view profile);
 
+/// Opaque PDF DeviceGray with two big-endian bytes per pixel. An inverted
+/// Decode runs from white to black, so complement each whole 16-bit value.
+std::optional<std::string> gray16_tiff(std::uint32_t width, std::uint32_t height, std::string big_endian, bool invert);
+
 } // namespace Inkscape
 
 #endif

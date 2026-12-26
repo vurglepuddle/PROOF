@@ -3,6 +3,7 @@
 #include "display/tiff-pixels.h"
 #include "display/gray-profile-tiff.h"
 
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -57,6 +58,26 @@ bool gray_profile()
     return rejected(wrong) && rejected(large) && rejected(profile + "tail") && rejected(profile.substr(0, 64));
 }
 
+bool gray16()
+{
+    std::string const bytes("\0\0\0\1\0\xff\1\0\x7f\xff\x80\0\xff\xfe\xff\xff", 16);
+    for (bool invert : {false, true}) {
+        auto const tiff = Inkscape::gray16_tiff(4, 2, bytes, invert);
+        if (!tiff || Inkscape::is_plain_gray_tiff(*tiff)) return false;
+        auto const read = Inkscape::read_tiff(*tiff);
+        if (!read || read->bits != 16 || read->channels() != 1 || read->colour.size() != bytes.size() ||
+            !read->alpha.empty() || !read->profile.empty()) return false;
+        for (unsigned i = 0; i < bytes.size(); i += 2) {
+            auto const value = (std::uint8_t(bytes[i]) << 8) | std::uint8_t(bytes[i + 1]);
+            std::uint16_t sample;
+            std::memcpy(&sample, read->colour.data() + i, sizeof sample);
+            if (sample != (invert ? 65535 - value : value)) return false;
+        }
+    }
+    return !Inkscape::gray16_tiff(4, 2, bytes.substr(1), false) &&
+           !Inkscape::gray16_tiff(4, 2, bytes + "x", true) && !Inkscape::gray16_tiff(0, 0, {}, false);
+}
+
 } // namespace
 
 int main()
@@ -73,4 +94,6 @@ int main()
     std::cout << "PASS short input refused\n";
     if (!gray_profile()) return 1;
     std::cout << "PASS grey ICC bytes, straight alpha and invalid profile fallback\n";
+    if (!gray16()) return 1;
+    std::cout << "PASS exact 16-bit grey, both Decode directions and mismatched lengths\n";
 }
