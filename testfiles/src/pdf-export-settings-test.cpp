@@ -965,6 +965,41 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
 
+TEST_F(PdfExportSettingsTest, LaTeXPresetIgnoresHiddenMarksAndKeepsThem)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto settings = changed_settings();
+    settings.text = "LaTeX";
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Overlay", settings));
+    presets.commit();
+    auto const saved = PdfPresets::load(*out);
+    ASSERT_EQ(saved.list().size(), 1u);
+    auto preset = saved.list().front().settings;
+    preset.apply(*out);
+    auto current = PdfExportSettings::load(*out);
+    expect_settings(current, settings);
+
+    // Opening the dialog matches the first preset with the same effective choices.
+    current.trim_mark_offset = 9;
+    current.trim_mark_weight = 0.5;
+    EXPECT_FALSE(current.is_modified(preset));
+    current.trim_marks = current.registration_marks = current.colour_bar = current.page_information = false;
+    EXPECT_FALSE(current.is_modified(preset));
+    EXPECT_FALSE(preset.is_modified(current));
+    current.hyperlinks = !preset.hyperlinks;
+    EXPECT_TRUE(current.is_modified(preset));
+    current.hyperlinks = preset.hyperlinks;
+    current.text = "embed";
+    EXPECT_TRUE(current.is_modified(preset));
+    preset.text = "embed";
+    EXPECT_TRUE(current.is_modified(preset));
+}
+
 TEST_F(PdfExportSettingsTest, PresetCountsMarkSizesOnlyWithTheirMarks)
 {
     for (bool trim : {false, true}) {

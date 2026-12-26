@@ -26,6 +26,9 @@ The command line never opens it.
   with all printer’s marks off has no effect. When opened again the dialog shows
   the first matching preset, starting with the default. Hover over a
   shortened name to read it in full.
+- When LaTeX text is selected, the inactive printer’s marks and their
+  dimensions stay in the preset. They affect the **Modified** label once
+  standalone PDF output is selected again.
 - Compatibility defaults to Acrobat 8 (PDF 1.7) on builds that support
   it and PDF 2.0 otherwise. Standard is currently fixed at None. These
   are PROOF preferences. Importing Adobe `.joboptions` is separate work.

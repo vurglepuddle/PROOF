@@ -144,19 +144,23 @@ void PdfExportSettings::apply(Extension::Output &output) const
 
 bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
 {
+    if (version != preset.version || text != preset.text || strokes != preset.strokes ||
+        rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
+        hyperlinks != preset.hyperlinks || layers != preset.layers) return true;
+
+    // Keep the standalone PDF choices for later. None of them affects a LaTeX overlay.
+    if (text == "LaTeX") return false;
+
     // Two sizes are the same if the window shows them with the same two decimals. Stepping one up and
     // down again may not give back exactly the number it had.
     auto differ = [](double a, double b) { return std::abs(a - b) >= 0.005; };
-    if (text != "LaTeX" && !page_bleed) {
+    if (!page_bleed) {
         for (unsigned i = 0; i < custom_bleed.size(); ++i) {
             if (differ(custom_bleed[i], preset.custom_bleed[i])) return true;
         }
     }
-    return version != preset.version || text != preset.text || strokes != preset.strokes ||
-           rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
-           (text != "LaTeX" && page_bleed != preset.page_bleed) ||
-           hyperlinks != preset.hyperlinks || layers != preset.layers ||
-           (text != "LaTeX" && (thumbnails != preset.thumbnails || compress_content != preset.compress_content)) ||
+    return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
+           compress_content != preset.compress_content ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || registration_marks || colour_bar || page_information) &&
