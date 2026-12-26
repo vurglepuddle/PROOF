@@ -267,6 +267,7 @@ case "$scope" in
             PdfExportSettingsTest.PresetIgnoresStoredChoicesAndFallsBackWithoutPdf17 \
             PdfExportSettingsTest.PresetIsModifiedByEachOptionUntilItIsPutBack \
             PdfExportSettingsTest.PresetCountsMarkSizesOnlyWithTheirMarks \
+            PdfExportSettingsTest.LaTeXPresetIgnoresHiddenMarksAndKeepsThem \
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
@@ -299,6 +300,10 @@ case "$scope" in
             ExportWindow.CloneSelectionMarkerUse \
             ExportWindow.CloneSelectionPdf \
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
+            ExportWindow.LegacyPdfRowsKeepTheirPrintDefaults \
+            ExportWindow.LaTeXPlansBothNamesPerArtboard \
+            ExportWindow.LaTeXCompanionUsesFinalGraphicName \
+            ExportWindow.LaTeXPairCancellationAndReplacement \
             ExportWindow.ShiftedViewport \
             ExportWindow.SelectedPdfPageBleed \
             ExportWindow.CustomPdfPageBleed \
@@ -371,6 +376,8 @@ case "$scope" in
         run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check output-intent 9
+        run_pdf_check latex-page 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
