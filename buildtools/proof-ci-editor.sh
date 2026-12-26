@@ -137,6 +137,7 @@ if [[ $scope == plates ]]; then
     export XDG_DATA_HOME="$(cygpath -am "$run/data")"
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
+           rgb-document-dashed-{outline,outline-opacity,outline-scaled,phase-limits}
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
