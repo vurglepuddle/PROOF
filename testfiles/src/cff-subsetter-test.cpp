@@ -2,6 +2,7 @@
 // Regression tests for PROOF's local CapyPDF overlay.
 #include <cffsubsetter.hpp>
 #include <capypdf.hpp>
+#include "3rdparty/capypdf-version.h"
 #include <gtest/gtest.h>
 #include <zlib.h>
 
@@ -112,6 +113,38 @@ TEST(CffSubsetter, MissingRequiredRosIsReportedByCreate)
     auto result = writer.create();
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), ErrorCode::MissingCFFDictItem);
+}
+
+TEST(CapyPdfOverlay, EmptyPageKeepsItsContentStream)
+{
+    auto const dir = std::filesystem::path(::testing::TempDir()) /
+        ("proof-capypdf-empty-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ASSERT_TRUE(std::filesystem::create_directory(dir));
+    for (bool pdf17 : {true, false}) {
+        auto const path = dir / (pdf17 ? "empty-17.pdf" : "empty-20.pdf");
+        auto const utf8 = path.u8string();
+        {
+            capypdf::proof::DocumentProperties properties;
+            if (pdf17) ASSERT_TRUE(properties.set_pdf17());
+            properties.set_content_compression(false);
+            capypdf::Generator pdf(reinterpret_cast<char const *>(utf8.c_str()), properties);
+            auto page = pdf.new_page_context();
+            pdf.add_page(page);
+            pdf.write();
+        }
+        SCOPED_TRACE(path.string());
+        std::ifstream input(path, std::ios::binary);
+        ASSERT_TRUE(input.is_open());
+        std::string const bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        EXPECT_TRUE(bytes.starts_with(pdf17 ? "%PDF-1.7" : "%PDF-2.0"));
+        // Even a zero-byte stream has to live in its own indirect object.
+        auto const length = bytes.find("/Length 0");
+        ASSERT_NE(length, std::string::npos);
+        auto const end = bytes.find("endobj", length);
+        ASSERT_NE(end, std::string::npos);
+        EXPECT_LT(bytes.find("stream\n\nendstream", length), end);
+        EXPECT_NE(bytes.find("/Type /ObjStm"), std::string::npos);
+    }
 }
 
 TEST(CapyPdfOverlay, GraphicsStateOverprintKeys)
