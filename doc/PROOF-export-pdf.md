@@ -119,6 +119,15 @@ are skipped. `PdfJobOptions` tests use generated examples.
 In **Advanced**, choose the LaTeX text option to put graphics in the PDF
 and text in a companion file. Keep the two files together. Use
 [Export](PROOF-export-window.md) for a separate pair per artboard.
+Saving multiple artboards as one PDF with a LaTeX overlay stops before
+opening either output file. Use embedded text to keep one PDF.
+
+On the command line, `--export-latex --export-page=1,2` makes two
+pairs. The LaTeX request lasts for that command, including when a save
+fails. A selected sheet includes artwork in its document bleed even
+where that bleed overlaps the next artboard. `pdf-latex-page-smoke.py`
+checks graphics, text positions and file preservation without running
+TeX.
 
 The overlay for one artboard uses the PDF sheet size, including any
 document bleed. It places the graphics page once. When graphics occur
@@ -202,7 +211,9 @@ on native Illustrator saves or LaTeX overlays.
 
 `pdf-rgb-prediction-smoke.py` checks PDF 1.7 and 2.0. It reconstructs
 the original samples, compares unchanged streams for excluded pictures
-and compares both page renders at the same size.
+and compares both page renders at the same size. It also reopens the
+PDF in PROOF and verifies the colours, opacity and row order of the
+linked and embedded test pictures.
 
 ## Fast Web View
 
