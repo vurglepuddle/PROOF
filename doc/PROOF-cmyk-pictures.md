@@ -71,6 +71,15 @@ working copy and checks every printed placement. Add
 `--illustrator-copies` for the Illustrator 7 and modern warnings,
 the PDF page of the modern copy and the grey samples on native reopen.
 
+For an opaque 16-bit CalGray or one-channel ICCBased picture, a raw or
+plain Flate stream with normal or reversed grey levels keeps both bytes
+per sample. The same profile limits apply. Scaled endpoints use the
+high byte of each word with the eight-bit decoding range. Otherwise a
+correct preview could hide a print ramp reduced to just 0 and 1.
+`pdf-calibrated-grey-smoke.py --only-wide` checks five pairs at the two
+depths, including adjacent low bits and a broken profile, through PDF
+and the PDF page of an Illustrator copy.
+
 On native Illustrator opening, the temporary view used to compare against
 Poppler renders grey pictures as PDF DeviceGray. This keeps both sides of
 the page check in the same space. The working canvas and PNG export use
@@ -120,8 +129,9 @@ have exactly two bytes per pixel. The default Decode pair `[0 1]` keeps
 the values unchanged. For each channel marked `[1 0]` PROOF subtracts
 each value from 65,535 once. Zero means black for DeviceGray and no ink
 for a CMYK channel. Simple matching soft masks are covered below.
-Other encodings, unsupported masks, patterns, indexed colours and
-calibrated greys continue through the existing eight-bit import path.
+Other encodings, unsupported masks, patterns and indexed colours
+continue through the existing eight-bit import path. The separate
+rules for calibrated greys are above.
 An embedded grey picture with valid retained samples can take a named spot
 at either depth. A 16-bit picture with straight alpha needs a CMYK definition.
 

@@ -2,11 +2,13 @@
 """Check calibration in a working SVG and the exact levels and warnings of print copies."""
 import argparse
 import base64
+import hashlib
 import io
 import os
 from pathlib import Path
 import re
 import runpy
+import struct
 import subprocess
 from xml.etree import ElementTree as ET
 
@@ -101,6 +103,114 @@ def check_warning(log, expected):
     assert set(hits[0].split(', ')) == expected, (hits, expected)
 
 
+def wide_calibration(out, exe, profile, run):
+    # Pair each wide row with the same high bytes through the ordinary
+    # 8-bit reader. Adjacent low bits must survive print even when invisible.
+    words = (0, 1, 0x0081, 0x3f00, 0x7f00, 0x7f01, 0x8000, 0xab00, 65534, 65535)
+    width = len(words)
+    raw = struct.pack(f'>{width}H', *words)
+    writer = PdfWriter()
+    writer.pdf_header = '%PDF-1.7'
+
+    def icc(data):
+        obj = DecodedStreamObject()
+        obj.update({N('/N'): I(1), N('/Alternate'): N('/DeviceGray')})
+        obj.set_data(data)
+        return A([N('/ICCBased'), writer._add_object(obj)])
+
+    managed = icc(profile)
+    cal = A([N('/CalGray'), D({N('/WhitePoint'): A([F(.9642), F(1), F(.8249)]), N('/Gamma'): F(1)})])
+    # A scaled range must take the high-byte fallback. Broken ICC data
+    # must never opt into a calibrated preview or a profile-loss warning.
+    pairs = [('icc', managed, (0, 1)), ('cal-reverse', cal, (1, 0)),
+             ('icc-scaled', managed, (.25, .75)), ('cal-scaled', cal, (.75, .25)),
+             ('broken', icc(b'no profile'), (.25, .75))]
+    height = 12 * (2 * len(pairs) + 1)
+    page = writer.add_blank_page(12 * width, height)
+    images, commands = D(), []
+    for name, space, decode in pairs:
+        for bits in (8, 16):
+            obj = DecodedStreamObject()
+            obj.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/ColorSpace'): space,
+                        N('/Width'): I(width), N('/Height'): I(1), N('/BitsPerComponent'): I(bits)})
+            if decode != (0, 1):
+                obj[N('/Decode')] = A(F(v) for v in decode)
+            obj.set_data(raw if bits == 16 else raw[::2])
+            index = len(commands)
+            images[N(f'/P{index}')] = writer._add_object(obj.flate_encode() if space is cal else obj)
+            commands.append(f'q {12 * width} 0 0 12 0 {height - 12 * (index + 1)} cm /P{index} Do Q')
+    commands.append('0 0 0 1 k 0 0 12 12 re f')  # select a CMYK document press
+    contents = DecodedStreamObject()
+    contents.set_data(('\n'.join(commands) + '\n').encode('ascii'))
+    page[N('/Contents')] = writer._add_object(contents)
+    page[N('/Resources')] = D({N('/XObject'): images})
+    source, svg = out / 'source.pdf', out / 'working.svg'
+    writer.write(source)
+    run('import', exe, source, '--export-filename=' + str(svg))
+
+    root = ET.parse(svg).getroot()
+    assert root.get(PROOF + 'color-mode') == 'CMYK'
+    nodes = root.findall('.//{http://www.w3.org/2000/svg}image')
+    assert len(nodes) == 2 * len(pairs), len(nodes)
+    affected, wide, expected, errors = set(), set(), [], []
+    for i, (name, space, (low, high)) in enumerate(pairs):
+        previews = []
+        for j, node in enumerate(nodes[2 * i:2 * i + 2]):
+            oid = node.attrib['id']
+            if name != 'broken':
+                affected.add(oid)
+            href = node.get('href') or node.attrib['{http://www.w3.org/1999/xlink}href']
+            png = base64.b64decode(href.split(',', 1)[1])
+            binding = hashlib.sha256(png).hexdigest()[:16]
+            assert node.get(PROOF + 'samples-for') == binding, (name, j)
+            assert node.get(PROOF + 'calibrated-gray') == (None if name == 'broken' else binding), (name, j)
+            with Image.open(io.BytesIO(png)) as preview:
+                assert preview.size == (width, 1)
+                previews.append(preview.convert('RGBA').tobytes())
+            data = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
+            with Image.open(io.BytesIO(data)) as retained:
+                assert retained.size == (width, 1) and retained.tag_v2[262] == 1 and 338 not in retained.tag_v2
+                assert retained.info.get('icc_profile') == (profile if space is managed else None), (name, j)
+                bits, = retained.tag_v2[258]
+                actual = retained.tobytes('raw', 'I;16B') if bits == 16 else retained.tobytes()
+            if j == 0:
+                assert bits == 8 and len(actual) == width
+                assert max(abs(value - (255 * low + v * (high - low))) for value, v in zip(actual, raw[::2])) <= 1
+                expected.append((8, actual))
+            else:
+                if (low, high) in ((0, 1), (1, 0)):
+                    wide.add(oid)
+                    expected.append((16, raw if low == 0 else bytes(255 - v for v in raw)))
+                else:
+                    expected.append(expected[-1])
+                print(name, 'retained bits', bits, 'samples', actual.hex(), flush=True)
+                if (bits, actual) != expected[-1]:
+                    errors.append((name, bits, actual.hex(), expected[-1][0], expected[-1][1].hex()))
+        assert previews[0] == previews[1], (name, 'preview differs from high-byte control')
+    assert not errors, errors
+
+    depth_warning = r'Warning \[([^\]]*)\]: Editable Illustrator pictures were reduced from 16-bit to 8-bit grey\.'
+    for dest, options in (('print.pdf', ()), ('native.ai', ('--export-extension=org.inkscape.output.ai.native',))):
+        path = out / dest
+        log = run(dest, exe, svg, *options, '--export-filename=' + str(path))
+        check_warning(log, affected)
+        hits = re.findall(depth_warning, log)
+        if options:
+            assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(wide), log[-1000:]
+        else:
+            assert not hits, log[-1000:]
+        assert 'omit their embedded grey ICC profiles' not in log, log[-1000:]
+        reader = PdfReader(path)
+        page, = reader.pages
+        painted = list(pdf_images(reader, page['/Contents'], page['/Resources']))
+        assert len(painted) == len(expected), (dest, len(painted))
+        for i, (obj, (bits, samples)) in enumerate(zip(painted, expected)):
+            assert obj['/ColorSpace'] == '/DeviceGray' and obj.get('/Decode', [0, 1]) == [0, 1], (dest, i)
+            assert (obj['/Width'], obj['/Height'], obj['/BitsPerComponent']) == (width, 1, bits), (dest, i)
+            assert obj.get_data() == samples and '/SMask' not in obj and '/Mask' not in obj, (dest, i)
+        print('PASS', dest, 'calibrated previews, exact grey words, high-byte fallbacks and grouped warnings')
+
+
 def embedded_illustrator(out, exe, profile, psd, run):
     # Directly placed originals differ from a calibrated PDF import. The PDF
     # page keeps the profile even when an editable XI raster loses it.
@@ -180,10 +290,13 @@ def main():
                         default=Path(__file__).with_name('pdf-picture-profiles-smoke.py'))
     parser.add_argument('--illustrator-copies', action='store_true',
                         help='also check native and Illustrator 7 output and a native reopen')
-    parser.add_argument('--embedded-illustrator', action='store_true',
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument('--embedded-illustrator', action='store_true',
                         help='check only direct embedded grey TIFF/PSD profiles and linked controls')
+    subset.add_argument('--only-wide', action='store_true',
+                        help='check only paired 8- and 16-bit calibrated pictures through SVG, PDF and the AI page')
     args = parser.parse_args()
-    if not args.embedded_illustrator and not args.pdftoppm:
+    if not args.embedded_illustrator and not args.only_wide and not args.pdftoppm:
         parser.error('--pdftoppm is required for the PDF import controls')
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -204,6 +317,9 @@ def main():
 
     helper = runpy.run_path(str(args.profile_helper.resolve()))
     profile = helper['profiles'](dll / 'liblcms2-2.dll')[1]
+    if args.only_wide:
+        wide_calibration(out, exe, profile, run)
+        return
     if args.embedded_illustrator:
         embedded_illustrator(out, exe, profile, helper['psd'], run)
         return

@@ -2857,20 +2857,24 @@ static std::optional<Picture16Decode> picture16_decode(Stream *stream, GfxImageC
         pixels > (1u << 25) / channels || dynamic_cast<EmbedStream *>(stream->getBaseStream())) return {};
     auto const mode = map->getColorSpace()->getMode();
     bool const spot = channels == 1 && named_picture_ink(map);
-    if (!spot && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
+    // An indexed picture's words are palette indices, never grey levels.
+    bool const calibrated = channels == 1 && (mode == csCalGray || mode == csICCBased) &&
+                            calibrated_gray_picture(map);
+    if (!spot && !calibrated && mode != (channels == 1 ? csDeviceGray : csDeviceCMYK)) return {};
     auto *dict = stream->getDict();
     if (!dict || !dict->lookup("Subtype").isName("Image") || dict->hasKey("Mask") || dict->hasKey("SMask") ||
         dict->hasKey("Matte") || dict->hasKey("ImageMask") || dict->hasKey("IM") || dict->hasKey("SMaskInData") ||
         dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP")) return {};
     if (dict->hasKey("Filter") &&
         (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) return {};
-    if (spot) {
+    if (spot || calibrated) {
         if (dict->hasKey("D") || dict->hasKey("CS") || dict->hasKey("BPC") ||
             dict->hasKey("W") || dict->hasKey("H") || dict->hasKey("I")) return {};
         auto decode = dict->lookup("Decode");
         if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != 2 ||
                                        !decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
-
+    }
+    if (spot) {
         // Zero tint means paper, but zero grey means full ink. Keep the
         // strength as the picture's tint so changing it never costs a level.
         auto const low = map->getDecodeLow(0), high = map->getDecodeHigh(0);
@@ -2898,8 +2902,12 @@ static std::optional<ReducedDecode> reduced_picture16_decode(GfxImageColorMap *m
     int const components = map->getNumPixelComps();
     if (mode == csSeparation) {
         if (components != 1 || !picture_ink(map)) return {};
-    } else if (components != channels ||
-               !((mode == csDeviceGray && channels == 1) || (mode == csDeviceCMYK && channels == 4))) return {};
+    } else {
+        // Even a broken one-channel ICC profile can fall back to grey. Its
+        // high byte is still an 8-bit sample, independent of calibration.
+        bool const grey = channels == 1 && (mode == csDeviceGray || mode == csCalGray || mode == csICCBased);
+        if (components != channels || !(grey || (mode == csDeviceCMYK && channels == 4))) return {};
+    }
     ReducedDecode table{};
     for (int c = 0; c < components; ++c) {
         auto const low = map->getDecodeLow(c), high = map->getDecodeHigh(c);
@@ -3170,14 +3178,14 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         image_node->setAttributeOrRemoveIfEmpty("xlink:href", png_data);
         auto *space = channels ? picture_ink(color_map) : nullptr;
         bool const calibrated = channels == 1 && !space && calibrated_gray_picture(color_map);
+        auto const profile = calibrated ? gray_profile_bytes(color_map, _xref, *_gray_profile_budget) : std::string{};
         std::optional<std::string> tiff;
         if (wide_coverage) {
             tiff = device16_tiff(width, height, std::move(own_alpha), 1, 0);
         } else if (wide) {
             tiff = device16_tiff(width, height, std::move(own), channels, exact ? exact->inverted : 0,
-                                 std::move(own_alpha));
+                                 std::move(own_alpha), profile);
         } else if (calibrated) {
-            auto const profile = gray_profile_bytes(color_map, _xref, *_gray_profile_budget);
             tiff = gray_profile_tiff(width, height, own, own_alpha, profile);
         } else if (channels) {
             tiff = samples_tiff(width, height, own, channels, own_alpha);

@@ -44,10 +44,21 @@ bool gray_profile()
             std::string(image->colour.begin(), image->colour.end()) != "abc" ||
             std::string(image->alpha.begin(), image->alpha.end()) != alpha) return false;
     }
+    std::string const words("\x7f\0\x7f\1\xff\xff", 6);
+    auto const wide = Inkscape::device16_tiff(3, 1, words, 1, 1, {}, profile);
+    if (!wide) return false;
+    auto const kept = Inkscape::read_tiff(*wide);
+    std::uint16_t const expected[] = {0x80ff, 0x80fe, 0};
+    if (!kept || kept->bits != 16 || kept->channels() != 1 || kept->profile != profile ||
+        !kept->alpha.empty() || kept->colour.size() != sizeof expected ||
+        std::memcmp(kept->colour.data(), expected, sizeof expected)) return false;
+
     auto const plain = Inkscape::samples_tiff(3, 1, "abc", 1);
-    if (!plain) return false;
+    auto const plain16 = Inkscape::device16_tiff(3, 1, words, 1, 1);
+    if (!plain || !plain16) return false;
     auto rejected = [&](std::string const &bad) {
-        return Inkscape::gray_profile_tiff(3, 1, "abc", {}, bad) == plain;
+        return Inkscape::gray_profile_tiff(3, 1, "abc", {}, bad) == plain &&
+               Inkscape::device16_tiff(3, 1, words, 1, 1, {}, bad) == plain16;
     };
     auto wrong = profile;
     wrong.replace(16, 4, "RGB ");
@@ -128,7 +139,7 @@ int main()
     if (Inkscape::samples_tiff(2, 1, "x", 1) || Inkscape::read_tiff("truncated")) return 1;
     std::cout << "PASS short input refused\n";
     if (!gray_profile()) return 1;
-    std::cout << "PASS grey ICC bytes, straight alpha and invalid profile fallback\n";
+    std::cout << "PASS 8- and 16-bit grey ICC bytes, straight alpha and invalid profile fallback\n";
     if (!gray16()) return 1;
     std::cout << "PASS exact 16-bit grey, both Decode directions and mismatched lengths\n";
     if (!cmyk16()) return 1;
