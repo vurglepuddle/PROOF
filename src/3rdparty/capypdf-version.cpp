@@ -2,6 +2,48 @@
 #include "capypdf-version.h"
 #include <document.hpp>
 #include <generator.hpp>
+#include <utils.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <new>
+
+namespace capypdf::internal {
+
+bool ImageObjectMetadata::try_rgb_prediction(std::span<const std::byte> samples,
+                                             std::vector<std::byte> &compressed) const
+{
+    // The extra dictionary must also fit within the saving. Limit the
+    // scratch plane and check the entire row layout before indexing it.
+    constexpr std::size_t saving = 128;
+    auto const *space = std::get_if<CapyPDF_Image_Colorspace>(&cs);
+    auto const pixels = std::uint64_t(w) * h;
+    if (!space || *space != CAPY_IMAGE_CS_RGB || depth != 8 || (decode && !decode->empty()) ||
+        w < 2 || !h || pixels > (16u << 20) / 3 || samples.size() != pixels * 3 || compressed.size() <= saving) {
+        return false;
+    }
+    try {
+        // TIFF Predictor 2 leaves the first pixel of each row intact.
+        // Differences are relative to the previous pixel's same channel.
+        std::vector<std::byte> delta(samples.begin(), samples.end());
+        auto const stride = std::size_t(w) * 3;
+        for (std::size_t row = 0; row < samples.size(); row += stride) {
+            for (std::size_t i = row + 3; i < row + stride; ++i) {
+                auto const diff = std::to_integer<int>(samples[i]) - std::to_integer<int>(samples[i - 3]);
+                delta[i] = std::byte(diff & 255);
+            }
+        }
+        auto predicted = flate_compress(delta);
+        if (!predicted || predicted->size() > compressed.size() - saving) return false;
+        compressed = std::move(*predicted);
+        return true;
+    } catch (std::bad_alloc const &) {
+        return false;
+    } catch (ErrorCode) {
+        return false; // CapyPDF can also be built with throwing compressors.
+    }
+}
+
+} // namespace capypdf::internal
 
 namespace capypdf::proof {
 void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description)
@@ -14,6 +56,11 @@ void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, 
 void DocumentProperties::set_content_compression(bool enabled)
 {
     static_cast<internal::DocumentProperties *>(_d.get())->compress_content_streams = enabled;
+}
+
+void DocumentProperties::set_rgb_prediction(bool enabled)
+{
+    static_cast<internal::DocumentProperties *>(_d.get())->predict_rgb_images = enabled;
 }
 
 bool set_pdf17(CapyPDF_DocumentProperties *properties)

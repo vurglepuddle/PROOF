@@ -76,6 +76,7 @@ PdfExportSettings changed_settings()
     settings.thumbnails = true;
     settings.fast_web_view = true;
     settings.compress_content = false;
+    settings.rgb_prediction = true;
     return settings;
 }
 
@@ -99,6 +100,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.thumbnails, expected.thumbnails);
     EXPECT_EQ(actual.fast_web_view, expected.fast_web_view);
     EXPECT_EQ(actual.compress_content, expected.compress_content);
+    EXPECT_EQ(actual.rgb_prediction, expected.rgb_prediction);
 }
 
 /// Every value in the preferences below a path, as it is stored.
@@ -229,8 +231,10 @@ protected:
     /// @arg page_information - The same for the number and size printed above the page.
     /// @arg compression - Whether compression can be switched off.
     /// @arg fast_web_view - Whether the writer offers linearization.
+    /// @arg rgb_prediction - Whether the writer can optimize opaque RGB pictures.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
-                              bool page_information = true, bool compression = true, bool fast_web_view = true)
+                              bool page_information = true, bool compression = true, bool fast_web_view = true,
+                              bool rgb_prediction = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -259,6 +263,7 @@ protected:
         if (colour_bar) xml += "<param name='colourBars' gui-text='Colour bar' type='bool'>false</param>";
         if (page_information) xml += "<param name='pageInformation' gui-text='Page information' type='bool'>false</param>";
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
+        if (rgb_prediction) xml += "<param name='predictRgbImages' gui-text='RGB pictures' type='bool'>false</param>";
         xml += "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -961,6 +966,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::thumbnails));
     EXPECT_TRUE(modified(&PdfExportSettings::fast_web_view));
     EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
+    EXPECT_TRUE(modified(&PdfExportSettings::rgb_prediction));
     // These choices do not change a PDF with a LaTeX overlay.
     PdfExportSettings overlay;
     overlay.text = "LaTeX";
@@ -968,6 +974,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     chosen.thumbnails = true;
     chosen.fast_web_view = true;
     chosen.compress_content = false;
+    chosen.rgb_prediction = true;
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
 
@@ -1038,7 +1045,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
                       "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
-                      "bleedTop", "bleedRight", "bleedBottom", "bleedLeft"}) {
+                      "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1200,7 +1207,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"bleedTop", {}}, {"bleedRight", "1440.1"}, {"bleedBottom", "nan"}, {"bleedLeft", "-1"},
         {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
-        {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"},
+        {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"}, {"predictRgbImages", "maybe"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
@@ -1380,6 +1387,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         expected.emplace("embedThumbnails", "false");
         expected.emplace("fastWebView", "false");
         expected.emplace("compressContent", "true");
+        expected.emplace("predictRgbImages", "false");
         EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
         out->set_param_bool("preserveLayers", !keep);
@@ -1569,6 +1577,91 @@ TEST_F(PdfExportSettingsTest, ContentCompressionDefaultsOnForOlderPresetsAndRows
     EXPECT_TRUE(PdfExportSettings::load(*out).compress_content);
     apply_options(*out, rows[1].options);
     EXPECT_FALSE(PdfExportSettings::load(*out).compress_content);
+}
+
+TEST_F(PdfExportSettingsTest, RgbPredictionDefaultsOffForOldRowsPresetsAndWriters)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::can_predict_rgb(*out));
+    EXPECT_FALSE(PdfExportSettings::can_predict_rgb(*bare));
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(settings.rgb_prediction);
+    settings.compress_content = false;
+    settings.rgb_prediction = true;
+    settings.apply(*out);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    presets.commit();
+    Preferences::get()->remove(presets.list()[0].path + "/predictRgbImages");
+    Recipe web;
+    web.id = "org.inkscape.output.pdf.capypdf";
+    web.options = read_options(*out);
+    auto old = web;
+    ASSERT_EQ(old.options.erase("predictRgbImages"), 1u);
+    auto const rows = decode_rows(encode_rows({old, web}));
+    ASSERT_EQ(rows.size(), 2u);
+    for (auto writer : {bare, out}) {
+        auto const loaded = PdfPresets::load(*writer);
+        ASSERT_EQ(loaded.list().size(), 2u);
+        for (unsigned i : {0u, 1u}) {
+            auto expected = settings;
+            expected.rgb_prediction = i == 1 && writer == out;
+            expect_settings(loaded.list()[i].settings, expected);
+            ASSERT_NO_THROW(apply_options(*writer, rows[i].options));
+            expect_settings(PdfExportSettings::load(*writer), expected);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, RgbPredictionIsIndependentAndStagedForStandalonePdf)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto const enabled = _("Try lossless optimization for eligible RGB pictures\n");
+    auto const standard = _("Use standard compression for RGB pictures\n");
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.compress_content = false;
+    for (auto writer : {bare, out}) {
+        settings.apply(*writer);
+        bool const accepted = run_options(*writer, "PdfSave", [&](Gtk::Dialog &dialog) {
+            auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+            auto rgb = control<Gtk::CheckButton>(dialog, "PdfRgbPrediction");
+            auto detail = control<Gtk::Label>(dialog, "PdfRgbDetail");
+            auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+            auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+            ASSERT_TRUE(sections && rgb && detail && mode && summary);
+            sections->select_row(*sections->get_row_at_index(1));
+            if (writer == bare) {
+                EXPECT_FALSE(rgb->get_visible() || detail->get_visible());
+                EXPECT_TRUE(summary->get_text().find(standard) == Glib::ustring::npos);
+                return;
+            }
+            EXPECT_TRUE(rgb->get_mapped() && rgb->get_use_underline() && rgb->grab_focus());
+            EXPECT_TRUE(detail->is_visible() && !detail->get_text().empty());
+            EXPECT_TRUE(summary->get_text().find(standard) != Glib::ustring::npos);
+            ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(rgb->gobj())));
+            EXPECT_TRUE(summary->get_text().find(enabled) != Glib::ustring::npos);
+            mode->set_active_id("LaTeX");
+            EXPECT_FALSE(rgb->get_visible() || detail->get_visible());
+            EXPECT_TRUE(summary->get_text().find(enabled) == Glib::ustring::npos);
+            mode->set_active_id("embed");
+            EXPECT_TRUE(rgb->is_visible() && rgb->get_active());
+            EXPECT_FALSE(out->get_param_bool("predictRgbImages"));
+        });
+        ASSERT_TRUE(accepted);
+        settings.rgb_prediction = writer == out;
+        expect_settings(PdfExportSettings::load(*writer), settings);
+    }
 }
 
 TEST_F(PdfExportSettingsTest, ContentCompressionIsStagedAndInactiveForLatex)

@@ -324,6 +324,7 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
 #ifdef PROOF_CAPYPDF_PDF17
     bool const compress_content = !standalone || mod->get_param_bool("compressContent", true);
     opt.set_content_compression(compress_content);
+    opt.set_rgb_prediction(standalone && mod->get_param_bool("predictRgbImages", false));
 #else
     bool const compress_content = true;
 #endif
@@ -505,6 +506,7 @@ void PdfOutput::init()
             "<param name='strokesToPath' gui-text='" N_("Convert strokes to outlines") "' type='bool'>false</param>\n"
 #ifdef PROOF_CAPYPDF_PDF17
             "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
+            "<param name='predictRgbImages' gui-text='" N_("Optimize RGB pictures without losing detail") "' type='bool'>false</param>\n"
 #endif
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name='bleedTop' gui-text='" N_("Top bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"

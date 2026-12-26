@@ -99,6 +99,11 @@ bool PdfExportSettings::can_choose_compression(Extension::Output const &output)
     return has_flag(output, "compressContent");
 }
 
+bool PdfExportSettings::can_predict_rgb(Extension::Output const &output)
+{
+    return has_flag(output, "predictRgbImages");
+}
+
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
 {
     PdfExportSettings settings;
@@ -131,6 +136,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.thumbnails = output.get_param_bool("embedThumbnails", false);
     settings.fast_web_view = output.get_param_bool("fastWebView", false);
     settings.compress_content = output.get_param_bool("compressContent", true);
+    settings.rgb_prediction = output.get_param_bool("predictRgbImages", false);
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -156,6 +162,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (can_embed_thumbnails(output)) output.set_param_bool("embedThumbnails", thumbnails);
     if (offers_fast_web_view(output)) output.set_param_bool("fastWebView", fast_web_view);
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
+    if (can_predict_rgb(output)) output.set_param_bool("predictRgbImages", rgb_prediction);
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -179,6 +186,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     }
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
+           rgb_prediction != preset.rgb_prediction ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || registration_marks || colour_bar || page_information) &&
@@ -293,6 +301,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     if (record.contains("embedThumbnails")) flag("embedThumbnails", settings.thumbnails);
     if (record.contains("fastWebView")) flag("fastWebView", settings.fast_web_view);
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
+    if (record.contains("predictRgbImages")) flag("predictRgbImages", settings.rgb_prediction);
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
     if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
@@ -326,6 +335,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::can_embed_thumbnails(output)) settings->thumbnails = false;
         if (!PdfExportSettings::offers_fast_web_view(output)) settings->fast_web_view = false;
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
+        if (!PdfExportSettings::can_predict_rgb(output)) settings->rgb_prediction = false;
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
@@ -410,6 +420,7 @@ void PdfPresets::commit()
         prefs->setBool(key("embedThumbnails"), settings.thumbnails);
         prefs->setBool(key("fastWebView"), settings.fast_web_view);
         prefs->setBool(key("compressContent"), settings.compress_content);
+        prefs->setBool(key("predictRgbImages"), settings.rgb_prediction);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
         preset.staged = false;
@@ -646,6 +657,7 @@ public:
         , _offers_fast_web_view(PdfExportSettings::offers_fast_web_view(output))
         , _fast_web_view_available(_offers_fast_web_view && fast_web_view_available(output))
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
+        , _can_predict_rgb(PdfExportSettings::can_predict_rgb(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
     {
@@ -833,7 +845,21 @@ public:
         _compression_detail.set_xalign(0);
         _compression_detail.set_wrap();
         pages[1]->append(_compression_detail);
-        pages[1]->append(*label(_("Image downsampling, compression and quality options will come in later versions.")));
+        _rgb_prediction.set_name("PdfRgbPrediction");
+        _rgb_prediction.set_label(_("_Optimize RGB pictures without losing detail"));
+        _rgb_prediction.set_use_underline();
+        _rgb_prediction.set_tooltip_text(_("Try a second lossless compression method and keep the smaller result. "
+                                           "Picture resolution stays the same."));
+        pages[1]->append(_rgb_prediction);
+        _rgb_detail.set_name("PdfRgbDetail");
+        _rgb_detail.set_xalign(0);
+        _rgb_detail.set_wrap();
+        _rgb_detail.set_text(_("Only opaque 8-bit RGB pictures without a color profile qualify. "
+                               "This option skips JPEGs, pictures with transparency, grayscale, CMYK and 16-bit pictures."));
+        pages[1]->append(_rgb_detail);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_rgb_prediction.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _rgb_detail.gobj(), nullptr, -1);
+        pages[1]->append(*label(_("Image downsampling and quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
         _bleed.set_label(_("Use _document bleed"));
@@ -1013,6 +1039,7 @@ public:
         _thumbnails.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _fast_web_view.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _rgb_prediction.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         for (auto &amount : _bleed_amounts) {
             amount.signal_value_changed().connect([this, &amount] {
@@ -1117,6 +1144,7 @@ private:
         _thumbnails.set_active(settings.thumbnails);
         _fast_web_view.set_active(settings.fast_web_view);
         _compress_content.set_active(settings.compress_content);
+        _rgb_prediction.set_active(settings.rgb_prediction);
         _bleed.set_active(settings.page_bleed);
         _link_bleed.set_active(false);
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
@@ -1246,6 +1274,7 @@ private:
         _settings.thumbnails = _thumbnails.get_active();
         _settings.fast_web_view = _fast_web_view.get_active();
         _settings.compress_content = _compress_content.get_active();
+        _settings.rgb_prediction = _rgb_prediction.get_active();
         _settings.page_bleed = _bleed.get_active();
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
             _settings.custom_bleed[i] = _bleed_amounts[i].get_value();
@@ -1266,6 +1295,8 @@ private:
                 : _("Fast Web View requires the qpdf helper, which is unavailable."));
         }
         _compress_content.set_visible(_can_choose_compression && !latex);
+        _rgb_prediction.set_visible(_can_predict_rgb && !latex);
+        _rgb_detail.set_visible(_can_predict_rgb && !latex);
         _compression_detail.set_visible(_can_choose_compression);
         _compression_detail.set_text(latex
             ? _("A PDF with a LaTeX text overlay always uses lossless compression for drawing commands.")
@@ -1350,6 +1381,10 @@ private:
         if (_can_choose_compression && !latex) {
             text += _settings.compress_content ? _("Compress text and line art\n") : _("Do not compress text and line art\n");
         }
+        if (_can_predict_rgb && !latex) {
+            text += _settings.rgb_prediction ? _("Try lossless optimization for eligible RGB pictures\n")
+                                             : _("Use standard compression for RGB pictures\n");
+        }
         text += _settings.rasterize
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
@@ -1399,6 +1434,7 @@ private:
     bool const _offers_fast_web_view;
     bool const _fast_web_view_available;
     bool const _can_choose_compression;
+    bool const _can_predict_rgb;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
     int _base = 0; ///< The row of the preset that the settings come from.
@@ -1419,6 +1455,8 @@ private:
     Gtk::Label _fast_web_detail;
     Gtk::CheckButton _compress_content;
     Gtk::Label _compression_detail;
+    Gtk::CheckButton _rgb_prediction;
+    Gtk::Label _rgb_detail;
     Gtk::CheckButton _bleed;
     Gtk::CheckButton _link_bleed;
     Gtk::Grid _bleed_sizes;

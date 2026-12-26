@@ -35,8 +35,8 @@ The command line never opens it.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers, page thumbnails and optional Fast Web
-  View. Compression controls
-  the size of the drawing commands. Image compression options are pending.
+  View. Compression controls how the writer packs drawing commands and
+  eligible RGB pictures. Downsampling and quality controls are pending.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
 - **Output** and **Summary** describe the current document’s PDF output
@@ -145,6 +145,25 @@ Illustrator pages and LaTeX overlays keep compressed commands.
 searchable text, embedded fonts, image samples and rendered pages for
 PDF 1.7 and 2.0. It also checks the two kinds of copied Form, a blank
 page, page thumbnails and the Illustrator and LaTeX exports.
+
+## Lossless RGB pictures
+
+In **Compression**, **Optimize RGB pictures without losing detail**
+tries another way of storing a picture’s existing pixels. The bundled
+writer compares ordinary Deflate with Deflate after TIFF horizontal
+prediction. It uses the second stream only if that saves at least 128
+bytes to cover the extra PDF dictionary. Resolution stays the same.
+
+This applies to opaque 8-bit DeviceRGB pictures without a profile,
+up to 16 MiB of raw samples. JPEGs, grey, CMYK, masks, transparency,
+16-bit samples and images supplied as compressed streams keep their
+usual encoding. The choice is off by default and independent of text
+compression. Presets and Export rows remember it. It has no effect
+on native Illustrator saves or LaTeX overlays.
+
+`pdf-rgb-prediction-smoke.py` checks PDF 1.7 and 2.0. It reconstructs
+the original samples, compares unchanged streams for excluded pictures
+and compares both page renders at the same size.
 
 ## Fast Web View
 

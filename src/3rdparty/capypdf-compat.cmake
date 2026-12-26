@@ -511,11 +511,46 @@ endforeach()
 proof_capypdf_overlay(document.hpp
     "    bool compress_streams = true;"
     [==[    bool compress_streams = true;
-    bool compress_content_streams = true;]==])
+    bool compress_content_streams = true;
+    bool predict_rgb_images = false;]==])
 proof_capypdf_overlay(pdfwriter.cpp
     "if(pobj.leave_uncompressed_in_debug && !doc.docprops.compress_streams) {"
     [==[if(pobj.leave_uncompressed_in_debug &&
                (!doc.docprops.compress_streams || !doc.docprops.compress_content_streams)) {]==])
+
+# The RGB predictor only competes with a successful ordinary Flate stream.
+# Keep the decision next to that stream, before taking its span and length.
+proof_capypdf_overlay(document.hpp
+    [==[    void copy_common_from(const RawPixelImage &rmd) {]==]
+    [==[    bool try_rgb_prediction(std::span<const std::byte> samples, std::vector<std::byte> &compressed) const;
+
+    void copy_common_from(const RawPixelImage &rmd) {]==])
+proof_capypdf_overlay(document.cpp
+    [==[    std::span<std::byte> compressed_bytes;]==]
+    [==[    std::span<std::byte> compressed_bytes;
+    bool predicted = false;]==])
+proof_capypdf_overlay(document.cpp
+    [==[        compression_buffer = std::move(trial_compressed);
+        compressed_bytes = compression_buffer;]==]
+    [==[        compression_buffer = std::move(trial_compressed);
+        if(docprops.predict_rgb_images && docprops.compress_streams && !params.as_mask && !smask_id) {
+            predicted = md.try_rgb_prediction(original_bytes, compression_buffer);
+        }
+        compressed_bytes = compression_buffer;]==])
+proof_capypdf_overlay(document.cpp
+    [==[    fmt.add_token_pair("/Length", compressed_bytes.size());
+    fmt.add_token_pair("/Filter", "/FlateDecode");]==]
+    [==[    fmt.add_token_pair("/Length", compressed_bytes.size());
+    fmt.add_token_pair("/Filter", "/FlateDecode");
+    if(predicted) {
+        fmt.add_token("/DecodeParms");
+        fmt.begin_dict();
+        fmt.add_token_pair("/Predictor", 2);
+        fmt.add_token_pair("/Colors", 3);
+        fmt.add_token_pair("/BitsPerComponent", 8);
+        fmt.add_token_pair("/Columns", md.w);
+        fmt.end_dict();
+    }]==])
 
 # A blank command stream still needs stream/endstream and a direct
 # object. The writer normally uses an empty span to mean a dictionary.

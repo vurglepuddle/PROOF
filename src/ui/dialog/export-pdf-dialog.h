@@ -35,6 +35,7 @@ struct PdfExportSettings
     bool thumbnails = false;
     bool fast_web_view = false; ///< Keep the request even when the local helper is unavailable.
     bool compress_content = true; ///< Lossless compression of the drawing commands written to the PDF.
+    bool rgb_prediction = false; ///< Try horizontal prediction for eligible RGB pictures.
 
     /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
     static bool can_embed_thumbnails(Extension::Output const &output);
@@ -42,12 +43,13 @@ struct PdfExportSettings
     static bool can_add_colour_bar(Extension::Output const &output);
     static bool can_add_page_information(Extension::Output const &output);
     static bool can_choose_compression(Extension::Output const &output);
+    static bool can_predict_rgb(Extension::Output const &output);
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;
     /// Whether these give another PDF than the preset. Sizes don't count while their marks are off, nor
-    /// do thumbnails, Fast Web View or the compression choice with a LaTeX overlay.
+    /// do thumbnails, Fast Web View or compression choices with a LaTeX overlay.
     bool is_modified(PdfExportSettings const &preset) const;
     bool trim_only() const { return text != "LaTeX" && !page_bleed && custom_bleed == std::array<double, 4>{}; }
     bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || trim_only(); }

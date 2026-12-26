@@ -25,6 +25,7 @@ class DocumentProperties : public capypdf::DocumentProperties
 public:
     bool set_pdf17() { return proof::set_pdf17(_d.get()); }
     void set_content_compression(bool enabled);
+    void set_rgb_prediction(bool enabled);
 };
 
 // A Separation for the ink `name` (UTF-8), its alternate the ICC-based space `icc` and its tint

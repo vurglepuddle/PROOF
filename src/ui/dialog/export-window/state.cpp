@@ -254,6 +254,7 @@ std::vector<Recipe> decode_rows(std::string const &data)
             recipe.options.emplace("preserveHyperlinks", "true");
             recipe.options.emplace("preserveLayers", "true");
             recipe.options.emplace("compressContent", "true");
+            recipe.options.emplace("predictRgbImages", "false");
             recipe.options.emplace("embedThumbnails", "false");
             recipe.options.emplace("fastWebView", "false");
             recipe.options.emplace("colourBars", "false");
