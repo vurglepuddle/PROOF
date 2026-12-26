@@ -1603,7 +1603,6 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
               !state->getFillOverprint() && state->getBlendMode() == gfxBlendNormal) {
               auto ink = static_cast<GfxSeparationColorSpace *>(space);
               if (ink->getName() && ink->getAlt() && ink->getAlt()->getMode() == csDeviceCMYK) {
-                  _rgb_ink = ink->getName()->toStr();
                   _rgb_coords = coords;
                   _rgb_pair = RGBPair::Ink;
               }
@@ -1650,9 +1649,15 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
     doFunctionShFill(static_cast<GfxFunctionShading *>(shading.get()));
     break;
   case 2: // Axial shading
-  case 3: // Radial shading
-      builder->addShadedFill(state, shading.get(), stateToAffine(state));
+  case 3: { // Radial shading
+      auto id = builder->addShadedFill(state, shading.get(), stateToAffine(state));
+      if (id.empty()) {
+          _rgb_pair = RGBPair::None;
+      } else if (_rgb_pair == RGBPair::Ink) {
+          _rgb_ink_gradient = std::move(id);
+      }
       break;
+  }
   case 4: // Free-form Gouraud-shaded triangle mesh
   case 5: // Lattice-form Gouraud-shaded triangle mesh
     doGouraudTriangleShFill(static_cast<GfxGouraudTriangleShading *>(shading.get()));
@@ -3144,7 +3149,7 @@ void PdfParser::opBeginMarkedContent(Object args[], int numArgs) {
 void PdfParser::opEndMarkedContent(Object /*args*/[], int /*numArgs*/)
 {
     if (std::exchange(_rgb_pair, RGBPair::None) == RGBPair::Complete) {
-        _rgb_pair_inks.insert(_rgb_ink);
+        _rgb_pair_gradients.insert(std::move(_rgb_ink_gradient));
     }
     if (ignoreMarkedContent()) {
         return;

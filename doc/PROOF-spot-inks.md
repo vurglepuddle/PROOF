@@ -288,7 +288,9 @@ When PROOF opens a single PDF page with this marked pair, the spot's
 CMYK alternate alone does not switch the document to CMYK. The RGB ramp
 then keeps its original appearance. A declared press, a CMYK page group,
 a CMYK picture, process CMYK paint or an unrelated CMYK ink still takes
-the ordinary mode detection path. A viewer's conversion of a DeviceCMYK
+the ordinary mode detection path. Only the specific gradient in each
+marked pair qualifies. A separate tint gradient using the same ink name
+still counts towards mode detection. A viewer's conversion of a DeviceCMYK
 alternate for display can differ from PROOF's own working profile.
 
 PDF import can recover named stops when each stop uses one ink or process

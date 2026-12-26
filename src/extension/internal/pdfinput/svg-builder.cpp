@@ -926,12 +926,12 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
 
 /**
  * \brief Emits the current path in poppler's GfxState data structure
- * The path is set to be filled with the given shading.
+ * Return the ID of the gradient used to fill the path, or an empty string if skipped.
  */
-void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr)
+std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr)
 {
     // A /None shading makes no mark, even over other artwork.
-    if (shading->getColorSpace()->isNonMarking()) return;
+    if (shading->getColorSpace()->isNonMarking()) return {};
     auto path = _clip_history->getClipPath();
     if (_group_by == GroupBy::BY_OCGS) {
         path = _clip_history->getFlattenedClipPath();
@@ -940,7 +940,7 @@ void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom:
     if (path.empty()) {
         // For consistent behaviour with previous addClippedFill wrapper, but add a warning
         g_warning("No clipping path found, skipping shaded fill");
-        return;
+        return {};
     }
 
     auto prev = _container->lastChild();   
@@ -948,16 +948,14 @@ void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom:
     // Create a new gradient object before comitting to creating a path for it
     // And package it into a css bundle which can be applied
     SPCSSAttr *css = sp_repr_css_attr_new();
-    gchar *id = _createGradient(state, shading, shading_tr);
-    if (id) {
-        gchar *urltext = g_strdup_printf ("url(#%s)", id);
-        sp_repr_css_set_property(css, "fill", urltext);
-        g_free(urltext);
-        g_free(id);
-    } else {
+    auto *created = _createGradient(state, shading, shading_tr);
+    if (!created) {
         sp_repr_css_attr_unref(css);
-        return;
+        return {};
     }
+    std::string id(created);
+    g_free(created);
+    sp_repr_css_set_property(css, "fill", ("url(#" + id + ")").c_str());
     if (_clip_history->getFillRule() == FillRule::fill_oddEven) {
         sp_repr_css_set_property(css, "fill-rule", "evenodd");
     }
@@ -966,7 +964,8 @@ void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom:
         // POSSIBLE: The gradientTransform might now incorrect if the
         // state of the transformation was different between the two paths.
         sp_repr_css_change(prev, css, "style");
-        return;
+        sp_repr_css_attr_unref(css);
+        return id;
     }
 
     Inkscape::XML::Node *path_node = _addToContainer("svg:path");
@@ -982,6 +981,7 @@ void SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, const Geom:
     sp_repr_css_change(path_node, css, "style");
     sp_repr_css_attr_unref(css);
     _setBlendMode(path_node, state);
+    return id;
 }
 
 /**

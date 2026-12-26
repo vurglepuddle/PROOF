@@ -834,7 +834,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     // PROOF: the press a PDF was made for, as the file itself says.
     auto const own_profile = output_intent_profile(*pdf_doc, pages);
     bool cmyk_picture = false;
-    std::set<std::string> rgb_pair_inks;
+    std::set<std::string> rgb_pair_gradients;
 
     // Create Inkscape document from file
     std::unique_ptr<SPDocument> doc;
@@ -868,8 +868,8 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
 
         for (auto p : pages) {
             // And then add each of the pages
-            auto inks = add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
-            if (pages.size() == 1 && !own_profile) rgb_pair_inks = std::move(inks);
+            auto gradients = add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
+            if (pages.size() == 1 && !own_profile) rgb_pair_gradients = std::move(gradients);
         }
         cmyk_picture = !(dlg ? mod->get_param_bool("convertColors", false) : convert_colors) && builder->sawCmykPicture();
 
@@ -953,10 +953,10 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
         doc->ensureUpToDate();
         using Colors::Space::Type;
         auto mode = cmyk_picture ? Type::CMYK : DC::inferMode(doc.get());
-        if (!cmyk_picture && mode == Type::CMYK && !rgb_pair_inks.empty()) {
+        if (!cmyk_picture && mode == Type::CMYK && !rgb_pair_gradients.empty()) {
             // A CMYK alternate for an ink is not evidence of a CMYK document
             // when it belongs to a measured RGB shading pair. Keep the normal
-            // inference for all process paint and unrelated inks.
+            // inference for other gradients, even ones bearing the same ink name.
             auto cmyk = [](Colors::Color const &c) { return c.getSpace()->getComponentType() == Type::CMYK; };
             for (auto *object : doc->getRoot()) {
                 auto style = object->style;
@@ -967,8 +967,8 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
                     break;
                 }
                 if (!style->stop_color.set || style->stop_color.currentcolor || !cmyk(style->stop_color.getColor())) continue;
-                auto ink = SpotInk::read(object->getRepr());
-                if (!is<SPStop>(object) || !ink || !rgb_pair_inks.contains(ink->name)) {
+                auto const id = object->parent ? object->parent->getId() : nullptr;
+                if (!is<SPStop>(object) || !id || !rgb_pair_gradients.contains(id) || !SpotInk::read(object->getRepr())) {
                     mode = Type::CMYK;
                     break;
                 }
@@ -1053,7 +1053,7 @@ PdfInput::add_builder_page(std::shared_ptr<PDFDoc>pdf_doc, SvgBuilder *builder, 
     }
     auto group = page->getGroup();
     if (group && !group->lookup("CS").isName("DeviceRGB")) return {};
-    return pdf_parser.rgbPairInks();
+    return pdf_parser.rgbPairGradients();
 }
 
 #include "../clear-n_.h"

@@ -135,7 +135,7 @@ public:
     GfxState *getState() { return state; }
 
     // CMYK alternates of RGB mixed fills are not CMYK process paint.
-    std::set<std::string> const &rgbPairInks() const { return _rgb_pair_inks; }
+    std::set<std::string> const &rgbPairGradients() const { return _rgb_pair_gradients; }
 
     // Set the precision of approximation for specific shading fills.
     void setApproximationPrecision(double colorDelta, int maxDepth);
@@ -170,8 +170,8 @@ private:
     enum class RGBPair { None, IsolatedForm, Marked, Ink, Over, Complete };
     RGBPair _rgb_pair = RGBPair::None;
     std::array<double, 6> _rgb_coords{};
-    std::string _rgb_ink;
-    std::set<std::string> _rgb_pair_inks;
+    std::string _rgb_ink_gradient;
+    std::set<std::string> _rgb_pair_gradients;
 
     Parser *parser; // parser for page content stream(s)
 

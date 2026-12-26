@@ -111,6 +111,8 @@ CASES = {
     'rgb-document-radial-offset': ([(0, (RED, 1)), (1, '#3366cc')],
                                    dict(mode='RGB', radial=True, offset=True, converted=True)),
     'rgb-document-boundaries': ([], dict(boundaries=True)),
+    'rgb-document-pair-shared': ([], dict(pair_mode='RGB')),
+    'rgb-document-pair-unrelated': ([], dict(pair_mode='CMYK')),
 }
 
 
@@ -232,6 +234,34 @@ def main():
                 '-r72', f"-sOutputFile={home / (label + '.tif')}", pdf)
             found = {p.stem for p in home.glob(label + '(*).tif')}
             expect(found == {f'{label}({plate})' for plate in PROCESS}, 'unexpected plates on fallback page', found)
+
+        if mode := options.get('pair_mode'):
+            # The second gradient uses the same CMYK-defined ink. Only a second
+            # marked pair should allow all the CMYK alternates to be discounted.
+            end = '#996633' if mode == 'RGB' else (RED, .65)
+            original = home / 'same-ink.svg'
+            original.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                'width="100" height="80" proof:color-mode="RGB"><defs>'
+                f'<radialGradient id="a">{stop(0, (RED, 1))}{stop(1, "#3366cc")}</radialGradient>'
+                f'<linearGradient id="b">{stop(0, (RED, .2))}{stop(1, end)}</linearGradient></defs>'
+                '<rect width="100" height="40" fill="url(#a)"/>'
+                '<rect width="100" height="40" y="40" fill="url(#b)"/></svg>', encoding='utf-8')
+            pdf = home / 'same-ink.pdf'
+            opened = home / 'opened.svg'
+            log = run('print', args.inkscape, original, f'--export-filename={pdf}')
+            expect(b'lost their plates' not in log, 'lost ink plate')
+            run('open', args.inkscape, pdf, f'--export-filename={opened}')
+            root = ElementTree.parse(opened).getroot()
+            proof = '{urn:x-proof:document:1}'
+            gradients = [g for g in root.iter() if g.tag.endswith('Gradient') and len(g) > 1]
+            inks = [g for g in gradients if all(s.get(proof + 'ink') == RED for s in g)]
+            expect(len(inks) == 2 and len(gradients) == (4 if mode == 'RGB' else 3),
+                   'wrong number of ink and total gradients', len(inks), len(gradients))
+            expect(root.get(proof + 'color-mode') == mode, 'expected', mode, 'got', root.get(proof + 'color-mode'))
+            if wrong:
+                raise AssertionError(' | '.join(wrong))
+            return
 
         if options.get('boundaries'):
             source, cases = boundaries()
