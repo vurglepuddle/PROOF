@@ -136,8 +136,12 @@ bool run_options(Extension::Output &out, char const *finish, Work const &work, b
         auto dialog = open_window("ExportPdfDialog");
         if (!dialog) return true;
         work(*dialog);
+        // Save may reject an unfinished entry. Don't leave the modal loop waiting for a correction.
+        bool responded = false;
+        auto response = dialog->signal_response().connect([&](int) { responded = true; });
         done = click(*dialog, finish);
-        if (!done) dialog->response(Gtk::ResponseType::CANCEL);
+        response.disconnect();
+        if (!responded) dialog->response(Gtk::ResponseType::CANCEL);
         return false;
     }, 250);
     bool const accepted = UI::Dialog::export_pdf_dialog(out, settings);
@@ -147,7 +151,7 @@ bool run_options(Extension::Output &out, char const *finish, Work const &work, b
 }
 
 /// Press Save Preset and work in the window that asks for the name. It's cancelled if it is left open.
-void ask_name(Gtk::Dialog &options, Work const &work)
+void ask_name(Gtk::Dialog &options, Work const &work, bool expect_open = true)
 {
     bool asked = false;
     auto callback = Glib::signal_timeout().connect([&] {
@@ -160,7 +164,7 @@ void ask_name(Gtk::Dialog &options, Work const &work)
     }, 100);
     click(options, "PdfSavePreset");
     callback.disconnect();
-    EXPECT_TRUE(asked);
+    EXPECT_EQ(asked, expect_open);
 }
 
 class PdfPrefsImplementation : public Extension::Implementation::Implementation
@@ -511,6 +515,93 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
     }
 }
 
+TEST_F(PdfExportSettingsTest, PendingNumbersOnSave)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto original = PdfExportSettings::defaults(*out);
+    original.resolution = 457;
+    original.trim_marks = true;
+    enum class Blank { Resolution, Offset, Weight, Inactive };
+    for (auto blank : {Blank::Resolution, Blank::Offset, Blank::Weight, Blank::Inactive}) {
+        SCOPED_TRACE(static_cast<int>(blank));
+        original.apply(*out);
+        bool const inactive = blank == Blank::Inactive;
+        bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+            auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfResolutionPreset");
+            auto dpi = control<Gtk::SpinButton>(dialog, "PdfResolution");
+            auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+            auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+            auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
+            ASSERT_TRUE(sections && preset && dpi && marks && offset && weight);
+            ASSERT_EQ(preset->get_active_id(), "other");
+            ASSERT_TRUE(dpi->is_sensitive() && marks->get_active());
+            if (blank == Blank::Resolution || inactive) {
+                sections->select_row(*sections->get_row_at_index(4));
+                dpi->set_text("");
+                dpi->update(); // As when focus leaves the field before the click.
+                ASSERT_TRUE(dpi->get_text().empty());
+                EXPECT_EQ(dpi->get_value_as_int(), 457);
+                if (inactive) preset->set_active_id("150");
+            }
+            if (blank != Blank::Resolution) {
+                sections->select_row(*sections->get_row_at_index(2));
+                auto size = blank == Blank::Offset ? offset : weight;
+                size->set_text("");
+                if (blank != Blank::Offset) size->update();
+                ASSERT_TRUE(size->get_text().empty());
+                if (inactive) marks->set_active(false);
+            }
+        }, false);
+        EXPECT_EQ(accepted, inactive);
+        auto expected = original;
+        if (inactive) {
+            expected.resolution = 150;
+            expected.trim_marks = false;
+        }
+        expect_settings(PdfExportSettings::load(*out), expected);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PendingMarkCanBeCorrectedBeforeSavingAPreset)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.registration_marks = true;
+    settings.apply(*out);
+    auto const before = stored_values();
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto warning = control<Gtk::Label>(dialog, "PdfNumberWarning");
+        ASSERT_TRUE(offset && sections && warning);
+        sections->select_row(*sections->get_row_at_index(2));
+        offset->grab_focus();
+        offset->set_text("145");
+        sections->select_row(*sections->get_row_at_index(0));
+        ask_name(dialog, [](auto &) {}, false);
+        EXPECT_FALSE(warning->get_text().empty());
+        EXPECT_EQ(sections->get_selected_row(), sections->get_row_at_index(2));
+        EXPECT_TRUE(UI::contains_focus(*offset));
+        EXPECT_EQ(offset->get_text(), "145");
+        EXPECT_DOUBLE_EQ(offset->get_value(), 6);
+        EXPECT_EQ(stored_values(), before);
+        offset->set_text("7.25");
+        EXPECT_TRUE(warning->get_text().empty());
+    });
+    EXPECT_TRUE(accepted);
+    settings.trim_mark_offset = 7.25;
+    expect_settings(PdfExportSettings::load(*out), settings);
+}
+
 TEST_F(PdfExportSettingsTest, PresetSaveKeepsANewNameOnlyOnOk)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -528,6 +619,7 @@ TEST_F(PdfExportSettingsTest, PresetSaveKeepsANewNameOnlyOnOk)
     expected.trim_mark_offset = 12.5;
     expected.trim_mark_weight = 0.4;
     expected.hyperlinks = false;
+    expected.resolution = 457;
     Glib::ustring const name = "Größe A4 / 印刷用 & <b>100%</b>";
     for (bool accept : {false, true}) {
         SCOPED_TRACE(accept);
@@ -539,16 +631,20 @@ TEST_F(PdfExportSettingsTest, PresetSaveKeepsANewNameOnlyOnOk)
             auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
             auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
             auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
-            ASSERT_TRUE(preset && save && links && marks && offset && weight);
+            auto resolution = control<Gtk::ComboBoxText>(dialog, "PdfResolutionPreset");
+            auto dpi = control<Gtk::SpinButton>(dialog, "PdfResolution");
+            ASSERT_TRUE(preset && save && links && marks && offset && weight && resolution && dpi);
             EXPECT_EQ(preset->get_active_text(), _("[PROOF Default]"));
             EXPECT_TRUE(save->get_mapped() && save->get_use_underline());
             EXPECT_TRUE(save->get_label().find("_") != Glib::ustring::npos);
             EXPECT_FALSE(save->get_tooltip_text().empty());
             links->set_active(false);
             marks->set_active(true);
+            resolution->set_active_id("other");
             // Typed but not confirmed with Enter.
             offset->set_text("12.5");
             weight->set_text("0.4");
+            dpi->set_text("457");
             ask_name(dialog, [&](Gtk::Dialog &ask) {
                 auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
                 auto button = control<Gtk::Button>(ask, "PdfPresetAccept");
@@ -562,6 +658,7 @@ TEST_F(PdfExportSettingsTest, PresetSaveKeepsANewNameOnlyOnOk)
             });
             EXPECT_EQ(preset->get_active_text(), name);
             EXPECT_DOUBLE_EQ(offset->get_value(), 12.5);
+            EXPECT_EQ(dpi->get_value_as_int(), 457);
             links->set_active(true);
             EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(name));
             links->set_active(false);

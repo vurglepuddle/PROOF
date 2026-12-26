@@ -45,8 +45,12 @@ The command line never opens it.
 - Advanced holds what the writer could already do: Fonts, Text: Embed fonts, Convert to outlines,
   or Omit text and write a LaTeX file (`textToPath`); Effects: Rasterize filter effects at N ppi
   (`blurToBitmap`, `resolution`).
-- Values are staged in `PdfExportSettings` and written to the extension's parameters only when the
-  window is accepted; Cancel writes nothing and cancels the save.
+- Save PDF, OK and Save Preset accept numbers typed without pressing
+  Enter. If an active size or resolution is empty or out of range, the
+  dialog selects the field and explains the range. Switching off that
+  option keeps its previous value. Resolution uses whole ppi.
+- The dialog stages values in `PdfExportSettings`. Accepting it writes
+  them to the extension. Cancel discards the changes and stops the save.
 
 The hook: `Output::prefs()` overrides `Extension::prefs()`. Without a GUI, or with the extension's
 GUI flag off (command line, scripted export), it opens nothing; otherwise it asks the

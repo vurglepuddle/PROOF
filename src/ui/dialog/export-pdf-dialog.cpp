@@ -11,6 +11,7 @@
 #include <iterator>
 #include <map>
 #include <string_view>
+#include <utility>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtk/gtk.h>
@@ -469,6 +470,37 @@ private:
     Gtk::Button _accept{_("_Save"), true};
 };
 
+// Gtk can update the adjustment on focus loss, before Save is clicked.
+// Keep an unfinished number visible for correction and the previous value
+// in the adjustment, including when a checkbox hides the field.
+class PdfNumber : public Gtk::SpinButton
+{
+public:
+    PdfNumber()
+    {
+        set_update_policy(UpdatePolicy::IF_VALID);
+        signal_input().connect([this](double &value) {
+            _unfinished = !read(value);
+            return _unfinished ? GTK_INPUT_ERROR : 1;
+        }, false);
+        signal_output().connect([this] { return std::exchange(_unfinished, false); }, false);
+    }
+
+    bool read(double &value) const
+    {
+        auto const text = get_text();
+        char *end = nullptr;
+        value = g_strtod(text.c_str(), &end);
+        double low, high;
+        get_range(low, high);
+        return end != text.c_str() && !*end && std::isfinite(value) && low <= value && value <= high &&
+               (get_digits() || value == std::floor(value));
+    }
+
+private:
+    bool _unfinished = false;
+};
+
 class ExportPdfDialog : public Gtk::Dialog
 {
 public:
@@ -486,6 +518,9 @@ public:
         _css->load_from_data("#ExportPdfDialog, #ExportPdfDialog *, #PdfPresetNameDialog, #PdfPresetNameDialog * "
                              "{ border-radius: 0; }");
         Gtk::StyleContext::add_provider_for_display(get_display(), _css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        // Keep a consistent minimum for the section list, including
+        // the larger Windows button metrics once the dialog is mapped.
+        set_size_request(-1, 440);
         set_default_size(665, 563);
         if (auto desktop = SP_ACTIVE_DESKTOP) desktop->setWindowTransient(*this);
 
@@ -565,7 +600,12 @@ public:
             auto page = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 8);
             page->append(*label(titles[i]));
             page->append(*Gtk::make_managed<Gtk::Separator>());
-            _pages.add(*page, std::to_string(i));
+            // Keep the buttons in place when a warning, a longer
+            // translation or a larger system font makes a section grow.
+            auto scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
+            scroll->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+            scroll->set_child(*page);
+            _pages.add(*scroll, std::to_string(i));
             pages[i] = page;
         }
 
@@ -753,8 +793,16 @@ public:
         update();
 
         auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
-        buttons->set_halign(Gtk::Align::END);
-        buttons->set_margin_top(0);
+        _number_warning.set_name("PdfNumberWarning");
+        _number_warning.set_xalign(0);
+        _number_warning.set_hexpand();
+        _number_warning.set_wrap();
+        buttons->append(_number_warning);
+        for (auto field : {&_resolution, &_mark_offset, &_mark_weight}) {
+            field->signal_changed().connect([this] { _number_warning.set_text({}); });
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(field->gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                           _number_warning.gobj(), nullptr, -1);
+        }
         auto save = Gtk::make_managed<Gtk::Button>(_accept);
         auto cancel = Gtk::make_managed<Gtk::Button>(_("Cancel"));
         save->set_name("PdfSave");
@@ -765,8 +813,7 @@ public:
             buttons->append(*button);
         }
         save->signal_clicked().connect([this] {
-            read_typed();
-            response(Gtk::ResponseType::OK);
+            if (read_typed()) response(Gtk::ResponseType::OK);
         });
         cancel->signal_clicked().connect([this] { response(Gtk::ResponseType::CANCEL); });
         content->append(*buttons);
@@ -808,12 +855,28 @@ private:
     }
 
     /// Take up numbers that were typed without Enter.
-    void read_typed()
+    bool read_typed()
     {
-        _resolution.update();
-        _mark_offset.update();
-        _mark_weight.update();
+        auto accept = [this](PdfNumber &field, int section, char const *message) {
+            double value;
+            if (!field.read(value)) {
+                _sections.select_row(*_sections.get_row_at_index(section));
+                field.grab_focus();
+                field.select_region(0, -1);
+                _number_warning.set_text(message);
+                return false;
+            }
+            field.update();
+            return true;
+        };
+        if (_mark_sizes.get_visible() &&
+            !accept(_mark_offset, 2, _("Enter an offset from 0 to 144 pt."))) return false;
+        if (_weight_size.get_visible() &&
+            !accept(_mark_weight, 2, _("Enter a trim mark weight from 0.1 to 2 pt."))) return false;
+        if (_custom_resolution.get_visible() && _resolution.get_sensitive() &&
+            !accept(_resolution, 4, _("Enter a resolution from 1 to 10000 ppi in whole numbers."))) return false;
         update();
+        return true;
     }
 
     // The list has the factory preset, the user's presets and then a row for a preset with changes, which
@@ -847,7 +910,7 @@ private:
     /// Ask for a name and keep the settings under it. OK stores the preset, and Cancel forgets it.
     void save_preset()
     {
-        read_typed();
+        if (!read_typed()) return;
         PresetNameDialog dialog(*this, _presets, _base ? base_name() : Glib::ustring(), _accept);
         if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return;
         auto const count = _presets.list().size();
@@ -889,6 +952,7 @@ private:
     void update()
     {
         if (_restoring) return;
+        _number_warning.set_text({});
         _settings.version = _compatibility.get_active_id();
         _settings.text = _text.get_active_id();
         _settings.strokes = _strokes.get_active();
@@ -1006,13 +1070,14 @@ private:
     Gtk::CheckButton _colour_bar;
     Gtk::Box _mark_sizes{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::Box _weight_size{Gtk::Orientation::HORIZONTAL, 6};
-    Gtk::SpinButton _mark_offset;
-    Gtk::SpinButton _mark_weight;
+    PdfNumber _mark_offset;
+    PdfNumber _mark_weight;
     Gtk::Label _marks_detail;
     Gtk::CheckButton _rasterize;
     Gtk::ComboBoxText _resolution_preset;
     Gtk::Box _custom_resolution{Gtk::Orientation::HORIZONTAL, 6};
-    Gtk::SpinButton _resolution;
+    PdfNumber _resolution;
+    Gtk::Label _number_warning;
     Gtk::ListBox _sections;
     Gtk::Stack _pages;
     Gtk::TextView _description;
