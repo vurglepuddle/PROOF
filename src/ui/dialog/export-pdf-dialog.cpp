@@ -105,6 +105,29 @@ bool PdfExportSettings::can_predict_rgb(Extension::Output const &output)
     return has_flag(output, "predictRgbImages");
 }
 
+namespace {
+struct RgbSize {
+    char const *ppi;
+    int above;
+};
+
+constexpr RgbSize RGB_SIZES[] = {{"96", 144}, {"150", 225}, {"300", 450}};
+
+bool known_rgb_size(std::string_view value)
+{
+    return value == "off" || std::ranges::any_of(RGB_SIZES, [=](auto size) { return size.ppi == value; });
+}
+} // namespace
+
+bool PdfExportSettings::can_downsample_rgb(Extension::Output const &output)
+{
+    if (!output.get_param_optiongroup("downsampleRgb", nullptr)) return false;
+    return output.get_param_optiongroup_contains("downsampleRgb", "off") &&
+           std::ranges::all_of(RGB_SIZES, [&](auto size) {
+               return output.get_param_optiongroup_contains("downsampleRgb", size.ppi);
+           });
+}
+
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
 {
     PdfExportSettings settings;
@@ -138,6 +161,10 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.fast_web_view = output.get_param_bool("fastWebView", false);
     settings.compress_content = output.get_param_bool("compressContent", true);
     settings.rgb_prediction = output.get_param_bool("predictRgbImages", false);
+    if (can_downsample_rgb(output)) {
+        auto const size = output.get_param_optiongroup("downsampleRgb");
+        if (known_rgb_size(size)) settings.downsample_rgb = size;
+    }
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -164,6 +191,9 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (offers_fast_web_view(output)) output.set_param_bool("fastWebView", fast_web_view);
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
     if (can_predict_rgb(output)) output.set_param_bool("predictRgbImages", rgb_prediction);
+    if (can_downsample_rgb(output)) {
+        output.set_param_optiongroup("downsampleRgb", known_rgb_size(downsample_rgb) ? downsample_rgb.c_str() : "off");
+    }
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -187,7 +217,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     }
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
-           rgb_prediction != preset.rgb_prediction ||
+           rgb_prediction != preset.rgb_prediction || downsample_rgb != preset.downsample_rgb ||
            trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || registration_marks || colour_bar || page_information) &&
@@ -303,6 +333,10 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     if (record.contains("fastWebView")) flag("fastWebView", settings.fast_web_view);
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
     if (record.contains("predictRgbImages")) flag("predictRgbImages", settings.rgb_prediction);
+    if (record.contains("downsampleRgb")) {
+        settings.downsample_rgb = raw("downsampleRgb");
+        if (!known_rgb_size(settings.downsample_rgb)) return {};
+    }
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
     if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
@@ -337,6 +371,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::offers_fast_web_view(output)) settings->fast_web_view = false;
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
         if (!PdfExportSettings::can_predict_rgb(output)) settings->rgb_prediction = false;
+        if (!PdfExportSettings::can_downsample_rgb(output)) settings->downsample_rgb = "off";
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
@@ -422,6 +457,7 @@ void PdfPresets::commit()
         prefs->setBool(key("fastWebView"), settings.fast_web_view);
         prefs->setBool(key("compressContent"), settings.compress_content);
         prefs->setBool(key("predictRgbImages"), settings.rgb_prediction);
+        prefs->setString(key("downsampleRgb"), settings.downsample_rgb);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
         preset.staged = false;
@@ -436,6 +472,16 @@ Gtk::Label *label(Glib::ustring const &text)
     widget->set_xalign(0);
     widget->set_wrap();
     return widget;
+}
+
+// A wheel scroll over a combo must not replace the preset or turn on a lossy export.
+void guard_scroll(Gtk::ComboBoxText &combo)
+{
+    auto wheel = Gtk::EventControllerScroll::create();
+    wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+    wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    wheel->signal_scroll().connect([](double, double) { return true; }, false);
+    combo.add_controller(wheel);
 }
 
 Gtk::Box &group(Gtk::Box &page, Glib::ustring const &title)
@@ -659,6 +705,7 @@ public:
         , _fast_web_view_available(_offers_fast_web_view && fast_web_view_available(output))
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
         , _can_predict_rgb(PdfExportSettings::can_predict_rgb(output))
+        , _can_downsample_rgb(PdfExportSettings::can_downsample_rgb(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
     {
@@ -690,12 +737,7 @@ public:
         if (auto cell = dynamic_cast<Gtk::CellRendererText *>(_preset.get_first_cell())) {
             cell->property_ellipsize() = Pango::EllipsizeMode::MIDDLE;
         }
-        // Without this the wheel could choose the preset, and drop every change, in passing.
-        auto wheel = Gtk::EventControllerScroll::create();
-        wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
-        wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
-        wheel->signal_scroll().connect([](double, double) { return true; }, false);
-        _preset.add_controller(wheel);
+        guard_scroll(_preset);
         auto preset_label = label(_("PDF _Preset:"));
         preset_label->set_use_underline();
         preset_label->set_mnemonic_widget(_preset);
@@ -855,7 +897,7 @@ public:
         _rgb_prediction.set_label(_("_Optimize RGB pictures without losing detail"));
         _rgb_prediction.set_use_underline();
         _rgb_prediction.set_tooltip_text(_("Try a second lossless compression method and keep the smaller result. "
-                                           "Picture resolution stays the same."));
+                                           "This option alone does not change picture resolution."));
         pages[1]->append(_rgb_prediction);
         _rgb_detail.set_name("PdfRgbDetail");
         _rgb_detail.set_xalign(0);
@@ -865,7 +907,28 @@ public:
         pages[1]->append(_rgb_detail);
         gtk_accessible_update_relation(GTK_ACCESSIBLE(_rgb_prediction.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                        _rgb_detail.gobj(), nullptr, -1);
-        pages[1]->append(*label(_("Image downsampling and quality options will come in later versions.")));
+        auto downsample_label = label(_("_Downsample RGB PNGs:"));
+        downsample_label->set_use_underline();
+        downsample_label->set_mnemonic_widget(_downsample_rgb);
+        _downsample_row.append(*downsample_label);
+        _downsample_rgb.set_name("PdfDownsampleRgb");
+        _downsample_rgb.append("off", _("Off"));
+        for (auto size : RGB_SIZES) {
+            _downsample_rgb.append(size.ppi, Glib::ustring::compose(_("%1 ppi (above %2 ppi)"), size.ppi, size.above));
+        }
+        guard_scroll(_downsample_rgb);
+        _downsample_row.append(_downsample_rgb);
+        pages[1]->append(_downsample_row);
+        _downsample_detail.set_name("PdfDownsampleDetail");
+        _downsample_detail.set_xalign(0);
+        _downsample_detail.set_wrap();
+        _downsample_detail.set_text(_("Bicubic downsampling is lossy. It reduces detail only in opaque 8-bit RGB PNGs "
+                                      "without a color profile."));
+        _downsample_rgb.set_tooltip_text(_downsample_detail.get_text());
+        pages[1]->append(_downsample_detail);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_downsample_rgb.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _downsample_detail.gobj(), nullptr, -1);
+        pages[1]->append(*label(_("Image quality options will come in later versions.")));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
         _bleed.set_label(_("Use _document bleed"));
@@ -1046,6 +1109,7 @@ public:
         _fast_web_view.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rgb_prediction.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _downsample_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         for (auto &amount : _bleed_amounts) {
             amount.signal_value_changed().connect([this, &amount] {
@@ -1151,6 +1215,7 @@ private:
         _fast_web_view.set_active(settings.fast_web_view);
         _compress_content.set_active(settings.compress_content);
         _rgb_prediction.set_active(settings.rgb_prediction);
+        _downsample_rgb.set_active_id(settings.downsample_rgb);
         _bleed.set_active(settings.page_bleed);
         _link_bleed.set_active(false);
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
@@ -1301,6 +1366,7 @@ private:
         _settings.fast_web_view = _fast_web_view.get_active();
         _settings.compress_content = _compress_content.get_active();
         _settings.rgb_prediction = _rgb_prediction.get_active();
+        _settings.downsample_rgb = _downsample_rgb.get_active_id();
         _settings.page_bleed = _bleed.get_active();
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
             _settings.custom_bleed[i] = _bleed_amounts[i].get_value();
@@ -1323,6 +1389,8 @@ private:
         _compress_content.set_visible(_can_choose_compression && !latex);
         _rgb_prediction.set_visible(_can_predict_rgb && !latex);
         _rgb_detail.set_visible(_can_predict_rgb && !latex);
+        _downsample_row.set_visible(_can_downsample_rgb && !latex);
+        _downsample_detail.set_visible(_can_downsample_rgb && !latex);
         _compression_detail.set_visible(_can_choose_compression);
         _compression_detail.set_text(latex
             ? _("A PDF with a LaTeX text overlay always uses lossless compression for drawing commands.")
@@ -1411,6 +1479,18 @@ private:
             text += _settings.rgb_prediction ? _("Try lossless optimization for eligible RGB pictures\n")
                                              : _("Use standard compression for RGB pictures\n");
         }
+        if (_can_downsample_rgb && !latex) {
+            if (_settings.downsample_rgb == "off") {
+                text += _("RGB PNG downsampling is off.\n");
+            } else {
+                for (auto size : RGB_SIZES) {
+                    if (_settings.downsample_rgb != size.ppi) continue;
+                    text += Glib::ustring::compose(_("Eligible opaque, untagged 8-bit RGB PNGs above %1 ppi can be reduced "
+                                                     "to %2 ppi using lossy bicubic downsampling.\n"),
+                                                   size.above, size.ppi);
+                }
+            }
+        }
         text += _settings.rasterize
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
@@ -1461,6 +1541,7 @@ private:
     bool const _fast_web_view_available;
     bool const _can_choose_compression;
     bool const _can_predict_rgb;
+    bool const _can_downsample_rgb;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
     int _base = 0; ///< The row of the preset that the settings come from.
@@ -1483,6 +1564,9 @@ private:
     Gtk::Label _compression_detail;
     Gtk::CheckButton _rgb_prediction;
     Gtk::Label _rgb_detail;
+    Gtk::Box _downsample_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::ComboBoxText _downsample_rgb;
+    Gtk::Label _downsample_detail;
     Gtk::CheckButton _bleed;
     Gtk::CheckButton _link_bleed;
     Gtk::Grid _bleed_sizes;

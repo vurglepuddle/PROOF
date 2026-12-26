@@ -37,7 +37,8 @@ The command line never opens it.
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers, page thumbnails and optional Fast Web
   View. Compression controls how the writer packs drawing commands and
-  eligible RGB pictures. Downsampling and quality controls are pending.
+  eligible RGB pictures. A separate option can lower the resolution of
+  eligible RGB PNGs. JPEG quality controls are pending.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
 - **Output** and **Summary** describe the current document’s PDF output
@@ -214,6 +215,44 @@ the original samples, compares unchanged streams for excluded pictures
 and compares both page renders at the same size. It also reopens the
 PDF in PROOF and verifies the colours, opacity and row order of the
 linked and embedded test pictures.
+
+## Reduce picture resolution
+
+**Compression > Downsample RGB PNGs** starts at **Off**. This option
+discards detail in the exported PDF. It leaves the source drawing
+and linked files alone. Keep it off when the printer wants the original
+pixels. Choose a target when a smaller copy is useful.
+
+| Target | Reduce only above |
+| --- | --- |
+| 300 ppi | 450 ppi |
+| 150 ppi | 225 ppi |
+| 96 ppi | 144 ppi |
+
+A 300 × 150 pixel picture placed half an inch wide is 600 ppi.
+At the 300 ppi setting it becomes 150 × 75 pixels. The same picture
+placed an inch wide stays at 300 × 150. A cropped picture uses its
+size before cropping. Like Print Preflight, the writer measures the
+lowest resolution across all directions, including after a shear.
+It keeps the placement and clip, never enlarges the pixels and rounds
+fractional dimensions up. Each reduced size of a linked picture can
+be reused separately.
+
+The bundled writer applies a bicubic filter to ordinary, opaque
+8-bit RGB PNGs without a profile or other colour tags. This first
+option excludes interlaced PNGs, other file types, retained print
+samples, pixelated rendering, masks, markers, patterns and clones.
+It leaves a picture alone if eligibility is uncertain. Limits include
+16,777,216 pixels per source, 65,536 pixels on either
+axis, 64 MiB of encoded PNG and a 12 MiB working row buffer. A single
+export processes up to 67,108,864 source pixels across reductions.
+A reduced image can still use the separate lossless compression option.
+
+A preset or an Export format row remembers the choice. Old saved
+rows start with it off. Native Illustrator output and LaTeX overlays
+always skip this step. The choice does not change the resolution of
+rasterized effects. Use `pdf-rgb-downsample-smoke.py` to check sizes,
+image reuse, excluded pictures and the two other writers.
 
 ## Fast Web View
 

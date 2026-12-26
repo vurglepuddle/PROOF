@@ -720,6 +720,7 @@ TEST_F(ExportWindow, LegacyPdfRowsKeepTheirPrintDefaults)
     trim.emplace("trimMarks", "true");
     apply_options(*ext, {{"usePageBleed", "false"}, {"trimMarks", "true"}, {"trimMarkOffset", "12.5"},
                          {"trimMarkWeight", "0.5"}, {"registrationMarks", "true"}, {"preserveHyperlinks", "false"}});
+    if (original.contains("downsampleRgb")) ext->set_param_optiongroup("downsampleRgb", "150");
     auto const recent = read_options(*ext);
     auto const rows = decode_rows(encode_rows({{pdf, id, first}, {pdf, id, trim}, {pdf, id, recent},
                                                {pdf, id, {}}, {svg, SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE, first}}));
@@ -735,6 +736,9 @@ TEST_F(ExportWindow, LegacyPdfRowsKeepTheirPrintDefaults)
         EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkWeight"), i == 2 ? 0.5 : 0.25);
         EXPECT_EQ(ext->get_param_bool("registrationMarks"), i == 2);
         EXPECT_EQ(ext->get_param_bool("preserveHyperlinks"), i != 2);
+        if (original.contains("downsampleRgb")) {
+            EXPECT_STREQ(ext->get_param_optiongroup("downsampleRgb"), i == 2 ? "150" : "off");
+        }
     }
 }
 
