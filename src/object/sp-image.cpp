@@ -272,7 +272,7 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
     SPItem::update(ctx, flags);
 
     if (flags & SP_IMAGE_HREF_MODIFIED_FLAG) {
-        _verified_ink = false;
+        _retained_state = getRepr()->attribute("proof:samples") ? RetainedState::Unassessed : RetainedState::Absent;
         pixbuf.reset();
         if (href) {
             Inkscape::Pixbuf *pb = nullptr;
@@ -331,9 +331,19 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                     if (auto bytes = pb->getMimeData(len, mime)) {
                         auto kept = Inkscape::RetainedSamples::read(*getRepr(),
                             {reinterpret_cast<char const *>(bytes), len}, pb->width(), pb->height());
-                        if (kept.state == Inkscape::RetainedSamples::State::Valid &&
-                            (kept.ink || kept.pixels->model == Inkscape::RasterPixels::Model::CMYK)) {
-                            _verified_ink = kept.ink.has_value();
+                        using State = Inkscape::RetainedSamples::State;
+                        using Model = Inkscape::RasterPixels::Model;
+                        if (kept.state == State::Stale) {
+                            _retained_state = RetainedState::Stale;
+                        } else if (kept.state == State::Unreadable) {
+                            _retained_state = RetainedState::Unreadable;
+                        } else if (kept.state == State::Valid) {
+                            _retained_state = kept.ink ? RetainedState::Spot
+                                            : kept.pixels->model == Model::Gray ? RetainedState::Gray
+                                            : kept.pixels->model == Model::CMYK ? RetainedState::CMYK
+                                                                                : RetainedState::RGB;
+                        }
+                        if (kept.state == State::Valid && (kept.ink || kept.pixels->model == Model::CMYK)) {
                             auto surface = kept.ink ? Inkscape::RetainedSamples::ink_surface(*kept.pixels, *kept.ink, document)
                                                     : Inkscape::raster_surface(*kept.pixels, cmyk);
                             if (surface) {
@@ -342,7 +352,7 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                                 delete pb;
                                 pb = new Inkscape::Pixbuf(surface);
                             }
-                        } else if (black_plate && kept.state == Inkscape::RetainedSamples::State::Valid &&
+                        } else if (black_plate && kept.state == State::Valid &&
                                    !Inkscape::RetainedSamples::calibrated_gray(*getRepr())) {
                             // A calibrated PDF grey already has its display conversion in the PNG.
                             show_black_plate(*pb, *kept.pixels, document);

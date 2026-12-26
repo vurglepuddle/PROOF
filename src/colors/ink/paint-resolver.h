@@ -7,6 +7,7 @@
 #include <variant>
 
 class SPObject;
+class SPStop;
 class SPStyle;
 
 namespace Inkscape::XML { class Node; }
@@ -120,6 +121,9 @@ public:
     InkContext const &context() const { return _context; }
     Paint fill(SPStyle const &, SPObject const &);
     Paint stroke(SPStyle const &, SPObject const &);
+    // One original stop of a non-solid ramp, before choosing an interpolation
+    // space. A solid swatch's ink lives on the swatch. Use fill/stroke for it.
+    Paint gradient_stop(SPStop const &stop);
     static Overprint overprint(SPObject const &owner);
     static Overprint instance_overprint(SPObject const &owner);
 private:

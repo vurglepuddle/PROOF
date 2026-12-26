@@ -269,6 +269,27 @@ struct PaintResolver::State {
         return {std::move(result)};
     }
 
+    Paint gradient_stop(SPStop const &stop, InkContext const &context, SPObject const *swatch = nullptr)
+    {
+        auto const display = stop.getColor();
+        bool const recoloured = SpotInk::recoloured(stop.getRepr()); // Its ink no longer counts.
+        Paint paint;
+        if (swatch) {
+            paint = named(*swatch, *context.inks);
+        } else if (stop.getAttribute("proof:ink") && !recoloured) {
+            paint = named(stop, *context.inks);
+        } else {
+            if (!recoloured && (stop.getAttribute("proof:ink-tint") || stop.getAttribute("proof:ink-alternate"))) {
+                return unknown("Gradient stop has incomplete ink metadata.");
+            }
+            auto colour = source_colour(stop, stop.style->stop_color, "stop-color", display);
+            if (!colour) return unknown("Unresolved gradient stop colour.");
+            paint = plain(*colour, context);
+        }
+        paint.alpha = display.getOpacity(); // SPStop::getColor already includes stop-opacity.
+        return paint;
+    }
+
     Paint gradient(SPGradient const &g, InkContext const &context)
     {
         if (!is<SPLinearGradient>(&g) && !is<SPRadialGradient>(&g)) return unknown("Unsupported mesh paint.");
@@ -286,7 +307,7 @@ struct PaintResolver::State {
             else if (std::string_view(method) != "classic") return unknown("Unsupported gradient method.");
         }
         auto const solid = g.isSolid() || source->isSolid();
-        bool const ink_swatch = g.getAttribute("proof:ink") || source->getAttribute("proof:ink");
+        auto const *ink_swatch = g.getAttribute("proof:ink") ? &g : source->getAttribute("proof:ink") ? source : nullptr;
         if (ink_swatch && !solid) return unknown("Ink metadata on a non-solid gradient.");
         if (!ink_swatch && (g.getAttribute("proof:ink-tint") || g.getAttribute("proof:ink-alternate") ||
                             source->getAttribute("proof:ink-tint") || source->getAttribute("proof:ink-alternate"))) {
@@ -296,22 +317,7 @@ struct PaintResolver::State {
         for (auto const &child : source->children) {
             auto stop = cast<SPStop>(&child);
             if (!stop) continue;
-            auto const display = stop->getColor();
-            bool const recoloured = SpotInk::recoloured(stop->getRepr()); // Its ink no longer counts.
-            Paint paint;
-            if (ink_swatch) {
-                paint = named(g.getAttribute("proof:ink") ? g : *source, *context.inks);
-            } else if (stop->getAttribute("proof:ink") && !recoloured) {
-                paint = named(*stop, *context.inks);
-            } else {
-                if (!recoloured && (stop->getAttribute("proof:ink-tint") || stop->getAttribute("proof:ink-alternate"))) {
-                    return unknown("Gradient stop has incomplete ink metadata.");
-                }
-                auto colour = source_colour(*stop, stop->style->stop_color, "stop-color", display);
-                if (!colour) return unknown("Unresolved gradient stop colour.");
-                paint = plain(*colour, context);
-            }
-            paint.alpha = display.getOpacity(); // SPStop::getColor already includes stop-opacity.
+            auto paint = gradient_stop(*stop, context, ink_swatch);
             if (solid || std::holds_alternative<UnknownPaint>(paint.value)) return paint;
             auto &colour = std::get<InkColour>(paint.value);
             if (colour.source == SourceSpace::All || colour.source == SourceSpace::None ||
@@ -417,6 +423,11 @@ PaintResolver::PaintResolver(SPDocument &doc, PressTarget target)
 }
 
 PaintResolver::~PaintResolver() = default;
+
+Paint PaintResolver::gradient_stop(SPStop const &stop)
+{
+    return _state->gradient_stop(stop, _context);
+}
 
 Paint PaintResolver::fill(SPStyle const &style, SPObject const &owner)
 {
