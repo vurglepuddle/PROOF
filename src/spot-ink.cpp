@@ -238,8 +238,9 @@ void write(XML::Node *node, Ink const &ink)
     auto const tint = clamp01(ink.tint);
     node->setAttribute(ATTR_INK, ink.name);
     node->setAttribute(ATTR_ALTERNATE, ink.alternate.toString(false));
-    if (tint < 1.0 && is_element(node, "svg:image")) {
-        // A swatch tolerance can discard several levels in a 16-bit picture.
+    if (tint < 1.0 && (is_element(node, "svg:image") || is_element(node, "svg:stop"))) {
+        // Swatch grouping must not discard levels in a 16-bit picture or
+        // round a chosen stop tint just below full strength up to 100%.
         char value[G_ASCII_DTOSTR_BUF_SIZE];
         node->setAttribute(ATTR_TINT, g_ascii_dtostr(value, sizeof value, tint));
     } else if (tint < 1.0 - TINT_EPSILON) {

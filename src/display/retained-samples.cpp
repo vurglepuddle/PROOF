@@ -212,7 +212,7 @@ Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink)
         return Assignment::UnsupportedInk;
     }
     if (SpotInk::conflicts(doc, ink)) return Assignment::Conflict;
-    if (kept.ink && kept.ink->name == ink.name && std::abs(kept.ink->tint - ink.tint) < 1e-6) {
+    if (kept.ink && kept.ink->name == ink.name && std::abs(kept.ink->tint - ink.tint) < 1e-12) {
         return Assignment::Unchanged;
     }
 

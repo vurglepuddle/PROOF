@@ -1014,7 +1014,7 @@ GradientStopInkResult sp_gradient_assign_stop_ink(std::vector<GradientStopHandle
     auto doc = item->document;
     if (SpotInk::conflicts(doc, ink)) return Result::Conflict;
     if (auto current = SpotInk::read(stop->getRepr());
-        current && current->name == ink.name && std::abs(current->tint - ink.tint) < 1e-6) {
+        current && current->name == ink.name && std::abs(current->tint - ink.tint) < 1e-12) {
         return Result::Unchanged;
     }
     // A stylesheet's !important rule would override the new inline colour or
