@@ -849,6 +849,10 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
 
     if (stroke) {
         if (style->vector_effect.stroke) refuse("non-scaling strokes");
+        // Reader::dash discards longer patterns, reopening the stroke as a solid line.
+        if (style->stroke_dasharray.values.size() > 64) {
+            refuse("stroke dash patterns with more than 64 entries");
+        }
         // An even pen is the same in Illustrator's own space, where the path is written.
         bool const even = uses_even_stroke(style);
         if (s && !even && !affine.withoutTranslation().preservesAngles(1e-6)) {
@@ -885,9 +889,22 @@ void Writer::painted_path(SPObject const *owner, Geom::PathVector const &path, G
         }
         std::string dash = "[";
         for (auto const &d : style->stroke_dasharray.values) {
-            dash += (dash.size() > 1 ? " " : "") + num(d.computed * scale);
+            auto const length = num(d.computed * scale);
+            // An authored zero can draw a round dot. Losing a positive dash
+            // or gap changes the pattern, and losing all of them makes it solid.
+            if (d.computed > 0 && length == "0") {
+                refuse("stroke dashes or gaps that round to zero points");
+                return;
+            }
+            dash += (dash.size() > 1 ? " " : "") + length;
         }
-        dash += "]" + num(style->stroke_dashoffset.computed * scale) + " d";
+        auto const phase = num(style->stroke_dashoffset.computed * scale);
+        // Even a tiny offset can move an endpoint dot off the path.
+        if (!style->stroke_dasharray.values.empty() && style->stroke_dashoffset.computed != 0 && phase == "0") {
+            refuse("stroke dash offsets that round to zero points");
+            return;
+        }
+        dash += "]" + phase + " d";
         int const cap = style->stroke_linecap.computed == SP_STROKE_LINECAP_ROUND    ? 1
                         : style->stroke_linecap.computed == SP_STROKE_LINECAP_SQUARE ? 2 : 0;
         int const join = style->stroke_linejoin.computed == SP_STROKE_LINEJOIN_ROUND   ? 1

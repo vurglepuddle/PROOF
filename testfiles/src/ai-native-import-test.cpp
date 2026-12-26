@@ -8300,6 +8300,94 @@ TEST_F(AiNativeImportTest, OrdinaryInkNamesNearRegistrationStayOrdinarySpots)
     }
 }
 
+namespace {
+std::string dash_lengths(unsigned count)
+{
+    std::string lengths;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i) lengths += ' ';
+        lengths += std::to_string(1 + i % 5);
+    }
+    return count ? lengths : "none";
+}
+}
+
+TEST_F(AiNativeImportTest, StrokeDashLimitRoundTripsOrRefuses)
+{
+    for (unsigned count : {0u, 64u, 65u, 66u}) {
+        SCOPED_TRACE(count);
+        auto doc = svg_document("<path id='line' d='M0 10H200' fill='none' stroke='black' "
+                                "stroke-dashoffset='4' stroke-dasharray='" + dash_lengths(count) + "'/>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto line = doc->getObjectById("line");
+        ASSERT_TRUE(line && line->style);
+        ASSERT_EQ(line->style->stroke_dasharray.values.size(), count);
+        for (auto version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+            SCOPED_TRACE(version == AN::RecordsVersion::Modern ? "modern" : "Illustrator 7");
+            auto const written = AN::write_records(doc.get(), version);
+            if (count > 64) {
+                EXPECT_TRUE(written.records.empty());
+                EXPECT_EQ(written.refused, std::vector<std::string>{"stroke dash patterns with more than 64 entries"});
+                continue;
+            }
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            std::string error;
+            auto ai = AN::read(written.records, error);
+            ASSERT_TRUE(ai) << error;
+            ASSERT_EQ(ai->layers.size(), 1u);
+            ASSERT_EQ(ai->layers.front().children.size(), 1u);
+            auto const &path = ai->layers.front().children.front();
+            ASSERT_TRUE(path.stroke);
+            ASSERT_EQ(path.stroke_style.dash.size(), count);
+            for (unsigned i = 0; i < count; ++i) {
+                EXPECT_DOUBLE_EQ(path.stroke_style.dash[i], (1 + i % 5) * .75); // px to points
+            }
+            if (count) EXPECT_DOUBLE_EQ(path.stroke_style.dash_offset, 3);
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, StrokeDashLimitChecksWhatRoundsToZero)
+{
+    // A local unit is .375 pt after the transform. Check the actual four-place
+    // spelling, including a positive length below .0001 pt that survives.
+    constexpr auto length = "stroke dashes or gaps that round to zero points";
+    constexpr auto phase = "stroke dash offsets that round to zero points";
+    struct Case {
+        char const *array, *offset, *reason;
+        std::vector<double> expected = {};
+        double expected_offset = 0;
+    };
+    for (auto const &sample : {Case{".0001 4", "0", length}, Case{"4 .0001", "0", length},
+                               Case{".0001 .0001", "0", length}, Case{"0 4", ".0001", phase},
+                               Case{"0 4", "-.0001", phase}, Case{"none", ".0001", nullptr},
+                               Case{"0 2.5", "0", nullptr, {0, .9375}},
+                               Case{".0002 .333", ".0002", nullptr, {.0001, .1249}, .0001}}) {
+        SCOPED_TRACE(std::string(sample.array) + " offset " + sample.offset);
+        auto doc = svg_document(std::string("<path d='M0 10H2' transform='scale(.5)' fill='none' stroke='black' "
+                                            "stroke-linecap='round' stroke-dasharray='") + sample.array +
+                                "' stroke-dashoffset='" + sample.offset + "'/>");
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        if (sample.reason) {
+            EXPECT_TRUE(written.records.empty());
+            EXPECT_EQ(written.refused, std::vector<std::string>{sample.reason});
+            continue;
+        }
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        std::string error;
+        auto ai = AN::read(written.records, error);
+        ASSERT_TRUE(ai) << error;
+        ASSERT_EQ(ai->layers.size(), 1u);
+        ASSERT_EQ(ai->layers.front().children.size(), 1u);
+        auto const &line = ai->layers.front().children.front();
+        ASSERT_TRUE(line.stroke);
+        EXPECT_EQ(line.stroke_style.dash, sample.expected);
+        EXPECT_DOUBLE_EQ(line.stroke_style.dash_offset, sample.expected_offset);
+    }
+}
+
 TEST_F(AiNativeImportTest, LegacyWrittenRecordsKeepTheSingleArtboardGeometryAndPaint)
 {
     auto doc = svg_document(
@@ -12160,6 +12248,45 @@ TEST_F(AiNativeImportTest, NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf)
     ASSERT_EQ(images.size(), 1u); // Hidden artwork remains editable in the native model.
     EXPECT_NE(attr(images[0], "style").find("display:none"), std::string::npos);
     EXPECT_EQ(elements(opened->document->getReprRoot(), "svg:text").size(), 1u);
+}
+
+TEST_F(AiNativeImportTest, StrokeDashLimitPreservesFileAndUndo)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP() << "bundled PDF backend required";
+    auto *native = native_output_for_test();
+    ASSERT_TRUE(native);
+    auto const gui = native->get_gui();
+    auto restore = scope_exit([&] { native->set_gui(gui); });
+    native->set_gui(false);
+    auto doc = svg_document("<path id='line' d='M0 10H200' stroke='black' stroke-dasharray='" + dash_lengths(64) + "'/>");
+    ASSERT_TRUE(doc);
+    auto line = doc->getObjectById("line");
+    ASSERT_TRUE(line);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    line->setAttribute("stroke-dasharray", dash_lengths(66));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Extend dash pattern"), "");
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(true);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    gchar *dir = g_dir_make_tmp("proof-dash-refusal-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    std::string const folder = dir, path = folder + "/previous.ai";
+    g_free(dir);
+    auto cleanup = scope_exit([&] { g_unlink(path.c_str()); g_rmdir(folder.c_str()); });
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "previous file", -1, nullptr));
+    EXPECT_THROW(native->save(doc.get(), path.c_str()), std::runtime_error);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_TRUE(doc->isModifiedSinceSave());
+    gchar *contents = nullptr;
+    gsize length = 0;
+    ASSERT_TRUE(g_file_get_contents(path.c_str(), &contents, &length, nullptr));
+    EXPECT_TRUE(std::string_view(contents, length) == "previous file");
+    g_free(contents);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(line->style->stroke_dasharray.values.size(), 64u);
+    EXPECT_TRUE(AN::write_records(doc.get()).refused.empty());
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_EQ(line->style->stroke_dasharray.values.size(), 66u);
 }
 
 TEST_F(AiNativeImportTest, NativeSaveAsRefusesWithoutChangingTheDocumentOrPreviousFile)
