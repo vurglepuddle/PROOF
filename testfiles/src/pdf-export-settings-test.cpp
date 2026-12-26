@@ -62,6 +62,7 @@ PdfExportSettings changed_settings()
     settings.hyperlinks = false;
     settings.layers = false;
     settings.thumbnails = true;
+    settings.compress_content = false;
     return settings;
 }
 
@@ -82,6 +83,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.hyperlinks, expected.hyperlinks);
     EXPECT_EQ(actual.layers, expected.layers);
     EXPECT_EQ(actual.thumbnails, expected.thumbnails);
+    EXPECT_EQ(actual.compress_content, expected.compress_content);
 }
 
 /// Every value in the preferences below a path, as it is stored.
@@ -204,8 +206,9 @@ protected:
     /// @arg thumbnails - Whether there is an option for them, which some builds don't have.
     /// @arg colour_bar - The same for the colour bar.
     /// @arg page_information - The same for the number and size printed above the page.
+    /// @arg compression - Whether compression can be switched off.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
-                              bool page_information = true)
+                              bool page_information = true, bool compression = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -228,6 +231,7 @@ protected:
         if (thumbnails) xml += "<param name='embedThumbnails' gui-text='Thumbnails' type='bool'>false</param>";
         if (colour_bar) xml += "<param name='colourBars' gui-text='Colour bar' type='bool'>false</param>";
         if (page_information) xml += "<param name='pageInformation' gui-text='Page information' type='bool'>false</param>";
+        if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
         xml += "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -928,11 +932,13 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::hyperlinks));
     EXPECT_TRUE(modified(&PdfExportSettings::layers));
     EXPECT_TRUE(modified(&PdfExportSettings::thumbnails));
-    // A PDF with a LaTeX overlay has no thumbnails, so there the choice makes no difference.
+    EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
+    // Neither choice changes a PDF with a LaTeX overlay.
     PdfExportSettings overlay;
     overlay.text = "LaTeX";
     auto chosen = overlay;
     chosen.thumbnails = true;
+    chosen.compress_content = false;
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
 
@@ -967,7 +973,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
-                      "colourBars", "pageInformation", "blurToBitmap", "resolution"}) {
+                      "colourBars", "pageInformation", "compressContent", "blurToBitmap", "resolution"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1127,7 +1133,8 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
     std::vector<std::pair<std::string, std::optional<std::string>>> const broken = {
         {"PDFversion", "PDF-3.0"}, {"textToPath", ""}, {"usePageBleed", "maybe"}, {"preserveHyperlinks", {}},
         {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
-        {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"}, {"trimMarkOffset", "6,5"},
+        {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
+        {"trimMarkOffset", "6,5"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
@@ -1302,9 +1309,10 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         ASSERT_TRUE(options.contains("preserveLayers"));
         auto const rows = decode_rows(encode(options, id));
         ASSERT_EQ(rows.size(), 1u);
-        // A build without thumbnails has no option for them, and the row then says that they are off.
+        // Older writers have no switch for these options. Their rows keep the original defaults.
         auto expected = options;
         expected.emplace("embedThumbnails", "false");
+        expected.emplace("compressContent", "true");
         EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
         out->set_param_bool("preserveLayers", !keep);
@@ -1326,6 +1334,88 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
     rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
     ASSERT_EQ(rows.size(), 1u);
     EXPECT_EQ(rows[0].options, old);
+}
+
+TEST_F(PdfExportSettingsTest, ContentCompressionDefaultsOnForOlderPresetsAndRows)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto out = output(), bare = output(true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    EXPECT_TRUE(PdfExportSettings::can_choose_compression(*out));
+    EXPECT_FALSE(PdfExportSettings::can_choose_compression(*bare));
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_TRUE(settings.compress_content);
+    settings.compress_content = false;
+    settings.apply(*out);
+    EXPECT_FALSE(PdfExportSettings::load(*out).compress_content);
+    EXPECT_NO_THROW(settings.apply(*bare));
+    EXPECT_TRUE(PdfExportSettings::load(*bare).compress_content);
+
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    presets.commit();
+    prefs->remove(presets.list()[0].path + "/compressContent");
+    for (auto writer : {bare, out}) {
+        auto const loaded = PdfPresets::load(*writer);
+        ASSERT_EQ(loaded.list().size(), 2u);
+        EXPECT_TRUE(loaded.list()[0].settings.compress_content);
+        EXPECT_EQ(loaded.list()[1].settings.compress_content, writer == bare);
+    }
+
+    Recipe current;
+    current.id = "org.inkscape.output.pdf.capypdf";
+    current.options = read_options(*out);
+    auto old = current;
+    ASSERT_EQ(old.options.erase("compressContent"), 1u);
+    auto const rows = decode_rows(encode_rows({old, current}));
+    ASSERT_EQ(rows.size(), 2u);
+    apply_options(*out, rows[0].options);
+    EXPECT_TRUE(PdfExportSettings::load(*out).compress_content);
+    apply_options(*out, rows[1].options);
+    EXPECT_FALSE(PdfExportSettings::load(*out).compress_content);
+}
+
+TEST_F(PdfExportSettingsTest, ContentCompressionIsStagedAndInactiveForLatex)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto compress = control<Gtk::CheckButton>(dialog, "PdfCompressContent");
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && compress && preset && mode && summary);
+        sections->select_row(*sections->get_row_at_index(1));
+        EXPECT_TRUE(compress->get_mapped() && compress->get_active() && compress->grab_focus());
+        EXPECT_TRUE(compress->get_use_underline() && !compress->get_tooltip_text().empty());
+        EXPECT_TRUE(summary->get_text().find(_("Compress text and line art\n")) != Glib::ustring::npos);
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(compress->gobj())));
+        EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
+        auto const off = _("Do not compress text and line art\n");
+        EXPECT_TRUE(summary->get_text().find(off) != Glib::ustring::npos);
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(compress->get_visible());
+        EXPECT_TRUE(summary->get_text().find(off) == Glib::ustring::npos);
+        mode->set_active_id("embed");
+        EXPECT_TRUE(compress->is_visible() && !compress->get_active());
+        EXPECT_TRUE(out->get_param_bool("compressContent"));
+    });
+    ASSERT_TRUE(accepted);
+    settings.compress_content = false;
+    expect_settings(PdfExportSettings::load(*out), settings);
 }
 
 TEST_F(PdfExportSettingsTest, ThumbnailsAreOfferedForPdfTextAndLeftOutWithLatex)

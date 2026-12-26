@@ -31,9 +31,10 @@ The command line never opens it.
   are PROOF preferences. Importing Adobe `.joboptions` is separate work.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and offers choices
-  for hyperlinks, visible layers and page thumbnails. Compression, output
-  options are pending. Security explains the absence
-  of passwords and permissions. Summary flags warnings.
+  for hyperlinks, visible layers and page thumbnails. Compression controls
+  the size of the drawing commands. Image and output options are pending.
+  Security explains the absence of passwords and permissions. Summary
+  flags warnings.
 - **Marks and Bleeds** includes document bleed by default. Set each page's
   amounts with the Page tool. Turning this off stops the PDF at trim. General
   offers an **Include bleed** button to restore the setting before saving.
@@ -97,6 +98,25 @@ Presets saved before the option was added keep the previous default.
 The PDF page in a native Illustrator copy keeps its layers independently.
 `pdf-page-bleed-smoke.py --only layers` reads the marked content around
 each painted shape, checks the catalogue and compares two rendered pages.
+
+## Compress text and line art
+
+On builds using the bundled PDF writer, **Compress text and line art**
+is on by default. The setting belongs to the PDF preset and each Export
+row. Old presets and rows keep compression on. Uncheck it to leave the
+drawing commands readable in the file. The PDF may grow, with no change
+to print quality.
+
+This controls the drawing commands PROOF writes for pages, Forms, tiling
+patterns and the outer Form of a placed PDF. Resources copied from a
+placed PDF keep their own filters. Image data, embedded fonts, thumbnails
+and the PDF’s internal object streams keep their own compression. Native
+Illustrator pages and LaTeX overlays keep compressed commands.
+
+`pdf-content-compression-smoke.py` compares decoded drawing commands,
+searchable text, embedded fonts, image samples and rendered pages for
+PDF 1.7 and 2.0. It also checks the two kinds of copied Form, a blank
+page, page thumbnails and the Illustrator and LaTeX exports.
 
 ## Page thumbnails
 

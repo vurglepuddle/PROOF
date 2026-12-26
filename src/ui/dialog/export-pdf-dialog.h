@@ -30,17 +30,19 @@ struct PdfExportSettings
     bool layers = true; ///< Visible layers with a name become layers of the PDF. Their artwork is there either way.
     /// Each page gets a small picture of itself. This is kept but does nothing with a LaTeX overlay.
     bool thumbnails = false;
+    bool compress_content = true; ///< Lossless compression of the drawing commands written to the PDF.
 
     /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
     static bool can_embed_thumbnails(Extension::Output const &output);
     static bool can_add_colour_bar(Extension::Output const &output);
     static bool can_add_page_information(Extension::Output const &output);
+    static bool can_choose_compression(Extension::Output const &output);
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
     void apply(Extension::Output &output) const;
     /// Whether these give another PDF than the preset. Sizes don't count while their marks are off, nor
-    /// do thumbnails with a LaTeX overlay.
+    /// do thumbnails or the compression choice with a LaTeX overlay.
     bool is_modified(PdfExportSettings const &preset) const;
     bool has_warnings() const { return version == "PDF-2.0" || text != "embed" || strokes || !page_bleed; }
 };
@@ -77,7 +79,7 @@ public:
 
     /// All presets that can be read, oldest first. PDF 1.7 becomes 2.0 for a writer without it, and
     /// thumbnails, colour bar and page information are off where unsupported or absent from old
-    /// presets. A preset from before there was a choice about layers keeps them.
+    /// presets. Older presets keep layers and compress drawing commands.
     static PdfPresets load(Extension::Output const &output);
     /// What to call a preset whose settings have been changed.
     static Glib::ustring modified_label(Glib::ustring const &name);

@@ -208,10 +208,11 @@ std::vector<Recipe> decode_rows(std::string const &data)
             if (!(stream >> std::quoted(k) >> std::quoted(v))) return {};
             recipe.options.emplace(k, v);
         }
-        // Older PDF rows keep their original defaults for options added later. Otherwise the
-        // last PDF saved could turn on thumbnails, a colour bar or page information here.
+        // Older PDF rows keep their original defaults for options added later, independent of
+        // the settings used for the last PDF.
         if (count && recipe.id == "org.inkscape.output.pdf.capypdf") {
             recipe.options.emplace("preserveLayers", "true");
+            recipe.options.emplace("compressContent", "true");
             recipe.options.emplace("embedThumbnails", "false");
             recipe.options.emplace("colourBars", "false");
             recipe.options.emplace("pageInformation", "false");
