@@ -119,7 +119,7 @@ case "$scope" in
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
-                        test_pdf-export-settings test_pdf-job-options test_export-window) ;;
+                        test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -248,6 +248,15 @@ PY
 
 case "$scope" in
     preflight)
+        run_suite test_pdf-rgb-downsample \
+            PdfRgbDownsample.StrictThresholdAndRoundedUpDimensions \
+            PdfRgbDownsample.LimitsAndMismatchesKeepTheOriginal \
+            PdfRgbDownsample.OnlyPlainOpaqueUntaggedPngWithMatchingDimensions \
+            PdfRgbDownsample.RequiresBoundedCompletePngChunks \
+            PdfRgbDownsample.ConstantChannelsAndRoundHalfUp \
+            PdfRgbDownsample.RenormalizesOuterTapsAndClampsOvershoot \
+            PdfRgbDownsample.AntialiasesAnOddFactorCheckerboard \
+            PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes
         run_suite test_pdf-job-options \
             PdfJobOptions.ReadsCommonFieldsAndKeepsPageDeviceSeparate \
             PdfJobOptions.ReadsBothCommonVersionsAndPreservesSuiteBleedOrder \
@@ -287,6 +296,7 @@ case "$scope" in
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
             PdfExportSettingsTest.FastWebViewDefaultsOffAndFollowsPresetsAndRows \
             PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
+            PdfExportSettingsTest.RgbDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
             PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
@@ -404,6 +414,8 @@ case "$scope" in
         run_pdf_check latex-page 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-prediction 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check rgb-downsample 5
+        run_pdf_check tiling-pattern 1 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
