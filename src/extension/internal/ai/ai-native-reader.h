@@ -396,6 +396,9 @@ struct Document
     /// The records list no artboard and have no crop marks: the one artboard has the
     /// document's size, and its place is a guess from the document's centre.
     bool board_guessed = false;
+    /// An explicit ArtboardArray could not be read in full. The surviving boards
+    /// (or crop marks) still serve for comparison with a genuine PDF page.
+    bool incomplete_artboards = false;
     std::string creator_version;    ///< %%AI8_CreatorVersion.
     /// %AI5_RulerUnits: 0 inches, 1 millimetres, 2 points, 3 picas, 4 centimetres, 6 pixels.
     std::optional<int> ruler_units;

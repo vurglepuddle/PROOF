@@ -181,15 +181,19 @@ void close_obj(Obj &o, Values &stack, std::size_t base)
     }
 }
 
-/// The dictionary of entry `key` in `o` or the dictionaries it holds.
-Obj const *find_entry(Obj const &o, std::string_view key, int depth = 0)
+/// Keep the reader's first artboard array, distinguishing a missing entry from a damaged one.
+Obj const *find_artboard_array(Obj const &o, bool &incomplete, int depth = 0)
 {
     if (depth > 8) return nullptr;
-    if (auto found = o.obj(key)) return found;
+    if (auto const values = o.get("ArtboardArray")) {
+        auto const found = o.obj("ArtboardArray");
+        if (!found || values->size() != 1) incomplete = true;
+        if (found) return found;
+    }
     for (auto const &[k, vals] : o.entries) {
         for (auto const &v : vals) {
             if (v.kind == Value::Kind::Dict) {
-                if (auto found = find_entry(*v.obj, key, depth + 1)) return found;
+                if (auto found = find_artboard_array(*v.obj, incomplete, depth + 1)) return found;
             }
         }
     }
@@ -2314,10 +2318,12 @@ void Reader::art_dictionary(Obj const &o)
 
 void Reader::document(Obj const &o)
 {
-    auto const *list = find_entry(o, "ArtboardArray");
+    auto const *list = find_artboard_array(o, _doc.incomplete_artboards);
     if (!list) return;
+    auto const before = _doc.artboards.size();
+    auto const boards = list->items();
     int i = 0;
-    for (auto const *ab : list->items()) {
+    for (auto const *ab : boards) {
         if (++i > 1000) break;
         auto const p1 = ab->nums("PositionPoint1");
         auto const p2 = ab->nums("PositionPoint2");
@@ -2326,6 +2332,15 @@ void Reader::document(Obj const &o)
         if (!sane(r) || r.area() <= 0) continue;
         auto name = ab->text("Name").value_or("Artboard " + std::to_string(i));
         _doc.artboards.push_back({std::move(name), r});
+    }
+    // items() skips scalar slots. The last board may close without a trailing comma.
+    // A partial list must never look like a complete single-board document.
+    if (list->type != "Array" || boards.empty() || _doc.artboards.size() - before != boards.size() ||
+        list->entries.size() + list->content.size() != boards.size() ||
+        std::any_of(list->entries.begin(), list->entries.end(), [](auto const &entry) {
+            return entry.second.size() != 1;
+        })) {
+        _doc.incomplete_artboards = true;
     }
 }
 

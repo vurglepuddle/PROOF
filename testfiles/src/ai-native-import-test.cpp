@@ -923,23 +923,36 @@ TEST_F(AiNativeImportTest, MeshOutlineMatchesIndependentPdfAndDifferentPageIsRef
     EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
 }
 
+namespace {
+// Illustrator 29's text split across kerned strings and translated lines.
+std::string const illustrator_warning =
+    "BT /F1 10 Tf [(This is an Adobe\\256)5( Illustrator\\256 File that was sa)8(ved without PDF Content.)]TJ "
+    "0 -12 Td [(To Place or open this \\037le in other applications, it should be re-saved from)]TJ "
+    "0 -12 Td [(Adobe Illustrator with the \"Create PDF)]TJ 0 -12 Td [(Compatible File\" option turned on. This)]TJ "
+    "0 -12 Td [(option is in the Illustrator Native Format Options dialog box, which appears when)]TJ "
+    "0 -12 Td [(saving an Adobe Illustrator \\037le using the)]TJ 0 -12 Td [(Save As command.)]TJ ET";
+std::string const tiled_warning_page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 80 cm 0 TL/Fm0 Do Q "
+                                       "q 1 0 0 -1 180 80 cm 0 TL/Fm0 Do Q Q";
+
+std::string warning_fixture(std::string const &native, std::vector<std::string> const &contents,
+                            std::string const &body = illustrator_warning, bool roundtrip = false,
+                            std::string const &boxes = "/MediaBox [0 0 200 100]")
+{
+    std::string const form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
+                             "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
+                             "/Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
+    return fixture(native, contents, boxes, {}, {}, {}, {}, form, "Fm0", roundtrip);
+}
+}
+
 TEST_F(AiNativeImportTest, OnlyIllustratorsTiledWarningOpensWithoutAPageCheck)
 {
-    // Illustrator 29's text split across kerned strings and translated lines.
-    std::string const warning = "BT /F1 10 Tf [(This is an Adobe\\256)5( Illustrator\\256 File that was sa)8(ved without PDF Content.)]TJ "
-                                "0 -12 Td [(To Place or open this \\037le in other applications, it should be re-saved from)]TJ "
-                                "0 -12 Td [(Adobe Illustrator with the \"Create PDF)]TJ 0 -12 Td [(Compatible File\" option turned on. This)]TJ "
-                                "0 -12 Td [(option is in the Illustrator Native Format Options dialog box, which appears when)]TJ "
-                                "0 -12 Td [(saving an Adobe Illustrator \\037le using the)]TJ 0 -12 Td [(Save As command.)]TJ ET";
-    std::string const page = "q 0 100 200 -100 re W n q 1 0 0 -1 20 80 cm 0 TL/Fm0 Do Q "
-                             "q 1 0 0 -1 180 80 cm 0 TL/Fm0 Do Q Q";
+    auto const &warning = illustrator_warning;
+    auto const &page = tiled_warning_page;
     auto native = records(layer("0 g\n0 0 m 0 90 l 190 90 l 190 0 l 0 0 l f\n"));
     auto const open = [&](std::string const &content, std::string const &body, bool roundtrip = false,
                           std::string boxes = "/MediaBox [0 0 200 100]") {
-        std::string const form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] "
-                                 "/Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> "
-                                 "/Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
-        auto const file = fixture(native, {content}, boxes, {}, {}, {}, {}, form, "Fm0", roundtrip);
+        auto const file = warning_fixture(native, {content}, body, roundtrip, boxes);
         std::string reason;
         return Extension::Internal::open_ai_native(file, reason);
     };
@@ -968,6 +981,56 @@ TEST_F(AiNativeImportTest, OnlyIllustratorsTiledWarningOpensWithoutAPageCheck)
                            "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[1 0 0 1 10] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"
                            "%%BeginData: 12\nXI\nabcdefgh\n%%EndData\nXH\n%AI5_EndRaster\nF\n"));
     EXPECT_FALSE(open(page, warning));
+}
+
+TEST_F(AiNativeImportTest, UncheckedWarningRequiresAnIntactArtboardArrayIfPresent)
+{
+    using namespace Extension::Internal;
+    auto const art = layer("0 g\n" + rect);
+    std::string reason;
+    auto const good = warning_fixture(records(art, boards(1)), {tiled_warning_page});
+    auto result = open_ai_native(good, reason);
+    ASSERT_TRUE(result) << reason;
+    EXPECT_TRUE(result->differences.empty());
+    EXPECT_EQ(attr(result->document->getReprRoot(), AI_UNCHECKED_ATTRIBUTE), "no-pdf-content");
+
+    // The second board has zero width. Skipping it leaves a plausible 200 x 100 board.
+    auto collapsed = boards(2);
+    auto const right = collapsed.find("420 0 /RealPointRelToROrigin");
+    ASSERT_NE(right, std::string::npos);
+    collapsed.replace(right, 3, "220");
+    auto scalar = boards(1);
+    scalar.insert(scalar.find("%_; (ArtboardArray)"), "%_2 /Int ,\n");
+    for (auto const &setup : {collapsed, scalar, boards(0)}) {
+        SCOPED_TRACE(setup);
+        auto const native = records(art, setup);
+        auto const warning = warning_fixture(native, {tiled_warning_page});
+        EXPECT_FALSE(open_ai_native(warning, reason));
+        EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+        // A real matching page still independently verifies the surviving board or crop marks.
+        auto const page = fixture(native, {"0 g 10 20 80 40 re f"});
+        result = open_ai_native(page, reason);
+        ASSERT_TRUE(result) << reason;
+        EXPECT_EQ(result->differences.size(), 1u);
+        EXPECT_FALSE(result->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
+    }
+}
+
+TEST_F(AiNativeImportTest, MultipleArtboardsCannotSkipPageChecksWithATiledWarning)
+{
+    using namespace Extension::Internal;
+    auto const native = records(layer("0 g\n" + rect + "230 20 m 230 60 L 310 60 L 310 20 L h f\n"), boards(2));
+    std::string reason;
+    auto const single = warning_fixture(native, {tiled_warning_page});
+    EXPECT_FALSE(open_ai_native(single, reason, AiKeepDiffering::All));
+    EXPECT_NE(reason.find("artboard count"), std::string::npos) << reason;
+    auto const pair = warning_fixture(native, {tiled_warning_page, "0 g 10 20 80 40 re f"});
+    auto result = open_ai_native(pair, reason, AiKeepDiffering::All);
+    ASSERT_TRUE(result) << reason;
+    ASSERT_EQ(result->differences.size(), 2u);
+    EXPECT_GT(result->differences[0].lightness, AI_NATIVE_MAX_LIGHTNESS);
+    EXPECT_LT(result->differences[1].lightness, AI_NATIVE_MAX_LIGHTNESS);
+    EXPECT_FALSE(result->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
 }
 
 TEST_F(AiNativeImportTest, APostScriptFileWithoutLayersOpensFromItsRecordsUnchecked)

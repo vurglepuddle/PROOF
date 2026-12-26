@@ -289,6 +289,10 @@ Drawing anything else on the page or in the form keeps the visual check.
 An empty page or a large mismatch alone never selects this route.
 The complete warning text must match, allowing differences in spacing and
 kerning. A missing gradient or a picture skipped as damaged rules it out.
+An explicit artboard array must be complete. A skipped entry, empty
+array or degenerate second artboard must not masquerade as a single
+artboard. With no array, the original crop marks remain usable. A real
+PDF page still goes through the normal comparison.
 
 One picture format found in these documents uses a single named Separation
 in `XN`, then `4 255 1 Xn` and a table of 256 bytes. PROOF accepts the exact
