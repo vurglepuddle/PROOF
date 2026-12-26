@@ -42,8 +42,15 @@ struct TypeSettings
     /// Says them on the document. What is Illustrator's own isn't written.
     void write(SPDocument *document) const;
 
+    /// Apply a user edit. Keep unchanged attributes verbatim and changed pairs at full precision.
+    /// Returns true if the effective settings changed.
+    bool write_changes(SPDocument *document) const;
+
     /// Whether `name` is an attribute of the root element that holds one of these.
     static bool is_attribute(char const *name);
+
+private:
+    bool write_impl(SPDocument *document, bool changes_only) const;
 };
 
 } // namespace Inkscape

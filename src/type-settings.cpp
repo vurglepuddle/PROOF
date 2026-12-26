@@ -5,6 +5,7 @@
  */
 #include "type-settings.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -49,8 +50,15 @@ bool numbers(char const *value, double *out, unsigned count)
     return !*value;
 }
 
-std::string number(double v)
+std::string number(double v, bool exact)
 {
+    if (exact) {
+        // Editing one member of a pair must not round its partner to the SVG
+        // output precision preference. Use the shortest round-tripping decimal.
+        char buffer[64];
+        auto const result = std::to_chars(buffer, buffer + sizeof(buffer), v);
+        if (result.ec == std::errc{}) return {buffer, result.ptr};
+    }
     CSSOStringStream os;
     os << v;
     return os.str();
@@ -86,8 +94,20 @@ TypeSettings TypeSettings::of(SPDocument const *document)
 
 void TypeSettings::write(SPDocument *document) const
 {
+    write_impl(document, false);
+}
+
+bool TypeSettings::write_changes(SPDocument *document) const
+{
+    return write_impl(document, true);
+}
+
+bool TypeSettings::write_impl(SPDocument *document, bool changes_only) const
+{
     auto *root = document ? document->getReprRoot() : nullptr;
-    if (!root || !valid()) return;
+    if (!root || !valid()) return false;
+    auto const old = changes_only ? of(document) : TypeSettings{};
+    if (changes_only && old == *this) return false;
     TypeSettings const usual;
     auto set = [&](char const *name, bool same, std::string const &value) {
         if (same) {
@@ -96,11 +116,18 @@ void TypeSettings::write(SPDocument *document) const
             root->setAttribute(name, value);
         }
     };
-    set(SUPERSCRIPT, superscript_size == usual.superscript_size && superscript_shift == usual.superscript_shift,
-        number(superscript_size) + " " + number(superscript_shift));
-    set(SUBSCRIPT, subscript_size == usual.subscript_size && subscript_shift == usual.subscript_shift,
-        number(subscript_size) + " " + number(subscript_shift));
-    set(SMALL_CAPS, small_caps_size == usual.small_caps_size, number(small_caps_size));
+    if (!changes_only || superscript_size != old.superscript_size || superscript_shift != old.superscript_shift) {
+        set(SUPERSCRIPT, superscript_size == usual.superscript_size && superscript_shift == usual.superscript_shift,
+            number(superscript_size, changes_only) + " " + number(superscript_shift, changes_only));
+    }
+    if (!changes_only || subscript_size != old.subscript_size || subscript_shift != old.subscript_shift) {
+        set(SUBSCRIPT, subscript_size == usual.subscript_size && subscript_shift == usual.subscript_shift,
+            number(subscript_size, changes_only) + " " + number(subscript_shift, changes_only));
+    }
+    if (!changes_only || small_caps_size != old.small_caps_size) {
+        set(SMALL_CAPS, small_caps_size == usual.small_caps_size, number(small_caps_size, changes_only));
+    }
+    return true;
 }
 
 bool TypeSettings::is_attribute(char const *name)

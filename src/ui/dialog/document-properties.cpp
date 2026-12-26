@@ -21,6 +21,8 @@
 
 #include "document-properties.h"
 
+#include <cmath>
+#include <vector>
 #include <giomm/themedicon.h>
 #include <glibmm/main.h>
 #include <gtkmm/dialog.h>
@@ -40,6 +42,7 @@
 #include "rdf.h"
 #include "selection.h"
 #include "streq.h"
+#include "type-settings.h"
 #include "ui/dialog/choose-file-utils.h"
 #include "ui/dialog/choose-file.h"
 #include "ui/icon-loader.h"
@@ -161,6 +164,124 @@ static void connect_remove_popup_menu(Gtk::TreeView &tree_view, UI::Widget::Popo
     UI::on_popup_menu(tree_view, sigc::bind(&do_remove_popup_menu, std::ref(tree_view), std::ref(pb), std::move(slot)));
 }
 
+class DocumentProperties::TypePage final : public UI::Widget::NotebookPage
+{
+public:
+    explicit TypePage(DocumentProperties &dialog)
+        : NotebookPage(1, 1, true)
+        , _dialog(dialog)
+    {
+        set_name("DocumentTypePage");
+        set_sensitive(false);
+        auto &grid = table();
+        grid.set_margin(12);
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(8);
+        grid.set_valign(Gtk::Align::START);
+
+        auto info = Gtk::make_managed<Gtk::Label>(
+            _("Values are percentages of the original font size. Apply changes all matching text in this document."));
+        info->set_wrap();
+        info->set_xalign(0);
+        info->set_max_width_chars(44);
+        info->set_margin_bottom(4);
+        grid.attach(*info, 0, 0, 3, 1);
+
+        auto add = [&](char const *name, char const *title, double TypeSettings::*member, bool shift = false) {
+            auto label = Gtk::make_managed<Gtk::Label>(title, true);
+            label->set_halign(Gtk::Align::START);
+            auto spin = Gtk::make_managed<Gtk::SpinButton>();
+            spin->set_name(name);
+            spin->set_numeric();
+            spin->set_range(shift ? 0.0 : 0.01, 400.0);
+            spin->set_increments(1, 10);
+            spin->set_digits(2);
+            spin->set_width_chars(7);
+            spin->set_update_policy(Gtk::SpinButton::UpdatePolicy::IF_VALID);
+            label->set_mnemonic_widget(*spin);
+            auto const row = static_cast<int>(_fields.size()) + 1;
+            grid.attach(*label, 0, row);
+            grid.attach(*spin, 1, row);
+            grid.attach(*Gtk::make_managed<Gtk::Label>("%"), 2, row);
+            _fields.push_back({spin, member});
+        };
+        add("TypeSuperscriptSize", _("S_uperscript size"), &TypeSettings::superscript_size);
+        add("TypeSuperscriptShift", _("_Raise superscript by"), &TypeSettings::superscript_shift, true);
+        add("TypeSubscriptSize", _("Su_bscript size"), &TypeSettings::subscript_size);
+        add("TypeSubscriptShift", _("_Lower subscript by"), &TypeSettings::subscript_shift, true);
+        add("TypeSmallCapsSize", _("Small _caps size"), &TypeSettings::small_caps_size);
+        _fields.back().spin->set_tooltip_text(_("Size of small capitals when the font has no small caps."));
+
+        auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        buttons->set_margin_top(8);
+        buttons->set_halign(Gtk::Align::END);
+        auto defaults = Gtk::make_managed<Gtk::Button>(_("Use _Defaults"), true);
+        defaults->set_name("TypeDefaults");
+        defaults->signal_clicked().connect([this] { load({}); });
+        auto apply = Gtk::make_managed<Gtk::Button>(_("_Apply"), true);
+        apply->set_name("TypeApply");
+        apply->signal_clicked().connect(sigc::mem_fun(*this, &TypePage::apply_changes));
+        buttons->append(*defaults);
+        buttons->append(*apply);
+        grid.attach(*buttons, 0, 6, 3, 1);
+    }
+
+    void refresh(bool replaced = false)
+    {
+        auto const document = _dialog.getDocument();
+        auto const settings = TypeSettings::of(document);
+        // An unrelated XML notification must not discard edits. A new drawing,
+        // even one with the very same settings, must always replace the draft.
+        if (!replaced && settings == _original) return;
+        set_sensitive(document != nullptr);
+        _original = settings;
+        load(settings);
+    }
+
+private:
+    struct Field {
+        Gtk::SpinButton *spin;
+        double TypeSettings::*member;
+        double shown = 0;
+    };
+    DocumentProperties &_dialog;
+    std::vector<Field> _fields;
+    TypeSettings _original;
+    TypeSettings _draft;
+
+    void load(TypeSettings settings)
+    {
+        _draft = settings;
+        for (auto &field : _fields) {
+            field.spin->set_value(std::round(settings.*field.member * 10000) / 100);
+            field.shown = field.spin->get_value();
+        }
+    }
+
+    void apply_changes()
+    {
+        auto document = _dialog.getDocument();
+        if (!document || _dialog._wr.isUpdating()) return;
+        if (_original != TypeSettings::of(document)) {
+            refresh();
+            return;
+        }
+        auto settings = _draft;
+        for (auto const &field : _fields) {
+            field.spin->update();
+            // Displaying a number to two decimal places must not quantize an
+            // imported size or offset when the user edits a different field.
+            auto value = field.spin->get_value();
+            if (value != field.shown) settings.*field.member = std::round(value * 100) / 10000;
+        }
+        _dialog._wr.setUpdating(true);
+        bool const changed = settings.write_changes(document);
+        _dialog._wr.setUpdating(false);
+        if (changed) DocumentUndo::done(document, RC_("Undo", "Change document type settings"), "");
+        refresh(true);
+    }
+};
+
 DocumentProperties::DocumentProperties()
     : DialogBase("/dialogs/documentoptions", "DocumentProperties")
     , _page_page(Gtk::make_managed<UI::Widget::NotebookPage>(1, 1, true))
@@ -171,6 +292,7 @@ DocumentProperties::DocumentProperties()
     , _page_embedded_scripts(Gtk::make_managed<UI::Widget::NotebookPage>(1, 1))
     , _page_metadata1(Gtk::make_managed<UI::Widget::NotebookPage>(1, 1, true))
     , _page_metadata2(Gtk::make_managed<UI::Widget::NotebookPage>(1, 1, true))
+    , _page_type(Gtk::make_managed<TypePage>(*this))
     //---------------------------------------------------------------
     // General guide options
     , _rcb_sgui(_("Show _guides"), _("Show or hide guides"), "showguides", _wr)
@@ -192,6 +314,7 @@ DocumentProperties::DocumentProperties()
     _popoverbin.set_expand();
     _popoverbin.setChild(&_notebook);
 
+    _notebook.set_scrollable();
     _notebook.append_page(*_page_page,      _("Display"));
     _notebook.append_page(*_page_guides,    _("Guides"));
     _notebook.append_page(_grids_vbox,      _("Grids"));
@@ -199,6 +322,7 @@ DocumentProperties::DocumentProperties()
     _notebook.append_page(*_page_scripting, _("Scripting"));
     _notebook.append_page(*_page_metadata1, _("Metadata"));
     _notebook.append_page(*_page_metadata2, _("License"));
+    _notebook.append_page(*_page_type,      C_("Document Properties", "Type"));
     _notebook.signal_switch_page().connect([this](Gtk::Widget const *, unsigned const page){
         // we cannot use widget argument, as this notification fires during destruction with all pages passed one by one
         // page no 3 - cms
@@ -1455,6 +1579,7 @@ void DocumentProperties::update_widgets()
     auto document = getDocument();
     if (_document_colors) _document_colors->set_document(document);
     if (_wr.isUpdating() || !document) return;
+    _page_type->refresh();
 
     auto nv = desktop->getNamedView();
     auto &page_manager = document->getPageManager();
@@ -1593,6 +1718,7 @@ void DocumentProperties::WatchConnection::notifyAttributeChanged(XML::Node&, GQu
 
 void DocumentProperties::documentReplaced()
 {
+    _page_type->refresh(true);
     if (_document_colors) _document_colors->set_document(getDocument());
     _root_connection.disconnect();
     _namedview_connection.disconnect();

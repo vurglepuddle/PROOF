@@ -64,6 +64,14 @@ document is about the editor.
 
 ## What works now
 
+**Document Properties > Type.** Set the size and vertical offset for
+superscripts and subscripts and the size of small capitals. All five
+values are percentages of the original font size. **Use Defaults**
+stages the usual values. **Apply** updates matching text throughout the
+document in one undo step. Editing a percentage leaves the full precision
+of the other imported settings intact. Switching documents discards the
+unapplied values.
+
 **Underline and strikethrough.** The type toolbar has an underlined U
 and a struck S. A small minus beside either letter marks a mixed
 selection. Click to apply the line throughout the selection. Clicking
@@ -128,8 +136,6 @@ Not yet:
 - **Justifying type in the editor.** Inkscape's own justification of type in a
   shape isn't Illustrator's and isn't saved natively, and an imported justified
   line keeps its spacing when edited.
-- **Editing the document's settings.** They are read from `.ai` files and
-  kept, and there is no control for them.
 - **Highlighting single characters a font lacks.** Text with such characters
   is marked (`proof:glyphs-missing`) when it is imported, and that mark isn't
   kept up when the text is edited.

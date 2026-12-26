@@ -8,11 +8,13 @@
 #include "document-undo.h"
 #include "gradient-chemistry.h"
 #include "ui/dialog/color-item.h"
+#include "ui/dialog/document-properties.h"
 #include "ui/dialog/export-window/window.h"
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
 #include "preferences.h"
+#include "type-settings.h"
 #include "ui/toolbar/text-toolbar.h"
 #include "ui/tools/text-tool.h"
 #include "document.h"
@@ -33,6 +35,7 @@
 #include <glibmm/main.h>
 #include <gtkmm/init.h>
 #include <gtkmm/adjustment.h>
+#include <gtkmm/spinbutton.h>
 #include <gtkmm/togglebutton.h>
 
 namespace Inkscape::UI::Dialog {
@@ -696,6 +699,120 @@ TEST(TextToolbarPictures, CharacterLines)
     ASSERT_TRUE(DocumentUndo::undo(doc.get()));
     doc->ensureUpToDate();
     EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+}
+
+TEST(DocumentTypePictures, ApplyResetSwitch)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    constexpr std::string_view svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" width="300" height="100"
+           proof:superscript="0.534567890123 0.234567891234" proof:subscript="0.54321 0.0321"
+           proof:small-caps="0.681230000">
+        <text id="sample" x="20" y="60" font-size="40">H<tspan style="font-variant-position:super">ABC</tspan></text>
+      </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    auto other = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc && other);
+    doc->ensureUpToDate();
+    other->ensureUpToDate();
+    auto const original = TypeSettings::of(doc.get());
+    auto const text = cast<SPItem>(doc->getObjectById("sample"));
+    ASSERT_TRUE(text);
+    auto const initial = text->geometricBounds();
+    ASSERT_TRUE(initial);
+    SPDesktop desktop(doc->getNamedView());
+    SPDesktop second(other->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    Gtk::Window window;
+    DocumentProperties dialog;
+    dialog.setDesktop(&desktop);
+    window.set_child(dialog);
+    auto close = scope_exit([&] {
+        window.unset_focus();
+        dialog.setDesktop(nullptr);
+        window.unset_child();
+        window.close();
+    });
+    auto page = UI::find_widget_by_name(dialog, "DocumentTypePage", false);
+    ASSERT_TRUE(page);
+    auto notebook = GTK_NOTEBOOK(gtk_widget_get_ancestor(GTK_WIDGET(page->gobj()), GTK_TYPE_NOTEBOOK));
+    ASSERT_TRUE(notebook);
+    auto index = gtk_notebook_page_num(notebook, GTK_WIDGET(page->gobj()));
+    ASSERT_GE(index, 0);
+    gtk_notebook_set_current_page(notebook, index);
+    window.set_default_size(580, 500);
+    window.present();
+    wait_for_paint();
+    auto find = [&](char const *name) { return UI::find_widget_by_name(*page, name, true); };
+    auto super = dynamic_cast<Gtk::SpinButton *>(find("TypeSuperscriptSize"));
+    auto raise = dynamic_cast<Gtk::SpinButton *>(find("TypeSuperscriptShift"));
+    auto sub = dynamic_cast<Gtk::SpinButton *>(find("TypeSubscriptSize"));
+    auto lower = dynamic_cast<Gtk::SpinButton *>(find("TypeSubscriptShift"));
+    auto caps = dynamic_cast<Gtk::SpinButton *>(find("TypeSmallCapsSize"));
+    auto defaults = dynamic_cast<Gtk::Button *>(find("TypeDefaults"));
+    auto apply = dynamic_cast<Gtk::Button *>(find("TypeApply"));
+    ASSERT_TRUE(super && raise && sub && lower && caps && defaults && apply);
+    for (auto spin : {super, raise, sub, lower, caps}) {
+        EXPECT_TRUE(spin->get_mapped());
+        EXPECT_TRUE(spin->is_sensitive());
+        EXPECT_FALSE(spin->list_mnemonic_labels().empty());
+    }
+    EXPECT_DOUBLE_EQ(super->get_value(), 53.46);
+    EXPECT_DOUBLE_EQ(raise->get_value(), 23.46);
+    EXPECT_DOUBLE_EQ(sub->get_value(), 54.32);
+    EXPECT_DOUBLE_EQ(lower->get_value(), 3.21);
+    EXPECT_DOUBLE_EQ(caps->get_value(), 68.12);
+    auto click = [](Gtk::Button *button) { g_signal_emit_by_name(button->gobj(), "clicked"); };
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    click(apply);
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+    super->set_value(80.25);
+    lower->set_value(0);
+    dialog.update();
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+    click(apply);
+    auto edited = original;
+    edited.superscript_size = 0.8025;
+    edited.subscript_shift = 0;
+    EXPECT_EQ(TypeSettings::of(doc.get()), edited);
+    auto root = doc->getReprRoot();
+    EXPECT_STREQ(root->attribute("proof:small-caps"), "0.681230000");
+    doc->ensureUpToDate();
+    auto enlarged = text->geometricBounds();
+    ASSERT_TRUE(enlarged);
+    EXPECT_GT(enlarged->width(), initial->width() + 1);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+    EXPECT_DOUBLE_EQ(super->get_value(), 53.46);
+    EXPECT_DOUBLE_EQ(lower->get_value(), 3.21);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_DOUBLE_EQ(super->get_value(), 80.25);
+    click(defaults);
+    EXPECT_EQ(TypeSettings::of(doc.get()), edited);
+    EXPECT_DOUBLE_EQ(caps->get_value(), 70);
+    click(apply);
+    EXPECT_EQ(TypeSettings::of(doc.get()), TypeSettings{});
+    EXPECT_FALSE(root->attribute("proof:superscript"));
+    EXPECT_FALSE(root->attribute("proof:subscript"));
+    EXPECT_FALSE(root->attribute("proof:small-caps"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(TypeSettings::of(doc.get()), edited);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+
+    // Both documents have the same imported settings. Neither a changed
+    // adjustment nor a pending edit in the entry can travel to the second.
+    caps->set_value(95);
+    super->set_text("90");
+    dialog.setDesktop(&second);
+    EXPECT_DOUBLE_EQ(caps->get_value(), 68.12);
+    click(apply);
+    EXPECT_EQ(TypeSettings::of(other.get()), original);
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
 }
 
 TEST(PaintTabPictures, OverprintBothThemes)

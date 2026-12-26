@@ -132,6 +132,8 @@ private:
 
     UI::Widget::NotebookPage  *_page_metadata1;
     UI::Widget::NotebookPage  *_page_metadata2;
+    class TypePage;
+    TypePage *_page_type;
 
     Gtk::Box      _grids_vbox;
 
