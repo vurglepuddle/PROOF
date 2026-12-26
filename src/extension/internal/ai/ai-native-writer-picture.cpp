@@ -37,9 +37,11 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <png.h>
 
 #include "display/cairo-utils.h"
 #include "display/psd-pixels.h"
@@ -137,8 +139,13 @@ struct Samples
 {
     int type = 3; ///< 1 grey, 3 RGB, 4 CMYK.
     std::string colour;
-    std::string alpha; ///< Empty when the picture is opaque everywhere.
+    std::string alpha; ///< Separate straight coverage, when present.
 };
+
+char rounded_byte(std::uint16_t v)
+{
+    return static_cast<char>((v * 255u + 32767u) / 65535u);
+}
 
 std::optional<Samples> from_raster(RasterPixels const &p)
 {
@@ -153,7 +160,7 @@ std::optional<Samples> from_raster(RasterPixels const &p)
             } else {
                 std::uint16_t v;
                 std::memcpy(&v, from.data() + 2 * i, 2); // Native byte order.
-                out[i] = static_cast<char>((v * 255u + 32767u) / 65535u);
+                out[i] = rounded_byte(v);
             }
         }
         return out;
@@ -166,6 +173,74 @@ std::optional<Samples> from_raster(RasterPixels const &p)
         s.alpha = eight(p.alpha, pixels);
     }
     return s;
+}
+
+// A display pixbuf is already RGB and can lose colour under a transparent
+// pixel. Read original, unassociated grey and alpha words directly into XI.
+// Keep all C++ allocations in the caller, outside libpng's error jump.
+bool read_gray_rows(png_structp png, png_infop info, std::string_view &input,
+                    int w, int h, png_bytep row, Samples &out)
+{
+    if (setjmp(png_jmpbuf(png))) return false;
+    png_set_read_fn(png, &input, [](png_structp reader, png_bytep dest, png_size_t n) {
+        auto &bytes = *static_cast<std::string_view *>(png_get_io_ptr(reader));
+        if (n > bytes.size()) png_error(reader, "Short PNG");
+        std::memcpy(dest, bytes.data(), n);
+        bytes.remove_prefix(n);
+    });
+    png_read_info(png, info);
+    int const step = out.alpha.empty() ? 2 : 4;
+    if (png_get_rowbytes(png, info) != std::size_t(w * step)) return false;
+    for (int y = 0; y < h; ++y) {
+        png_read_row(png, row, nullptr);
+        for (int x = 0; x < w; ++x) {
+            auto const pixel = row + x * step;
+            out.colour[y * w + x] = rounded_byte(png_get_uint_16(pixel));
+            if (step == 4) out.alpha[y * w + x] = rounded_byte(png_get_uint_16(pixel + 2));
+        }
+    }
+    png_read_end(png, nullptr);
+    return true;
+}
+
+std::optional<Samples> from_gray_png16(std::string_view data, int w, int h)
+{
+    if (data.size() < 45 || data.size() > 64 * 1024 * 1024 || w <= 0 || h <= 0 ||
+        w > 65536 || h > 65536 || w > 16 * 1024 * 1024 / h ||
+        !data.starts_with(std::string_view("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16))) return {};
+    auto const bytes = reinterpret_cast<png_const_bytep>(data.data());
+    bool const alpha = bytes[25] == PNG_COLOR_TYPE_GRAY_ALPHA;
+    if (png_get_uint_32(bytes + 16) != unsigned(w) || png_get_uint_32(bytes + 20) != unsigned(h) ||
+        bytes[24] != 16 || (!alpha && bytes[25] != PNG_COLOR_TYPE_GRAY) || bytes[26] || bytes[27] || bytes[28]) return {};
+
+    // Only plain PNGs. Exclude transparency keys, profiles, calibration,
+    // animation and orientation even if the installed decoder ignores them.
+    auto chunks = data.substr(33);
+    bool pixels = false, complete = false;
+    for (int i = 0; i < 16384 && chunks.size() >= 12; ++i) {
+        auto const size = png_get_uint_32(reinterpret_cast<png_const_bytep>(chunks.data()));
+        if (size > chunks.size() - 12) return {};
+        auto const tag = chunks.substr(4, 4);
+        chunks.remove_prefix(size + 12);
+        if (tag == "IEND") {
+            complete = pixels && !size && chunks.empty();
+            break;
+        }
+        if (tag == "IDAT") pixels = pixels || size;
+        else if (tag != "pHYs" && tag != "tIME" && tag != "tEXt") return {};
+    }
+    if (!complete) return {};
+
+    Samples out{1, std::string(w * h, '\0'), {}};
+    if (alpha) out.alpha.resize(w * h);
+    std::vector<png_byte> row(w * (alpha ? 4 : 2));
+    auto png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+    if (!png) return {};
+    auto info = png_create_info_struct(png);
+    bool const ok = info && read_gray_rows(png, info, data, w, h, row.data(), out);
+    png_destroy_read_struct(&png, &info, nullptr);
+    if (!ok) return {};
+    return out;
 }
 
 /// What a picture shows: its decoded RGB and straight alpha.
@@ -366,7 +441,14 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     } else if (kept.state != RetainedSamples::State::Absent) {
         if (!report) return refused(kept.reason());
         report->error(object, kept.reason());
+    } else {
+        samples = from_gray_png16(*bytes, w, h);
+        reduced_depth = samples.has_value();
     }
+    // A grey PNG's explicit coverage stays on the PDF page even if every
+    // word rounds to 255. Keep the same plane in modern XI and on re-saving
+    // its retained grey TIFF so the reader can verify nearest sampling.
+    bool const keep_gray_alpha = !legacy && samples && samples->type == 1 && !kept.ink;
     if (!samples) {
         auto own = read_tiff(*bytes);
         if (!own) own = read_psd(*bytes);
@@ -384,7 +466,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         }
     }
     if (!samples) samples = from_pixbuf(*image->pixbuf);
-    if (samples->alpha.find_first_not_of('\xff') == std::string::npos) samples->alpha.clear();
+    if (!keep_gray_alpha && samples->alpha.find_first_not_of('\xff') == std::string::npos) samples->alpha.clear();
 
     // The rows count up in the records and down in the picture.
     auto const matrix =

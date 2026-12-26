@@ -5,6 +5,7 @@ import base64
 import ctypes.util
 import os
 from pathlib import Path
+import re
 import runpy
 import struct
 import subprocess
@@ -112,7 +113,7 @@ def painted_images(path):
     return list(images(pdf, page['/Contents'], page['/Resources']))
 
 
-def check_page(path, expected):
+def check_page(path, expected, *, nearest=False):
     found = painted_images(path)
     assert len(found) == len(expected), (path, len(found), len(expected))
     for obj, (name, width, (n, bits, profile, colour, alpha)) in zip(found, expected):
@@ -132,6 +133,9 @@ def check_page(path, expected):
             assert mask.get_data() == alpha, name
         else:
             assert '/SMask' not in obj, name
+        if nearest:
+            for plane in (obj, obj['/SMask']) if alpha else (obj,):
+                assert plane['/Interpolate'].value is False, (path, name, 'lost nearest sampling')
 
 
 def check_interpolation(out, export):
@@ -175,11 +179,133 @@ def check_interpolation(out, export):
     print('PASS eight linked PNG and TIFF placements with independent sampling and shared matching images', flush=True)
 
 
+def private_records(native, dll):
+    # Check the editable records independently of the PDF page and the importer's fallback.
+    private = PdfReader(native).pages[0]['/PieceInfo']['/Illustrator']['/Private']
+    packed = b''.join(private[f'/AIPrivateData{i}'].get_data() for i in range(1, private['/NumBlock'] + 1))
+    header = b'%AI24_ZStandard_Data'
+    assert packed.startswith(header)
+    zstd = dll / ('zstd.exe' if os.name == 'nt' else 'zstd')
+    return subprocess.run([zstd, '-dc'], input=packed[len(header):], capture_output=True,
+                          check=True, timeout=30).stdout
+
+
+def check_gray_records(native, dll, editable):
+    data = private_records(native, dll)
+    assert data.count(b'/DeviceGray XN\n') == len(editable), 'the editable rasters must remain single-channel grey'
+    records = list(re.finditer(rb' 8 1 ([01]) (0|16) 1 0 4 4 0 0\n%%BeginData: (\d+)\nXI\n', data))
+    assert len(records) == len(editable), len(records)
+    for (name, _, (_, _, _, colour, alpha)), record in zip(editable, records):
+        assert tuple(map(int, record.groups())) == (int(bool(alpha)), 16 if alpha else 0, W * H + 3), name
+        assert data.startswith(colour + alpha + b'\n%%EndData', record.end()), name
+
+
+def check_depth_warning(out, ids):
+    log = (out / 'native.ai.log').read_text(encoding='utf-8', errors='replace')
+    hits = re.findall(r'Warning \[([^\]]*)\]: Editable Illustrator pictures were reduced from 16-bit to 8-bit grey', log)
+    assert len(hits) == 1 and sorted(hits[0].split(', ')) == sorted(ids), log[-1000:]
+
+
+def gray_stripes(alpha):
+    # The enlarged stripes make a lost nearest hint visible. 65407 is the
+    # first coverage value that rounds to 255 when XI stores it in eight bits.
+    header = struct.pack('>IIBBBBB', W, H, 16, 4, 0, 0, 0)
+    row = b'\0' + struct.pack('>4H', 0, alpha, 65535, alpha) * (W // 2)
+    data = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(row * H)) + chunk(b'IEND', b'')
+    return data, (1, 16, b'', b'\0\0\xff\xff' * (W * H // 2), struct.pack('>H', alpha) * (W * H))
+
+
+def check_native_gray16(out, dll, export, *, opaque):
+    def rounded(data):
+        return bytes((word + 128) // 257 for word, in struct.iter_unpack('>H', data))
+
+    cases = ({f'alpha{v}': gray_stripes(v) for v in (65535, 65407, 65406)} if opaque else
+             {'gray16': png(0, 16, b''), 'gray16alpha': png(4, 16, b'')})
+    rows, full, editable = [], [], []
+    for name, (data, expected) in cases.items():
+        uri = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
+        rows.append(f'<image id="{name}" y="{H * 8 * len(rows)}" width="{W * 8}" height="{H * 8}" '
+                    f'style="image-rendering:optimizeSpeed" href="{uri}"/>')
+        full.append((name, W, expected))
+        colour, alpha = expected[-2:]
+        editable.append((name, W, (1, 8, b'', rounded(colour), rounded(alpha))))
+    source = out / 'placed.svg'
+    source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W * 8}" height="{H * 8 * len(rows)}">'
+                      + ''.join(rows) + '</svg>', encoding='utf-8')
+    if not opaque:
+        check_page(export(source, 'print.pdf', 'pdf.capypdf'), full)
+    native = export(source, 'native.ai', 'ai.native')
+    check_page(native, full, nearest=opaque)
+    check_depth_warning(out, cases)
+    if opaque:
+        second = export(native, 'second.ai', 'ai.native')
+        log = (out / 'second.ai.log').read_bytes()
+        assert b'opens from its PDF page' not in log, log[-1000:]
+        check_gray_records(native, dll, editable)
+        check_page(second, editable, nearest=True)
+        native = second
+    check_gray_records(native, dll, editable)
+    reopened = export(native, 'reopened.pdf', 'pdf.capypdf')
+    log = (out / 'reopened.pdf.log').read_bytes()
+    assert b'opens from its PDF page' not in log, log[-1000:]
+    check_page(reopened, editable, nearest=opaque)
+    if opaque:
+        print('PASS nearest GA16 masks at 65535, 65407 and 65406 through two native saves', flush=True)
+    else:
+        print('PASS exact 16-bit grey PNG and alpha in PDF pages, rounded grey XI and native reprint', flush=True)
+
+
+def check_native_exclusions(out, dll, export):
+    plain, expected = png(0, 16, b'')
+
+    def tagged(tag, value):
+        return plain[:33] + chunk(tag, value) + plain[33:], expected
+
+    # One eligible picture plus cases which must keep their existing route.
+    # An RGB XI on the same sheet intentionally precludes the grey-only hint.
+    cases = {'plain': (plain, expected), 'gamma': tagged(b'gAMA', struct.pack('>I', 100000)),
+             'srgb': tagged(b'sRGB', b'\0'), 'keyed': png(0, 16, b'', keyed=True),
+             'ga8': png(4, 8, b''), 'linked': png(4, 16, b'')}
+    rows, full = [], []
+    link = out / 'linked-gray16.png'
+    for name, (data, wanted) in cases.items():
+        if name == 'linked':
+            link.write_bytes(data)
+            href = link.as_uri()
+        else:
+            href = 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
+        rows.append(f'<image id="{name}" y="{H * len(rows)}" width="{W}" height="{H}" href="{href}"/>')
+        full.append((name, W, wanted))
+    source = out / 'placed.svg'
+    source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H * len(rows)}">'
+                      + ''.join(rows) + '</svg>', encoding='utf-8')
+    native = export(source, 'native.ai', 'ai.native')
+    check_page(native, full)
+    check_depth_warning(out, ['plain'])
+    data = private_records(native, dll)
+    assert data.count(b'%AI5_BeginPlace\n') == 1 and link.name.encode() in data
+    assert link.read_bytes() == cases['linked'][0]
+    assert data.count(b'/DeviceGray XN\n') == 1 and data.count(b'\nXI\n') == 5
+    records = list(re.finditer(rb' 8 3 ([01]) (1|17) 1 0 4 4 0 0\n%%BeginData: (\d+)\nXI\n', data))
+    assert len(records) == 4, len(records)
+    for name, record in zip(('gamma', 'srgb', 'keyed', 'ga8'), records):
+        alpha = cases[name][1][-1]
+        if name == 'keyed':
+            # The transparent key is zero. Its neighbour one must stay opaque.
+            alpha = alpha[::2]
+        assert tuple(map(int, record.groups())) == (int(bool(alpha)), 17 if alpha else 1, 3 * W * H + 3), name
+        assert data.startswith(alpha + b'\n%%EndData', record.end() + 3 * W * H), name
+    print('PASS native grey PNG eligibility, gAMA, sRGB, tRNS, GA8 and linked picture', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only-interpolation', action='store_true', help='check repeated links in one PDF')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--only-interpolation', action='store_true', help='check repeated links in one PDF')
+    selection.add_argument('--only', choices=('native-gray16', 'native-gray16-opaque', 'native-gray16-exclusions'),
+                           help='check editable 16-bit grey PNG copies')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -203,6 +329,12 @@ def main():
 
     if args.only_interpolation:
         check_interpolation(out, export)
+        return
+    if args.only == 'native-gray16-exclusions':
+        check_native_exclusions(out, dll, export)
+        return
+    if args.only:
+        check_native_gray16(out, dll, export, opaque=args.only == 'native-gray16-opaque')
         return
 
     helpers = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
