@@ -77,29 +77,17 @@ bool splits_text(SPItem const &item)
     });
 }
 
-/**
- * Set the text/font style, these are comment between clipping and painting.
- */
-bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style, bool stroke_form)
+// Both clipping and painting position the glyphs from the layout in render_text.
+// Tm carries the size and TJ already includes the letter spacing. Setting Tc as
+// well would add a second, font-size-dependent gap after each glyph.
+bool TextContext::try_set_font(std::shared_ptr<FontInstance> const &font)
 {
-    if (auto ret = _doc.get_font(font)) {
-        auto &[key, font_id] = *ret;
-        if (key != last_font) {
-            // Transformation has consumed the font size
-            _tx.cmd_Tf(font_id, 1); // style->font_size.computed);
-            last_font = key;
-        }
-    } else {
-        // A stroke form can still use the original outline route.
-        if (!stroke_form) _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
-        return false;
-    }
-    if (stroke_form) {
-        // TJ already includes the spacing of every glyph in the layout.
-        _tx.cmd_Tc(0);
-    } else if (style->letter_spacing.set && style->letter_spacing.computed != last_letter_spacing) {
-        _tx.cmd_Tc(style->letter_spacing.computed / 1000);
-        last_letter_spacing = style->letter_spacing.computed;
+    auto ret = _doc.get_font(font);
+    if (!ret) return false;
+    auto const &[key, font_id] = *ret;
+    if (key != last_font) {
+        _tx.cmd_Tf(font_id, 1);
+        last_font = key;
     }
     return true;
 }
@@ -307,7 +295,7 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
         if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden) {
             continue;
         }
-        if (!span.font || !tx.set_text_style(span.font, text_source->style)) {
+        if (!span.font || !tx.try_set_font(span.font)) {
             _doc.report.error(_doc.current_object, _("Could not load font for text clipping."));
             continue;
         }
@@ -428,7 +416,7 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
         // and apply its alpha once to the isolated form. Separate runs still show through each other.
         GroupContext group(_doc, frame.cover);
         TextContext live(_doc, group._ctx, false);
-        if (live.set_text_style(span.font, src->style, true)) {
+        if (live.try_set_font(span.font)) {
             group.set_paint_style(memory.get_all(style), style, nullptr);
             live.set_operation(src->source, style, nullptr, true, false);
             live.set_text_mode(CAPY_TEXT_STROKE);
@@ -486,10 +474,12 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
             set_shape_pathvector(letters);
             _ctx.cmd_S();
         }
-    } else if (tx.set_text_style(span.font, src->style)) {
+    } else if (tx.try_set_font(span.font)) {
         tx.set_operation(src->source, style, context_style, false, scoped);
         tx.render_text(layout, span);
         tx.finalize();
+    } else {
+        _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
     }
     if (layered) restore_state();
     restore_state();
@@ -548,7 +538,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
             }
             tx.set_paint_style(style_map, style, context_style);
         }
-        if (!span.font || (!split && !tx.set_text_style(span.font, style))) {
+        if (!span.font || (!split && !tx.try_set_font(span.font))) {
             _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
             return;
         }
