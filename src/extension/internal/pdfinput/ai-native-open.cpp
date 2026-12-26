@@ -1110,7 +1110,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     // image when there is no independent page to catch the difference.
     bool const intact = ai->warnings.empty();
     bool const allow_unchecked = intact && !ai->incomplete_artboards;
-    source.nearest_process_pictures = proof && intact && proof_nearest_process_pictures(*pdf, *ai);
+    source.nearest_matched_pictures = proof && intact && proof_nearest_pictures(*pdf, *ai);
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
     if (!built) {

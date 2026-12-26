@@ -1410,8 +1410,19 @@ TEST_F(SpotInkTest, OpaqueGray16TakesAPictureInkWithoutLosingLevels)
     RetainedSamples::keep(*node, *masked, png);
     doc->ensureUpToDate();
     auto const before = sp_repr_save_buf(doc->getReprDoc());
-    EXPECT_EQ(RetainedSamples::assign_ink(*image, lake), Result::InvalidSamples);
+    SpotInk::Ink const rgb{"RGB", Color(Type::RGB, {.4, .3, .7})};
+    EXPECT_EQ(RetainedSamples::assign_ink(*image, rgb), Result::UnsupportedInk);
     EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    auto const masked_samples = std::string(node->attribute("proof:samples"));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    ASSERT_EQ(RetainedSamples::assign_ink(*image, lake), Result::Changed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Assign spot ink to picture"), "");
+    doc->ensureUpToDate();
+    EXPECT_STREQ(node->attribute("proof:samples"), masked_samples.c_str());
+    EXPECT_STREQ(node->attribute("proof:ink"), "Lake");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_STREQ(node->attribute("proof:samples"), masked_samples.c_str());
+    EXPECT_FALSE(SpotInk::read(node));
 
     auto const opaque = device16_tiff(3, 1, gray, 1, 0);
     ASSERT_TRUE(opaque);

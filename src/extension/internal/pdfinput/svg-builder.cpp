@@ -27,6 +27,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <Dict.h>
 #include <Function.h>
@@ -2976,8 +2977,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     bool const folded = !alpha_only && !own_alpha.empty();
     if (folded && !supplied) return nullptr;
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
-    auto const exact = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
-                           ? picture16_decode(str, color_map, channels, pixels) : std::nullopt;
+    auto exact = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
+                     ? picture16_decode(str, color_map, channels, pixels) : std::nullopt;
+    // picture_planes has verified [0 t] and read both complete words per
+    // pixel. Poppler sees the original high bytes. Only the retained grey
+    // is inverted, and its tint stays separate from the straight alpha.
+    if (tint && color_map->getBits() == 16) exact = Picture16Decode{1, color_map->getDecodeHigh(0)};
     bool const wide = supplied ? color_map->getBits() == 16
                                : exact && read_picture_plane(str, 2 * pixels * channels, own);
     if (supplied) {
@@ -3336,6 +3341,76 @@ static bool straight_spot_picture(GfxImageColorMap *map)
     return true;
 }
 
+// The exact straight CMYK calculator from build-styles.cpp::between_samples.
+// Match the source bytes, not a few results of a possibly nonlinear function.
+static bool straight_ink_calculator(Stream *stream)
+{
+    auto *dict = stream->getDict();
+    if (!dict || dict->hasKey("F") || dict->hasKey("DP") || dict->hasKey("DecodeParms") ||
+        (dict->hasKey("Filter") &&
+         (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate))) return false;
+    auto type = dict->lookup("FunctionType");
+    if (!type.isInt() || type.getInt() != 4) return false;
+    auto const unit_pairs = [&](char const *key, int count) {
+        auto values = dict->lookup(key);
+        if (!values.isArray() || values.arrayGetLength() != count * 2) return false;
+        for (int i = 0; i < count * 2; ++i) {
+            auto value = values.arrayGet(i);
+            if (!value.isNum() || value.getNum() != i % 2) return false;
+        }
+        return true;
+    };
+    if (!unit_pairs("Domain", 1) || !unit_pairs("Range", 4)) return false;
+
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+    if (!stream->rewind()) return false;
+#else
+    stream->reset();
+#endif
+    auto close = scope_exit([&] { stream->close(); });
+    std::array<char, 128> bytes;
+    std::size_t size = 0;
+    for (int c = stream->getChar(); c != EOF; c = stream->getChar()) {
+        if (size == bytes.size()) return false;
+        bytes[size++] = char(c);
+    }
+    std::string_view code(bytes.data(), size);
+    auto const take = [&](std::string_view token) {
+        if (!code.starts_with(token)) return false;
+        code.remove_prefix(token.size());
+        return true;
+    };
+    if (!take("{ ")) return false;
+    for (int c = 0; c < 4; ++c) {
+        if (c < 3 && !take("dup ")) return false;
+        auto const scale = code.substr(0, code.find(' '));
+        // calculator_number writes 0, 1 or at most six decimal places,
+        // stripping trailing zeroes. No offset, branch or extra operator.
+        if (scale != "0" && scale != "1" &&
+            !(scale.starts_with("0.") && scale.size() >= 3 && scale.size() <= 8 && scale.back() != '0' &&
+              scale.find_first_not_of("0123456789", 2) == std::string_view::npos)) return false;
+        code.remove_prefix(scale.size());
+        if (!take(c < 3 ? " mul 0 add exch " : " mul 0 add }")) return false;
+    }
+    return code.empty();
+}
+
+static bool straight_spot16_picture(GfxImageColorMap *map, Dict *dict)
+{
+    auto *ink = named_picture_ink(map);
+    if (!ink || ink->getAlt()->getMode() != csDeviceCMYK) return false;
+    auto space = dict->lookup("ColorSpace");
+    if (!space.isArray() || space.arrayGetLength() != 4 || !space.arrayGet(0).isName("Separation") ||
+        !space.arrayGet(1).isName(ink->getName()->toStr().c_str()) ||
+        !space.arrayGet(2).isName("DeviceCMYK")) return false;
+    auto *func = ink->getFunc();
+    if (!func || func->getInputSize() != 1 || func->getOutputSize() != 4) return false;
+    if (func->getType() == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) return straight_spot_picture(map);
+    if (!func->getHasRange()) return false;
+    auto calculator = space.arrayGet(3);
+    return calculator.isStream() && straight_ink_calculator(calculator.getStream());
+}
+
 // A PDF image's own /SMask shares its unit square. With identical pixel grids,
 // no interpolation and no matte, its grey bytes are ordinary straight alpha.
 // Leave independent mask artwork and unsupported encodings as SVG masks.
@@ -3362,8 +3437,14 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
     };
     if (!plain(coverage, 1) || coverage->getColorSpace()->getMode() != csDeviceGray) return {};
     bool const cmyk = map->getColorSpace()->getMode() == csDeviceCMYK;
-    if (!plain(map, cmyk ? 4 : 1)) return {};
-    if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
+    bool const wide_spot = wide && map->getColorSpace()->getMode() == csSeparation;
+    if (wide_spot) {
+        if (depth != mask_depth || map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 ||
+            !(0 <= map->getDecodeHigh(0) && map->getDecodeHigh(0) <= 1)) return {};
+    } else {
+        if (!plain(map, cmyk ? 4 : 1)) return {};
+        if (!cmyk && map->getColorSpace()->getMode() != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
+    }
     // Bound all colour planes and coverage together to 64 MiB.
     auto const pixels = std::size_t(width) * height;
     if (pixels > (64u << 20) / ((cmyk ? 4 : 1) * (depth / 8) + mask_depth / 8)) return {};
@@ -3373,22 +3454,25 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
         if (!dict || dict->hasKey("Matte") || dict->hasKey("Mask") || dict->hasKey("ImageMask") ||
             dict->hasKey("IM") || dict->hasKey("SMaskInData") || (stream == mask && dict->hasKey("SMask"))) return {};
         if (cmyk || wide) {
-            // Only plain XObjects with explicit device spaces. Leave predictors,
+            // Only plain XObjects with explicit colour spaces. Leave predictors,
             // JPEG colour transforms and ambiguous aliases to the ordinary path.
             bool const gray = stream == mask || !cmyk;
             if (wide && (dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
                          dict->hasKey("W") || dict->hasKey("H"))) return {};
             if (!dict->lookup("Subtype").isName("Image") ||
-                !dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK") ||
                 dict->hasKey("F") || dict->hasKey("DecodeParms") || dict->hasKey("DP") || dict->hasKey("D") ||
                 dict->hasKey("CS") || dict->hasKey("I") || dict->hasKey("BPC") ||
                 (dict->hasKey("Interpolate") && !dict->lookup("Interpolate").isBool()) ||
                 (dict->hasKey("Filter") &&
                  (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate))) return {};
             auto decode = dict->lookup("Decode");
-            if (dict->hasKey("Decode") && (!decode.isArray() || decode.arrayGetLength() != (gray ? 2 : 8))) {
-                return {};
+            if (dict->hasKey("Decode")) {
+                if (!decode.isArray() || decode.arrayGetLength() != (gray ? 2 : 8)) return {};
+                if (wide_spot && (!decode.arrayGet(0).isNum() || !decode.arrayGet(1).isNum())) return {};
             }
+            if (wide_spot && stream == picture) {
+                if (!straight_spot16_picture(map, dict)) return {};
+            } else if (!dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK")) return {};
         }
     }
     PicturePlanes planes;

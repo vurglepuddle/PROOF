@@ -122,7 +122,8 @@ each value from 65,535 once. Zero means black for DeviceGray and no ink
 for a CMYK channel. Simple matching soft masks are covered below.
 Other encodings, unsupported masks, patterns, indexed colours and
 calibrated greys continue through the existing eight-bit import path.
-Assigning a spot ink to a grey picture still requires eight-bit samples.
+An embedded grey picture with valid retained samples can take a named spot
+at either depth. A 16-bit picture with straight alpha needs a CMYK definition.
 
 When a 16-bit DeviceGray or DeviceCMYK image with ordinary unit-range
 Decode endpoints takes the eight-bit route, its high bytes are decoded
@@ -149,9 +150,16 @@ one of its own single-page files, PROOF can recover nearest-neighbour
 sampling from the PDF. This requires one simple transparency group, one
 explicit `/Interpolate false` per opaque picture and a complete match of
 dimensions, rounded samples and multiplicities. The pictures must all be
-DeviceCMYK or all be plain DeviceGray. A grey image painted with a spot ink
-is ineligible. The limit is 64
-pictures and 16 MiB of samples. The regular visual comparison still runs.
+DeviceCMYK or all be plain DeviceGray. The limit is 64 pictures and
+16 MiB of samples. The regular visual comparison still runs.
+
+There is a separate check for 16-bit pictures in a single named spot ink
+with straight 16-bit coverage. Each picture and its soft mask must specify
+nearest sampling. The spot name, CMYK tint function, tint, dimensions,
+rounded grey and coverage must match together, once per placement. A
+missing hint or a changed plate rules out recovery for the whole page.
+PROOF still compares the artwork against the PDF, including placement.
+See `pdf-spot16-mask-smoke.py --only native --interpolation-controls`.
 
 `pdf-cmyk16-smoke.py --interpolation-controls` checks native reopening at
 both depths and verifies fallback for absent, malformed or conflicting
@@ -193,6 +201,10 @@ pixels. PDF and the PDF page in an Illustrator file keep both bytes.
 The editable native record is eight bits per channel and gets a depth
 warning. `pdf-mask16-smoke.py` checks each plane, native reopen and the
 fallback for unsupported pairs.
+
+For a 16-bit spot with a matched soft mask, only a straight CMYK tint
+from zero is eligible. See [Spot inks](PROOF-spot-inks.md) for the two
+accepted functions and the checks on the five printed plates.
 
 For otherwise matching DeviceGray or DeviceCMYK pictures with different
 image and mask depths, the SVG keeps the mask separate. The 16-bit

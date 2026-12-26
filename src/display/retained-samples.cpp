@@ -100,7 +100,7 @@ char const *Checked::reason() const
 bool Checked::can_take_ink() const
 {
     return state == State::Valid && pixels && pixels->model == RasterPixels::Model::Gray &&
-           (pixels->bits == 8 || (pixels->bits == 16 && pixels->alpha.empty()));
+           (pixels->bits == 8 || pixels->bits == 16);
 }
 
 bool belongs(XML::Node const &image, std::string_view display)
@@ -207,6 +207,10 @@ Assignment assign_ink(SPImage &image, SpotInk::Ink const &ink)
     // Never infer a grey plate from the RGB preview, even if all its pixels look neutral.
     auto const kept = read(*node, decoded(base64), image.pixbuf->width(), image.pixbuf->height());
     if (!kept.can_take_ink()) return Assignment::InvalidSamples;
+    if (kept.pixels->bits == 16 && !kept.pixels->alpha.empty() &&
+        ink.alternate.getSpace()->getComponentType() != Colors::Space::Type::CMYK) {
+        return Assignment::UnsupportedInk;
+    }
     if (SpotInk::conflicts(doc, ink)) return Assignment::Conflict;
     if (kept.ink && kept.ink->name == ink.name && std::abs(kept.ink->tint - ink.tint) < 1e-6) {
         return Assignment::Unchanged;

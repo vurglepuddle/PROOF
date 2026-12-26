@@ -437,14 +437,21 @@ std::optional<CapyPDF_TransparencyGroupId> Document::ink_picture(RetainedSamples
     picture.height = kept.pixels->height;
     picture.bits = kept.pixels->bits;
     picture.interpolate = interpolate;
-    // Complement both bytes of each word. RasterPixels is native-endian, PDF is big-endian.
-    auto amounts = kept.pixels->colour;
-    for (auto &sample : amounts) sample = std::uint8_t(255 - sample);
-    if (picture.bits == 16 && std::endian::native == std::endian::little) {
-        for (std::size_t i = 1; i < amounts.size(); i += 2) std::swap(amounts[i - 1], amounts[i]);
-    }
-    picture.samples = packed_samples(amounts, picture.width, picture.height, picture.bits);
-    if (!kept.pixels->alpha.empty()) picture.alpha = packed_samples(kept.pixels->alpha, picture.width, picture.height);
+    auto pack = [&](std::vector<std::uint8_t> const &samples, bool colour) {
+        if (!colour && picture.bits == 8) return packed_samples(samples, picture.width, picture.height);
+        auto bytes = samples;
+        // Complement only the greys. Coverage remains straight even at zero opacity.
+        if (colour) {
+            for (auto &byte : bytes) byte = std::uint8_t(255 - byte);
+        }
+        // RasterPixels words are native-endian. PDF words are big-endian in both planes.
+        if (picture.bits == 16 && std::endian::native == std::endian::little) {
+            for (std::size_t i = 1; i < bytes.size(); i += 2) std::swap(bytes[i - 1], bytes[i]);
+        }
+        return packed_samples(bytes, picture.width, picture.height, picture.bits);
+    };
+    picture.samples = pack(kept.pixels->colour, true);
+    if (!kept.pixels->alpha.empty()) picture.alpha = pack(kept.pixels->alpha, false);
     if (picture.samples.empty() || (picture.alpha.empty() && !kept.pixels->alpha.empty())) return {};
     auto const group = stand_in(Geom::Rect(0, 0, 1, 1), picture.marker);
     _ink_pictures.push_back(std::move(picture));

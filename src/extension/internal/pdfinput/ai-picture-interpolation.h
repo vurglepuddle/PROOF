@@ -8,7 +8,7 @@ namespace Inkscape::Extension::Internal {
 namespace AiNative { struct Document; }
 
 /// Recover the uniform rendering hint of a PROOF-written picture page before comparing the art.
-bool proof_nearest_process_pictures(PDFDoc &pdf, AiNative::Document const &art);
+bool proof_nearest_pictures(PDFDoc &pdf, AiNative::Document const &art);
 
 } // namespace Inkscape::Extension::Internal
 

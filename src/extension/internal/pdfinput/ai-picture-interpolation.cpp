@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <set>
 #include <string>
 #include <string_view>
@@ -96,8 +97,20 @@ bool placements(PDFDoc &pdf, Object &content, std::string_view prefix, std::set<
     }
 }
 
-// Accept one model throughout. Plain DeviceGray and the matching unpainted
-// XI raster both have black at zero. A spot tint has different semantics.
+// Round big-endian words exactly as in ai-native-writer-picture.cpp. A
+// Separation amount is the complement of XI grey, even under zero opacity.
+void reduce16(std::string &bytes, bool separation = false)
+{
+    auto const *data = reinterpret_cast<unsigned char const *>(bytes.data());
+    for (std::size_t i = 0; i < bytes.size() / 2; ++i) {
+        unsigned const word = data[2 * i] * 256u + data[2 * i + 1];
+        unsigned const v = separation ? 65535u - word : word;
+        bytes[i] = static_cast<char>((v * 255u + 32767u) / 65535u);
+    }
+    bytes.resize(bytes.size() / 2);
+}
+
+// Plain DeviceGray and the matching unpainted XI raster both have black at zero.
 struct ProcessSpace
 {
     int channels;
@@ -122,24 +135,126 @@ bool match(Object &image, ProcessSpace space, Pictures &remaining, std::size_t &
     std::string bytes;
     if (!flate(image, pixels * stride, &bytes)) return false;
     budget -= bytes.size();
-    if (b.getInt() == 16) {
-        // Big-endian PDF words reduced exactly as in ai-native-writer-picture.cpp.
-        auto const *data = reinterpret_cast<unsigned char const *>(bytes.data());
-        for (std::size_t i = 0; i < bytes.size() / 2; ++i) {
-            unsigned const v = data[2 * i] * 256u + data[2 * i + 1];
-            bytes[i] = static_cast<char>((v * 255u + 32767u) / 65535u);
-        }
-        bytes.resize(bytes.size() / 2);
-    }
+    if (b.getInt() == 16) reduce16(bytes);
     auto const it = remaining.find({w.getInt(), h.getInt(), bytes});
     if (it == remaining.end()) return false;
     remaining.erase(it);
     return true;
 }
 
+// Just one named CMYK ink, with a separate tint and straight opacity per
+// placement. Keep the two planes paired throughout, including duplicate XI.
+struct SpotPictures {
+    std::string name;
+    std::string calculator;
+    std::multiset<std::tuple<int, int, double, std::string_view, std::string_view>> remaining;
+};
+
+bool collect_spots(AiNative::Document const &art, SpotPictures &spots)
+{
+    auto const index = art.images.front().paint->ink;
+    if (art.incomplete_artboards || art.board_guessed || index < 0 || std::size_t(index) >= art.inks.size()) return false;
+    auto const &ink = art.inks[index];
+    auto const &name = ink.name;
+    if (ink.kind != AiNative::Ink::Kind::Spot || ink.color.model != AiNative::Color::Model::Cmyk ||
+        name.empty() || name.size() > 127 || name == "None" || name == "All" || name == "[Registration]" ||
+        name == "Black" || name == "Cyan" || name == "Magenta" || name == "Yellow") return false;
+    for (unsigned char c : name) if (c < 0x20 || c == 0x7f) return false;
+    spots.name = name;
+
+    // Compare the literal straight Type 4 code emitted by build-styles.cpp
+    // for this alternate. A different curve may have the very same endpoints.
+    spots.calculator = "{ ";
+    for (int c = 0; c < 4; ++c) {
+        auto const v = ink.color.v[c];
+        if (!(v >= 0 && v <= 1)) return false;
+        auto number = std::format("{:.6f}", v < 5e-7 ? 0.0 : v);
+        number.erase(number.find_last_not_of('0') + 1);
+        if (number.back() == '.') number.pop_back();
+        if (c < 3) spots.calculator += "dup ";
+        spots.calculator += number + (c < 3 ? " mul 0 add exch " : " mul 0 add }");
+    }
+
+    auto budget = MAX_SAMPLES;
+    for (auto const &img : art.images) {
+        if (!img.paint || img.paint->kind != AiNative::Paint::Kind::Solid || img.paint->ink != index ||
+            img.paint->color != ink.color || !(img.paint->tint >= 0 && img.paint->tint <= 1) ||
+            img.space != "DeviceGray" || img.channels != 1 || img.bits != 8 || img.width < 1 || img.height < 1) return false;
+        auto const pixels = std::uint64_t(img.width) * img.height;
+        if (pixels > budget / 2 || img.samples.size() != pixels || img.alpha.size() != pixels) return false;
+        budget -= 2 * pixels;
+        spots.remaining.emplace(img.width, img.height, img.paint->tint, img.samples, img.alpha);
+    }
+    return true;
+}
+
+bool same_plate(Object &space, SpotPictures const &spots)
+{
+    if (!space.isArray() || space.arrayGetLength() != 4 || !space.arrayGet(0).isName("Separation") ||
+        !space.arrayGet(1).isName(spots.name.c_str()) || !space.arrayGet(2).isName("DeviceCMYK")) return false;
+    auto fn = space.arrayGet(3);
+    if (!fn.isStream()) return false;
+    auto *dict = fn.getStream()->getDict();
+    if (!dict || dict->getLength() != 5) return false;
+    auto type = dict->lookup("FunctionType");
+    if (!type.isInt() || type.getInt() != 4) return false;
+    for (auto key : {"Domain", "Range"}) {
+        auto values = dict->lookup(key);
+        int const count = key[0] == 'D' ? 2 : 8;
+        if (!values.isArray() || values.arrayGetLength() != count) return false;
+        for (int i = 0; i < count; ++i) {
+            auto value = values.arrayGet(i);
+            if (!value.isNum() || value.getNum() != i % 2) return false;
+        }
+    }
+    std::string code;
+    return flate(fn, spots.calculator.size(), &code) && code == spots.calculator;
+}
+
+bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
+{
+    if (!image.isStream()) return false;
+    auto *dict = image.getStream()->getDict();
+    if (!dict || dict->getLength() != 10 + int(dict->hasKey("Decode"))) return false;
+    auto mask = dict->lookup("SMask");
+    if (!mask.isStream()) return false;
+    auto *alpha = mask.getStream()->getDict();
+    if (!alpha || alpha->getLength() != 9 || !alpha->lookup("ColorSpace").isName("DeviceGray")) return false;
+    auto w = dict->lookup("Width"), h = dict->lookup("Height");
+    if (!w.isInt() || !h.isInt() || w.getInt() < 1 || h.getInt() < 1) return false;
+    auto const pixels = std::uint64_t(w.getInt()) * h.getInt();
+    if (pixels > budget / 4) return false;
+    for (auto *plane : {dict, alpha}) {
+        auto hint = plane->lookup("Interpolate"), bits = plane->lookup("BitsPerComponent");
+        auto width = plane->lookup("Width"), height = plane->lookup("Height");
+        if (!plane->lookup("Type").isName("XObject") || !plane->lookup("Subtype").isName("Image") ||
+            !hint.isBool() || hint.getBool() || !bits.isInt() || bits.getInt() != 16 ||
+            !width.isInt() || width.getInt() != w.getInt() || !height.isInt() || height.getInt() != h.getInt()) return false;
+    }
+    double tint = 1;
+    if (dict->hasKey("Decode")) {
+        auto decode = dict->lookup("Decode");
+        if (!decode.isArray() || decode.arrayGetLength() != 2) return false;
+        auto low = decode.arrayGet(0), high = decode.arrayGet(1);
+        if (!low.isNum() || low.getNum() != 0 || !high.isNum() || !(high.getNum() >= 0 && high.getNum() < 1)) return false;
+        tint = high.getNum();
+    }
+    auto space = dict->lookup("ColorSpace");
+    if (!same_plate(space, spots)) return false;
+    std::string grey, coverage;
+    if (!flate(image, pixels * 2, &grey) || !flate(mask, pixels * 2, &coverage)) return false;
+    budget -= 4 * pixels;
+    reduce16(grey, true);
+    reduce16(coverage);
+    auto const it = spots.remaining.find({w.getInt(), h.getInt(), tint, grey, coverage});
+    if (it == spots.remaining.end()) return false;
+    spots.remaining.erase(it);
+    return true;
+}
+
 } // namespace
 
-bool proof_nearest_process_pictures(PDFDoc &pdf, AiNative::Document const &art)
+bool proof_nearest_pictures(PDFDoc &pdf, AiNative::Document const &art)
 {
     if (art.images.empty() || art.images.size() > MAX_PICTURES || !art.placed.empty() || !art.patterns.empty() ||
         !art.foreign.empty() || !art.left_out.empty() || art.artboards.size() != 1 || pdf.getNumPages() != 1) return false;
@@ -147,15 +262,21 @@ bool proof_nearest_process_pictures(PDFDoc &pdf, AiNative::Document const &art)
     // Include off-board and duplicate images. Uniform intent and equal multiplicity
     // make the order of native records and the PDF's XObject names immaterial.
     Pictures remaining;
+    SpotPictures spots;
+    bool const painted = art.images.front().paint.has_value();
     std::size_t budget = MAX_SAMPLES;
     int const channels = art.images.front().channels;
     if (channels != 1 && channels != 4) return false;
     ProcessSpace const space{channels, channels == 1 ? "DeviceGray" : "DeviceCMYK"};
-    for (auto const &img : art.images) {
-        if (img.channels != space.channels || img.space != space.name || img.bits != 8 || img.paint || !img.alpha.empty() ||
-            img.samples.size() > budget) return false;
-        budget -= img.samples.size();
-        remaining.emplace(img.width, img.height, img.samples);
+    if (painted) {
+        if (!collect_spots(art, spots)) return false;
+    } else {
+        for (auto const &img : art.images) {
+            if (img.channels != space.channels || img.space != space.name || img.bits != 8 || img.paint || !img.alpha.empty() ||
+                img.samples.size() > budget) return false;
+            budget -= img.samples.size();
+            remaining.emplace(img.width, img.height, img.samples);
+        }
     }
 
     auto *page = pdf.getCatalog()->getPage(1);
@@ -171,14 +292,16 @@ bool proof_nearest_process_pictures(PDFDoc &pdf, AiNative::Document const &art)
     auto resources = group.getStream()->getDict()->lookup("Resources");
     if (!resources.isDict()) return false;
     auto images = resources.getDict()->lookup("XObject");
-    if (!images.isDict() || images.dictGetLength() != static_cast<int>(remaining.size()) ||
-        !placements(pdf, group, "Image", names) || names.size() != remaining.size()) return false;
+    // The spot writer replaces its transparency-group stand-ins in place,
+    // keeping their TG names. The process writer emits Image names directly.
+    if (!images.isDict() || images.dictGetLength() != static_cast<int>(art.images.size()) ||
+        !placements(pdf, group, painted ? "TG" : "Image", names) || names.size() != art.images.size()) return false;
     budget = MAX_SAMPLES;
     for (auto const &name : names) {
         auto image = images.getDict()->lookup(name.c_str());
-        if (!match(image, space, remaining, budget)) return false;
+        if (painted ? !match_spot(image, spots, budget) : !match(image, space, remaining, budget)) return false;
     }
-    return remaining.empty();
+    return remaining.empty() && spots.remaining.empty();
 }
 
 } // namespace Inkscape::Extension::Internal

@@ -575,7 +575,7 @@ private:
     Fonts _text_fonts;
     std::set<StoryKey> _unsupported_hidden_text, _glyphs_missing, _substituted_shown;
     std::string _folder;       ///< The .ai file's folder, for linked pictures.
-    bool _nearest_process_pictures;
+    bool _nearest_matched_pictures;
     std::size_t _hidden = 0;   ///< How many of the objects being built into don't show.
     std::size_t _in_tile = 0;  ///< How many pattern tiles are being built into.
     bool _in_opacity_mask = false; ///< Greys are coverage, not black printing ink.
@@ -593,7 +593,7 @@ Builder::Builder(Document const &ai, SPDocument *doc, TextCheck text, Source con
     , _glyphs_missing(std::move(text.glyphs_missing))
     , _substituted_shown(std::move(text.substituted_shown))
     , _folder(source.folder)
-    , _nearest_process_pictures(source.nearest_process_pictures)
+    , _nearest_matched_pictures(source.nearest_matched_pictures)
 {
     // CMYK pictures are shown through the document's CMYK profile; in an RGB document, through
     // the one DeviceCMYK paint is shown through (DocumentColors::showDeviceCMYK), as Illustrator
@@ -2076,7 +2076,8 @@ XML::Node *Builder::image(Node const &n)
         e->setAttribute("proof:samples-for", encoded->samples_for);
     }
     std::string style;
-    if (_nearest_process_pictures && !img.paint && (img.channels == 1 || img.channels == 4)) {
+    if (_nearest_matched_pictures && ((!img.paint && (img.channels == 1 || img.channels == 4)) ||
+                                     (encoded->ink && img.channels == 1 && !img.alpha.empty()))) {
         style = "image-rendering:optimizeSpeed;";
     }
     common(e, n, style);

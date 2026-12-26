@@ -336,5 +336,6 @@ case "$scope" in
         run_pdf_check png-depth 2
         run_pdf_check device16-fallback 1
         run_pdf_check spot16 5
+        run_pdf_check spot16-mask 15 --interpolation-controls
         ;;
 esac

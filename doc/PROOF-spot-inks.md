@@ -189,7 +189,7 @@ Each picture can use one spot ink. See
 [Assigning an ink to a picture](#assigning-an-ink-to-a-picture) to change it
 or check the current ink and tint.
 
-An opaque 16-bit picture with a single named spot plate keeps every level
+A 16-bit picture with a single named spot plate can keep every level
 in SVG, PDF and the PDF page of an Illustrator save. The PDF input must
 be a separate image stream with the exact sample count, raw or plain
 Flate, up to 64 MiB decoded. A missing `Decode` means `[0 1]`. With
@@ -197,12 +197,23 @@ Flate, up to 64 MiB decoded. A missing `Decode` means `[0 1]`. With
 grey plane records the direction. The PDF uses 16-bit big-endian plate
 amounts. The editable Illustrator picture rounds to eight bits, keeps
 the tint separately and reports the loss once for all affected pictures.
+
+For a picture with a soft mask, both planes must be 16-bit, the same size,
+with no interpolation or matte. Together they must fit in 64 MiB. The
+coverage plane must be plain DeviceGray with identity decoding. The ink
+must use a straight CMYK tint function and start at zero. A Type 2 linear
+function and the straight Type 4 calculator written by PROOF are accepted.
+PROOF keeps the opacity samples and the ink under completely transparent
+pixels. Other masks stay separate and still prevent an editable AI save.
 Other supported 16-bit spot pictures take the reduced path. It applies
 the endpoints to the high byte on a scale of 0 to 255.
 
 `pdf-spot16-smoke.py` checks both directions, zero, very light, half
 and nearly full tints, a reduced range, and the reopened PDF and native
 records. Give it `--gs` to measure the five plates independently.
+`pdf-spot16-mask-smoke.py` checks full and half tints with straight alpha,
+eight unsupported pairs and the same five plates with `--gs`. Add
+`--interpolation-controls` for matching and conflicting sampling evidence.
 
 Checks: `testfiles/cli_tests/spot-pictures-smoke.py`, 14 controls. Beside each picture are
 squares painted with the same amounts of the ink; the two must look the same on the screen and lie
@@ -425,8 +436,8 @@ read back from live type, and checks the opacity and tint independently.
 
 ## Assigning an ink to a picture
 
-Select one embedded picture with its original 8-bit grey samples or
-opaque 16-bit grey samples and click a spot swatch. This works for grey pictures opened from PDF or AI
+Select one embedded picture with its original 8-bit or 16-bit grey
+samples and click a spot swatch. This works for grey pictures opened from PDF or AI
 and for pictures already in a spot ink. Object Attributes shows the ink
 and tint. The darkest sample uses the chosen tint. White stays paper.
 Both pixel transparency and the opacity of the object stay as they were.
@@ -445,5 +456,5 @@ takes precedence. Removing it restores the `xlink:href` fallback.
 Linked files, a preview without matching grey samples, pictures inside a
 mask and mixed selections are left alone. A process plate, registration
 or a conflicting definition of an existing ink cannot be assigned this way.
-The 16-bit assignment path still excludes pictures with pixel transparency.
+A 16-bit grey picture with pixel transparency needs a spot defined in CMYK.
 Shift-click keeps the usual stroke action.
