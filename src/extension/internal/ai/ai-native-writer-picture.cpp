@@ -348,17 +348,24 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     // CMYK numbers as they are: what an Illustrator picture brought for print, else the
     // picture's own when it is a TIFF, CMYK JPEG or Photoshop file.
     std::optional<Samples> samples;
-    bool embedded_gray_profile = false;
+    bool embedded_profile = false;
+    bool reduced_depth = false;
     auto const sized = [&](std::optional<RasterPixels> const &p) {
         return p && int(p->width) == w && int(p->height) == h;
     };
-    auto const kept = RetainedSamples::read(*image->getRepr(), *bytes, w, h);
+    // A clone's image shares its source's XML node but has no object ID
+    // of its own. Report the source once even when written several times.
+    auto const &node = *image->getRepr();
+    auto const id = node.attribute("id");
+    auto const object = id ? id : "(unnamed)";
+    auto const kept = RetainedSamples::read(node, *bytes, w, h);
     if (kept.state == RetainedSamples::State::Valid) {
         samples = from_raster(*kept.pixels);
         if (kept.ink && legacy) return refused("pictures in a spot ink (Illustrator 7)");
+        reduced_depth = samples && !kept.ink && kept.pixels->bits == 16;
     } else if (kept.state != RetainedSamples::State::Absent) {
         if (!report) return refused(kept.reason());
-        report->error(image->getId() ? image->getId() : "(unnamed)", kept.reason());
+        report->error(object, kept.reason());
     }
     if (!samples) {
         auto own = read_tiff(*bytes);
@@ -366,11 +373,14 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         if (!own) own = read_cmyk_jpeg(*bytes);
         if (sized(own)) {
             samples = from_raster(*own);
-            // A placed TIFF or PSD keeps its profile on the PDF page, but
-            // the editable grey XI record has only the unconverted levels.
-            embedded_gray_profile = report && kept.state == RetainedSamples::State::Absent && samples &&
-                                    samples->type == 1 && !own->profile.empty() &&
-                                    raster_profile_channels(own->profile) == 1;
+            if (report && kept.state == RetainedSamples::State::Absent && samples) {
+                // XI has only 8-bit device samples. The PDF page can keep
+                // embedded grey and RGB profiles. CMYK already uses the
+                // document's press with Preserve Numbers on both routes.
+                reduced_depth = own->bits == 16;
+                embedded_profile = own->model != RasterPixels::Model::CMYK && !own->profile.empty() &&
+                                   raster_profile_channels(own->profile) == own->channels();
+            }
         }
     }
     if (!samples) samples = from_pixbuf(*image->pixbuf);
@@ -382,22 +392,29 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
 
     bool const alpha = !samples->alpha.empty();
     if (legacy && alpha) return refused("picture transparency (Illustrator 7)");
-    if (report && embedded_gray_profile) {
-        report->add(image->getId() ? image->getId() : "(unnamed)",
-                    _("Editable Illustrator pictures omit their embedded grey ICC profiles. "
-                      "They may look different when reopened. Keep an SVG copy to preserve the profiles."),
-                    Severity::Warning, true);
-    } else if (report && samples->type == 1) {
-        report_gray_calibration(*report, *image->getRepr(), kept);
-    }
-    if (report && kept.state == RetainedSamples::State::Valid && !kept.ink && kept.pixels->bits == 16 &&
-        (samples->type == 1 || samples->type == 4)) {
+    if (report && embedded_profile) {
         auto const warning = samples->type == 1
-            ? _("Editable Illustrator pictures were reduced from 16-bit to 8-bit grey. "
-                "Keep an SVG copy to preserve all grey levels.")
-            : _("Editable Illustrator pictures were reduced from 16 to 8 bits per CMYK channel. "
-                "Keep an SVG copy to preserve all ink levels.");
-        report->add(image->getId() ? image->getId() : "(unnamed)", warning, Severity::Warning, true);
+            ? _("Editable Illustrator pictures omit their embedded grey ICC profiles. "
+                "They may look different when reopened. Keep an SVG copy to preserve the profiles.")
+            : _("Editable Illustrator pictures omit their embedded RGB ICC profiles. "
+                "They may look different when reopened. Keep an SVG copy to preserve the profiles.");
+        report->add(object, warning, Severity::Warning, true);
+    } else if (report && samples->type == 1) {
+        report_gray_calibration(*report, node, kept);
+    }
+    if (report && reduced_depth) {
+        char const *warning;
+        if (samples->type == 1) {
+            warning = _("Editable Illustrator pictures were reduced from 16-bit to 8-bit grey. "
+                        "Keep an SVG copy to preserve all grey levels.");
+        } else if (samples->type == 4) {
+            warning = _("Editable Illustrator pictures were reduced from 16 to 8 bits per CMYK channel. "
+                        "Keep an SVG copy to preserve all ink levels.");
+        } else {
+            warning = _("Editable Illustrator pictures were reduced from 16 to 8 bits per RGB channel. "
+                        "Keep an SVG copy to preserve all colour levels.");
+        }
+        report->add(object, warning, Severity::Warning, true);
     }
     if (legacy) {
         // Adobe's 1998 specification, section 8: the original twelve operands after the

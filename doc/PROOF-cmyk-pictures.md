@@ -36,6 +36,15 @@ the affected pictures. Linked and untagged pictures are excluded.
 `pdf-calibrated-grey-smoke.py --embedded-illustrator` checks the profile
 bytes, the reopened levels and the grouped warning.
 
+Directly embedded grey, RGB and CMYK TIFF or Photoshop pictures can
+also lose precision. Editable Illustrator image records use eight bits
+per channel. When a 16-bit source is reduced, the writer lists the
+affected pictures once per colour model. Dropping an embedded RGB or
+grey profile gets a separate warning. A clone and its source share
+one entry. Links keep their original file. These warnings concern the
+editable records, independent of the pixels in the printed PDF.
+`ai-picture-loss-smoke.py` checks the sample planes and warning lists.
+
 For a PDF picture in CalGray or a valid one-channel ICCBased space,
 Poppler has already applied the calibration to its display PNG. This
 includes a picture whose indexed palette uses one of these spaces.
