@@ -146,6 +146,18 @@ if [[ $scope == plates ]]; then
     for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/clips")" | tr -d '\r' | tee "$run/clips.log"
+    for name in print print-reprint native native-reprint; do
+        grep -Fxq "PASS $name" "$run/clips.log" || { echo "Missing clipped result for $name" >&2; exit 1; }
+    done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-clip-stack-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
+        --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/stack")" | tr -d '\r' | tee "$run/stack.log"
+    grep -Fxq 'PASS nested PDF clips, Forms, masks and siblings 1350 samples' "$run/stack.log"
     exit 0
 fi
 cd "$build"
