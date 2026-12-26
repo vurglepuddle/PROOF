@@ -4,6 +4,12 @@ Use **File > Export** to prepare one or more files. Each format row has its
 own size. For a fresh drawing, **1x** gives one pixel per pixel in a pixel
 document or one pixel per point in a point document.
 
+After exporting a single local PDF, choose **Open PDF** to see it in
+the system viewer. Several artboards combined into one PDF qualify.
+The button appears only after a successful standalone PDF export.
+For multiple files, use **Open folder**. Changing the export plan
+or starting a new export clears the previous PDF button.
+
 For raster output, the window uses the first applicable size in this order.
 
 1. A row size the user entered or saved.

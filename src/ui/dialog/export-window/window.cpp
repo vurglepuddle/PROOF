@@ -9,6 +9,7 @@
 #include "selection.h"
 #include "util/units.h"
 #include "ui/dialog-run.h"
+#include "ui/dialog/pdf-viewer.h"
 
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
@@ -119,6 +120,7 @@ ExportWindow::ExportWindow(SPDocument &doc, SPDesktop *desktop)
     }, false);
     signal_hide().connect([this] {
         if (_run) _run->cancel();
+        set_pdf_action();
         if (_preferences) remember();
         _closed = true;
     });
@@ -359,7 +361,7 @@ void ExportWindow::build_footer()
     _root.append(_footer);
     _footer.add_css_class("export-footer");
     _feedback.set_valign(Gtk::Align::CENTER);
-    for (auto button : {&_show_details, &_retry, &_open}) button->set_valign(Gtk::Align::CENTER);
+    for (auto button : {&_show_details, &_retry, &_open, &_open_pdf}) button->set_valign(Gtk::Align::CENTER);
     _feedback.set_margin_start(20);
     _feedback.set_hexpand(true);
     truncate(_status);
@@ -370,11 +372,15 @@ void ExportWindow::build_footer()
     _footer.append(_show_details);
     _footer.append(_retry);
     _footer.append(_open);
+    _footer.append(_open_pdf);
     _footer.append(_after);
     _footer.append(_export);
     _show_details.set_visible(false);
     _retry.set_visible(false);
     _open.set_visible(false);
+    set_pdf_action();
+    _open_pdf.set_tooltip_text(_("Open the exported PDF in the system PDF viewer"));
+    accessible(_open_pdf, _("Open PDF in the system viewer"));
     _export.add_css_class("primary");
     _export.set_margin_top(14);
     _export.set_margin_bottom(14);
@@ -382,6 +388,15 @@ void ExportWindow::build_footer()
     _show_details.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::details));
     _retry.signal_clicked().connect([this] { start(true); });
     _open.signal_clicked().connect(sigc::mem_fun(*this, &ExportWindow::open_folder));
+    _open_pdf.signal_clicked().connect([this] {
+        if (_busy || _closed || !_doc || _pdf_path.empty()) return;
+        auto keep = shared_from_this();
+        auto const path = _pdf_path;
+        if (!view_pdf(path) && !_closed && path == _pdf_path) {
+            status(_("Could not open the exported PDF. Use Open folder to find it."));
+            if (!can_view_pdf(path)) set_pdf_action();
+        }
+    });
     _export.signal_clicked().connect([this] {
         if (_busy) cancel();
         else submit();
@@ -481,6 +496,12 @@ void ExportWindow::browse()
             // Cancelling the system picker leaves the field alone.
         }
     });
+}
+
+void ExportWindow::set_pdf_action(std::string path)
+{
+    _pdf_path = std::move(path);
+    _open_pdf.set_visible(!_pdf_path.empty());
 }
 
 void ExportWindow::open_folder()

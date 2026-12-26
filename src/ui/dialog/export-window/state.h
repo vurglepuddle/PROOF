@@ -5,6 +5,7 @@
 #include "../export-file.h"
 #include <map>
 #include <set>
+#include <string_view>
 #include <cairomm/surface.h>
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
@@ -82,6 +83,9 @@ public:
     bool cancelled() const { return _cancelled; }
     void retry();
     bool active() const { return !_cancelled && position < pending.size(); }
+    // Native filename of a single completed, standalone PDF. Use the writer
+    // and effective text mode of the frozen row, before settings are restored.
+    std::string viewable_pdf(std::string_view writer, std::string_view text_mode) const;
 private:
     bool _cancelled = false;
 };

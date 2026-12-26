@@ -48,6 +48,7 @@ private:
     void commit_hints();
     void browse();
     void open_folder();
+    void set_pdf_action(std::string path = {});
     void mode(Mode mode);
     void refresh_art();
     void refresh_pictures();
@@ -62,7 +63,7 @@ private:
     void start(bool retry);
     bool confirm(std::string const &title, std::string const &message, std::string const &accept);
     bool advance();
-    void finish();
+    void finish(std::string pdf = {});
     void cancel();
     bool key(guint keyval, guint code, Gdk::ModifierType mods);
     Surface render(Tile const &tile);
@@ -108,7 +109,7 @@ private:
     std::vector<Recipe> _frozen;
     Extension::MissingLinkAction _links = Extension::MissingLinkAction::RequirePresent;
     uint32_t _back = 0;
-    std::string _message, _details, _destination;
+    std::string _message, _details, _destination, _pdf_path;
 
     Gtk::Box _root{Gtk::Orientation::VERTICAL};
     Gtk::ScrolledWindow _outer;
@@ -154,6 +155,7 @@ private:
     Gtk::Label _status;
     Gtk::ProgressBar _progress;
     Gtk::Button _show_details{_("Details")}, _retry{_("Retry failed")}, _open{_("Open folder")};
+    Gtk::Button _open_pdf{_("Open PDF")};
     Gtk::CheckButton _after{_("Open the folder afterwards")};
     Gtk::Button _export{_("Export")};
     UI::Widget::ColorPicker _picker{_("Background behind the art"), _("Choose a colour"), Colors::Color(0xffffffff), false};

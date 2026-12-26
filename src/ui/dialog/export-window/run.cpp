@@ -56,6 +56,7 @@ std::string ExportWindow::idle_status() const
 void ExportWindow::update_plan()
 {
     if (_updating || !_doc || _busy || _closed) return;
+    set_pdf_action();
     bool only = _mode == Mode::Selection ? _only.get_active() : _selected_only.get_active();
     auto input = _tiles.input(_each.get_active(), only, _selected);
     std::vector<Row> rows;
@@ -81,6 +82,8 @@ void ExportWindow::update_plan()
 void ExportWindow::start(bool retry)
 {
     if (!_doc || _busy || _closed) return;
+    // Clear the previous result even if the user cancels a prompt.
+    set_pdf_action();
     auto keep = shared_from_this();
     if (retry) {
         if (!_run || !_snapshot) return;
@@ -146,6 +149,7 @@ bool ExportWindow::advance()
     auto index = _run->pending[_run->position];
     auto const &output = _run->plan.outputs[index];
     auto const &recipe = _frozen[output.file.format];
+    std::string text_mode;
     status(Glib::ustring::compose(_("Writing %1 of %2 · %3"), _run->position + 1, _run->pending.size(),
                                    Glib::path_get_basename(output.file.filename)).raw());
     auto write = [&](PlannedFile const &file, ExportRun::Progress const &poll) -> Result {
@@ -154,6 +158,9 @@ bool ExportWindow::advance()
         auto original = read_options(*ext);
         auto restore = scope_exit([&] { apply_options(*ext, original); });
         apply_options(*ext, recipe.options);
+        if (recipe.id == "org.inkscape.output.pdf.capypdf") {
+            if (auto mode = ext->get_param_optiongroup("textToPath", nullptr)) text_mode = mode;
+        }
         return write_file(*_snapshot, file, *ext, Colors::Color(_back), _links, true, poll);
     };
     writing = true;
@@ -166,7 +173,7 @@ bool ExportWindow::advance()
     });
     if (_closed || !_doc) return false;
     if (_run->active()) return true;
-    finish();
+    finish(_run->viewable_pdf(recipe.id, text_mode));
     return false;
 }
 
@@ -216,7 +223,7 @@ void ExportWindow::commit_hints()
     _doc->ensureUpToDate();
 }
 
-void ExportWindow::finish()
+void ExportWindow::finish(std::string pdf)
 {
     if (!_doc || _closed) return;
     if (_preferences && !_art_changed) {
@@ -246,6 +253,7 @@ void ExportWindow::finish()
     _show_details.set_visible(!_details.empty());
     _retry.set_visible(!total.failed.empty());
     _open.set_visible(total.written > 0);
+    if (!_art_changed) set_pdf_action(std::move(pdf));
     _after.set_visible(false);
     _files.refresh(_run->plan, &_run->results);
     if (_art_changed) message += _(" · Document changed during export");

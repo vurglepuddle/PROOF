@@ -416,6 +416,81 @@ TEST_F(ExportWindow, CombinedAndSeparatePdf)
     }
 }
 
+TEST_F(ExportWindow, OpenPdfRequiresOneCompletedStandaloneFile)
+{
+    if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
+    auto const writer = "org.inkscape.output.pdf.capypdf";
+    if (!Extension::db.get(writer)) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(writer));
+    ASSERT_TRUE(ext);
+    if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+    auto const options = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, options); ext->set_gui(gui); });
+    ext->set_gui(false);
+    apply_options(*ext, {{"textToPath", "embed"}});
+
+    // Three artboards are still one file. Only inspect eligibility, never
+    // activate the button or launch a system viewer in this test.
+    ExportRun run(plan_files(boards(), {pdf}, 72, folder, "Print copy"));
+    ASSERT_EQ(run.plan.outputs.size(), 1u);
+    ASSERT_EQ(run.plan.outputs[0].pages, 3u);
+    auto const path = Glib::filename_from_utf8(run.plan.outputs[0].file.filename);
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    run.next([&](PlannedFile const &out, ExportRun::Progress const &poll) {
+        return write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false, poll);
+    }, {});
+    auto &result = run.results.front();
+    ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+    EXPECT_EQ(run.viewable_pdf(writer, "embed"), path);
+    result.report.add("item", "warning", Extension::Severity::Warning);
+    EXPECT_EQ(run.viewable_pdf(writer, "paths"), path);
+    EXPECT_TRUE(run.viewable_pdf(writer, "LaTeX").empty());
+    EXPECT_TRUE(run.viewable_pdf(writer, "").empty());
+    EXPECT_TRUE(run.viewable_pdf("org.inkscape.output.ai.native", "embed").empty());
+    EXPECT_TRUE(run.viewable_pdf("other.pdf", "embed").empty());
+
+    // Leave the valid file in place to distinguish the run checks from
+    // a test that merely recognises a PDF on disk.
+    auto const written = result;
+    result.report.error("item", "error");
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    result = written;
+    result.report.written = false;
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    result = written;
+    result.outcome = Outcome::Cancelled;
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    result.outcome = Outcome::Failed;
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    run.retry();
+    result = written;
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+    run.next([&](auto const &, auto const &) { return written; }, {});
+    EXPECT_EQ(run.viewable_pdf(writer, "embed"), path);
+    run.cancel();
+    EXPECT_TRUE(run.viewable_pdf(writer, "embed").empty());
+
+    ExportRun batch(plan_files(boards(), {pdf, svg}, 72, folder, "Print copy"));
+    ASSERT_GT(batch.plan.outputs.size(), 1u);
+    EXPECT_EQ(batch.plan.outputs.front().file.filename, run.plan.outputs[0].file.filename);
+    while (batch.active()) {
+        batch.next([&](auto const &, auto const &) {
+            return batch.position == 0 ? written : Result{Outcome::Failed, "failure", {}};
+        }, {});
+    }
+    EXPECT_TRUE(batch.viewable_pdf(writer, "embed").empty());
+    ExportRun single(run.plan);
+    single.next([&](auto const &, auto const &) { return written; }, {});
+    auto &file = single.plan.outputs.front();
+    file.extension = ".ai";
+    EXPECT_TRUE(single.viewable_pdf(writer, "embed").empty());
+    file.extension = ".pdf";
+    EXPECT_EQ(single.viewable_pdf(writer, "embed"), path);
+    Glib::file_set_contents(path, "replaced");
+    EXPECT_TRUE(single.viewable_pdf(writer, "embed").empty());
+}
+
 TEST_F(ExportWindow, SelectedPdfPageBleed)
 {
     if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();

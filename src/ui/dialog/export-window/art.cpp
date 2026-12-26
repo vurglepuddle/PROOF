@@ -247,6 +247,7 @@ void ExportWindow::close_document()
 void ExportWindow::schedule_refresh()
 {
     if (_closed || _updating || !_doc) return;
+    set_pdf_action();
     set_title(Glib::ustring::compose(_("Export — %1"), _doc->getDocumentName() ? _doc->getDocumentName() : _("Untitled")));
     if (_busy) {
         _art_changed = true;

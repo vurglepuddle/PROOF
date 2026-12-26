@@ -2,6 +2,7 @@
 #include "state.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/output.h"
+#include "ui/dialog/pdf-viewer.h"
 
 #include <2geom/transforms.h>
 #include <glibmm/convert.h>
@@ -249,6 +250,23 @@ bool ExportRun::next(Write const &write, Progress const &progress)
     if (results[i].outcome == Outcome::Cancelled) _cancelled = true;
     ++position;
     return active();
+}
+
+std::string ExportRun::viewable_pdf(std::string_view writer, std::string_view text_mode) const
+{
+    if (active() || cancelled() || plan.state != State::Ready || plan.outputs.size() != 1 || results.size() != 1 ||
+        writer != "org.inkscape.output.pdf.capypdf" || (text_mode != "embed" && text_mode != "paths")) return {};
+    auto const &output = plan.outputs.front();
+    auto const &result = results.front();
+    if (output.extension != ".pdf" || output.pixels || result.outcome != Outcome::Written ||
+        !result.report.written || result.report.has_errors()) return {};
+    try {
+        auto path = Glib::filename_from_utf8(output.file.filename);
+        if (can_view_pdf(path)) return path;
+    } catch (Glib::Error const &) {
+        // An unrepresentable filename cannot be passed to the system viewer.
+    }
+    return {};
 }
 
 void ExportRun::retry()
