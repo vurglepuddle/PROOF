@@ -13,12 +13,15 @@
 #include <string_view>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
+#include <gtk/gtk.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/cellrenderertext.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/dialog.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/frame.h>
 #include <gtkmm/grid.h>
@@ -320,6 +323,115 @@ Gtk::Box &group(Gtk::Box &page, Glib::ustring const &title)
     return *box;
 }
 
+/// Asks for the name of a preset. It says what is wrong with a name, and when a preset would be replaced.
+class PresetNameDialog : public Gtk::Dialog
+{
+public:
+    /// @arg accept - The button of the parent that stores the preset in the end.
+    PresetNameDialog(Gtk::Window &parent, PdfPresets const &presets, Glib::ustring const &name,
+                     Glib::ustring const &accept)
+        : Gtk::Dialog(_("Save PDF Preset"), parent, true)
+        , _presets(presets)
+    {
+        set_name("PdfPresetNameDialog");
+        set_resizable(false);
+        auto content = get_content_area();
+        content->set_margin(10);
+        content->set_spacing(8);
+        auto title = label(_("Preset _name:"));
+        title->set_use_underline();
+        title->set_mnemonic_widget(_name);
+        content->append(*title);
+        _name.set_name("PdfPresetName");
+        content->append(_name);
+        _message.set_name("PdfPresetMessage");
+        auto note = label(Glib::ustring::compose(_("The preset is kept when you choose %1."), accept));
+        for (auto text : {&_message, note}) {
+            text->set_xalign(0);
+            text->set_wrap();
+            text->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+            text->set_width_chars(46);
+            text->set_max_width_chars(46);
+            content->append(*text);
+        }
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_name.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _message.gobj(), nullptr, -1);
+
+        auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+        buttons->set_halign(Gtk::Align::END);
+        auto cancel = Gtk::make_managed<Gtk::Button>(_("Cancel"));
+        _accept.set_name("PdfPresetAccept");
+        cancel->set_name("PdfPresetCancel");
+        for (auto button : {&_accept, cancel}) {
+            button->set_size_request(90, -1);
+            button->add_css_class("dialog-cmd-button");
+            buttons->append(*button);
+        }
+        content->append(*buttons);
+
+        _name.signal_changed().connect(sigc::mem_fun(*this, &PresetNameDialog::update));
+        _name.signal_activate().connect([this] {
+            // Enter saves a new name. It only goes to the button if that would replace a preset.
+            if (_check == PdfPresets::NameCheck::Free) {
+                response(Gtk::ResponseType::OK);
+            } else if (replaces()) {
+                _accept.grab_focus();
+            }
+        });
+        _accept.signal_clicked().connect([this] { response(Gtk::ResponseType::OK); });
+        cancel->signal_clicked().connect([this] { response(Gtk::ResponseType::CANCEL); });
+        _name.set_text(name);
+        update();
+        _name.grab_focus();
+        _name.select_region(0, -1);
+    }
+
+    Glib::ustring name() const { return _name.get_text(); }
+    /// Whether the user was told that the name exists, and the button said Replace.
+    bool replaces() const { return _check == PdfPresets::NameCheck::Exists; }
+
+private:
+    void update()
+    {
+        using enum PdfPresets::NameCheck;
+        _check = _presets.check(name());
+        _accept.set_sensitive(_check == Free || _check == Exists);
+        _accept.set_label(_check == Exists ? _("_Replace") : _("_Save"));
+        Glib::ustring text;
+        switch (_check) {
+            case Free:
+                break;
+            case Exists:
+                text = Glib::ustring::compose(
+                    _("“%1” already exists. Choose Replace to put the current settings in it, or type another name."),
+                    _presets.list()[*_presets.find(name())].name);
+                break;
+            case Empty:
+                text = _("Type a name for these settings.");
+                break;
+            case TooLong:
+                text = Glib::ustring::compose(_("This name is too long. Use up to %1 characters."), PdfPresets::MAX_NAME);
+                break;
+            case Invalid:
+                text = _("A name can't have line breaks or control characters.");
+                break;
+            case Reserved:
+                text = _("[PROOF Default] and names that end in “(Modified)” are used by PROOF. Type another name.");
+                break;
+            case Unreadable:
+                text = _("A saved preset has this name but can't be read here. Type another name, so it isn't lost.");
+                break;
+        }
+        _message.set_text(text);
+    }
+
+    PdfPresets const &_presets;
+    PdfPresets::NameCheck _check = PdfPresets::NameCheck::Empty;
+    Gtk::Entry _name;
+    Gtk::Label _message;
+    Gtk::Button _accept{_("_Save"), true};
+};
+
 class ExportPdfDialog : public Gtk::Dialog
 {
 public:
@@ -327,10 +439,13 @@ public:
         : Gtk::Dialog(_("Export PDF"), true)
         , _settings(PdfExportSettings::load(output))
         , _defaults(PdfExportSettings::defaults(output))
+        , _presets(PdfPresets::load(output))
+        , _accept(settings ? _("OK") : _("Save PDF"))
     {
         set_name("ExportPdfDialog");
         _css = Gtk::CssProvider::create();
-        _css->load_from_data("#ExportPdfDialog, #ExportPdfDialog * { border-radius: 0; }");
+        _css->load_from_data("#ExportPdfDialog, #ExportPdfDialog *, #PdfPresetNameDialog, #PdfPresetNameDialog * "
+                             "{ border-radius: 0; }");
         Gtk::StyleContext::add_provider_for_display(get_display(), _css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         set_default_size(665, 563);
         if (auto desktop = SP_ACTIVE_DESKTOP) desktop->setWindowTransient(*this);
@@ -344,8 +459,13 @@ public:
         content->append(*top);
         _preset.set_name("PdfPreset");
         _preset.append("default", _("[PROOF Default]"));
-        _preset.set_active_id("default");
+        for (auto const &preset : _presets.list()) _preset.append(preset.name);
+        _preset.set_active(0);
         _preset.set_hexpand();
+        // A long name loses its middle, because the end may say that it's modified.
+        if (auto cell = dynamic_cast<Gtk::CellRendererText *>(_preset.get_first_cell())) {
+            cell->property_ellipsize() = Pango::EllipsizeMode::MIDDLE;
+        }
         // Without this the wheel could choose the preset, and drop every change, in passing.
         auto wheel = Gtk::EventControllerScroll::create();
         wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
@@ -355,13 +475,21 @@ public:
         auto preset_label = label(_("PDF _Preset:"));
         preset_label->set_use_underline();
         preset_label->set_mnemonic_widget(_preset);
+        auto save_as = Gtk::make_managed<Gtk::Button>(_("_Save Preset…"), true);
+        save_as->set_name("PdfSavePreset");
+        save_as->set_tooltip_text(Glib::ustring::compose(
+            _("Save the current settings as a preset. It is kept when you choose %1."), _accept));
+        save_as->signal_clicked().connect(sigc::mem_fun(*this, &ExportPdfDialog::save_preset));
+        auto preset_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        preset_row->append(_preset);
+        preset_row->append(*save_as);
         auto standard = Gtk::make_managed<Gtk::ComboBoxText>();
         standard->append(_("None"));
         standard->set_active(0);
         standard->set_sensitive(false);
         standard->set_hexpand();
         top->attach(*preset_label, 0, 0);
-        top->attach(_preset, 1, 0, 3, 1);
+        top->attach(*preset_row, 1, 0, 3, 1);
         top->attach(*label(_("Standard:")), 0, 1);
         top->attach(*standard, 1, 1);
         top->attach(*label(_("Compatibility:")), 2, 1);
@@ -531,6 +659,14 @@ public:
         });
         _sections.select_row(*_sections.get_row_at_index(0));
         set_controls(_settings);
+        // The writer keeps settings, not the name they came from. Show the first preset that has them.
+        if (_settings.is_modified(_defaults)) {
+            auto const &list = _presets.list();
+            auto const found = std::find_if(list.begin(), list.end(), [this](auto const &preset) {
+                return !_settings.is_modified(preset.settings);
+            });
+            if (found != list.end()) _base = 1 + int(found - list.begin());
+        }
         _preset.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::choose_preset));
         _compatibility.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _text.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -549,7 +685,7 @@ public:
         auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
         buttons->set_halign(Gtk::Align::END);
         buttons->set_margin_top(0);
-        auto save = Gtk::make_managed<Gtk::Button>(settings ? _("OK") : _("Save PDF"));
+        auto save = Gtk::make_managed<Gtk::Button>(_accept);
         auto cancel = Gtk::make_managed<Gtk::Button>(_("Cancel"));
         save->set_name("PdfSave");
         cancel->set_name("PdfCancel");
@@ -559,10 +695,7 @@ public:
             buttons->append(*button);
         }
         save->signal_clicked().connect([this] {
-            _resolution.update();
-            _mark_offset.update();
-            _mark_weight.update();
-            update();
+            read_typed();
             response(Gtk::ResponseType::OK);
         });
         cancel->signal_clicked().connect([this] { response(Gtk::ResponseType::CANCEL); });
@@ -575,7 +708,12 @@ public:
         Gtk::StyleContext::remove_provider_for_display(get_display(), _css);
     }
 
-    PdfExportSettings const &settings() const { return _settings; }
+    /// Store the settings and the presets saved in the window, once it has been accepted.
+    void store(Extension::Output &output)
+    {
+        _settings.apply(output);
+        _presets.commit();
+    }
 
 private:
     /// Put every option in its control, also in those that are hidden just now.
@@ -596,30 +734,81 @@ private:
         _resolution.set_value(dpi);
     }
 
-    /// Go back to the preset when it is chosen from the list. Like any edit, only OK stores it.
+    /// Take up numbers that were typed without Enter.
+    void read_typed()
+    {
+        _resolution.update();
+        _mark_offset.update();
+        _mark_weight.update();
+        update();
+    }
+
+    // The list has the factory preset, the user's presets and then a row for a preset with changes, which
+    // is only there when needed.
+    int modified_row() const { return 1 + int(_presets.list().size()); }
+    bool has_modified_row() const { return int(_preset.get_model()->children().size()) > modified_row(); }
+
+    PdfExportSettings const &base_settings() const
+    {
+        return _base ? _presets.list()[_base - 1].settings : _defaults;
+    }
+
+    Glib::ustring base_name() const
+    {
+        return _base ? _presets.list()[_base - 1].name : Glib::ustring(_("[PROOF Default]"));
+    }
+
+    /// Take over a preset when it is chosen from the list. Like any edit, only OK stores it.
     void choose_preset()
     {
-        if (!_modified || _preset.get_active_id() != "default") return;
+        int const row = _preset.get_active_row_number();
+        if (_restoring || row < 0 || row >= modified_row()) return;
+        if (row == _base && !_settings.is_modified(base_settings())) return;
+        _base = row;
         _restoring = true;
-        set_controls(_defaults);
+        set_controls(base_settings());
         _restoring = false;
         update();
     }
 
-    /// Say whether the settings are still the preset's. The list is left alone until that changes.
+    /// Ask for a name and keep the settings under it. OK stores the preset, and Cancel forgets it.
+    void save_preset()
+    {
+        read_typed();
+        PresetNameDialog dialog(*this, _presets, _base ? base_name() : Glib::ustring(), _accept);
+        if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return;
+        auto const count = _presets.list().size();
+        auto const index = _presets.stage(dialog.name(), _settings, dialog.replaces());
+        if (!index) return;
+        _base = 1 + int(*index);
+        // Rows move here, which isn't a choice. A replaced preset takes the new spelling of its name.
+        _restoring = true;
+        if (*index < count) _preset.remove_text(_base);
+        _preset.insert(_base, _presets.list()[*index].name);
+        _restoring = false;
+        show_preset();
+    }
+
+    /// Show the preset the settings come from and whether they are still the same. The list is left alone
+    /// until that changes.
     void show_preset()
     {
-        bool const modified = _settings.is_modified(_defaults);
-        if (modified == _modified) return;
-        _modified = modified;
-        if (modified && _preset.get_model()->children().size() < 2) {
-            _preset.append("modified", _("[PROOF Default] (Modified)"));
+        bool const modified = _settings.is_modified(base_settings());
+        auto const text = modified ? PdfPresets::modified_label(base_name()) : base_name();
+        if (modified) {
+            if (has_modified_row() && _modified_text != text) _preset.remove_text(modified_row());
+            if (!has_modified_row()) _preset.append(text);
+            _modified_text = text;
         }
-        _preset.set_active_id(modified ? "modified" : "default");
-        if (modified) return;
-        // Choosing the preset leads here too. Let the list finish with that before it loses a row.
+        int const row = modified ? modified_row() : _base;
+        if (_preset.get_active_row_number() != row) _preset.set_active(row);
+        _preset.set_tooltip_text(text);
+        if (modified || !has_modified_row()) return;
+        // Choosing a preset leads here too. Let the list finish with that before it loses a row.
         _remove_modified = Glib::signal_idle().connect([this] {
-            if (!_modified) _preset.remove_text(1);
+            if (has_modified_row() && _preset.get_active_row_number() != modified_row()) {
+                _preset.remove_text(modified_row());
+            }
             return false;
         });
     }
@@ -696,7 +885,10 @@ private:
 
     PdfExportSettings _settings;
     PdfExportSettings const _defaults;
-    bool _modified = false;
+    PdfPresets _presets;
+    Glib::ustring const _accept; ///< What the button says that stores everything.
+    int _base = 0; ///< The row of the preset that the settings come from.
+    Glib::ustring _modified_text;
     bool _restoring = false;
     Glib::RefPtr<Gtk::CssProvider> _css;
     Gtk::ComboBoxText _preset;
@@ -732,7 +924,7 @@ bool export_pdf_dialog(Extension::Output &output, bool settings)
 {
     ExportPdfDialog dialog(output, settings);
     if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return false;
-    dialog.settings().apply(output);
+    dialog.store(output);
     return true;
 }
 

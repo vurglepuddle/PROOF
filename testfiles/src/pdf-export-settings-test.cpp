@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <functional>
 #include <limits>
 #include <locale>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
+#include <gtkmm/cellrenderertext.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/dialog.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -88,6 +92,68 @@ struct CommaNumbers : std::numpunct<char>
     char do_thousands_sep() const override { return '.'; }
     std::string do_grouping() const override { return "\3"; }
 };
+
+/// The open window with a name, if there is one.
+Gtk::Dialog *open_window(char const *name)
+{
+    for (auto window : Gtk::Window::list_toplevels()) {
+        if (window && window->get_visible() && window->get_name() == name) return dynamic_cast<Gtk::Dialog *>(window);
+    }
+    return nullptr;
+}
+
+/// A control by its name, also one that is hidden just now.
+template <typename T>
+T *control(Gtk::Dialog &dialog, char const *name)
+{
+    return dynamic_cast<T *>(UI::find_widget_by_name(dialog, name, false));
+}
+
+bool click(Gtk::Dialog &dialog, char const *name)
+{
+    auto button = control<Gtk::Button>(dialog, name);
+    bool const ready = button && button->is_sensitive();
+    EXPECT_TRUE(ready) << name;
+    if (ready) g_signal_emit_by_name(button->gobj(), "clicked");
+    return ready;
+}
+
+using Work = std::function<void(Gtk::Dialog &)>;
+
+/// Open the PDF options, work in them and close them with a button. Tells whether they were accepted.
+bool run_options(Extension::Output &out, char const *finish, Work const &work)
+{
+    bool done = false;
+    auto callback = Glib::signal_timeout().connect([&] {
+        auto dialog = open_window("ExportPdfDialog");
+        if (!dialog) return true;
+        work(*dialog);
+        done = click(*dialog, finish);
+        if (!done) dialog->response(Gtk::ResponseType::CANCEL);
+        return false;
+    }, 250);
+    bool const accepted = UI::Dialog::export_pdf_dialog(out, true);
+    callback.disconnect();
+    EXPECT_TRUE(done);
+    return accepted;
+}
+
+/// Press Save Preset and work in the window that asks for the name. It's cancelled if it is left open.
+void ask_name(Gtk::Dialog &options, Work const &work)
+{
+    bool asked = false;
+    auto callback = Glib::signal_timeout().connect([&] {
+        auto dialog = open_window("PdfPresetNameDialog");
+        if (!dialog) return true;
+        asked = true;
+        work(*dialog);
+        if (dialog->get_visible()) dialog->response(Gtk::ResponseType::CANCEL);
+        return false;
+    }, 100);
+    click(options, "PdfSavePreset");
+    callback.disconnect();
+    EXPECT_TRUE(asked);
+}
 
 class PdfPrefsImplementation : public Extension::Implementation::Implementation
 {
@@ -315,6 +381,10 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
     Gtk::init_gtkmm_internals();
     auto out = output();
     ASSERT_TRUE(out);
+    // The list has only the factory preset, whatever has been saved here before.
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
     auto const custom = changed_settings();
     auto const factory = PdfExportSettings::defaults(*out);
     custom.apply(*out);
@@ -408,6 +478,276 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
         callback.disconnect();
         EXPECT_TRUE(seen);
         expect_settings(PdfExportSettings::load(*out), round == 1 ? custom : factory);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetSaveKeepsANewNameOnlyOnOk)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto const factory = PdfExportSettings::defaults(*out);
+    factory.apply(*out);
+    auto expected = factory;
+    expected.trim_marks = true;
+    expected.trim_mark_offset = 12.5;
+    expected.trim_mark_weight = 0.4;
+    expected.hyperlinks = false;
+    Glib::ustring const name = "Größe A4 / 印刷用 & <b>100%</b>";
+    for (bool accept : {false, true}) {
+        SCOPED_TRACE(accept);
+        auto const before = stored_values();
+        bool const accepted = run_options(*out, accept ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto save = control<Gtk::Button>(dialog, "PdfSavePreset");
+            auto links = control<Gtk::CheckButton>(dialog, "PdfPreserveHyperlinks");
+            auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+            auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+            auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
+            ASSERT_TRUE(preset && save && links && marks && offset && weight);
+            EXPECT_EQ(preset->get_active_text(), _("[PROOF Default]"));
+            EXPECT_TRUE(save->get_mapped() && save->get_use_underline());
+            EXPECT_TRUE(save->get_label().find("_") != Glib::ustring::npos);
+            EXPECT_FALSE(save->get_tooltip_text().empty());
+            links->set_active(false);
+            marks->set_active(true);
+            // Typed but not confirmed with Enter.
+            offset->set_text("12.5");
+            weight->set_text("0.4");
+            ask_name(dialog, [&](Gtk::Dialog &ask) {
+                auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+                auto button = control<Gtk::Button>(ask, "PdfPresetAccept");
+                ASSERT_TRUE(entry && button);
+                // The factory preset can't be replaced, so its name isn't suggested.
+                EXPECT_TRUE(entry->get_text().empty());
+                EXPECT_FALSE(button->is_sensitive());
+                entry->set_text("  " + name + " ");
+                EXPECT_EQ(button->get_label(), _("_Save"));
+                click(ask, "PdfPresetAccept");
+            });
+            EXPECT_EQ(preset->get_active_text(), name);
+            EXPECT_DOUBLE_EQ(offset->get_value(), 12.5);
+            links->set_active(true);
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(name));
+            links->set_active(false);
+            EXPECT_EQ(preset->get_active_text(), name);
+            EXPECT_EQ(stored_values(), before);
+        });
+        EXPECT_EQ(accepted, accept);
+        auto const saved = PdfPresets::load(*out);
+        expect_settings(PdfExportSettings::load(*out), accept ? expected : factory);
+        if (!accept) {
+            EXPECT_EQ(stored_values(), before);
+            continue;
+        }
+        ASSERT_EQ(saved.list().size(), 1u);
+        EXPECT_EQ(saved.list()[0].name, name);
+        expect_settings(saved.list()[0].settings, expected);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetSaveReplacesOnlyOnPurpose)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto const original = changed_settings();
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", original));
+    ASSERT_TRUE(presets.stage("Press B", {}));
+    presets.commit();
+    original.apply(*out);
+    auto const before = stored_values();
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto links = control<Gtk::CheckButton>(dialog, "PdfPreserveHyperlinks");
+        ASSERT_TRUE(preset && links);
+        // The window recognizes the settings it opens with.
+        EXPECT_EQ(preset->get_active_text(), "Press A");
+        links->set_active(true);
+        EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Press A"));
+        ask_name(dialog, [&](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            auto button = control<Gtk::Button>(ask, "PdfPresetAccept");
+            auto message = control<Gtk::Label>(ask, "PdfPresetMessage");
+            ASSERT_TRUE(entry && button && message);
+            EXPECT_EQ(entry->get_text(), "Press A");
+            EXPECT_EQ(button->get_label(), _("_Replace"));
+            EXPECT_TRUE(message->get_text().find("Press A") != Glib::ustring::npos);
+            // Enter in the name isn't enough to replace a preset.
+            g_signal_emit_by_name(entry->gobj(), "activate");
+            EXPECT_TRUE(ask.get_visible());
+            EXPECT_TRUE(ask.get_focus() == button);
+            click(ask, "PdfPresetCancel");
+        });
+        EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Press A"));
+        ask_name(dialog, [&](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            auto button = control<Gtk::Button>(ask, "PdfPresetAccept");
+            ASSERT_TRUE(entry && button);
+            entry->set_text("press b");
+            EXPECT_EQ(button->get_label(), _("_Replace"));
+            click(ask, "PdfPresetAccept");
+        });
+        EXPECT_EQ(preset->get_active_text(), "press b");
+        // The first preset still has what it had, and the second has the changes.
+        preset->set_active(1);
+        EXPECT_EQ(preset->get_active_text(), "Press A");
+        EXPECT_FALSE(links->get_active());
+        preset->set_active(2);
+        EXPECT_EQ(preset->get_active_text(), "press b");
+        EXPECT_TRUE(links->get_active());
+        EXPECT_EQ(stored_values(), before);
+    });
+    EXPECT_TRUE(accepted);
+    auto replaced = original;
+    replaced.hyperlinks = true;
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    EXPECT_EQ(presets.list()[0].name, "Press A");
+    EXPECT_EQ(presets.list()[1].name, "press b");
+    expect_settings(presets.list()[0].settings, original);
+    expect_settings(presets.list()[1].settings, replaced);
+    expect_settings(PdfExportSettings::load(*out), replaced);
+}
+
+TEST_F(PdfExportSettingsTest, PresetSaveExplainsNamesAndFitsALongOne)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    PdfExportSettings::defaults(*out).apply(*out);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Broken", {}));
+    presets.commit();
+    prefs->setString(presets.list()[0].path + "/resolution", "many");
+    auto const before = stored_values();
+    std::vector<Glib::ustring> const refused = {"", "A\nB", std::string(PdfPresets::MAX_NAME + 1, 'x'),
+                                                "[proof default]", "broken"};
+    // As wide as a name can get.
+    Glib::ustring const name(PdfPresets::MAX_NAME, gunichar(0x5370));
+    bool const accepted = run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto links = control<Gtk::CheckButton>(dialog, "PdfPreserveHyperlinks");
+        ASSERT_TRUE(preset && links);
+        int const width = dialog.get_width(), height = dialog.get_height();
+        ask_name(dialog, [&](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            auto button = control<Gtk::Button>(ask, "PdfPresetAccept");
+            auto message = control<Gtk::Label>(ask, "PdfPresetMessage");
+            ASSERT_TRUE(entry && button && message);
+            std::set<std::string> messages;
+            for (auto const &text : refused) {
+                SCOPED_TRACE(text.raw());
+                entry->set_text(text);
+                EXPECT_FALSE(button->is_sensitive());
+                EXPECT_FALSE(message->get_text().empty());
+                messages.insert(message->get_text().raw());
+                g_signal_emit_by_name(entry->gobj(), "activate");
+                ASSERT_TRUE(ask.get_visible());
+            }
+            // Each has a reason of its own.
+            EXPECT_EQ(messages.size(), refused.size());
+            entry->set_text(name);
+            EXPECT_TRUE(button->is_sensitive());
+            EXPECT_TRUE(message->get_text().empty());
+            // Enter is enough for a new name.
+            g_signal_emit_by_name(entry->gobj(), "activate");
+            EXPECT_FALSE(ask.get_visible());
+        });
+        auto cell = dynamic_cast<Gtk::CellRendererText *>(preset->get_first_cell());
+        ASSERT_TRUE(cell);
+        // Without its end a long name wouldn't say that it's modified.
+        EXPECT_TRUE(cell->property_ellipsize().get_value() == Pango::EllipsizeMode::MIDDLE);
+        for (bool modified : {false, true}) {
+            links->set_active(!modified);
+            auto const text = modified ? PdfPresets::modified_label(name) : name;
+            EXPECT_EQ(preset->get_active_text(), text);
+            EXPECT_EQ(preset->get_tooltip_text(), text);
+            int minimum, natural;
+            gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural,
+                               nullptr, nullptr);
+            EXPECT_LE(minimum, width);
+            gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_VERTICAL, width, &minimum, &natural,
+                               nullptr, nullptr);
+            EXPECT_LE(minimum, height);
+        }
+    });
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(stored_values(), before);
+}
+
+TEST_F(PdfExportSettingsTest, PresetListAppliesSavedPresetsToTheWriter)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output(), old = output(false);
+    ASSERT_TRUE(out && old);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    // The sizes are part of the preset although no marks are on.
+    auto hidden = changed_settings();
+    hidden.version = "PDF-1.7";
+    hidden.trim_marks = hidden.registration_marks = false;
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", hidden));
+    ASSERT_TRUE(presets.stage("Press B", changed_settings()));
+    presets.commit();
+    auto const saved = stored_values(PRESETS);
+    for (auto writer : {out, old}) {
+        SCOPED_TRACE(writer == old ? "without PDF 1.7" : "with PDF 1.7");
+        auto const factory = PdfExportSettings::defaults(*writer);
+        factory.apply(*writer);
+        auto expected = hidden;
+        expected.version = factory.version;
+        bool accepted = run_options(*writer, "PdfSave", [&](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto version = control<Gtk::ComboBoxText>(dialog, "PdfCompatibility");
+            auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+            auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
+            auto dpi = control<Gtk::SpinButton>(dialog, "PdfResolution");
+            ASSERT_TRUE(preset && version && offset && weight && dpi);
+            EXPECT_EQ(preset->get_active_text(), _("[PROOF Default]"));
+            preset->set_active(2);
+            EXPECT_EQ(preset->get_active_text(), "Press B");
+            EXPECT_TRUE(offset->is_visible());
+            // Typed but not confirmed. It has to go when another preset is chosen.
+            offset->set_text("99");
+            preset->set_active(1);
+            EXPECT_EQ(preset->get_active_text(), "Press A");
+            EXPECT_EQ(version->get_active_id().raw(), expected.version);
+            EXPECT_FALSE(offset->is_visible());
+            EXPECT_DOUBLE_EQ(offset->get_value(), 12.5);
+            EXPECT_DOUBLE_EQ(weight->get_value(), 0.4);
+            EXPECT_EQ(dpi->get_value_as_int(), 450);
+        });
+        EXPECT_TRUE(accepted);
+        expect_settings(PdfExportSettings::load(*writer), expected);
+        accepted = run_options(*writer, "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            ASSERT_TRUE(preset);
+            EXPECT_EQ(preset->get_active_text(), "Press A");
+        });
+        EXPECT_FALSE(accepted);
+        // Using a preset doesn't store it again, so its version stays too.
+        EXPECT_EQ(stored_values(PRESETS), saved);
     }
 }
 

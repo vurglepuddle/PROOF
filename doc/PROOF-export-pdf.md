@@ -14,13 +14,21 @@ its batch rows) the PDF format's gear holds one button, **PDF Options…**, whic
 window with **OK**; the panel's export then uses the stored values without a window each time.
 The command line never opens it.
 
-- **PDF Preset** shows `[PROOF Default]` or `[PROOF Default] (Modified)`.
-  Choosing the default restores every field, including hidden sizes,
-  hyperlinks, bleed and raster effects at 300 ppi. Edits that leave the
-  same output, such as an offset with both marks off, keep the original
-  label. Cancel still discards a restore. Compatibility defaults to
-  Acrobat 8 (PDF 1.7) on builds that support it and PDF 2.0 otherwise.
-  Standard is currently fixed at None.
+- **PDF Preset** offers `[PROOF Default]` and saved settings by name.
+  Use **Save Preset** to keep the current options. Type up to 60 characters.
+  A name that differs only in case or spacing needs an explicit **Replace**.
+  New and replaced presets are available immediately in the list. They reach
+  preferences when you accept the main dialog with **Save PDF** or **OK**.
+  **Cancel** discards all changes made since the dialog opened.
+- Choosing a preset restores every field, including hidden mark sizes.
+  The default includes hyperlinks, page bleed and raster effects at 300 ppi.
+  Changing an effective option adds `(Modified)` to the label. An offset
+  with both marks off has no effect. When opened again the dialog shows
+  the first matching preset, starting with the default. Hover over a
+  shortened name to read it in full.
+- Compatibility defaults to Acrobat 8 (PDF 1.7) on builds that support
+  it and PDF 2.0 otherwise. Standard is currently fixed at None. These
+  are PROOF preferences. Importing Adobe `.joboptions` is separate work.
 - The sections are General, Compression, Marks and Bleeds, Output, Advanced,
   Security and Summary. General describes compatibility and includes a choice
   for hyperlinks. Compression, output options, colour bars and page
