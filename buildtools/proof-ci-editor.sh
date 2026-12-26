@@ -135,7 +135,7 @@ if [[ $scope == plates ]]; then
     export XDG_CONFIG_HOME="$(cygpath -am "$run/config")"
     export XDG_DATA_HOME="$(cygpath -am "$run/data")"
     export XDG_CACHE_HOME="$(cygpath -am "$run/cache")"
-    cases=(rgb-document-mixed{,-reverse,-fading,-outline} rgb-document-boundaries
+    cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated})
     selection=$(IFS='|'; echo "${cases[*]}")
@@ -240,6 +240,11 @@ case "$scope" in
             PdfExportSettingsTest.SavedPresetsFromBeforeTheLayersOptionKeepLayers \
             PdfExportSettingsTest.LayersArePreservedByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.FreshWriterPreservesLayersAndKeepsASavedChoice \
+            PdfExportSettingsTest.ThumbnailsAreOffByDefaultAndStagedUntilAccepted \
+            PdfExportSettingsTest.ThumbnailsAreIgnoredByAWriterWithoutThem \
+            PdfExportSettingsTest.ThumbnailsAreOffInPresetsFromBeforeTheOption \
+            PdfExportSettingsTest.ThumbnailsStayWithTheirExportRow \
+            PdfExportSettingsTest.ThumbnailsAreOffInAFreshWriterAndKeepASavedChoice \
             PdfExportSettingsTest.ExportRowsKeepTheirLayersChoice \
             PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
             PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
@@ -249,6 +254,9 @@ case "$scope" in
             ExportWindow.CloneSelectionChain \
             ExportWindow.CloneSelectionSharedTransformedSource \
             ExportWindow.CloneSelectionChildAndWholeGroupUse \
+            ExportWindow.CloneSelectionNestedPartialGroups \
+            ExportWindow.CloneSelectionStylesheet \
+            ExportWindow.CloneSelectionClippedUse \
             ExportWindow.CloneSelectionPdf \
             ExportWindow.SelectedPdfPageBleed \
             ExportWindow.TrimMarksOnlyOnArtboards
@@ -277,6 +285,7 @@ case "$scope" in
             PreflightReportTest.PageIntersectionsAndClips \
             PreflightReportTest.InnerViewportHidesOverhangs \
             PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
+            PreflightReportTest.AsymmetricBleedChecksOnlyUncoveredEdges \
             PreflightReportTest.FinalSizeChangesAdviceWithoutChangingStyle \
             PreflightReportTest.UnpaintedLinesAndHiddenThinSegments \
             PreflightReportTest.MissingSourcesAndIncompleteChecksStayDistinct \
@@ -294,7 +303,7 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages links limits invalid inks)
+        groups=(scale paint pages edge-bleed links limits invalid inks)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"
@@ -303,6 +312,7 @@ case "$scope" in
         done
         run_pdf_check page-bleed 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
         run_suite test_sp-gradient \
@@ -358,6 +368,9 @@ case "$scope" in
         run_pdf_check mask16 5
         run_pdf_check mask16 3 --only icc
         run_pdf_check mask16 2 --only icc-mixed
+        run_pdf_check mask16 3 --only calibrated
+        run_pdf_check mask16 2 --only calibrated-mixed
+        run_pdf_check mask16 9 --only calibrated-comparison
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
         run_pdf_check device16-fallback 1
