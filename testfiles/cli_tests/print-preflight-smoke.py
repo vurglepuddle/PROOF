@@ -104,6 +104,34 @@ def paint(run):
     assert report['counts']['spot_paints'] == 1 and not findings(report, 'paint-unknown'), report
 
 
+def shifted(run):
+    # A shifted root viewBox contributes translation as well as scale to items.
+    def source(views, shapes):
+        return document(f'<defs>{views}</defs>{shapes}').replace(
+            'width="200" height="100" viewBox="0 0 200 100"',
+            'width="96" height="64" viewBox="144 -80 48 32"')
+
+    front = '<view id="front" viewBox="144 -80 48 32"/>'
+    back = '<view id="back" viewBox="204 -80 48 32" inkscape:bleed="0 0 0 4"/>'
+    edge = '<rect id="edge" x="142" y="-72" width="10" height="16" fill="#26a"/>'
+    other = '''<rect id="band" x="201" y="-73" width="1" height="6" fill="#26a"/>
+        <g transform="translate(204 -80)">
+          <rect id="inside" x="4" y="8" width="12" height="16" fill="#26a"/>
+        </g>
+        <rect id="decoy" x="352" y="-155" width="8" height="5" fill="red"/>'''
+    all_pages = source(front + back, edge + other)
+    multi, single, bare = run('shifted', [all_pages, source(front, edge), source('', edge)])
+    for report in (single, bare):
+        assert [(f['page'], f['object']) for f in findings(report, 'fill-crosses-trim')] == [(1, 'edge')], report
+
+    def fills(report):
+        return sorted((f['page'], f['object']) for f in findings(report, 'rgb-fill'))
+
+    assert fills(multi) == [(1, 'edge'), (2, 'band'), (2, 'inside')], multi
+    trimmed, = run('shifted-trim', [all_pages], '--preflight-trim-only')
+    assert fills(trimmed) == [(1, 'edge'), (2, 'inside')], trimmed
+
+
 def pages(run):
     src = document('''
         <defs>
@@ -222,7 +250,7 @@ def limits(run):
 
 
 GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'edge-bleed': edge_bleed, 'links': links,
-          'limits': limits, 'invalid': invalid, 'inks': inks}
+          'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted}
 
 
 def main():

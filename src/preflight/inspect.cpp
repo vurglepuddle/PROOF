@@ -94,12 +94,19 @@ struct Capture {
             Geom::Rect const viewport(Geom::Point(0, 0), doc.getDimensions());
             page(viewport, viewport);
         } else {
+            // SPPage scales the view's user coordinates. Item bounds also
+            // include the root viewBox offset. Match the PDF export copy's
+            // origin adjustment here without changing the source drawing.
+            auto const &root = *doc.getRoot();
+            auto const offset = root.viewBox_set
+                ? -root.viewBox.min() * root.c2p.withoutTranslation() : Geom::Point(0, 0);
+            auto const shift = Geom::Translate(offset);
             for (auto page_obj : pages) {
                 if (sheets.size() == max_pages) {
                     stop();
                     break;
                 }
-                page(page_obj->getDocumentRect(), page_obj->getDocumentBleed());
+                page(page_obj->getDocumentRect() * shift, page_obj->getDocumentBleed() * shift);
             }
         }
     }

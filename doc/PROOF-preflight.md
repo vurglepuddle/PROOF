@@ -61,6 +61,9 @@ joins, narrow filled shapes and registration have separate concerns.
   document bleed. Recheck keeps your choice. The check leaves artwork
   and export settings alone. To change the PDF, use **Marks and Bleeds**
   in the PDF options.
+- For an SVG with artboards, the check uses each artboard’s position in
+  the drawing, even when the root viewBox starts away from zero. An SVG
+  without artboards uses its visible viewport as the single page.
 - If artwork bounds extend past trim without bleed, the report asks
   once for that page. A bounding box can contain empty space. An
   unobstructed opaque rectangle can establish that fill really crosses
@@ -148,7 +151,7 @@ A script that requires full coverage must also inspect `truncated` and
 ## Focused checks
 
 The `test_preflight-report`, `test_preflight-paint`, `test_preflight-picture`,
-`test_preflight-stroke` and `test_preflight-text` targets check synthetic
+`test_preflight-stroke`, `test_preflight-bleed` and `test_preflight-text` targets check synthetic
 documents. `testfiles/cli_tests/print-preflight-smoke.py` checks JSON
 lines, exit codes and preservation of input bytes. The separate
 `test_preflight-window` check requires a graphical test environment and

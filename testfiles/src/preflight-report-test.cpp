@@ -222,7 +222,6 @@ TEST_F(PreflightReportTest, AsymmetricBleedChecksOnlyUncoveredEdges)
 
 TEST_F(PreflightReportTest, CustomBleedOnBarePageIncludesThePrintedBand)
 {
-    // Only a topmost rectangle can prove that the fill crosses trim.
     // Later artwork in the band is clear of this solid crossing.
     load(R"svg(<rect id="edge" x="-2" y="8" width="32" height="12" fill="device-cmyk(0 0 0 1)"/>
         <rect id="band" x="-15" y="32" width="4" height="8" fill="blue"/>
@@ -286,6 +285,35 @@ TEST_F(PreflightReportTest, CustomBleedUsesPointsOnAScaledShiftedPage)
         for (auto id : {"left", "top", "right", "bottom"}) EXPECT_EQ(count(report, Rule::RgbFill, id), 1u);
         for (auto const &row : report.findings) EXPECT_EQ(row.page, 2u);
     }
+}
+
+TEST_F(PreflightReportTest, ShiftedViewBoxKeepsCustomBleedOnTheIntendedPage)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+        width="192" height="96" viewBox="-24 64 96 48">
+        <defs><view id="front" viewBox="-24 64 96 48"/><view id="back" viewBox="104 72 80 32"/></defs>
+        <g transform="translate(104 72)" fill="blue">
+          <rect id="inside" x="10" y="10" width="4" height="4"/>
+          <rect id="left" x="-7.5" y="10" width="1" height="4"/>
+          <rect id="beyond" x="-9.5" y="20" width="1" height="4"/>
+        </g></svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const trim = inspect(*doc);
+    EXPECT_EQ(trim.placements, 1u);
+    EXPECT_EQ(count(trim, Rule::RgbFill, "inside"), 1u);
+    Policy plan;
+    plan.include_page_bleed = false;
+    plan.custom_bleed_pt = {0, 0, 0, 12}; // 8 user units.
+    auto const result = inspect(*doc, plan);
+    EXPECT_EQ(result.placements, 2u) << json(result);
+    EXPECT_EQ(count(result, Rule::RgbFill, "left"), 1u);
+    EXPECT_EQ(count(result, Rule::RgbFill, "beyond"), 0u);
+    for (auto const &row : result.findings) EXPECT_EQ(row.page, 2u);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
 }
 
 TEST_F(PreflightReportTest, CustomBleedCanExposeOnePreviouslyCoveredEdge)
