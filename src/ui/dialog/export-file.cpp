@@ -10,6 +10,7 @@
 #include <cmath>
 #include <climits>
 #include <map>
+#include <set>
 #include <giomm/file.h>
 #include <glib/gstdio.h>
 #include <glibmm/convert.h>
@@ -23,12 +24,15 @@
 #endif
 #include "helper/png-write.h"
 #include "object/object-set.h"
+#include "object/sp-clippath.h"
 #include "object/sp-defs.h"
+#include "object/sp-mask.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
 #include "object/sp-use.h"
 #include "object/weakptr.h"
 #include "page-manager.h"
+#include "style.h"
 #include "util/scope_exit.h"
 #include "util/units.h"
 #include "xml/document.h"
@@ -140,6 +144,65 @@ Summary summarize(std::vector<Result> const &results)
     return summary;
 }
 
+// Clips and masks are definitions outside the selected subtree. A use in
+// one can need a shape from the drawing. Keep the shape while cropping,
+// without adding it to the selection or expanding the output bounds.
+static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &objects)
+{
+    auto keep = objects;
+    auto pending = objects;
+    std::set<SPObject *> visited;
+    std::set<SPObject *> targets;
+    auto effects = [&](SPObject *obj) {
+        if (auto item = cast<SPItem>(obj)) {
+            if (auto clip = item->getClipObject()) pending.push_back(clip);
+            if (auto mask = item->getMaskObject()) pending.push_back(mask);
+        } else if (auto path = cast<SPClipPath>(obj)) {
+            if (auto clip = path->getClipObject()) pending.push_back(clip);
+        }
+    };
+    // A selected child is also subject to its ancestors' clips and masks.
+    for (auto obj : objects) {
+        for (auto p = obj->parent; p; p = p->parent) effects(p);
+    }
+    while (!pending.empty()) {
+        auto obj = pending.back();
+        pending.pop_back();
+        if (!visited.insert(obj).second) continue;
+        effects(obj);
+        for (auto linked : obj->getLinked(SPObject::LinkedObjectNature::DEPENDENCY)) {
+            if (linked && targets.insert(linked).second) {
+                keep.push_back(linked);
+                pending.push_back(linked);
+            }
+        }
+        if (!is<SPUse>(obj)) {
+            for (auto &child : obj->children) {
+                if (is<SPItem>(&child)) pending.push_back(&child);
+            }
+        }
+    }
+    return keep;
+}
+
+// Giving a copied definition fresh IDs can invalidate stylesheet
+// selectors. Preserve just the winning rules from the original elements.
+// Inherited paint must still come from each placement.
+static void copy_matched_styles(SPDocument &doc, XML::Node *source, XML::Node *copy)
+{
+    if (auto obj = doc.getObjectByRepr(source); obj && obj->style) {
+        auto const rules = obj->style->write(SPStyleSrc::STYLE_SHEET);
+        if (!rules.empty()) {
+            auto const style = source->attribute("style");
+            copy->setAttribute("style", style ? Glib::ustring(style) + ";" + rules : rules);
+        }
+    }
+    auto node = copy->firstChild();
+    for (auto child = source->firstChild(); child && node; child = child->next(), node = node->next()) {
+        copy_matched_styles(doc, child, node);
+    }
+}
+
 // cropToObjects preserves what the selection refers to. A dependency in
 // the drawing must still resolve, without painting a second placement.
 static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> const &selected)
@@ -165,10 +228,11 @@ static void keep_selection_paint(SPDocument &doc, std::vector<SPObject *> const 
             auto source = use ? use->get_original() : nullptr;
             if (!partial.contains(source) || complete.contains(source)) continue;
             auto copy = source->getRepr()->duplicate(doc.getReprDoc());
+            copy_matched_styles(doc, source->getRepr(), copy);
             doc.getDefs()->getRepr()->appendChild(copy);
             GC::release(copy);
             auto const id = copy->attribute("id");
-            if (!id || doc.getObjectById(id) == source) {
+            if (!id || doc.getObjectById(id) != doc.getObjectByRepr(copy) || !doc.getObjectById(id)) {
                 throw std::runtime_error(_("A clone's full source could not be included in the export."));
             }
             complete.emplace(source, std::string("#") + id);
@@ -249,7 +313,7 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
     }
 
     if (!objects.empty()) {
-        copy_doc->getRoot()->cropToObjects(objects);
+        copy_doc->getRoot()->cropToObjects(crop_dependencies(objects));
         if (!selected_ids.empty()) keep_selection_paint(*copy_doc, objects);
         if (pages.empty()) {
             Inkscape::ObjectSet object_set(copy_doc);

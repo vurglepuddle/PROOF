@@ -257,6 +257,37 @@ TEST_F(ExportWindow, CloneSelectionChildAndWholeGroupUse)
                      {{12, 0xff0000}, {32, 0xffffff}, {62, 0xff0000}, {82, 0x0000ff}});
 }
 
+TEST_F(ExportWindow, CloneSelectionStylesheet)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <style>#sibling {fill:blue} #unselected {fill:lime}</style>
+      <g id="source" transform="translate(5 5)">
+        <rect id="child" width="10" height="20"/>
+        <rect id="sibling" x="15" width="10" height="20"/>
+        <rect id="unselected" x="30" width="10" height="20" style="fill:red"/>
+      </g>
+      <use id="copy" href="#source" x="50" fill="lime"/>)svg"));
+    // Direct stylesheet rules, inline priority and the placement's own
+    // inherited colour must all survive a new definition with new IDs.
+    check_placements("styled", {"child", "copy"},
+                     {{10, 0x000000}, {25, 0xffffff}, {40, 0xffffff},
+                      {60, 0x00ff00}, {75, 0x0000ff}, {90, 0xff0000}});
+}
+
+TEST_F(ExportWindow, CloneSelectionClippedUse)
+{
+    ASSERT_NO_FATAL_FAILURE(load_placements(R"svg(
+      <defs><clipPath id="clip"><use href="#window"/></clipPath></defs>
+      <rect id="window" x="25" y="5" width="8" height="20"/>
+      <g id="source" fill="red">
+        <rect id="child" x="5" y="5" width="15" height="20"/>
+        <rect id="sibling" x="25" y="5" width="20" height="20" fill="blue" clip-path="url(#clip)"/>
+      </g>
+      <use id="copy" href="#source" x="50"/>)svg"));
+    check_placements("clipped", {"child", "copy"},
+                     {{12, 0xff0000}, {29, 0xffffff}, {62, 0xff0000}, {79, 0x0000ff}, {89, 0xffffff}});
+}
+
 TEST_F(ExportWindow, CloneSelectionNestedPartialGroups)
 {
     std::string const sources = R"svg(

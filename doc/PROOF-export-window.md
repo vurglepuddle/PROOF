@@ -54,7 +54,9 @@ shape and paint. Its original placement appears only if selected too.
 Clone chains stay linked in SVG. When the selection includes just part
 of a group and a clone of the whole group, the export copy keeps a full
 definition for the clone, including nested placements in either file
-order. The original drawing stays unchanged. `ExportWindow.CloneSelection*` checks
+order. The copy preserves colours set by ID in a stylesheet and shapes
+used by a clip or mask. The original drawing stays unchanged.
+`ExportWindow.CloneSelection*` checks
 the prepared artwork, both SVG formats and a rendered PDF.
 
 The isolated widget controls in `test_export-window-show` are
