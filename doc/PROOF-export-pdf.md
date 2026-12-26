@@ -267,6 +267,12 @@ uses its own tiles, including for text inside the marker. A second line using th
 marker can still have its own solid colour. Use `--only marker-context-pattern
 marker-context-pattern-text` for the two comparisons.
 
+A marker may contain several objects directly or in a group. Its bounds,
+PostScript and the print path now include the siblings. A marker sized in
+user units still has its own size when the line width is zero. The sheet
+for `--only marker-split marker-grouped marker-absolute` compares these
+cases in the canvas, PDF and PostScript readers.
+
 `pdf-paint-smoke.py` checks the screen against PDF and PostScript, and type against its
 own outlines. Use `--only context-text context-runs` for a clone with swapped fill and
 stroke and two differently coloured instances of nested text. The pages of

@@ -2391,4 +2391,25 @@ TEST_F(TransformStrokeTest, MarkerPatternFollowsEachOwner)
     check("none", "none");
 }
 
+TEST_F(TransformStrokeTest, SplitMarkerBounds)
+{
+    auto doc = load(
+        "<defs><marker id='tip' overflow='visible' markerUnits='userSpaceOnUse' stroke='none'>"
+        "<rect x='-11' y='-16' width='22' height='16' fill='context-stroke'/>"
+        "<path d='M-11 -16H11V0H-11Z' transform='translate(0 16)' fill='context-fill'/>"
+        "<rect x='350' y='220' width='80' height='80' display='none'/></marker></defs>"
+        "<path id='item' d='M20 25H80' stroke='#26d' fill='#d32' stroke-width='4'"
+        " marker-start='url(#tip)' marker-end='url(#tip)'/>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+    auto const box = item->visualBounds();
+    ASSERT_TRUE(box);
+    EXPECT_NEAR(box->left(), 9., 1e-6);
+    EXPECT_NEAR(box->right(), 91., 1e-6);
+    EXPECT_NEAR(box->top(), 9., 1e-6);
+    EXPECT_NEAR(box->bottom(), 41., 1e-6);
+}
+
 } // namespace

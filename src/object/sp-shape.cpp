@@ -610,9 +610,8 @@ Geom::OptRect SPShape::either_bbox(Geom::Affine const &transform, SPItem::BBoxTy
 
         if (this->hasMarkers()) {
             for (auto const &[_, marker, tr] : this->get_markers()) {
-                if (auto const marker_item = sp_item_first_item_child(marker)) {
-                    bbox |= marker_item->visualBounds(marker_item->transform * marker->c2p * tr * transform);
-                }
+                if (marker->markerUnits == SP_MARKER_UNITS_STROKEWIDTH && style->stroke_width.computed == 0) continue;
+                bbox |= marker->visualBounds(marker->c2p * tr * transform);
             }
         }
     }
@@ -643,7 +642,7 @@ void SPShape::print(SPPrintContext* ctx) {
     SPStyle *style = this->style;
     SPStyle *new_style = nullptr;
 
-    if (ctx->context_item) {
+    if (ctx->context_item && (style->fill.isContext() || style->stroke.isContext())) {
         new_style = new SPStyle(document, this);
         new_style->merge(style);
         // Set style contexts for print here
@@ -671,17 +670,17 @@ void SPShape::print(SPPrintContext* ctx) {
         delete new_style;
     }
 
+    // A child can itself have markers. Restore its incoming context for
+    // the rest of the siblings before returning to the caller.
+    auto const previous = ctx->context_item;
     for (auto const &[_, marker, tr] : this->get_markers()) {
-        if (auto marker_item = sp_item_first_item_child(marker)) {
-            auto const old_tr = marker_item->transform;
-            marker_item->transform = old_tr * marker->c2p * tr;
-            marker_item->invoke_print(ctx);
-            marker_item->transform = old_tr;
-        }
+        if (marker->markerUnits == SP_MARKER_UNITS_STROKEWIDTH && this->style->stroke_width.computed == 0) continue;
+        ctx->context_item = this;
+        ctx->bind(marker->c2p * tr, 1.f);
+        marker->SPGroup::print(ctx);
+        ctx->release();
     }
-
-    // Clear any context item used in the above markers.
-    ctx->context_item = nullptr;
+    ctx->context_item = previous;
 }
 
 std::optional<Geom::PathVector> SPShape::documentExactBounds() const

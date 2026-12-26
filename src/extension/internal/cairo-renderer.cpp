@@ -265,17 +265,15 @@ static void sp_shape_render(SPShape const *shape, CairoRenderContext *ctx, SPIte
         ctx->renderPathVector(pathv, style, pbox, CairoRenderContext::FILL_ONLY);
     }
 
-    // Render markers
-    bool has_stroke = style->stroke_width.computed > 0.f;
-    if (shape->hasMarkers() && has_stroke) {
+    // Each marker is a group. Place the whole group without changing a
+    // shared child's transform, keeping the line as every child's context.
+    if (shape->hasMarkers()) {
         for (auto const &[_, marker, tr] : shape->get_markers()) {
-            if (auto marker_item = sp_item_first_item_child(marker)) {
-                auto const old_tr = marker_item->transform;
-                marker_item->transform = old_tr * marker->c2p * tr;
-                // Marker's context-fill/context-stroke always refer to shape.
-                ctx->getRenderer()->renderItem(ctx, marker_item, shape);
-                marker_item->transform = old_tr;
-            }
+            if (marker->markerUnits == SP_MARKER_UNITS_STROKEWIDTH && style->stroke_width.computed == 0) continue;
+            ctx->pushState();
+            ctx->transform(marker->c2p * tr);
+            sp_group_render(marker, ctx, shape);
+            ctx->popState();
         }
     }
 

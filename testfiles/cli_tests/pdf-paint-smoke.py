@@ -194,6 +194,11 @@ CASES.update({
         '</marker></defs><path d="M20 40H80" stroke="url(#p-user)" stroke-width="4"'
         ' marker-start="url(#mk-tile-text)" marker-end="url(#mk-tile-text)"/>'
     ),
+    "marker-absolute": (
+        '<defs><marker id="mk-fixed" overflow="visible" markerUnits="userSpaceOnUse">'
+        '<rect x="-12" y="-12" width="24" height="24" fill="context-fill"/></marker></defs>'
+        '<path d="M20 50H80" stroke-width="0" fill="#d32" marker-start="url(#mk-fixed)" marker-end="url(#mk-fixed)"/>'
+    ),
     "group-pen": '<g stroke="#06c" stroke-width="9" stroke-dasharray="14 5" stroke-linejoin="round" fill="none"><path d="M15 20L50 45L85 20" opacity=".6"/><path d="M15 50L50 75L85 50" opacity=".6" stroke-dasharray="none"/></g>',
     "blur-text": '<text x="8" y="60" font-family="Arial" font-size="40" fill="#06c" filter="url(#shade)">Ab<tspan fill="#c30">g</tspan></text>',
     "dash-none": '<g fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="6 6"><path d="M10 20H90"/><path d="M10 50H90" stroke-dasharray="none"/><g stroke-dasharray="none"><path d="M10 80H90"/></g></g>',
@@ -278,6 +283,17 @@ CASES["context-runs"] = (
     '<use xlink:href="#ctx-runs" y="32" fill="#e32" stroke="#268"/>'
     '<use xlink:href="#ctx-runs" y="64" fill="#268" stroke="#e32"/>'
 )
+# Both halves of each marker must print in the owning line's colours,
+# whether they are siblings or wrapped in a single group.
+HALVES = ('<rect x="-11" y="-16" width="22" height="16" fill="context-stroke"/>'
+          '<path d="M-11 -16H11V0H-11Z" transform="translate(0 16)" fill="context-fill"/>')
+for tip, parts in (("split", HALVES), ("grouped", "<g>" + HALVES + "</g>")):
+    CASES["marker-" + tip] = (
+        f'<defs><marker id="tip-{tip}" overflow="visible" markerUnits="userSpaceOnUse"><title>Arrow</title>'
+        f'{parts}</marker></defs>'
+        f'<g stroke-width="4" marker-start="url(#tip-{tip})" marker-end="url(#tip-{tip})">'
+        '<path d="M20 25H80" stroke="#26d" fill="#d32"/><path d="M20 75H80" stroke="#085" fill="#fc0"/></g>'
+    )
 # Object to Path makes one shape of letters placed one by one.
 OUTLINED = {"text-tight-turned"}
 COLS, Z = 16, 2
@@ -297,6 +313,7 @@ def main():
     for arg in ("inkscape", "dll-dir", "data-dir", "output", "pdftoppm", "gs"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--only", nargs="*", help="draw these cases only")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4, help="parallel output formats")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -344,20 +361,26 @@ def main():
         return np.asarray(shot).astype(np.int16)
 
     kinds = ("pdf", "ps", "outlines")
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(args.jobs) as pool:
         screen, *shots = pool.map(picture, ("screen", *kinds))
     wrong = []
-    # Sample inside both tiles and away from the line, so losing the
+    # Sample inside the markers and away from the line, so losing the
     # markers in all outputs cannot make their comparison pass.
-    if "marker-context-pattern" in names:
-        k = names.index("marker-context-pattern")
+    samples = {
+        "marker-context-pattern": ((-5, 15, (0, 102, 204)), (5, 25, (204, 51, 0)),
+                                   (5, 38, (204, 51, 0)), (5, 85, (0, 136, 85))),
+        "marker-absolute": ((0, 50, (221, 51, 34)),),
+        "marker-split": ((0, 17, (34, 102, 221)), (0, 33, (221, 51, 34)),
+                         (0, 67, (0, 136, 85)), (0, 83, (255, 204, 0))),
+    }
+    for name in samples.keys() & set(names):
+        k = names.index(name)
         for kind, shot in zip(("screen", *kinds), (screen, *shots)):
             for x in (20, 80):
-                for dx, y, expected in ((-5, 15, (0, 102, 204)), (5, 25, (204, 51, 0)),
-                                        (5, 38, (204, 51, 0)), (5, 85, (0, 136, 85))):
+                for dx, y, expected in samples[name]:
                     pixel = shot[(k // COLS * 100 + y) * Z, (k % COLS * 100 + x + dx) * Z]
                     if np.abs(pixel - expected).max() > 12:
-                        wrong.append(f"{kind} marker at {x + dx}, {y}: {pixel} expected {expected}")
+                        wrong.append(f"{kind} {name} at {x + dx}, {y}: {pixel} expected {expected}")
     for kind, shot in zip(kinds, shots):
         assert shot.shape == screen.shape, (kind, shot.shape)
         off = np.abs(screen - shot).max(axis=2) > 24
