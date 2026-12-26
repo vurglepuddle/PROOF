@@ -391,7 +391,8 @@ def main():
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--gs', type=Path, help='also check the masked spot and process plates with Ghostscript')
     parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only luminosity')
-    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'resave', 'limits', 'luminosity'))
+    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'resave', 'tinted-reprint',
+                                           'limits', 'luminosity'))
     parser.add_argument('--interpolation-controls', nargs='?', const='all', action='append',
                         choices=('all', *INTERPOLATION), help='run all or a named native interpolation control, repeatable')
     args = parser.parse_args()
@@ -439,7 +440,7 @@ def main():
         export('roundtrip.svg', 'reprint.pdf')
         check_pdf(out / 'reprint.pdf')
         print('PASS Type 4 spot reopen and reprint', flush=True)
-    if args.only in (None, 'native', 'resave'):
+    if args.only in (None, 'native', 'resave', 'tinted-reprint'):
         log = export('working.svg', 'native.ai', NATIVE)
         hits = re.findall(r'Warning \[([^\]]*)\]: ' + re.escape(WARNING), log)
         assert len(hits) == 1 and sorted(hits[0].split(', ')) == ids, log[-1000:]
@@ -449,6 +450,17 @@ def main():
         assert 'opens from its PDF page' not in log, log[-1000:]
         check_svg(out / 'native.svg', editable=True)
         print('PASS full-depth AI page, grouped warning and editable XC, XI and alpha', flush=True)
+        if args.only == 'tinted-reprint':
+            # Print the editable eight-bit pictures without any native records.
+            # Both rows have the same plate samples. Only the second has a
+            # half tint, which must stay independent of the straight coverage.
+            assert WARNING not in export('native.svg', 'print.pdf')
+            check_pdf(out / 'print.pdf', editable=True)
+            export('print.pdf', 'roundtrip.svg')
+            check_svg(out / 'roundtrip.svg', editable=True)
+            assert WARNING not in export('roundtrip.svg', 'reprint.pdf')
+            check_pdf(out / 'reprint.pdf', editable=True)
+            print('PASS eight-bit predicted spot, separate tint and straight coverage after PDF reprint', flush=True)
         if args.only == 'resave':
             # Reopening the first editable XI records reduced both planes to
             # eight bits. The next AI's PDF uses predicted rows for those bytes.

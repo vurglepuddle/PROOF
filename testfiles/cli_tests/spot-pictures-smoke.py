@@ -321,7 +321,10 @@ def main():
         def reprint_guards(pdf):
             # Reuse the actual compressed planes. Give each variant its own
             # independent references and put them all on one diagnostic page.
-            cases = ('unchanged', 'curve', 'predictor', 'columns', 'interpolate', 'matte', 'decode',
+            tints = {'unchanged': 1, 'half': .5, 'zero': 0}
+            decodes = {'half': (0, .5), 'zero': (0, 0), 'offset': (.25, .75), 'reverse': (1, 0),
+                       'unit': (0, 1), 'outside': (0, 1.25), 'type2': (0, .5), 'mask-decode': (0, .5)}
+            cases = ('unchanged', *decodes, 'curve', 'predictor', 'columns', 'interpolate', 'matte',
                      'filter', 'short', 'extra')
             writer = PdfWriter()
             page = writer.add_blank_page(100, len(cases) * 50)
@@ -334,7 +337,15 @@ def main():
                 ref = source.indirect_reference.clone(writer)
                 image = ref.get_object()
                 smask = image['/SMask']
-                if variant == 'curve':
+                if variant in decodes:
+                    image[NameObject('/Decode')] = numbers(decodes[variant])
+                if variant == 'type2':
+                    # Preserve the predicted planes but restore the original Type 2 space.
+                    original_image, = walk(PdfReader(original).pages[0])
+                    image[NameObject('/ColorSpace')] = original_image['/ColorSpace'].clone(writer)
+                elif variant == 'mask-decode':
+                    smask[NameObject('/Decode')] = numbers((0, .5))
+                elif variant == 'curve':
                     fn = image['/ColorSpace'][3].get_object()
                     code = fn.get_data()
                     assert code.startswith(b'{ dup ')
@@ -347,8 +358,6 @@ def main():
                     del smask['/Interpolate']
                 elif variant == 'matte':
                     smask[NameObject('/Matte')] = numbers((0,))
-                elif variant == 'decode':
-                    image[NameObject('/Decode')] = numbers((0, .5))
                 elif variant in ('filter', 'short', 'extra'):
                     # Read before replacing a compressed stream. Check the
                     # original plane before perturbing its predictor bytes.
@@ -367,7 +376,10 @@ def main():
             tags = [tag for tag in re.findall(r'<image[^>]*>', dest.read_text(encoding='utf-8')) if 'proof:ink=' in tag]
             assert len(tags) == len(cases), ('missing guard pictures', len(tags))
             for tag, variant in zip(tags, cases):
-                expect(('mask="url(#' in tag) == (variant != 'unchanged'), 'wrong mask decision for', variant)
+                expect(('mask="url(#' in tag) == (variant not in tints), 'wrong mask decision for', variant)
+                if variant in tints:
+                    tint = re.search(r'proof:ink-tint="([^"]+)"', tag)
+                    expect((float(tint[1]) if tint else 1) == tints[variant], 'wrong picture tint for', variant)
             target = home / 'guards.ai'
             failed = subprocess.run([str(args.inkscape), str(dest), NATIVE, f'--export-filename={target}'],
                                     env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)

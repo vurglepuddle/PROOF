@@ -206,9 +206,16 @@ After a second native save the editable samples have eight bits. The
 picture and coverage in the printed page can now use PNG prediction.
 PROOF checks these bytes against the editable picture as well, including
 ink hidden by zero coverage. A changed ink, tint or mask rules out the
-sampling hint. This comparison applies only to native reopening. It
-leaves the normal PDF importer’s restrictions on `Decode` in place.
-Use `pdf-spot16-mask-smoke.py --only resave` to follow both saves.
+sampling hint. Use `pdf-spot16-mask-smoke.py --only resave` to follow
+both saves.
+
+Opening the printed PDF itself also retains a partial or zero spot
+tint on this predicted eight-bit pair. The reader checks for a straight
+`/Decode [0 t]` on the ink, with 0 ≤ t < 1. Unscaled ink samples, tint
+and coverage stay separate through the next print. Full tint needs the
+usual implicit range. A reversed or offset range or any explicit mask
+range disqualifies the pair. See `--only tinted-reprint` and
+`spot-pictures-smoke.py --only '^spot-mask-reprint$'`.
 
 `pdf-cmyk16-smoke.py --interpolation-controls` checks native reopening at
 both depths and verifies fallback for absent, malformed or conflicting

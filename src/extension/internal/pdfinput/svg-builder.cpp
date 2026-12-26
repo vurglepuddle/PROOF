@@ -3032,13 +3032,13 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     }
     bool const folded = !alpha_only && !own_alpha.empty();
     if (folded && !supplied) return nullptr;
-    bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
+    bool const folded_spot = folded && color_map->getColorSpace()->getMode() == csSeparation;
+    // The verified pair has unscaled ink and straight coverage. Poppler
+    // applies Decode to the preview. Keep the tint separate for printing.
+    double const folded_tint = folded_spot ? color_map->getDecodeHigh(0) : 1.0;
     auto exact = channels && !supplied && !mask_colors && !invert_alpha && _is_top_level
                      ? picture16_decode(str, color_map, channels, pixels) : std::nullopt;
-    // picture_planes has verified [0 t] and read both complete words per
-    // pixel. Poppler sees the original high bytes. Only the retained grey
-    // is inverted, and its tint stays separate from the straight alpha.
-    if (tint && color_map->getBits() == 16) exact = Picture16Decode{1, color_map->getDecodeHigh(0)};
+    if (folded_spot && color_map->getBits() == 16) exact = Picture16Decode{1, folded_tint};
     bool const wide = supplied ? color_map->getBits() == 16
                                : exact && read_picture_plane(str, 2 * pixels * components, own);
     if (supplied) {
@@ -3152,7 +3152,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 // zero alpha. Only a separation tint runs opposite to TIFF grey.
                 row = single.data();
                 std::copy_n(own.data() + start * channels, width * channels, row);
-                if (tint) {
+                if (folded_spot) {
                     for (int x = 0; x < width; ++x) own[start + x] = char(255 - row[x]);
                 }
             } else {
@@ -3250,7 +3250,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         if (tiff) {
             // A truncated or overlong plane used the reduced path and its
             // samples already include the Decode scale.
-            double const strength = wide && exact ? exact->tint : 1.0;
+            double const strength = wide && exact ? exact->tint : folded_tint;
             auto const ink = space && process_plate(space) < 0 ? std::optional(_separationInk(space, strength)) : std::nullopt;
             RetainedSamples::keep(*image_node, *tiff, {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()},
                                   ink ? &*ink : nullptr);
@@ -3618,7 +3618,7 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
                             ((mode == csCalGray || mode == csICCBased) && calibrated_gray_picture(map));
     bool const wide_spot = wide && mode == csSeparation;
     bool const printed_spot = !wide && mode == csSeparation && !straight_spot_picture(map);
-    if (wide_spot) {
+    if (wide_spot || printed_spot) {
         if (depth != mask_depth || map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 ||
             !(0 <= map->getDecodeHigh(0) && map->getDecodeHigh(0) <= 1)) return {};
     } else {
@@ -3631,8 +3631,18 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
 
     PicturePlanes planes;
     if (printed_spot) {
-        if (!straight_direct_spot_picture(map, picture->getDict()) ||
-            !read_printed_spot_planes(picture, mask, width, height, planes.colour, planes.alpha)) return {};
+        auto *dict = picture->getDict();
+        if (!straight_direct_spot_picture(map, dict)) return {};
+        // placed-pages.cpp writes [0 t] only for a partial tint on the
+        // picture. Verify the explicit pair as well as Poppler's mapping.
+        auto const tint = map->getDecodeHigh(0);
+        if (tint < 1) {
+            auto decode = dict->lookup("Decode");
+            if (!decode.isArray() || decode.arrayGetLength() != 2) return {};
+            auto low = decode.arrayGet(0), high = decode.arrayGet(1);
+            if (!low.isNum() || low.getNum() != 0 || !high.isNum() || high.getNum() != tint) return {};
+        }
+        if (!read_printed_spot_planes(picture, mask, width, height, planes.colour, planes.alpha, tint < 1)) return {};
         return planes;
     }
 
