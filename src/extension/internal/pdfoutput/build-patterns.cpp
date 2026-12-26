@@ -349,12 +349,12 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
     if (!frame.to_stream.isIdentity(0)) {
         for (int i = 0; i < 6; ++i) placement << (i ? ',' : '(') << frame.to_stream[i];
     }
-    cache_key += placement.str();
     if (opacity) {
-        // Add the opacity of softmasks so they can include their fill/stroke-opacity attrbitues
-        // without the cache colliding with either the color gradfient or other uses.
-        cache_key += " @" + std::to_string((int)(*opacity * 100)) + "% mask";
+        // The mask bakes fill or stroke opacity into its stops. Keep the
+        // same precision as the placement, even within a single percent.
+        placement << " @mask " << *opacity;
     }
+    cache_key += placement.str();
 
     if (auto const it = _pattern_cache.find(cache_key); it != _pattern_cache.end()) {
         return it->second;
@@ -416,6 +416,13 @@ static bool single_user_clip(SPClipPath const &clip)
            !path->getClipObject() && !path->getMaskObject() && !path->isFiltered();
 }
 
+static bool has_print_flags(SPItem const &item)
+{
+    return item.getAttribute("proof:knockout") || item.getAttribute("proof:knockout-shape") ||
+           item.getAttribute("proof:overprint") || item.getAttribute("proof:overprint-fill") ||
+           item.getAttribute("proof:overprint-stroke");
+}
+
 // A clipped shape saved as native artwork reopens with its opacity on
 // the clipping group. Its one opaque child paints into an empty backdrop
 // just as before. The group's clip and opacity still apply to the result
@@ -429,9 +436,7 @@ static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
         shape.style->opacity.as_double() != 1 || shape.getClipObject() ||
         !(style->opacity.as_double() > 0 && style->opacity.as_double() < 1) ||
         style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL || style->isolation.value == SP_CSS_ISOLATION_ISOLATE ||
-        group.getMaskObject() || group.isFiltered() || group.getAttribute("proof:knockout") ||
-        group.getAttribute("proof:knockout-shape") || group.getAttribute("proof:overprint") ||
-        group.getAttribute("proof:overprint-fill") || group.getAttribute("proof:overprint-stroke")) {
+        group.getMaskObject() || group.isFiltered() || has_print_flags(group)) {
         return false;
     }
     // The native clip is a single path in user space. As on a directly
@@ -460,6 +465,12 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     bool const outline = !style.stroke.isNone();
     double const opacity = style.opacity.as_double();
     double const fill_opacity = style.fill_opacity.as_double(); // Includes inherited fill-opacity.
+    // A shape painted directly in its parent's stream does not have
+    // the usual item Form. Only accept an inherited fill alone here.
+    bool const in_parent = _save_depth > 1;
+    if (in_parent && (style.fill.set || style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||
+                      outline || opacity != 1 || !clips.empty() || has_print_flags(shape) ||
+                      style.isolation.value == SP_CSS_ISOLATION_ISOLATE)) return false;
     if ((!linear && !radial) || !gradient->isValid() || gradient->isSolid() ||
         gradient->fetchSpread() != SP_GRADIENT_SPREAD_PAD ||
         Colors::DocumentColors::mode(shape.document) != Colors::Space::Type::RGB ||
@@ -500,15 +511,20 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         }
     }
     // Exclude mask, marker and pattern definitions as well as composited groups.
+    auto const blocked_parent = [in_parent](SPGroup const &group) {
+        return in_parent && (group.getClipObject() || has_print_flags(group) ||
+                             group.getAttribute("proof:overprint-mode") || group.cloned);
+    };
     auto parent = shape.parent;
     while (parent && !is<SPRoot>(parent)) {
         auto group = cast<SPGroup>(parent);
-        if (!group || group->tag() != tag_of<SPGroup> ||
+        if (!group || group->tag() != tag_of<SPGroup> || blocked_parent(*group) ||
             (fill_opacity < 1 && group->getClipObject()) ||
             (is_isolated(group) && !single_clipped_shape(*group, shape))) return false;
         parent = parent->parent;
     }
-    if (!parent || parent->parent || is_isolated(cast<SPRoot>(parent))) return false;
+    auto const root = cast<SPRoot>(parent);
+    if (!root || root->parent || is_isolated(root) || blocked_parent(*root)) return false;
     auto const ramp = GradientRendering::ink_ramp(gradient);
     if (!ramp || ramp->inks.size() != 1 || ramp->one_ink() || ramp->stops.size() < 2) return false;
     auto const &ink = ramp->inks.front();
@@ -607,18 +623,23 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         check(capy_dc_cmd_sh(to._ctx, second));
         to.end_ocg();
     };
-    if (fill_opacity < 1) {
-        // Applying ca to each shading would expose the backdrop twice.
-        // Composite the finished pair once, inside the object's own Form.
+    if (in_parent || fill_opacity < 1) {
+        // Keep Multiply inside the pair. The parent stream already has
+        // the item's transform, so the new Form uses the local box and
+        // coordinates. Apply any fill opacity once to its finished paint.
         GroupContext fill(_doc, box);
         paint_pair(fill);
         auto const id = _doc._gen.add_transparency_group(fill._ctx);
-        capypdf::GraphicsState alpha;
-        alpha.set_ca(fill_opacity);
-        save_state();
-        _ctx.cmd_gs(_doc._gen.add_graphics_state(alpha));
-        _ctx.cmd_Do(id);
-        restore_state();
+        if (fill_opacity < 1) {
+            capypdf::GraphicsState alpha;
+            alpha.set_ca(fill_opacity);
+            save_state();
+            _ctx.cmd_gs(_doc._gen.add_graphics_state(alpha));
+            _ctx.cmd_Do(id);
+            restore_state();
+        } else {
+            _ctx.cmd_Do(id);
+        }
     } else {
         bool const scope_fill = outline || !clips.empty();
         if (scope_fill) save_state();

@@ -157,6 +157,20 @@ OPACITY_CASES = {
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
 }
 
+# Inheriting the paint server itself can put the shape in its parent's
+# drawing stream. These controls exercise that route independently of
+# inheriting only fill-opacity above.
+INHERITED_CASES = {
+    'rgb-document-inherited-transform': ([(0, (RED, 1)), (1, '#3366cc')],
+                                         dict(mode='RGB', paired=True, inherit_paint='implicit', box=True)),
+    'rgb-document-inherited-explicit': ([(0, '#996633'), (1, (LEAF, .65))],
+                                        dict(mode='RGB', paired=True, inherit_paint='explicit', radial=True,
+                                             focus=(65, -40), aspect=.25, backdrop=.25)),
+    'rgb-document-inherited-alpha': ([(0, (RED, 1)), (1, '#3366cc')],
+                                     dict(mode='RGB', paired=True, inherit_paint='implicit', fill_opacity=.5)),
+    'rgb-document-inherited-boundaries': ([], dict(boundaries=True, inherited_limits=True)),
+}
+
 
 def position(i):
     return X0 + LENGTH * (i + 0.5) / SAMPLES
@@ -188,7 +202,9 @@ def svg(stops, options):
     # same-path fill/stroke merge without moving the sampled ramp.
     page_path = options.get('outline') and not options.get('radial')
     adjust = ' gradientTransform="scale(1.3333333333333333)"' if page_path else ''
-    gradient = f'<{kind} id="g" gradientUnits="userSpaceOnUse" {placement(60)}{adjust}{spread}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
+    geometry = 'gradientUnits="objectBoundingBox" x1="0" x2="1"' if options.get('box') else (
+        f'gradientUnits="userSpaceOnUse" {placement(60)}{adjust}{spread}')
+    gradient = f'<{kind} id="g" {geometry}>' + ''.join(stop(*s) for s in stops) + f'</{kind}>'
     swatches = squares = ''
     if swatch_control(stops, options):
         # Under the gradient, swatches of the tints it goes through.
@@ -218,6 +234,14 @@ def svg(stops, options):
                f'<rect y="100" width="12" height="20" fill="{outline}"{alpha}/>')
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
+    elif inherit := options.get('inherit_paint'):
+        keyword = ' fill="inherit"' if inherit == 'explicit' else ''
+        # With both transforms the local box still spans 20..220 by 40..80.
+        move = ' transform="translate(8 10)"' if options.get('box') else ''
+        box = ('x="6" y="15" width="100" height="20" transform="scale(2)"' if options.get('box') else
+               f'x="{X0}" y="40" width="{LENGTH}" height="40"')
+        fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
+        art = f'<g fill="url(#g)"{move}{fill}><rect {box}{keyword}/></g>'
     else:
         inherited = options.get('inherited')
         fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
@@ -333,6 +357,29 @@ def opacity_limits():
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
+def inherited_limits():
+    # Each unsupported shape has its own name so no other warning can hide its loss.
+    cases = {
+        'fading': ('', '', .4),
+        'outline': ('', 'stroke="#3366cc"', 1),
+        'overprint': ('', 'proof:overprint="fill"', 1),
+        'group-overprint': ('proof:overprint="fill"', '', 1),
+        'masked': ('mask="url(#mask)"', '', 1),
+        'isolated': ('style="isolation:isolate"', '', 1),
+        'translucent': ('opacity=".5"', '', 1),
+        'blended': ('style="mix-blend-mode:multiply"', '', 1),
+    }
+    defs = '<mask id="mask"><rect width="8" height="14" fill="white"/></mask>'
+    art = ''
+    for i, (name, (parent, attrs, last)) in enumerate(cases.items()):
+        ink = stop(0, (RED, 1)).replace(RED, 'Edge ' + name)
+        defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc", opacity=last)}</linearGradient>'
+        art += (f'<g transform="translate({i * 20 + 2} 2)" fill="url(#g{i})" {parent}>'
+                f'<rect width="14" height="14" {attrs}/></g>')
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
+
+
 def profiled_outline(svg, pdf, outline):
     """A native RGB document reopens tagged. Check the actual stroke's channels and profile."""
     profile = ElementTree.parse(svg).find('.//{*}color-profile')
@@ -392,7 +439,7 @@ def main():
     units = args.data_dir / 'inkscape' / 'ui' / 'units.xml'
     if not units.is_file():
         parser.error(f'--data-dir must be the installed share directory. Missing {units}')
-    controls = {**CASES, **OPACITY_CASES} if args.only else CASES
+    controls = {**CASES, **OPACITY_CASES, **INHERITED_CASES} if args.only else CASES
     selected = [name for name in controls if not args.only or re.search(args.only, name)]
     if not selected:
         parser.error('no matching controls')
@@ -454,7 +501,9 @@ def main():
             return
 
         if options.get('boundaries'):
-            if options.get('opacity_limits'):
+            if options.get('inherited_limits'):
+                source, cases = inherited_limits()
+            elif options.get('opacity_limits'):
                 source, cases = opacity_limits()
             else:
                 source, cases = radial_limits() if options.get('radial') else boundaries()
@@ -685,14 +734,14 @@ def main():
             alike(looks(back, 'reopened'), first, 'the .ai')
             last = home / 'last.pdf'
             printed = run('print-ai', args.inkscape, back, f'--export-filename={last}')
-            if coverage(options) < 1:
+            if coverage(options) < 1 or options.get('inherit_paint'):
                 expect(b'lost their plates' not in printed, 'reopened native gradient lost its plate')
             if options.get('outline'):
                 expect(profiled_outline(back, last, options['outline']), 'native RGB stroke lost its channels or profile')
             if want:
                 plates(ai, 'native-page')
                 plates(last, 'last')
-                if radial_pair or options.get('outline') or coverage(options) < 1:
+                if radial_pair or options.get('outline') or coverage(options) < 1 or options.get('inherit_paint'):
                     # Compare each reader with itself. Ghostscript and the editor
                     # can use different profiles for the same CMYK ink alternate.
                     proof = looks(pdf, 'proof-first', ghostscript=True)

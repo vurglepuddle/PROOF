@@ -220,9 +220,10 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
 
         if (!rasterize) {
             transform(tr);
-            // This fill needs two shadings in the shape's own Form. Decide before
-            // setting a single process pattern and reporting its loss of plates.
-            if (_form && !_soft_mask && _save_depth == 1 && !context_style) {
+            // Decide before setting a process pattern and reporting lost plates.
+            // An inherited paint server can leave the shape in its parent's
+            // stream. The paired fill then needs an isolated Form of its own.
+            if (_form && !_soft_mask && !context_style && item->style->fill.isPaintserver()) {
                 if (auto shape = cast<SPShape>(item); shape && paint_rgb_ink_fill(*shape, clips)) {
                     if (!shape->style->stroke.isNone()) {
                         // With no frame set_paint_style skips the already painted
