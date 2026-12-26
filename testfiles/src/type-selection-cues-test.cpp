@@ -12,13 +12,17 @@
 #include "object/sp-item.h"
 #include "preferences.h"
 #include "selcue.h"
+#include "selection-chemistry.h"
 #include "selection.h"
 #include "ui/knot/knot.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/knot/knot-holder-entity.h"
 #include "ui/shape-editor.h"
+#include "ui/tool/control-point-selection.h"
 #include "ui/tools/node-tool.h"
+#include "ui/widget/events/canvas-event.h"
 #include "ui/widget/gtk-registry.h"
+#include "util/scope_exit.h"
 
 namespace Inkscape {
 namespace {
@@ -67,7 +71,13 @@ protected:
             "<text id='inline' x='20' y='40' style='inline-size:120px'>Line</text>"
             "<text id='shear' x='20' y='40' transform='matrix(1 .5 0 1 8 5)'>Slanted</text>"
             "<text id='vertical' x='20' y='40' transform='matrix(0 1 -1 0 140 0)'>Vertical</text>"
-            "</g></svg>"));
+            "</g>"
+            "<text id='first' x='20' y='120' font-size='20'>First</text>"
+            "<text id='hidden' display='none'>Hidden</text>"
+            "<text id='locked' sodipodi:insensitive='1'>Locked</text>"
+            "<text id='second' x='20' y='160' font-size='20'>Second</text>"
+            "<path id='path' d='M10 10 L50 10 L50 50 Z'/>"
+            "</svg>"));
         ASSERT_TRUE(doc);
         doc->ensureUpToDate();
     }
@@ -132,6 +142,61 @@ TEST_F(TypeSelectionCues, PureCyanOneDevicePixelAndDeselect)
     selection->clear();
     auto const cleared = render(*controls, 2);
     EXPECT_EQ(pixel(*cleared, x, row) | pixel(*cleared, x, row - 1), 0u);
+}
+
+TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/options/kbselection/onlyvisible", true);
+    Preferences::get()->setBool("/options/kbselection/onlysensitive", true);
+    activate();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    // This in-memory desktop has no scrollbars. Keep the usual traversal without recentering.
+    auto restore_cycle = scope_exit([old = SP_CYCLING] { SP_CYCLING = old; });
+    SP_CYCLING = SP_CYCLE_SIMPLE;
+    GdkKeymapKey *keys = nullptr;
+    int count = 0;
+    ASSERT_TRUE(gdk_display_map_keyval(gdk_display_get_default(), GDK_KEY_Tab, &keys, &count));
+    auto free_keys = scope_exit([&] { g_free(keys); });
+    ASSERT_GT(count, 0);
+    auto tab = [&](bool backwards = false) {
+        KeyPressEvent event;
+        event.keycode = keys[0].keycode;
+        event.group = keys[0].group;
+        event.keyval = backwards ? GDK_KEY_ISO_Left_Tab : GDK_KEY_Tab;
+        if (backwards) event.modifiers = GDK_SHIFT_MASK;
+        return nodes->root_handler(event);
+    };
+    auto selection = desktop->getSelection();
+    auto first = doc->getObjectById("first");
+    auto second = doc->getObjectById("second");
+    auto path = doc->getObjectById("path");
+    auto check_type = [&](SPObject *expected, int y, int other) {
+        ASSERT_EQ(selection->single(), expected);
+        auto const image = render(*controls);
+        auto const here = desktop->doc2dt({35., double(y)});
+        auto const there = desktop->doc2dt({35., double(other)});
+        EXPECT_EQ(pixel(*image, int(here.x()), int(here.y())), cyan);
+        EXPECT_EQ(pixel(*image, int(there.x()), int(there.y())), 0u);
+    };
+    selection->set(first);
+    ASSERT_TRUE(tab());
+    check_type(second, 160, 120);
+    ASSERT_TRUE(tab(true));
+    check_type(first, 120, 160);
+
+    selection->set(path);
+    ASSERT_TRUE(tab());
+    ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+    auto const start = *nodes->_selected_nodes->begin();
+    ASSERT_TRUE(tab());
+    ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+    EXPECT_NE(*nodes->_selected_nodes->begin(), start);
+    ASSERT_TRUE(tab(true));
+    ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+    EXPECT_EQ(*nodes->_selected_nodes->begin(), start);
+    EXPECT_EQ(selection->single(), path);
 }
 
 TEST_F(TypeSelectionCues, InlineKnotMatchesCornerAndKeepsShaperHitArea)

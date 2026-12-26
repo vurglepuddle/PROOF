@@ -11,8 +11,12 @@ lines keep their actual direction. The lines do not take pointer events.
 The line-length diamond on point and inline text now looks like a small
 corner anchor and keeps the larger area for grabbing it. The Text tool
 shares this control. Text frames and text on a path keep their own handles.
-The two `TypeSelectionCues` controls exercise the real node tool, a rotated
-baseline, deselection and the handle at two grab sizes.
+With no editable path nodes, Tab and Shift+Tab step through objects in
+the same order as the Selection tool. This lets you move between text
+objects while the cyan baseline follows the selection. With path nodes,
+the same keys step through anchors. Ctrl+Tab stays with document tabs.
+The three `TypeSelectionCues` checks exercise these selection changes,
+a rotated baseline, deselection and the handle at two grab sizes.
 
 - **Press on an object** outside any handle, with no modifier: the object is
   selected on its own, including an object inside a group.

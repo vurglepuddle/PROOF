@@ -49,6 +49,7 @@
 #include "ui/tool/selectable-control-point.h"
 #include "ui/icon-names.h"
 #include "util/units.h"
+#include "ui/widget/canvas.h"
 #include "ui/widget/events/canvas-event.h"
 #include "util-string/ustring-format.h"
 
@@ -550,7 +551,7 @@ bool NodeTool::root_handler(CanvasEvent const &event)
         rubberband->move(_desktop->point());
 
         // Unconfigurable shortcuts
-        switch (get_latin_keyval(event)) {
+        switch (auto const key = get_latin_keyval(event)) {
         case GDK_KEY_Escape: // deselect everything
             if (_direct_press) {
                 _directCancel();
@@ -587,13 +588,21 @@ bool NodeTool::root_handler(CanvasEvent const &event)
             break;
 
         case GDK_KEY_Tab:
-            _multipath->shiftSelection(1);
+        case GDK_KEY_ISO_Left_Tab: {
+            if (mod_ctrl(event)) return; // ToolBase switches document tabs.
             ret = true;
+            if (_direct_press || rubberband->isStarted() || _desktop->getCanvas()->is_dragging()) return;
+            // With no path nodes, use the same object traversal as the Selection tool.
+            bool const backwards = key == GDK_KEY_ISO_Left_Tab || mod_shift(event);
+            if (!_multipath->empty()) {
+                _multipath->shiftSelection(backwards ? -1 : 1);
+            } else if (backwards) {
+                sp_selection_item_prev(_desktop);
+            } else {
+                sp_selection_item_next(_desktop);
+            }
             return;
-        case GDK_KEY_ISO_Left_Tab:
-            _multipath->shiftSelection(-1);
-            ret = true;
-            return;
+        }
 
         default:
             break;
