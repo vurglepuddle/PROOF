@@ -80,7 +80,7 @@ bool splits_text(SPItem const &item)
 /**
  * Set the text/font style, these are comment between clipping and painting.
  */
-bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style)
+bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style, bool stroke_form)
 {
     if (auto ret = _doc.get_font(font)) {
         auto &[key, font_id] = *ret;
@@ -90,10 +90,14 @@ bool TextContext::set_text_style(std::shared_ptr<FontInstance> const &font, SPSt
             last_font = key;
         }
     } else {
-        _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
+        // A stroke form can still use the original outline route.
+        if (!stroke_form) _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
         return false;
     }
-    if (style->letter_spacing.set && style->letter_spacing.computed != last_letter_spacing) {
+    if (stroke_form) {
+        // TJ already includes the spacing of every glyph in the layout.
+        _tx.cmd_Tc(0);
+    } else if (style->letter_spacing.set && style->letter_spacing.computed != last_letter_spacing) {
         _tx.cmd_Tc(style->letter_spacing.computed / 1000);
         last_letter_spacing = style->letter_spacing.computed;
     }
@@ -375,11 +379,37 @@ void DrawContext::paint_text_line(Geom::PathVector const &lines, SPObject const 
     restore_state();
 }
 
+// A filled run already has selectable text. A second copy would duplicate it on extraction.
+// Keep the compound path for special pens, paints and stretched Tm (different stroke widths
+// in Ghostscript and Poppler). Limit extraction to unambiguous left-to-right glyph clusters.
+static bool live_stroke(Text::Layout const &layout, Text::Layout::Span const &span, SPStyle const &style,
+                        SPItem const &item)
+{
+    if (!style.fill.isNone() || !style.stroke.isColor() || style.stroke.getColor().getOpacity() != 1 ||
+        style.stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL ||
+        style.stroke.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE ||
+        !(style.stroke_opacity.as_double() > 0 && style.stroke_opacity.as_double() < 1) ||
+        !(style.stroke_width.computed > 0) || !style.stroke_dasharray.get_computed().empty() ||
+        style.vector_effect.stroke || style.stroke_extensions.hairline || shows_even_stroke(item) ||
+        span.direction != Text::Layout::LEFT_TO_RIGHT || span.block_progression != Text::Layout::TOP_TO_BOTTOM ||
+        !(span.font_size > 0)) {
+        return false;
+    }
+
+    std::optional<unsigned> previous;
+    for (auto const &glyph : layout.glyphs()) {
+        if (glyph.hidden || &glyph.span(&layout) != &span) continue;
+        auto const chars = glyph.characters(&layout);
+        if (chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r')) continue;
+        if (glyph.vertical_scale != 1 || !glyph.glyph || glyph.glyph > 0xffff || chars.empty() ||
+            (previous && glyph.in_character <= *previous)) return false;
+        previous = glyph.in_character;
+    }
+    return previous.has_value();
+}
+
 /**
  * PROOF: Paint the fill or the stroke of one span of text, in a state of its own (splits_text).
- *
- * A stretched Tm with Tr 1 gives different pens in Ghostscript and Poppler. Real text is kept only for
- * fills. The font curves are stroked as one compound path so overlaps receive the alpha just once.
  *
  * @arg scoped - Whether some of the text overprints: every operation then chooses its colour and flags.
  */
@@ -393,6 +423,27 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
     auto const *style = src->style;
 
     auto &memory = _doc.paint_memory();
+    if (stroke && !_soft_mask && !scoped && !context_style && frame.cover && live_stroke(layout, span, *style, item)) {
+        // Poppler darkens overlapping letters even with PDF text knockout. Stroke the run opaquely
+        // and apply its alpha once to the isolated form. Separate runs still show through each other.
+        GroupContext group(_doc, frame.cover);
+        TextContext live(_doc, group._ctx, false);
+        if (live.set_text_style(span.font, src->style, true)) {
+            group.set_paint_style(memory.get_all(style), style, nullptr);
+            live.set_operation(src->source, style, nullptr, true, false);
+            live.set_text_mode(CAPY_TEXT_STROKE);
+            live.render_text(layout, span);
+            live.finalize();
+            auto const id = _doc.generator().add_transparency_group(group._ctx);
+            capypdf::GraphicsState alpha;
+            alpha.set_ca(style->stroke_opacity.as_double());
+            save_state();
+            _ctx.cmd_gs(_doc.generator().add_graphics_state(alpha));
+            _ctx.cmd_Do(id);
+            restore_state();
+            return;
+        }
+    }
     auto style_map = _soft_mask ? memory.get_all(style) : memory.get_changes(style);
     style_map.erase(SPAttr::STROKE_DASHARRAY);
     style_map.erase(SPAttr::STROKE_DASHOFFSET);

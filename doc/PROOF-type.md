@@ -64,6 +64,16 @@ document is about the editor.
 
 ## What works now
 
+**Selectable translucent strokes in PDF.** Ordinary horizontal, left-to-right
+type drawn with a plain translucent stroke and no fill stays selectable.
+PROOF paints the run opaquely in its own group, then applies opacity to
+the group once. Letters in the same run can overlap without darkening.
+Separate runs can still show through each other. A filled letter already
+has one text record. Its outline adds no second copy to extracted text.
+Dashed, stretched, even and gradient strokes and fonts that cannot be
+embedded keep the previous outline route. `pdf-type-stroke-smoke.py`
+checks extraction, clipping, overlap, process plates and those fallbacks.
+
 **Document Properties > Type.** Set the size and vertical offset for
 superscripts and subscripts and the size of small capitals. All five
 values are percentages of the original font size. **Use Defaults**

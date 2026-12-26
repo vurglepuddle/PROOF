@@ -24,7 +24,7 @@ public:
     TextContext(Document &doc, capypdf::DrawContext &ctx, bool soft_mask, SPItem const *item = nullptr,
                 PaintFrame const &frame = {});
 
-    bool set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style);
+    bool set_text_style(std::shared_ptr<FontInstance> const &font, SPStyle *style, bool stroke_form = false);
     void set_paint_style(StyleMap const &map, SPStyle const *style, SPStyle const *context_style);
     void set_operation(SPObject const *source, SPStyle const *style, SPStyle const *context_style,
                        bool stroke, bool scoped, bool path = false);
