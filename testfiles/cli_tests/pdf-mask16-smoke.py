@@ -54,6 +54,10 @@ def planes(name, editable=False):
     black = name.startswith('black')
     n = 1 if gray else 4
     ink = [0 if black and c < 3 else LEVELS[(i + 5 * c + 7) % 16] for i in indices for c in range(n)]
+    if name.endswith('-luminosity'):
+        # Sixteen flat tones at full, half and zero coverage.
+        ink = [4369 * (x // 8) for x in range(W)] * H
+        alpha = [(65535, 0x8001, 0)[y // 8] for y in range(H) for x in range(W)]
     if name.endswith('-distinct'):
         ink[0] = 0x3434  # Only the comparison pair differs under zero coverage.
     if name in ICC + ICC_MIXED + ICC_COVERAGE and not black:
@@ -350,6 +354,62 @@ def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
           'with exact printed sample centres and native refusal', flush=True)
 
 
+def luminosity_masks(out, export, gray_profile, pdftocairo):
+    rows = ('gray-cal-8bit-luminosity', 'gray-icc-luminosity', 'gray-8bit-luminosity', 'gray-luminosity')
+    generate(out / 'source.pdf', rows, gray_profile=gray_profile)
+    export('source.pdf', 'pictures.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    nodes = ET.parse(out / 'pictures.svg').findall('.//' + ns + 'image')
+    assert len(nodes) == len(rows)
+    # As ordinary artwork the same images must print their original levels.
+    log = export('pictures.svg', 'pictures.pdf')
+    check_pdf(out / 'pictures.pdf', rows=rows)
+    GRAY_HELPERS['check_warning'](log, {node.attrib['id'] for node in nodes[:2]})
+    print('PASS visible artwork keeps DeviceGray and warns only for calibrated pictures', flush=True)
+
+    # Use each picture, including its own straight alpha, as the artwork of
+    # an SVG luminosity mask. Keep the PNG and its sample binding unchanged.
+    ET.register_namespace('', ns[1:-1])
+    ET.register_namespace('proof', PROOF[1:-1])
+    ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
+    height = H * len(rows)
+    root = ET.Element(ns + 'svg', width=str(W), height=str(height))
+    defs = ET.SubElement(root, ns + 'defs')
+    expected = []
+    for i, node in enumerate(nodes):
+        png = preview(node, i < 2)
+        box = dict(x='0', y=str(i * H), width=str(W), height=str(H))
+        mask = ET.SubElement(defs, ns + 'mask', id=f'm{i}', maskUnits='userSpaceOnUse', **box)
+        node.attrib.pop('transform', None)
+        node.attrib.update(box)
+        mask.append(node)
+        ET.SubElement(root, ns + 'rect', fill='black', mask=f'url(#m{i})', **box)
+        # Centres of 8x8 blocks avoid the antialiasing at their edges.
+        # Black on white should darken by the preview luminance times alpha.
+        for y in range(4, H, 8):
+            for x in range(4, W, 8):
+                r, g, b, a = png.getpixel((x, y))
+                luma = (109 * r + 366 * g + 37 * b) / 512
+                expected.append((i, x, y, 255 - round(luma * a / 255)))
+    ET.ElementTree(root).write(out / 'masks.svg', encoding='utf-8')
+    export('masks.svg', 'canvas.png', '--export-background=white', f'--export-width={4 * W}')
+    log = export('masks.svg', 'masks.pdf')
+    subprocess.run([pdftocairo, '-scale-to-x', str(4 * W), '-scale-to-y', str(4 * height), '-png', '-singlefile',
+                    out / 'masks.pdf', out / 'page'], check=True, timeout=30, stdin=subprocess.DEVNULL)
+    with Image.open(out / 'canvas.png') as canvas, Image.open(out / 'page.png') as page:
+        assert canvas.size == page.size == (4 * W, 4 * height)
+        canvas, page = canvas.convert('RGB'), page.convert('RGB')
+        differences = []
+        for i, x, y, target in expected:
+            point = (4 * x + 2, 4 * (i * H + y) + 2)
+            shown, printed = canvas.getpixel(point), page.getpixel(point)
+            if any(max(a, b, target) - min(a, b, target) > 2 for a, b in zip(shown, printed)):
+                differences.append((rows[i], x, y, target, shown, printed))
+        assert not differences, (len(differences), differences[:4])
+    assert 'Grey levels were kept without their calibration' not in log, log[-1000:]
+    print('PASS calibrated and DeviceGray luminosity masks agree at', len(expected), 'block centres', flush=True)
+
+
 def comparison_cases(out, export, gray_profile):
     # The two eight-bit pictures differ in just one fully transparent pixel.
     rows = (CAL[0], CAL[1], CAL[2] + '-distinct', CAL[3])
@@ -415,8 +475,12 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc', 'icc-mixed',
-                                           'calibrated', 'calibrated-mixed', 'calibrated-comparison'))
+                                           'calibrated', 'calibrated-mixed', 'calibrated-comparison',
+                                           'calibrated-luminosity'))
+    parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only calibrated-luminosity')
     args = parser.parse_args()
+    if args.only == 'calibrated-luminosity' and not args.pdftocairo:
+        parser.error('--only calibrated-luminosity requires --pdftocairo')
     out = args.output.resolve()
     out.mkdir(parents=True)
     env = dict(os.environ, LANG='C', LC_ALL='C', OMP_NUM_THREADS='1', INKSCAPE_DATADIR=str(args.data_dir.resolve()),
@@ -439,9 +503,12 @@ def main():
 
     gray_profile = None
     dll = args.dll_dir.resolve()
-    if args.only in ('calibrated', 'calibrated-mixed', 'calibrated-comparison'):
+    if args.only and args.only.startswith('calibrated'):
         helper = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
         gray_profile = helper['profiles'](dll / 'liblcms2-2.dll' if os.name == 'nt' else 'liblcms2.so.2')[1]
+    if args.only == 'calibrated-luminosity':
+        luminosity_masks(out, export, gray_profile, args.pdftocairo.resolve())
+        return
     if args.only == 'calibrated-comparison':
         comparison_cases(out, export, gray_profile)
         return

@@ -301,6 +301,13 @@ the same ink amounts in DeviceCMYK.
 and CalGray against the original levels in DeviceGray. The calibration
 warning names only the pictures. The masks remain neutral coverage.
 
+A separate case is using a calibrated picture as the artwork inside an
+SVG luminosity mask. PDF uses its display PNG and alpha to calculate
+visibility, as the canvas does. Only visible art prints with the original
+grey ink levels and the warning about omitted calibration.
+`pdf-mask16-smoke.py --only calibrated-luminosity` with `--pdftocairo`
+checks both uses and samples 192 points across four masks.
+
 The PDF nonstroking opacity (`/ca`) stays on the picture as object
 opacity. It scales the result even when the image has no mask. A
 half-opaque image behind a 50% mask prints at 25% coverage. The stored

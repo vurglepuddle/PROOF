@@ -152,8 +152,14 @@ void DrawContext::paint_raster(SPImage const *image)
         decoded ? std::string_view(decoded, decoded_len) : std::string_view{}, img_width, img_height);
     // A picture in a spot ink prints on its plate. An opacity mask reads how it shows instead.
     std::optional<CapyPDF_TransparencyGroupId> inked;
-    if (kept.state == RetainedSamples::State::Valid && kept.ink) {
-        if (!_soft_mask) {
+    // In an SVG luminosity mask, a calibrated grey uses the bound display
+    // PNG and its alpha, just like the canvas. Keep raw levels for print.
+    bool const calibrated_mask = kept.state == RetainedSamples::State::Valid &&
+                                 kept.pixels->model == RasterPixels::Model::Gray &&
+                                 RetainedSamples::calibrated_gray(*image->getRepr()) &&
+                                 (_soft_mask || image->isInMask());
+    if (kept.state == RetainedSamples::State::Valid && (kept.ink || calibrated_mask)) {
+        if (kept.ink && !_soft_mask) {
             auto const smooth = get_interpolation(image->style->image_rendering.computed);
             inked = _doc.ink_picture(kept, smooth == CAPY_INTERPOLATION_AUTO ? std::nullopt
                                                                              : std::optional(smooth == CAPY_INTERPOLATION_SMOOTH),
