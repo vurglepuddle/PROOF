@@ -25,6 +25,7 @@
 
 #include "desktop.h"
 #include "document.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "inkscape-window.h"
 #include "object/sp-item.h"
 #include "preflight/report.h"
@@ -33,6 +34,8 @@
 
 namespace Inkscape::UI::Dialog {
 namespace {
+
+namespace PageBleed = Extension::Internal::PdfBuilder::PageBleed;
 
 char const *severity(Preflight::Severity value)
 {
@@ -60,6 +63,7 @@ public:
 
 private:
     void changed();
+    void bleed_options();
     void check(Preflight::Policy const &policy);
     void show_page(std::size_t offset);
     SPItem *target(Gtk::ListBoxRow *row) const;
@@ -80,6 +84,8 @@ private:
     Gtk::Grid _settings;
     Gtk::SpinButton _scale, _ppi, _type, _line;
     Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
+    Gtk::CheckButton _custom{_("Use sa_ved custom PDF bleed in this check"), true}, _trim{_("Tr_im only"), true};
+    PageBleed::Sides _saved_bleed{};
     Gtk::Button _recheck{_("_Recheck"), true}, _close{_("_Close"), true};
     Gtk::Button _previous{_("_Previous"), true}, _next{_("_Next"), true}, _go{_("_Go to object"), true};
     Gtk::ScrolledWindow _scroll;
@@ -121,11 +127,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0);
     field(_("Minimum _type (pt)"), "PreflightType", _type, 0, 1, policy.minimum_em_pt, .5, 2);
     field(_("Minimum _line (pt)"), "PreflightLine", _line, 2, 1, policy.minimum_line_pt, .05, 2);
-    _bleed.set_name("PreflightBleed");
-    _bleed.set_active(Preferences::get()->getBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true));
-    _bleed.set_tooltip_text(_("This reads the saved PDF setting when the window opens. Change the actual PDF under Marks and Bleeds."));
-    _bleed.signal_toggled().connect([this] { changed(); });
-    _settings.attach(_bleed, 0, 2, 4, 1);
+    bleed_options();
     _recheck.set_name("PreflightRecheck");
     _recheck.set_valign(Gtk::Align::CENTER);
     _recheck.add_css_class("suggested-action");
@@ -207,6 +209,48 @@ void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton 
     _settings.attach(spin, x + 1, y);
 }
 
+void PreflightWindow::bleed_options()
+{
+    // Snapshot the saved plan once. Comparing other plans here must never
+    // change the PDF preferences or reset the user's choice on Recheck.
+    auto prefs = Preferences::get();
+    Glib::ustring const prefix = "/extensions/org.inkscape.output.pdf.capypdf.";
+    bool const document = prefs->getBool(prefix + "usePageBleed", true) ||
+                          prefs->getString(prefix + "textToPath") == "LaTeX";
+    if (!document) {
+        for (std::size_t i = 0; i < _saved_bleed.size(); ++i) {
+            _saved_bleed[i] = PageBleed::points(prefs->getDouble(prefix + PageBleed::KEYS[i]));
+        }
+    }
+    _bleed.set_name("PreflightBleed");
+    _bleed.set_active(document);
+    _bleed.set_tooltip_text(_("This reads the saved PDF setting when the window opens. Change the actual PDF under Marks and Bleeds."));
+    _bleed.signal_toggled().connect([this] { changed(); });
+    if (_saved_bleed == PageBleed::Sides{}) {
+        _settings.attach(_bleed, 0, 2, 4, 1);
+        return;
+    }
+
+    _bleed.set_label(_("Document _bleed"));
+    _trim.set_name("PreflightTrimOnly");
+    _custom.set_name("PreflightCustomBleed");
+    for (auto button : {&_trim, &_custom}) {
+        button->set_group(_bleed);
+        button->set_tooltip_text(_("This changes only the check. Change the actual PDF under Marks and Bleeds."));
+        button->signal_toggled().connect([this] { changed(); });
+    }
+    _custom.set_active(true);
+    _settings.attach(_bleed, 0, 2, 2, 1);
+    _settings.attach(_trim, 2, 2, 2, 1);
+    _settings.attach(_custom, 0, 3, 4, 1);
+    auto const &[top, right, bottom, left] = _saved_bleed;
+    auto details = Gtk::make_managed<Gtk::Label>(Glib::ustring::compose(
+        _("Saved PDF bleed    Top %1 pt    Right %2 pt    Bottom %3 pt    Left %4 pt"), top, right, bottom, left));
+    details->set_name("PreflightBleedAmounts");
+    readable(*details);
+    _settings.attach(*details, 0, 4, 4, 1);
+}
+
 void PreflightWindow::changed()
 {
     if (!_report) return;
@@ -223,6 +267,7 @@ void PreflightWindow::recheck()
     for (auto spin : {&_scale, &_ppi, &_type, &_line}) spin->update();
     Preflight::Policy policy{_scale.get_value() / 100, _ppi.get_value(), _type.get_value(), _line.get_value()};
     policy.include_page_bleed = _bleed.get_active();
+    if (_custom.get_active()) policy.custom_bleed_pt = _saved_bleed;
     _report.reset();
     show_page(0);
     _status.set_text(_("Checking the document…"));

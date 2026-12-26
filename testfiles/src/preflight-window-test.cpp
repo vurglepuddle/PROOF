@@ -14,6 +14,7 @@
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
+#include "preferences.h"
 #include "selection.h"
 #include "ui/dialog/preflight-window.h"
 #include "ui/util.h"
@@ -23,6 +24,18 @@
 
 namespace Inkscape::UI::Dialog {
 namespace {
+
+void setup_window()
+{
+    static bool const ready = [] {
+        if (!Application::exists()) Application::create(false);
+        gtk_init();
+        Gtk::init_gtkmm_internals();
+        UI::Widget::register_all();
+        return true;
+    }();
+    (void)ready;
+}
 
 Gtk::Window *visible_preflight()
 {
@@ -61,10 +74,7 @@ void expect_in_view(Gtk::Widget &widget, int width, int height)
 TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
-    if (!Application::exists()) Application::create(false);
-    gtk_init();
-    Gtk::init_gtkmm_internals();
-    UI::Widget::register_all();
+    setup_window();
     auto doc = SPDocument::createNewDocFromMem(std::string_view(
         "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='100'>"
         "<rect id='block' x='10' y='10' width='80' height='60' fill='#e31' stroke='#302' stroke-width='.1'/>"
@@ -151,6 +161,86 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         EXPECT_FALSE(go->get_sensitive());
         g_signal_emit_by_name(recheck->gobj(), "clicked");
         // The desktop can go away before the queued check runs.
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, SavedCustomBleedIsAReadOnlyChoice)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    Glib::ustring const prefix = "/extensions/org.inkscape.output.pdf.capypdf.";
+    prefs->setString(prefix + "textToPath", "embed");
+    prefs->setBool(prefix + "usePageBleed", false);
+    prefs->setDouble(prefix + "bleedTop", 3);
+    prefs->setDouble(prefix + "bleedRight", 6);
+    prefs->setDouble(prefix + "bleedBottom", 9);
+    prefs->setDouble(prefix + "bleedLeft", 12);
+    // Only the custom plan includes the two RGB objects. Only the trim
+    // plan leaves the process fill crossing an edge without bleed.
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             width="120" height="100" viewBox="0 0 120 100">
+          <defs><view id="page" viewBox="0 0 120 100" inkscape:bleed="4"/></defs>
+          <rect id="left" x="-14" y="30" width="4" height="10" fill="red"/>
+          <rect id="right" x="125" y="30" width="2" height="10" fill="blue"/>
+          <rect id="edge" x="-2" y="8" width="16" height="10" fill="device-cmyk(0 0 0 1)"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [&](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto document = dynamic_cast<Gtk::CheckButton *>(widget("PreflightBleed"));
+        auto custom = dynamic_cast<Gtk::CheckButton *>(widget("PreflightCustomBleed"));
+        auto trim = dynamic_cast<Gtk::CheckButton *>(widget("PreflightTrimOnly"));
+        auto amounts = dynamic_cast<Gtk::Label *>(widget("PreflightBleedAmounts"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        ASSERT_TRUE(document && custom && trim && amounts && recheck && list);
+        EXPECT_TRUE(custom->get_active());
+        EXPECT_FALSE(document->get_active() || trim->get_active());
+        EXPECT_TRUE(amounts->get_text().find("12") != Glib::ustring::npos);
+        EXPECT_TRUE(list->get_row_at_index(1));
+        EXPECT_FALSE(list->get_row_at_index(2));
+        auto compare = [&](Gtk::CheckButton &choice, int rows) {
+            choice.set_active(true);
+            EXPECT_FALSE(list->get_row_at_index(0));
+            g_signal_emit_by_name(recheck->gobj(), "clicked");
+            settle();
+            EXPECT_TRUE(choice.get_active());
+            if (rows) EXPECT_TRUE(list->get_row_at_index(rows - 1));
+            EXPECT_FALSE(list->get_row_at_index(rows));
+            EXPECT_FALSE(prefs->getBool(prefix + "usePageBleed", true));
+            EXPECT_DOUBLE_EQ(prefs->getDouble(prefix + "bleedLeft"), 12);
+            EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        };
+        compare(*document, 0);
+        compare(*trim, 1);
+        compare(*custom, 2);
+
+        // The PDF under a LaTeX overlay always keeps the document bleed.
+        window->close();
+        settle();
+        prefs->setString(prefix + "textToPath", "LaTeX");
+        show_preflight(desktop);
+        settle();
+        window = visible_preflight();
+        ASSERT_TRUE(window);
+        document = dynamic_cast<Gtk::CheckButton *>(widget("PreflightBleed"));
+        ASSERT_TRUE(document);
+        EXPECT_TRUE(document->get_active());
+        EXPECT_FALSE(widget("PreflightCustomBleed"));
     }
     settle();
     EXPECT_FALSE(visible_preflight());

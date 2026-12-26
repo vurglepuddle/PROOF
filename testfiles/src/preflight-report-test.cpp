@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #include "doc-per-case-test.h"
 #include "document.h"
@@ -217,6 +218,95 @@ TEST_F(PreflightReportTest, AsymmetricBleedChecksOnlyUncoveredEdges)
     load(page + R"svg(<rect id="paper" x="80" y="90" width="16" height="16" fill="device-cmyk(0 0 0 0)"/>
         <rect id="corner" x="-6" y="-8" width="16" height="16" fill="device-cmyk(0 0 0 1)"/>)svg");
     check_left(inspect(*doc), "fill-crosses-unbled-edge", "corner");
+}
+
+TEST_F(PreflightReportTest, CustomBleedOnBarePageIncludesThePrintedBand)
+{
+    // Only a topmost rectangle can prove that the fill crosses trim.
+    load(R"svg(<rect id="band" x="-15" y="32" width="4" height="8" fill="blue"/>
+        <rect id="beyond" x="-22" y="32" width="4" height="8" fill="red"/>
+        <rect id="edge" x="-2" y="8" width="32" height="12" fill="device-cmyk(0 0 0 1)"/>)svg");
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Policy plan;
+    plan.custom_bleed_pt = {3, 6, 9, 12};
+    // Custom amounts saved beside an active document choice are dormant.
+    auto const original = inspect(*doc, plan);
+    EXPECT_EQ(json(original), json(inspect(*doc)));
+    EXPECT_EQ(count(original, Rule::SolidCrossing, "edge"), 1u);
+    EXPECT_EQ(count(original, Rule::RgbFill), 0u);
+
+    plan.include_page_bleed = false;
+    auto const report = inspect(*doc, plan);
+    ASSERT_EQ(report.pages.size(), 1u);
+    EXPECT_FALSE(report.pages[0].bleed);
+    EXPECT_TRUE(report.pages[0].bleed_included);
+    EXPECT_EQ(report.placements, 2u);
+    ASSERT_EQ(report.findings.size(), 1u) << json(report);
+    EXPECT_EQ(count(report, Rule::RgbFill, "band"), 1u);
+    EXPECT_NE(json(report).find(R"("custom_bleed_pt":{"top":3,"right":6,"bottom":9,"left":12})"), std::string::npos);
+
+    plan.custom_bleed_pt = {};
+    auto const trim = inspect(*doc, plan);
+    EXPECT_FALSE(trim.pages[0].bleed_included);
+    EXPECT_EQ(json(trim).find("custom_bleed_pt"), std::string::npos);
+    EXPECT_EQ(count(trim, Rule::SolidCrossing, "edge"), 1u);
+    EXPECT_EQ(count(trim, Rule::RgbFill), 0u);
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+}
+
+TEST_F(PreflightReportTest, CustomBleedUsesPointsOnAScaledShiftedPage)
+{
+    // Each user unit is 1.5 pt. The back page with the override spans
+    // x = 152..244 and y = 6..46 in these coordinates.
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+        width="192" height="96" viewBox="0 0 96 48">
+        <defs><view id="front" viewBox="0 0 96 48"/><view id="back" viewBox="160 8 80 32"/></defs>
+        <g fill="blue">
+          <rect id="left" x="152.25" y="10" width="1" height="1"/>
+          <rect id="top" x="170" y="6.25" width="1" height="1"/>
+          <rect id="right" x="242.75" y="20" width="1" height="1"/>
+          <rect id="bottom" x="190" y="44.75" width="1" height="1"/>
+          <rect id="beyond" x="150.75" y="15" width="1" height="1"/>
+        </g></svg>)svg"));
+    ASSERT_TRUE(doc);
+    EXPECT_EQ(inspect(*doc).placements, 0u);
+    Policy plan;
+    plan.include_page_bleed = false;
+    plan.custom_bleed_pt = {3, 6, 9, 12};
+    for (double scale : {1., 2.}) {
+        plan.output_scale = scale;
+        auto const report = inspect(*doc, plan);
+        ASSERT_EQ(report.pages.size(), 2u);
+        EXPECT_NEAR(report.pages[1].width_mm, 120 * 25.4 / 72 * scale, 1e-6);
+        EXPECT_EQ(report.placements, 4u);
+        ASSERT_EQ(report.findings.size(), 4u) << json(report);
+        for (auto id : {"left", "top", "right", "bottom"}) EXPECT_EQ(count(report, Rule::RgbFill, id), 1u);
+        for (auto const &row : report.findings) EXPECT_EQ(row.page, 2u);
+    }
+}
+
+TEST_F(PreflightReportTest, CustomBleedCanExposeOnePreviouslyCoveredEdge)
+{
+    load(R"svg(<defs><view id="page" viewBox="0 0 192 96" inkscape:bleed="4"/></defs>
+        <rect id="corner" x="-6" y="-8" width="16" height="16" fill="device-cmyk(0 0 0 1)"/>)svg");
+    EXPECT_TRUE(inspect(*doc).findings.empty());
+    Policy plan;
+    plan.include_page_bleed = false;
+    plan.custom_bleed_pt = {3, 6, 9, 0};
+    auto const report = inspect(*doc, plan);
+    EXPECT_TRUE(report.pages.at(0).bleed);
+    EXPECT_TRUE(report.pages.at(0).bleed_included);
+    ASSERT_EQ(report.findings.size(), 1u) << json(report);
+    EXPECT_EQ(report.findings.front().rule, Rule::SolidCrossingUnbledEdge);
+    EXPECT_EQ(report.findings.front().edge, TrimEdge::Left);
+    plan.custom_bleed_pt = {};
+    EXPECT_EQ(count(inspect(*doc, plan), Rule::SolidCrossingOmitted, "corner"), 1u);
+    for (auto bad : {-1., 1441., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        plan.custom_bleed_pt[3] = bad;
+        EXPECT_THROW(inspect(*doc, plan), std::invalid_argument);
+    }
 }
 
 TEST_F(PreflightReportTest, FinalSizeChangesAdviceWithoutChangingStyle)

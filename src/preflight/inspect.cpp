@@ -12,6 +12,7 @@
 
 #include "bleed.h"
 #include "document.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
@@ -143,19 +144,22 @@ struct Capture {
         }
     }
 
-    void page(Geom::Rect trim, Geom::Rect media)
+    void page(Geom::Rect trim, Geom::Rect saved)
     {
-        auto const mm = result.policy.output_scale * (25.4 / 96);
+        auto const &policy = result.policy;
+        auto const mm = policy.output_scale * (25.4 / 96);
         auto const w = trim.width() * mm, h = trim.height() * mm;
-        auto const good = finite(trim) && finite(media) && media.contains(trim) &&
+        // The PDF override is in physical points even on a scaled SVG or a bare viewport.
+        auto const media = policy.include_page_bleed ? saved
+            : Extension::Internal::PdfBuilder::PageBleed::expand(trim, policy.custom_bleed_pt);
+        auto const good = finite(trim) && finite(saved) && saved.contains(trim) && finite(media) && media.contains(trim) &&
                           w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h);
         if (!good) {
             result.findings.push_back({Rule::PageSize, Severity::Problem, {}, {},
                                       static_cast<unsigned>(sheets.size() + 1)});
-            media = trim;
         }
-        auto const has_bleed = good && media != trim;
-        auto const included = has_bleed && result.policy.include_page_bleed;
+        auto const has_bleed = good && saved != trim;
+        auto const included = good && media != trim;
         result.pages.push_back({good ? w : 0., good ? h : 0., has_bleed, included});
         sheets.push_back({trim, included ? media : trim, {}});
     }
@@ -491,7 +495,7 @@ struct Capture {
 
 Report inspect(SPDocument &document, Policy const &policy)
 {
-    if (!policy.valid()) throw std::invalid_argument("Preflight limits and scale must be finite and positive");
+    if (!policy.valid()) throw std::invalid_argument("Invalid preflight limits, scale or bleed amounts");
     document.ensureUpToDate();
     Capture scan(document, policy);
     if (!scan.result.truncated) scan.ink_definitions();

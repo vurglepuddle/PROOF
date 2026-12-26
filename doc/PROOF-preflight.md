@@ -49,11 +49,14 @@ joins, narrow filled shapes and registration have separate concerns.
   never merges them here. These are warnings in the source check.
   An invalid or incomplete definition is listed as unchecked. A
   recoloured stop no longer claiming its old ink is excluded.
-- **Bleed** takes the amounts set with the Page tool. When the window
-  opens, the check uses the saved PDF choice. Toggle **Include document
-  bleed in this check** to compare with trim-only output. Changing the
-  check leaves export settings and artwork alone. To change the PDF,
-  use **Marks and Bleeds** in the PDF options.
+- **Bleed** starts with the saved PDF choice. **Include document
+  bleed in this check** uses the amounts set with the Page tool.
+  Clear it to compare with trim-only output. When custom PDF bleed is
+  active, the window shows all four amounts in points and lets you
+  compare that plan with document bleed or trim only. LaTeX uses
+  document bleed. Recheck keeps your choice. The check leaves artwork
+  and export settings alone. To change the PDF, use **Marks and Bleeds**
+  in the PDF options.
 - If artwork bounds extend past trim without bleed, the report asks
   once for that page. A bounding box can contain empty space. An
   unobstructed opaque rectangle can establish that fill really crosses
@@ -94,8 +97,11 @@ inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-s
 ```
 
 The command assumes document bleed unless given `--preflight-trim-only`.
-It does not read the PDF dialog for this choice. Each page records whether
-it has bleed and whether the proposed export will include it.
+It does not read the PDF dialog for this choice. In report data,
+`include_page_bleed` selects the document values. Each page records
+whether the document has bleed (`bleed`) and whether the plan includes
+any bleed (`bleed_included`). A custom plan also records `custom_bleed_pt`
+with `top`, `right`, `bottom` and `left` in points.
 The command-line scale is a factor, so 2 means 200%. Use positive
 numbers with a decimal point where needed. The same input and output
 rules apply to SVG piped to `--pipe`. The command writes one UTF-8 JSON

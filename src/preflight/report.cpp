@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "report.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,12 +13,19 @@
 
 namespace Inkscape::Preflight {
 
+bool Policy::uses_custom_bleed() const
+{
+    return !include_page_bleed && custom_bleed_pt != std::array<double, 4>{};
+}
+
 bool Policy::valid() const
 {
     for (auto value : {output_scale, minimum_ppi, minimum_em_pt, minimum_line_pt}) {
         if (!(value > 0 && std::isfinite(value))) return false;
     }
-    return true;
+    return include_page_bleed || std::all_of(custom_bleed_pt.begin(), custom_bleed_pt.end(), [](double amount) {
+        return amount == Extension::Internal::PdfBuilder::PageBleed::points(amount);
+    });
 }
 
 std::size_t Report::count(Severity severity) const
@@ -67,9 +75,9 @@ Description description(Rule rule)
         case Rule::BleedQuestion: return {"check-bleed", N_("Artwork bounds extend past this page edge. Did you mean to add bleed?")};
         case Rule::SolidCrossing: return {"fill-crosses-trim", N_("This solid fill crosses the page edge. No bleed is set for this page. Check its bleed with the Page tool.")};
         case Rule::BleedOmitted: return {"bleed-omitted", N_("Artwork bounds extend past this page edge. The planned output omits the page bleed. Check Marks and Bleeds before saving.")};
-        case Rule::SolidCrossingOmitted: return {"fill-crosses-trim-omitted", N_("This solid fill crosses the page edge, but the planned output omits the bleed. Did you mean to turn on Include document bleed?")};
-        case Rule::UnbledEdge: return {"check-unbled-edge", N_("Artwork bounds extend past the %1 edge. This side has no bleed. Check it with the Page tool.")};
-        case Rule::SolidCrossingUnbledEdge: return {"fill-crosses-unbled-edge", N_("This solid fill crosses the %1 edge. This side has no bleed. Check it with the Page tool.")};
+        case Rule::SolidCrossingOmitted: return {"fill-crosses-trim-omitted", N_("This solid fill crosses the page edge, but the planned output omits the bleed. Did you mean to turn on Use document bleed?")};
+        case Rule::UnbledEdge: return {"check-unbled-edge", N_("Artwork bounds extend past the %1 edge. The planned output has no bleed on this side. Check Marks and Bleeds or the Page tool.")};
+        case Rule::SolidCrossingUnbledEdge: return {"fill-crosses-unbled-edge", N_("This solid fill crosses the %1 edge. The planned output has no bleed on this side. Check Marks and Bleeds or the Page tool.")};
         case Rule::UnknownItem: return {"unknown-item", N_("This object could not be inspected.")};
         case Rule::MissingSource: return {"missing-source", N_("This clone has no source.")};
         case Rule::Limits: return {"limits", N_("The inspection reached its limit. Some artwork was not checked.")};
@@ -173,8 +181,13 @@ std::string json(Report const &report)
         << R"({"version":1,"destination":"print","scope":"document-source","clean":false)"
         << R"(,"truncated":)" << report.truncated
         << R"(,"output_scale":)" << p.output_scale
-        << R"(,"include_page_bleed":)" << p.include_page_bleed
-        << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
+        << R"(,"include_page_bleed":)" << p.include_page_bleed;
+    if (p.uses_custom_bleed()) {
+        auto const &[top, right, bottom, left] = p.custom_bleed_pt;
+        out << R"(,"custom_bleed_pt":{"top":)" << top << R"(,"right":)" << right
+            << R"(,"bottom":)" << bottom << R"(,"left":)" << left << '}';
+    }
+    out << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
         << R"(,"minimum_em_pt":)" << p.minimum_em_pt << R"(,"minimum_line_pt":)" << p.minimum_line_pt
         << R"(},"counts":{"problems":)" << report.count(Severity::Problem)
         << R"(,"warnings":)" << report.count(Severity::Warning)

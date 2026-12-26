@@ -2,6 +2,7 @@
 #ifndef INKSCAPE_PREFLIGHT_REPORT_H
 #define INKSCAPE_PREFLIGHT_REPORT_H
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -18,7 +19,10 @@ struct Policy {
     double minimum_em_pt = 6;
     double minimum_line_pt = 0.25;
     bool include_page_bleed = true;
+    /// When document bleed is off, top, right, bottom and left in PDF points. All zero means trim only.
+    std::array<double, 4> custom_bleed_pt{};
 
+    bool uses_custom_bleed() const;
     bool valid() const;
 };
 
@@ -64,8 +68,8 @@ struct Finding {
 struct Page {
     double width_mm;
     double height_mm;
-    bool bleed;
-    bool bleed_included;
+    bool bleed;          ///< The page has document bleed.
+    bool bleed_included; ///< The checked output has bleed on at least one side.
 };
 
 struct Report {
