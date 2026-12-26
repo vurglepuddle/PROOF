@@ -183,6 +183,8 @@ case "$scope" in
         ;;
     clones)
         run_suite test_transform-stroke \
+            TransformStrokeTest.SharedClipForkAndRetainedSibling \
+            TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
             TransformStrokeTest.HairlineBelongsToTheClone \
             TransformStrokeTest.ClonedSourceMaskKeepsItsOwnPen \
             TransformStrokeTest.ClonedMaskComposesAcrossEdits \
@@ -194,6 +196,7 @@ case "$scope" in
         run_suite test_ai-native-import \
             AiNativeImportTest.PicturesInASpotInkStayInIt \
             AiNativeImportTest.CalibratedGrayPreviewBelongsOnlyToItsRetainedSamples \
+            AiNativeImportTest.GrayCalibrationWarningsFollowOnlyWrittenPictures \
             AiNativeImportTest.RetainedSamplesBindingFollowsImageByteEdits
         ;;
 esac
