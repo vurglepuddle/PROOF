@@ -218,9 +218,15 @@ std::vector<Recipe> decode_rows(std::string const &data)
             if (!(stream >> std::quoted(k) >> std::quoted(v))) return {};
             recipe.options.emplace(k, v);
         }
-        // Older PDF rows keep their original defaults for options added later, independent of
-        // the settings used for the last PDF.
+        // Older PDF rows keep their original defaults for options added later. Only a row
+        // with no saved options inherits the settings used for the last PDF.
         if (count && recipe.id == "org.inkscape.output.pdf.capypdf") {
+            recipe.options.emplace("usePageBleed", "true");
+            recipe.options.emplace("trimMarks", "false");
+            recipe.options.emplace("trimMarkOffset", "6");
+            recipe.options.emplace("trimMarkWeight", "0.25");
+            recipe.options.emplace("registrationMarks", "false");
+            recipe.options.emplace("preserveHyperlinks", "true");
             recipe.options.emplace("preserveLayers", "true");
             recipe.options.emplace("compressContent", "true");
             recipe.options.emplace("embedThumbnails", "false");

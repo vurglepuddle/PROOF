@@ -22,6 +22,11 @@ publishing the second file rolls back the pair. If another change
 prevents recovery, the error names the folder holding the previous
 files. On Unix, this operation requires a filesystem with hard links.
 
+A PDF row saved by an earlier version keeps its choices. For example,
+if the row predates printer’s marks, reopening it after a different job
+with marks leaves the marks off. A row with no settings of its own uses
+the writer’s current choices.
+
 For raster output, the window uses the first applicable size in this order.
 
 1. A row size the user entered or saved.

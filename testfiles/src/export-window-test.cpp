@@ -700,6 +700,43 @@ TEST_F(ExportWindow, CustomPdfPageBleed)
 }
 #endif
 
+TEST_F(ExportWindow, LegacyPdfRowsKeepTheirPrintDefaults)
+{
+    constexpr auto id = "org.inkscape.output.pdf.capypdf";
+    if (!Extension::db.get(id)) Extension::Internal::PdfOutput::init();
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(id));
+    ASSERT_TRUE(ext);
+    auto const original = read_options(*ext);
+    auto const gui = ext->get_gui();
+    auto restore = scope_exit([&] { apply_options(*ext, original); ext->set_gui(gui); });
+    ext->set_gui(false);
+
+    // The first PDF rows had five options. Trim marks arrived before their adjustable sizes.
+    Options const first{{"PDFversion", "PDF-2.0"}, {"textToPath", "embed"}, {"strokesToPath", "false"},
+                        {"blurToBitmap", "true"}, {"resolution", "300"}};
+    auto trim = first;
+    trim.emplace("usePageBleed", "false");
+    trim.emplace("trimMarks", "true");
+    apply_options(*ext, {{"usePageBleed", "false"}, {"trimMarks", "true"}, {"trimMarkOffset", "12.5"},
+                         {"trimMarkWeight", "0.5"}, {"registrationMarks", "true"}, {"preserveHyperlinks", "false"}});
+    auto const recent = read_options(*ext);
+    auto const rows = decode_rows(encode_rows({{pdf, id, first}, {pdf, id, trim}, {pdf, id, recent},
+                                               {pdf, id, {}}, {svg, SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE, first}}));
+    ASSERT_EQ(rows.size(), 5u);
+    EXPECT_TRUE(rows[3].options.empty());
+    EXPECT_EQ(rows[4].options, first);
+    for (auto i : {0, 1, 2}) {
+        SCOPED_TRACE(i);
+        apply_options(*ext, rows[i].options);
+        EXPECT_EQ(ext->get_param_bool("usePageBleed"), i == 0);
+        EXPECT_EQ(ext->get_param_bool("trimMarks"), i != 0);
+        EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkOffset"), i == 2 ? 12.5 : 6);
+        EXPECT_DOUBLE_EQ(ext->get_param_float("trimMarkWeight"), i == 2 ? 0.5 : 0.25);
+        EXPECT_EQ(ext->get_param_bool("registrationMarks"), i == 2);
+        EXPECT_EQ(ext->get_param_bool("preserveHyperlinks"), i != 2);
+    }
+}
+
 TEST_F(ExportWindow, TrimMarksOnlyOnArtboards)
 {
     if (!Extension::Internal::PdfOutput::supports_pdf17()) GTEST_SKIP();
