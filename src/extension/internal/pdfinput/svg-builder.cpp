@@ -3055,11 +3055,22 @@ Inkscape::XML::Node *SvgBuilder::_createMask(double width, double height) {
     }
 }
 
+// PDF's nonstroking opacity (/ca) scales the painted image in addition to its
+// own alpha. Leave pixel samples and separate masks intact. A transparency
+// Form already moved its outer /ca to the group and reset this value to 1.
+static void set_picture_opacity(Inkscape::XML::Node *node, GfxState *state)
+{
+    if (auto const opacity = state->getFillOpacity(); opacity != 1) {
+        node->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
+    }
+}
+
 void SvgBuilder::addImage(GfxState *state, Stream *str, int width, int height, GfxImageColorMap *color_map,
                           bool interpolate, int *mask_colors)
 {
     Inkscape::XML::Node *image_node = _createImage(str, width, height, color_map, interpolate, mask_colors);
     if (image_node) {
+        set_picture_opacity(image_node, state);
         _setBlendMode(image_node, state);
         _setTransform(image_node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
         _addToContainer(image_node);
@@ -3124,6 +3135,7 @@ void SvgBuilder::addMaskedImage(GfxState *state, Stream *str, int width, int hei
         gchar *mask_url = g_strdup_printf("url(#%s)", mask_node->attribute("id"));
         image_node->setAttribute("mask", mask_url);
         g_free(mask_url);
+        set_picture_opacity(image_node, state);
         _setBlendMode(image_node, state);
         _setTransform(image_node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
         _addToContainer(image_node);
@@ -3193,6 +3205,7 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
             auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
             bool const grey = color_map->getColorSpace()->getMode() == csDeviceGray;
             if (node && node->attribute("proof:samples") && (grey || node->attribute("proof:ink"))) {
+                set_picture_opacity(node, state);
                 _addToContainer(node);
                 _setBlendMode(node, state);
                 _setTransform(node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
@@ -3215,6 +3228,7 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
         gchar *mask_url = g_strdup_printf("url(#%s)", mask_node->attribute("id"));
         image_node->setAttribute("mask", mask_url);
         g_free(mask_url);
+        set_picture_opacity(image_node, state);
         _addToContainer(image_node);
         _setBlendMode(image_node, state);
         _setTransform(image_node, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));

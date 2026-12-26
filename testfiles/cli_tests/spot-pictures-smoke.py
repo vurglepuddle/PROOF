@@ -37,7 +37,7 @@ def numbers(values):
 
 
 def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mask=None, key=None, squares=AMOUNTS,
-         mask_variant=None, block=BLOCK, device_gray=False):
+         mask_variant=None, block=BLOCK, device_gray=False, opacity=1, group=False):
     w = PdfWriter()
     page = w.add_blank_page(200, 220)
 
@@ -103,9 +103,23 @@ def make(path, ink, data, alternate=CMYK, bits=8, decode=None, palette=None, mas
         elif mask_variant == 'extra':
             plane += b'\0'
         keys['SMask'] = stream(plane, **grey)
+    picture = stream(pixels, **keys)
+    if group:
+        # The outer /ca belongs to the transparency group. Inside it /ca starts at one.
+        resources = DictionaryObject({NameObject('/XObject'): DictionaryObject({NameObject('/Pic'): picture})})
+        transparency = DictionaryObject({NameObject('/S'): NameObject('/Transparency'), NameObject('/I'): BooleanObject(True),
+                                         NameObject('/CS'): NameObject('/DeviceCMYK')})
+        picture = stream(b'/Pic Do\n', Type=NameObject('/XObject'), Subtype=NameObject('/Form'),
+                         BBox=numbers((0, 0, 1, 1)), Resources=resources, Group=transparency)
     page[NameObject('/Resources')] = DictionaryObject({
-        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): stream(pixels, **keys)})})
-    content = f'q {W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q\n'
+        NameObject('/XObject'): DictionaryObject({NameObject('/Im0'): picture})})
+    state = ''
+    if opacity != 1:
+        # Only the image has a nonstroking alpha. The comparison squares stay opaque.
+        page['/Resources'][NameObject('/ExtGState')] = DictionaryObject({
+            NameObject('/Alpha'): DictionaryObject({NameObject('/ca'): FloatObject(opacity)})})
+        state = '/Alpha gs '
+    content = f'q {state}{W * CELL} 0 0 {H * CELL} 20 120 cm /Im0 Do Q\n'
     if not device_gray:
         page['/Resources'][NameObject('/ColorSpace')] = DictionaryObject({NameObject('/Ink'): plate})
         content += '/Ink cs\n'
@@ -175,6 +189,10 @@ def main():
         'soft-mask-partial': ('PROOF Red', dict(data=AMOUNTS, mask=partial)),
         'soft-mask-flate': ('PROOF Red', dict(data=AMOUNTS, mask=asymmetric, mask_variant='flate', block=25)),
         'soft-mask-gray': ('Black', dict(data=flipped, device_gray=True, mask=partial, mask_variant='flate', block=25)),
+        'picture-opacity': ('Black', dict(data=flipped, device_gray=True, opacity=.5)),
+        'picture-opacity-group': ('Black', dict(data=flipped, device_gray=True, opacity=.5, group=True)),
+        'picture-opacity-gray': ('Black', dict(data=flipped, device_gray=True, mask=bytes([128] * W * H), opacity=.5)),
+        'picture-opacity-spot': ('PROOF Red', dict(data=AMOUNTS, mask=partial, opacity=.5)),
         'colour-key': ('PROOF Red', dict(data=AMOUNTS, key=(100, 255))),
         'registration': ('All', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (1,) * 4))),
         'black': ('Black', dict(data=AMOUNTS, alternate=('/DeviceCMYK', (0,) * 4, (0, 0, 0, 1)))),
@@ -191,6 +209,7 @@ def main():
     for variant in ('matte', 'image-short'):
         cases['soft-mask-keep-gray-' + variant] = ('Black', dict(data=flipped, device_gray=True, mask=partial,
                                                                  mask_variant=variant))
+    cases['soft-mask-keep-size'][1]['opacity'] = .5
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -219,6 +238,7 @@ def main():
 
         amounts = spec.get('squares', AMOUNTS)
         block = spec.get('block', BLOCK)
+        opacity = spec.get('opacity', 1)
         coverage = spec.get('mask', bytes([255]) * (W * H))
         if spec.get('key'):
             a, b = spec['key']
@@ -238,9 +258,12 @@ def main():
                     image = images[0]
                     expect(image['/ColorSpace'] == '/DeviceGray' and image.get_data() == blocks(flipped, block=block),
                            label, 'straight grey levels changed')
-                    smask = image['/SMask']
-                    expect(smask['/ColorSpace'] == '/DeviceGray' and smask.get_data() == blocks(coverage, block=block),
-                           label, 'soft mask levels changed')
+                    if folded:
+                        smask = image['/SMask']
+                        expect(smask['/ColorSpace'] == '/DeviceGray' and smask.get_data() == blocks(coverage, block=block),
+                               label, 'soft mask levels changed')
+                    else:
+                        expect('/SMask' not in image, label, 'opacity baked into the image')
             folder = home / (label + '-plates')
             folder.mkdir()
             run(label + '-separate', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=tiffsep', '-r72',
@@ -256,8 +279,9 @@ def main():
                     found[plate] = [[255 - v for v in middles(im, 1, top)] for top in (True, False)]
             for plate, (picture, squares) in found.items():
                 want = amounts if plate == ink or ink == 'All' else bytes(W * H)
-                expect(all(abs(p - round(v * a / 255)) <= 1 for p, v, a in zip(picture, want, coverage)),
-                       label, 'picture on the plate', plate, picture[:8], list(want[:8]))
+                painted = [round(v * a * opacity / 255) for v, a in zip(want, coverage)]
+                expect(all(abs(p - v) <= 1 for p, v in zip(picture, painted)),
+                       label, 'picture on the plate', plate, picture[:8], painted[:8])
                 expect(all(abs(p - v) <= 1 for p, v in zip(squares, want)), label, 'squares on the plate', plate, squares[:8])
 
         def looks(source, label):
@@ -267,7 +291,7 @@ def main():
                 im = im.convert('RGB')
                 scale = im.width / 200
                 picture, squares = middles(im, scale, True), middles(im, scale, False)
-            apart = [max(abs(x - round(255 - (255 - y) * a / 255)) for x, y in zip(p, q))
+            apart = [max(abs(x - round(255 - (255 - y) * a * opacity / 255)) for x, y in zip(p, q))
                      for p, q, a in zip(picture, squares, coverage)]
             expect(max(apart) <= near, label, 'picture unlike the squares by', max(apart), picture[:3], squares[:3])
             return picture
@@ -299,6 +323,8 @@ def main():
         svg = home / 'opened.svg'
         run('open', args.inkscape, original, f'--export-filename={svg}')
         samples, attrs = kept(svg)
+        if opacity != 1 and not spec.get('group'):
+            expect(float(attrs.get('opacity', 1)) == opacity, 'lost image opacity', attrs.get('opacity'))
         if samples:
             grey = bytes(255 - v for v in amounts)
             want = ('CMYK', bytes(amounts)) if ink in process[:3] else ('L', grey)
@@ -328,7 +354,7 @@ def main():
             return
         ai = home / 'saved.ai'
         run('save', args.inkscape, svg, NATIVE, f'--export-filename={ai}')
-        if folded:
+        if folded or opacity != 1:
             plates(ai, 'native-page')
         back = home / 'reopened.svg'
         text = run('reopen', args.inkscape, ai, f'--export-filename={back}')

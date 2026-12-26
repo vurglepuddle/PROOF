@@ -104,6 +104,12 @@ pixels. A DeviceGray sample is already black at zero. Only a separation
 tint needs to be inverted for the TIFF. The native Illustrator picture
 writer can save both as editable pictures with their own transparency.
 
+The PDF nonstroking opacity (`/ca`) stays on the picture as object
+opacity. It scales the result even when the image has no mask. A
+half-opaque image behind a 50% mask prints at 25% coverage. The stored
+samples and mask still have their original levels. A transparency
+group's own opacity applies once to the group.
+
 Unsupported pairs keep the separate SVG mask and the existing native
 writer limits. These include different grids, nonlinear tints, explicit
 function ranges, nested masks, process and registration plates and
@@ -115,6 +121,8 @@ masked cases serially, with the same path arguments as the other cases.
 The `soft-mask-gray` control checks all 20,000 grey levels and alpha
 values after import, in the PDF, on the Illustrator page, after native
 reopen and in a second PDF. It also compares the four process plates.
+`--only '^picture-opacity'` checks ordinary and masked images, including
+a picture inside a transparency group.
 
 ## Colour keys
 
