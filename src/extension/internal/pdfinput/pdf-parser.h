@@ -25,9 +25,11 @@
 #endif
 
 #include <2geom/affine.h>
+#include <array>
 #include <glib/poppler-features.h>
 #include <map>
 #include <memory>
+#include <set>
 #include <gdkmm/enums.h>
 #include <Object.h>
 #include <string>
@@ -132,6 +134,9 @@ public:
     // Get the current graphics state object.
     GfxState *getState() { return state; }
 
+    // CMYK alternates of RGB mixed fills are not CMYK process paint.
+    std::set<std::string> const &rgbPairInks() const { return _rgb_pair_inks; }
+
     // Set the precision of approximation for specific shading fills.
     void setApproximationPrecision(double colorDelta, int maxDepth);
     void loadOptionalContentLayers(Dict *resources);
@@ -161,6 +166,12 @@ private:
     Geom::Affine baseMatrix; // default matrix for most recent
                              //   page/form/pattern
     int formDepth;
+
+    enum class RGBPair { None, IsolatedForm, Marked, Ink, Over, Complete };
+    RGBPair _rgb_pair = RGBPair::None;
+    std::array<double, 4> _rgb_axis{};
+    std::string _rgb_ink;
+    std::set<std::string> _rgb_pair_inks;
 
     Parser *parser; // parser for page content stream(s)
 

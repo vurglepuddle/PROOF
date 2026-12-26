@@ -18,6 +18,7 @@
 #include <glibmm/refptr.h>
 #include <gtkmm/dialog.h>
 #include <gtkmm/notebook.h>
+#include <set>
 #include <unordered_map>
 
 #include "extension/implementation/implementation.h"
@@ -183,7 +184,7 @@ public:
     bool custom_gui() const override { return true; }
 
 private:
-    void add_builder_page(
+    std::set<std::string> add_builder_page(
         std::shared_ptr<PDFDoc> pdf_doc,
         SvgBuilder *builder, SPDocument *doc,
         int page_num,

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex> // std::call_once()
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <2geom/transforms.h>
@@ -516,6 +517,20 @@ void PdfParser::execOp(Object *cmd, Object args[], int numArgs) {
 
   // find operator
   name = cmd->getCmd();
+  // Between the two axial shadings only the graphics state may change.
+  // In particular the clip and coordinate system must stay the same.
+  if (_rgb_pair != RGBPair::None) {
+      std::string_view command(name);
+      if (_rgb_pair == RGBPair::Ink && command == "gs") {
+          _rgb_pair = RGBPair::Over;
+      } else if (_rgb_pair == RGBPair::Ink || (_rgb_pair == RGBPair::Over && command != "sh") ||
+                 (_rgb_pair == RGBPair::Complete && command != "EMC") || command == "Do" ||
+                 (_rgb_pair == RGBPair::Marked && command != "m" && command != "l" && command != "c" &&
+                  command != "h" && command != "W" && command != "W*" && command != "n" &&
+                  command != "cm" && command != "gs" && command != "sh")) {
+          _rgb_pair = RGBPair::None;
+      }
+  }
     if (!(op = findOp(name))) {
     if (ignoreUndef == 0)
       error(errSyntaxError, getPos(), "Unknown operator '{0:s}'", name);
@@ -1568,6 +1583,26 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
   bool savedState = false;
 
   auto shading = std::unique_ptr<GfxShading>(res->lookupShading(args[0].getName(), nullptr, state));
+  if (_rgb_pair != RGBPair::None) {
+      auto const previous = std::exchange(_rgb_pair, RGBPair::None);
+      if (shading && shading->getType() == 2 && state->getFillOpacity() == 1 && state->getOverprintMode() == 1) {
+          std::array<double, 4> axis;
+          static_cast<GfxAxialShading *>(shading.get())->getCoords(&axis[0], &axis[1], &axis[2], &axis[3]);
+          auto space = shading->getColorSpace();
+          if (previous == RGBPair::Marked && space->getMode() == csSeparation && !space->isNonMarking() &&
+              !state->getFillOverprint() && state->getBlendMode() == gfxBlendNormal) {
+              auto ink = static_cast<GfxSeparationColorSpace *>(space);
+              if (ink->getName() && ink->getAlt() && ink->getAlt()->getMode() == csDeviceCMYK) {
+                  _rgb_ink = ink->getName()->toStr();
+                  _rgb_axis = axis;
+                  _rgb_pair = RGBPair::Ink;
+              }
+          } else if (previous == RGBPair::Over && space->getMode() == csDeviceRGB && axis == _rgb_axis &&
+                     state->getFillOverprint() && state->getBlendMode() == gfxBlendMultiply) {
+              _rgb_pair = RGBPair::Complete;
+          }
+      }
+  }
   if (!shading) {
     return;
   }
@@ -2924,8 +2959,13 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     baseMatrix = stateToAffine(state);
     builder->setBaseMatrix(baseMatrix);
 
-    // draw the form
+    // A marked pair is one isolated fill. Do not carry a partial pair
+    // across Form boundaries or infer anything from a mask.
+    auto const pair_form = transpGroup && isolated && !knockout && !softMask &&
+                           (!blendingColorSpace || blendingColorSpace->getMode() == csDeviceRGB);
+    _rgb_pair = pair_form ? RGBPair::IsolatedForm : RGBPair::None;
     parse(str, gFalse);
+    _rgb_pair = RGBPair::None;
 
     // restore base matrix
     baseMatrix = oldBaseMatrix;
@@ -3068,6 +3108,10 @@ void PdfParser::opEndIgnoreUndef(Object /*args*/[], int /*numArgs*/)
 //------------------------------------------------------------------------
 
 void PdfParser::opBeginMarkedContent(Object args[], int numArgs) {
+    // Marked paints inside a Form need no layer, but still identify the
+    // two shadings of an RGB fill for document mode inference.
+    _rgb_pair = _rgb_pair == RGBPair::IsolatedForm && numArgs == 1 && args[0].isName("MultiChannelPaint")
+                    ? RGBPair::Marked : RGBPair::None;
     if (ignoreMarkedContent()) {
         return;
     }
@@ -3089,6 +3133,9 @@ void PdfParser::opBeginMarkedContent(Object args[], int numArgs) {
 
 void PdfParser::opEndMarkedContent(Object /*args*/[], int /*numArgs*/)
 {
+    if (std::exchange(_rgb_pair, RGBPair::None) == RGBPair::Complete) {
+        _rgb_pair_inks.insert(_rgb_ink);
+    }
     if (ignoreMarkedContent()) {
         return;
     }

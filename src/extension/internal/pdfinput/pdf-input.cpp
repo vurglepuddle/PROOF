@@ -65,16 +65,21 @@
 #include "ai-native-open.h"
 #include "async/async.h"
 #include "colors/document-colors.h"
+#include "colors/spaces/base.h"
 #include "document-undo.h"
 #include "document.h"
 #include "extension/input.h"
 #include "extension/system.h"
 #include "inkscape.h"
+#include "object/sp-object-iterator.h"
 #include "object/sp-root.h"
+#include "object/sp-stop.h"
 #include "pdf-parser.h"
 #include "pdf-utils.h"
 #include "rgb-overprint.h"
 #include "preferences.h"
+#include "spot-ink.h"
+#include "style.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog-events.h"
 #include "ui/dialog-run.h"
@@ -829,6 +834,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     // PROOF: the press a PDF was made for, as the file itself says.
     auto const own_profile = output_intent_profile(*pdf_doc, pages);
     bool cmyk_picture = false;
+    std::set<std::string> rgb_pair_inks;
 
     // Create Inkscape document from file
     std::unique_ptr<SPDocument> doc;
@@ -862,7 +868,8 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
 
         for (auto p : pages) {
             // And then add each of the pages
-            add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
+            auto inks = add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
+            if (pages.size() == 1 && !own_profile) rgb_pair_inks = std::move(inks);
         }
         cmyk_picture = !(dlg ? mod->get_param_bool("convertColors", false) : convert_colors) && builder->sawCmykPicture();
 
@@ -944,7 +951,31 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     if (!is_importing) {
         namespace DC = Inkscape::Colors::DocumentColors;
         doc->ensureUpToDate();
-        DC::adopt(doc.get(), cmyk_picture ? Colors::Space::Type::CMYK : DC::inferMode(doc.get()), own_profile);
+        using Colors::Space::Type;
+        auto mode = cmyk_picture ? Type::CMYK : DC::inferMode(doc.get());
+        if (!cmyk_picture && mode == Type::CMYK && !rgb_pair_inks.empty()) {
+            // A CMYK alternate for an ink is not evidence of a CMYK document
+            // when it belongs to a measured RGB shading pair. Keep the normal
+            // inference for all process paint and unrelated inks.
+            auto cmyk = [](Colors::Color const &c) { return c.getSpace()->getComponentType() == Type::CMYK; };
+            for (auto *object : doc->getRoot()) {
+                auto style = object->style;
+                if (!style) continue;
+                if ((style->fill.isColor() && cmyk(style->fill.getColor())) ||
+                    (style->stroke.isColor() && cmyk(style->stroke.getColor()))) {
+                    mode = Type::CMYK;
+                    break;
+                }
+                if (!style->stop_color.set || style->stop_color.currentcolor || !cmyk(style->stop_color.getColor())) continue;
+                auto ink = SpotInk::read(object->getRepr());
+                if (!is<SPStop>(object) || !ink || !rgb_pair_inks.contains(ink->name)) {
+                    mode = Type::CMYK;
+                    break;
+                }
+                mode = Type::RGB;
+            }
+        }
+        DC::adopt(doc.get(), mode, own_profile);
     }
 
     // Restore undo
@@ -956,7 +987,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
 /**
  * Parses the selected page object of the given PDF document using PdfParser.
  */
-void
+std::set<std::string>
 PdfInput::add_builder_page(std::shared_ptr<PDFDoc>pdf_doc, SvgBuilder *builder, SPDocument *doc, int page_num, std::string const &crop_to, double color_delta)
 {
     // Check page exists
@@ -965,7 +996,7 @@ PdfInput::add_builder_page(std::shared_ptr<PDFDoc>pdf_doc, SvgBuilder *builder, 
     Page *page = catalog->getPage(page_num);
     if (!page) {
         std::cerr << "PDFInput::open: error opening page " << page_num << std::endl;
-        return;
+        return {};
     }
 
     // Apply crop settings
@@ -1020,6 +1051,9 @@ PdfInput::add_builder_page(std::shared_ptr<PDFDoc>pdf_doc, SvgBuilder *builder, 
             pdf_parser.build_annots(annotsArray->get(i), page_num);
         }
     }
+    auto group = page->getGroup();
+    if (group && !group->lookup("CS").isName("DeviceRGB")) return {};
+    return pdf_parser.rgbPairInks();
 }
 
 #include "../clear-n_.h"

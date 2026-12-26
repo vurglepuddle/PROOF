@@ -327,6 +327,8 @@ def main():
             if options.get('paired'):
                 # The two PDF shadings open as two paints. Native records below
                 # must still have the single editable gradient with mixed stops.
+                mode = ElementTree.parse(opened).getroot().get('{urn:x-proof:document:1}color-mode')
+                expect(mode == 'RGB', 'CMYK spot alternate changed the document mode to', mode)
                 expect([s[1] for s in kept(opened) if s[1]] == spots * len(stops),
                        'missing separation ramp in the opened PDF', kept(opened))
             elif name not in ('hard-edge', 'inside', 'paper') and not spread:
