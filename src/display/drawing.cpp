@@ -281,6 +281,13 @@ void Drawing::unsnapshot()
     assert(_snapshotted);
     _snapshotted = false; // Unsnapshot before replaying log so further work is not deferred.
     _funclog();
+    // Marker instances (including nested groups and text runs) are linked
+    // by the log. Only now do live owners have their final children.
+    while (!_pending_marker_styles.empty()) {
+        auto owner = *_pending_marker_styles.begin();
+        _pending_marker_styles.erase(_pending_marker_styles.begin());
+        owner->setChildrenStyle(owner->_context_style);
+    }
 }
 
 void Drawing::_pickItemsForCaching()

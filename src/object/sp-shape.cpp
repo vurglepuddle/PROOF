@@ -670,8 +670,8 @@ void SPShape::print(SPPrintContext* ctx) {
         delete new_style;
     }
 
-    // A child can itself have markers. Restore its incoming context for
-    // the rest of the siblings before returning to the caller.
+    // As on canvas, marker contents do not themselves place markers.
+    if (!hasMarkers()) return;
     auto const previous = ctx->context_item;
     for (auto const &[_, marker, tr] : this->get_markers()) {
         if (marker->markerUnits == SP_MARKER_UNITS_STROKEWIDTH && this->style->stroke_width.computed == 0) continue;

@@ -132,6 +132,7 @@ DrawingItem::DrawingItem(Drawing &drawing)
 
 DrawingItem::~DrawingItem()
 {
+    _drawing._pending_marker_styles.erase(this);
     _drawing._item_deleted_signal.emit(_key);
 
     // Remove caching candidate entry.
@@ -381,6 +382,12 @@ void DrawingItem::setStyle(SPStyle const *style, SPStyle const *context_style)
 void DrawingItem::setChildrenStyle(SPStyle const *context_style)
 {
     _context_style = context_style;
+    // During a snapshot _children still contains removed markers and
+    // omits new ones. Queue only the owner, never edits to stale children.
+    if (_drawing.snapshotted()) {
+        _drawing._pending_marker_styles.insert(this);
+        return;
+    }
     // SPItem::invoke_show and text layout only attach explicit patterns.
     // Here the line has supplied the actual marker paint. Give each marker
     // its own tile coordinates, resolution and opacity, just like a direct

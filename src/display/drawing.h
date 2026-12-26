@@ -135,6 +135,7 @@ private:
 
     bool _snapshotted = false;
     Util::FuncLog _funclog;
+    std::set<DrawingItem *> _pending_marker_styles;
 
     template<typename F>
     void defer(F &&f) { _snapshotted ? _funclog.emplace(std::forward<F>(f)) : f(); }

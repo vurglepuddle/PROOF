@@ -22,6 +22,8 @@
 #include "document-undo.h"
 #include "desktop-style.h"
 #include "enums.h"
+#include "extension/implementation/implementation.h"
+#include "extension/print.h"
 #include "inkscape.h"
 #include "object/object-set.h"
 #include "object/sp-path.h"
@@ -35,6 +37,7 @@
 #include "object/even-stroke.h"
 #include "path/path-outline.h"
 #include "preferences.h"
+#include "print.h"
 #include "selection.h"
 #include "style.h"
 #include "svg/svg.h"
@@ -2410,6 +2413,98 @@ TEST_F(TransformStrokeTest, SplitMarkerBounds)
     EXPECT_NEAR(box->right(), 91., 1e-6);
     EXPECT_NEAR(box->top(), 9., 1e-6);
     EXPECT_NEAR(box->bottom(), 41., 1e-6);
+}
+
+TEST_F(TransformStrokeTest, MarkerAttachedDuringSnapshot)
+{
+    auto doc = load(
+        "<defs><pattern id='paint' patternUnits='userSpaceOnUse' width='10' height='10'>"
+        "<rect width='5' height='10' fill='#08f' stroke='none'/></pattern>"
+        "<marker id='tip' overflow='visible' markerUnits='userSpaceOnUse' stroke='none'>"
+        "<g fill='context-stroke'><rect x='-15' y='-15' width='30' height='30'/></g></marker></defs>"
+        "<path id='item' d='M30 40H140' stroke='url(#paint)' marker-mid='url(#tip)'/>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPPath>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+    ASSERT_TRUE(item->get_markers().empty());
+    Display display(*doc);
+    auto const before = display.pixels();
+    // Adding a node splits the same straight segment without changing
+    // the outline, but creates the first instance of its mid marker.
+    display.drawing.snapshot();
+    item->setAttribute("d", "M30 40H85H140");
+    doc->ensureUpToDate();
+    display.drawing.unsnapshot();
+    ASSERT_EQ(item->get_markers().size(), 1u);
+    auto const expected = Display(*doc).pixels();
+    ASSERT_TRUE(before != expected);
+    check_pixels(expected, display.pixels());
+
+    // A second split replaces the existing set of marker instances.
+    display.drawing.snapshot();
+    item->setAttribute("d", "M30 40H60H85H140");
+    doc->ensureUpToDate();
+    display.drawing.unsnapshot();
+    ASSERT_EQ(item->get_markers().size(), 2u);
+    check_pixels(Display(*doc).pixels(), display.pixels());
+
+    // A paint update can queue a refresh whose owner is then deleted.
+    display.drawing.snapshot();
+    item->setAttribute("stroke", "#d42");
+    doc->ensureUpToDate();
+    item->deleteObject();
+    doc->ensureUpToDate();
+    display.drawing.unsnapshot();
+    EXPECT_FALSE(doc->getObjectById("item"));
+    check_pixels(Display(*doc).pixels(), display.pixels());
+}
+
+TEST_F(TransformStrokeTest, PrintMarkerSiblingsWithoutNestedMarkers)
+{
+    // Exercise the legacy print traversal without registering a device.
+    struct Counter final : Extension::Implementation::Implementation {
+        unsigned binds = 0, releases = 0;
+        std::vector<Colors::Color> paints;
+        unsigned bind(Extension::Print *, Geom::Affine const &, float) override { return ++binds; }
+        unsigned release(Extension::Print *) override { return ++releases; }
+        unsigned fill(Extension::Print *, Geom::PathVector const &, Geom::Affine const &, SPStyle const *style,
+                      Geom::OptRect const &, Geom::OptRect const &, Geom::OptRect const &) override
+        {
+            EXPECT_TRUE(style->fill.isColor());
+            if (style->fill.isColor()) paints.push_back(style->fill.getColor());
+            return 0;
+        }
+    } counter;
+    constexpr char descriptor[] =
+        "<inkscape-extension xmlns='" INKSCAPE_EXTENSION_URI "'><name>Marker test</name>"
+        "<id>org.inkscape.test.marker-print</id><print/></inkscape-extension>";
+    auto xml = sp_repr_read_mem(descriptor, sizeof(descriptor) - 1, INKSCAPE_EXTENSION_URI);
+    ASSERT_TRUE(xml);
+    Extension::Print module(xml->root(), Extension::Print::ImplementationHolder::make_nonowning(&counter), nullptr);
+    Inkscape::GC::release(xml);
+    SPPrintContext ctx{&module};
+    auto doc = load(
+        "<defs><marker id='extra'><rect width='8' height='8' fill='#ff0'/></marker>"
+        "<marker id='tip' markerUnits='userSpaceOnUse' stroke='none'>"
+        "<rect id='sibling' width='10' height='8' fill='#08f'/>"
+        "<path id='inside' d='M0 0H10V10Z' fill='context-stroke' marker-end='url(#extra)'/></marker></defs>"
+        "<path id='item' d='M30 40H140' stroke='#d42' marker-end='url(#tip)'/>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPPath>(doc->getObjectById("item"));
+    auto inside = cast<SPPath>(doc->getObjectById("inside"));
+    auto sibling = doc->getObjectById("sibling");
+    ASSERT_TRUE(item && inside && sibling);
+    ASSERT_FALSE(inside->hasMarkers());
+    ASSERT_EQ(inside->get_markers().size(), 1u);
+    item->invoke_print(&ctx);
+    EXPECT_EQ(ctx.context_item, nullptr);
+    EXPECT_EQ(counter.binds, 1u);
+    EXPECT_EQ(counter.releases, 1u);
+    ASSERT_EQ(counter.paints.size(), 2u);
+    EXPECT_EQ(counter.paints[0], sibling->style->fill.getColor());
+    EXPECT_EQ(counter.paints[1], item->style->stroke.getColor());
 }
 
 } // namespace
