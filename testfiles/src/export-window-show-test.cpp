@@ -13,8 +13,10 @@
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
+#include "object/sp-text.h"
 #include "preferences.h"
 #include "type-settings.h"
+#include "text-editing.h"
 #include "ui/toolbar/text-toolbar.h"
 #include "ui/tools/text-tool.h"
 #include "document.h"
@@ -23,6 +25,9 @@
 #include "io/resource.h"
 #include "util/scope_exit.h"
 #include "extension/init.h"
+#include "extension/internal/ai/ai-native-import.h"
+#include "extension/internal/ai/ai-native-reader.h"
+#include "extension/internal/ai/ai-native-writer.h"
 #include "extension/output.h"
 #include "inkscape.h"
 #include "ui/util.h"
@@ -699,6 +704,175 @@ TEST(TextToolbarPictures, CharacterLines)
     ASSERT_TRUE(DocumentUndo::undo(doc.get()));
     doc->ensureUpToDate();
     EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+}
+
+TEST(TextToolbarPictures, HebrewReadingOrder)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    // Exercise the actual marked stories produced by the native reader.
+    auto roundtrip = [](SPDocument *source) -> std::unique_ptr<SPDocument> {
+        namespace Native = Inkscape::Extension::Internal::AiNative;
+        source->ensureUpToDate();
+        auto written = Native::write_records(source);
+        if (!written.refused.empty()) {
+            ADD_FAILURE() << written.refused.front();
+            return {};
+        }
+        std::string error;
+        auto ai = Native::read(written.records, error);
+        EXPECT_TRUE(ai) << error;
+        if (!ai) return {};
+        auto result = Native::build(*ai, error);
+        EXPECT_TRUE(result) << error;
+        return result ? std::move(result->document) : nullptr;
+    };
+    auto seed = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="320" height="120">
+        <text x="140" y="30" xml:space="preserve"
+          style="font-family:Arial;font-size:16px;direction:ltr;unicode-bidi:bidi-override">&#x5d0;&#x5d1;&#x5d2;&#x5d3;</text>
+        <text x="140" y="80" xml:space="preserve"
+          style="font-family:Arial;font-size:16px;text-anchor:middle;direction:ltr;unicode-bidi:bidi-override">&#x5d0;&#x5d1;&#x5d2;&#x5d3;</text>
+      </svg>)svg"));
+    ASSERT_TRUE(seed);
+    auto doc = roundtrip(seed.get());
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto stories = doc->getObjectsByElement("text");
+    ASSERT_EQ(stories.size(), 2u);
+    auto item = cast<SPText>(stories[0]);
+    auto other = cast<SPText>(stories[1]);
+    ASSERT_TRUE(item && other);
+    ASSERT_TRUE(item->firstChild() && other->firstChild());
+    auto anchor = [](SPText *story) { return story->firstChild()->style->text_anchor.computed; };
+    if (anchor(item) == SP_CSS_TEXT_ANCHOR_MIDDLE) std::swap(item, other);
+    ASSERT_EQ(anchor(item), SP_CSS_TEXT_ANCHOR_START);
+    ASSERT_EQ(anchor(other), SP_CSS_TEXT_ANCHOR_MIDDLE);
+    auto center = [](SPText *story) {
+        auto &layout = story->layout;
+        auto bounds = layout.characterBoundingBox(layout.begin());
+        for (int i = 1; i < 4; ++i) bounds.unionWith(layout.characterBoundingBox(layout.charIndexToIterator(i)));
+        return bounds.midpoint().x();
+    };
+    auto const start_center = center(item);
+    auto const middle_center = center(other);
+    auto direction = [](SPText *story) {
+        auto &layout = story->layout;
+        auto x = [&](int i) { return layout.characterBoundingBox(layout.charIndexToIterator(i)).midpoint().x(); };
+        return x(3) - x(0);
+    };
+    ASSERT_GT(direction(item), 0);
+    auto const letters = sp_te_get_string_multiline(item);
+    EXPECT_STREQ(item->getAttribute("proof:ai-text-composer"), "latin");
+    auto prefs = Preferences::get();
+    auto scroll = prefs->getInt("/options/autoscrolldistance/value", 0);
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    auto restore = scope_exit([&] { prefs->setInt("/options/autoscrolldistance/value", scroll); });
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    desktop.getSelection()->set(item);
+    desktop.setTool("/tools/text");
+    auto tool = SP_TEXT_CONTEXT(desktop.getTool());
+    ASSERT_TRUE(tool && tool->textItem() == item);
+    Gtk::Window window;
+    Toolbar::TextToolbar toolbar;
+    toolbar.setDesktop(&desktop);
+    window.set_child(toolbar);
+    auto close = scope_exit([&] {
+        window.unset_focus();
+        toolbar.setDesktop(nullptr);
+        desktop.setTool("/tools/select");
+        window.unset_child();
+        window.close();
+    });
+    window.set_default_size(1800, 96);
+    window.present();
+    wait_for_paint();
+    auto rtl = dynamic_cast<Gtk::ToggleButton *>(UI::find_widget_by_name(toolbar, "TextDirectionRTL", false));
+    ASSERT_TRUE(rtl);
+    auto select = [&](int a, int b) {
+        tool->text_sel_start = item->layout.charIndexToIterator(a);
+        tool->text_sel_end = item->layout.charIndexToIterator(b);
+        desktop.emit_text_cursor_moved(tool);
+    };
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    select(3, 1);
+    auto const ordinary = rtl->get_tooltip_text().raw();
+    EXPECT_EQ(ordinary, _("Right to left text"));
+    select(2, 2);
+    auto const repair = rtl->get_tooltip_text().raw();
+    EXPECT_EQ(repair, _("Right to left text — restore Hebrew reading order"));
+    EXPECT_NE(repair, ordinary);
+    select(4, 0);
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), repair);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    g_signal_emit_by_name(rtl->gobj(), "clicked");
+    wait_for_paint();
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
+    EXPECT_EQ(sp_te_get_string_multiline(item), letters);
+    EXPECT_LT(direction(item), 0);
+    EXPECT_NEAR(center(item), start_center, .01);
+    EXPECT_GT(direction(other), 0);
+    EXPECT_STREQ(item->getAttribute("proof:ai-text-composer"), "middle-eastern");
+    EXPECT_STREQ(other->getAttribute("proof:ai-text-composer"), "latin");
+    EXPECT_EQ(item->style->unicode_bidi.computed, SP_CSS_UNICODE_BIDI_NORMAL);
+    EXPECT_EQ(item->style->direction.computed, SP_CSS_DIRECTION_RTL);
+    auto again = roundtrip(doc.get());
+    ASSERT_TRUE(again);
+    again->ensureUpToDate();
+    auto reopened = again->getObjectsByElement("text");
+    ASSERT_EQ(reopened.size(), 2u);
+    int ordered = 0;
+    for (auto story : reopened) {
+        auto text = cast<SPText>(story);
+        ASSERT_TRUE(text);
+        EXPECT_EQ(sp_te_get_string_multiline(text), letters);
+        ordered += direction(text) < 0;
+    }
+    EXPECT_EQ(ordered, 1);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_GT(direction(item), 0);
+
+    // A centered story with just an insertion point keeps its center.
+    desktop.getSelection()->set(other);
+    ASSERT_EQ(tool->textItem(), other);
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), repair);
+    g_signal_emit_by_name(rtl->gobj(), "clicked");
+    EXPECT_LT(direction(other), 0);
+    EXPECT_EQ(anchor(other), SP_CSS_TEXT_ANCHOR_MIDDLE);
+    EXPECT_NEAR(center(other), middle_center, .01);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    desktop.getSelection()->set(item);
+
+    // A nested run that specifies its own order must retain ordinary direction controls.
+    auto span = item->getRepr()->firstChild();
+    ASSERT_TRUE(span);
+    ASSERT_STREQ(span->name(), "svg:tspan");
+    span->setAttribute("unicode-bidi", "normal");
+    doc->ensureUpToDate();
+    select(4, 0);
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
+    span->removeAttribute("unicode-bidi");
+    doc->ensureUpToDate();
+    select(4, 0);
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), repair);
+    auto source = span->firstChild();
+    ASSERT_TRUE(source && source->content());
+    source->setContent("\xd7\x90\xd7\x91" "AB");
+    doc->ensureUpToDate();
+    select(4, 0);
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
+    desktop.getSelection()->clear();
+    wait_for_paint();
+    EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
 }
 
 TEST(DocumentTypePictures, ApplyResetSwitch)

@@ -42,6 +42,7 @@
 #include "object/sp-flowdiv.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-root.h"
+#include "object/sp-string.h"
 #include "object/sp-text.h"
 #include "object/sp-tspan.h"
 #include "selection-chemistry.h"
@@ -209,6 +210,7 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
                            "orientation_mode", &TextToolbar::orientation_changed);
     configure_mode_buttons(_direction_buttons, get_widget<Gtk::Box>(builder, "direction_buttons_box"),
                            "direction_mode", &TextToolbar::direction_changed);
+    _direction_buttons[1]->set_name("TextDirectionRTL");
 
     auto const fontlister = FontLister::get_instance();
 
@@ -566,6 +568,77 @@ Tools::TextTool *selected_range(SPDesktop &desktop)
     auto tool = SP_TEXT_CONTEXT(desktop.getTool());
     if (!tool || !tool->textItem() || tool->textItem() != desktop.getSelection()->singleItem()) return nullptr;
     return tool->text_sel_start == tool->text_sel_end ? nullptr : tool;
+}
+
+// The legacy Illustrator Latin composer can set Hebrew from the left, in
+// typing order. Only offer to repair a whole, unambiguously marked story.
+// A partial selection or another run deciding its own order is out of scope.
+SPText *typed_order_hebrew(SPDesktop &desktop)
+{
+    auto text = cast<SPText>(desktop.getSelection()->singleItem());
+    if (!text || !text->style || text->style->unicode_bidi.computed != SP_CSS_UNICODE_BIDI_OVERRIDE ||
+        text->style->direction.computed != SP_CSS_DIRECTION_LTR ||
+        text->style->writing_mode.computed != SP_CSS_WRITING_MODE_LR_TB ||
+        g_strcmp0(text->getAttribute("proof:ai-text-composer"), "latin")) {
+        return nullptr;
+    }
+    if (auto tool = selected_range(desktop)) {
+        auto start = tool->text_sel_start, end = tool->text_sel_end;
+        if (start > end) std::swap(start, end);
+        if (start != text->layout.begin() || end != text->layout.end() || text->layout.inputTruncated()) return nullptr;
+    }
+
+    bool hebrew = false;
+    auto matches = [&](auto const &self, SPObject const &parent) -> bool {
+        for (auto const &child : parent.children) {
+            if (auto source = cast<SPString>(&child)) {
+                for (auto c : source->string) {
+                    auto const script = g_unichar_get_script(c);
+                    if (script == G_UNICODE_SCRIPT_COMMON && (g_unichar_isspace(c) || g_unichar_ispunct(c))) continue;
+                    if (script == G_UNICODE_SCRIPT_INHERITED && g_unichar_ismark(c)) continue;
+                    if (script != G_UNICODE_SCRIPT_HEBREW) return false;
+                    if (g_unichar_isalpha(c)) hebrew = true;
+                }
+            } else if (!is<SPTSpan>(&child) || !child.style || child.style->direction.set ||
+                       child.style->unicode_bidi.set || !self(self, child)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    return matches(matches, *text) && hebrew ? text : nullptr;
+}
+
+// The import positions each line at its own x,y. Start and end exchange
+// sides with direction, so exchange their names to keep the artwork in place.
+void restore_hebrew_order(SPObject &object)
+{
+    for (auto &child : object.children) {
+        if (is<SPTSpan>(&child)) restore_hebrew_order(child);
+    }
+    auto const root = is<SPText>(&object);
+    auto const &anchor = object.style->text_anchor;
+    auto const &align = object.style->text_align;
+    bool const flip_anchor = (root || (anchor.set && !anchor.inherit)) && anchor.computed != SP_CSS_TEXT_ANCHOR_MIDDLE;
+    bool const flip_align = align.set && !align.inherit &&
+                            (align.computed == SP_CSS_TEXT_ALIGN_START || align.computed == SP_CSS_TEXT_ALIGN_END);
+    if (!root && !flip_anchor && !flip_align) return;
+
+    auto css = sp_repr_css_attr_new();
+    if (root) {
+        // Direction alone leaves the forced order and the native Latin composer in place.
+        sp_repr_css_set_property(css, "direction", "rtl");
+        sp_repr_css_set_property(css, "unicode-bidi", "normal");
+    }
+    if (flip_anchor) {
+        sp_repr_css_set_property(css, "text-anchor", anchor.computed == SP_CSS_TEXT_ANCHOR_START ? "end" : "start");
+    }
+    if (flip_align) {
+        sp_repr_css_set_property(css, "text-align", align.computed == SP_CSS_TEXT_ALIGN_START ? "end" : "start");
+    }
+    sp_repr_css_change(object.getRepr(), css, "style");
+    sp_repr_css_attr_unref(css);
+    if (root) object.setAttribute("proof:ai-text-composer", "middle-eastern");
 }
 
 void default_text_style(SPDesktop &desktop, SPStyle &style)
@@ -958,6 +1031,19 @@ void TextToolbar::direction_changed(int mode)
         return;
     }
     _freeze = true;
+
+    if (mode == 1) {
+        if (auto text = typed_order_hebrew(*_desktop)) {
+            restore_hebrew_order(*text);
+            auto document = _desktop->getDocument();
+            document->ensureUpToDate();
+            DocumentUndo::done(document, RC_("Undo", "Restore Hebrew reading order"), INKSCAPE_ICON("draw-text"));
+            _freeze = false;
+            _selectionChanged(_desktop->getSelection());
+            onDefocus();
+            return;
+        }
+    }
 
     auto prefs = Preferences::get();
     auto has_new_default_direction = prefs->getInt("/tools/text/direction_mode", SP_CSS_DIRECTION_LTR) != mode;
@@ -1552,13 +1638,21 @@ void TextToolbar::_selectionChanged(Selection *selection) // don't bother to upd
         result_numbers = sp_desktop_query_style(desktop, &query, QUERY_STYLE_PROPERTY_FONTNUMBERS);
     }
 
+    update_decorations();
+    auto &rtl = *_direction_buttons[1];
+    auto const label = typed_order_hebrew(*desktop) ? _("Right to left text — restore Hebrew reading order")
+                                                   : _("Right to left text");
+    if (rtl.get_tooltip_text().raw() != label) {
+        rtl.set_tooltip_text(label);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(rtl.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    }
+
     auto prefs = Preferences::get();
     /*
      * If no text in selection (querying returned nothing), read the style from
      * the /tools/text preferences (default style for new texts). Return if
      * tool bar already set to these preferences.
      */
-    update_decorations();
     if (result_family  == QUERY_STYLE_NOTHING ||
         result_style   == QUERY_STYLE_NOTHING ||
         result_numbers == QUERY_STYLE_NOTHING ||

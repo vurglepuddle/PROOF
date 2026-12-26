@@ -205,6 +205,18 @@ set from the left as typed comes in with it, and shows as it does there. The
 property isn't inherited; it holds for what an element contains, down to one
 inside that says otherwise. The other values are read and change nothing.
 
+To set an imported Hebrew story in reading order, put the caret in it or
+select the whole story and use **Right to left text**. The button announces
+“restore Hebrew reading order” when this applies. It clears the forced
+order, sets the Middle Eastern composer for native saves and exchanges
+relative start and end anchors so the text stays in place. The letters stay
+in their original sequence. Undo restores all the changes in one step.
+
+This applies only to horizontal Hebrew text marked as Latin composer with
+a forced left-to-right order. A partial range, mixed scripts, a nested
+direction override or several selected objects use the ordinary control.
+Opening a document never changes the order by itself.
+
 Text whose font isn't installed carries the font's PostScript name in
 `proof:font-missing` on the text or span whose style sets the font, and its
 style names no `-inkscape-font-specification`. Choosing a font, with Replace or
