@@ -11,6 +11,22 @@ from PIL import Image
 W, H, SCALE = 320, 100, 4
 CURVE = 'M20 76 C100 8 220 8 300 76'
 LETTERS = 'H' * 15
+PATHS = {
+    'p': CURVE,
+    'reverse': 'M300 76 C220 8 100 8 20 76',
+    'ring': CURVE + ' Z',
+    'turn': 'M20 76 C310 8 10 8 300 76',
+    # The same cubic subdivided at its midpoint.
+    'pieces': 'M20 76 C60 42 110 25 160 25 C210 25 260 42 300 76',
+    'pieces-reverse': 'M300 76 C260 42 210 25 160 25 C110 25 60 42 20 76',
+    'flat-middle': 'M10 76 C50 42 100 25 150 25 H170 C220 25 270 42 310 76',
+    'circle': 'M20 76 A221 221 0 0 1 300 76',
+    'ellipse': 'M20 76 A175 127.5 0 0 1 300 76',
+    'ellipse-reverse': 'M300 76 A175 127.5 0 0 0 20 76',
+    'corner': 'M20 76 L160 25 L300 76',
+    'cusp': 'M20 76 C60 42 110 25 160 25 C110 25 260 42 300 76',
+    'separate': 'M20 76 C60 42 110 25 150 25 M170 25 C220 25 270 42 310 76',
+}
 
 
 def run_text(content=LETTERS, path='p', line='underline', start='50%', attrs='', extra=''):
@@ -37,24 +53,54 @@ CASES = {
     'closed': (run_text(path='ring'), 0),
     'reversal': (run_text(path='turn'), 0),
     'dashed': (run_text(line='underline dashed'), 0),
+    'pieces': (run_text(path='pieces'), 1),
+    'pieces-reverse': (run_text(path='pieces-reverse'), -1),
+    'flat-middle': (run_text(path='flat-middle'), 1),
+    'circle': (run_text(path='circle'), 1),
+    'ellipse': (run_text(path='ellipse'), 1),
+    'ellipse-reverse': (run_text(path='ellipse-reverse'), -1),
+    'ellipse-cropped': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="104"'), 1),
+    'ellipse-hidden': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="4"'), 0),
+    'corner': (run_text(path='corner'), 0),
+    'cusp': (run_text(path='cusp'), 0),
+    'separate': (run_text(path='separate'), 0),
+    'auto': (run_text(path='ellipse', extra='proof:path-spacing="auto"'), 0),
 }
 
 
 def sheet(names):
-    rows = ''.join(f'<g transform="translate(0 {i * H})">{CASES[name][0]}</g>' for i, name in enumerate(names))
+    rows = ''.join(f'<g id="row-{name}" transform="translate(0 {i * H})">{CASES[name][0]}</g>'
+                   for i, name in enumerate(names))
+    paths = ''.join(f'<path id="{name}" d="{d}"/>' for name, d in PATHS.items())
     return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
             f'xmlns:proof="urn:x-proof:document:1" width="{W}" height="{len(names) * H}">'
-            f'<defs><path id="p" d="{CURVE}"/><path id="reverse" d="M300 76 C220 8 100 8 20 76"/>'
-            f'<path id="ring" d="{CURVE} Z"/><path id="turn" d="M20 76 C310 8 10 8 300 76"/></defs>'
+            f'<defs>{paths}</defs>'
             '<rect width="100%" height="100%" fill="white"/>'
             f'<g font-family="Arial" font-size="24" fill="#111">{rows}</g></svg>')
+
+
+def baseline(x, name):
+    if name == 'circle':
+        return 247 - np.sqrt(221 ** 2 - (x - 160) ** 2)
+    if name.startswith('ellipse'):
+        return 152.5 - 127.5 * np.sqrt(1 - ((x - 160) / 175) ** 2)
+    # The cubic is monotone in x. Recover the parameter independently of
+    # the editor. A 20px line at its apex shifts the halves apart by 10.
+    if name == 'flat-middle':
+        x = np.clip(160, x - 10, x + 10)
+    lo, hi = np.zeros_like(x), np.ones_like(x)
+    for _ in range(22):
+        t = (lo + hi) / 2
+        before = 20 + 240 * t + 120 * t ** 2 - 80 * t ** 3 < x
+        lo, hi = np.where(before, t, lo), np.where(before, hi, t)
+    return 76 - 204 * t + 204 * t ** 2
 
 
 def check(row, name):
     rgb = np.asarray(row.convert('RGB'), dtype=np.int16)
     y, x = np.nonzero(rgb[:, :, 0] - rgb[:, :, 1] > 100)
     black = (rgb[:, :, 0] < 120).sum()
-    assert (black > 0) == (name != 'hidden'), f'{black} text pixels'
+    assert (black > 0) == (not name.endswith('hidden')), f'{black} text pixels'
     side = CASES[name][1]
     if not side:
         assert not len(x), f'{len(x)} unexpected decoration pixels'
@@ -65,21 +111,14 @@ def check(row, name):
     if name == 'ordinary':
         assert y.min() > 70 and y.max() < 78
     else:
-        # The cubic is monotone in x. Recover the parameter for each marked
-        # pixel independently of the editor and compare with the curved baseline.
-        lo, hi = np.zeros_like(x), np.ones_like(x)
-        for _ in range(22):
-            t = (lo + hi) / 2
-            before = 20 + 240 * t + 120 * t ** 2 - 80 * t ** 3 < x
-            lo, hi = np.where(before, t, lo), np.where(before, hi, t)
-        distance = side * (y - (76 - 204 * t + 204 * t ** 2))
+        distance = side * (y - baseline(x, name))
         assert distance.min() > .4 and distance.max() < 13, (distance.min(), distance.max())
         assert y.max() - y.min() > 3, 'expected a curve'
         if name == 'selection':
             assert 78 < x.min() < 125 and 195 < x.max() < 242, (x.min(), x.max())
         elif name == 'offset':
             assert 75 < x.min() < 120 and 165 < x.max() < 230, (x.min(), x.max())
-        elif name == 'cropped':
+        elif name.endswith('cropped'):
             assert x.min() < 30 and 80 < x.max() < 128, (x.min(), x.max())
         else:
             assert x.min() < 65 and x.max() > 255, (x.min(), x.max())
@@ -106,6 +145,7 @@ def main():
                                 stdin=subprocess.DEVNULL)
         (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
         assert not result.returncode, (label, result.returncode, result.stderr[-500:])
+        return result.stdout.decode('utf-8', 'replace')
 
     svg = out / 'screen.svg'
     svg.write_text(sheet(names), encoding='utf-8')
@@ -116,6 +156,9 @@ def main():
     run('ps', args.gs, '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m', f'-r{96 * SCALE}',
         f'-g{W * SCALE}x{H * SCALE * len(names)}', '-dGraphicsAlphaBits=4', '-dTextAlphaBits=4',
         '-o', out / 'ps.png', out / 'screen.ps')
+    rows = run('bounds', args.inkscape, svg, '--query-all').splitlines()
+    boxes = {key: tuple(map(float, values)) for key, *values in (line.split(',') for line in rows)
+             if key.startswith('row-')}
 
     failures = []
     first = {}
@@ -127,6 +170,12 @@ def main():
                     if bounds is not None:
                         reference = first.setdefault(name, bounds)
                         assert np.max(abs(reference - bounds)) <= 1, (reference, bounds)
+                        if kind == 'screen':
+                            x, y, w, h = boxes['row-' + name]
+                            y -= i * H
+                            # Include the whole line in the visual bounds, allowing one sampled pixel.
+                            assert (x - 1 / SCALE <= bounds[0] and bounds[1] <= x + w + 1 / SCALE and
+                                    y - 1 / SCALE <= bounds[2] and bounds[3] <= y + h + 1 / SCALE), bounds
                 except AssertionError as error:
                     failures.append(f'{kind} {name}: {error}')
     if failures:

@@ -64,6 +64,22 @@ document is about the editor.
 
 ## What works now
 
+**Underline and strikethrough.** The type toolbar has an underlined U
+and a struck S. A small minus beside either letter marks a mixed
+selection. Click to apply the line throughout the selection. Clicking
+again removes just that line. With no selected object the buttons set
+the default for new type. Each change to selected type is one undo step.
+
+Solid lines also follow regular open text paths, including smoothly
+joined lines and cubics and parts of circular and elliptical arcs. The
+visible run determines the ends. This works on screen, after conversion
+to outlines, and in PDF and PostScript. `path-decoration-smoke.py` checks
+these routes including reversed paths, cropped letters and spaces.
+The curved case requires a smooth run progressing along a common axis.
+Closed or disconnected paths, sharp turns, automatic spacing and
+individually shifted or rotated characters remain outside it. Native
+Illustrator export refuses decorated path type with an explanation.
+
 - **Missing Fonts.** When a document opens with text whose font isn't
   installed, a window lists those fonts, each with the number of text objects
   that use it. Text > Missing Fonts… shows the same window at any time. On
@@ -114,8 +130,6 @@ Not yet:
   line keeps its spacing when edited.
 - **Editing the document's settings.** They are read from `.ai` files and
   kept, and there is no control for them.
-- **Underline and strikethrough buttons.** Both are read from `.ai` files,
-  drawn, printed (since 2026-12-25) and turned into outlines with the type.
 - **Highlighting single characters a font lacks.** Text with such characters
   is marked (`proof:glyphs-missing`) when it is imported, and that mark isn't
   kept up when the text is edited.

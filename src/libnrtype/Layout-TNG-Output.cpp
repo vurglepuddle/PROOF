@@ -18,8 +18,10 @@
 #include <memory>
 #include <optional>
 #include <2geom/bezier-curve.h>
+#include <2geom/elliptical-arc.h>
 #include "style-attachments.h"
 #include "display/drawing-text.h"
+#include "helper/geom.h"
 #include "helper/geom-pathstroke.h"
 #include "print.h"
 #include "extension/print.h"
@@ -362,7 +364,7 @@ namespace {
 // three Bézier derivative controls onto the chord bounds the speed below.
 // |curvature| <= |acceleration| / speed², with the acceleration bounded by
 // its two controls. A reversal, cusp or very tight bend stays undecorated.
-bool regular_offset(Geom::CubicBezier const &curve, double distance)
+bool regular_offset(Geom::CubicBezier const &curve, Geom::Point const &axis, double distance)
 {
     auto chord = curve[3] - curve[0];
     if (!(chord.length() > Geom::EPSILON)) return false;
@@ -370,9 +372,29 @@ bool regular_offset(Geom::CubicBezier const &curve, double distance)
     auto const a = 3 * (curve[1] - curve[0]);
     auto const b = 3 * (curve[2] - curve[1]);
     auto const c = 3 * (curve[3] - curve[2]);
+    // Also keep the whole decorated interval monotone on a common axis.
+    if (!(Geom::dot(axis, a) > 0 && Geom::dot(axis, b) > 0 && Geom::dot(axis, c) > 0)) return false;
     auto const speed = std::min({Geom::dot(chord, a), Geom::dot(chord, b), Geom::dot(chord, c)});
     auto const acceleration = 2 * std::max((b - a).length(), (c - b).length());
     return std::isfinite(speed) && speed > Geom::EPSILON && distance * acceleration < .9 * speed * speed;
+}
+
+// Qualify the visible portion, not an unused bend beyond the last glyph.
+// Convert arcs only after cutting in the same parameters as the glyphs.
+std::optional<Geom::Path> smooth_baseline(Geom::Path const &portion, double tolerance)
+{
+    Geom::Path base;
+    for (auto const &curve : portion) {
+        if (auto arc = dynamic_cast<Geom::EllipticalArc const *>(&curve)) {
+            if (arc->isChord() || !std::isfinite(arc->sweepAngle())) return {};
+            base.append(arc_to_cubics(*arc, M_PI / 4, tolerance));
+        } else {
+            base.append(curve);
+        }
+        if (base.size() > 64) return {};
+    }
+    if (base.empty()) return {};
+    return base;
 }
 
 // The two parallel curves run along the actual baseline in its own direction.
@@ -380,8 +402,23 @@ bool regular_offset(Geom::CubicBezier const &curve, double distance)
 void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width)
 {
     if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
-    auto const *curve = dynamic_cast<Geom::CubicBezier const *>(&base.front());
-    if (!curve || !regular_offset(*curve, std::abs(offset) + width / 2)) return;
+    auto axis = base.finalPoint() - base.initialPoint();
+    if (!(axis.length() > Geom::EPSILON)) return;
+    axis.normalize();
+    auto const distance = std::abs(offset) + width / 2;
+    std::optional<Geom::Point> previous;
+    for (auto const &curve : base) {
+        if (auto cubic = dynamic_cast<Geom::CubicBezier const *>(&curve)) {
+            if (!regular_offset(*cubic, axis, distance)) return;
+        } else if (!curve.isLineSegment() ||
+                   !(Geom::dot(axis, curve.finalPoint() - curve.initialPoint()) > Geom::EPSILON)) {
+            return;
+        }
+        // At a corner the offset can have a gap or a spike. Only accept
+        // joins with a common tangent, even when the path changes direction.
+        if (previous && !Geom::are_near(*previous, curve.unitTangentAt(0), 1e-7)) return;
+        previous = curve.unitTangentAt(1);
+    }
     auto side = [&](double d) {
         return d == 0 ? base : half_outline(base, d, 4, JOIN_BEVEL, width / 200);
     };
@@ -421,12 +458,18 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
                           _path_fitted->descr_cmd[1]->getType() == descr_lineto)) {
         auto const &commands = _path_fitted->descr_cmd;
         auto const &pattern = style.text_decoration_style;
-        if (_path_fitted_closed || _path_auto_requested || commands.size() != 2 ||
-            commands[0]->getType() != descr_moveto || commands[1]->getType() != descr_cubicto ||
+        if (_path_fitted_closed || _path_auto_requested || commands.size() < 2 || commands.size() > 33 ||
+            commands[0]->getType() != descr_moveto ||
             span.direction != LEFT_TO_RIGHT || span.block_progression != TOP_TO_BOTTOM ||
             span.baseline_shift || span.y_offset || _lines.size() != 1 ||
             pattern.isdouble || pattern.dotted || pattern.dashed || pattern.wavy ||
             !(lines.underline || lines.line_through)) return {};
+        // One MoveTo followed by one segment per command. This makes each
+        // Livarot piece index exactly the 2geom curve index plus one.
+        for (unsigned i = 1; i < commands.size(); ++i) {
+            auto const type = commands[i]->getType();
+            if (type != descr_cubicto && type != descr_lineto && type != descr_arcto) return {};
+        }
 
         // fitToPathAlign keeps the aligned start and unbent character
         // positions. Use just the visible advances, including internal spaces.
@@ -463,11 +506,13 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             const_cast<Path *>(_path_fitted)->CurvilignToPosition(distances.size(), distances.data(), count), g_free);
         if (!cuts || count != int(distances.size())) return {};
         auto const geometry = _path_fitted->MakePathVector();
-        if (geometry.size() != 1 || geometry.front().size() != 1) return {};
+        if (geometry.size() != 1 || geometry.front().size() != commands.size() - 1) return {};
         auto const &path = geometry.front();
+        auto time = [](Path::cut_position const &cut) { return Geom::PathTime(cut.piece - 1, cut.t); };
         for (int i = 0; i < count; ++i) {
             auto const &cut = cuts[i];
-            if (cut.piece != 1 || !(cut.t >= 0 && cut.t <= 1)) return {};
+            if (cut.piece < 1 || unsigned(cut.piece) >= commands.size() || !(cut.t >= 0 && cut.t <= 1) ||
+                (i && time(cut) < time(cuts[i - 1]))) return {};
             if (i == 0 || i == count - 1) continue;
             // The centre of an ordinary fitted advance is exactly on the
             // path. Reject shifted or individually rotated glyphs and any
@@ -475,13 +520,16 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             auto const &g = *visible++;
             auto const axis = Geom::Point(std::cos(g.rotation), std::sin(g.rotation));
             auto const centre = g.transform(*this).translation() + axis * (g.advance / 2);
-            if (!Geom::are_near(centre, path.pointAt(cut.t), size * 1e-4)) return {};
+            if (!Geom::are_near(centre, path.pointAt(time(cut)), size * 1e-4)) return {};
         }
-        auto const base = path.portion(cuts[0].t, cuts[count - 1].t);
-        if (base.size() != 1) return {};
+        auto const from = time(cuts[0]), to = time(cuts[count - 1]);
+        if (!(from < to)) return {};
+        auto const em = span.font_size;
+        auto const base = smooth_baseline(path.portion(from, to), em * std::min(underline, through) / 500);
+        if (!base) return {};
         Decoration result;
-        if (lines.underline) add_curved_line(result.under, base, data.underline_position * size, underline * size);
-        if (lines.line_through) add_curved_line(result.over, base, -data.line_through_position * size, through * size);
+        if (lines.underline) add_curved_line(result.under, *base, data.underline_position * em, underline * em);
+        if (lines.line_through) add_curved_line(result.over, *base, -data.line_through_position * em, through * em);
         return result;
     }
 
