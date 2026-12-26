@@ -17,6 +17,8 @@
 #include <iomanip>
 #include <glibmm/i18n.h>
 
+#include "display/control/ctrl-handle-manager.h"
+#include "display/control/ctrl-handle-styling.h"
 #include "path/path-curve.h"
 #include "knot/knot.h"
 #include "livarot/Path.h"
@@ -31,6 +33,7 @@
 #include "object/sp-spiral.h"
 #include "object/sp-star.h"
 #include "object/sp-textpath.h"
+#include "preferences.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
 #include "ui/icon-names.h"
@@ -2204,10 +2207,30 @@ OffsetKnotHolder::OffsetKnotHolder(SPDesktop *desktop, SPItem *item)
 /* SPText */
 class TextKnotHolderEntityInlineSize : public KnotHolderEntity {
 public:
+    void on_created() override
+    {
+        // The line-length diamond looks like a small corner anchor, but
+        // stays as easy to grab as the former shaper, including after a
+        // change of handle size or theme. Frame handles are independent.
+        _grab.action = [this] { update_pick_size(); };
+        _theme = Inkscape::Handles::Manager::get().connectCssUpdated([this] { update_pick_size(); });
+        update_pick_size();
+    }
     Geom::Point knot_get() const override;
     void knot_set(Geom::Point const &p, Geom::Point const &origin, unsigned int state) override;
     void knot_ungrabbed(Geom::Point const &p, Geom::Point const &origin, guint state) override {};
     void knot_click(unsigned int state) override;
+
+private:
+    void update_pick_size()
+    {
+        auto const css = Inkscape::Handles::Manager::get().getCss();
+        auto const &style = css->style_map.at({.type = Inkscape::CANVAS_ITEM_CTRL_TYPE_SHAPER});
+        auto const stroke = style.stroke_width() * (1.f + _grab * style.stroke_scale());
+        knot->ctrl->set_pick_size(_grab * style.scale() + style.size_extra() + stroke + 2 * style.outline_width());
+    }
+    Inkscape::Pref<int> _grab{"/options/grabsize/value", 3, 1, 15};
+    sigc::scoped_connection _theme;
 };
 
 Geom::Point
@@ -2925,7 +2948,7 @@ TextKnotHolder::TextKnotHolder(SPDesktop *desktop, SPItem *item)
         // 'inline-size' or normal text
         TextKnotHolderEntityInlineSize *entity_inlinesize = new TextKnotHolderEntityInlineSize();
 
-        entity_inlinesize->create(desktop, item, this, Inkscape::CANVAS_ITEM_CTRL_TYPE_SHAPER, "Text:inlinesize",
+        entity_inlinesize->create(desktop, item, this, Inkscape::CANVAS_ITEM_CTRL_TYPE_NODE_CUSP, "Text:inlinesize",
                                   _("Adjust the <b>inline size</b> (line length) of the text."));
         entity.push_back(entity_inlinesize);
     }

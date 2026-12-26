@@ -85,6 +85,7 @@ set(TEST_SOURCES
     box-frame-test
     select-duplicate-test
     text-baselines-test
+    type-selection-cues-test
     clip-blend-test
     tiff-pixels-test
     psd-pixels-test

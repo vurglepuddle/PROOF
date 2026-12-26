@@ -5,6 +5,15 @@ its mouse behaviour closer to Illustrator's Direct Selection tool.
 
 ## Behaviour
 
+For selected type, pure cyan lines show the actual baselines. Horizontal
+and vertical lines sit on one device pixel at both display scales. Sloping
+lines keep their actual direction. The lines do not take pointer events.
+The line-length diamond on point and inline text now looks like a small
+corner anchor and keeps the larger area for grabbing it. The Text tool
+shares this control. Text frames and text on a path keep their own handles.
+The two `TypeSelectionCues` controls exercise the real node tool, a rotated
+baseline, deselection and the handle at two grab sizes.
+
 - **Press on an object** outside any handle, with no modifier: the object is
   selected on its own, including an object inside a group.
   - If the pointer is on one of its anchors (within the grab sensitivity),

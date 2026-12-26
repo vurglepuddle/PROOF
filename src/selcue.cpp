@@ -20,6 +20,7 @@
 #include "desktop.h"
 #include "display/control/canvas-item-bpath.h"
 #include "display/control/canvas-item-ctrl.h"
+#include "display/control/canvas-item-group.h"
 #include "display/control/canvas-item-guideline.h"
 #include "display/control/canvas-item-rect.h"
 #include "object/sp-flowtext.h"
@@ -31,6 +32,62 @@
 #include "ui/widget/canvas.h"
 
 namespace Inkscape {
+
+namespace {
+
+// As with guides, align axis-parallel baselines in screen space. A normal
+// one-pixel stroke centred on an integer coordinate would give two faint
+// half-pixels. Leave sloping lines at their actual transformed positions.
+class TextBaselines final : public CanvasItem
+{
+public:
+    TextBaselines(CanvasItemGroup *group, std::vector<Geom::LineSegment> lines)
+        : CanvasItem(group)
+        , _lines(std::move(lines))
+    {
+        set_pickable(false);
+        request_update();
+    }
+
+private:
+    void _update(bool) override
+    {
+        request_redraw();
+        _bounds = {};
+        for (auto const &line : _lines) {
+            _bounds |= Geom::Rect(line.initialPoint() * affine(), line.finalPoint() * affine());
+        }
+        if (_bounds) _bounds->expandBy(2);
+        request_redraw();
+    }
+
+    void _render(CanvasItemBuffer &buf) const override
+    {
+        buf.cr->save();
+        buf.cr->begin_new_path();
+        for (auto const &line : _lines) {
+            auto a = line.initialPoint() * affine();
+            auto b = line.finalPoint() * affine();
+            for (auto d : {Geom::X, Geom::Y}) {
+                if (Geom::are_near(a[d], b[d], 1e-8)) {
+                    a[d] = b[d] = align_to_pixels05(a[d], 1, buf.device_scale);
+                }
+            }
+            a -= buf.rect.min();
+            b -= buf.rect.min();
+            buf.cr->move_to(a.x(), a.y());
+            buf.cr->line_to(b.x(), b.y());
+        }
+        buf.cr->set_source_rgb(0, 1, 1);
+        buf.cr->set_line_width(1.0 / buf.device_scale);
+        buf.cr->stroke();
+        buf.cr->restore();
+    }
+
+    std::vector<Geom::LineSegment> const _lines;
+};
+
+} // namespace
 
 SelCue::BoundingBoxPrefsObserver::BoundingBoxPrefsObserver(SelCue &sel_cue)
     : Observer("/tools/bounding_box")
@@ -366,23 +423,14 @@ void SelCue::_newTextBaselineSegments()
         return;
     }
 
-    double const width = 1.0 / _desktop->getCanvas()->get_scale_factor();
     for (auto item : _selection->items()) {
-        Geom::PathVector baselines;
-        for (auto const &segment : sp_te_baseline_segments(item)) {
-            Geom::Path path(_desktop->doc2dt(segment.initialPoint()));
-            path.appendNew<Geom::LineSegment>(_desktop->doc2dt(segment.finalPoint()));
-            baselines.push_back(std::move(path));
-        }
+        auto baselines = sp_te_baseline_segments(item);
         if (baselines.empty()) {
             continue;
         }
-        auto path = make_canvasitem<CanvasItemBpath>(_desktop->getCanvasControls(), std::move(baselines));
-        path->set_stroke(0x00ffffff);
-        path->set_stroke_width(width);
-        path->set_fill(0x0, SP_WIND_RULE_NONZERO);
-        path->set_pickable(false);
-        _text_baseline_segments.emplace_back(std::move(path));
+        for (auto &line : baselines) line *= _desktop->doc2dt();
+        _text_baseline_segments.emplace_back(make_canvasitem<TextBaselines>(_desktop->getCanvasControls(),
+                                                                            std::move(baselines)));
     }
 }
 
