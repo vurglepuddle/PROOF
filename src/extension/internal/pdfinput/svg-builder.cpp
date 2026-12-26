@@ -2917,7 +2917,11 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                                  _mask_groups.empty()
                              ? own_channels(color_map)
                              : 0;
-    bool const folded = !own_alpha.empty();
+    bool const coverage = alpha_only && !own_alpha.empty();
+    if (coverage && (!color_map || color_map->getBits() != 8 || components != 1 || own_alpha.size() != pixels)) {
+        return nullptr;
+    }
+    bool const folded = !alpha_only && !own_alpha.empty();
     bool const tint = folded && color_map->getColorSpace()->getMode() == csSeparation;
     auto const inverted = channels && !folded && !mask_colors && !invert_alpha && _is_top_level
                               ? device16_inversions(str, color_map, channels, pixels, separate_coverage) : std::nullopt;
@@ -2946,7 +2950,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 #else
         str->reset();
 #endif
-    } else if (!folded && !wide) {
+    } else if (!folded && !wide && !coverage) {
         image_stream.emplace(str, width, components, color_map ? color_map->getBits() : 1);
 #if POPPLER_CHECK_VERSION(26, 0, 0)
         if (!image_stream->rewind()) {
@@ -2973,7 +2977,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     }
 
     std::vector<unsigned char> single(keyed16 ? 2 * std::size_t(width) * components :
-                                      wide || folded ? width * channels : alpha_only ? width : 0);
+                                      wide || folded ? width * channels : alpha_only && !coverage ? width : 0);
     std::vector<unsigned int> rgb(alpha_only ? 0 : width);
     std::vector<bool> keyed(mask_colors ? width : 0);
     auto const written = write_picture_png([&](png_structp png_ptr, png_infop info_ptr) {
@@ -2994,6 +2998,12 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
 
         for (int y = 0; y < height; ++y) {
             auto const start = std::size_t(y) * width;
+            if (coverage) {
+                // picture_alpha already read this complete identity-Decode
+                // DeviceGray plane. Write its bytes without decoding it again.
+                png_write_row(png_ptr, reinterpret_cast<png_bytep>(own_alpha.data() + start));
+                continue;
+            }
             unsigned char *row;
             if (keyed16) {
                 // Compare the original big-endian words. ImageStream drops the
@@ -3328,7 +3338,7 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
                                     bool interpolate, Stream *mask_str, int mask_width, int mask_height,
                                     GfxImageColorMap *mask_color_map, bool mask_interpolate)
 {
-    bool separate_coverage = false;
+    std::string coverage;
     if (_is_top_level && _embed_images && !_convert_colors && _mask_groups.empty() && !interpolate &&
         !mask_interpolate && width == mask_width && height == mask_height) {
         auto alpha = picture_alpha(str, color_map, mask_str, mask_color_map, width, height);
@@ -3336,7 +3346,7 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
             // A single retained TIFF has one depth. Keep the verified
             // eight-bit mask separate from the sixteen-bit ink samples,
             // including on reprint. The native mask refusal still applies.
-            separate_coverage = true;
+            coverage = std::move(alpha);
         } else if (!alpha.empty()) {
             auto *node = _createImage(str, width, height, color_map, interpolate, nullptr, false, false, std::move(alpha));
             bool const spot = color_map->getColorSpace()->getMode() == csSeparation;
@@ -3351,8 +3361,10 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
             if (node) Inkscape::GC::release(node);
         }
     }
+    bool const separate_coverage = !coverage.empty();
     Inkscape::XML::Node *mask_image_node = _createImage(mask_str, mask_width, mask_height,
-                                                        mask_color_map, mask_interpolate, nullptr, true);
+                                                        mask_color_map, mask_interpolate, nullptr,
+                                                        true, false, std::move(coverage));
     Inkscape::XML::Node *image_node = _createImage(str, width, height, color_map, interpolate, nullptr,
                                                    false, false, {}, separate_coverage);
     if ( mask_image_node && image_node ) {
