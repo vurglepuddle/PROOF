@@ -70,6 +70,12 @@ set(TEST_SOURCES
     path-print-settings-test
     spot-ink-test
     ink-model-test
+    preflight-paint-test
+    preflight-picture-test
+    preflight-report-test
+    preflight-stroke-test
+    preflight-text-test
+    preflight-window-test
     export-window-test
     export-window-show-test
     ai-native-reader-test

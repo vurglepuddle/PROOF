@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "preflight-window.h"
+
+#include <algorithm>
+#include <exception>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+#include <glibmm/i18n.h>
+#include <glibmm/main.h>
+#include <gtkmm/adjustment.h>
+#include <gtkmm/box.h>
+#include <gtkmm/button.h>
+#include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/grid.h>
+#include <gtkmm/label.h>
+#include <gtkmm/listbox.h>
+#include <gtkmm/listboxrow.h>
+#include <gtkmm/scrolledwindow.h>
+#include <gtkmm/spinbutton.h>
+#include <gtkmm/window.h>
+#include <sigc++/scoped_connection.h>
+
+#include "desktop.h"
+#include "document.h"
+#include "inkscape-window.h"
+#include "object/sp-item.h"
+#include "preflight/report.h"
+#include "selection.h"
+
+namespace Inkscape::UI::Dialog {
+namespace {
+
+char const *severity(Preflight::Severity value)
+{
+    switch (value) {
+        case Preflight::Severity::Problem: return _("Problem");
+        case Preflight::Severity::Warning: return _("Warning");
+        case Preflight::Severity::NotChecked: return _("Not checked");
+    }
+    return "";
+}
+
+void readable(Gtk::Label &label)
+{
+    label.set_xalign(0);
+    label.set_wrap();
+    label.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    label.set_hexpand();
+}
+
+class PreflightWindow final : public Gtk::Window, public std::enable_shared_from_this<PreflightWindow>
+{
+public:
+    explicit PreflightWindow(SPDesktop &desktop);
+    void recheck();
+
+private:
+    void changed();
+    void check(Preflight::Policy const &policy);
+    void show_page(std::size_t offset);
+    SPItem *target(Gtk::ListBoxRow *row) const;
+    void select(Gtk::ListBoxRow *row);
+    void field(char const *label, char const *name, Gtk::SpinButton &spin, int x, int y,
+               double value, double step, int digits);
+
+    SPDesktop *_desktop;
+    SPDocument *_doc;
+    std::optional<Preflight::Report> _report;
+    static constexpr std::size_t page_size = 50;
+    std::size_t _offset = 0;
+
+    Gtk::Box _root{Gtk::Orientation::VERTICAL, 12};
+    Gtk::Box _body{Gtk::Orientation::VERTICAL, 12};
+    Gtk::Box _heading{Gtk::Orientation::HORIZONTAL, 12};
+    Gtk::Label _scope, _counts, _summary, _status, _range;
+    Gtk::Grid _settings;
+    Gtk::SpinButton _scale, _ppi, _type, _line;
+    Gtk::Button _recheck{_("_Recheck"), true}, _close{_("_Close"), true};
+    Gtk::Button _previous{_("_Previous"), true}, _next{_("_Next"), true}, _go{_("_Go to object"), true};
+    Gtk::ScrolledWindow _scroll;
+    Gtk::ListBox _list;
+    Gtk::Box _footer{Gtk::Orientation::HORIZONTAL, 8};
+
+    std::vector<sigc::scoped_connection> _connections;
+    sigc::scoped_connection _pending;
+};
+
+PreflightWindow::PreflightWindow(SPDesktop &desktop)
+    : _desktop(&desktop), _doc(desktop.getDocument())
+{
+    set_name("PreflightWindow");
+    set_title(Glib::ustring::compose(_("Preflight — %1"), _doc->getDocumentName() ? _doc->getDocumentName() : _("Untitled")));
+    set_hide_on_close();
+    if (desktop.getDesktopWidget()) {
+        if (auto parent = desktop.getInkscapeWindow()) set_transient_for(*parent);
+    }
+    set_default_size(840, 680);
+    set_child(_root);
+    _root.set_margin(18);
+    // At large text sizes the scope, limits and summary must also be able
+    // to scroll. Keep only the navigation and close controls fixed.
+    _scroll.set_child(_body);
+    _scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    _scroll.set_min_content_height(230);
+    _scroll.set_vexpand();
+    _root.append(_scroll);
+    _body.set_margin_end(10);
+    for (auto label : {&_scope, &_counts, &_summary, &_status}) readable(*label);
+    _scope.set_text(_("Advisory checks on the document at final size. The exported PDF, total ink coverage and safety margins are outside this check."));
+    _body.append(_scope);
+
+    Preflight::Policy policy;
+    _settings.set_column_spacing(12);
+    _settings.set_row_spacing(8);
+    field(_("_Output scale (%)"), "PreflightScale", _scale, 0, 0, policy.output_scale * 100, 1, 2);
+    field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0);
+    field(_("Minimum _type (pt)"), "PreflightType", _type, 0, 1, policy.minimum_em_pt, .5, 2);
+    field(_("Minimum _line (pt)"), "PreflightLine", _line, 2, 1, policy.minimum_line_pt, .05, 2);
+    _recheck.set_name("PreflightRecheck");
+    _recheck.set_valign(Gtk::Align::CENTER);
+    _recheck.add_css_class("suggested-action");
+    _body.append(_settings);
+
+    _counts.set_name("PreflightCounts");
+    _counts.add_css_class("title-2");
+    _summary.set_name("PreflightSummary");
+    _status.set_name("PreflightStatus");
+    _heading.append(_counts);
+    _heading.append(_recheck);
+    _body.append(_heading);
+    _body.append(_summary);
+    _body.append(_status);
+    _list.set_name("PreflightFindings");
+    _list.set_show_separators();
+    _list.set_selection_mode(Gtk::SelectionMode::SINGLE);
+    _list.set_activate_on_single_click(false);
+    _body.append(_list);
+    _range.set_hexpand();
+    _range.set_xalign(0);
+    _footer.append(_previous);
+    _footer.append(_next);
+    _footer.append(_range);
+    _footer.append(_go);
+    _footer.append(_close);
+    _root.append(_footer);
+
+    _go.set_name("PreflightGo");
+    _recheck.signal_clicked().connect([this] { recheck(); });
+    _close.signal_clicked().connect([this] { close(); });
+    _list.signal_row_selected().connect([this](auto row) { _go.set_sensitive(target(row)); });
+    _list.signal_row_activated().connect([this](auto row) { select(row); });
+    _go.signal_clicked().connect([this] { select(_list.get_selected_row()); });
+    _previous.signal_clicked().connect([this] { if (_offset >= page_size) show_page(_offset - page_size); });
+    _next.signal_clicked().connect([this] { show_page(_offset + page_size); });
+    auto keys = Gtk::EventControllerKey::create();
+    keys->signal_key_pressed().connect([this](guint key, guint, Gdk::ModifierType) {
+        if (key != GDK_KEY_Escape) return false;
+        close();
+        return true;
+    }, false);
+    add_controller(keys);
+
+    set_focus(_recheck);
+    signal_close_request().connect([this] { unset_focus(); return false; }, false);
+    auto dismiss = [this](auto...) { unset_focus(); hide(); };
+    _connections.emplace_back(desktop.connectDestroy(dismiss));
+    _connections.emplace_back(desktop.connectDocumentReplaced(dismiss));
+    _connections.emplace_back(_doc->connectDestroy(dismiss));
+    _connections.emplace_back(_doc->connectModified([this](unsigned) { changed(); }));
+    _connections.emplace_back(_doc->connectCommit([this] { changed(); }));
+    _connections.emplace_back(_doc->connectReconstructionStart([this] { changed(); }));
+    signal_hide().connect([this] {
+        _pending.disconnect();
+        _connections.clear();
+        _report.reset();
+        _desktop = nullptr;
+        _doc = nullptr;
+    });
+}
+
+void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton &spin, int x, int y,
+                            double value, double step, int digits)
+{
+    auto label = Gtk::make_managed<Gtk::Label>(text, true);
+    readable(*label);
+    label->set_mnemonic_widget(spin);
+    spin.set_name(name);
+    spin.set_numeric();
+    spin.set_range(digits ? .01 : 1., 100000.);
+    spin.set_digits(digits);
+    spin.set_increments(step, 10 * step);
+    spin.set_width_chars(6);
+    spin.set_value(value);
+    spin.signal_changed().connect([this] { changed(); });
+    spin.signal_value_changed().connect([this] { changed(); });
+    _settings.attach(*label, x, y);
+    _settings.attach(spin, x + 1, y);
+}
+
+void PreflightWindow::changed()
+{
+    if (!_report) return;
+    _report.reset();
+    show_page(0);
+    _status.set_text(_("The document or limits changed. Recheck to see current findings."));
+}
+
+void PreflightWindow::recheck()
+{
+    if (!_doc || _pending.connected()) return;
+    // Let the active entry finish editing before disabling the settings.
+    _recheck.grab_focus();
+    for (auto spin : {&_scale, &_ppi, &_type, &_line}) spin->update();
+    Preflight::Policy policy{_scale.get_value() / 100, _ppi.get_value(), _type.get_value(), _line.get_value()};
+    _report.reset();
+    show_page(0);
+    _status.set_text(_("Checking the document…"));
+    _settings.set_sensitive(false);
+    // Let the window paint before inspecting the live layout on the GTK thread.
+    _pending = Glib::signal_idle().connect([weak = weak_from_this(), policy] {
+        if (auto window = weak.lock(); window && window->_doc) window->check(policy);
+        return false;
+    });
+}
+
+void PreflightWindow::check(Preflight::Policy const &policy)
+{
+    try {
+        auto report = Preflight::inspect(*_doc, policy);
+        if (!_doc) return;
+        _report = std::move(report);
+    } catch (std::exception const &error) {
+        g_warning("Preflight: %s", error.what());
+        _status.set_text(_("Preflight could not finish. Recheck the document."));
+    }
+    _settings.set_sensitive(true);
+    if (!_report) return;
+    using enum Preflight::Severity;
+    auto const &r = *_report;
+    _counts.set_text(Glib::ustring::compose(_("Problems %1    Warnings %2    Not checked %3"),
+                                           r.count(Problem), r.count(Warning), r.count(NotChecked)));
+    _summary.set_text(Glib::ustring::compose(_("Pages %1    Placements %2    Pictures %3    Text objects %4    Spot paints %5"),
+                                            r.pages.size(), r.placements, r.pictures, r.text_objects, r.spot_paints));
+    _status.set_text(r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
+                     r.findings.empty() ? _("No findings from these checks.") :
+                     _("Select a finding and press Enter to locate its object."));
+    show_page(0);
+}
+
+void PreflightWindow::show_page(std::size_t offset)
+{
+    _scroll.get_vadjustment()->set_value(0);
+    while (auto row = _list.get_row_at_index(0)) _list.remove(*row);
+    _go.set_sensitive(false);
+    auto const size = _report ? _report->findings.size() : 0;
+    _offset = offset < size ? offset : 0;
+    auto const end = std::min(size, _offset + page_size);
+    _previous.set_visible(size > page_size);
+    _next.set_visible(size > page_size);
+    _previous.set_sensitive(_offset > 0);
+    _next.set_sensitive(end < size);
+    _range.set_text(size ? Glib::ustring::compose(_("%1–%2 of %3"), _offset + 1, end, size) : Glib::ustring{});
+    if (!_report) {
+        _counts.set_text("");
+        _summary.set_text("");
+        return;
+    }
+    for (auto i = _offset; i < end; ++i) {
+        auto const &f = _report->findings[i];
+        auto row = Gtk::make_managed<Gtk::ListBoxRow>();
+        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 4);
+        box->set_margin(10);
+        Glib::ustring title = severity(f.severity);
+        if (f.page) title += Glib::ustring::compose(_("   ·   Page %1"), f.page);
+        if (!f.object.empty()) {
+            auto object = _doc->getObjectById(f.object);
+            auto name = object ? object->label() : nullptr;
+            title += "   ·   ";
+            if (name && *name) title += Glib::ustring(name) + "  ";
+            title += "#" + f.object;
+        }
+        auto heading = Gtk::make_managed<Gtk::Label>();
+        heading->set_text(title);
+        heading->set_xalign(0);
+        heading->set_ellipsize(Pango::EllipsizeMode::END);
+        heading->add_css_class("heading");
+        auto description = Gtk::make_managed<Gtk::Label>();
+        readable(*description);
+        description->set_text(Preflight::describe(f));
+        box->append(*heading);
+        box->append(*description);
+        row->set_child(*box);
+        row->set_activatable(!f.object.empty());
+        _list.append(*row);
+    }
+}
+
+SPItem *PreflightWindow::target(Gtk::ListBoxRow *row) const
+{
+    if (!_report || !_desktop || !_doc || _desktop->getDocument() != _doc || !row) return nullptr;
+    auto const index = row->get_index();
+    if (index < 0 || _offset + index >= _report->findings.size()) return nullptr;
+    auto const &id = _report->findings[_offset + index].object;
+    return id.empty() ? nullptr : cast<SPItem>(_doc->getObjectById(id));
+}
+
+void PreflightWindow::select(Gtk::ListBoxRow *row)
+{
+    auto item = target(row);
+    if (!item) return;
+    _desktop->getSelection()->set(item);
+    if (_desktop && _desktop->getDesktopWidget() && _desktop->getSelection()->singleItem() == item) {
+        _desktop->zoom_selection();
+    }
+}
+
+auto &windows()
+{
+    static std::map<SPDesktop *, std::shared_ptr<PreflightWindow>> instances;
+    return instances;
+}
+
+} // namespace
+
+void show_preflight(SPDesktop &desktop)
+{
+    if (!desktop.getDocument()) return;
+    auto &window = windows()[&desktop];
+    if (!window || !window->get_visible()) {
+        window = std::make_shared<PreflightWindow>(desktop);
+        window->signal_hide().connect([key = &desktop, weak = window->weak_from_this()] {
+            Glib::signal_idle().connect_once([key, weak] {
+                auto it = windows().find(key);
+                if (it != windows().end() && it->second == weak.lock() && !it->second->get_visible()) {
+                    windows().erase(it);
+                }
+            });
+        });
+        window->present();
+        window->recheck();
+    } else {
+        window->present();
+    }
+}
+
+} // namespace Inkscape::UI::Dialog

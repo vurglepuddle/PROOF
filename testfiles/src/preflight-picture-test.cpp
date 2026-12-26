@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <cairo.h>
+#include <glib/gstdio.h>
+#include <gtest/gtest.h>
+
+#include "colors/color.h"
+#include "colors/spaces/enum.h"
+#include "display/retained-samples.h"
+#include "display/tiff-pixels.h"
+#include "doc-per-case-test.h"
+#include "object/sp-image.h"
+#include "object/uri.h"
+#include "preflight/picture.h"
+#include "util/scope_exit.h"
+#include "xml/repr.h"
+
+namespace {
+
+using namespace Inkscape;
+using namespace Inkscape::Preflight;
+
+std::string data_uri(char const *format, std::string_view bytes)
+{
+    auto const encoded = g_base64_encode(reinterpret_cast<guchar const *>(bytes.data()), bytes.size());
+    auto result = std::string("data:image/") + format + ";base64," + encoded;
+    g_free(encoded);
+    return result;
+}
+
+bool has(PictureInspection const &result, PictureIssue issue)
+{
+    return std::find(result.issues.begin(), result.issues.end(), issue) != result.issues.end();
+}
+
+class PreflightPicture : public DocPerCaseTest {
+protected:
+    void SetUp() override
+    {
+        auto surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 4, 2);
+        auto status = cairo_surface_write_to_png_stream(surface, [](void *out, unsigned char const *data, unsigned size) {
+            static_cast<std::string *>(out)->append(reinterpret_cast<char const *>(data), size);
+            return CAIRO_STATUS_SUCCESS;
+        }, &png);
+        cairo_surface_destroy(surface);
+        ASSERT_EQ(status, CAIRO_STATUS_SUCCESS);
+        uri = data_uri("png", png);
+    }
+
+    SPImage *load(std::string const &source, char const *aspect = "xMidYMid meet", bool cached = false)
+    {
+        doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 100 50">
+           <g transform="scale(2,3)">
+            <image id="photo" x="3" y="4" width="4" height="4" transform="rotate(90)"/>
+           </g>
+          </svg>)svg"));
+        if (!doc) return nullptr;
+        auto const image = cast<SPImage>(doc->getObjectById("photo"));
+        if (!image) return nullptr;
+        auto node = image->getRepr();
+        node->setAttribute("preserveAspectRatio", aspect);
+        if (cached) node->setAttribute(SPImage::LINK_PREVIEW_ATTRIBUTE, uri);
+        node->setAttribute("href", source);
+        doc->ensureUpToDate();
+        return image;
+    }
+
+    std::unique_ptr<SPDocument> doc;
+    std::string png, uri;
+};
+
+TEST_F(PreflightPicture, FittedRectanglesAndViewBox)
+{
+    for (auto aspect : {"xMinYMin meet", "xMaxYMax slice", "none"}) {
+        auto const image = load(uri, aspect);
+        ASSERT_TRUE(image);
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        auto const cached = image->pixbuf;
+        auto const result = inspect_picture(*image, Geom::identity(), 1);
+        ASSERT_TRUE(result.resolution) << aspect;
+        EXPECT_FALSE(result.linked);
+        EXPECT_TRUE(result.issues.empty());
+        EXPECT_EQ(result.model, PictureModel::RGB);
+        EXPECT_EQ(result.resolution->width, 4);
+        EXPECT_EQ(result.resolution->height, 2);
+        EXPECT_DOUBLE_EQ(result.resolution->ppi_min, std::string_view(aspect).ends_with("meet") ? 96 : 48);
+        EXPECT_DOUBLE_EQ(result.resolution->ppi_max, std::string_view(aspect).ends_with("slice") ? 48 : 96);
+        EXPECT_EQ(image->pixbuf, cached);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    }
+    auto const image = load(uri, "none");
+    ASSERT_TRUE(image);
+    // One source step maps to (0, 6) or (-8, 0) after the image's quarter
+    // turn, the group and the viewBox. The final sheet is half that size.
+    auto const placed = inspect_picture(*image, image->i2doc_affine(), .5);
+    ASSERT_TRUE(placed.resolution);
+    EXPECT_NEAR(placed.resolution->ppi_min, 24, 1e-10);
+    EXPECT_NEAR(placed.resolution->ppi_max, 32, 1e-10);
+}
+
+TEST_F(PreflightPicture, WorstDirectionAndSingular)
+{
+    auto const image = load(uri);
+    ASSERT_TRUE(image);
+    auto const reflected = inspect_picture(*image, Geom::Affine(-.8, .6, .6, .8, 500, -600), 2);
+    ASSERT_TRUE(reflected.resolution);
+    EXPECT_NEAR(reflected.resolution->ppi_min, 48, 1e-10);
+    EXPECT_NEAR(reflected.resolution->ppi_max, 48, 1e-10);
+    auto const shear = inspect_picture(*image, Geom::Affine(1, 0, 1, 1, 0, 0), 1);
+    ASSERT_TRUE(shear.resolution);
+    auto const phi = (1 + std::sqrt(5.)) / 2;
+    EXPECT_NEAR(shear.resolution->ppi_min, 96 / phi, 1e-10);
+    EXPECT_NEAR(shear.resolution->ppi_max, 96 * phi, 1e-10);
+    auto const narrow = inspect_picture(*image, Geom::Affine(1, 0, 0, 1e-12, 0, 0), 1);
+    ASSERT_TRUE(narrow.resolution);
+    EXPECT_NEAR(narrow.resolution->ppi_max, 96e12, 1);
+    auto const inf = std::numeric_limits<double>::infinity();
+    for (auto const &tr : {Geom::Affine(1, 2, 2, 4, 0, 0), Geom::Affine(1, 3, 3, 9, 0, 0), Geom::Affine(0, 0, 0, 0, 0, 0),
+                           Geom::Affine(1, 0, 0, 1, 0, inf)}) {
+        auto const invalid = inspect_picture(*image, tr, 1);
+        EXPECT_FALSE(invalid.resolution);
+        EXPECT_TRUE(has(invalid, PictureIssue::InvalidPlacement));
+    }
+    for (double scale : {0., -1., inf}) {
+        EXPECT_TRUE(has(inspect_picture(*image, Geom::identity(), scale), PictureIssue::InvalidPlacement));
+    }
+}
+
+TEST_F(PreflightPicture, RetainedPrintModelAndEdits)
+{
+    auto const image = load(uri);
+    ASSERT_TRUE(image);
+    auto const node = image->getRepr();
+    auto inspect = [&] { return inspect_picture(*image, Geom::identity(), 1); };
+    auto const gray = samples_tiff(4, 2, "12345678", 1);
+    auto const process = samples_tiff(4, 2, std::string(32, 'x'), 4);
+    ASSERT_TRUE(gray && process);
+    RetainedSamples::keep(*node, *gray, png);
+    EXPECT_TRUE(has(inspect(), PictureIssue::UnassessedContent));
+    doc->ensureUpToDate();
+    EXPECT_EQ(inspect().model, PictureModel::Gray);
+    RetainedSamples::keep(*node, *process, png);
+    doc->ensureUpToDate();
+    EXPECT_EQ(inspect().model, PictureModel::CMYK);
+    SpotInk::Ink const ink{"Lake", Colors::Color(Colors::Space::Type::CMYK, {1, .2, 0, 0})};
+    RetainedSamples::keep(*node, *gray, png, &ink);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(image->hasVerifiedInk());
+    EXPECT_EQ(inspect().model, PictureModel::Spot);
+    node->setAttribute("proof:samples-for", "old");
+    EXPECT_FALSE(image->hasVerifiedInk());
+    EXPECT_FALSE(inspect().resolution);
+    doc->ensureUpToDate();
+    auto const stale = inspect();
+    EXPECT_TRUE(has(stale, PictureIssue::StaleSamples));
+    EXPECT_EQ(stale.model, PictureModel::Unknown);
+    EXPECT_TRUE(stale.resolution);
+    RetainedSamples::keep(*node, "broken", png);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(has(inspect(), PictureIssue::UnreadableSamples));
+    RetainedSamples::drop(*node);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(inspect().issues.empty());
+    EXPECT_EQ(inspect().model, PictureModel::RGB);
+}
+
+TEST_F(PreflightPicture, LinkedFileAndCachedPreview)
+{
+    auto dir = g_dir_make_tmp("proof-preflight-picture-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    auto const path = std::string(dir) + G_DIR_SEPARATOR_S "raster.png";
+    auto cleanup = scope_exit([&] {
+        doc.reset();
+        g_remove(path.c_str());
+        g_rmdir(dir);
+        g_free(dir);
+    });
+    auto const link = URI::from_native_filename(path.c_str()).str();
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), png.data(), png.size(), nullptr));
+    auto image = load(link);
+    ASSERT_TRUE(image);
+    auto inspect = [&] { return inspect_picture(*image, Geom::identity(), 1); };
+    auto const fresh = inspect();
+    EXPECT_TRUE(fresh.linked);
+    EXPECT_EQ(fresh.model, PictureModel::RGB);
+    EXPECT_TRUE(fresh.resolution);
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), "replaced", -1, nullptr));
+    EXPECT_TRUE(has(inspect(), PictureIssue::ChangedLink));
+    EXPECT_FALSE(inspect().resolution);
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), png.data(), png.size(), nullptr));
+    auto const gray = samples_tiff(4, 2, "12345678", 1);
+    ASSERT_TRUE(gray);
+    RetainedSamples::keep(*image->getRepr(), *gray, png);
+    doc->ensureUpToDate();
+    ASSERT_EQ(inspect().model, PictureModel::Gray);
+    ASSERT_EQ(g_remove(path.c_str()), 0);
+    EXPECT_TRUE(has(inspect(), PictureIssue::MissingLink));
+    EXPECT_TRUE(has(inspect(), PictureIssue::StaleSamples));
+    image = load(link, "none", true);
+    ASSERT_TRUE(image && image->pixbuf && image->linkMissing());
+    EXPECT_FALSE(inspect().resolution);
+    EXPECT_TRUE(has(inspect(), PictureIssue::MissingLink));
+    EXPECT_FALSE(has(inspect(), PictureIssue::StaleSamples));
+    EXPECT_EQ(inspect().model, PictureModel::Unknown);
+    // A fragment is not a whole, local raster file. No network request.
+    image = load(link + "#fragment");
+    ASSERT_TRUE(image);
+    EXPECT_TRUE(has(inspect(), PictureIssue::BlockedLink));
+}
+
+TEST_F(PreflightPicture, UnreadableAndVector)
+{
+    auto const broken = load("data:image/png;base64,bm8=", "none", true);
+    ASSERT_TRUE(broken);
+    auto const error = inspect_picture(*broken, Geom::identity(), 1);
+    EXPECT_TRUE(has(error, PictureIssue::Unreadable));
+    EXPECT_FALSE(error.resolution);
+    auto const svg = data_uri("svg+xml", R"(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2">
+                                              <rect width="4" height="2"/></svg>)");
+    auto const vector = load(svg);
+    ASSERT_TRUE(vector);
+    auto const unknown = inspect_picture(*vector, Geom::identity(), 1);
+    EXPECT_TRUE(has(unknown, PictureIssue::UnassessedContent));
+    EXPECT_FALSE(unknown.resolution);
+}
+
+} // namespace

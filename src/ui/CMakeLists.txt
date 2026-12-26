@@ -148,6 +148,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/style.cpp
 	dialog/export-window/window.cpp
 	dialog/export-window/views.cpp
+	dialog/preflight-window.cpp
 	dialog/export-pdf-dialog.cpp
 	dialog/extensions-gallery.cpp
 	dialog/fill-and-stroke.cpp
@@ -398,6 +399,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/formats.h
 	dialog/export-window/window.h
 	dialog/export-window/views.h
+	dialog/preflight-window.h
 	dialog/export-pdf-dialog.h
 	dialog/export-panel-plan.h
 	dialog/export-page-plan.h

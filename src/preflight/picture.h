@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef INKSCAPE_PREFLIGHT_PICTURE_H
+#define INKSCAPE_PREFLIGHT_PICTURE_H
+
+#include <optional>
+#include <vector>
+
+class SPImage;
+namespace Geom { class Affine; }
+
+namespace Inkscape::Preflight {
+
+struct PictureResolution {
+    int width;
+    int height;
+    double ppi_min;
+    double ppi_max;
+};
+
+enum class PictureModel { Unknown, Gray, RGB, CMYK, Spot };
+enum class PictureIssue {
+    MissingLink,
+    BlockedLink,
+    ChangedLink,
+    Unreadable,
+    StaleSamples,
+    UnreadableSamples,
+    UnassessedContent,
+    InvalidPlacement
+};
+
+struct PictureInspection {
+    std::optional<PictureResolution> resolution;
+    PictureModel model = PictureModel::Unknown;
+    bool linked = false;
+    std::vector<PictureIssue> issues;
+};
+
+/// Inspect one placement of an up-to-date image. The supplied map already
+/// includes this item's transform, ancestors and the document viewBox.
+/// output_scale is the ratio of final size to document size (1 for 100%).
+PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &local_to_document_px, double output_scale);
+
+} // namespace Inkscape::Preflight
+
+#endif

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef INKSCAPE_PREFLIGHT_REPORT_H
+#define INKSCAPE_PREFLIGHT_REPORT_H
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
+class SPDocument;
+
+namespace Inkscape::Preflight {
+
+/// Advisory limits in final physical units. No printer-specific limits are assumed.
+struct Policy {
+    double output_scale = 1;
+    double minimum_ppi = 150;
+    double minimum_em_pt = 6;
+    double minimum_line_pt = 0.25;
+
+    bool valid() const;
+};
+
+enum class Severity { Problem, Warning, NotChecked };
+
+enum class Rule {
+    RgbFill, RgbStroke, RgbImage, WhiteOverprint, PaintUnknown, Effects, Marker,
+    MissingLink, BlockedLink, ChangedLink, UnreadablePicture, StaleSamples, UnreadableSamples,
+    PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
+    MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout,
+    ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion,
+    UnknownItem, MissingSource, Limits, PageSize
+};
+
+struct Measurement {
+    double low;
+    double high;
+    double limit;
+};
+
+/// Owned data only. IDs point to the selectable instance and the source
+/// within it. An empty ID is different from an object on the root page.
+struct Finding {
+    Rule rule;
+    Severity severity;
+    std::string object;
+    std::string source;
+    unsigned page = 0; ///< One-based. Zero if the placement could not be determined.
+    std::optional<Measurement> value;
+    std::string requested_font;
+    std::string actual_font;
+};
+
+struct Page {
+    double width_mm;
+    double height_mm;
+    bool bleed;
+};
+
+struct Report {
+    Policy policy;
+    std::vector<Page> pages;
+    std::vector<Finding> findings;
+    std::size_t placements = 0, pictures = 0, text_objects = 0, paints = 0, spot_paints = 0;
+    bool truncated = false;
+
+    std::size_t count(Severity severity) const;
+};
+
+/// Call from the main thread. Inspects the current document at page size
+/// and the supplied scale. No export, document edits or on-disk report.
+Report inspect(SPDocument &document, Policy const &policy = {});
+
+/// Stable identifiers for scripts and translatable descriptions for people.
+char const *identifier(Rule rule);
+std::string describe(Finding const &finding);
+std::string json(Report const &report);
+
+} // namespace Inkscape::Preflight
+#endif

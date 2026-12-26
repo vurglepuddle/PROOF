@@ -52,6 +52,12 @@ target_sources(inkscape_base PRIVATE
   path-prefix.cpp
   perspective-line.cpp
   preferences.cpp
+  preflight/inspect.cpp
+  preflight/paint.cpp
+  preflight/picture.cpp
+  preflight/report.cpp
+  preflight/stroke.cpp
+  preflight/text.cpp
   print.cpp
   proj_pt.cpp
   pure-transform.cpp
@@ -145,6 +151,11 @@ target_sources(inkscape_base PRIVATE
   perspective-line.h
   preferences-skeleton.h
   preferences.h
+  preflight/paint.h
+  preflight/picture.h
+  preflight/report.h
+  preflight/stroke.h
+  preflight/text.h
   print.h
   proj_pt.h
   pure-transform.h

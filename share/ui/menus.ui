@@ -68,6 +68,11 @@
           <attribute name="target">Export</attribute>
           <attribute name="icon">document-export</attribute>
         </item>
+        <item>
+          <attribute name="label" translatable="yes">Print Pre_flight...</attribute>
+          <attribute name="action">win.dialog-open</attribute>
+          <attribute name="target">Preflight</attribute>
+        </item>
       </section>
       <section>
         <item>

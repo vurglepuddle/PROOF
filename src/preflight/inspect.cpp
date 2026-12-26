@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/** On-demand inspection of the current drawing at its intended print size. */
+#include "report.h"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+
+#include "document.h"
+#include "object/sp-clippath.h"
+#include "object/sp-flowtext.h"
+#include "object/sp-image.h"
+#include "object/sp-item-group.h"
+#include "object/sp-marker.h"
+#include "object/sp-page.h"
+#include "object/sp-root.h"
+#include "object/sp-shape.h"
+#include "object/sp-symbol.h"
+#include "object/sp-text.h"
+#include "object/sp-use.h"
+#include "page-manager.h"
+#include "paint.h"
+#include "picture.h"
+#include "style.h"
+#include "text.h"
+#include "stroke.h"
+
+namespace Inkscape::Preflight {
+namespace {
+
+// Limits apply to the expanded tree, not just the number of SVG elements.
+// No resource limit can turn into a successful check.
+constexpr unsigned max_pages = 4096;
+constexpr unsigned max_depth = 128;
+constexpr std::size_t max_items = 200000;
+constexpr std::size_t max_page_tests = 4000000;
+constexpr std::size_t max_findings = 5000;
+
+struct Sheet {
+    Geom::Rect trim;
+    Geom::Rect media;
+    bool asked = false;
+};
+
+std::string name_of(SPObject const &object)
+{
+    auto id = object.getId();
+    // The shadow tree has no independent XML IDs.
+    if (!id) id = object.getAttribute("id");
+    return id ? id : "";
+}
+
+bool finite(Geom::Rect const &box)
+{
+    return std::isfinite(box.left()) && std::isfinite(box.right()) &&
+           std::isfinite(box.top()) && std::isfinite(box.bottom());
+}
+
+bool intersects(Geom::Rect const &a, Geom::Rect const &b)
+{
+    return a.left() < b.right() && a.top() < b.bottom() &&
+           b.left() < a.right() && b.top() < a.bottom();
+}
+
+struct Location {
+    SPItem const *instance = nullptr;
+    SPStyle const *context = nullptr;
+    Geom::OptRect clip;
+    bool effects = false;
+};
+
+struct Capture {
+    Report result;
+    PaintInspector paints;
+    std::vector<Sheet> sheets;
+    std::size_t items = 0;
+    std::size_t page_tests = 0;
+
+    explicit Capture(SPDocument &doc, Policy const &policy)
+        : paints(doc)
+    {
+        result.policy = policy;
+        // Reading a bare SVG must not enable pages or add a named view.
+        auto const &pages = doc.getPageManager().getPages();
+        if (pages.empty()) {
+            Geom::Rect const viewport(Geom::Point(0, 0), doc.getDimensions());
+            page(viewport, viewport);
+        } else {
+            for (auto page_obj : pages) {
+                if (sheets.size() == max_pages) {
+                    stop();
+                    break;
+                }
+                page(page_obj->getDocumentRect(), page_obj->getDocumentBleed());
+            }
+        }
+    }
+
+    void stop()
+    {
+        if (!result.truncated) {
+            result.truncated = true;
+            result.findings.push_back({Rule::Limits, Severity::NotChecked});
+        }
+    }
+
+    void page(Geom::Rect trim, Geom::Rect media)
+    {
+        auto const mm = result.policy.output_scale * (25.4 / 96);
+        auto const w = trim.width() * mm, h = trim.height() * mm;
+        auto const good = finite(trim) && finite(media) && media.contains(trim) &&
+                          w > 0 && h > 0 && std::isfinite(w) && std::isfinite(h);
+        if (!good) {
+            result.findings.push_back({Rule::PageSize, Severity::Problem, {}, {},
+                                      static_cast<unsigned>(sheets.size() + 1)});
+            media = trim;
+        }
+        result.pages.push_back({good ? w : 0., good ? h : 0., good && media != trim});
+        sheets.push_back({trim, media});
+    }
+
+    // Collect only the current leaf's results. A multi-page placement has
+    // the same physical size on all of its pages and is measured just once.
+    struct Leaf {
+        Capture &capture;
+        SPItem const &item;
+        Location const &where;
+        std::vector<Finding> rows;
+        bool painted = false;
+
+        void add(Rule rule, Severity severity = Severity::NotChecked,
+                 std::optional<Measurement> value = {}, TextRun const *run = nullptr)
+        {
+            if (rows.size() >= max_findings) {
+                capture.stop();
+                return;
+            }
+            auto &f = rows.emplace_back();
+            f.rule = rule;
+            f.severity = severity;
+            f.object = name_of(where.instance ? *where.instance : item);
+            f.source = name_of(run && run->carrier ? *run->carrier : item);
+            f.value = value;
+            if (run && (rule == Rule::MissingFont || rule == Rule::FontSubstituted)) {
+                f.requested_font = run->requested_family;
+                f.actual_font = run->actual_family;
+            }
+        }
+
+        void picture(SPImage const &image, Geom::Affine const &matrix)
+        {
+            auto &report = capture.result;
+            ++report.pictures;
+            auto const info = inspect_picture(image, matrix, report.policy.output_scale);
+            painted = true;
+            for (auto issue : info.issues) {
+                switch (issue) {
+                    case PictureIssue::MissingLink: add(Rule::MissingLink, Severity::Problem); break;
+                    case PictureIssue::BlockedLink: add(Rule::BlockedLink); break;
+                    case PictureIssue::ChangedLink: add(Rule::ChangedLink, Severity::Warning); break;
+                    case PictureIssue::Unreadable: add(Rule::UnreadablePicture, Severity::Problem); break;
+                    case PictureIssue::StaleSamples: add(Rule::StaleSamples, Severity::Problem); break;
+                    case PictureIssue::UnreadableSamples: add(Rule::UnreadableSamples, Severity::Problem); break;
+                    case PictureIssue::UnassessedContent: add(Rule::PictureContent); break;
+                    case PictureIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
+                }
+            }
+            if (info.model == PictureModel::RGB) add(Rule::RgbImage, Severity::Warning);
+            if (info.model == PictureModel::Unknown && info.issues.empty()) add(Rule::PictureColour);
+            if (info.model == PictureModel::Spot) ++report.spot_paints;
+            if (auto const &r = info.resolution; r && r->ppi_min < report.policy.minimum_ppi) {
+                add(Rule::LowResolution, Severity::Warning, Measurement{r->ppi_min, r->ppi_max, report.policy.minimum_ppi});
+            }
+        }
+
+        void text_issue(TextIssue issue, TextRun const *run = nullptr)
+        {
+            switch (issue) {
+                case TextIssue::MissingFont: add(Rule::MissingFont, Severity::Problem, {}, run); break;
+                case TextIssue::FontSubstituted: add(Rule::FontSubstituted, Severity::Warning, {}, run); break;
+                case TextIssue::MissingGlyph: add(Rule::MissingGlyph, Severity::Problem, {}, run); break;
+                case TextIssue::Overset: add(Rule::Overset, Severity::Problem); break;
+                case TextIssue::LayoutUnavailable: add(Rule::TextLayout); break;
+                case TextIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
+            }
+        }
+
+        void text(Geom::Affine const &matrix)
+        {
+            auto &report = capture.result;
+            ++report.text_objects;
+            auto const layout = inspect_text(item, matrix, report.policy.output_scale);
+            for (auto issue : layout.issues) text_issue(issue);
+            for (auto const &run : layout.runs) {
+                if (report.truncated) break;
+                if (!run.carrier || !run.style) {
+                    add(Rule::TextLayout);
+                    continue;
+                }
+                if (!paint(*run.carrier, *run.style, matrix, &run)) continue;
+                for (auto issue : run.issues) text_issue(issue, &run);
+                if (auto const &e = run.em; e && e->min_pt < report.policy.minimum_em_pt) {
+                    add(Rule::SmallType, Severity::Warning,
+                        Measurement{e->min_pt, e->max_pt, report.policy.minimum_em_pt}, &run);
+                }
+            }
+        }
+        void stroke(Geom::Affine const &matrix)
+        {
+            auto const shape = cast<SPShape>(&item);
+            if (!shape || where.effects) {
+                add(Rule::StrokeUnknown);
+                return;
+            }
+            auto const &policy = capture.result.policy;
+            auto const pen = inspect_stroke(*shape, matrix, policy.output_scale);
+            auto const limit = policy.minimum_line_pt;
+            switch (pen.kind) {
+                case StrokeKind::Absent: break;
+                case StrokeKind::Hairline: add(Rule::Hairline, Severity::Warning); break;
+                case StrokeKind::Unknown: add(Rule::StrokeUnknown); break;
+                case StrokeKind::Bounded:
+                    // The lower bound alone never proves a thin stroke.
+                    // A tangent on a dash gap, or one hidden by a clip,
+                    // cannot establish that a visible segment is thin.
+                    if ((pen.dashed || where.clip || item.getClipObject()) && pen.low_pt < limit) {
+                        add(Rule::StrokeUnknown);
+                    } else if (pen.high_pt < limit) {
+                        add(Rule::ThinStroke, Severity::Warning, Measurement{pen.low_pt, pen.high_pt, limit});
+                    } else if (pen.low_pt < limit) {
+                        add(Rule::UnevenStroke, Severity::NotChecked, Measurement{pen.low_pt, pen.high_pt, limit});
+                    }
+            }
+        }
+
+        bool paint(SPObject const &carrier, SPStyle const &style, Geom::Affine const &matrix,
+                   TextRun const *run = nullptr, bool can_fill = true)
+        {
+            bool any = false;
+            for (bool line : {false, true}) {
+                if (!line && !can_fill) continue;
+                auto const &p = line ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
+                if (p.isNone() || (p.isContext() && !where.context)) continue;
+                if (line ? !style.stroke_opacity.value : !style.fill_opacity.value) continue;
+                if (line && !style.stroke_extensions.hairline && style.stroke_width.computed < 1e-9) continue;
+                auto const colour = capture.paints.inspect(carrier, style, line, where.context);
+                if (colour.model == PaintModel::None && !colour.incomplete) continue;
+                any = painted = true;
+                ++capture.result.paints;
+                if (colour.has_spot) ++capture.result.spot_paints;
+                if (colour.has_rgb) add(line ? Rule::RgbStroke : Rule::RgbFill, Severity::Warning, {}, run);
+                if (colour.incomplete) add(Rule::PaintUnknown, Severity::NotChecked, {}, run);
+                if (colour.white) {
+                    auto flags = Ink::PaintResolver::instance_overprint(carrier);
+                    if (line ? flags.stroke : flags.fill) add(Rule::WhiteOverprint, Severity::Warning, {}, run);
+                }
+                if (line) stroke(matrix);
+            }
+            return any;
+        }
+
+        void merge_runs()
+        {
+            // Layout spans can split at line breaks or font fallback. Keep one
+            // finding per source and rule, preserving the worst measurement.
+            auto key = [](Finding const &f) { return std::tie(f.rule, f.source, f.requested_font, f.actual_font); };
+            std::stable_sort(rows.begin(), rows.end(), [&](auto const &a, auto const &b) { return key(a) < key(b); });
+            std::size_t n = 0;
+            for (auto &row : rows) {
+                if (n && key(row) == key(rows[n - 1])) {
+                    auto &v = rows[n - 1].value;
+                    if (v && row.value) {
+                        v->low = std::min(v->low, row.value->low);
+                        v->high = std::max(v->high, row.value->high);
+                    }
+                } else {
+                    if (&row != &rows[n]) rows[n] = std::move(row);
+                    ++n;
+                }
+            }
+            rows.resize(n);
+        }
+
+        void publish(unsigned page, Geom::OptRect const &bounds)
+        {
+            auto &report = capture.result;
+            for (auto const &row : rows) {
+                if (report.findings.size() >= max_findings) return capture.stop();
+                report.findings.push_back(row);
+                report.findings.back().page = page;
+            }
+            if (page && bounds && painted) {
+                auto &sheet = capture.sheets[page - 1];
+                if (!sheet.asked && !report.pages[page - 1].bleed && !sheet.trim.contains(*bounds)) {
+                    // Bounds alone cannot prove that ink crosses the trim.
+                    // Ask once and select the first candidate if requested.
+                    sheet.asked = true;
+                    report.findings.push_back({Rule::BleedQuestion, Severity::Warning,
+                                               name_of(where.instance ? *where.instance : item), name_of(item), page});
+                }
+            }
+        }
+    };
+
+    void leaf(SPItem const &item, Location const &where, Geom::Affine const &matrix)
+    {
+        if (item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return;
+        auto bounds = item.visualBounds(matrix);
+        if (bounds && !finite(*bounds)) bounds = {};
+        if (bounds && where.clip) {
+            bounds.intersectWith(where.clip);
+            if (!bounds) return;
+        }
+        std::vector<unsigned> pages;
+        if (bounds) {
+            if (page_tests + sheets.size() > max_page_tests) return stop();
+            page_tests += sheets.size();
+            for (unsigned i = 0; i < sheets.size(); ++i) {
+                if (intersects(*bounds, sheets[i].media)) pages.push_back(i + 1);
+            }
+            if (pages.empty()) return;
+        } else {
+            // An overset text or unresolved use has no visible bounding box.
+            // Don't discard the failure that accounts for the missing ink.
+            if (item.getClipObject()) return;
+            pages.push_back(0);
+        }
+
+        Leaf target{*this, item, where, {}};
+        if (auto image = cast<SPImage>(&item)) {
+            target.picture(*image, matrix);
+        } else if (is<SPText>(&item) || is<SPFlowtext>(&item)) {
+            target.text(matrix);
+        } else if (auto shape = cast<SPShape>(&item)) {
+            if (!shape->curve() || shape->curve()->empty()) return;
+            // SVG implicitly closes each subpath for the fill. A single
+            // straight segment closes back over itself and paints no area.
+            // Signed area zero alone would wrongly exclude a figure eight.
+            auto const &paths = *shape->curve();
+            bool const can_fill = std::any_of(paths.begin(), paths.end(), [](auto const &p) {
+                return p.size_open() > 1 || (p.size_open() && !p.front().isLineSegment());
+            });
+            target.paint(item, *item.style, matrix, nullptr, can_fill);
+            if (shape->hasMarkers()) target.add(Rule::Marker);
+        } else if (is<SPUse>(&item)) {
+            target.add(Rule::MissingSource, Severity::Problem);
+        } else {
+            target.add(Rule::UnknownItem);
+        }
+        if (where.effects) target.add(Rule::Effects);
+        if (!target.painted && target.rows.empty()) return;
+        ++result.placements;
+        target.merge_runs();
+        for (auto index : pages) {
+            if (result.truncated) break;
+            target.publish(index, bounds);
+        }
+    }
+
+    void walk(SPItem const &item, Location where = {}, unsigned depth = 0)
+    {
+        if (depth > max_depth || ++items > max_items) return stop();
+        if (!item.style || item.isHidden() || !item.style->opacity.value || is<SPMarker>(&item) ||
+            (is<SPSymbol>(&item) && !item.cloned)) return;
+        // The shadow tree supplies the instance's computed style. Its
+        // i2doc_affine includes use offsets, fitted symbols and nested roots.
+        auto const matrix = item.i2doc_affine();
+        where.effects |= item.getMaskObject() || item.style->getFilter();
+        if (auto use = cast<SPUse>(&item); use && !use->child) {
+            leaf(item, where, matrix);
+            return;
+        }
+        if (is<SPGroup>(&item) || is<SPUse>(&item)) {
+            if (auto clip = item.getClipObject()) {
+                auto transform = matrix;
+                if (clip->clippath_units()) {
+                    auto const geometry = item.geometricBounds();
+                    if (!geometry) return;
+                    transform = Geom::Scale(geometry->dimensions()) * Geom::Translate(geometry->min()) * matrix;
+                }
+                auto const box = clip->visualBounds(transform);
+                if (!box) return;
+                if (where.clip) where.clip.intersectWith(box);
+                else where.clip = box;
+                if (!where.clip) return;
+            }
+            if (is<SPUse>(&item)) {
+                if (!where.instance) where.instance = &item;
+                where.context = item.style;
+            }
+            for (auto const &child : item.children) {
+                if (result.truncated) break;
+                if (auto part = cast<SPItem>(&child)) walk(*part, where, depth + 1);
+            }
+        } else {
+            leaf(item, where, matrix);
+        }
+    }
+};
+
+} // namespace
+
+Report inspect(SPDocument &document, Policy const &policy)
+{
+    if (!policy.valid()) throw std::invalid_argument("Preflight limits and scale must be finite and positive");
+    document.ensureUpToDate();
+    Capture scan(document, policy);
+    if (!scan.result.truncated) scan.walk(*document.getRoot());
+    auto &rows = scan.result.findings;
+    std::stable_sort(rows.begin(), rows.end(), [](auto const &a, auto const &b) {
+        return std::tie(a.severity, a.rule, a.page) < std::tie(b.severity, b.rule, b.page);
+    });
+    return std::move(scan.result);
+}
+
+} // namespace Inkscape::Preflight

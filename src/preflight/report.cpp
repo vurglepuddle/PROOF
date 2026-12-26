@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "report.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <string_view>
+#include <glibmm/i18n.h>
+#include <glibmm/ustring.h>
+
+namespace Inkscape::Preflight {
+
+bool Policy::valid() const
+{
+    for (auto value : {output_scale, minimum_ppi, minimum_em_pt, minimum_line_pt}) {
+        if (!(value > 0 && std::isfinite(value))) return false;
+    }
+    return true;
+}
+
+std::size_t Report::count(Severity severity) const
+{
+    return std::count_if(findings.begin(), findings.end(), [severity](auto const &f) { return f.severity == severity; });
+}
+
+namespace {
+struct Description {
+    char const *code;
+    char const *message;
+};
+
+Description description(Rule rule)
+{
+    switch (rule) {
+        case Rule::RgbFill: return {"rgb-fill", N_("The fill uses RGB. Check its conversion for print.")};
+        case Rule::RgbStroke: return {"rgb-stroke", N_("The stroke uses RGB. Check its conversion for print.")};
+        case Rule::RgbImage: return {"rgb-image", N_("The picture uses RGB. Check its conversion for print.")};
+        case Rule::WhiteOverprint: return {"white-overprint", N_("White is set to overprint. It can disappear on the printed page.")};
+        case Rule::PaintUnknown: return {"paint-unknown", N_("The source colours of this paint could not all be checked.")};
+        case Rule::Effects: return {"effects", N_("This mask or filter can change the output. Its contents and rasterization were not assessed.")};
+        case Rule::Marker: return {"marker", N_("Colours and line widths inside the marker were not checked.")};
+        case Rule::MissingLink: return {"missing-link", N_("This picture is missing. Relink it before printing.")};
+        case Rule::BlockedLink: return {"blocked-link", N_("Access to this picture is restricted. Its contents were not checked.")};
+        case Rule::ChangedLink: return {"changed-link", N_("This linked picture has changed. Refresh it and check again.")};
+        case Rule::UnreadablePicture: return {"unreadable-picture", N_("The picture could not be read.")};
+        case Rule::StaleSamples: return {"stale-samples", N_("The retained print samples no longer match the picture.")};
+        case Rule::UnreadableSamples: return {"unreadable-samples", N_("The retained print samples could not be read.")};
+        case Rule::PictureContent: return {"picture-content", N_("Picture content or resolution could not be assessed.")};
+        case Rule::PictureColour: return {"picture-colour", N_("The colour model of the picture could not be determined.")};
+        case Rule::LowResolution: return {"low-resolution", N_("This picture reaches %1 ppi in its weakest direction at final size. The advisory minimum is %2 ppi.")};
+        case Rule::InvalidPlacement: return {"invalid-placement", N_("The final size of this placement could not be measured.")};
+        case Rule::SmallType: return {"small-type", N_("This text measures %1 pt in its smallest direction at final size. The advisory minimum is %2 pt.")};
+        case Rule::MissingFont: return {"missing-font", N_("A substitute is being used for the missing font “%1”.")};
+        case Rule::FontSubstituted: return {"font-substituted", N_("Text requesting “%1” uses “%2”. Check the font and character coverage.")};
+        case Rule::MissingGlyph: return {"missing-glyph", N_("A character has no glyph in the rendered text.")};
+        case Rule::Overset: return {"overset", N_("Some text does not fit its frame.")};
+        case Rule::TextLayout: return {"text-layout", N_("The text layout could not be checked completely.")};
+        case Rule::ThinStroke: return {"thin-stroke", N_("The minimum stroke width is at most %1 pt at final size. The advisory minimum is %2 pt.")};
+        case Rule::UnevenStroke: return {"uneven-stroke", N_("Depending on the stroke direction, the width could fall below %2 pt. Its lower bound is %1 pt.")};
+        case Rule::Hairline: return {"hairline", N_("This is a hairline. Check how the output device handles it.")};
+        case Rule::StrokeUnknown: return {"stroke-unknown", N_("The final stroke width could not be determined.")};
+        case Rule::BleedQuestion: return {"check-bleed", N_("Artwork bounds extend past this page edge. Did you mean to add bleed?")};
+        case Rule::UnknownItem: return {"unknown-item", N_("This object could not be inspected.")};
+        case Rule::MissingSource: return {"missing-source", N_("This clone has no source.")};
+        case Rule::Limits: return {"limits", N_("The inspection reached its limit. Some artwork was not checked.")};
+        case Rule::PageSize: return {"page-size", N_("The page size or bleed is invalid.")};
+    }
+    return {"unknown", N_("This rule could not be evaluated.")};
+}
+
+std::string number(double value)
+{
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(5) << value;
+    return out.str();
+}
+
+std::string quote(std::string_view s)
+{
+    std::string result = "\"";
+    constexpr char digits[] = "0123456789abcdef";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') result += '\\';
+        if (c < 32) {
+            result += "\\u00";
+            result += digits[c >> 4];
+            result += digits[c & 15];
+        } else {
+            result += char(c);
+        }
+    }
+    result += '"';
+    return result;
+}
+
+char const *severity_name(Severity value)
+{
+    switch (value) {
+        case Severity::Problem: return "problem";
+        case Severity::Warning: return "warning";
+        case Severity::NotChecked: return "not-checked";
+    }
+    return "not-checked";
+}
+} // namespace
+
+char const *identifier(Rule rule)
+{
+    return description(rule).code;
+}
+
+std::string describe(Finding const &f)
+{
+    auto message = _(description(f.rule).message);
+    if (f.value) {
+        auto const width = f.rule == Rule::ThinStroke ? f.value->high : f.value->low;
+        return Glib::ustring::compose(message, number(width), number(f.value->limit)).raw();
+    }
+    if (f.rule == Rule::MissingFont || f.rule == Rule::FontSubstituted) {
+        return Glib::ustring::compose(message, f.requested_font, f.actual_font).raw();
+    }
+    return message;
+}
+
+std::string json(Report const &report)
+{
+    auto const &p = report.policy;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    // A source inventory cannot certify the exported page or its separations.
+    out << std::setprecision(15) << std::boolalpha
+        << R"({"version":1,"destination":"print","scope":"document-source","clean":false)"
+        << R"(,"truncated":)" << report.truncated
+        << R"(,"output_scale":)" << p.output_scale
+        << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
+        << R"(,"minimum_em_pt":)" << p.minimum_em_pt << R"(,"minimum_line_pt":)" << p.minimum_line_pt
+        << R"(},"counts":{"problems":)" << report.count(Severity::Problem)
+        << R"(,"warnings":)" << report.count(Severity::Warning)
+        << R"(,"not_checked":)" << report.count(Severity::NotChecked)
+        << R"(,"placements":)" << report.placements << R"(,"pictures":)" << report.pictures
+        << R"(,"text_objects":)" << report.text_objects << R"(,"paints":)" << report.paints
+        << R"(,"spot_paints":)" << report.spot_paints << R"(},"pages":[)";
+    bool first = true;
+    for (auto const &page : report.pages) {
+        if (!first) out << ',';
+        out << R"({"width_mm":)" << page.width_mm << R"(,"height_mm":)" << page.height_mm
+            << R"(,"bleed":)" << page.bleed << '}';
+        first = false;
+    }
+    out << R"(],"findings":[)";
+    first = true;
+    for (auto const &f : report.findings) {
+        if (!first) out << ',';
+        out << R"({"rule":)" << quote(identifier(f.rule)) << R"(,"severity":)" << quote(severity_name(f.severity))
+            << R"(,"object":)" << quote(f.object) << R"(,"source":)" << quote(f.source)
+            << R"(,"page":)" << f.page << R"(,"message":)" << quote(describe(f));
+        if (f.value) {
+            out << R"(,"measurement":{"low":)" << f.value->low << R"(,"high":)" << f.value->high
+                << R"(,"limit":)" << f.value->limit << '}';
+        }
+        if (!f.requested_font.empty()) out << R"(,"requested_font":)" << quote(f.requested_font);
+        if (!f.actual_font.empty()) out << R"(,"actual_font":)" << quote(f.actual_font);
+        out << '}';
+        first = false;
+    }
+    out << "]}";
+    return out.str();
+}
+} // namespace Inkscape::Preflight
