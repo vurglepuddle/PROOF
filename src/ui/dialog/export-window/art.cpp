@@ -371,11 +371,20 @@ std::vector<Tile> ExportWindow::candidates()
 void ExportWindow::apply_hints(bool include_path)
 {
     auto const &tiles = _tiles.tiles();
-    auto target = tiles.size() == 1 && !tiles[0].item.id.empty() ? _doc->getObjectById(tiles[0].item.id) : nullptr;
     if (!_restore_rows.empty() || (!_remembered_rows && !_rows_edited)) {
+        // A shared size only belongs to a specific target when exactly one
+        // tile is ticked. A drawing hint still applies to a batch.
+        SPObject *target = nullptr;
+        if (_tiles.count() == 1) {
+            auto tile = std::find_if(tiles.begin(), tiles.end(), [](auto const &t) { return t.checked; });
+            if (!tile->item.id.empty()) target = _doc->getObjectById(tile->item.id);
+        }
         _formats.hint(export_dpi(*_doc, target, _preferences), one_x_dpi(*_doc));
     }
-    if (include_path && target) hints(target);
+    // Ticking a subset must leave the batch name and destination intact.
+    if (include_path && tiles.size() == 1 && !tiles.front().item.id.empty()) {
+        hints(_doc->getObjectById(tiles.front().item.id));
+    }
 }
 
 void ExportWindow::toggle_defaults()

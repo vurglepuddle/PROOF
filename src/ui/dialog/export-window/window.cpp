@@ -167,15 +167,22 @@ void ExportWindow::build_left()
     _tools.append(_all);
     _tools.append(_none);
     _tools.append(_count);
-    _all.signal_clicked().connect([this] {
+    auto ticks_changed = [this] {
+        _grid.ticks();
+        if (_updating || !_doc || _busy || _closed) return;
+        // A size suggested by the new target is not a manual row edit.
+        _updating = true;
+        apply_hints(false);
+        _updating = false;
+        update_plan();
+    };
+    _all.signal_clicked().connect([this, ticks_changed] {
         _tiles.all(true);
-        _grid.ticks();
-        update_plan();
+        ticks_changed();
     });
-    _none.signal_clicked().connect([this] {
+    _none.signal_clicked().connect([this, ticks_changed] {
         _tiles.all(false);
-        _grid.ticks();
-        update_plan();
+        ticks_changed();
     });
     _left.append(_options);
     _options.append(_each);
@@ -214,10 +221,9 @@ void ExportWindow::build_left()
     _left.append(_grid);
     _left.append(_empty);
     _empty.set_vexpand(true);
-    _grid.tick = [this](unsigned pos, bool range) {
+    _grid.tick = [this, ticks_changed](unsigned pos, bool range) {
         _tiles.toggle(pos, range);
-        _grid.ticks();
-        update_plan();
+        ticks_changed();
     };
     _grid.focus_note = [this](auto name) {
         if (!_busy) _status.set_text(name.empty() ? _message : name);

@@ -310,6 +310,108 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    static void ticked_page_resolution()
+    {
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        constexpr auto key = "/dialogs/export-window/rows";
+        prefs->remove(key);
+        prefs->setDouble("/dialogs/export/defaultxdpi/value", 150);
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               width="96px" height="48px" inkscape:export-xdpi="144" inkscape:export-batch-name="panel">
+            <defs>
+              <view id="a" viewBox="0 0 96 48"/>
+              <view id="b" viewBox="100 0 96 48" inkscape:export-xdpi="300" inkscape:export-filename="other.png"/>
+              <view id="c" viewBox="200 0 96 48" inkscape:export-xdpi="192"/>
+            </defs>
+            <rect width="296" height="48" fill="red"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto original = sp_repr_save_buf(doc->getReprDoc());
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->present();
+        wait_for_paint();
+        ASSERT_EQ(win->_tiles.tiles().size(), 3u);
+        auto surfaces = [&] {
+            std::vector<Surface> result;
+            for (auto const &tile : win->_tiles.tiles()) {
+                result.push_back(win->_grid.thumbnails.get(tile, [](Tile const &) {
+                    ADD_FAILURE() << "Missing tile preview";
+                    return Surface{};
+                }));
+            }
+            return result;
+        };
+        auto pictures = surfaces();
+        auto folder = win->directory();
+        auto expect = [&](unsigned count, int dpi) {
+            EXPECT_EQ(win->_name.get_text(), "panel");
+            EXPECT_EQ(win->directory(), folder);
+            ASSERT_EQ(win->_plan.outputs.size(), count);
+            for (auto const &out : win->_plan.outputs) {
+                ASSERT_TRUE(out.pixels);
+                EXPECT_DOUBLE_EQ(out.pixels->dpi, dpi);
+                EXPECT_EQ(out.pixels->width, dpi); // Every page is one inch wide.
+                if (count == 1) EXPECT_EQ(Glib::path_get_basename(out.file.filename), "panel.png");
+            }
+        };
+        auto all = [&] { g_signal_emit_by_name(win->_all.gobj(), "clicked"); };
+        auto none = [&] { g_signal_emit_by_name(win->_none.gobj(), "clicked"); };
+        expect(3, 144);
+        win->_grid.tick(0, false);
+        expect(2, 144);
+        win->_grid.tick(2, false);
+        expect(1, 300);
+        win->refresh_art(); // Recheck also runs immediately before writing.
+        expect(1, 300);
+        none();
+        EXPECT_EQ(win->_plan.state, State::NothingTicked);
+        win->_grid.tick(2, false);
+        expect(1, 192);
+        all();
+        expect(3, 144);
+        win->_grid.tick(1, false);
+        win->_grid.tick(2, true); // Leave just the unhinted first page.
+        expect(1, 144);
+        wait_for_paint();
+        EXPECT_EQ(surfaces(), pictures);
+        EXPECT_FALSE(win->_rows_edited);
+        EXPECT_FALSE(prefs->hasPref(key));
+
+        auto size = dynamic_cast<Gtk::ComboBoxText *>(UI::for_each_descendant(win->_formats, [](Gtk::Widget &w) {
+            auto combo = dynamic_cast<Gtk::ComboBoxText *>(&w);
+            return combo && combo->get_active_text() == "1.5x" ? UI::ForEachResult::_break
+                                                               : UI::ForEachResult::_continue;
+        }));
+        ASSERT_TRUE(size);
+        size->set_active(4); // 3x
+        none();
+        win->_grid.tick(1, false);
+        expect(1, 288);
+        win->close_document();
+        ASSERT_TRUE(prefs->hasPref(key));
+        win = std::make_shared<ExportWindow>(*doc, &desktop);
+        win->present();
+        wait_for_paint();
+        none();
+        win->_grid.tick(2, false);
+        win->refresh_art();
+        expect(1, 288);
+        g_signal_emit_by_name(win->_formats.defaults.gobj(), "clicked");
+        expect(1, 192);
+        all();
+        expect(3, 144);
+        g_signal_emit_by_name(win->_formats.defaults.gobj(), "clicked");
+        expect(3, 288);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    }
+
     static void reopen_named_rows()
     {
         auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
@@ -838,6 +940,13 @@ TEST(ExportWindowPictures, PreviewFiltersAndBackground)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::previews();
+}
+
+TEST(ExportWindowPictures, TickedPageResolution)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::ticked_page_resolution();
 }
 
 TEST(ExportWindowPictures, ReopenNamedRows)

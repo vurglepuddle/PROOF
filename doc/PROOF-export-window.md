@@ -14,6 +14,9 @@ For raster output, the window uses the first applicable size in this order.
 Switching between objects without editing the rows picks up the new target’s
 size. A stored resolution works without a stored filename. Opening a document
 with a size hint and closing Export does not change the next drawing’s defaults.
+In a drawing with several artboards, tick just one to use its own saved
+resolution. With several ticked the shared row uses the drawing default.
+Ticking an artboard keeps a manual size, the filename and the destination.
 
 If a page or object was last exported as `panel.png` and `panel@2x.png`,
 reopening Export uses `panel` and its saved folder. The rows supply their
