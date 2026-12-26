@@ -12,6 +12,7 @@
 #include <gtkmm/adjustment.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -27,6 +28,7 @@
 #include "inkscape-window.h"
 #include "object/sp-item.h"
 #include "preflight/report.h"
+#include "preferences.h"
 #include "selection.h"
 
 namespace Inkscape::UI::Dialog {
@@ -77,6 +79,7 @@ private:
     Gtk::Label _scope, _counts, _summary, _status, _range;
     Gtk::Grid _settings;
     Gtk::SpinButton _scale, _ppi, _type, _line;
+    Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
     Gtk::Button _recheck{_("_Recheck"), true}, _close{_("_Close"), true};
     Gtk::Button _previous{_("_Previous"), true}, _next{_("_Next"), true}, _go{_("_Go to object"), true};
     Gtk::ScrolledWindow _scroll;
@@ -118,6 +121,11 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0);
     field(_("Minimum _type (pt)"), "PreflightType", _type, 0, 1, policy.minimum_em_pt, .5, 2);
     field(_("Minimum _line (pt)"), "PreflightLine", _line, 2, 1, policy.minimum_line_pt, .05, 2);
+    _bleed.set_name("PreflightBleed");
+    _bleed.set_active(Preferences::get()->getBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true));
+    _bleed.set_tooltip_text(_("This reads the saved PDF setting when the window opens. Change the actual PDF under Marks and Bleeds."));
+    _bleed.signal_toggled().connect([this] { changed(); });
+    _settings.attach(_bleed, 0, 2, 4, 1);
     _recheck.set_name("PreflightRecheck");
     _recheck.set_valign(Gtk::Align::CENTER);
     _recheck.add_css_class("suggested-action");
@@ -214,6 +222,7 @@ void PreflightWindow::recheck()
     _recheck.grab_focus();
     for (auto spin : {&_scale, &_ppi, &_type, &_line}) spin->update();
     Preflight::Policy policy{_scale.get_value() / 100, _ppi.get_value(), _type.get_value(), _line.get_value()};
+    policy.include_page_bleed = _bleed.get_active();
     _report.reset();
     show_page(0);
     _status.set_text(_("Checking the document…"));

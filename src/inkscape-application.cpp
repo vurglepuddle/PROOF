@@ -141,7 +141,8 @@ bool parse_preflight(Glib::VariantDict const &options)
 {
     print_check.reset();
     if (!options.contains("preflight")) {
-        for (auto arg : {"preflight-ppi", "preflight-scale", "preflight-type", "preflight-line", "preflight-strict"}) {
+        for (auto arg : {"preflight-ppi", "preflight-scale", "preflight-type", "preflight-line",
+                         "preflight-strict", "preflight-trim-only"}) {
             if (!options.contains(arg)) continue;
             std::cerr << "--" << arg << " requires --preflight=print\n";
             return false;
@@ -181,6 +182,7 @@ bool parse_preflight(Glib::VariantDict const &options)
         return false;
     }
     command.strict = options.contains("preflight-strict");
+    policy.include_page_bleed = !options.contains("preflight-trim-only");
     print_check = command;
     return true;
 }
@@ -995,6 +997,7 @@ InkscapeApplication::InkscapeApplication()
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-type",         '\0', N_("Minimum type size at final size (default 6)"), "PT");
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-line",         '\0', N_("Minimum stroke width at final size (default 0.25)"), "PT");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-strict",       '\0', N_("Exit with an error if print preflight finds problems"), "");
+    gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-trim-only",    '\0', N_("Check a print plan that omits the document bleed"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-x",                'X', N_("X coordinate of drawing or object (if specified by --query-id)"),          "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-y",                'Y', N_("Y coordinate of drawing or object (if specified by --query-id)"),          "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-width",            'W', N_("Width of drawing or object (if specified by --query-id)"),                 "");

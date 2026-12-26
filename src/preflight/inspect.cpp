@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 
+#include "bleed.h"
 #include "document.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
@@ -41,7 +42,7 @@ constexpr std::size_t max_findings = 5000;
 struct Sheet {
     Geom::Rect trim;
     Geom::Rect media;
-    bool asked = false;
+    std::optional<std::size_t> bleed_finding;
 };
 
 std::string name_of(SPObject const &object)
@@ -117,8 +118,10 @@ struct Capture {
                                       static_cast<unsigned>(sheets.size() + 1)});
             media = trim;
         }
-        result.pages.push_back({good ? w : 0., good ? h : 0., good && media != trim});
-        sheets.push_back({trim, media});
+        auto const has_bleed = good && media != trim;
+        auto const included = has_bleed && result.policy.include_page_bleed;
+        result.pages.push_back({good ? w : 0., good ? h : 0., has_bleed, included});
+        sheets.push_back({trim, included ? media : trim, {}});
     }
 
     // Collect only the current leaf's results. A multi-page placement has
@@ -129,6 +132,7 @@ struct Capture {
         Location const &where;
         std::vector<Finding> rows;
         bool painted = false;
+        std::optional<PaintInspection> shape_fill;
 
         void add(Rule rule, Severity severity = Severity::NotChecked,
                  std::optional<Measurement> value = {}, TextRun const *run = nullptr)
@@ -247,6 +251,7 @@ struct Capture {
                 if (line && !style.stroke_extensions.hairline && style.stroke_width.computed < 1e-9) continue;
                 auto const colour = capture.paints.inspect(carrier, style, line, where.context);
                 if (colour.model == PaintModel::None && !colour.incomplete) continue;
+                if (!line && !run) shape_fill = colour;
                 any = painted = true;
                 ++capture.result.paints;
                 if (colour.has_spot) ++capture.result.spot_paints;
@@ -293,12 +298,24 @@ struct Capture {
             }
             if (page && bounds && painted) {
                 auto &sheet = capture.sheets[page - 1];
-                if (!sheet.asked && !report.pages[page - 1].bleed && !sheet.trim.contains(*bounds)) {
-                    // Bounds alone cannot prove that ink crosses the trim.
-                    // Ask once and select the first candidate if requested.
-                    sheet.asked = true;
-                    report.findings.push_back({Rule::BleedQuestion, Severity::Warning,
-                                               name_of(where.instance ? *where.instance : item), name_of(item), page});
+                auto const &info = report.pages[page - 1];
+                if (info.bleed_included || sheet.trim.contains(*bounds)) return;
+                // A later, topmost fill may establish a crossing when an
+                // earlier object supplied only a bounding-box question.
+                bool const crossing = capture.sheets.size() == 1 && shape_fill &&
+                    bleed_witness(item, item.i2doc_affine(), sheet.trim, *shape_fill).has_value();
+                if (sheet.bleed_finding && !crossing) return;
+                auto const rule = info.bleed
+                    ? (crossing ? Rule::SolidCrossingOmitted : Rule::BleedOmitted)
+                    : (crossing ? Rule::SolidCrossing : Rule::BleedQuestion);
+                Finding finding{rule, Severity::Warning, name_of(where.instance ? *where.instance : item),
+                                name_of(item), page};
+                if (sheet.bleed_finding) {
+                    report.findings[*sheet.bleed_finding] = std::move(finding);
+                } else {
+                    if (report.findings.size() >= max_findings) return capture.stop();
+                    sheet.bleed_finding = report.findings.size();
+                    report.findings.push_back(std::move(finding));
                 }
             }
         }
@@ -328,7 +345,7 @@ struct Capture {
             pages.push_back(0);
         }
 
-        Leaf target{*this, item, where, {}};
+        Leaf target{*this, item, where, {}, false, {}};
         if (auto image = cast<SPImage>(&item)) {
             target.picture(*image, matrix);
         } else if (is<SPText>(&item) || is<SPFlowtext>(&item)) {

@@ -121,6 +121,11 @@ def pages(run):
     assert [(f['page'], f['object']) for f in findings(report, 'check-bleed')] == [(1, 'front-edge')], report
     assert sorted((f['page'], f['object']) for f in findings(report, 'rgb-fill')) == [(1, 'front-edge'), (2, 'back-edge')], report
     assert all(f['object'] not in ('outside', 'hidden', 'invisible') for f in report['findings']), report
+    trimmed, = run('trimmed', [src], '--preflight-trim-only')
+    assert not trimmed['include_page_bleed'] and trimmed['pages'][1]['bleed']
+    assert not trimmed['pages'][1]['bleed_included']
+    assert [(f['page'], f['object']) for f in findings(trimmed, 'bleed-omitted')] == [(2, 'back-edge')], trimmed
+    assert len(findings(trimmed, 'check-bleed')) == 1
 
 
 def links(run):

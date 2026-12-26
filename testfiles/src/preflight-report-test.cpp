@@ -92,6 +92,30 @@ TEST_F(PreflightReportTest, PageIntersectionsAndClips)
     EXPECT_EQ(count(report, Rule::RgbFill, "removed"), 0u);
 }
 
+TEST_F(PreflightReportTest, TopmostFillUpgradesQuestionAndHonoursExportChoice)
+{
+    auto const layers = R"svg(<rect id="paper" x="-3" width="50" height="40" fill="#fff"/>
+        <rect id="colour" x="-2" y="8" width="30" height="16" fill="#08f"/>)svg";
+    load(layers);
+    auto report = inspect(*doc);
+    EXPECT_EQ(count(report, Rule::BleedQuestion), 0u);
+    EXPECT_EQ(count(report, Rule::SolidCrossing, "colour"), 1u);
+    load(std::string(R"svg(<defs><view id="page" viewBox="0 0 192 96" inkscape:bleed="4"/></defs>)svg") + layers);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    report = inspect(*doc);
+    ASSERT_TRUE(report.pages.at(0).bleed);
+    EXPECT_TRUE(report.pages.at(0).bleed_included);
+    EXPECT_EQ(count(report, Rule::SolidCrossing), 0u);
+    Policy plan;
+    plan.include_page_bleed = false;
+    report = inspect(*doc, plan);
+    EXPECT_TRUE(report.pages.at(0).bleed);
+    EXPECT_FALSE(report.pages.at(0).bleed_included);
+    EXPECT_EQ(count(report, Rule::BleedOmitted), 0u);
+    EXPECT_EQ(count(report, Rule::SolidCrossingOmitted, "colour"), 1u);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
 TEST_F(PreflightReportTest, FinalSizeChangesAdviceWithoutChangingStyle)
 {
     load(R"svg(<g fill="none" stroke="#223344" stroke-width=".2">

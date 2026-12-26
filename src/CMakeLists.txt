@@ -52,6 +52,7 @@ target_sources(inkscape_base PRIVATE
   path-prefix.cpp
   perspective-line.cpp
   preferences.cpp
+  preflight/bleed.cpp
   preflight/inspect.cpp
   preflight/paint.cpp
   preflight/picture.cpp
@@ -151,6 +152,7 @@ target_sources(inkscape_base PRIVATE
   perspective-line.h
   preferences-skeleton.h
   preferences.h
+  preflight/bleed.h
   preflight/paint.h
   preflight/picture.h
   preflight/report.h

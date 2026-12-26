@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -87,9 +88,10 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         auto summary = dynamic_cast<Gtk::Label *>(widget("PreflightSummary"));
         auto scale = dynamic_cast<Gtk::SpinButton *>(widget("PreflightScale"));
         auto ppi = dynamic_cast<Gtk::SpinButton *>(widget("PreflightPpi"));
+        auto bleed = dynamic_cast<Gtk::CheckButton *>(widget("PreflightBleed"));
         auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
         auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
-        ASSERT_TRUE(list && counts && summary && scale && ppi && recheck && go);
+        ASSERT_TRUE(list && counts && summary && scale && ppi && recheck && go && bleed);
         EXPECT_DOUBLE_EQ(scale->get_value(), 100.);
         EXPECT_DOUBLE_EQ(ppi->get_value(), 150.);
         EXPECT_FALSE(counts->get_text().empty());
@@ -132,6 +134,12 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         g_signal_emit_by_name(recheck->gobj(), "clicked");
         settle();
         EXPECT_EQ(window->get_focus(), recheck);
+        ASSERT_TRUE(list->get_row_at_index(0));
+        bleed->set_active(!bleed->get_active());
+        EXPECT_FALSE(list->get_row_at_index(0));
+        EXPECT_FALSE(go->get_sensitive());
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
         ASSERT_TRUE(list->get_row_at_index(0));
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 

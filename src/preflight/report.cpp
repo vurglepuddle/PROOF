@@ -62,6 +62,9 @@ Description description(Rule rule)
         case Rule::Hairline: return {"hairline", N_("This is a hairline. Check how the output device handles it.")};
         case Rule::StrokeUnknown: return {"stroke-unknown", N_("The final stroke width could not be determined.")};
         case Rule::BleedQuestion: return {"check-bleed", N_("Artwork bounds extend past this page edge. Did you mean to add bleed?")};
+        case Rule::SolidCrossing: return {"fill-crosses-trim", N_("This solid fill crosses the page edge. No bleed is set for this page. Check its bleed with the Page tool.")};
+        case Rule::BleedOmitted: return {"bleed-omitted", N_("Artwork bounds extend past this page edge. The planned output omits the page bleed. Check Marks and Bleeds before saving.")};
+        case Rule::SolidCrossingOmitted: return {"fill-crosses-trim-omitted", N_("This solid fill crosses the page edge, but the planned output omits the bleed. Did you mean to turn on Include document bleed?")};
         case Rule::UnknownItem: return {"unknown-item", N_("This object could not be inspected.")};
         case Rule::MissingSource: return {"missing-source", N_("This clone has no source.")};
         case Rule::Limits: return {"limits", N_("The inspection reached its limit. Some artwork was not checked.")};
@@ -135,6 +138,7 @@ std::string json(Report const &report)
         << R"({"version":1,"destination":"print","scope":"document-source","clean":false)"
         << R"(,"truncated":)" << report.truncated
         << R"(,"output_scale":)" << p.output_scale
+        << R"(,"include_page_bleed":)" << p.include_page_bleed
         << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
         << R"(,"minimum_em_pt":)" << p.minimum_em_pt << R"(,"minimum_line_pt":)" << p.minimum_line_pt
         << R"(},"counts":{"problems":)" << report.count(Severity::Problem)
@@ -147,7 +151,7 @@ std::string json(Report const &report)
     for (auto const &page : report.pages) {
         if (!first) out << ',';
         out << R"({"width_mm":)" << page.width_mm << R"(,"height_mm":)" << page.height_mm
-            << R"(,"bleed":)" << page.bleed << '}';
+            << R"(,"bleed":)" << page.bleed << R"(,"bleed_included":)" << page.bleed_included << '}';
         first = false;
     }
     out << R"(],"findings":[)";

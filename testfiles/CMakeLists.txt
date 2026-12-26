@@ -70,6 +70,7 @@ set(TEST_SOURCES
     path-print-settings-test
     spot-ink-test
     ink-model-test
+    preflight-bleed-test
     preflight-paint-test
     preflight-picture-test
     preflight-report-test

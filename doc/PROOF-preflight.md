@@ -41,10 +41,18 @@ joins, narrow filled shapes and registration have separate concerns.
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.
   A source in RGB can be intentional. Check how it will be converted.
-- **Bleed** uses the page bleed set with the Page tool. If artwork
-  bounds extend past an edge without bleed, the report asks once for
-  that page. A bounding box can contain empty space. The inspection
-  neither creates artwork nor changes page settings.
+- **Bleed** takes the amounts set with the Page tool. When the window
+  opens, the check uses the saved PDF choice. Toggle **Include document
+  bleed in this check** to compare with trim-only output. Changing the
+  check leaves export settings and artwork alone. To change the PDF,
+  use **Marks and Bleeds** in the PDF options.
+- If artwork bounds extend past trim without bleed, the report asks
+  once for that page. A bounding box can contain empty space. An
+  unobstructed opaque rectangle can establish that fill really crosses
+  an edge. The check requires a point strictly inside the transformed
+  fill and on the open trim edge. Touching the edge is insufficient.
+  Clipping, later artwork, special inks and uncertain paint leave a
+  question. Neither finding measures how far the bleed extends.
 - **Not checked** covers uncertainty about source colours, placement
   or layout and the contents of patterns, markers and effects. A
   blocked link is distinct from a missing file.
@@ -65,9 +73,13 @@ Run the command without actions or export options, for example
 
 ```sh
 inkscape --preflight=print --preflight-scale=2 --preflight-ppi=200 drawing.svg
+inkscape --preflight=print --preflight-trim-only drawing.svg
 inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-strict first.svg second.svg
 ```
 
+The command assumes document bleed unless given `--preflight-trim-only`.
+It does not read the PDF dialog for this choice. Each page records whether
+it has bleed and whether the proposed export will include it.
 The command-line scale is a factor, so 2 means 200%. Use positive
 numbers with a decimal point where needed. The same input and output
 rules apply to SVG piped to `--pipe`. The command writes one UTF-8 JSON

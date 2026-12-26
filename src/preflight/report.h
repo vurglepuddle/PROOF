@@ -17,6 +17,7 @@ struct Policy {
     double minimum_ppi = 150;
     double minimum_em_pt = 6;
     double minimum_line_pt = 0.25;
+    bool include_page_bleed = true;
 
     bool valid() const;
 };
@@ -28,7 +29,8 @@ enum class Rule {
     MissingLink, BlockedLink, ChangedLink, UnreadablePicture, StaleSamples, UnreadableSamples,
     PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
     MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout,
-    ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion,
+    ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
+    BleedOmitted, SolidCrossingOmitted,
     UnknownItem, MissingSource, Limits, PageSize
 };
 
@@ -55,6 +57,7 @@ struct Page {
     double width_mm;
     double height_mm;
     bool bleed;
+    bool bleed_included;
 };
 
 struct Report {
