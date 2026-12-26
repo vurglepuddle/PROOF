@@ -92,6 +92,25 @@ TEST_F(PreflightReportTest, PageIntersectionsAndClips)
     EXPECT_EQ(count(report, Rule::RgbFill, "removed"), 0u);
 }
 
+TEST_F(PreflightReportTest, InnerViewportHidesOverhangs)
+{
+    load(R"svg(<svg id="frame" x="140" y="16" width="36" height="22" viewBox="0 0 18 11">
+        <rect id="cross" x="12" width="20" height="9" fill="red"/>
+        <rect id="outside" x="-28" width="10" height="8" fill="blue"/>
+      </svg>)svg");
+    auto report = inspect(*doc);
+    EXPECT_EQ(report.placements, 1u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "outside"), 0u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "cross"), 1u);
+    EXPECT_EQ(count(report, Rule::BleedQuestion), 0u);
+    doc->getObjectById("frame")->setAttribute("overflow", "visible");
+    doc->ensureUpToDate();
+    report = inspect(*doc);
+    EXPECT_EQ(report.placements, 2u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "outside"), 1u);
+    EXPECT_EQ(count(report, Rule::BleedQuestion, "cross"), 1u);
+}
+
 TEST_F(PreflightReportTest, TopmostFillUpgradesQuestionAndHonoursExportChoice)
 {
     auto const layers = R"svg(<rect id="paper" x="-3" width="50" height="40" fill="#fff"/>

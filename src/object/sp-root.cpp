@@ -15,6 +15,8 @@
  */
 
 #include "sp-root.h"
+#include "nested-root.h"
+#include "style.h"
 
 #include <2geom/affine.h>                            // for identity, Affine
 #include "attributes.h"                              // for SPAttr
@@ -141,14 +143,14 @@ void SPRoot::set(SPAttr key, const gchar *value)
         break;
 
     case SPAttr::WIDTH:
-        if (!this->width.read(value) || !(this->width.computed > 0.0)) {
+        if (!this->width.read(value) || !(width.computed > 0.0 || (parent && width.value == 0))) {
             this->width.unset(SVGLength::PERCENT, 1.0, 1.0);
         }
         this->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_VIEWPORT_MODIFIED_FLAG);
         break;
 
     case SPAttr::HEIGHT:
-        if (!this->height.read(value) || !(this->height.computed > 0.0)) {
+        if (!this->height.read(value) || !(height.computed > 0.0 || (parent && height.value == 0))) {
             this->height.unset(SVGLength::PERCENT, 1.0, 1.0);
         }
         this->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_VIEWPORT_MODIFIED_FLAG);
@@ -266,6 +268,21 @@ void SPRoot::setRootDimensions()
     this->unset_x_and_y();
 }
 
+Geom::OptRect nested_viewport(SPItem const &item)
+{
+    auto const root = cast<SPRoot>(&item);
+    if (!root || !root->parent) return {};
+    auto const w = root->width.computed;
+    auto const h = root->height.computed;
+    if (!(w > 0 && h > 0)) return Geom::Rect();
+    // SVG 2, overflow. The user-agent rule hides overflow on inner SVG
+    // elements. Honour an explicit visible or auto without clipping the page.
+    auto const &overflow = root->style->overflow;
+    if (overflow.set && (overflow.computed == SP_CSS_OVERFLOW_VISIBLE ||
+                         overflow.computed == SP_CSS_OVERFLOW_AUTO)) return {};
+    return Geom::Rect::from_xywh(root->x.computed, root->y.computed, w, h);
+}
+
 void SPRoot::update(SPCtx *ctx, guint flags)
 {
     SPItemCtx const *ictx = (SPItemCtx const *) ctx;
@@ -295,7 +312,7 @@ void SPRoot::update(SPCtx *ctx, guint flags)
     /* As last step set additional transform of drawing group */
     for (auto &v : views) {
         auto g = cast<Inkscape::DrawingGroup>(v.drawingitem.get());
-        g->setChildTransform(c2p);
+        g->setChildTransform(c2p, nested_viewport(*this));
     }
 }
 
@@ -357,7 +374,7 @@ Inkscape::DrawingItem *SPRoot::show(Inkscape::Drawing &drawing, unsigned int key
 
     if (ai) {
         auto g = cast<Inkscape::DrawingGroup>(ai);
-        g->setChildTransform(this->c2p);
+        g->setChildTransform(this->c2p, nested_viewport(*this));
     }
 
     // Uncomment to print out XML tree

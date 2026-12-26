@@ -180,6 +180,17 @@ with it. The native writer refuses this combination. The eleven rows in
 PostScript with exact rectangles, including an empty result, a pair of
 siblings, a CSS reference and invalid references.
 
+A nested SVG has its own viewport. A picture larger than that rectangle
+is clipped on screen, in PDF and in PostScript. Following the
+[SVG overflow rules](https://www.w3.org/TR/SVG2/render.html#OverflowProperty),
+an explicit `overflow="visible"` or `auto` can let it extend outside.
+Zero width or height hides the contents. The viewport and an authored
+clip apply together. Authoring remains possible beyond the edge.
+The Illustrator writers use an editable rectangular clip for supported
+viewports and refuse a zero dimension. `nested-svg-viewport-smoke.py`
+compares nested drawings against explicit clips, including rotation,
+shear, a sliced view box, clones and a second clip.
+
 In EPS and from Print, masks were drawn at 72 ppi. They take the resolution of filter effects now, and that is
 300 ppi for Print (it was 72) and the default for EPS and PostScript (it was 96), as for PDF.
 
@@ -226,8 +237,12 @@ In a PDF:
   colours on clones and in groups.
 - **Markers on a line with neither fill nor stroke** weren't printed.
 - **See-through type:** where runs of it touch, or it has both a fill and a stroke, PDF's own rule for text (text knockout) let one wipe
-  out the other. Each run's fill and stroke is painted on its own now, the stroke as outlines. The rule is right for the letters of one
-  run, which look like one shape on screen too. Poppler doesn't follow it and shows them darker where they overlap; Ghostscript does.
+  out the other. PROOF paints each run separately. With a fill it can keep selectable text for the fill and outline
+  the stroke, so a word extracts only once. A plain translucent stroke by itself can stay selectable too.
+  Its opacity applies to the whole run so overlapping letters in that run have the same ink density.
+  This route requires left-to-right horizontal type, a solid colour and an ordinary pen. Dashes, even strokes,
+  complex glyph order and unsupported transforms use the outline route. With embedded fonts the glyph
+  positions already include tracking. Adding PDF character spacing again would move the letters twice.
 - **A smooth mesh** (type `bicubic`) printed as an ordinary one. It is smoothed as on screen, but in its own inks, so a mesh in CMYK stays in them.
 - Pen settings that come from a group are now written again inside every see-through object. Some viewers and Poppler, which Inkscape
   opens PDFs with, don't carry them in.

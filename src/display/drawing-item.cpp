@@ -38,6 +38,23 @@ static constexpr auto CACHE_SCORE_THRESHOLD = 50000.0; ///< Do not consider obje
 
 namespace Inkscape {
 
+static Geom::Rect const *item_viewport(DrawingItem const &item)
+{
+    auto const group = cast<DrawingGroup>(&item);
+    return group ? group->viewport() : nullptr;
+}
+
+// Clip the final composite in device space. Keep all four corners under
+// rotation and shear. A rectangular drawing bound alone is insufficient.
+static void clip_viewport(DrawingContext &dc, Geom::Rect const &box, Geom::Affine const &ctm)
+{
+    dc.newPath();
+    dc.moveTo(box.corner(0) * ctm);
+    for (int i = 1; i < 4; ++i) dc.lineTo(box.corner(i) * ctm);
+    dc.closePath();
+    dc.clip();
+}
+
 static std::unique_ptr<MarkerPatterns> *marker_patterns(DrawingItem *item)
 {
     if (auto shape = cast<DrawingShape>(item)) return &shape->marker_patterns;
@@ -737,6 +754,10 @@ void DrawingItem::update(Geom::IntRect const &area, UpdateContext const &ctx, un
                 _drawbox.intersectWith(_mask->_drawbox);
             }
         }
+        if (auto const box = item_viewport(*this)) {
+            if (box->hasZeroArea(0)) _drawbox = {};
+            else _drawbox.intersectWith((*box * _ctm).roundOutwards());
+        }
         // Crude fix for outline overlay bbox issues with filtered objects.
         // (Real solution is to carefully review all bbox/drawbox uses.)
         if (_drawing.outlineOverlay()) {
@@ -863,6 +884,12 @@ unsigned DrawingItem::render(DrawingContext &dc, RenderContext &rc, Geom::IntRec
         return RENDER_OK;
     }
 
+    DrawingContext::Save viewport_state;
+    if (auto const box = item_viewport(*this)) {
+        if (box->hasZeroArea(0)) return RENDER_OK;
+        viewport_state.save(dc);
+        clip_viewport(dc, *box, _ctm);
+    }
     Geom::OptIntRect iarea = carea;
     // expand carea to contain the dependent area of filters.
     if (forcecache) {
@@ -1192,6 +1219,12 @@ void DrawingItem::clip(DrawingContext &dc, Inkscape::RenderContext &rc, Geom::In
     if (!_visible) return;
     if (!area.intersects(_bbox)) return;
 
+    DrawingContext::Save viewport_state;
+    if (auto const box = item_viewport(*this)) {
+        if (box->hasZeroArea(0)) return;
+        viewport_state.save(dc);
+        clip_viewport(dc, *box, _ctm);
+    }
     dc.setSource(0,0,0,1);
     dc.pushGroup();
     // rasterize the clipping path
@@ -1239,6 +1272,9 @@ DrawingItem *DrawingItem::pick(Geom::Point const &p, double delta, Geom::OptIntR
     bool outline = flags & PICK_OUTLINE;
 
     if (!outline) {
+        if (auto const box = item_viewport(*this)) {
+            if (box->hasZeroArea(0) || _ctm.isSingular(1e-18) || !box->contains(p * _ctm.inverse())) return nullptr;
+        }
         // pick inside clipping path; if NULL, it means the object is clipped away there
         if (_clip) {
             DrawingItem *cpick = _clip->pick(p, delta, area_world, flags | PICK_AS_CLIP);

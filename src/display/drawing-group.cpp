@@ -39,14 +39,16 @@ void DrawingGroup::setPickChildren(bool pick_children)
  * This is applied after the normal transform and mainly useful for
  * markers, clipping paths, etc.
  */
-void DrawingGroup::setChildTransform(Geom::Affine const &transform)
+void DrawingGroup::setChildTransform(Geom::Affine const &transform, Geom::OptRect const &viewport)
 {
     defer([=, this] {
         auto constexpr EPS = 1e-18;
-        auto current = _child_transform ? *_child_transform : Geom::identity();
-        if (Geom::are_near(transform, current, EPS)) return;
+        if (_child_space && Geom::are_near(transform, _child_space->transform, EPS) &&
+            viewport == _child_space->viewport) return;
+        bool const empty = !viewport && transform.isIdentity(EPS);
+        if (!_child_space && empty) return;
         _markForRendering();
-        _child_transform = transform.isIdentity(EPS) ? nullptr : std::make_unique<Geom::Affine>(transform);
+        _child_space = empty ? nullptr : std::make_unique<ChildSpace>(ChildSpace{transform, viewport});
         _markForUpdate(STATE_ALL, true);
     });
 }
@@ -56,10 +58,10 @@ unsigned DrawingGroup::_updateItem(Geom::IntRect const &area, UpdateContext cons
     bool outline = _drawing.renderMode() == RenderMode::OUTLINE || _drawing.outlineOverlay();
 
     UpdateContext child_ctx(ctx);
-    if (_child_transform) {
-        child_ctx.ctm = *_child_transform * ctx.ctm;
+    if (_child_space) {
+        child_ctx.ctm = _child_space->transform * ctx.ctm;
         if (child_ctx.stroke) {
-            child_ctx.stroke->transform = *_child_transform * child_ctx.stroke->transform;
+            child_ctx.stroke->transform = _child_space->transform * child_ctx.stroke->transform;
         }
     }
 

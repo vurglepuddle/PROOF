@@ -17,6 +17,7 @@
 #include "object/sp-marker.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/nested-root.h"
 #include "object/sp-shape.h"
 #include "object/sp-symbol.h"
 #include "object/sp-text.h"
@@ -390,12 +391,22 @@ struct Capture {
             return;
         }
         if (is<SPGroup>(&item) || is<SPUse>(&item)) {
+            if (auto const viewport = nested_viewport(item)) {
+                if (viewport->hasZeroArea(0)) return;
+                auto const box = *viewport * (to_parent(item).inverse() * matrix);
+                if (where.clip) where.clip.intersectWith(box);
+                else where.clip = box;
+                if (!where.clip) return;
+            }
             if (auto clip = item.getClipObject()) {
                 auto transform = matrix;
+                if (auto const root = cast<SPRoot>(&item); root && root->parent) {
+                    transform = root->c2p.inverse() * matrix;
+                }
                 if (clip->clippath_units()) {
                     auto const geometry = item.geometricBounds();
                     if (!geometry) return;
-                    transform = Geom::Scale(geometry->dimensions()) * Geom::Translate(geometry->min()) * matrix;
+                    transform = Geom::Scale(geometry->dimensions()) * Geom::Translate(geometry->min()) * transform;
                 }
                 auto const box = clip->visualBounds(transform);
                 if (!box) return;

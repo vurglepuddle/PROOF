@@ -57,6 +57,7 @@
 #include "sp-pattern.h"
 #include "sp-rect.h"
 #include "sp-root.h"
+#include "nested-root.h"
 #include "sp-switch.h"
 #include "sp-symbol.h"
 #include "sp-text.h"
@@ -1018,10 +1019,22 @@ Geom::OptRect SPItem::visualBounds(Geom::Affine const &transform, bool wfilter, 
         }
     }
 
+    // The inner root's viewport and its own clip/mask are outside its
+    // viewBox. Limit the final filtered extent as well as ordinary groups.
+    auto frame = transform;
+    if (auto root = cast<SPRoot>(this); root && root->parent) {
+        auto const box = nested_viewport(*this);
+        if (box && box->hasZeroArea(0)) return {};
+        frame = root->c2p.inverse() * transform;
+        if (box) {
+            bbox.intersectWith(*box * frame);
+            if (!bbox) return {};
+        }
+    }
     auto transform_with_units = [&] (bool contentunits) {
         return contentunits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && gbox()
-             ? Geom::Scale(gbox()->dimensions()) * Geom::Translate(gbox()->min()) * transform
-             : transform;
+             ? Geom::Scale(gbox()->dimensions()) * Geom::Translate(gbox()->min()) * frame
+             : frame;
     };
 
     auto apply_clip_or_mask_bbox = [&] (auto const *obj, bool contentunits) {

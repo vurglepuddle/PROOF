@@ -2131,6 +2131,45 @@ TEST_F(TransformStrokeTest, RetainedPenSurvivesLayerCopyAndUngroup)
     }
 }
 
+TEST_F(TransformStrokeTest, NestedViewportPickingAndUpdates)
+{
+    auto doc = load("<svg id='frame' x='60' y='40' width='80' height='40' viewBox='0 0 40 20'>"
+                    "<rect x='-8' y='-4' width='56' height='28' fill='black' stroke='none'/></svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto frame = cast<SPRoot>(doc->getObjectById("frame"));
+    ASSERT_TRUE(frame);
+    Display display(*doc);
+    auto const view = frame->get_arenaitem(display.key);
+    ASSERT_TRUE(view);
+    auto check = [&](bool overflow) {
+        doc->ensureUpToDate();
+        auto const pixels = display.pixels();
+        EXPECT_TRUE(view->pick(Geom::Point(68, 44), 0, {}));
+        EXPECT_EQ(bool(view->pick(Geom::Point(49, 44), 0, {})), overflow);
+        EXPECT_EQ(pixels[4 * (44 * 640 + 49) + 3], overflow ? 255 : 0);
+        EXPECT_EQ(pixels[4 * (44 * 640 + 68) + 3], 255);
+        auto const transform = frame->i2doc_affine();
+        auto const whole = Geom::Rect::from_xywh(44, 32, 112, 56);
+        auto const trim = Geom::Rect::from_xywh(60, 40, 80, 40);
+        EXPECT_TRUE(frame->geometricBounds(transform) == whole);
+        EXPECT_TRUE(frame->visualBounds(transform) == (overflow ? whole : trim));
+    };
+    check(false);
+    frame->setAttribute("overflow", "visible");
+    check(true);
+    frame->setAttribute("overflow", "hidden");
+    check(false);
+    frame->setAttribute("width", "0");
+    doc->ensureUpToDate();
+    auto const hidden = display.pixels();
+    EXPECT_FALSE(view->pick(Geom::Point(68, 44), 0, {}));
+    EXPECT_FALSE(frame->visualBounds(frame->i2doc_affine()));
+    EXPECT_EQ(hidden[4 * (44 * 640 + 68) + 3], 0);
+    frame->setAttribute("width", "80");
+    check(false);
+}
+
 TEST_F(TransformStrokeTest, PickAndUnionRetainedPath)
 {
     auto doc = load("<path id='a' d='M20 40 H100 V100 H20Z' transform='scale(4,1)' "

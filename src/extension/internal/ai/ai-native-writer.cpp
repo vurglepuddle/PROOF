@@ -58,6 +58,7 @@
 #include "object/sp-pattern.h"
 #include "object/sp-rect.h"
 #include "object/sp-root.h"
+#include "object/nested-root.h"
 #include "object/even-stroke.h"
 #include "object/sp-shape.h"
 #include "object/sp-stop.h"
@@ -696,7 +697,9 @@ bool Writer::open_clip(SPItem const *item)
         refuse("clipping paths other than one path");
         return false;
     }
-    auto const affine = shapes[0]->transform * Inkscape::clip_transform(*clip) * item->i2doc_affine() * _to_art;
+    auto frame = item->i2doc_affine();
+    if (auto const root = cast<SPRoot>(item); root && root->parent) frame = root->c2p.inverse() * frame;
+    auto const affine = shapes[0]->transform * Inkscape::clip_transform(*clip) * frame * _to_art;
     auto pv = pathv_to_linear_and_cubic_beziers(*shapes[0]->curve() * affine, QUARTER_ARCS);
     if (pv.empty()) {
         refuse("empty clipping paths");
@@ -1343,7 +1346,26 @@ void Writer::item(SPItem const *it)
         _body << "1 A\n";
         _locking = true;
     }
-    bool const clipped = open_clip(it);
+    // A nested SVG viewport becomes an ordinary rectangular clipping
+    // group. Keep any authored clip separately inside it, with the outer
+    // group carrying the name and transparency once.
+    auto const viewport = nested_viewport(*it);
+    if (viewport) {
+        if (viewport->hasZeroArea(0)) {
+            refuse("an empty nested SVG viewport");
+            return;
+        }
+        auto const frame = to_parent(*it).inverse() * it->i2doc_affine() * _to_art;
+        auto outline = Geom::Path(*viewport) * frame;
+        outline.close(true);
+        _body << "q\n";
+        state(_rule, "0 XR");
+        if (!_legacy) state(_transparency, std::string(OPAQUE));
+        path_data(outline, "");
+        _body << "h\nW\nn\n";
+    }
+    bool const authored_clip = open_clip(it);
+    bool const clipped = viewport || authored_clip;
     // A clipped object's transparency is its clipping group's, written after it ends.
     auto const own = _legacy ? std::string(OPAQUE) : transparency(it);
 
@@ -1416,6 +1438,10 @@ void Writer::item(SPItem const *it)
         refuse("type");
     }
 
+    if (viewport && authored_clip) {
+        _body << "Q\n";
+        end_group(std::string(OPAQUE));
+    }
     if (clipped) {
         _body << "Q\n";
         attach();

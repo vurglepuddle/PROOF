@@ -71,6 +71,7 @@
 #include "object/sp-page.h"
 #include "object/sp-radial-gradient.h"
 #include "object/sp-root.h"
+#include "object/nested-root.h"
 #include "object/sp-shape.h"
 #include "object/sp-symbol.h"
 #include "object/sp-text.h"
@@ -450,7 +451,6 @@ static void sp_symbol_render(SPSymbol const *symbol, CairoRenderContext *ctx, SP
 
 static void sp_root_render(SPRoot const *root, CairoRenderContext *ctx)
 {
-    // PROOF: the canvas shows what sticks out of a drawing inside the drawing, so it prints too.
     ctx->pushState();
     ctx->setStateForItem(root);
     ctx->transform(root->c2p);
@@ -626,8 +626,13 @@ void CairoRenderer::_doRender(SPItem const *item, CairoRenderContext *ctx, SPIte
 
 void CairoRenderer::renderItem(CairoRenderContext *ctx, SPItem const *item, SPItem const *origin, SPPage const *page)
 {
+    auto const viewport = nested_viewport(*item);
+    if (viewport && viewport->hasZeroArea(0)) return;
     ctx->pushState();
     ctx->setStateForItem(item);
+    if (viewport) {
+        ctx->addClippingRect(viewport->left(), viewport->top(), viewport->width(), viewport->height());
+    }
 
     if (_shouldRasterize(ctx, item)) {
         ctx->_state_stack.back().mask = nullptr; // It is in the picture.

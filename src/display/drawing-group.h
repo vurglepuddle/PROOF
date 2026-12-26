@@ -27,7 +27,10 @@ public:
     bool pickChildren() { return _pick_children; }
     void setPickChildren(bool);
 
-    void setChildTransform(Geom::Affine const &);
+    void setChildTransform(Geom::Affine const &, Geom::OptRect const &viewport = {});
+    Geom::Rect const *viewport() const {
+        return _child_space && _child_space->viewport ? &*_child_space->viewport : nullptr;
+    }
 
 protected:
     ~DrawingGroup() override = default;
@@ -38,7 +41,12 @@ protected:
     DrawingItem *_pickItem(Geom::Point const &p, double delta, Geom::OptIntRect const &area_world, unsigned flags) override;
     bool _canClip() const override { return true; }
 
-    std::unique_ptr<Geom::Affine> _child_transform;
+    // Optional so an ordinary group without a child transform stays small.
+    struct ChildSpace {
+        Geom::Affine transform;
+        Geom::OptRect viewport;
+    };
+    std::unique_ptr<ChildSpace> _child_space;
 };
 
 } // namespace Inkscape

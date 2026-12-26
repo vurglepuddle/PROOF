@@ -17,4 +17,8 @@ inline Geom::Affine to_parent(SPItem const &item)
     return root && root->parent ? root->c2p : item.transform;
 }
 
+/// The viewport of a nested SVG in the containing coordinate system.
+/// No rectangle means overflow is visible. A zero dimension hides everything.
+Geom::OptRect nested_viewport(SPItem const &item);
+
 #endif // PROOF_NESTED_ROOT_H

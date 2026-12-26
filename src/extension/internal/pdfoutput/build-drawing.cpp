@@ -168,17 +168,22 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     // Directly painted shapes, images and text must honour visibility just as
     // item_to_transparency_group does. Hidden native objects remain editable.
     if (item->isHidden()) return;
+    auto const viewport = nested_viewport(*item);
+    if (viewport && viewport->hasZeroArea(0)) return;
     auto const rasterize = should_rasterize(*item);
     std::vector<SPClipPath::Part> clips;
-    if (auto clip = item->getClipObject()) {
-        // A picture of the item is placed without entering the item's own coordinates, and a
-        // drawing inside the drawing is clipped outside its view box.
+    if (auto clip = item->getClipObject(); viewport || clip) {
+        // Both the viewport and any extra clip are outside the inner
+        // viewBox. A raster is placed without entering item coordinates.
         auto const inner = cast<SPRoot>(item);
-        clips = clip->getParts(item->geometricBounds(), rasterize                ? tr
-                                                        : inner && inner->parent ? inner->c2p.inverse()
-                                                                                 : Geom::identity());
-        // Nothing shows through a clip with nothing in it. An empty path would not clip at all.
-        if (std::ranges::any_of(clips, [](auto const &part) { return part.path.empty(); })) return;
+        auto frame = inner && inner->parent ? inner->c2p.inverse() : Geom::identity();
+        if (rasterize) frame *= tr;
+        if (clip) {
+            clips = clip->getParts(item->geometricBounds(), frame);
+            // An empty path would not clip at all.
+            if (std::ranges::any_of(clips, [](auto const &part) { return part.path.empty(); })) return;
+        }
+        if (viewport) clips.push_back({Geom::PathVector(Geom::Path(*viewport)) * frame});
     }
     // Mask, marker and pattern definitions can enter outside the page tree.
     if (is<SPShape>(item) && !_doc._path_inks.contains(item) && (item->cloned || item->getAttribute("proof:overprint"))) {
