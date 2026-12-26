@@ -194,7 +194,10 @@ def main():
         result = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         (out / (name + '.stdout')).write_bytes(result.stdout)
         (out / (name + '.stderr')).write_bytes(result.stderr)
-        assert set(work.iterdir()) == set(files), list(work.iterdir())
+        # The runner's UCRT Python can give iterdir() children mixed
+        # separators. Check the exact directory entries, including case.
+        names = sorted(os.listdir(work))
+        assert names == sorted(p.name for p in files), (name, names)
         assert [(p.stat().st_mtime_ns, p.read_bytes()) for p in files] == before, name
         assert (result.returncode != 0) == fails, (name, result.returncode, result.stderr[-800:])
         lines = result.stdout.decode('utf-8').splitlines()
