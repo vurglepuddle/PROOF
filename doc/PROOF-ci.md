@@ -9,9 +9,9 @@ them. Only committed code in the public PROOF repository is tested.
 | `ci/proof-tiff` | Ubuntu compiles the production TIFF reader and writer. It checks grey and CMYK samples with and without transparency, and rejects short input. |
 | `ci/proof-configure` | Windows installs MSYS2 UCRT64, configures the project, generates the CapyPDF header and compiles one C++ test file. It stops before linking the editor. |
 | `ci/proof-inks` | Five gradient stop checks and seven picture and ink label checks, including a three-megapixel picture in Object Attributes. |
-| `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, plus two shared clip checks. |
+| `ci/proof-clones` | Six checks for Hairline and masks on the source of a clone, two shared clip checks and two checks for colours when unlinking. |
 | `ci/proof-pictures` | Four checks for spot pictures, calibrated grey previews, export warnings and edits to retained samples. |
-| `ci/proof-plates` | Four synthetic mixed RGB and spot gradient cases. Ghostscript measures the printed amounts on each plate, and the cases check which exports warn. |
+| `ci/proof-plates` | Seven mixed RGB and spot gradient cases, including a circle, an ellipse and an offset focus. Ghostscript measures the printed amounts on each plate, and the cases check which exports warn. |
 
 ## Starting a check
 
@@ -42,7 +42,7 @@ scope. The default Windows choice is the compiler check.
 
 The first Windows test run builds the shared editor code behind the
 selected test binaries. The plate check builds the command-line editor
-and runs the four cases serially with temporary profiles. A compiler cache
+and runs the seven cases serially with temporary profiles. A compiler cache
 can reuse objects on later runs on the same branch with matching
 packages. The configure check skips this cache. The script checks the
 actual test names in the result XML or the plate check log and fails for

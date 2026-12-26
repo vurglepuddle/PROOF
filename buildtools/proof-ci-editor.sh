@@ -126,8 +126,8 @@ if [[ $scope == plates ]]; then
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/results")" --jobs 1 \
-        --only '^rgb-document-(mixed(-reverse|-fading)?|boundaries)$' | tr -d '\r' | tee "$run/cases.log"
-    for name in rgb-document-mixed{,-reverse,-fading} rgb-document-boundaries; do
+        --only '^rgb-document-(mixed(-reverse|-fading)?|radial(-ellipse|-offset)?|boundaries)$' | tr -d '\r' | tee "$run/cases.log"
+    for name in rgb-document-mixed{,-reverse,-fading} rgb-document-radial{,-ellipse,-offset} rgb-document-boundaries; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
     exit 0
@@ -185,6 +185,8 @@ case "$scope" in
         run_suite test_transform-stroke \
             TransformStrokeTest.SharedClipForkAndRetainedSibling \
             TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
+            TransformStrokeTest.UnlinkKeepsInstanceContextPaint \
+            TransformStrokeTest.UnlinkedGroupChildrenStillInheritContextPaint \
             TransformStrokeTest.HairlineBelongsToTheClone \
             TransformStrokeTest.ClonedSourceMaskKeepsItsOwnPen \
             TransformStrokeTest.ClonedMaskComposesAcrossEdits \

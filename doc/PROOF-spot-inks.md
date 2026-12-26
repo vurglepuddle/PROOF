@@ -20,9 +20,9 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   says so (`spflspot`). Every colour in them is then a spot ink.
 - Spot swatches show **Illustrator's spot marker**, a white corner triangle with
   a dot, in the palette bar and the Swatches panel.
-- **Assign a spot to one stop.** Select a Classic gradient handle on the canvas
-  with the Gradient tool and click a spot swatch. The handle identifies the
-  fill or stroke. Shift-click still sets the object's stroke.
+- **Assign a spot to one stop.** Pick a Classic gradient stop with the
+  Gradient tool or in **Fill and Stroke**, then click a spot swatch.
+  Shift-click still sets the object's stroke.
 - **Read the ink and its tint** in the gradient editor for the focused stop
   and in Object Attributes for a selected picture. The label is selectable
   text and clears when the selection has no ink or the picture data is stale.
@@ -52,11 +52,12 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   and the others are RGB. See "PDF plates" below.
 - **Classic gradients can print in spot inks.** One ink can fade to paper or
   another tint of itself. In CMYK it can also blend into a different ink or
-  a process colour. In RGB an opaque linear fill can mix one ink with
-  process colour. Other mixed RGB gradients print in process colour and the
-  export report names the inks that lost their plates. This fallback also
-  applies above 32 channels in one ramp, counting the process plates it uses,
-  or if a spot bears a process plate name (Cyan, Magenta, Yellow or Black).
+  a process colour. In RGB an opaque linear or centred radial fill can
+  mix one ink with process colour. Other mixed RGB gradients print in
+  process colour and the export report names the inks that lost their
+  plates. This fallback also applies above 32 channels in one ramp,
+  counting the process plates it uses, or if a spot bears a process
+  plate name (Cyan, Magenta, Yellow or Black).
 - **A picture in a spot ink stays in it** (2026-12-25): a grey picture coloured
   with a Pantone in Illustrator, or a picture in a PDF's `/Separation`. It shows in
   the ink, goes to its plate, and is saved in it in `.ai`. See "Pictures in an ink".
@@ -107,7 +108,7 @@ is a future UI step.
 | `.ase` | `ui/dialog/global-palettes.cpp` | Type 1 (spot) becomes `PaletteFileData::SpotColor`. Types 0 (global) and 2 (normal) stay plain colours. Lab entries store L as 0–1 but a/b as real values. Inkscape passed a/b through unscaled, which scrambled every Lab `.ase` (ORACAL white showed as cyan). Fixed 2026-10-02. |
 | `.acb` | same | A trailing `spflspot` marks the whole book as spot. |
 | `.ai` swatch library | `extension/internal/pdfinput/ai-private-data.cpp`, `ui/dialog/ai-palette.cpp` | Poppler finds page 1's `PieceInfo/Illustrator/Private` streams, which are decompressed (AI24 Zstandard or AI12 zlib, bounded) only as far as `%AI5_EndPalette`. Illustrator 8 PostScript files are read directly. The palette section is tokenised, never executed: `k`/`g`/`Xa` process colours, `Xk` global colours, `Xx` spot inks (type 0 CMYK, 1 RGB, 2 Lab; the tint operand is inverted), `Pg` groups. For `%AI17` versioned blocks only the current branch is used. Names may be UTF-16, UTF-8 or Windows-1252. |
-| Palette click | `ui/dialog/color-item.cpp` | Spot entries call `SpotInk::ensure()` and apply `url(#id)`. A spot marker is drawn for palette spot entries and for document swatches carrying `proof:ink`. |
+| Palette click | `ui/dialog/color-item.cpp` | A spot click checks for a selected gradient stop, then a picture. For an ordinary fill or stroke a library spot calls `SpotInk::ensure()` and applies `url(#id)`. Palette spots and document swatches carrying `proof:ink` show a spot marker. |
 
 ## Evidence
 
@@ -130,8 +131,8 @@ is a future UI step.
 - Screen colours of the imported Pantone squares match Poppler's rendering of
   the original to within 1/255 per channel.
 - The spot marker was checked in a screenshot of the running build. The
-  palette-click path is covered by the swatch-module tests but **has not yet
-  been clicked through in the GUI**.
+  [Swatches test](#swatches-and-a-selected-gradient-stop) calls the click
+  handler in a GTK window without moving the mouse.
 
 **`.ai` swatch libraries:** `AiPaletteTest` (3 tests) uses records modelled
 on Illustrator 29 output and generated Zstandard and zlib fixtures
@@ -184,8 +185,9 @@ knows no ink takes them for another picture's instead of printing them black.
 | Renaming or redefining the ink | Pictures and gradient stops in it follow (stops didn't before) |
 | In an opacity mask | By its lightness on the screen, as any paint there |
 
-Not yet: colouring a grey picture by applying a swatch, a picture in several inks,
-and showing which ink a selected picture is in.
+Each picture can use one spot ink. See
+[Assigning an ink to a picture](#assigning-an-ink-to-a-picture) to change it
+or check the current ink and tint.
 
 Checks: `testfiles/cli_tests/spot-pictures-smoke.py`, 14 controls. Beside each picture are
 squares painted with the same amounts of the ink; the two must look the same on the screen and lie
@@ -199,21 +201,29 @@ Illustrator's page.
 
 ## Swatches and a selected gradient stop
 
-Clicking a spot in the document or a palette keeps the stop's opacity, offset
-and midpoint. A 50% ink at a stop with 25% opacity still shows a 50% tint.
-The two radius handles of a radial gradient can represent one stop. Handles
-spanning more than one stop, object or paint give a notice and make no edit.
+Pick one stop of a Classic gradient, then click a spot in the document
+swatches or a palette.
 
-With no canvas handle selected, select one object, open the **Fill** or
-**Stroke paint** tab of **Fill and Stroke**, and click a stop under the
-gradient strip. With the keyboard, move to a stop and press **Space**.
-Click a spot swatch while the strip has focus. Only the chosen paint changes, even
-when the fill and stroke were using the same gradient. A selected canvas
-handle takes priority.
+- **On the canvas**, select a handle with the Gradient tool. A selected
+  canvas handle takes priority. The two radius handles of a radial gradient
+  can represent one stop. Handles spanning more than one stop, object or
+  paint give a notice and make no edit.
+- **In Fill and Stroke**, start with no canvas handle selected. Select one
+  object and open **Fill** or **Stroke paint**. Click a stop under the
+  gradient strip, or use **Tab** or **Shift+Tab** to reach it and press
+  **Space**. Keep focus on the strip while you click the swatch.
 
-Opening the panel can display the first stop automatically. That alone
-does not target it for a swatch click. Changing selection, switching
-tools or leaving the tab clears the target. Pick a stop again to resume.
+Hover over the spot swatch to check its action. If the tooltip says
+**Set fill to this spot ink**, clicking will replace the whole fill.
+Opening the panel or tabbing through stops alone does not target a panel
+stop. Changing the selection, tool or canvas handle, moving focus to
+another control in the same window, switching tabs or hiding the panel
+clears the panel target. Pick the stop again to resume. **Shift-click**
+keeps the usual stroke action.
+
+Only the chosen paint changes, even when fill and stroke shared the same
+gradient. The stop keeps its opacity, offset and midpoint. A 50% ink at
+a stop with 25% opacity still shows a 50% tint.
 
 When another paint shares the stops, PROOF copies the ramp for the edited
 paint. The copy keeps the colours and opacities of stops styled by ID, even
@@ -226,6 +236,10 @@ gradient references are outside this command.
 Use `GradientRenderingTest.AssignStopInk*` in `test_sp-gradient` and
 `SpotInkTest.Inspector*` in `test_spot-ink` for these controls.
 `INKSCAPE_TEST_GUI=1` enables the widget case without showing a window.
+`PaintTabPictures.SpotSwatchTargets` in `test_export-window-show` opens a
+window with `PROOF_SHOW_WINDOWS=1`. It checks the panel gesture, keyboard
+focus, canvas selection signals, tooltips, swatch clicks on a stop and
+a picture, and undo.
 
 ## PDF plates (2026-10-24)
 
@@ -250,22 +264,25 @@ that PDF can therefore give a Lab ink a CMYK alternate. The modern native
 records keep the Lab definition.
 
 In an RGB document, a plain shape filled with an opaque Classic linear
-gradient can have one named ink beside process colour. The PDF and the
-PDF page of a native `.ai` put two shadings inside a single clip. The
-`/Separation` shading carries the ink tints. The `/DeviceRGB` shading
-starts from white at each ink stop and overprints the first shading.
-Both use the same stop positions and midpoint curves. This follows
-Illustrator's `/MultiChannelPaint` order. PROOF also uses Multiply for
-the second pass so a viewer that ignores overprint can show both ramps.
-The shape has its own isolated group. Artwork below it does not take
-part in that multiplication.
+or centred radial gradient can have one named ink beside process colour.
+The radial gradient needs a positive radius and a point focus at the
+centre. A gradient transform can stretch the circle into an ellipse.
+The PDF and the PDF page of a native `.ai` put two shadings inside a
+single clip. The `/Separation` shading carries the ink tints. The
+`/DeviceRGB` shading starts from white at each ink stop and overprints
+the first shading. Both use the same geometry, transform, stop positions
+and midpoint curves. This follows Illustrator's `/MultiChannelPaint` order.
+PROOF also uses Multiply for the second pass so a viewer that ignores
+overprint can show both ramps. The shape has its own isolated group.
+Artwork below it does not take part in that multiplication.
 
 This case needs a fill on its own, with the end colours extended. Use
 ordinary paths or shapes in plain groups or layers. Strokes, markers,
-clones, masks, clipped shapes, fades, explicit overprint, radial,
-reflecting and repeating gradients, and blends of several spot inks
-remain outside this RGB case. Opening the PDF gives separate paints for
-the two shadings. The native records keep one editable mixed gradient.
+clones, masks, clipped shapes, fades, explicit overprint, an offset focus,
+a focal circle, reflecting and repeating gradients, and blends of several
+spot inks remain outside this RGB case. Opening the PDF gives separate
+paints for the two shadings. The native records keep one editable mixed
+gradient.
 
 When PROOF opens a single PDF page with this marked pair, the spot's
 CMYK alternate alone does not switch the document to CMYK. The RGB ramp
@@ -303,6 +320,11 @@ an ink stroke); the overlay sets it there as the draw context does on a path.
 The gradient checks are `ink-gradients-smoke.py` and `ink-gradient-functions-smoke.py`
 in `testfiles/cli_tests`. They check the plates on export and reopen, and PDF
 functions including reflections, held colours and sampled peaks.
+In `ink-gradients-smoke.py`, `--only '^rgb-document-radial'` checks a
+circle and an ellipse on three scanlines each, comparing the spot plate
+with the calculated tints and the process plates with a separate RGB
+gradient. A third control checks the warning and process plates for an
+offset focus.
 
 Checks (`testfiles/cli_tests/pdf-spot-plates-smoke.py`): plates and Registration,
 alternates and functions in both modes, every tint used, type on its plate and a
