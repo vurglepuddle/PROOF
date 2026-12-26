@@ -3446,7 +3446,7 @@ static bool straight_ink_calculator(Stream *stream)
     return code.empty();
 }
 
-static bool straight_spot16_picture(GfxImageColorMap *map, Dict *dict)
+static bool straight_direct_spot_picture(GfxImageColorMap *map, Dict *dict)
 {
     auto *ink = named_picture_ink(map);
     if (!ink || ink->getAlt()->getMode() != csDeviceCMYK) return false;
@@ -3459,7 +3459,68 @@ static bool straight_spot16_picture(GfxImageColorMap *map, Dict *dict)
     if (func->getType() == _POPPLER_FUNCTION_TYPE_EXPONENTIAL) return straight_spot_picture(map);
     if (!func->getHasRange()) return false;
     auto calculator = space.arrayGet(3);
-    return calculator.isStream() && straight_ink_calculator(calculator.getStream());
+    if (!calculator.isStream()) return false;
+    if (map->getBits() == 8) {
+        auto *fn = calculator.getStream()->getDict();
+        if (!fn || fn->getLength() != 5 || !fn->hasKey("Length") || !fn->lookup("Filter").isName("FlateDecode")) {
+            return false;
+        }
+    }
+    return straight_ink_calculator(calculator.getStream());
+}
+
+// The eight-bit pictures spliced into PROOF's PDF by placed-pages.cpp
+// use a PNG predictor on both planes. Match just those two dictionaries.
+static bool printed_spot_plane(Stream *stream, int width, int height, bool mask)
+{
+    auto *dict = stream->getDict();
+    if (!dict || dict->getLength() != (mask ? 10 : 11) || dynamic_cast<EmbedStream *>(stream->getBaseStream()) ||
+        stream->getKind() != strFlate || !dict->lookup("Filter").isName("FlateDecode") ||
+        !dict->lookup("Type").isName("XObject") || !dict->lookup("Subtype").isName("Image")) return false;
+    auto const integer = [](Dict *d, char const *key, int expected) {
+        auto value = d->lookup(key);
+        return value.isInt() && value.getInt() == expected;
+    };
+    auto hint = dict->lookup("Interpolate"), length = dict->lookup("Length"), params = dict->lookup("DecodeParms");
+    if (!hint.isBool() || hint.getBool() || !length.isInt() || length.getInt() <= 0 ||
+        !integer(dict, "Width", width) || !integer(dict, "Height", height) || !integer(dict, "BitsPerComponent", 8) ||
+        !params.isDict() || params.dictGetLength() != 4 || !integer(params.getDict(), "Predictor", 15) ||
+        !integer(params.getDict(), "Colors", 1) || !integer(params.getDict(), "Columns", width) ||
+        !integer(params.getDict(), "BitsPerComponent", 8)) return false;
+    return mask ? dict->lookup("ColorSpace").isName("DeviceGray")
+                : dict->hasKey("SMask") && dict->hasKey("ColorSpace");
+}
+
+// Read after Flate but before predictor expansion. A predictor can pad
+// a short final row. Only packed_samples()'s Sub, Up and Paeth are used.
+static bool read_printed_spot_plane(Stream *stream, int width, int height, std::string &bytes)
+{
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+    if (!stream->rewind()) return false;
+#else
+    stream->reset();
+#endif
+    auto close = scope_exit([&] { stream->close(); });
+    bytes.resize(std::size_t(width) * height);
+    auto *samples = reinterpret_cast<unsigned char *>(bytes.data());
+    for (int y = 0; y < height; ++y) {
+        int const filter = stream->getRawChar();
+        if (filter != 1 && filter != 2 && filter != 4) return false;
+        auto *row = samples + std::size_t(y) * width;
+        for (int x = 0; x < width; ++x) {
+            int const delta = stream->getRawChar();
+            if (delta == EOF) return false;
+            int const a = x ? row[x - 1] : 0, b = y ? row[x - width] : 0;
+            int guess = filter == 1 ? a : b;
+            if (filter == 4) {
+                int const c = x && y ? row[x - width - 1] : 0;
+                int const p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+                guess = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            }
+            row[x] = static_cast<unsigned char>(delta + guess);
+        }
+    }
+    return stream->getRawChar() == EOF;
 }
 
 static bool unit_intervals(Object const &values, int channels)
@@ -3545,16 +3606,26 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
     bool const calibrated = (mode == csICCBased && cmyk) ||
                             ((mode == csCalGray || mode == csICCBased) && calibrated_gray_picture(map));
     bool const wide_spot = wide && mode == csSeparation;
+    bool const printed_spot = !wide && mode == csSeparation && !straight_spot_picture(map);
     if (wide_spot) {
         if (depth != mask_depth || map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 ||
             !(0 <= map->getDecodeHigh(0) && map->getDecodeHigh(0) <= 1)) return {};
     } else {
         if (!plain(map, cmyk ? 4 : 1)) return {};
-        if (!cmyk && !calibrated && mode != csDeviceGray && (wide || !straight_spot_picture(map))) return {};
+        if (!cmyk && !calibrated && mode != csDeviceGray && mode != csSeparation) return {};
     }
     // Bound all colour planes and coverage together to 64 MiB.
     auto const pixels = std::size_t(width) * height;
     if (pixels > (64u << 20) / ((cmyk ? 4 : 1) * (depth / 8) + mask_depth / 8)) return {};
+
+    PicturePlanes planes;
+    if (printed_spot) {
+        if (!printed_spot_plane(picture, width, height, false) || !printed_spot_plane(mask, width, height, true) ||
+            !straight_direct_spot_picture(map, picture->getDict()) ||
+            !read_printed_spot_plane(mask, width, height, planes.alpha) ||
+            !read_printed_spot_plane(picture, width, height, planes.colour)) return {};
+        return planes;
+    }
 
     for (auto *stream : {picture, mask}) {
         auto *dict = stream->getDict();
@@ -3588,11 +3659,10 @@ static std::optional<PicturePlanes> picture_planes(Stream *picture, GfxImageColo
             if (calibrated && stream == picture) {
                 if (!direct_picture_calibration(dict, map->getColorSpace())) return {};
             } else if (wide_spot && stream == picture) {
-                if (!straight_spot16_picture(map, dict)) return {};
+                if (!straight_direct_spot_picture(map, dict)) return {};
             } else if (!dict->lookup("ColorSpace").isName(gray ? "DeviceGray" : "DeviceCMYK")) return {};
         }
     }
-    PicturePlanes planes;
     if (!read_picture_plane(mask, pixels * (mask_depth / 8), planes.alpha) ||
         !read_picture_plane(picture, pixels * (depth / 8) * (cmyk ? 4 : 1), planes.colour)) return {};
     return planes;

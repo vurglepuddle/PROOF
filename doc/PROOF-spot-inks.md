@@ -198,7 +198,7 @@ grey plane records the direction. The PDF uses 16-bit big-endian plate
 amounts. The editable Illustrator picture rounds to eight bits, keeps
 the tint separately and reports the loss once for all affected pictures.
 
-For a picture with a soft mask, both planes must be 16-bit, the same size,
+For a 16-bit picture with a soft mask, both planes must be 16-bit, the same size,
 with no interpolation or matte. Together they must fit in 64 MiB. The
 coverage plane must be plain DeviceGray with identity decoding. The ink
 must use a straight CMYK tint function and start at zero. A Type 2 linear
@@ -215,7 +215,15 @@ records. Give it `--gs` to measure the five plates independently.
 eight unsupported pairs and the same five plates with `--gs`. Add
 `--interpolation-controls` for matching and conflicting sampling evidence.
 
-Checks: `testfiles/cli_tests/spot-pictures-smoke.py`, 14 controls. Beside each picture are
+An eight-bit spot picture with matching eight-bit coverage can also
+survive reopening PROOF's own PDF before saving editable artwork.
+The reader checks both image dictionaries, the straight CMYK calculator
+and the exact length and prediction method of each row. Different
+dimensions, a matte, interpolation or an unsupported tint curve still
+leave a separate mask. Run `spot-pictures-smoke.py --only '^spot-mask-reprint$'`
+to check the reprint, nine altered inputs and the final Illustrator copy.
+
+In `testfiles/cli_tests/spot-pictures-smoke.py`, beside each picture are
 squares painted with the same amounts of the ink; the two must look the same on the screen and lie
 on the same plates in the same amounts (`tiffsep`, within one level of 255), from the PDF
 PROOF writes and from the one it writes of the `.ai` saved in between. Illustrator 29.2.1 opened
@@ -316,6 +324,13 @@ opacity at the same time. A shape with a single geometric clip in user
 space can use one of the two settings. The gradient stops must remain
 opaque. On the canvas, radial and linear gradients both multiply each
 stop's own opacity by the fill or stroke opacity.
+
+A shape can also inherit the gradient itself from a plain group. This
+includes an explicit `fill="inherit"`. For an unclipped fill alone at
+full object opacity, PROOF isolates the two shadings in the shape's own
+coordinates. An inherited fill opacity still applies once. The checks in
+`ink-gradients-smoke.py --only '^rgb-document-inherited-'` use transformed
+shapes, a radial fill over other artwork and examples that must warn.
 
 On reopening a native Illustrator copy, a single path can carry the
 fill and outline inside a clipping group that carries the opacity.

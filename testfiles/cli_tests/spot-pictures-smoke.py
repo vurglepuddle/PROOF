@@ -156,7 +156,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'gs', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', help='a regular expression: the controls to run')
+    parser.add_argument('--only', help='a regular expression, including the opt-in ^spot-mask-reprint$ control')
     parser.add_argument('--jobs', type=int, default=6, help='number of concurrent cases (use 1 for a serial run)')
     args = parser.parse_args()
     if args.jobs < 1:
@@ -210,6 +210,8 @@ def main():
         cases['soft-mask-keep-gray-' + variant] = ('Black', dict(data=flipped, device_gray=True, mask=partial,
                                                                  mask_variant=variant))
     cases['soft-mask-keep-size'][1]['opacity'] = .5
+    if args.only and re.search(args.only, 'spot-mask-reprint'):
+        cases['spot-mask-reprint'] = ('PROOF Red', dict(data=AMOUNTS, mask=partial, mask_variant='flate', block=25))
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -316,6 +318,62 @@ def main():
                     expect(im.convert('RGBA').getchannel('A').tobytes() == blocks(coverage, block=block), svg.name, 'PNG alpha')
             return samples, attrs
 
+        def reprint_guards(pdf):
+            # Reuse the actual compressed planes. Give each variant its own
+            # independent references and put them all on one diagnostic page.
+            cases = ('unchanged', 'curve', 'predictor', 'columns', 'interpolate', 'matte', 'decode',
+                     'filter', 'short', 'extra')
+            writer = PdfWriter()
+            page = writer.add_blank_page(100, len(cases) * 50)
+            objects = DictionaryObject()
+            page[NameObject('/Resources')] = DictionaryObject({NameObject('/XObject'): objects})
+            commands = DecodedStreamObject()
+            readers = [PdfReader(pdf) for _ in cases]
+            for i, (variant, reader) in enumerate(zip(cases, readers)):
+                source, = walk(reader.pages[0])
+                ref = source.indirect_reference.clone(writer)
+                image = ref.get_object()
+                smask = image['/SMask']
+                if variant == 'curve':
+                    fn = image['/ColorSpace'][3].get_object()
+                    code = fn.get_data()
+                    assert code.startswith(b'{ dup ')
+                    fn.set_data(b'{ dup mul ' + code[2:])  # Same endpoints, nonlinear.
+                elif variant == 'predictor':
+                    image['/DecodeParms'][NameObject('/Predictor')] = NumberObject(12)
+                elif variant == 'columns':
+                    smask['/DecodeParms'][NameObject('/Columns')] = NumberObject(W * block - 1)
+                elif variant == 'interpolate':
+                    del smask['/Interpolate']
+                elif variant == 'matte':
+                    smask[NameObject('/Matte')] = numbers((0,))
+                elif variant == 'decode':
+                    image[NameObject('/Decode')] = numbers((0, .5))
+                elif variant in ('filter', 'short', 'extra'):
+                    # Read before replacing a compressed stream. Check the
+                    # original plane before perturbing its predictor bytes.
+                    assert len(smask.get_data()) == W * H * block * block
+                    rows = (b'\x02' + bytes(W * block)) * (H * block)
+                    if variant == 'filter':
+                        smask.set_data(b'\x03' + rows[1:])  # PNG Average, never written here.
+                    else:
+                        smask.set_data(rows[:-1] if variant == 'short' else rows + b'\x02')
+                objects[NameObject(f'/Pic{i}')] = ref
+            commands.set_data(''.join(f'q 100 0 0 50 0 {50 * i} cm /Pic{i} Do Q\n' for i in range(len(cases))).encode())
+            page[NameObject('/Contents')] = writer._add_object(commands)
+            src, dest = home / 'guards.pdf', home / 'guards.svg'
+            writer.write(src)
+            run('guard-open', args.inkscape, src, f'--export-filename={dest}')
+            tags = [tag for tag in re.findall(r'<image[^>]*>', dest.read_text(encoding='utf-8')) if 'proof:ink=' in tag]
+            assert len(tags) == len(cases), ('missing guard pictures', len(tags))
+            for tag, variant in zip(tags, cases):
+                expect(('mask="url(#' in tag) == (variant != 'unchanged'), 'wrong mask decision for', variant)
+            target = home / 'guards.ai'
+            failed = subprocess.run([str(args.inkscape), str(dest), NATIVE, f'--export-filename={target}'],
+                                    env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+            expect(failed.returncode != 0 and not target.exists() and b'pictures in opacity masks' in failed.stderr,
+                   'separate masks must still prevent native saving')
+
         original = home / 'original.pdf'
         make(original, ink, **spec)
         if not separate_mask:
@@ -340,6 +398,18 @@ def main():
             again = home / 'again.pdf'
             run('print', args.inkscape, svg, f'--export-filename={again}')
             plates(again, 'again')
+            if name == 'spot-mask-reprint':
+                picture, = walk(PdfReader(again).pages[0])
+                assert picture['/ColorSpace'][3].get_object()['/FunctionType'] == 4
+                for plane, data in ((picture, AMOUNTS), (picture['/SMask'], coverage)):
+                    assert plane['/DecodeParms']['/Predictor'] == 15 and not plane['/Interpolate'].value
+                    assert plane.get_data() == blocks(data, block=block)
+                svg = home / 'from-print.svg'
+                run('read-print', args.inkscape, again, f'--export-filename={svg}')
+                reread, attr = kept(svg)
+                expect(reread == samples and attr.get('proof:ink') == ink, 'lost the printed spot picture')
+                reprint_guards(again)
+                # The normal native save and reopen below now start from our printed page.
         refused = b'pictures in opacity masks' if separate_mask else {'registration': b'pictures in Registration'}.get(name)
         if refused:
             # Not written yet: the .ai writer says so.
