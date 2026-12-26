@@ -837,7 +837,20 @@ sp_image_update_arenaitem (SPImage *image, Inkscape::DrawingImage *ai, unsigned 
     ai->setPixbuf(preview && !(flags & Inkscape::DrawingImage::SHOW_PDF_DEVICE_GRAY) ? *preview : source);
     ai->setOrigin(Geom::Point(image->ox, image->oy));
     ai->setScale(image->sx, image->sy);
-    ai->setClipbox(image->clipbox);
+    auto clip = image->clipbox;
+    if (source) {
+        // Cairo's smooth filter samples beyond the outer pixel centres. Reuse
+        // the edge pixels (including their alpha) within the picture instead
+        // of blending them with transparent black. Clip to both the fitted
+        // pixels and the viewport so padding cannot fill meet's empty margins
+        // or uncover the part hidden by slice.
+        auto const pixels = Geom::Rect::from_xywh(image->ox, image->oy, image->sx * source->width(),
+                                                   image->sy * source->height());
+        auto const visible = pixels & clip;
+        clip = visible ? *visible : Geom::Rect();
+        ai->setExtend(CAIRO_EXTEND_PAD);
+    }
+    ai->setClipbox(clip);
 }
 
 static void sp_image_update_canvas_image(SPImage *image)
