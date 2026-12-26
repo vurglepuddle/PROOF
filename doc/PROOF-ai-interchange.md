@@ -294,9 +294,10 @@ lays it out again in the frame. Two sources:
   (`proof:text-overflow`) after them.
   Paragraph indents are retained as `proof:paragraph-indents` on the positioned
   lines (first-line, start and end, in local text units), then written back to
-  paragraph features 1–3. They scale with the text. A wrapped paragraph with
-  conflicting margins, malformed metadata, point/path indents or hidden
-  paragraphs requiring different margins is refused rather than changed.
+  paragraph features 1–3. They scale with the text. Each hidden paragraph
+  repeats the last visible line’s indents, including when the visible text
+  ends mid-paragraph. Different margins in the hidden text, conflicting
+  margins within a paragraph and malformed indents remain unsupported.
 - **Type Inkscape flows into one shape** (`shape-inside`): the shape's outline is
   the frame, the layout's paragraphs and its typed line feeds end paragraphs,
   and the lines Inkscape wrapped are joined. Its first baseline is written fixed
@@ -427,6 +428,12 @@ Illustrator's own paragraph tab settings, in point and area type. Inkscape's
 own tabs (which PROOF lays out without stops), tabs in a shape or on a path,
 tabs in lines that aren't left-aligned and a ruler not measured from the type's
 anchor or frame are refused by name.
+
+Wrapped lines share a paragraph ruler. A justified paragraph cannot have
+tabs, even when its final line starts at the left edge. On a line that
+stretches to the frame, a nonbreaking space between words prevents native
+saving. Trailing nonbreaking spaces and those on a natural-width final
+line can stay in the editable story.
 
 Illustrator aligns a centred or right-aligned line by its width with the spaces
 at its end and without the tracking after its last letter, on every line.

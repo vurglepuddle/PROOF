@@ -9112,6 +9112,62 @@ TEST_F(AiNativeImportTest, AreaParagraphIndentsSurviveNativeSaveAndScaling)
     EXPECT_FALSE(AN::write_records(imported->document.get()).refused.empty());
 }
 
+TEST_F(AiNativeImportTest, HiddenAreaParagraphsKeepTheLastLinesIndents)
+{
+    auto const font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    // Three paragraphs with one set of margins follow one with another. The frame stops showing
+    // them after a return, in the middle of a paragraph, or after a line break typed in one.
+    auto const run = [](int units, std::string const &margins) {
+        return "<< /1 " + std::to_string(units) + " /0 << /0 << /5 << " + margins + " >> >> >> >> ";
+    };
+    std::string const own = "/1 -3.25 /2 12.5 /3 7.75";
+    auto const paragraphs = " /5 << /0 [ " + run(12, "/1 4.5 /2 2.25 /3 9.5") + run(4, own) + run(10, own) + run(5, own) + "] >>";
+    struct Case
+    {
+        char const *characters;
+        int shown; ///< Characters of the third paragraph the frame shows.
+        char const *overflow;
+    };
+    for (auto const &c : {Case{"(Hello world\\rEnd\\rmore text\\rlast\\r)", 0, "more text\nlast\n"},
+                          Case{"(Hello world\\rEnd\\rmore text\\rlast\\r)", 5, "text\nlast\n"},
+                          Case{"(Hello world\\rEnd\\rmore\\003text\\rlast\\r)", 5, "text\nlast\n"}}) {
+        SCOPED_TRACE(::testing::Message() << c.characters << " " << c.shown);
+        std::vector<AreaLine> laid{{0, 12, 6}, {0, 26, 6}, {0, 40, 4}};
+        if (c.shown) laid.push_back({0, 54, c.shown});
+        auto imported = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                                     text_setup(area_text_document(c.characters, 31, laid, font, {}, paragraphs))));
+        ASSERT_TRUE(imported);
+        auto const text = elements(imported->document->getReprRoot(), "svg:text").at(0);
+        ASSERT_EQ(attr(text, AN::TEXT_OVERFLOW_ATTRIBUTE), c.overflow);
+        auto const placed = attr(text, "transform");
+        for (auto const &[change, across] : {std::pair{"", 1.0}, std::pair{"scale(2) ", 2.0}, std::pair{"scale(3 1.5) ", 3.0}}) {
+            SCOPED_TRACE(change);
+            text->setAttribute("transform", change + placed);
+            imported->document->ensureUpToDate();
+            auto const written = AN::write_records(imported->document.get());
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            // The reader refuses the story unless every hidden paragraph has the last line's margins.
+            auto const parsed = AN::read_text_document(written.records, {});
+            ASSERT_TRUE(parsed->stories.at(0)) << parsed->errors.at(0);
+            auto const &story = *parsed->stories[0];
+            EXPECT_EQ(story.overflow, c.overflow);
+            ASSERT_EQ(story.lines.size(), laid.size());
+            for (std::size_t i = 0; i < story.lines.size(); ++i) {
+                auto const expected = i < 2 ? std::array{4.5, 2.25, 9.5} : std::array{-3.25, 12.5, 7.75};
+                for (unsigned k = 0; k < 3; ++k) {
+                    EXPECT_NEAR(story.lines[i].indents[k] * story.to_art.expansionX(), expected[k] * across, 1e-3) << i << " " << k;
+                }
+            }
+            auto returned = make(written.records);
+            ASSERT_TRUE(returned);
+            auto const now = elements(returned->document->getReprRoot(), "svg:text").at(0);
+            EXPECT_EQ(attr(now, AN::TEXT_OVERFLOW_ATTRIBUTE), c.overflow);
+            expect_characters_where_they_were(imported->document.get(), text, returned->document.get(), now);
+        }
+    }
+}
+
 TEST_F(AiNativeImportTest, MalformedParagraphIndentsAreRefused)
 {
     for (auto const *value : {"1 2", "1 2 3 4", "nan 0 0", "0 0 inf", "1x 2 3", "1000001 0 0"}) {
@@ -10719,6 +10775,89 @@ TEST_F(AiNativeImportTest, AutomaticPathTypeSharpImportRemainsFailClosed)
     ASSERT_TRUE(ai) << error;
     EXPECT_FALSE(AN::build(*ai, error));
     EXPECT_NE(error.find("sharp, very tight or collapsed path"), std::string::npos) << error;
+}
+
+TEST_F(AiNativeImportTest, AreaTypeTabsFollowTheWrittenParagraph)
+{
+    std::string const frame = "<text proof:text-frame='M0 0 H200 V80 H0 Z' xml:space='preserve' "
+                              "font-family='Arial' font-size='16' proof:tab-origin='0' proof:tab-interval='48' ";
+    // A justified paragraph cannot use the ruler even when its last line
+    // starts on the left. A wrapped continuation shares that paragraph.
+    for (auto body : {
+        "style='text-align:justify' x='0' y='20'>A&#9;B",
+        "style='text-align:justify' proof:text-align-last='justify' x='0' y='20'>A&#9;B",
+        "><tspan x='0' y='20' style='text-align:justify' proof:line-end='wrap'>First </tspan>"
+        "<tspan x='0' y='40' style='text-align:left'>A&#9;B</tspan>"
+    }) {
+        SCOPED_TRACE(body);
+        auto doc = svg_document(frame + body + "</text>");
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        EXPECT_TRUE(written.records.empty());
+        EXPECT_TRUE(std::any_of(written.refused.begin(), written.refused.end(), [](auto const &reason) {
+            return reason.find("tabs") != std::string::npos;
+        })) << (written.refused.empty() ? "nothing refused" : written.refused.front());
+    }
+
+    // Starting a new, left-aligned paragraph makes the same ruler valid.
+    auto doc = svg_document(frame + "><tspan x='0' y='20' style='text-align:justify'>First</tspan>"
+                                    "<tspan x='0' y='40' style='text-align:left'>A&#9;B</tspan></text>");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const read = AN::read_text_document(written.records, {});
+    ASSERT_EQ(read->stories.size(), 1u) << read->error;
+    ASSERT_TRUE(read->stories[0]) << read->errors[0];
+    auto const &lines = read->stories[0]->lines;
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(lines[0].justification, 3u);
+    EXPECT_FALSE(lines[0].tabs);
+    EXPECT_EQ(lines[1].justification, 0u);
+    ASSERT_TRUE(lines[1].tabs);
+    EXPECT_EQ(lines[1].runs.at(0).text, "A\tB");
+}
+
+TEST_F(AiNativeImportTest, JustifiedAreaTypeChecksOnlyInteriorNoBreakSpacesOnStretchedLines)
+{
+    std::string const frame = "<text proof:text-frame='M0 0 H200 V80 H0 Z' xml:space='preserve' "
+                              "style='font-family:Arial;font-size:16px;text-align:justify' ";
+    // A wrap, a typed break, and a last line justified all the way across.
+    // The following word can start in a separate character run.
+    for (auto body : {
+        "><tspan x='0' y='20' proof:line-end='wrap'>A&#160;B </tspan><tspan x='0' y='40'>C</tspan>",
+        "><tspan x='0' y='20' proof:line-end='break'>A&#160;B</tspan><tspan x='0' y='40'>C</tspan>",
+        "proof:text-align-last='justify' x='0' y='20'>A&#160;<tspan fill='#2468ac'>B</tspan>",
+        "proof:text-align-last='justify'><tspan x='0' y='20' proof:line-end='wrap'>First </tspan>"
+        "<tspan x='0' y='40' style='text-align:left'>A&#160;B</tspan>"
+    }) {
+        SCOPED_TRACE(body);
+        auto doc = svg_document(frame + body + "</text>");
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        EXPECT_TRUE(written.records.empty());
+        EXPECT_TRUE(std::any_of(written.refused.begin(), written.refused.end(), [](auto const &reason) {
+            return reason.find("no-break") != std::string::npos;
+        })) << (written.refused.empty() ? "nothing refused" : written.refused.front());
+    }
+
+    // A natural-width last line may keep the no-break space between words.
+    // A stretched line may keep it in the trailing spaces after its last word.
+    for (bool stretch : {false, true}) {
+        SCOPED_TRACE(stretch);
+        auto doc = svg_document(frame + "x='0' y='20' " +
+                                (stretch ? "proof:text-align-last='justify'>A B&#160; " : ">A&#160;B") + "</text>");
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto const read = AN::read_text_document(written.records, {});
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        ASSERT_TRUE(read->stories[0]) << read->errors[0];
+        auto const &lines = read->stories[0]->lines;
+        ASSERT_EQ(lines.size(), 1u);
+        EXPECT_EQ(lines[0].justification, stretch ? 6u : 3u);
+        EXPECT_EQ(lines[0].justified_width.has_value(), stretch);
+        EXPECT_EQ(lines[0].runs.at(0).text, stretch ? "A B\xc2\xa0 " : "A\xc2\xa0" "B");
+    }
 }
 
 TEST_F(AiNativeImportTest, TypeOutsideTheWrittenSubsetIsRefusedByName)

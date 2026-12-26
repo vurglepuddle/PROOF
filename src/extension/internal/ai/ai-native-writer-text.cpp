@@ -1226,12 +1226,18 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         run_units += units;
     };
-    auto end_paragraph = [&] {
+    // Wrapped rows share the alignment of the paragraph we actually emit,
+    // even if a continuation has its own text-align style.
+    auto paragraph_alignment = [&] {
         auto const *row = *paragraph_start;
         unsigned justification = row->line ? row->line->justification : 0u;
         auto const physical_alignment = row->line ? row->line->alignment :
             row->owner ? frame_alignment(row->owner, text, &justification).value_or(0) : 0u;
-        auto const alignment = justification ? justification : rtl && physical_alignment != 2 ? 1u - physical_alignment : physical_alignment;
+        return justification ? justification : rtl && physical_alignment != 2 ? 1u - physical_alignment : physical_alignment;
+    };
+    auto end_paragraph = [&] {
+        auto const *row = *paragraph_start;
+        auto const alignment = paragraph_alignment();
         bool const hyphenate = area && !flowed && row->line && says(row->line->chars.front().owner, text, HYPHENATE_ATTRIBUTE, "true");
         std::string margins;
         if (indents) for (unsigned i = 0; i < 3; ++i) margins += std::format(" /{} {}", i + 1, real((*indents)[i] * horizontal));
@@ -1248,6 +1254,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     // top-left corner. Lines are placed down and across from it.
     auto const origin = area ? outline->boundsExact()->min() : first;
     std::optional<Features> last_features;
+    std::optional<std::array<double, 3>> last_indents;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto const &p = rows[i];
         if (!paragraph_start) paragraph_start = &p;
@@ -1257,13 +1264,15 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             return finish();
         }
         indents = margins;
+        last_indents = margins;
+        auto const alignment = paragraph_alignment();
         // A paragraph has one ruler, from the anchor (point type) or the frame's left
         // (area type), as Illustrator's does; PROOF's stops are left-aligned only.
         if (p.line && p.line->tabs) {
             auto const &tabs = *p.line->tabs;
             if (paragraph_tabs && *paragraph_tabs != tabs) {
                 why.insert("paragraphs of type with two tab rulers");
-            } else if (p.line->alignment != 0) {
+            } else if (p.line->alignment != 0 || p.line->justification || alignment != 0 || rtl) {
                 why.insert("tabs in type that isn't left-aligned");
             } else if (std::abs(tabs.origin - origin.x()) * horizontal > 1e-3) {
                 why.insert("tab stops measured from elsewhere than the type's anchor");
@@ -1283,8 +1292,19 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         // Illustrator stretches a justified paragraph's lines but its last (unless that is justified
         // too): word spacing elsewhere would be lost.
-        bool const stretched = p.line && p.line->justification && (p.end != End::Paragraph || p.line->justification == 6);
+        bool const stretched = area && alignment >= 3 && (p.end != End::Paragraph || alignment == 6);
+        bool no_break = false;
         for (auto const &c : chars) {
+            // Match check_justified_spaces across style runs. Widening an
+            // interior no-break space would change the measure on reopening.
+            if (stretched) {
+                if (c.utf8 == "\xc2\xa0") {
+                    no_break = true;
+                } else if (no_break && c.utf8 != " ") {
+                    why.insert("no-break spaces between words on justified lines");
+                    return finish();
+                }
+            }
             auto const &spacing = c.owner->style->word_spacing;
             if (!stretched && !spacing.normal && spacing.computed != 0) {
                 why.insert("word spacing on type");
@@ -1327,7 +1347,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         laid += std::format(" /6 [ << /99 /S /15 << /0 {}{} /2 {} /5 {}{} >> /0 << /0 {} >> >> ] >> ", units,
                             extra, hyphen ? 1 : 0, ordered.empty() ? "false" : "true", ordered, pair(across, 0));
     }
-    // What an import's frame was too small to show: its paragraphs, in the last character's features.
+    // Hidden paragraphs inherit the last visible character's features and
+    // line's margins. Re-emit those margins after each paragraph reset.
     Row const none{nullptr, 0};
     if (hidden) {
         if (!last_features) last_features = features_of(text);
@@ -1335,6 +1356,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         auto const features = dict(*last_features);
         auto const *after = rows.empty() ? &none : &rows.back();
         if (!paragraph_start) paragraph_start = after;
+        indents = last_indents;
         if (overflow.back() != '\n') overflow += '\n';
         for (auto const *at = overflow.c_str(); *at; at = g_utf8_next_char(at)) {
             gunichar const c = g_utf8_get_char(at);
@@ -1344,6 +1366,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 ++paragraph_units;
                 end_paragraph();
                 paragraph_start = after;
+                indents = last_indents;
                 continue;
             }
             if (c < 0x20 || c == 0x7f || reads_from_the_right(c)) {
