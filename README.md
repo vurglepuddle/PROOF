@@ -30,25 +30,31 @@ may offer fewer controls.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim
-   edges. Press **Enter** on an object finding to locate it. Edit the
-   drawing and choose **Recheck**.
+   edges. Expand the spot ink list to see which pages use each ink.
+   Set an optional **text margin** to flag live text near a trim edge
+   at the final print size. Press **Enter** on an object finding to
+   locate it. Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,
    choose artboards, layers or selected objects. Set raster sizes and
    filename suffixes by format. Review the filenames and replacements.
    For PDF, combine artboards or make a file for each one.
 5. **Review the [PDF settings](doc/PROOF-export-pdf.md).** Use the document
-   bleed or set each side separately. Add trim and registration marks,
+   bleed or set each side separately. Add trim, bleed and registration marks,
    a CMYK color bar or page information as needed. **Output** and
    **Summary** show whether the PDF will identify the intended press.
    Choose [Copy from File…](doc/PROOF-export-pdf.md#copy-settings-from-a-joboptions-file)
    to review supported settings from a local `.joboptions` file. Check
-   the picture resolution in the review before applying it. Save
-   a preset for the next job. For online copies, try
+   the picture settings and any skipped press, profile or font
+   requests before applying it. Save a preset for the next job.
+   For online copies, try
    [lossless RGB compression](doc/PROOF-export-pdf.md#lossless-rgb-pictures)
    or [Fast Web View](doc/PROOF-export-pdf.md#fast-web-view). Fast Web View
    requires the optional Windows x64 helper. To discard excess pixels in
    eligible PNGs, [reduce picture resolution](doc/PROOF-export-pdf.md#reduce-picture-resolution)
-   in the exported copy. Downsampling is off by default.
+   in the exported copy. For a smaller preview, choose a
+   [JPEG quality](doc/PROOF-export-pdf.md#jpeg-quality-for-rgb-pngs)
+   for eligible opaque RGB PNGs. Both options start off and leave the
+   original pictures alone.
 
 Print Preflight checks the source drawing. Inspect the finished PDF and
 its separations against the printer’s requirements before production.
@@ -64,7 +70,8 @@ its separations against the printer’s requirements before production.
 - **Spot plates.** Supported Classic gradients keep their spot plates in
   PDF and on the PDF page of a native Illustrator file, including some
   linear and radial fills mixing one spot with RGB under a solid or
-  dashed outline. See the
+  dashed outline. Reopening a supported PDF preserves fine spot tints
+  in solid paints and gradients, including very close stops. See the
   [plate rules and limits](doc/PROOF-spot-inks.md#pdf-plates-2026-10-24).
 - **Pictures.** Supported [grayscale, CMYK and single-spot pictures](doc/PROOF-cmyk-pictures.md)
   retain 16-bit samples through PDF output, including matching soft masks.
