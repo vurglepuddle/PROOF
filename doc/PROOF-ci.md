@@ -20,7 +20,12 @@ The Windows scopes also check how hidden letters behave. **Preflight**
 uses a generated SVG to check retained content, reflow, trim margins
 and visibility after reopening. **Pictures** checks editable Illustrator
 save refusals. **Plates** compares live and outlined text with the
-canvas in Poppler and Ghostscript, including transparent clipping text.
+canvas in Poppler and Ghostscript, including transparent clipping text,
+overlapping letters, underlines and cloned text. It checks PDF blend
+modes after reopening by layer and by PDF object. **Pictures** also
+compares the decoded bits of eligible monochrome PNGs. **Preflight**
+checks the corresponding picture settings and distinguishes ordinary
+partial text opacity from an unsupported combination.
 
 ## Starting a check
 

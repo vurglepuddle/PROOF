@@ -156,12 +156,14 @@ if [[ $scope == plates ]]; then
     for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
-    for name in placements shaded; do
+    for name in placements shaded form-blend; do
+        expected_checks=6
+        if [[ $name == form-blend ]]; then expected_checks=4; fi
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-overprint-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --gs "$prefix/bin/gswin64c.exe" --only "$name" --output "$(cygpath -am "$run/$name")" \
             | tr -d '\r' | tee "$run/$name.log"
-        grep -Fxq "6/6 checks passed." "$run/$name.log" || { echo "Missing $name checks" >&2; exit 1; }
+        grep -Fxq "$expected_checks/$expected_checks checks passed." "$run/$name.log" || { echo "Missing $name checks" >&2; exit 1; }
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-page-origin-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
@@ -173,10 +175,12 @@ if [[ $scope == plates ]]; then
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-type-spacing-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --pdftoppm "$prefix/bin/pdftoppm.exe" --gs "$prefix/bin/gswin64c.exe" \
-            --output "$(cygpath -am "$run/letters-$mode")" --only visibility visibility-clip "${options[@]}" \
+            --output "$(cygpath -am "$run/letters-$mode")" --only visibility visibility-clip opacity opacity-clones "${options[@]}" \
             | tr -d '\r' | tee "$run/letters-$mode.log"
         grep -q '^PASS visible letters ' "$run/letters-$mode.log"
         grep -q '^PASS transparent letters clip ' "$run/letters-$mode.log"
+        grep -q '^PASS grouped opacity ' "$run/letters-$mode.log"
+        grep -q '^PASS clone opacity ' "$run/letters-$mode.log"
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
@@ -196,6 +200,11 @@ if [[ $scope == plates ]]; then
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/stack")" | tr -d '\r' | tee "$run/stack.log"
     grep -Fxq 'PASS nested PDF clips, Forms, masks and siblings 1350 samples' "$run/stack.log"
+    python -sPB testfiles/cli_tests/clip-definition-intersection-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/clip-boxes")" | tr -d '\r' | tee "$run/clip-boxes.log"
+    grep -Fxq 'PASS 16 clip intersections on canvas, SVG reload, PDF and PostScript plus native refusal' "$run/clip-boxes.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-trim-plates-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
@@ -471,6 +480,7 @@ case "$scope" in
             PreflightReportTest.SourceCmykLimitIsAWholePercentage \
             PreflightReportTest.SourceCmykChecksOnlyPaintedTextSpans \
             PreflightReportTest.TextSpanOpacityNamesEachPaintedSourceAndItsClone \
+            PreflightReportTest.TextSpanOpacityIncludesAnIndependentlyPaintedUnderline \
             PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
             PreflightReportTest.SpotGradientCopyNeedsAreaInsideItsClip \
             PreflightReportTest.ClipEdgeKeepsEffectsAndUnresolvedCopies \
