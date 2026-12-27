@@ -296,18 +296,24 @@ TEST(TiffPixels, CmykShowsThroughTheDocumentsProfileNotItsOwn)
     EXPECT_EQ(tagged->profile, fogra_icc);
     auto *a = raster_surface(*plain, gracol);
     auto *b = raster_surface(*tagged, gracol);
-    auto *own = raster_surface(*tagged, nullptr);
-    ASSERT_TRUE(a && b && own);
+    auto *none = raster_surface(*plain, nullptr);
+    auto *none_tagged = raster_surface(*tagged, nullptr);
+    auto *fogra = raster_surface(*plain, Colors::CMS::Profile::create_from_uri(FOGRA));
+    ASSERT_TRUE(a && b && none && none_tagged && fogra);
     auto pixel = [](cairo_surface_t *s, int x, int y) {
         auto const *row = cairo_image_surface_get_data(s) + y * cairo_image_surface_get_stride(s);
         return reinterpret_cast<std::uint32_t const *>(row)[x];
     };
     // Preserve Numbers: the given profile, whatever the picture carries.
     for (int y = 0; y < 2; ++y) {
-        for (int x = 0; x < 4; ++x) EXPECT_EQ(pixel(a, x, y), pixel(b, x, y)) << x << "," << y;
+        for (int x = 0; x < 4; ++x) {
+            EXPECT_EQ(pixel(a, x, y), pixel(b, x, y)) << x << "," << y;
+            // With none given, the working press, still not the picture's own.
+            EXPECT_EQ(pixel(none, x, y), pixel(none_tagged, x, y)) << x << "," << y;
+        }
     }
-    // With none given, its own: FOGRA39 shows a mid-tone otherwise than GRACoL.
-    EXPECT_NE(pixel(own, 1, 0), pixel(a, 1, 0));
+    // The press does matter: FOGRA39 shows a mid-tone otherwise than GRACoL.
+    EXPECT_NE(pixel(fogra, 1, 0), pixel(a, 1, 0));
     // No ink is near white, full black is dark, nothing at all is transparent.
     auto const white = pixel(a, 0, 0);
     EXPECT_EQ(white >> 24, 255u);
@@ -322,7 +328,9 @@ TEST(TiffPixels, CmykShowsThroughTheDocumentsProfileNotItsOwn)
     EXPECT_LT((quarter >> 16) & 0xff, quarter & 0xff);
     cairo_surface_destroy(a);
     cairo_surface_destroy(b);
-    cairo_surface_destroy(own);
+    cairo_surface_destroy(none);
+    cairo_surface_destroy(none_tagged);
+    cairo_surface_destroy(fogra);
 }
 
 TEST(TiffPixels, APixbufOfACmykTiffKeepsItsTransparency)
