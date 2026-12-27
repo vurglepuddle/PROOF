@@ -18,6 +18,7 @@
 
 #include "stroke-style.h"
 #include <glibmm/markup.h>
+#include <utility>
 
 #include <glibmm/i18n.h>
 #include <gtkmm/adjustment.h>
@@ -503,6 +504,7 @@ void StrokeStyle::setDesktop(SPDesktop *desktop)
 
 void StrokeStyle::_handleDocumentReplaced(SPDesktop *, SPDocument *document)
 {
+    _chosen_width_unit = nullptr;
     for (MarkerComboBox *combo : { startMarkerCombo, midMarkerCombo, endMarkerCombo }) {
         combo->setDocument(document);
     }
@@ -620,47 +622,43 @@ void StrokeStyle::markerSelectCB(MarkerComboBox *marker_combo, SPMarkerLoc const
  */
 void StrokeStyle::unitChangedCB()
 {
-    Inkscape::Util::Unit const *new_unit = unitSelector->getUnit();
+    // Hairline is a stroke mode, not an ordinary unit.
+    auto const unit = isHairlineSelected() ? nullptr : unitSelector->getUnit();
+    auto const previous = std::exchange(_old_unit, unit);
+    if (update || previous == unit || !desktop) return;
 
-    if (_old_unit == new_unit)
-        return;
-
-    // If the unit selector is set to hairline, don't do the normal conversion.
-    if (isHairlineSelected()) {
-        // Force update in setStrokeWidth
-        _old_unit = new_unit;
+    if (!unit) {
         _last_width = -1;
         setStrokeWidth();
         return;
     }
-
-    if (new_unit->type == Inkscape::Util::UNIT_TYPE_DIMENSIONLESS) {
-        // Prevent update in setStrokeWidth
+    if (unit->type == Inkscape::Util::UNIT_TYPE_DIMENSIONLESS) {
         _last_width = 100.0;
         widthSpin->set_value(100);
-    } else {
-        // Remove the non-scaling-stroke effect and the hairline extensions
-        if (!update) {
-            SPCSSAttr *css = sp_repr_css_attr_new();
-            sp_repr_css_unset_property(css, "vector-effect");
-            sp_repr_css_unset_property(css, "-inkscape-stroke");
-            sp_desktop_set_style(desktop, css);
-            sp_repr_css_attr_unref(css);
-            css = nullptr;
-            DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Remove hairline stroke"),
-                INKSCAPE_ICON("dialog-fill-and-stroke"));
-        }
-        if (_old_unit->type == Inkscape::Util::UNIT_TYPE_DIMENSIONLESS) {
-            // Prevent update of unit (inf-loop) in updateLine
-            _old_unit = new_unit;
-            // Going from % to any other unit means our widthSpin is completely invalid.
-            updateLine();
-        } else {
-            // Scale the value and record the old_unit
-            widthSpin->set_value(Inkscape::Util::Quantity::convert(widthSpin->get_value(), _old_unit, new_unit));
-        }
+        return;
     }
-    _old_unit = new_unit;
+
+    _chosen_width_unit = unit;
+    if (!previous) {
+        // Only leaving Hairline explicitly should remove its fallback stroke.
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_unset_property(css, "vector-effect");
+        sp_repr_css_unset_property(css, "-inkscape-stroke");
+        sp_desktop_set_style(desktop, css);
+        sp_repr_css_attr_unref(css);
+        DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Remove hairline stroke"),
+                           INKSCAPE_ICON("dialog-fill-and-stroke"));
+    }
+    if (!previous || previous->type == Inkscape::Util::UNIT_TYPE_DIMENSIONLESS) {
+        // Percent and Hairline do not display an absolute width.
+        updateLine();
+        return;
+    }
+
+    // Converting the displayed number must not apply a new width or rescale dashes.
+    update = true;
+    widthSpin->set_value(Inkscape::Util::Quantity::convert(widthSpin->get_value(), previous, unit));
+    update = false;
 }
 
 /**
@@ -866,7 +864,9 @@ StrokeStyle::updateLine()
             // same width, or only one object; no sense to keep percent, switch to absolute
             Inkscape::Util::Unit const *tempunit = unitSelector->getUnit();
             if (tempunit->type != Inkscape::Util::UNIT_TYPE_LINEAR) {
-                unitSelector->setUnit(desktop->getNamedView()->display_units->abbr);
+                // Mixed widths and hairlines temporarily replace the chosen display unit.
+                auto const unit = _chosen_width_unit ? _chosen_width_unit : desktop->getNamedView()->getDisplayUnit();
+                unitSelector->setUnit(unit->abbr);
             }
         }
 

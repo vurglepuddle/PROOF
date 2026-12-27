@@ -154,7 +154,8 @@ private:
     sigc::connection endMarkerConn;
     sigc::connection paintOrderConn;
     
-    Inkscape::Util::Unit const *_old_unit;
+    Inkscape::Util::Unit const *_old_unit; // nullptr for the Hairline entry
+    Inkscape::Util::Unit const *_chosen_width_unit = nullptr;
 
     void _handleDocumentReplaced(SPDesktop *, SPDocument *);
     void enterEditMarkerMode(SPMarkerLoc editMarkerMode);

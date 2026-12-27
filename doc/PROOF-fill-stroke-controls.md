@@ -39,6 +39,17 @@ artwork. Tools configured to use a fixed style retain their existing preference.
 Gradient, pattern and mesh creation defaults with no selection remain outside
 this round; their existing editors still require selected objects.
 
+## Stroke width units
+
+Choose a unit next to **Width** to read the same stroke in points,
+millimetres or another length. Changing this display leaves the document,
+dash pattern, non-scaling strokes and Undo history alone. A selection of
+different widths temporarily shows **%**. Going back to an ordinary stroke
+restores your chosen unit.
+
+**Hairline** changes the stroke itself. Leaving that mode for a length
+unit removes the hairline setting and can be undone.
+
 ## A text shows its characters' paint (2026-10-26)
 
 A `<text>` element can say fill and stroke none while its spans hold the paint:

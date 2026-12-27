@@ -6,6 +6,7 @@
 
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <glibmm/main.h>
@@ -23,6 +24,9 @@
 #include "document-undo.h"
 #include "extension/init.h"
 #include "inkscape.h"
+#include "object/sp-object.h"
+#include "preferences.h"
+#include "selection.h"
 #include "style.h"
 #include "ui/widget/dash-selector.h"
 #include "ui/widget/generic/spin-button.h"
@@ -30,6 +34,8 @@
 #include "ui/widget/ink-property-grid.h"
 #include "ui/widget/paint-attribute.h"
 #include "ui/widget/stroke-options.h"
+#include "ui/widget/stroke-style.h"
+#include "ui/widget/unit-menu.h"
 #include "util/scope_exit.h"
 #include "xml/repr.h"
 
@@ -188,6 +194,100 @@ TEST_F(StrokeStyleTest, EditedSpinEntryStillCommits)
     leave_entry(spin);
     EXPECT_DOUBLE_EQ(spin.get_value(), 2.75);
     EXPECT_EQ(changes, 1u);
+}
+
+TEST_F(StrokeStyleTest, WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"
+           xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+           xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+        <sodipodi:namedview inkscape:document-units="mm"/>
+        <path id="fixed" d="M0 10H80" style="stroke:#123;stroke-width:8;vector-effect:non-scaling-stroke"/>
+        <path id="wide" d="M0 30H80" style="stroke:#123;stroke-width:12;stroke-dasharray:3,7"/>
+        <path id="narrow" d="M0 50H80" style="stroke:#123;stroke-width:4"/>
+        <path id="hair" d="M0 70H80" style="stroke:#123;stroke-width:1;vector-effect:non-scaling-stroke;
+                                            -inkscape-stroke:hairline"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto selection = desktop.getSelection();
+    auto fixed = doc->getObjectById("fixed");
+    auto hair = doc->getObjectById("hair");
+    ASSERT_TRUE(fixed && fixed->style->vector_effect.stroke && hair && hair->style->stroke_extensions.hairline);
+    selection->set(fixed);
+
+    // StrokeStyle checks whether its containing dialog is showing, four levels up.
+    Gtk::Box container, page, stack, row;
+    StrokeStyle panel;
+    container.append(page);
+    page.append(stack);
+    stack.append(row);
+    row.append(panel);
+    panel.setDesktop(&desktop);
+    auto detach = scope_exit([&] { panel.setDesktop(nullptr); });
+    pump();
+    UnitMenu *unit = nullptr;
+    for (auto menu : collect<UnitMenu>(panel)) {
+        if (menu->get_item_count() && menu->get_string(menu->get_item_count() - 1) == _("Hairline")) unit = menu;
+    }
+    ASSERT_TRUE(unit);
+    ASSERT_EQ(unit->getUnitAbbr(), "mm");
+    auto spins = collect<SpinButton>(*unit->get_parent());
+    ASSERT_EQ(spins.size(), 1u);
+    auto width = spins.front();
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    unit->setUnit("pt");
+    pump();
+    EXPECT_NEAR(width->get_value(), 6.0, 1e-5);
+    EXPECT_TRUE(fixed->style->vector_effect.stroke);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+
+    selection->set(doc->getObjectById("wide"));
+    selection->add(doc->getObjectById("narrow"));
+    panel.selectionChangedCB();
+    EXPECT_EQ(unit->getUnitAbbr(), "%");
+    EXPECT_EQ(width->get_value(), 100.0);
+    selection->set(fixed);
+    panel.selectionChangedCB();
+    EXPECT_EQ(unit->getUnitAbbr(), "pt");
+    EXPECT_NEAR(width->get_value(), 6.0, 1e-5);
+
+    selection->set(hair);
+    panel.selectionChangedCB();
+    EXPECT_FALSE(width->get_sensitive());
+    selection->set(doc->getObjectById("wide"));
+    panel.selectionChangedCB();
+    panel.selectionModifiedCB(SP_OBJECT_STYLE_MODIFIED_FLAG);
+    EXPECT_TRUE(width->get_sensitive());
+    EXPECT_EQ(unit->getUnitAbbr(), "pt");
+    EXPECT_NEAR(width->get_value(), 9.0, 1e-5);
+    unit->setUnit("mm");
+    pump();
+    EXPECT_NEAR(width->get_value(), 12 * 25.4 / 96, 1e-5);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    // Explicitly leaving Hairline still edits the mode, in one undo.
+    selection->set(hair);
+    panel.selectionChangedCB();
+    unit->setUnit("pt");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(hair->style->stroke_extensions.hairline);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(hair->style->stroke_extensions.hairline);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
 TEST_F(StrokeStyleTest, StrokeOptionsRefreshIsSilentAndDoesNotMultiplyHandlers)
