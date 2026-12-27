@@ -1093,7 +1093,9 @@ void PdfParser::opSetFillColorSpace(Object args[], int numArgs)
     GfxColor color;
     colorSpace->getDefaultColor(&color);
     state->setFillColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(colorSpace));
-    builder->setFillTint({});
+    // A cs without a subsequent scn paints with this space's own default.
+    builder->setFillTint(state->getFillColorSpace()->getMode() == csSeparation
+                             ? std::optional(colToDbl(color.c[0])) : std::nullopt);
     state->_POPPLER_SET_FILL_COLOR(color);
     builder->updateStyle(state);
   } else {
@@ -1115,7 +1117,8 @@ void PdfParser::opSetStrokeColorSpace(Object args[], int numArgs)
     GfxColor color;
     colorSpace->getDefaultColor(&color);
     state->setStrokeColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(colorSpace));
-    builder->setStrokeTint({});
+    builder->setStrokeTint(state->getStrokeColorSpace()->getMode() == csSeparation
+                               ? std::optional(colToDbl(color.c[0])) : std::nullopt);
     state->_POPPLER_SET_STROKE_COLOR(color);
     builder->updateStyle(state);
   } else {

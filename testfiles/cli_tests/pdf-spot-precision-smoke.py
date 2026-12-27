@@ -37,6 +37,44 @@ def original(path, case):
                        N('/Resources'): Dict({N('/ColorSpace'): Dict({N('/P'): spot(name)}), **extra})})
         return writer._add_object(result)
 
+    def coloured_tile(name, content, **resources):
+        tile = stream(content)
+        spaces = Dict({N('/P'): spot(name), N('/Shared'): spot('Tint')})
+        extra = {N('/' + key): value for key, value in resources.items()}
+        tile.update({N('/Type'): N('/Pattern'), N('/PatternType'): NumberObject(1), N('/PaintType'): NumberObject(1),
+                     N('/TilingType'): NumberObject(1), N('/BBox'): numbers(0, 0, 8, 8), N('/XStep'): NumberObject(8),
+                     N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
+        return writer._add_object(tile)
+
+    if case == 'tiles':
+        # /P is local to each tile. /Shared is the very same ink and tint as on the page.
+        art = ('/P cs .999999 scn /P CS .999998 SCN 1 1 3 3 re B /Shared cs .300001 scn 5 1 2 2 re f '
+               '0 1 0 rg 5 5 2 2 re f /P cs /P CS 1 5 2 2 re B')
+        page[N('/Resources')] = Dict({N('/ColorSpace'): Dict({N('/P'): spot('Tint')}),
+                                      N('/Pattern'): Dict({N('/A'): coloured_tile('First', art),
+                                                           N('/B'): coloured_tile('Second', art)})})
+        page[N('/Contents')] = writer._add_object(stream('/P cs .300001 scn 1 1 6 6 re f '
+                                                        '/Pattern cs /A scn 12 1 32 16 re f /B scn 48 1 32 16 re f'))
+        writer.write(path)
+        return
+    if case == 'tile-masks':
+        def mask(inside):
+            # A tile used to paint a mask must not introduce its own printing plate.
+            # Inside the second tile, the mask also paints a direct Separation.
+            background = '/P cs .5 scn 0 0 4 8 re f ' if inside else ''
+            cover = coloured_tile('CoverageTile', '/P cs .6 scn 4 0 4 8 re f')
+            group = form('Coverage', background + '/Pattern cs /T scn 0 0 80 24 re f', Pattern=Dict({N('/T'): cover}))
+            group.get_object()[N('/Group')] = Dict({N('/S'): N('/Transparency'), N('/CS'): N('/DeviceRGB')})
+            smask = Dict({N('/S'): N('/Luminosity'), N('/G'): group})
+            return Dict({N('/Mask'): Dict({N('/SMask'): smask})})
+
+        first = coloured_tile('First', '/P cs .300001 scn 1 1 6 6 re f')
+        second = coloured_tile('Second', 'q /Mask gs /P cs .400001 scn 1 1 6 6 re f Q', ExtGState=mask(True))
+        page[N('/Resources')] = Dict({N('/ExtGState'): mask(False), N('/Pattern'): Dict({N('/A'): first, N('/B'): second})})
+        page[N('/Contents')] = writer._add_object(stream('q /Mask gs /Pattern cs /A scn 12 1 32 16 re f Q '
+                                                        '/Pattern cs /B scn 48 1 32 16 re f'))
+        writer.write(path)
+        return
     if case == 'text':
         fonts = Dict({N('/F'): writer._add_object(Dict({N('/Type'): N('/Font'), N('/Subtype'): N('/Type1'),
                                                          N('/BaseFont'): N('/Helvetica')}))})
@@ -104,15 +142,49 @@ def original(path, case):
     return expected
 
 
+def style(node):
+    return dict(item.split(':', 1) for item in node.get('style', '').split(';') if ':' in item)
+
+
+def link(paint):
+    match = re.fullmatch(r'url\(#([^)]+)\)', paint)
+    assert match, paint
+    return match[1]
+
+
+def verify_tiles(path, root, svg, swatches):
+    masked = path.parent.name == 'tile-masks'
+    converted = path.name == 'converted.svg'
+    patterns = {node.get('id'): node for node in root.iter(svg + 'pattern')}
+    paints = [style(node)['fill'] for group in root if group.tag != svg + 'defs' for node in group.iter(svg + 'path')]
+    if masked:
+        assert len(list(root.iter(svg + 'mask'))) == 2, path
+        assert len(patterns) == 4, (path, patterns)
+    else:
+        page = paints.pop(0)
+        if not converted:
+            assert swatches[link(page)][0] == 'Tint', (path, page)
+    assert len(paints) == 2, (path, paints)
+    assert len(swatches) == (0 if converted else 2 if masked else 7), (path, swatches)
+    for paint, name in zip(paints, ('First', 'Second')):
+        tile = patterns[link(paint)]
+        art = [style(node) for node in tile.iter(svg + 'path')]
+        if not masked and path.name != 'again.svg':
+            assert any(row['fill'] == '#00ff00' for row in art), (path, art)
+        if converted:
+            assert all(not row.get(key, '').startswith('url(') for row in art for key in ('fill', 'stroke')), art
+            continue
+        if masked:
+            wanted = [[(name, .300001 if name == 'First' else .400001)], []]
+        else:
+            assert any(row['fill'] == page for row in art), (path, page, art)
+            wanted = [[(name, .999999), ('Tint', .300001), (name, 1)], [(name, .999998), (name, 1)]]
+        for key, expected in zip(('fill', 'stroke'), wanted):
+            observed = [swatches[link(row[key])] for row in art if row.get(key, '').startswith('url(')]
+            assert [(ink, round(tint, 12)) for ink, tint in observed] == expected, (path, key, observed, expected)
+
+
 def verify_text(path, root, svg, swatches):
-    def style(node):
-        return dict(item.split(':', 1) for item in node.get('style', '').split(';') if ':' in item)
-
-    def link(paint):
-        match = re.fullmatch(r'url\(#([^)]+)\)', paint)
-        assert match, (path, paint)
-        return match[1]
-
     # Each colour or opacity change applies to the following run. J through N
     # inherit the outer paints through two Forms, shadow /P and unwind.
     spans = list(root.iter(svg + 'tspan'))
@@ -160,14 +232,15 @@ def verify(path, expected):
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
     assert not list(root.iter(svg + 'image')), path
-    if expected is None:
+    if path.parent.name in ('tiles', 'tile-masks'):
+        return verify_tiles(path, root, svg, swatches)
+    if path.parent.name == 'text':
         return verify_text(path, root, svg, swatches)
     assert len(swatches) == len({paint for row in expected for paint in row if paint}), (path, swatches)
     # A writer may separate the fill and stroke into consecutive drawing operators.
     # Check the ordered named inks on each independently, outside the clip definitions.
     paths = [node for group in root if group.tag != svg + 'defs' for node in group.iter(svg + 'path')]
-    styles = [dict(item.split(':', 1) for item in node.get('style', '').split(';') if ':' in item)
-              for node in paths]
+    styles = [style(node) for node in paths]
     if path.name == 'opened.svg':
         assert len(paths) == len(expected), (path, len(paths))
         if path.parent.name == 'tints':
@@ -175,10 +248,9 @@ def verify(path, expected):
     for index, paint in enumerate(('fill', 'stroke')):
         wanted = [row[index] for row in expected if row[index]]
         observed = []
-        for style in styles:
-            link = re.fullmatch(r'url\(#([^)]+)\)', style.get(paint, ''))
-            if link:
-                observed.append(swatches[link[1]])
+        for row in styles:
+            if row.get(paint, '').startswith('url('):
+                observed.append(swatches[link(row[paint])])
         assert len(observed) == len(wanted), (path, paint, observed, wanted)
         for i, ((name, value), (ink, tint)) in enumerate(zip(observed, wanted)):
             assert name == ink and math.isclose(value, tint, rel_tol=0, abs_tol=1e-12), (
@@ -189,7 +261,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -205,9 +277,11 @@ def main():
         cwd = out / case
         cwd.mkdir()
         expected = original(cwd / 'source.pdf', case)
-        steps = [('source.pdf', 'opened.svg'), ('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')]
-        if case == 'text':
-            steps = [('source.pdf', 'opened.svg'), ('source.pdf', 'converted.svg')]
+        steps = [('source.pdf', 'opened.svg')]
+        if case in ('text', 'tiles'):
+            steps.append(('source.pdf', 'converted.svg'))
+        if case in ('tints', 'forms', 'tiles'):
+            steps.extend([('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')])
         for source, target in steps:
             options = ['--pdf-font-strategy=keep'] if case == 'text' else []
             if target == 'converted.svg':

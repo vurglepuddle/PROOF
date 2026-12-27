@@ -132,6 +132,9 @@ SvgBuilder::SvgBuilder(SvgBuilder *parent, Inkscape::XML::Node *root) {
     _xml_doc = parent->_xml_doc;
     _icc_profile = parent->_icc_profile;
     _gray_profile_budget = parent->_gray_profile_budget;
+    // Keep the existing tile conversion for pictures, ICC colours and
+    // shadings. The parent's mask stack is not visible in this sub-parser.
+    _keep_pattern_inks = (!parent->_convert_colors || parent->_keep_pattern_inks) && !parent->_insideSoftMask();
     _container = this->_root = root;
     _init();
 }
@@ -472,7 +475,11 @@ std::string SvgBuilder::convertGfxColor(const GfxColor &color, GfxColorSpace *sp
         return icc_space == cmsSig ? _getColorSpace(_icc_profile, intent) : cm.find(type);
     };
 
-    if (!_convert_colors) {
+    // A direct Separation operand can link to a shared document swatch.
+    // Exclude sampled shading colours and the contents of a tile's own mask.
+    bool const tile_ink = _keep_pattern_inks && space->getMode() == csSeparation && use != PaintUse::Alternate &&
+                          (use == PaintUse::Fill ? _graphics.fill_tint : _graphics.stroke_tint) && !_insideSoftMask();
+    if (!_convert_colors || tile_ink) {
         switch (space->getMode()) {
             case csDeviceGray:
             case csCalGray:
@@ -1364,7 +1371,6 @@ gchar *SvgBuilder::_createTilingPattern(GfxTilingPattern *tiling_pattern,
         pattern_state->setStrokeColor(color);
         if (cs->getMode() == csSeparation) {
             auto const tint = is_stroke ? _graphics.stroke_tint : _graphics.fill_tint;
-            pattern_builder->setConvertColors(_convert_colors);
             pattern_builder->setFillTint(tint);
             pattern_builder->setStrokeTint(tint);
         }

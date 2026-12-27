@@ -307,6 +307,7 @@ private:
 
     bool _embed_images = true;
     bool _convert_colors = true;
+    bool _keep_pattern_inks = false; // Direct solid Separation paints in a tile.
 
     // The font when drawing the text into vector glyphs instead of text elements.
     std::shared_ptr<CairoFont> _cairo_font;
