@@ -125,7 +125,7 @@ public:
     void cropPage(const Geom::Rect &bbox);
     void setMetadata(char const * name, const std::string &content);
     void setAsLayer(const char *layer_name = nullptr, bool visible = true);
-    bool setGroupOpacity(double opacity, bool simple_group);
+    bool setGroupCompositing(GfxState *state, bool simple_group);
     void pushPage(const std::string &label);
     void setPageMode(bool as_pages) { _as_pages = as_pages; }
 
@@ -153,7 +153,7 @@ public:
     // Groups, Transparency group and soft mask handling
     void startGroup(GfxState *state, double *bbox, GfxColorSpace *blending_color_space, bool isolated, bool knockout,
                     bool for_softmask, bool plain_luminosity);
-    void finishGroup(GfxState *state, bool for_softmask, bool layer_opacity);
+    void finishGroup(GfxState *state, bool for_softmask, bool layer_group);
     void popGroup(GfxState *state);
     void pruneGroups();
     void setGroupBy(const std::string &group_by);
@@ -340,7 +340,7 @@ private:
     
     // Group handling to allow OCGs as top-level layer, with transparency
     GroupBy _group_by = GroupBy::BY_XOBJECT;
-    std::vector<Inkscape::XML::Node *> _layer_opacity_groups;
+    std::vector<Inkscape::XML::Node *> _layer_form_groups;
     double _group_alpha = 1.0;
     std::vector<Inkscape::XML::Node *> _alpha_objs;
 

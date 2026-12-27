@@ -3027,14 +3027,15 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     builder->setClip(state, clipNormal, true);
     state->clearPath();
 
-    bool layer_opacity = false;
+    bool layer_group = false;
     if (softMask || transpGroup) {
-        bool const simple_group = !softMask && isolated && !knockout && state->getBlendMode() == gfxBlendNormal;
+        // Composite the result of a transparency Form with its backdrop.
+        // Its children begin with Normal blend and both alphas reset.
+        layer_group = builder->setGroupCompositing(state, !softMask && isolated && !knockout);
         if (state->getBlendMode() != gfxBlendNormal) {
             state->setBlendMode(gfxBlendNormal);
         }
         if (state->getFillOpacity() != 1) {
-            layer_opacity = builder->setGroupOpacity(state->getFillOpacity(), simple_group);
             state->setFillOpacity(1);
         }
         if (state->getStrokeOpacity() != 1) {
@@ -3070,7 +3071,7 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     colorSpacesCache = std::move(outerColorSpaces);
 
     // complete any masking
-    builder->finishGroup(state, softMask, layer_opacity);
+    builder->finishGroup(state, softMask, layer_group);
     formDepth--;
 }
 

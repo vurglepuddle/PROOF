@@ -108,6 +108,56 @@ def nested(reverse):
     return svg, [name for name, _ in cells]
 
 
+def form_blend_control(out, inkscape, run, check):
+    # The exporter puts the blend on the call to an isolated Form. In the
+    # middle panel two overlapping paints and a letter must composite once.
+    source, pdf = out / 'forms.svg', out / 'forms.pdf'
+    source.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="252" height="40">'
+        '<rect width="252" height="40" fill="#fc0"/>'
+        '<rect x="4" width="24" height="32" fill="#06c" style="mix-blend-mode:screen"/>'
+        '<g opacity=".5" style="mix-blend-mode:multiply">'
+        '<rect x="32" width="28" height="32" fill="#0ff"/>'
+        '<rect x="48" width="28" height="32" fill="#f0f"/>'
+        '<text x="80" y="28" font-family="Arial" font-size="24" fill="#06c" fill-opacity=".5">A</text></g>'
+        '<g style="mix-blend-mode:overlay">'
+        '<rect x="104" width="24" height="32" fill="#06c" style="mix-blend-mode:darken"/></g>'
+        '<rect x="136" width="24" height="32" fill="#06c" opacity=".25" style="mix-blend-mode:lighten"/>'
+        '<rect x="168" width="32" height="32" fill="#06c" opacity=".5"/>'
+        '<rect x="210" width="32" height="32" fill="#06c"/></svg>', encoding='utf-8')
+    run('forms', inkscape, source, f'--export-filename={pdf}')
+    svg = '{http://www.w3.org/2000/svg}'
+    multiply = (('multiply', .5),)
+    expected = [('path', (), 1), ('path', (('screen', 1),), 1),
+                ('path', multiply, 1), ('path', multiply, 1), ('A', multiply, .5),
+                ('path', (('overlay', 1), ('darken', 1)), 1),
+                ('path', (('lighten', .25),), 1), ('path', (('normal', .5),), 1), ('path', (), 1)]
+    for mode in ('xobject', 'layer'):
+        saved = out / f'{mode}.svg'
+        run(mode, inkscape, pdf, '--pdf-font-strategy=keep', f'--pdf-group-by={mode}', f'--export-filename={saved}')
+        paints, panels = [], []
+
+        def visit(node, groups=()):
+            if node.tag == svg + 'defs':
+                return
+            css = dict(part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
+            blend = css.get('mix-blend-mode', 'normal')
+            alpha = round(float(css.get('opacity', node.get('opacity', 1))), 4)
+            if blend != 'normal' or alpha != 1:
+                groups += ((blend, alpha),)
+            if blend == 'multiply':
+                panels.append(node.tag)
+            if node.tag in (svg + 'path', svg + 'tspan'):
+                fill = float(css.get('fill-opacity', node.get('fill-opacity', 1)))
+                paints.append(('path' if node.tag == svg + 'path' else node.text, groups, round(fill, 4)))
+            for child in node:
+                visit(child, groups)
+
+        visit(ET.parse(saved).getroot())
+        check(mode + ' blend, opacity, nested Form and plain siblings', paints == expected, paints)
+        check(mode + ' one shared compositing group for paths and type', panels == [svg + 'g'], panels)
+
+
 def placement_control(filename):
     from pypdf import PdfWriter
     from pypdf.generic import ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
@@ -223,7 +273,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -246,6 +296,9 @@ def main():
     def check(label, ok, value):
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
+
+    if args.only == 'form-blend':
+        form_blend_control(out, args.inkscape, run, check)
 
     if args.only in (None, 'shaded'):
         original, saved = out / 'shaded.pdf', out / 'shaded.svg'

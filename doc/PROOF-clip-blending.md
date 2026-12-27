@@ -67,6 +67,19 @@ isolated. Such a group starts from nothing, whatever lies under it on the page.
 It now marks a group isolated only when the canvas isolates it (`is_isolated`,
 the list above). Shapes, clones, text and pictures are written as before.
 
+## Opening a PDF again
+
+When an isolated PDF transparency group uses a blend mode, PROOF keeps
+it on the group. Multiply at 50% applies once to the combined paints,
+including overlapping shapes and text. The same applies when importing
+by layers or by PDF objects. A single painted shape can still need a
+wrapper to keep its own blend separate from the group's.
+
+This covers the blend on the call to an isolated group outside masks
+with knockout turned off. A group with Normal blend at full opacity
+can still lose an explicit isolation boundary. Non-isolated groups and
+knockout groups have the limitations below.
+
 ## What to know
 
 - **An SVG from PROOF can look different in a browser.** Browsers draw a

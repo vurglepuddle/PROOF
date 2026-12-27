@@ -293,22 +293,28 @@ void SvgBuilder::setAsLayer(const char *layer_name, bool visible)
 }
 
 /**
- * \brief Set opacity and report whether layer import needed a compositing group.
+ * \brief Apply the caller's group state and report whether layer import pushed a wrapper.
  */
-bool SvgBuilder::setGroupOpacity(double opacity, bool simple_group) {
-    if (_group_by == GroupBy::BY_XOBJECT) {
-        _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
-    } else if (simple_group && _mask_groups.empty() && _group_alpha == 1) {
-        // An isolated Form composites overlapping paints before applying
-        // /ca. Keep that boundary when ordinary Forms flatten into layers.
-        // A plain nested Form must not finish its parent's opacity.
-        _layer_opacity_groups.push_back(_pushGroup());
-        _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
-        return true;
-    } else {
-        _group_alpha = CLAMP(opacity, 0.0, 1.0);
+bool SvgBuilder::setGroupCompositing(GfxState *state, bool simple_group)
+{
+    auto const opacity = state->getFillOpacity();
+    bool const isolated = simple_group && _mask_groups.empty() && _group_alpha == 1;
+    bool const blend = isolated && state->getBlendMode() != gfxBlendNormal;
+    if (opacity == 1 && !blend) return false;
+
+    bool const layer_group = _group_by == GroupBy::BY_OCGS;
+    if (layer_group) {
+        if (!isolated) {
+            _group_alpha = CLAMP(opacity, 0.0, 1.0);
+            return false;
+        }
+        // Keep the whole Form together when ordinary Forms flatten into
+        // layers. Apply /BM and /ca once, after overlapping paints combine.
+        _layer_form_groups.push_back(_pushGroup());
     }
-    return false;
+    if (opacity != 1) _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
+    if (blend) _setBlendMode(_container, state);
+    return layer_group;
 }
 
 void SvgBuilder::saveState(GfxState *state)
@@ -800,6 +806,30 @@ void SvgBuilder::_setFillStyle(SPCSSAttr *css, GfxState *state, bool even_odd) {
     sp_repr_css_set_property(css, "fill-rule", even_odd ? "evenodd" : "nonzero");
 }
 
+// Poppler puts Overlay before Darken and Lighten. SVG lists it after both.
+static SPBlendMode svg_blend_mode(GfxBlendMode mode)
+{
+    switch (mode) {
+        case gfxBlendNormal:     return SP_CSS_BLEND_NORMAL;
+        case gfxBlendMultiply:   return SP_CSS_BLEND_MULTIPLY;
+        case gfxBlendScreen:     return SP_CSS_BLEND_SCREEN;
+        case gfxBlendOverlay:    return SP_CSS_BLEND_OVERLAY;
+        case gfxBlendDarken:     return SP_CSS_BLEND_DARKEN;
+        case gfxBlendLighten:    return SP_CSS_BLEND_LIGHTEN;
+        case gfxBlendColorDodge: return SP_CSS_BLEND_COLORDODGE;
+        case gfxBlendColorBurn:  return SP_CSS_BLEND_COLORBURN;
+        case gfxBlendHardLight:  return SP_CSS_BLEND_HARDLIGHT;
+        case gfxBlendSoftLight:  return SP_CSS_BLEND_SOFTLIGHT;
+        case gfxBlendDifference: return SP_CSS_BLEND_DIFFERENCE;
+        case gfxBlendExclusion:  return SP_CSS_BLEND_EXCLUSION;
+        case gfxBlendHue:        return SP_CSS_BLEND_HUE;
+        case gfxBlendSaturation: return SP_CSS_BLEND_SATURATION;
+        case gfxBlendColor:      return SP_CSS_BLEND_COLOR;
+        case gfxBlendLuminosity: return SP_CSS_BLEND_LUMINOSITY;
+    }
+    return SP_CSS_BLEND_NORMAL;
+}
+
 /**
  * \brief Sets blend style properties from poppler's GfxState data structure
  * \update a SPCSSAttr with all mix-blend-mode set
@@ -807,7 +837,7 @@ void SvgBuilder::_setFillStyle(SPCSSAttr *css, GfxState *state, bool even_odd) {
 void SvgBuilder::_setBlendMode(Inkscape::XML::Node *node, GfxState *state)
 {
     SPCSSAttr *css = sp_repr_css_attr(node, "style");
-    GfxBlendMode blendmode = state->getBlendMode();
+    auto const blendmode = svg_blend_mode(state->getBlendMode());
     if (blendmode) {
         sp_repr_css_set_property(css, "mix-blend-mode", enum_blend_mode[blendmode].key);
     }
@@ -1190,7 +1220,7 @@ void SvgBuilder::beginMarkedContent(const char *name, const char *group)
 {
     if (name && group && std::string(name) == "OC") {
         auto layer_id = std::string("layer-") + sanitizeId(group);
-        if (auto existing = _doc->getObjectById(layer_id); existing && _layer_opacity_groups.empty()) {
+        if (auto existing = _doc->getObjectById(layer_id); existing && _layer_form_groups.empty()) {
             if (existing->getRepr()->parent() == _container) {
                 _pushContainer(existing->getRepr());
             } else {
@@ -1199,9 +1229,9 @@ void SvgBuilder::beginMarkedContent(const char *name, const char *group)
             }
         } else {
             auto node = _pushGroup();
-            // A layer inside a partial-opacity Form must stay local to
+            // A layer inside a composited Form must stay local to
             // this invocation, even if the page uses the same OCG again.
-            if (_layer_opacity_groups.empty()) node->setAttribute("id", layer_id);
+            if (_layer_form_groups.empty()) node->setAttribute("id", layer_id);
             if (_ocgs.find(group) != _ocgs.end()) {
                 auto pair = _ocgs[group];
                 setAsLayer(pair.first.c_str(), pair.second);
@@ -4049,7 +4079,7 @@ void SvgBuilder::startGroup(GfxState *state, double *bbox, GfxColorSpace *blendi
     // to reduce the transformational duplication.
 }
 
-void SvgBuilder::finishGroup(GfxState *state, bool for_softmask, bool layer_opacity)
+void SvgBuilder::finishGroup(GfxState *state, bool for_softmask, bool layer_group)
 {
 
     if (for_softmask) {
@@ -4058,9 +4088,9 @@ void SvgBuilder::finishGroup(GfxState *state, bool for_softmask, bool layer_opac
         applyOptionalMask(mask_node, _container);
     } else if (_group_by == GroupBy::BY_XOBJECT) {
         popGroup(state);
-    } else if (layer_opacity) {
-        if (_container == _layer_opacity_groups.back()) _popGroup();
-        _layer_opacity_groups.pop_back();
+    } else if (layer_group) {
+        if (_container == _layer_form_groups.back()) _popGroup();
+        _layer_form_groups.pop_back();
     } else {
         while (!_alpha_objs.empty()) {
             auto node = _alpha_objs.back();
@@ -4077,7 +4107,9 @@ void SvgBuilder::popGroup(GfxState *state)
     // Restore node stack
     auto parent = _popContainer();
 
-    if (parent->childCount() == 1) {
+    // A Form's blend belongs to the wrapper even if its only child
+    // has another blend mode of its own. The merge below drops styles.
+    if (parent->childCount() == 1 && !parent->attribute("style")) {
         // Merge this opacity and remove unnecessary group
         auto child = parent->firstChild();
 
