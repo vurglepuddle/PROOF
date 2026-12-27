@@ -279,12 +279,15 @@ TEST_F(PreflightPicture, RegistrationAndMaskArtworkDoNotCountAsNamedSpots)
 
     auto const result = inspect_picture(*image, Geom::identity(), 1);
     EXPECT_EQ(result.model, PictureModel::Registration);
+    EXPECT_TRUE(result.spot_name.empty());
+    EXPECT_TRUE(inspect_picture(*coverage, Geom::identity(), 1).spot_name.empty());
     EXPECT_TRUE(result.issues.empty());
     ASSERT_TRUE(result.resolution);
     EXPECT_DOUBLE_EQ(result.resolution->ppi_min, 96);
     auto const report = inspect(*doc);
     EXPECT_EQ(report.pictures, 1u);
     EXPECT_EQ(report.spot_paints, 0u);
+    EXPECT_TRUE(report.spot_inks.empty());
     // Mask artwork still contributes to the document-wide definition check.
     auto const conflict = std::find_if(report.findings.begin(), report.findings.end(),
                                        [](auto const &f) { return f.rule == Rule::InkConflict; });
@@ -298,7 +301,47 @@ TEST_F(PreflightPicture, RegistrationAndMaskArtworkDoNotCountAsNamedSpots)
     EXPECT_EQ(stale.model, PictureModel::Unknown);
     EXPECT_TRUE(has(stale, PictureIssue::StaleSamples));
     RetainedSamples::keep(*image->getRepr(), *gray, png, &named);
-    EXPECT_EQ(inspect(*doc).spot_paints, 1u);
+    auto const active = inspect(*doc);
+    EXPECT_EQ(active.spot_paints, 1u);
+    ASSERT_EQ(active.spot_inks.size(), 1u);
+    EXPECT_EQ(active.spot_inks[0].name, "Lake");
+    EXPECT_EQ(active.spot_inks[0].pages, std::vector<unsigned>{1});
+    EXPECT_FALSE(active.spot_inks[0].unplaced || active.spot_inks_truncated);
+
+    SpotInk::Ink const process{"Black", Colors::Color(Colors::Space::Type::CMYK, {0, 0, 0, 1})};
+    RetainedSamples::keep(*image->getRepr(), *gray, png, &process);
+    EXPECT_TRUE(inspect(*doc).spot_inks.empty());
+}
+
+TEST_F(PreflightPicture, SpotInventoryOnlyNamesVerifiedActivePictures)
+{
+    auto const image = load(uri);
+    ASSERT_TRUE(image);
+    auto const node = image->getRepr();
+    auto const gray = samples_tiff(4, 2, "12345678", 1);
+    ASSERT_TRUE(gray);
+    auto const read = [&] { return inspect_picture(*image, Geom::identity(), 1); };
+    SpotInk::Ink const ink{"Lake  Blue", Colors::Color(Colors::Space::Type::CMYK, {1, .2, 0, 0}), 0};
+    RetainedSamples::keep(*node, *gray, png, &ink);
+    EXPECT_TRUE(read().spot_name.empty()); // Pending, before validation.
+    doc->ensureUpToDate();
+    auto const checked = read();
+    ASSERT_EQ(checked.model, PictureModel::Spot);
+    EXPECT_EQ(checked.spot_name, "Lake  Blue"); // Exact name, even at tint zero.
+    EXPECT_TRUE(inspect_picture(*image, Geom::Scale(0, 1), 1).spot_name.empty());
+    for (auto style : {"opacity:0", "visibility:hidden", "display:none"}) {
+        node->setAttribute("style", style);
+        doc->ensureUpToDate();
+        EXPECT_TRUE(read().spot_name.empty()) << style;
+    }
+    node->removeAttribute("style");
+    doc->ensureUpToDate();
+    EXPECT_EQ(read().spot_name, checked.spot_name);
+    node->setAttribute("proof:samples-for", "stale");
+    EXPECT_TRUE(read().spot_name.empty());
+    doc->ensureUpToDate();
+    EXPECT_TRUE(read().spot_name.empty());
+    EXPECT_EQ(checked.spot_name, "Lake  Blue");
 }
 
 TEST_F(PreflightPicture, RetainedPrintModelAndEdits)

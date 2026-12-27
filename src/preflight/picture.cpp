@@ -20,6 +20,7 @@
 #include "io/link-policy.h"
 #include "object/sp-image.h"
 #include "object/uri.h"
+#include "style.h"
 #include "util/uri.h"
 #include "xml/href-attribute-helper.h"
 #include "xml/node.h"
@@ -300,6 +301,12 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
     }
     result.resolution = measure_picture(image, tr, output_scale);
     if (!result.resolution) result.issues.push_back(Issue::InvalidPlacement);
+    // Reuse SPImage's verified binding. The displayed PNG alone cannot
+    // establish a spot name, and mask artwork supplies coverage only.
+    if (result.model == Model::Spot && result.resolution && image.style && image.style->opacity.value &&
+        image.style->visibility.computed == SP_CSS_VISIBILITY_VISIBLE && !image.isHidden() && !image.isInMask()) {
+        if (auto const name = node->attribute("proof:ink")) result.spot_name = name;
+    }
     return result;
 }
 

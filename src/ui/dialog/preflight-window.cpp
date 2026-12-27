@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 #include <glibmm/i18n.h>
@@ -17,12 +18,15 @@
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/expander.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
 #include <gtkmm/scrolledwindow.h>
 #include <gtkmm/spinbutton.h>
+#include <gtkmm/textbuffer.h>
+#include <gtkmm/textview.h>
 #include <gtkmm/window.h>
 #include <sigc++/scoped_connection.h>
 
@@ -56,6 +60,41 @@ void readable(Gtk::Label &label)
     label.set_wrap();
     label.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
     label.set_hexpand();
+}
+
+Glib::ustring ink_line(Preflight::SpotUse const &ink)
+{
+    // Keep significant spaces and distinguish an actual line break from
+    // a literal backslash followed by n. The view takes plain text only.
+    Glib::ustring name = "\"";
+    for (auto c : Glib::ustring(ink.name)) {
+        switch (c) {
+            case '"':  name += "\\\""; break;
+            case '\\': name += "\\\\"; break;
+            case '\n': name += "\\n"; break;
+            case '\r': name += "\\r"; break;
+            case '\t': name += "\\t"; break;
+            case 0x0085: name += "\\u0085"; break;
+            case 0x2028: name += "\\u2028"; break;
+            case 0x2029: name += "\\u2029"; break;
+            default: name += c; break;
+        }
+    }
+    name += '"';
+    if (ink.pages.empty()) return Glib::ustring::compose(_("%1    ·    Page unknown"), name);
+
+    std::string pages;
+    for (std::size_t i = 0; i < ink.pages.size(); ++i) {
+        if (i) pages += ", ";
+        auto const first = ink.pages[i];
+        pages += std::to_string(first);
+        while (i + 1 < ink.pages.size() && ink.pages[i + 1] == ink.pages[i] + 1) ++i;
+        if (ink.pages[i] != first) pages += "–" + std::to_string(ink.pages[i]);
+    }
+    auto line = Glib::ustring::compose(ink.pages.size() == 1 ? _("%1    ·    Page %2") : _("%1    ·    Pages %2"),
+                                      name, pages);
+    if (ink.unplaced) line += _("    ·    Additional use with no page number");
+    return line;
 }
 
 // Focus can leave an entry before Recheck runs. Keep the last valid
@@ -100,6 +139,7 @@ public:
 private:
     void changed();
     void bleed_options();
+    void show_inks();
     void check(Preflight::Policy const &policy);
     void show_page(std::size_t offset);
     SPItem *target(Gtk::ListBoxRow *row) const;
@@ -117,6 +157,8 @@ private:
     Gtk::Box _body{Gtk::Orientation::VERTICAL, 12};
     Gtk::Box _heading{Gtk::Orientation::HORIZONTAL, 12};
     Gtk::Label _scope, _counts, _summary, _status, _range;
+    Gtk::Expander _inks;
+    Gtk::TextView _ink_names;
     Gtk::Grid _settings;
     PolicyField _scale, _ppi, _type, _line, _margin;
     Gtk::SpinButton *_invalid = nullptr;
@@ -188,6 +230,38 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _body.append(_heading);
     _body.append(_summary);
     _body.append(_status);
+    _inks.set_name("PreflightSpotInks");
+    _inks.set_use_underline();
+    _inks.set_visible(false);
+    auto panel = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 6);
+    auto scope = Gtk::make_managed<Gtk::Label>(
+        _("Named spot paints in the source artwork. This list excludes pattern, marker and mask contents. "
+          "Verify the final plates in the exported PDF."));
+    readable(*scope);
+    panel->append(*scope);
+    auto scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
+    scroll->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    scroll->set_has_frame();
+    scroll->set_min_content_height(72);
+    scroll->set_max_content_height(168);
+    scroll->set_propagate_natural_height();
+    _ink_names.set_name("PreflightSpotInkList");
+    _ink_names.set_tooltip_text(_("Ink names are quoted. A line break appears as \\n and a backslash as \\\\."));
+    _ink_names.set_editable(false);
+    _ink_names.set_accepts_tab(false);
+    _ink_names.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+    _ink_names.set_pixels_below_lines(5);
+    _ink_names.set_left_margin(8);
+    _ink_names.set_right_margin(8);
+    _ink_names.set_top_margin(6);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(_ink_names.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   _("Source spot inks and page numbers"), -1);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_ink_names.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   scope->gobj(), nullptr, -1);
+    scroll->set_child(_ink_names);
+    panel->append(*scroll);
+    _inks.set_child(*panel);
+    _body.append(_inks);
     _list.set_name("PreflightFindings");
     _list.set_show_separators();
     _list.set_selection_mode(Gtk::SelectionMode::SINGLE);
@@ -376,7 +450,32 @@ void PreflightWindow::check(Preflight::Policy const &policy)
     _status.set_text(r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
                      r.findings.empty() ? _("No findings from these checks.") :
                      _("Select a finding and press Enter to locate its object."));
+    show_inks();
     show_page(0);
+}
+
+void PreflightWindow::show_inks()
+{
+    auto buffer = _ink_names.get_buffer();
+    if (!_report || (_report->spot_inks.empty() && !_report->spot_inks_truncated && !_report->truncated)) {
+        _inks.set_visible(false);
+        _inks.set_label("");
+        buffer->set_text("");
+        return;
+    }
+    auto const &r = *_report;
+    bool const partial = r.spot_inks_truncated || r.truncated;
+    _inks.set_label(Glib::ustring::compose(partial ? _("_Source spot inks (%1 shown, list incomplete)")
+                                                   : _("_Source spot inks (%1)"), r.spot_inks.size()));
+    Glib::ustring text;
+    for (auto const &ink : r.spot_inks) {
+        if (!text.empty()) text += '\n';
+        text += ink_line(ink);
+    }
+    if (text.empty()) text = _("No named spot paints were found before the check stopped.");
+    buffer->set_text(text);
+    buffer->place_cursor(buffer->begin());
+    _inks.set_visible(true);
 }
 
 void PreflightWindow::show_page(std::size_t offset)
@@ -393,6 +492,7 @@ void PreflightWindow::show_page(std::size_t offset)
     _next.set_sensitive(end < size);
     _range.set_text(size ? Glib::ustring::compose(_("%1–%2 of %3"), _offset + 1, end, size) : Glib::ustring{});
     if (!_report) {
+        show_inks();
         _counts.set_text("");
         _summary.set_text("");
         return;

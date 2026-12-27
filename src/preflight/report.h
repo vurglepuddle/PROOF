@@ -74,12 +74,21 @@ struct Page {
     bool bleed_included; ///< The checked output has bleed on at least one side.
 };
 
+/// A named spot seen in a source paint. This is not an exported plate list.
+struct SpotUse {
+    std::string name;
+    std::vector<unsigned> pages; ///< One-based, sorted, without duplicates.
+    bool unplaced = false; ///< At least one use could not be assigned to a page.
+};
+
 struct Report {
     Policy policy;
     std::vector<Page> pages;
     std::vector<Finding> findings;
     std::size_t placements = 0, pictures = 0, text_objects = 0, paints = 0, spot_paints = 0;
     bool truncated = false;
+    std::vector<SpotUse> spot_inks;
+    bool spot_inks_truncated = false;
 
     std::size_t count(Severity severity) const;
 };

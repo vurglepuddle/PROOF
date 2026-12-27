@@ -3,6 +3,7 @@
 #define INKSCAPE_PREFLIGHT_PAINT_H
 
 #include <unordered_map>
+#include <vector>
 #include "colors/ink/paint-resolver.h"
 
 class SPGradient;
@@ -20,6 +21,10 @@ struct PaintInspection {
     bool has_spot = false;
     bool incomplete = true;
     bool white = false;
+    /// Unique named plates in this inspector's table, in exact name order.
+    /// Preserve positive evidence on an incomplete ramp. No registration.
+    std::vector<Ink::InkId> spot_inks;
+    bool spot_inks_truncated = false;
 };
 
 /// One main-thread pass over an up-to-date document. The caller chooses
@@ -33,9 +38,10 @@ public:
                             SPStyle const *context = nullptr);
 
 private:
-    PaintInspection gradient(SPGradient const &gradient);
+    PaintInspection source_paint(SPObject const &carrier, SPStyle const &style, bool stroke);
+    PaintInspection gradient(SPGradient const &gradient, SPGradient const &source);
     Ink::PaintResolver _resolver;
-    std::unordered_map<SPGradient const *, PaintInspection> _gradients;
+    std::unordered_map<SPGradient const *, PaintInspection> _gradients, _collapsed;
 };
 
 } // namespace Inkscape::Preflight

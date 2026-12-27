@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <string>
+#include <vector>
 
 #include "colors/cms/profile.h"
 #include "colors/document-cms.h"
@@ -79,6 +81,97 @@ TEST_F(PreflightPaintTest, SpotAlternateAndFallbackAreNotProcessPaint)
     EXPECT_TRUE(get(inspect, "bad").has_rgb);
     EXPECT_TRUE(get(inspect, "bad", true).incomplete);
     EXPECT_FALSE(get(inspect, "bad", true).has_rgb);
+}
+
+TEST_F(PreflightPaintTest, SpotInventoryUsesResolvedSolidAndContextAtZeroTint)
+{
+    load(R"svg(<defs>
+      <linearGradient id="solid" inkscape:swatch="solid" proof:ink="Fine Blue" proof:ink-tint="0"
+        proof:ink-alternate="#0033cc"><stop stop-color="white"/></linearGradient>
+      <linearGradient id="process" inkscape:swatch="solid" proof:ink="Black"
+        proof:ink-alternate="device-cmyk(0 0 0 1)"><stop stop-color="black"/></linearGradient>
+      <linearGradient id="all" inkscape:swatch="solid" proof:ink="All"
+        proof:ink-alternate="device-cmyk(1 1 1 1)"><stop stop-color="black"/></linearGradient>
+      </defs>
+      <rect id="direct" fill="url(#solid)" stroke="url(#process)"/>
+      <rect id="inactive" fill="url(#solid)" fill-opacity="0"/>
+      <path id="context" fill="context-fill" stroke="url(#all)"/>)svg");
+    PaintInspector inspect(*doc);
+    auto const id = inspect.inks().find("Fine Blue");
+    ASSERT_TRUE(id);
+    EXPECT_GE(*id, Ink::FirstSpot);
+    auto const direct = get(inspect, "direct");
+    EXPECT_EQ(direct.spot_inks, std::vector<Ink::InkId>{*id});
+    EXPECT_FALSE(direct.spot_inks_truncated);
+    EXPECT_TRUE(get(inspect, "inactive").spot_inks.empty());
+    auto const context = get(inspect, "context", false, doc->getObjectById("inactive")->style);
+    EXPECT_EQ(context.spot_inks, direct.spot_inks);
+    EXPECT_TRUE(get(inspect, "direct", true).spot_inks.empty());
+    EXPECT_TRUE(get(inspect, "context", true).spot_inks.empty());
+    EXPECT_TRUE(get(inspect, "context").spot_inks.empty());
+}
+
+TEST_F(PreflightPaintTest, SpotInventoryKeepsPartialEvidenceAndSeparatesCollapsedRamps)
+{
+    load(R"svg(<defs>
+      <linearGradient id="stops">
+        <stop proof:ink="lake" proof:ink-alternate="red" stop-color="red" stop-opacity="0"/>
+        <stop offset=".2" proof:ink="Lake" proof:ink-alternate="blue" stop-color="blue"/>
+        <stop offset=".4" proof:ink="Missing"/>
+        <stop offset=".6" proof:ink="Retired" proof:ink-alternate="red" stop-color="blue"/>
+        <stop offset="1" proof:ink="Lake" proof:ink-alternate="blue" stop-color="blue"/>
+      </linearGradient>
+      <radialGradient id="point" r="0" xlink:href="#stops"/>
+      <linearGradient id="copy" xlink:href="#stops"/>
+      <linearGradient id="silent">
+        <stop proof:ink="Lake" proof:ink-alternate="blue" stop-color="blue" stop-opacity="0"/>
+        <stop offset="1" stop-color="red" stop-opacity="0"/>
+      </linearGradient>
+      </defs>
+      <rect id="ramp" fill="url(#stops)" stroke="url(#point)"/>
+      <rect id="alias" fill="url(#copy)" stroke="url(#silent)"/>)svg");
+    PaintInspector inspect(*doc);
+    auto const lower = inspect.inks().find("lake"), upper = inspect.inks().find("Lake");
+    ASSERT_TRUE(lower && upper);
+    auto const point = get(inspect, "ramp", true);
+    EXPECT_EQ(point.spot_inks, std::vector<Ink::InkId>{*upper});
+    EXPECT_FALSE(point.incomplete);
+    auto const ramp = get(inspect, "ramp");
+    EXPECT_TRUE(ramp.incomplete && ramp.has_spot);
+    EXPECT_EQ(ramp.spot_inks, (std::vector<Ink::InkId>{*upper, *lower}));
+    EXPECT_EQ(get(inspect, "alias").spot_inks, ramp.spot_inks);
+    EXPECT_EQ(get(inspect, "ramp", true).spot_inks, point.spot_inks);
+    for (int i = 0; i < 2; ++i) {
+        auto const silent = get(inspect, "alias", true);
+        EXPECT_FALSE(silent.has_spot || silent.spot_inks_truncated);
+        EXPECT_TRUE(silent.spot_inks.empty());
+    }
+}
+
+TEST_F(PreflightPaintTest, SpotInventoryLimitsDistinctNamesAndRetainsSortedPrefix)
+{
+    auto ramp = [](std::string const &id, int count) {
+        std::string svg = "<linearGradient id='" + id + "'>";
+        for (int i = count; i >= 0; --i) {
+            // Descending names, with the final name duplicated on purpose.
+            svg += "<stop offset='" + std::to_string(double(count - i) / count) + "' proof:ink='Ink" +
+                   std::to_string(i ? 999 + i : 1000) + "' proof:ink-alternate='#ff0000' stop-color='#ff0000'/>";
+        }
+        return svg + "</linearGradient>";
+    };
+    load("<defs>" + ramp("exact", 256) + ramp("extra", 257) +
+         "<radialGradient id='alias' xlink:href='#extra'/></defs>"
+         "<rect id='r' fill='url(#exact)' stroke='url(#extra)'/><rect id='copy' fill='url(#alias)'/>");
+    PaintInspector inspect(*doc);
+    auto const exact = get(inspect, "r");
+    ASSERT_EQ(exact.spot_inks.size(), 256u);
+    EXPECT_FALSE(exact.spot_inks_truncated || exact.incomplete);
+    for (unsigned i = 0; i < 256; ++i) EXPECT_EQ(exact.spot_inks[i], Ink::FirstSpot + i);
+    for (auto const &more : {get(inspect, "r", true), get(inspect, "copy")}) {
+        EXPECT_TRUE(more.has_spot && more.spot_inks_truncated);
+        EXPECT_FALSE(more.incomplete);
+        EXPECT_EQ(more.spot_inks, exact.spot_inks);
+    }
 }
 
 TEST_F(PreflightPaintTest, StopsBeforeInterpolation)

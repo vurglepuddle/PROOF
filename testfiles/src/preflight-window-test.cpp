@@ -4,11 +4,14 @@
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/expander.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
 #include <gtkmm/spinbutton.h>
+#include <gtkmm/textbuffer.h>
+#include <gtkmm/textview.h>
 #include <gtkmm/window.h>
 
 #include "desktop.h"
@@ -327,6 +330,96 @@ TEST(PreflightWindowTest, TextMarginUsesFinalSizeAndCanBeDisabled)
         EXPECT_DOUBLE_EQ(margin->get_value(), 0.);
         EXPECT_FALSE(list->get_row_at_index(0));
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, SourceInkListKeepsNamesAndClearsWhenStale)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:proof="urn:x-proof:document:1" width="100" height="100" viewBox="0 0 100 100">
+          <defs>
+            <view id="one" viewBox="0 0 100 100"/>
+            <view id="two" viewBox="120 0 100 100"/>
+            <view id="three" viewBox="240 0 100 100"/>
+            <linearGradient id="a" inkscape:swatch="solid" proof:ink="A" proof:ink-alternate="#ff0000">
+              <stop offset="0" stop-color="#ff0000"/>
+            </linearGradient>
+            <linearGradient id="b" inkscape:swatch="solid" proof:ink="B" proof:ink-alternate="#0000ff">
+              <stop offset="0" stop-color="#0000ff"/>
+            </linearGradient>
+          </defs>
+          <g id="art">
+            <rect x="140" y="50" width="20" height="20" fill="url(#b)"/>
+            <rect x="20" y="20" width="20" height="20" fill="url(#a)"/>
+            <rect x="140" y="20" width="20" height="20" fill="url(#a)"/>
+            <rect x="260" y="20" width="20" height="20" fill="url(#a)"/>
+          </g>
+        </svg>)svg"));
+    ASSERT_TRUE(doc && doc->getObjectById("a") && doc->getObjectById("b") && doc->getObjectById("art"));
+    std::string const long_name(420, 'X');
+    doc->getObjectById("a")->getRepr()->setAttribute("proof:ink", "  Ink <b> & \"Q\"\nline\\n  ");
+    doc->getObjectById("b")->getRepr()->setAttribute("proof:ink", long_name.c_str());
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto inks = dynamic_cast<Gtk::Expander *>(widget("PreflightSpotInks"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto scale = dynamic_cast<Gtk::SpinButton *>(widget("PreflightScale"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        ASSERT_TRUE(inks && list && scale && recheck);
+        EXPECT_TRUE(inks->get_visible() && inks->get_use_underline());
+        EXPECT_FALSE(inks->get_expanded());
+        EXPECT_FALSE(list->get_row_at_index(0));
+        auto const width = window->get_width();
+        inks->set_expanded(true);
+        settle();
+        auto view = dynamic_cast<Gtk::TextView *>(widget("PreflightSpotInkList"));
+        ASSERT_TRUE(view);
+        EXPECT_FALSE(view->get_editable() || view->get_accepts_tab());
+        EXPECT_EQ(view->get_wrap_mode(), Gtk::WrapMode::WORD_CHAR);
+        EXPECT_EQ(window->get_width(), width);
+        expect_in_view(*view, 250, 40);
+        auto buffer = view->get_buffer();
+        auto const text = buffer->get_text().raw();
+        EXPECT_EQ(buffer->get_line_count(), 2);
+        auto const split = text.find('\n');
+        ASSERT_NE(split, std::string::npos);
+        EXPECT_EQ(text.find(R"ink("  Ink <b> & \"Q\"\nline\\n  ")ink"), 0u);
+        EXPECT_LT(text.find("1–3"), split);
+        EXPECT_EQ(text.find(long_name), split + 2);
+        EXPECT_NE(text.find('2', split), std::string::npos);
+        buffer->select_range(buffer->begin(), buffer->end());
+        EXPECT_TRUE(buffer->get_has_selection());
+
+        scale->set_value(125);
+        EXPECT_FALSE(inks->get_visible());
+        EXPECT_TRUE(buffer->get_text().empty());
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
+        EXPECT_TRUE(inks->get_visible());
+        EXPECT_EQ(buffer->get_text().raw(), text);
+        EXPECT_FALSE(list->get_row_at_index(0));
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        doc->getObjectById("art")->setAttribute("style", "display:none");
+        doc->ensureUpToDate();
+        settle();
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
+        EXPECT_FALSE(inks->get_visible());
+        EXPECT_TRUE(buffer->get_text().empty());
     }
     settle();
     EXPECT_FALSE(visible_preflight());

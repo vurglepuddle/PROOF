@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "doc-per-case-test.h"
 #include "document.h"
@@ -83,6 +85,8 @@ TEST_F(PreflightReportTest, DocumentInksAreGroupedWithoutCountingUnusedPlates)
     auto const report = inspect(*doc);
     ASSERT_EQ(report.findings.size(), 4u);
     EXPECT_EQ(report.spot_paints, 0u);
+    EXPECT_TRUE(report.spot_inks.empty());
+    EXPECT_FALSE(report.spot_inks_truncated);
     EXPECT_EQ(count(report, Rule::InkConflict), 1u);
     EXPECT_EQ(count(report, Rule::SimilarInkNames), 2u);
     EXPECT_EQ(count(report, Rule::InkDefinition), 1u);
@@ -103,6 +107,153 @@ TEST_F(PreflightReportTest, DocumentInksAreGroupedWithoutCountingUnusedPlates)
     doc->getObjectById("sunset")->getRepr()->setAttribute("proof:ink-alternate", "#ff8800");
     EXPECT_EQ(count(inspect(*doc), Rule::InkConflict), 0u);
     EXPECT_EQ(count(report, Rule::InkConflict), 1u);
+}
+
+TEST_F(PreflightReportTest, SpotInventoryFollowsPlacedPaintAndPageBleed)
+{
+    load(R"svg(<defs>
+        <view id="front" viewBox="0 0 192 96"/>
+        <view id="back" viewBox="224 0 80 96" inkscape:bleed="4"/>
+        <clipPath id="clip"><rect width="72" height="80"/></clipPath>
+        <linearGradient id="foil" inkscape:swatch="solid" proof:ink="Foil" proof:ink-alternate="#0000ff">
+            <stop stop-color="blue"/></linearGradient>
+        <linearGradient id="half" inkscape:swatch="solid" proof:ink="Foil" proof:ink-alternate="#0000ff"
+                        proof:ink-tint=".5"><stop stop-color="#8080ff"/></linearGradient>
+        <linearGradient id="lower" inkscape:swatch="solid" proof:ink="foil" proof:ink-alternate="#0000ff">
+            <stop stop-color="blue"/></linearGradient>
+        <linearGradient id="band" inkscape:swatch="solid" proof:ink="Band" proof:ink-alternate="#ff0000">
+            <stop stop-color="red"/></linearGradient>
+        <linearGradient id="unused" inkscape:swatch="solid" proof:ink="Unused" proof:ink-alternate="#ff0000">
+            <stop stop-color="red"/></linearGradient>
+        <linearGradient id="all" inkscape:swatch="solid" proof:ink="All" proof:ink-alternate="device-cmyk(1 1 1 1)">
+            <stop stop-color="black"/></linearGradient>
+        <linearGradient id="k" inkscape:swatch="solid" proof:ink="Black" proof:ink-alternate="device-cmyk(0 0 0 1)">
+            <stop stop-color="black"/></linearGradient>
+        <linearGradient id="pair">
+            <stop proof:ink="Zed" proof:ink-alternate="#ff0000" stop-color="red"/>
+            <stop offset="1" proof:ink="Foil" proof:ink-alternate="#0000ff" stop-color="blue"/>
+        </linearGradient>
+        <rect id="original" width="8" height="9" fill="url(#half)"/>
+      </defs>
+      <use x="234" y="8" xlink:href="#original"/>
+      <rect x="187" y="24" width="44" height="10" fill="url(#pair)" stroke="url(#foil)"/>
+      <rect x="34" y="12" width="10" height="10" fill="url(#half)"/>
+      <g clip-path="url(#clip)">
+        <rect x="10" y="40" width="248" height="12" fill="url(#lower)"/>
+        <rect x="250" y="10" width="16" height="12" fill="url(#unused)"/>
+      </g>
+      <rect x="20" y="60" width="12" height="12" fill="url(#all)" stroke="url(#k)"/>
+      <rect x="221" y="40" width="1" height="4" fill="url(#band)"/>
+      <rect x="380" y="44" width="20" height="10" fill="url(#unused)"/>
+      <rect x="16" y="12" width="10" height="10" visibility="hidden" fill="url(#unused)"/>
+      <rect x="16" y="12" width="10" height="10" fill-opacity="0" fill="url(#unused)"/>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_EQ(report.spot_paints, 6u); // One ramp, even with two inks and two pages.
+    ASSERT_EQ(report.spot_inks.size(), 4u);
+    EXPECT_FALSE(report.spot_inks_truncated);
+    auto const &inks = report.spot_inks;
+    EXPECT_EQ(inks[0].name, "Band");
+    EXPECT_EQ(inks[0].pages, std::vector<unsigned>{2});
+    EXPECT_EQ(inks[1].name, "Foil");
+    EXPECT_EQ(inks[1].pages, (std::vector<unsigned>{1, 2}));
+    EXPECT_EQ(inks[2].name, "Zed");
+    EXPECT_EQ(inks[2].pages, (std::vector<unsigned>{1, 2}));
+    EXPECT_EQ(inks[3].name, "foil");
+    EXPECT_EQ(inks[3].pages, std::vector<unsigned>{1});
+    for (auto const &ink : inks) EXPECT_FALSE(ink.unplaced);
+    Policy trimmed;
+    trimmed.include_page_bleed = false;
+    auto const second = inspect(*doc, trimmed);
+    EXPECT_EQ(second.spot_paints, 5u);
+    ASSERT_EQ(second.spot_inks.size(), 3u);
+    EXPECT_EQ(second.spot_inks.front().name, "Foil");
+}
+
+TEST_F(PreflightReportTest, SpotInventoryKeepsUnplacedSourcesSeparateFromPages)
+{
+    // A disjoint mask gives the placement no usable bounds. Its source
+    // already receives the effects finding on page zero.
+    load(R"svg(<defs>
+        <mask id="away" maskContentUnits="userSpaceOnUse"><rect x="120" width="24" height="12" fill="white"/></mask>
+        <linearGradient id="plate" inkscape:swatch="solid" proof:ink="Ink" proof:ink-alternate="#ff0000">
+          <stop stop-color="red"/></linearGradient>
+      </defs>
+      <rect id="masked" x="12" y="6" width="16" height="12" mask="url(#away)" fill="url(#plate)"/>
+      <text x="24" y="48" font-family="sans-serif" font-size="12" fill="url(#plate)">One<tspan> more</tspan></text>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_TRUE(std::ranges::any_of(report.findings, [](auto const &f) {
+        return f.rule == Rule::Effects && !f.page && f.object == "masked";
+    }));
+    ASSERT_EQ(report.spot_inks.size(), 1u);
+    EXPECT_TRUE(report.spot_inks.front().unplaced);
+    EXPECT_EQ(report.spot_inks.front().pages, std::vector<unsigned>{1});
+}
+
+// Two placements of one ramp give the same set of (ink, page) pairs.
+// Keep the ordinary RGB warning last to catch premature termination.
+std::string inventory_ramp(unsigned inks, unsigned pages, bool extra = false)
+{
+    std::string src = "<defs>";
+    for (unsigned i = 0; i < pages; ++i) {
+        src += "<view id='page-" + std::to_string(i) + "' viewBox='" + std::to_string(16 * i) + " 0 12 96'/>";
+    }
+    src += "<linearGradient id='ramp'>";
+    for (unsigned i = 0; i < inks; ++i) {
+        auto const n = std::to_string(1000 + i);
+        src += "<stop offset='." + n + "' proof:ink='Ink-" + n + "' proof:ink-alternate='#ff0000' stop-color='red'/>";
+    }
+    src += R"svg(</linearGradient>
+        <linearGradient id="more" inkscape:swatch="solid" proof:ink="More" proof:ink-alternate="#ff0000">
+          <stop stop-color="red"/></linearGradient></defs>
+        <rect width="400" height="12" y="10" fill="url(#ramp)"/>
+        <rect width="400" height="12" y="30" fill="url(#ramp)"/>)svg";
+    if (extra) src += R"svg(<rect width="8" height="12" y="48" fill="url(#more)"/>)svg";
+    return src + R"svg(<rect id="last" width="8" height="12" y="66" fill="red"/>)svg";
+}
+
+TEST_F(PreflightReportTest, SpotInventoryCountsOnlyDistinctPairsAgainstTheLimit)
+{
+    for (unsigned inks : {200u, 201u}) {
+        SCOPED_TRACE(inks);
+        load(inventory_ramp(inks, 25));
+        auto const report = inspect(*doc);
+        ASSERT_EQ(report.pages.size(), 25u);
+        ASSERT_EQ(report.spot_inks.size(), inks);
+        EXPECT_EQ(report.spot_paints, 2u);
+        EXPECT_EQ(report.spot_inks_truncated, inks > 200);
+        EXPECT_FALSE(report.truncated);
+        EXPECT_EQ(count(report, Rule::RgbFill, "last"), 1u);
+        std::size_t pairs = 0;
+        for (auto const &ink : report.spot_inks) {
+            pairs += ink.pages.size();
+            EXPECT_TRUE(std::ranges::is_sorted(ink.pages));
+            EXPECT_TRUE(std::adjacent_find(ink.pages.begin(), ink.pages.end()) == ink.pages.end());
+        }
+        EXPECT_EQ(pairs, 5000u);
+    }
+}
+
+TEST_F(PreflightReportTest, SpotInventoryLimitsNamesWithoutStoppingOtherChecks)
+{
+    load(inventory_ramp(256, 1, true));
+    auto const report = inspect(*doc);
+    EXPECT_EQ(report.spot_paints, 3u);
+    EXPECT_EQ(report.spot_inks.size(), 256u);
+    EXPECT_TRUE(report.spot_inks_truncated);
+    EXPECT_FALSE(report.truncated);
+    EXPECT_EQ(count(report, Rule::RgbFill, "last"), 1u);
+
+    // Never split a name. A later short one can still fit.
+    load("<defs><linearGradient id='wide' inkscape:swatch='solid' proof:ink='" + std::string(65537, 'X') +
+         R"svg(' proof:ink-alternate='#ff0000'><stop stop-color='red'/></linearGradient>
+         <linearGradient id="short" inkscape:swatch="solid" proof:ink="A" proof:ink-alternate="#ff0000">
+           <stop stop-color="red"/></linearGradient></defs>
+         <rect width="12" height="16" fill="url(#wide)" stroke="url(#short)"/>)svg");
+    auto const names = inspect(*doc);
+    ASSERT_EQ(names.spot_inks.size(), 1u);
+    EXPECT_EQ(names.spot_inks.front().name, "A");
+    EXPECT_TRUE(names.spot_inks_truncated);
+    EXPECT_FALSE(names.truncated);
 }
 
 TEST_F(PreflightReportTest, InvalidAndRecolouredStopsDoNotMakeAnExtraPlate)

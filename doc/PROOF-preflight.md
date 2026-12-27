@@ -52,6 +52,21 @@ joins, narrow filled shapes and registration have separate concerns.
 
 ## Reading the report
 
+Expand **Source spot inks** to see which pages use each named ink.
+For example, if a two-ink design lists a third name, check the pages
+beside it. The names and page numbers are selectable. Quotation marks
+make spaces at the start and end of an ink name visible. Similar
+names stay separate. The list hides when there are no named inks to
+show and clears when the check becomes stale.
+
+The list covers resolved source paints, including Classic gradient
+stops and verified spot pictures. It excludes unused definitions,
+process channels and Registration. An object in the bleed can count
+when that bleed is included. A placement without a reliable page
+is marked separately. Overlaps, transparency, the contents of
+patterns and the export settings can change which plates actually
+receive ink. Inspect a finished PDF before approving its separations.
+
 - **Problems** include missing pictures, stale or unreadable retained
   samples, broken clones, confirmed missing fonts, missing glyphs,
   overset text and invalid page sizes.
@@ -161,6 +176,12 @@ pictures mark all plates and add no named spot. Pictures used only as
 mask artwork can still contribute to a definition warning without adding
 to the paint count. This inventory cannot establish the plate count in
 an exported file or a placed page.
+
+The `spot_inks` array lists the exact `name`, distinct one-based
+`pages` and an `unplaced` flag for each named source ink. The list
+is limited to 256 names, 64 KiB of names and 5,000 ink and page
+pairs. `spot_inks_truncated` indicates a partial list. The other
+checks can continue even when this list reaches its limit.
 Measurements use `low`, `high`
 and `limit` in the units of the corresponding setting. A missing object
 ID means the result has no directly selectable target. Reports may

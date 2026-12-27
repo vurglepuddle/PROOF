@@ -383,6 +383,9 @@ case "$scope" in
             PreflightBleedTest.LaterSiblingBudgetSpansGroups \
             PreflightBleedTest.ComplexGeometryAndCompositingRemainQuestions
         run_suite test_preflight-paint \
+            PreflightPaintTest.SpotInventoryUsesResolvedSolidAndContextAtZeroTint \
+            PreflightPaintTest.SpotInventoryKeepsPartialEvidenceAndSeparatesCollapsedRamps \
+            PreflightPaintTest.SpotInventoryLimitsDistinctNamesAndRetainsSortedPrefix \
             PreflightPaintTest.FlatPaintAndInheritedText \
             PreflightPaintTest.SpotAlternateAndFallbackAreNotProcessPaint \
             PreflightPaintTest.StopsBeforeInterpolation \
@@ -390,6 +393,7 @@ case "$scope" in
             PreflightPaintTest.ZeroLengthGradientsUseOnlyTheLastStop \
             PreflightPaintTest.AssignedPressKeepsSourceModel
         run_suite test_preflight-picture \
+            PreflightPicture.SpotInventoryOnlyNamesVerifiedActivePictures \
             PreflightPicture.FittedRectanglesAndViewBox \
             PreflightPicture.EmptyMarginsDoNotPrintOnAnotherPage \
             PreflightPicture.RotatedClonesAndClipsUseFittedPictureBounds \
@@ -400,6 +404,10 @@ case "$scope" in
             PreflightPicture.LinkedFileAndCachedPreview \
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
+            PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
+            PreflightReportTest.SpotInventoryKeepsUnplacedSourcesSeparateFromPages \
+            PreflightReportTest.SpotInventoryCountsOnlyDistinctPairsAgainstTheLimit \
+            PreflightReportTest.SpotInventoryLimitsNamesWithoutStoppingOtherChecks \
             PreflightReportTest.RechecksLeaveDrawingAndPagesAlone \
             PreflightReportTest.DocumentInksAreGroupedWithoutCountingUnusedPlates \
             PreflightReportTest.InvalidAndRecolouredStopsDoNotMakeAnExtraPlate \

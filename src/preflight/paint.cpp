@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "paint.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "colors/color.h"
@@ -15,7 +16,28 @@ namespace {
 
 PaintInspection known(PaintModel model, bool white = false)
 {
-    return {model, model == PaintModel::RGB, model == PaintModel::Spot, false, white};
+    return {model, model == PaintModel::RGB, model == PaintModel::Spot, false, white, {}, false};
+}
+
+// InkTable assigns spot IDs in exact name order. Keep only the first
+// 256 in that order even if the stop sequence is reversed. Accumulate
+// straight into the ramp so a repeated ink needs no per-stop allocation.
+void add_spots(PaintInspection &result, Ink::InkColour const &paint)
+{
+    auto &ids = result.spot_inks;
+    for (auto const &spot : paint.spots) {
+        if (spot.ink < Ink::FirstSpot) continue;
+        auto const pos = std::lower_bound(ids.begin(), ids.end(), spot.ink);
+        if (pos != ids.end() && *pos == spot.ink) continue;
+        if (ids.size() < 256) {
+            ids.insert(pos, spot.ink);
+        } else {
+            result.spot_inks_truncated = true;
+            if (pos == ids.end()) continue;
+            std::move_backward(pos, ids.end() - 1, ids.end());
+            *pos = spot.ink;
+        }
+    }
 }
 
 PaintInspection flat(Ink::InkColour const &paint)
@@ -37,7 +59,7 @@ PaintInspection flat(Ink::InkColour const &paint)
         case SourceSpace::Separation:
         case SourceSpace::DeviceN:
             if (paint.spots.empty()) return known(PaintModel::CMYK);
-            if (paint.named_process) return {PaintModel::Mixed, false, true, false, false};
+            if (paint.named_process) return {PaintModel::Mixed, false, true, false, false, {}, false};
             return known(PaintModel::Spot);
         case SourceSpace::All:
             // Registration names all plates, not a particular spot ink.
@@ -50,14 +72,12 @@ PaintInspection flat(Ink::InkColour const &paint)
 
 } // namespace
 
-PaintInspection PaintInspector::gradient(SPGradient const &g)
+PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &source)
 {
     auto const *linear = cast<SPLinearGradient>(&g);
     auto const *radial = cast<SPRadialGradient>(&g);
-    if (!linear && !radial) return {};
-    auto const *source = g.getVector();
-    if (!source || !source->hasStops()) return {};
-    for (auto const *owner : {&g, source}) {
+    if ((!linear && !radial) || !source.hasStops()) return {};
+    for (auto const *owner : {&g, &source}) {
         if (owner->getAttribute("proof:ink") || owner->getAttribute("proof:ink-tint") ||
             owner->getAttribute("proof:ink-alternate")) return {};
     }
@@ -65,11 +85,17 @@ PaintInspection PaintInspector::gradient(SPGradient const &g)
     // With no length, both canvas and PDF paint only the final stop, even
     // for repeat or reflect. Geometry belongs to the referring gradient,
     // while the original stop (including its ink and alpha) can live elsewhere.
-    auto const &children = source->children;
+    bool const collapsed = (linear && std::isfinite(linear->x1.computed) && std::isfinite(linear->y1.computed) &&
+                            linear->x1.computed == linear->x2.computed && linear->y1.computed == linear->y2.computed) ||
+                           (radial && radial->r.computed == 0);
+    // Many distinct geometries can share one long stop list. Each list
+    // has at most two inventories, the full ramp and its final stop.
+    auto &cache = collapsed ? _collapsed : _gradients;
+    auto [entry, inserted] = cache.try_emplace(&source);
+    if (!inserted) return entry->second;
+    auto const &children = source.children;
     auto first = children.begin();
-    if ((linear && std::isfinite(linear->x1.computed) && std::isfinite(linear->y1.computed) &&
-         linear->x1.computed == linear->x2.computed && linear->y1.computed == linear->y2.computed) ||
-        (radial && radial->r.computed == 0)) {
+    if (collapsed) {
         first = children.end();
         while (first != children.begin()) {
             --first;
@@ -79,7 +105,8 @@ PaintInspection PaintInspector::gradient(SPGradient const &g)
 
     // Resolve original stops separately. The full gradient resolver requires
     // a qualified common blending space, which an inventory need not assume.
-    auto result = known(PaintModel::None);
+    auto &result = entry->second;
+    result = known(PaintModel::None);
     bool transparent = true;
     for (auto it = first; it != children.end(); ++it) {
         auto const *stop = cast<SPStop>(&*it);
@@ -97,29 +124,38 @@ PaintInspection PaintInspector::gradient(SPGradient const &g)
         else if (result.model != sample.model) result.model = PaintModel::Mixed;
         result.has_rgb |= sample.has_rgb;
         result.has_spot |= sample.has_spot;
+        if (sample.has_spot) add_spots(result, *colour);
     }
     // A transparent endpoint can still contribute colour during interpolation.
     // Only a completely transparent, fully resolved ramp paints nothing.
     if (result.incomplete) result.model = PaintModel::Unknown;
-    else if (transparent) return known(PaintModel::None);
+    else if (transparent) result = known(PaintModel::None);
     return result;
 }
 
 PaintInspection PaintInspector::inspect(SPObject const &carrier, SPStyle const &style, bool stroke, SPStyle const *context)
 {
+    if (!(stroke ? style.stroke_opacity.value : style.fill_opacity.value)) return known(PaintModel::None);
     SPIPaint const &paint = stroke ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
     if (paint.isContext()) {
         if (!context || !context->object) return {};
-        return inspect(*context->object, *context, paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE);
+        // The context supplies colour, independently of its own operation's opacity.
+        return source_paint(*context->object, *context, paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_STROKE);
     }
+    return source_paint(carrier, style, stroke);
+}
+
+PaintInspection PaintInspector::source_paint(SPObject const &carrier, SPStyle const &style, bool stroke)
+{
+    SPIPaint const &paint = stroke ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
+    if (paint.isContext()) return {};
     if (paint.isPaintserver()) {
         auto const *g = cast<SPGradient>(paint.href->getObject());
         if (!g) return {}; // Patterns need their own content traversal.
         auto const *source = g->getVector();
         if (!g->isSolid() && !(source && source->isSolid())) {
-            auto [it, inserted] = _gradients.try_emplace(g);
-            if (inserted) it->second = gradient(*g);
-            return it->second;
+            if (!source) return {};
+            return gradient(*g, *source);
         }
     }
     auto resolved = stroke ? _resolver.stroke(style, carrier) : _resolver.fill(style, carrier);
@@ -130,7 +166,9 @@ PaintInspection PaintInspector::inspect(SPObject const &carrier, SPStyle const &
         if (paint.isColor() && paint.getColor().getOpacity() == 0) return known(PaintModel::None);
         auto const opacity = stroke ? style.stroke_opacity.value : style.fill_opacity.value;
         if (opacity && resolved.alpha == 0) return known(PaintModel::None);
-        return flat(*colour);
+        auto result = flat(*colour);
+        if (result.has_spot) add_spots(result, *colour);
+        return result;
     }
 
     // A failed URL can still have a visible fallback. Keep positive evidence

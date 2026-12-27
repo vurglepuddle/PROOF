@@ -3,6 +3,7 @@
 #define INKSCAPE_PREFLIGHT_PICTURE_H
 
 #include <optional>
+#include <string>
 #include <vector>
 
 class SPImage;
@@ -40,6 +41,8 @@ struct PictureInspection {
     PictureModel model = PictureModel::Unknown;
     bool linked = false;
     std::vector<PictureIssue> issues;
+    /// A verified named picture ink, never a registration or mask colour.
+    std::string spot_name;
 };
 
 /// Inspect one placement of an up-to-date image. The supplied map already

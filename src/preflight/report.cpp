@@ -215,6 +215,19 @@ std::string json(Report const &report)
             << R"(,"bleed":)" << page.bleed << R"(,"bleed_included":)" << page.bleed_included << '}';
         first = false;
     }
+    out << R"(],"spot_inks_truncated":)" << (report.spot_inks_truncated || report.truncated)
+        << R"(,"spot_inks":[)";
+    first = true;
+    for (auto const &ink : report.spot_inks) {
+        if (!first) out << ',';
+        out << R"({"name":)" << quote(ink.name) << R"(,"unplaced":)" << ink.unplaced << R"(,"pages":[)";
+        for (std::size_t i = 0; i < ink.pages.size(); ++i) {
+            if (i) out << ',';
+            out << ink.pages[i];
+        }
+        out << "]}";
+        first = false;
+    }
     out << R"(],"findings":[)";
     auto names = [&](char const *key, std::vector<std::string> const &values) {
         if (values.empty()) return;

@@ -102,6 +102,8 @@ def paint(run):
     assert [item['object'] for item in findings(report, 'rgb-fill')] == ['été-цвет'], report
     assert [item['object'] for item in findings(report, 'rgb-stroke')] == ['edge'], report
     assert report['counts']['spot_paints'] == 1 and not findings(report, 'paint-unknown'), report
+    assert report['spot_inks'] == [{'name': 'Bleu été', 'pages': [1], 'unplaced': False}], report
+    assert not report['spot_inks_truncated'], report
 
 
 def shifted(run):
@@ -229,6 +231,32 @@ def inks(run):
     assert invalid_ink['severity'] == 'not-checked' and invalid_ink['definitions'] == ['incomplete']
     assert all(f['page'] == 0 and not f['object'] for f in (conflict, similar, invalid_ink))
     assert not other['findings'] and report['counts']['spot_paints'] == 0
+    assert not report['spot_inks'] and not report['spot_inks_truncated'], report
+
+    # Ink names can differ by case. A clipped or repeated use may reach
+    # either or both artboards. An unplaced swatch contributes no name.
+    colours = document('''
+        <defs>
+          <view id="cover" viewBox="0 0 80 100"/>
+          <view id="inside" viewBox="100 0 80 100"/>
+          <linearGradient id="blue" inkscape:swatch="solid" proof:ink="Bleu &quot;A&quot; &amp; été"
+                          proof:ink-alternate="#1158af"><stop offset="0" stop-color="#1158af"/></linearGradient>
+          <linearGradient id="other" inkscape:swatch="solid" proof:ink="bleu &quot;A&quot; &amp; été"
+                          proof:ink-alternate="#1158af"><stop offset="0" stop-color="#1158af"/></linearGradient>
+          <linearGradient id="idle" inkscape:swatch="solid" proof:ink="Unused"
+                          proof:ink-alternate="#1158af"><stop offset="0" stop-color="#1158af"/></linearGradient>
+        </defs>
+        <rect x="50" y="10" width="80" height="10" fill="url(#blue)"/>
+        <rect x="10" y="30" width="10" height="10" fill="url(#blue)"/>
+        <rect x="110" y="30" width="10" height="10" fill="url(#other)"/>
+        <rect x="10" y="10" width="5" height="5" fill="url(#idle)" opacity="0"/>
+    ''')
+    used, = run('ink-pages', [colours])
+    assert used['spot_inks'] == [
+        {'name': 'Bleu "A" & été', 'pages': [1, 2], 'unplaced': False},
+        {'name': 'bleu "A" & été', 'pages': [2], 'unplaced': False}
+    ], used
+    assert not used['spot_inks_truncated'] and used['counts']['spot_paints'] == 3, used
 
 
 def invalid(run):

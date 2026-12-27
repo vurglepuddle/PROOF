@@ -3,11 +3,13 @@
 #include "report.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -43,6 +45,10 @@ constexpr unsigned max_depth = 128;
 constexpr std::size_t max_items = 200000;
 constexpr std::size_t max_page_tests = 4000000;
 constexpr std::size_t max_findings = 5000;
+constexpr std::size_t max_spots = 256;
+constexpr std::size_t max_spot_pages = 5000;
+constexpr std::size_t max_spot_name_bytes = 64 * 1024;
+using SpotSet = std::bitset<max_spots>;
 
 struct Sheet {
     Geom::Rect trim;
@@ -99,6 +105,10 @@ struct Capture {
     std::vector<Sheet> sheets;
     std::size_t items = 0;
     std::size_t page_tests = 0;
+    std::unordered_map<Ink::InkId, std::size_t> spot_columns;
+    std::vector<SpotSet> page_spots;
+    std::size_t spot_name_bytes = 0, spot_pages = 0;
+    bool spot_pages_full = false;
 
     explicit Capture(SPDocument &doc, Policy const &policy)
         : paints(doc)
@@ -133,6 +143,69 @@ struct Capture {
             result.truncated = true;
             result.findings.push_back({Rule::Limits, Severity::NotChecked});
         }
+    }
+
+    // Compact only the inks actually used. Ink IDs are local to this
+    // capture and may be large in a document with many unused swatches.
+    void add_spot(SpotSet &placement, Ink::InkId id)
+    {
+        if (spot_pages_full || id < Ink::FirstSpot) return;
+        if (auto const it = spot_columns.find(id); it != spot_columns.end()) {
+            placement.set(it->second);
+            return;
+        }
+        auto const inks = paints.inks().inks();
+        if (id >= inks.size() || inks[id].process) return;
+        auto const bytes = inks[id].name.size();
+        if (spot_columns.size() == max_spots || bytes > max_spot_name_bytes - spot_name_bytes) {
+            result.spot_inks_truncated = true;
+            return;
+        }
+        auto const column = spot_columns.size();
+        spot_columns.emplace(id, column);
+        spot_name_bytes += bytes;
+        placement.set(column);
+    }
+
+    // Use one small set per page, including page zero for unplaced art.
+    // Repeated placements and ramps cost a fixed number of word operations
+    // per page. Only a new (ink, page) pair consumes the inventory budget.
+    void publish_spots(unsigned page, SpotSet const &placement)
+    {
+        if (spot_pages_full || placement.none()) return;
+        if (page_spots.empty()) page_spots.resize(sheets.size() + 1);
+        auto &seen = page_spots[page];
+        auto const fresh = placement & ~seen;
+        if (fresh.none()) return;
+        auto const count = fresh.count();
+        if (count <= max_spot_pages - spot_pages) {
+            seen |= fresh;
+            spot_pages += count;
+            return;
+        }
+        // Keep the portion that fits. Ordinary findings still run to
+        // their own limits even after the ink list is incomplete.
+        for (std::size_t i = 0; i < spot_columns.size() && spot_pages < max_spot_pages; ++i) {
+            if (fresh.test(i)) {
+                seen.set(i);
+                ++spot_pages;
+            }
+        }
+        spot_pages_full = result.spot_inks_truncated = true;
+    }
+
+    void finish_spots()
+    {
+        if (page_spots.empty()) return;
+        auto const inks = paints.inks().inks();
+        for (auto const &[id, column] : spot_columns) {
+            SpotUse use{inks[id].name, {}, page_spots[0].test(column)};
+            for (unsigned page = 1; page < page_spots.size(); ++page) {
+                if (page_spots[page].test(column)) use.pages.push_back(page);
+            }
+            if (use.unplaced || !use.pages.empty()) result.spot_inks.push_back(std::move(use));
+        }
+        std::ranges::sort(result.spot_inks, {}, &SpotUse::name);
     }
 
     void ink_definitions()
@@ -198,6 +271,7 @@ struct Capture {
         bool painted = false;
         std::optional<PaintInspection> shape_fill;
         bool check_text_margin = false;
+        SpotSet spots{};
 
         void add(Rule rule, Severity severity = Severity::NotChecked,
                  std::optional<Measurement> value = {}, TextRun const *run = nullptr)
@@ -237,7 +311,10 @@ struct Capture {
             }
             if (info.model == PictureModel::RGB) add(Rule::RgbImage, Severity::Warning);
             if (info.model == PictureModel::Unknown && info.issues.empty()) add(Rule::PictureColour);
-            if (info.model == PictureModel::Spot) ++report.spot_paints;
+            if (info.model == PictureModel::Spot) {
+                ++report.spot_paints;
+                if (auto id = capture.paints.inks().find(info.spot_name)) capture.add_spot(spots, *id);
+            }
             if (auto const &r = info.resolution; r && r->ppi_min < report.policy.minimum_ppi) {
                 add(Rule::LowResolution, Severity::Warning, Measurement{r->ppi_min, r->ppi_max, report.policy.minimum_ppi});
             }
@@ -335,19 +412,26 @@ struct Capture {
                 // inheritance can leave the declaration only on an ancestor.
                 // Resolve it before skipping the absent paint. It warrants a
                 // finding, but there is no ink or line width to count.
-                auto const colour = capture.paints.inspect(carrier, style, line, where.context);
+                auto colour = capture.paints.inspect(carrier, style, line, where.context);
                 if (colour.incomplete) add(Rule::PaintUnknown, Severity::NotChecked, {}, run);
                 if (source->isNone() || (colour.model == PaintModel::None && !colour.incomplete)) continue;
-                if (!line && !run) shape_fill = colour;
                 any = painted = true;
                 ++capture.result.paints;
-                if (colour.has_spot) ++capture.result.spot_paints;
+                if (colour.has_spot) {
+                    ++capture.result.spot_paints;
+                    if (style.opacity.value && style.display.computed != SP_CSS_DISPLAY_NONE &&
+                        style.visibility.computed == SP_CSS_VISIBILITY_VISIBLE) {
+                        capture.result.spot_inks_truncated |= colour.spot_inks_truncated;
+                        for (auto id : colour.spot_inks) capture.add_spot(spots, id);
+                    }
+                }
                 if (colour.has_rgb) add(line ? Rule::RgbStroke : Rule::RgbFill, Severity::Warning, {}, run);
                 if (colour.white) {
                     auto flags = Ink::PaintResolver::instance_overprint(carrier);
                     if (line ? flags.stroke : flags.fill) add(Rule::WhiteOverprint, Severity::Warning, {}, run);
                 }
                 if (line) stroke(matrix);
+                else if (!run) shape_fill = std::move(colour);
             }
             return any;
         }
@@ -377,6 +461,7 @@ struct Capture {
         void publish(unsigned page, Geom::OptRect const &bounds)
         {
             auto &report = capture.result;
+            capture.publish_spots(page, spots);
             for (auto const &row : rows) {
                 if (report.findings.size() >= max_findings) return capture.stop();
                 report.findings.push_back(row);
@@ -571,6 +656,7 @@ Report inspect(SPDocument &document, Policy const &policy)
     Capture scan(document, policy);
     if (!scan.result.truncated) scan.ink_definitions();
     if (!scan.result.truncated) scan.walk(*document.getRoot());
+    scan.finish_spots();
     auto &rows = scan.result.findings;
     std::stable_sort(rows.begin(), rows.end(), [](auto const &a, auto const &b) {
         return std::tie(a.severity, a.rule, a.page) < std::tie(b.severity, b.rule, b.page);
