@@ -880,6 +880,17 @@ SPItem *SPUse::unlink() {
         return nullptr;
     }
 
+    // display does not inherit. Unlinking removes every use in this
+    // instance chain, so remember any display:none on the way in. Stop
+    // at the placement's parent, which still controls the copy afterwards.
+    bool display_none = false;
+    for (SPObject const *node = orig; node && node != this->parent; node = node->parent) {
+        if (node->style && node->style->display.computed == SP_CSS_DISPLAY_NONE) {
+            display_none = true;
+            break;
+        }
+    }
+
     // Calculate the accumulated transform, starting from the original.
     Geom::Affine t = this->get_root_transform();
 
@@ -928,6 +939,14 @@ SPItem *SPUse::unlink() {
     unlinked->style->cascade( unlinked->parent->style );
     unlinked->updateRepr();
     unlinked->removeAttribute("display");
+    if (display_none) {
+        // The copied source can have an inline display:inline declaration,
+        // which would override a presentation attribute on the new object.
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, "display", "none");
+        unlinked->changeCSS(css, "style");
+        sp_repr_css_attr_unref(css);
+    }
     bool const even = is<SPItem>(unlinked) && take_pens(*orig, *cast<SPItem>(unlinked));
     
     // Hold onto our SPObject and repr for now.

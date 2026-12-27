@@ -461,7 +461,7 @@ struct Capture {
                 }
                 // A coloured underline can be the only visible part of a
                 // run. Its opacity issue still matters without glyph paint.
-                bool const painted = paint(*run.carrier, *run.style, matrix, &run);
+                bool const painted = !run.decoration_only && paint(*run.carrier, *run.style, matrix, &run);
                 for (auto issue : run.issues) {
                     if (painted || issue == TextIssue::SpanOpacity) text_issue(issue, &run);
                 }

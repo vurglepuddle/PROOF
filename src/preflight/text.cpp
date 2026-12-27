@@ -207,6 +207,11 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
 
     auto const &spans = layout->spans();
     auto const &input = layout->input_stream();
+    auto source_of = [&](Layout::Span const &span) {
+        return span.in_input_stream_item < input.size()
+             ? dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item])
+             : nullptr;
+    };
     bool const grouped_opacity = Text::simple_span_opacity(*layout);
     std::vector<std::optional<std::size_t>> index(spans.size());
     // One input can be split into many spans by positioning or font fallback.
@@ -218,9 +223,7 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
         if (std::ranges::all_of(chars, [](gunichar c) { return g_unichar_isspace(c) || g_unichar_iscntrl(c); })) continue;
         auto const i = static_cast<unsigned>(&span - spans.data());
         if (!index[i]) {
-            auto const source = span.in_input_stream_item < input.size()
-                              ? dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item])
-                              : nullptr;
+            auto const source = source_of(span);
             if (!source || !source->style || !source->source) {
                 add(result.issues, TextIssue::LayoutUnavailable);
                 continue;
@@ -259,6 +262,27 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
         } else {
             run.em->min_pt = std::min(run.em->min_pt, size->min_pt);
             run.em->max_pt = std::max(run.em->max_pt, size->max_pt);
+        }
+    }
+    // The glyph pass skips spaces, but a blank field can print a line
+    // across them. Check each skipped span once, never a leading space
+    // in a span already covered by a real letter.
+    if (!grouped_opacity) {
+        for (unsigned i = 0; i < spans.size(); ++i) {
+            auto const &span = spans[i];
+            if (index[i] || !span.font || span.line(layout).hidden) continue;
+            auto const source = source_of(span);
+            if (!source || !source->style || !source->source) continue;
+            auto const &lines = source->style->text_decoration_line;
+            if (!(lines.underline || lines.overline || lines.line_through || lines.blink)) continue;
+            auto &paint = paints[span.in_input_stream_item];
+            if (!paint) paint = Text::span_paint(*source);
+            if (*paint != Text::SpanPaint::PartialOpacity || !Text::span_has_ink(*layout, i)) continue;
+            auto carrier = is<SPString>(source->source) ? source->source->parent : source->source;
+            if (carrier) {
+                result.runs.push_back({carrier, source->style, i, span.in_input_stream_item, {}, {}, {},
+                                       {TextIssue::SpanOpacity}, true});
+            }
         }
     }
     return result;

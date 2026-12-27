@@ -196,6 +196,11 @@ if [[ $scope == plates ]]; then
         --pdftoppm "$prefix/bin/pdftoppm.exe" --missing-glyph-only \
         --output "$(cygpath -am "$run/missing-glyph")" | tr -d '\r' | tee "$run/missing-glyph.log"
     grep -Fq '7/7 checks passed.' "$run/missing-glyph.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-outline-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --clone-display-only \
+        --output "$(cygpath -am "$run/clone-display")" | tr -d '\r' | tee "$run/clone-display.log"
+    grep -Fq '20/20 checks passed.' "$run/clone-display.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi
@@ -339,6 +344,9 @@ case "$scope" in
             SvgExtensionTest.hiddenSvg2TextIsSaved
         run_suite test_pdf-outline \
             PdfOutlineTest.TransparentLettersStillClipWhenOutlined \
+            PdfOutlineTest.SpanOpacityWarnsOnlyForPaintedBlanks \
+            PdfOutlineTest.SpanOpacityNamesOnlyPaintedOutlineCopies \
+            PdfOutlineTest.UnlinkAndOutlineRespectDisplayOnClones \
             PdfOutlineTest.TypeOpacityAndEffectsAreAppliedOnce
         run_suite test_pdf-rgb-downsample \
             PdfRgbDownsample.StrictThresholdAndRoundedUpDimensions \
@@ -535,6 +543,7 @@ case "$scope" in
             PreflightReportTest.SourceCmykChecksOnlyPaintedTextSpans \
             PreflightReportTest.TextSpanOpacityNamesEachPaintedSourceAndItsClone \
             PreflightReportTest.TextSpanOpacityIncludesAnIndependentlyPaintedUnderline \
+            PreflightReportTest.TextSpanOpacityIncludesAnUnderlinedBlank \
             PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
             PreflightReportTest.SpotGradientCopyNeedsAreaInsideItsClip \
             PreflightReportTest.ClipEdgeKeepsEffectsAndUnresolvedCopies \

@@ -376,6 +376,28 @@ TEST_F(PreflightReportTest, TextSpanOpacityIncludesAnIndependentlyPaintedUnderli
     EXPECT_EQ(row->severity, Severity::NotChecked);
 }
 
+TEST_F(PreflightReportTest, TextSpanOpacityIncludesAnUnderlinedBlank)
+{
+    load(R"svg(<g font-family="sans-serif" font-size="12" fill="device-cmyk(0 0 0 1)" xml:space="preserve">
+      <text id="story" x="10" y="20" style="mix-blend-mode:multiply">A<tspan opacity=".5"><tspan
+        id="line" fill="none" proof:font-missing="UnusedFont"
+        style="text-decoration-line:underline;text-decoration-fill:red">    </tspan><tspan
+        id="empty" fill="red">  </tspan><tspan opacity="0" text-decoration="underline">  </tspan></tspan>B</text>
+      <use id="copy" y="24" xlink:href="#story"/>
+      <text id="simple" x="10" y="72">A<tspan opacity=".5" text-decoration="underline">    </tspan>B</text>
+    </g>)svg");
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::TextSpanOpacity), 2u) << json(report);
+    for (auto id : {"story", "copy"}) {
+        EXPECT_TRUE(std::ranges::any_of(report.findings, [&](auto const &f) {
+            return f.rule == Rule::TextSpanOpacity && f.object == id && f.source == "line" &&
+                   f.page == 1 && f.severity == Severity::NotChecked;
+        })) << json(report);
+    }
+    EXPECT_EQ(count(report, Rule::MissingFont), 0u);
+    EXPECT_FALSE(std::ranges::any_of(report.findings, [](auto const &f) { return f.source == "empty"; }));
+}
+
 TEST_F(PreflightReportTest, SourceCmykLimitIsAWholePercentage)
 {
     Policy policy;

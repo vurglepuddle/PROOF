@@ -9,6 +9,7 @@
 #include "object/sp-rect.h"
 #include "object/sp-shape.h"
 #include "object/sp-text.h"
+#include "object/sp-use.h"
 #include "preferences.h"
 #include "selection.h"
 #include "style.h"
@@ -63,6 +64,102 @@ TEST_F(PdfOutlineTest, TransparentLettersStillClipWhenOutlined)
     ASSERT_TRUE(box);
     EXPECT_GT(box->left(), 80);
     EXPECT_LT(box->right(), 140);
+}
+
+TEST_F(PdfOutlineTest, SpanOpacityWarnsOnlyForPaintedBlanks)
+{
+    auto doc = document(R"svg(<g font-family="sans-serif" font-size="16" xml:space="preserve">
+      <text id="plain" x="10" y="24" style="mix-blend-mode:multiply">A<tspan opacity=".5"><tspan
+        fill="red">    </tspan></tspan>B</text>
+      <text id="line" x="10" y="56" style="mix-blend-mode:multiply">A<tspan opacity=".5"><tspan
+        fill="none" style="text-decoration-line:underline;text-decoration-fill:red">    </tspan></tspan>B</text>
+      <text id="simple" x="10" y="88">A<tspan opacity=".5" text-decoration="underline">    </tspan>B</text>
+    </g>)svg");
+    ASSERT_TRUE(doc);
+    Extension::ExportReport report;
+    outline_for_export(doc.get(), true, false, &report);
+    ASSERT_FALSE(report.has_errors()) << report.details(true);
+    ASSERT_EQ(report.findings.size(), 1u) << report.details(true);
+    EXPECT_EQ(report.findings.front().object, "line");
+    EXPECT_EQ(report.findings.front().severity, Extension::Severity::Warning);
+}
+
+TEST_F(PdfOutlineTest, SpanOpacityNamesOnlyPaintedOutlineCopies)
+{
+    auto doc = document(R"svg(<defs>
+      <g><g><text id="template" x="8" y="24">A<tspan opacity=".5"
+        style="mix-blend-mode:multiply"><tspan>B</tspan></tspan></text></g></g>
+      <g><text id="unused" style="mix-blend-mode:multiply">C<tspan opacity=".5">D</tspan></text></g>
+    </defs>
+    <use id="placed" xlink:href="#template" y="12"/>
+    <g opacity="0"><use id="transparent" xlink:href="#template" y="36"/></g>
+    <g display="none"><text id="hidden" x="8" y="84"
+      style="mix-blend-mode:multiply">E<tspan opacity=".5">F</tspan></text></g>
+    <g visibility="hidden"><text id="override" x="8" y="108" style="mix-blend-mode:multiply"><tspan
+      visibility="visible" opacity=".5">G</tspan></text></g>
+    <g opacity="0"><defs><mask id="mask"><text id="mask-letters" x="8" y="140"
+      fill="white"><tspan opacity=".5">H</tspan></text></mask></defs></g>
+    <rect width="200" height="200" mask="url(#mask)"/>)svg");
+    ASSERT_TRUE(doc);
+    Extension::ExportReport report;
+    outline_for_export(doc.get(), true, false, &report);
+    ASSERT_FALSE(report.has_errors()) << report.details(true);
+    ASSERT_EQ(report.findings.size(), 3u) << report.details(true);
+    for (auto id : {"placed", "override", "mask-letters"}) {
+        EXPECT_TRUE(std::ranges::any_of(report.findings, [&](auto const &finding) {
+            return finding.object == id && finding.severity == Extension::Severity::Warning;
+        })) << report.details(true);
+    }
+}
+
+TEST_F(PdfOutlineTest, UnlinkAndOutlineRespectDisplayOnClones)
+{
+    for (bool pdf : {false, true}) {
+        SCOPED_TRACE(pdf ? "PDF outlines" : "Unlink Clone");
+        auto doc = document(R"svg(<defs>
+          <text id="letters" x="4" y="20">H</text>
+          <text id="explicit" x="4" y="20" style="display:inline;visibility:visible">H</text>
+          <rect id="unused" width="12" height="10" display="none"/>
+        </defs>
+        <use id="attribute" xlink:href="#letters" display="none"/>
+        <use id="css" xlink:href="#explicit" x="20" style="display:none"/>
+        <use id="chain" xlink:href="#middle" y="32"/>
+        <use id="middle" xlink:href="#letters" x="40" display="none"/>
+        <use id="source-off" xlink:href="#unused" x="60" display="inline"/>
+        <use id="override" xlink:href="#letters" x="80" display="none" style="display:inline"/>
+        <use id="visible" xlink:href="#explicit" x="100" visibility="hidden"/>)svg");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        if (pdf) {
+            Extension::ExportReport report;
+            outline_for_export(doc.get(), true, false, &report);
+            EXPECT_TRUE(report.findings.empty()) << report.details(true);
+        } else {
+            for (auto id : {"attribute", "css", "chain", "middle", "source-off", "override", "visible"}) {
+                auto use = cast<SPUse>(doc->getObjectById(id));
+                ASSERT_TRUE(use && use->unlink()) << id;
+            }
+        }
+        auto check = [&](SPDocument &result) {
+            result.ensureUpToDate();
+            for (auto id : {"attribute", "css", "chain", "middle", "source-off"}) {
+                auto item = cast<SPItem>(result.getObjectById(id));
+                ASSERT_TRUE(item && !is<SPUse>(item)) << id;
+                EXPECT_EQ(item->style->display.computed, SP_CSS_DISPLAY_NONE) << id;
+            }
+            for (auto id : {"override", "visible"}) {
+                auto item = cast<SPItem>(result.getObjectById(id));
+                ASSERT_TRUE(item && !is<SPUse>(item)) << id;
+                EXPECT_EQ(is<SPText>(item), !pdf) << id;
+                EXPECT_NE(item->style->display.computed, SP_CSS_DISPLAY_NONE) << id;
+                EXPECT_EQ(item->style->visibility.computed, SP_CSS_VISIBILITY_VISIBLE) << id;
+            }
+        };
+        check(*doc);
+        auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(reopened);
+        check(*reopened);
+    }
 }
 
 TEST_F(PdfOutlineTest, TypeOpacityAndEffectsAreAppliedOnce)

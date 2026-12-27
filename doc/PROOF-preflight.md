@@ -193,7 +193,8 @@ receive ink. Inspect a finished PDF before approving its separations.
   as partial span opacity with a gradient, are **Not checked**
   (`text-span-opacity`). The letters may print too dark. Whole-text
   opacity and separate fill and stroke opacity do not trigger this
-  warning on their own.
+  warning on their own. A line drawn under a blank field can still
+  carry partial opacity. A space without any visible mark is skipped.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

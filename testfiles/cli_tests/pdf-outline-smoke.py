@@ -19,7 +19,9 @@ def main():
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', required=True, type=Path)
     ap.add_argument('--output', required=True, type=Path)
-    ap.add_argument('--missing-glyph-only', action='store_true')
+    only = ap.add_mutually_exclusive_group()
+    only.add_argument('--missing-glyph-only', action='store_true')
+    only.add_argument('--clone-display-only', action='store_true')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -33,6 +35,11 @@ def main():
     def check(name, condition, detail=''):
         checks.append(dict(name=name, passed=bool(condition), detail=detail))
         print(('PASS ' if condition else 'FAIL ') + name + (' ' + detail if detail else ''), flush=True)
+
+    def finish():
+        (out / 'report.json').write_text(json.dumps(checks, indent=2), encoding='utf-8')
+        print(f'{sum(c["passed"] for c in checks)}/{len(checks)} checks passed. {out / "report.json"}', flush=True)
+        raise SystemExit(0 if all(c['passed'] for c in checks) else 1)
 
     def run(label, command, environment):
         result = subprocess.run([str(c) for c in command], env=environment, capture_output=True, timeout=240)
@@ -85,6 +92,57 @@ def main():
         check(label + ': independent render', result.returncode == 0)
         with Image.open(prefix.with_suffix('.png')) as image:
             return image.convert('RGB')
+
+    if args.clone_display_only:
+        # Each cell is 56 px wide. Place the chain before its hidden middle
+        # link so the outline pass must detach the entire chain in one go.
+        source = out / 'clone-display.svg'
+        source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+          width="448" height="64" viewBox="0 0 448 64" font-family="sans-serif" font-size="36" font-weight="bold">
+          <defs>
+            <text id="letter" x="10" y="46">H</text>
+            <text id="explicit" x="10" y="46" style="display:inline;visibility:visible">H</text>
+            <rect id="off" x="10" y="14" width="28" height="32" display="none"/>
+          </defs>
+          <use id="control" xlink:href="#letter"/>
+          <!-- A stroke inside the visible control verifies that outlining really ran. -->
+          <path d="M21 30h2" stroke="black" fill="none"/>
+          <use id="attribute" xlink:href="#letter" x="56" display="none"/>
+          <use id="css" xlink:href="#explicit" x="112" style="display:none"/>
+          <use id="chain" xlink:href="#middle" x="56"/>
+          <use id="middle" xlink:href="#letter" x="168" display="none"/>
+          <use id="source-off" xlink:href="#off" x="280" display="inline"/>
+          <use id="override" xlink:href="#letter" x="336" display="none" style="display:inline"/>
+          <use id="visible" xlink:href="#explicit" x="392" visibility="hidden"/>
+        </svg>''', encoding='utf-8')
+        digest = hashlib.sha256(source.read_bytes()).digest()
+        cells = ('control', 'attribute', 'css', 'middle', 'chain', 'source-off', 'override', 'visible')
+        shown = ('control', 'override', 'visible')
+        boxes = []
+        for label, paths, strokes in (('clone-live', False, False), ('clone-outlined', True, False),
+                                      ('clone-strokes', False, True)):
+            pdf = export(label, source, strokes, text=paths)
+            ops = operators(PdfReader(pdf, strict=True))
+            check(label + ': expected text mode',
+                  (b'BT' not in ops and any(op in (b'f', b'f*') for op in ops)) if paths else b'BT' in ops)
+            check(label + ': expected stroke mode', any(op in (b'S', b's', b'B', b'B*', b'b', b'b*')
+                                                        for op in ops) != strokes)
+            ink = render(label + '-render', pdf).convert('L').point(lambda v: 255 if v < 224 else 0)
+            edges = [round(i * ink.width / len(cells)) for i in range(len(cells) + 1)]
+            row = {name: ink.crop((edges[i], 0, edges[i + 1], ink.height)).getbbox()
+                   for i, name in enumerate(cells)}
+            boxes.append(row)
+            leaked = {name: box for name, box in row.items() if name not in shown and box}
+            check(label + ': hidden cells blank', not leaked, str(leaked))
+            check(label + ': control and visible overrides painted', all(row[name] for name in shown),
+                  str({name: row[name] for name in shown}))
+        # Leave room for font hinting in the live PDF at 144 dpi.
+        check('clone-display: same visible ink positions', all(
+            boxes[0][name] and other[name] and
+            all(abs(a - b) <= 2 for a, b in zip(boxes[0][name], other[name]))
+            for name in shown for other in boxes[1:]))
+        check('clone-display: source unchanged', hashlib.sha256(source.read_bytes()).digest() == digest)
+        finish()
 
     fixtures = {
         'ordinary': '''<path d="M20 25 C60 5 110 55 180 25 L180 65 L20 65Z"
@@ -177,9 +235,7 @@ def main():
             check(name + ': appearance retained', mean <= 0.5 and changed <= 0.005, f'mean={mean:.4f}, changed={changed:.5f}')
         check(name + ': source unchanged', hashlib.sha256(source.read_bytes()).digest() == digest)
 
-    (out / 'report.json').write_text(json.dumps(checks, indent=2), encoding='utf-8')
-    print(f'{sum(c["passed"] for c in checks)}/{len(checks)} checks passed. {out / "report.json"}', flush=True)
-    raise SystemExit(0 if all(c['passed'] for c in checks) else 1)
+    finish()
 
 
 if __name__ == '__main__':

@@ -17,6 +17,9 @@
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item-group.h"
+#include "object/sp-marker.h"
+#include "object/sp-mask.h"
+#include "object/sp-pattern.h"
 #include "object/sp-root.h"
 #include "object/sp-text.h"
 #include "object/sp-use.h"
@@ -108,6 +111,22 @@ bool has_stroked_child(SPObject *object)
     return false;
 }
 
+bool can_paint_outline(SPItem *item)
+{
+    // Clones are detached before outlining. Check the copy where it now
+    // stands, and skip unused templates even when grouped inside defs.
+    for (SPObject *node = item; node; node = node->parent) {
+        // The PDF paints referenced resources at their point of use.
+        // A transparent group outside the resource cannot suppress it.
+        if (is<SPMask>(node) || is<SPPattern>(node) || is<SPMarker>(node)) return node->isReferenced();
+        if (node->style && (!node->style->opacity.value || node->style->display.computed == SP_CSS_DISPLAY_NONE)) {
+            return false;
+        }
+        if (is<SPDefs>(node->parent)) return node->isReferenced();
+    }
+    return true;
+}
+
 // A failed glyph load can leave all neighbouring letters intact. Once the
 // text becomes a path, there is no way to distinguish the gap from a space.
 bool missing_outline_glyph(SPItem *item, Text::Layout const &layout)
@@ -190,6 +209,9 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
         if (is<SPUse>(object) || (!is<SPGroup>(object) && cutting_ink(object))) return;
 
         if (auto item = cast<SPItem>(object); item && (is<SPText>(item) || is<SPFlowtext>(item))) {
+            // display:none suppresses text layout entirely, including on
+            // a detached clone. An empty layout here is not a failure.
+            if (item->style && item->style->display.computed == SP_CSS_DISPLAY_NONE) return;
             // Text is converted as a whole; preserve it if a span carries a cutting ink.
             if (has_cutting_ink(item)) return;
             if (text || (strokes && has_stroked_child(item))) {
@@ -215,10 +237,7 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                                          "outlined text. Choose a font that contains them."),
                                    Severity::Warning, true);
                     }
-                    // Clones have already been detached. Their paint lives on
-                    // the copies. An unused original directly in defs may
-                    // still ask for a context colour that it cannot receive.
-                    if ((!is<SPDefs>(item->parent) || item->isReferenced()) && !Text::simple_span_opacity(*layout)) {
+                    if (can_paint_outline(item) && !Text::simple_span_opacity(*layout)) {
                         check_text_opacity(*layout, id, report);
                     }
                 }

@@ -17,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <pango/pango-font.h>
 #include <2geom/bezier-curve.h>
 #include <2geom/elliptical-arc.h>
 #include "style-attachments.h"
@@ -101,7 +102,20 @@ bool span_has_ink(Layout const &layout, unsigned index)
                (style.stroke_opacity.value && (style.stroke_extensions.hairline || style.stroke_width.computed >= 1e-9) &&
                 visible(style.stroke));
     };
-    if (painted(*src->style)) return true;
+    // A coloured space has an advance but no ink of its own. It can
+    // still carry an independently painted underline. As in PDF text
+    // output, glyphs stay in span order even on bidirectional lines.
+    if (painted(*src->style)) {
+        auto const glyphs = std::ranges::equal_range(layout.glyphs(), &span, {}, [&](Layout::Glyph const &glyph) {
+            return &glyph.span(&layout);
+        });
+        if (std::ranges::any_of(glyphs, [&](auto const &glyph) {
+            if (glyph.hidden || glyph.glyph == PANGO_GLYPH_EMPTY) return false;
+            return std::ranges::any_of(glyph.characters(&layout), [](gunichar c) {
+                return !g_unichar_isspace(c) && !g_unichar_iscntrl(c);
+            });
+        })) return true;
+    }
     auto const lines = layout.decoration(index);
     return (!lines.under.empty() || !lines.over.empty()) && painted(*Layout::decorationStyle(*src->style));
 }

@@ -681,6 +681,14 @@ twice its size printed at half of it, in the wrong place. An `.ai` file had the 
 clone also lost the x and y that place it. Clones made in PROOF are placed by a transform and were right; the fault was
 in symbols and in clones from other programs. `testfiles/cli_tests/clone-place-smoke.py`.
 
+Unlinking a clone preserves `display="none"` on its source, placement
+or an intermediate copy. This also applies when converting text or strokes
+to paths for PDF. On older builds a hidden clone could print after unlinking.
+Check the finished PDF before sending it to print.
+The `--clone-display-only` case in `pdf-outline-smoke.py` renders
+three PDFs with live text, outlined text and outlined strokes. It
+checks both empty and painted areas.
+
 ## Clips and masks print as they show (2026-12-25)
 
 What shows through a clip or a mask is now the same on screen, in a PDF, in EPS and PostScript, and from
@@ -837,7 +845,11 @@ Check the export warnings for stories that combine partial span
 opacity with other effects, overprint, masks, gradients or patterns.
 Where the span opacity cannot be kept, the letters can print too
 dark. Whole-text opacity still applies to the entire object.
-Separate fill and stroke opacity remain available.
+Separate fill and stroke opacity remain available. A warning can also
+apply to a painted underline across blank spaces. A plain space on
+its own draws no ink. When outlining clones, check the placement
+named by the warning. Unused text templates inside definitions
+and fully hidden placements are excluded.
 
 Object to Path keeps gradients and patterns where they were, and leaves underlines undashed when the type has a dash.
 

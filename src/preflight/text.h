@@ -40,6 +40,7 @@ struct TextRun {
     std::string actual_family;
     std::optional<EmRange> em;
     std::vector<TextIssue> issues;
+    bool decoration_only = false; ///< No letters to check for font, size or glyph paint.
 };
 
 struct TextInspection {
