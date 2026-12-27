@@ -142,7 +142,8 @@ if [[ $scope == plates ]]; then
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
-           rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink)
+           rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink
+           fine-tints{,-radial,-mixed} narrow-positions)
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -151,6 +152,12 @@ if [[ $scope == plates ]]; then
         --only "^($selection)$" | tr -d '\r' | tee "$run/cases.log"
     for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
+    done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/tints")" | tr -d '\r' | tee "$run/tints.log"
+    for name in tints forms; do
+        grep -Fxq "PASS PDF solid ink $name" "$run/tints.log" || { echo "Missing ink result for $name" >&2; exit 1; }
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
