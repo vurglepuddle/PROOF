@@ -188,7 +188,8 @@ file_save(Gtk::Window &parentWindow,
     }
 
     auto path = file->get_path();
-    auto display_name = file->get_parse_name();
+    // The error dialog renders markup. Escape the values inserted into its translated messages.
+    auto const display_name = Glib::Markup::escape_text(file->get_parse_name());
 
     auto links = Inkscape::Extension::MissingLinkAction::RequirePresent;
     auto *save_output = dynamic_cast<Inkscape::Extension::Output *>(key);
@@ -221,16 +222,18 @@ file_save(Gtk::Window &parentWindow,
         SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::ERROR_MESSAGE, _("Document not saved."));
         return false;
     } catch (Inkscape::Extension::Output::export_id_not_found &e) {
-        auto const text = Glib::ustring::sprintf(_("File could not be saved:\nNo object with ID '%s' found."), e.id);
+        auto const id = Glib::Markup::escape_text(Inkscape::IO::sanitizeString(e.id));
+        auto const text = Glib::ustring::sprintf(_("File could not be saved:\nNo object with ID '%s' found."), id);
         SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::ERROR_MESSAGE, _("Document not saved."));
         sp_ui_error_dialog(text.c_str());
         return false;
     } catch (Inkscape::Extension::Output::no_overwrite &e) {
         return sp_file_save_dialog(parentWindow, doc, save_method);
     } catch (std::exception &e) {
+        auto const detail = Glib::Markup::escape_text(Inkscape::IO::sanitizeString(e.what()));
         auto const text = Glib::ustring::sprintf(_("File %s could not be saved.\n\n"
                                         "The following additional information was returned by the output extension:\n"
-                                        "'%s'"), display_name, e.what());
+                                        "'%s'"), display_name, detail);
         SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::ERROR_MESSAGE, _("Document not saved."));
         sp_ui_error_dialog(text.c_str());
         return false;
@@ -269,16 +272,17 @@ file_save(Gtk::Window &parentWindow,
     doc->get_event_log()->rememberFileSave();
     auto const output = dynamic_cast<Inkscape::Extension::Output *>(key);
     if (output && !output->export_report.findings.empty()) {
-        auto const text = output->export_report.summary();
-        SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::WARNING_MESSAGE, Glib::Markup::escape_text(text));
-        sp_ui_error_dialog(Glib::Markup::escape_text(text).c_str());
+        auto const text = Glib::Markup::escape_text(output->export_report.summary());
+        SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::WARNING_MESSAGE, text);
+        sp_ui_error_dialog(text.c_str());
         return true;
     }
     Glib::ustring msg;
     if (doc->getDocumentFilename() == nullptr) {
         msg = Glib::ustring::format(_("Document saved."));
     } else {
-        msg = Glib::ustring::format(_("Document saved."), " ", doc->getDocumentFilename());
+        auto const name = Glib::Markup::escape_text(Inkscape::IO::sanitizeString(doc->getDocumentFilename()));
+        msg = Glib::ustring::format(_("Document saved."), " ", name);
     }
     SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::NORMAL_MESSAGE, msg.c_str());
     return true;
@@ -401,7 +405,7 @@ sp_file_save_dialog(Gtk::Window &parentWindow, SPDocument *doc, Inkscape::Extens
     extension = get_output_extension_for_save(file->get_path(), is_copy, selected_output);
 
     if (!extension) {
-        auto display_name = file->get_parse_name();
+        auto const display_name = Glib::Markup::escape_text(file->get_parse_name());
         auto const text = Glib::ustring::sprintf(_("No Inkscape extension found to save document (%s).  This may have been caused by an unknown or missing filename extension."), display_name);
         SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::ERROR_MESSAGE, _("Document not saved."));
         sp_ui_error_dialog(text.c_str());

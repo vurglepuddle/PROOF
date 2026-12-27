@@ -24,6 +24,7 @@
 
 #include <glibmm/convert.h>      // for filename_to_utf8
 #include <glibmm/i18n.h>         // for _
+#include <glibmm/markup.h>       // for Markup::escape_text
 #include <glibmm/miscutils.h>    // for path_get_basename, path_get_dirname
 #include <gtkmm/messagedialog.h> // for MessageDialog, ButtonsType
 
@@ -75,7 +76,7 @@ bool sp_ui_overwrite_file(std::string const &filename)
     auto const dirname = Glib::filename_to_utf8(Glib::path_get_dirname(filename));
     auto const msg = Glib::ustring::compose(_("<span weight=\"bold\" size=\"larger\">A file named \"%1\" already exists. Do you want to replace it?</span>\n\n"
                                               "The file already exists in \"%2\". Replacing it will overwrite its contents."),
-                                            basename, dirname);
+                                            Glib::Markup::escape_text(basename), Glib::Markup::escape_text(dirname));
 
     auto window = SP_ACTIVE_DESKTOP->getInkscapeWindow();
     auto dlg = Gtk::MessageDialog(*window, msg, true, Gtk::MessageType::QUESTION, Gtk::ButtonsType::NONE);
