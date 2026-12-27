@@ -307,6 +307,8 @@ case "$scope" in
             PdfRgbDownsample.AntialiasesAnOddFactorCheckerboard \
             PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes \
             PdfGrayDownsample.OnlyPlainOpaqueGray8WithMatchingDimensions \
+            PdfGrayDownsample.MonoRestartsEachRowAndRefusesPartialSamples \
+            PdfGrayDownsample.MonoRequiresDirectOneBitGrayAtFullSize \
             PdfGrayDownsample.IndependentPlacementSizesAndJpeg \
             PdfGrayDownsample.OneChannelMatchesBicubicRgbAndRejectsWrongLayouts \
             PdfGrayJpeg.RefusesExtraChannelsInvalidSizesAndUnknownQuality \
@@ -372,6 +374,8 @@ case "$scope" in
             PdfExportSettingsTest.PresetMatchesAFreshWriter \
             PdfExportSettingsTest.FastWebViewDefaultsOffAndFollowsPresetsAndRows \
             PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
+            PdfExportSettingsTest.MonoPng1BitDefaultsOffForOldRowsPresetsAndWriters \
+            PdfExportSettingsTest.MonoPng1BitIsIndependentOfAdobeImageOptions \
             PdfExportSettingsTest.RgbDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.GrayDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.GrayJpegIsOptInForRowsPresetsAndWriters \
@@ -611,6 +615,7 @@ case "$scope" in
     pictures)
         run_suite test_ai-native-import \
             AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
+            AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \
             AiNativeImportTest.TypeOutsideTheWrittenSubsetIsRefusedByName \
             AiNativeImportTest.NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf \
             AiNativeImportTest.OversetAreaTypeNeedsALaidOutLine \
@@ -653,6 +658,8 @@ case "$scope" in
         run_pdf_check rgb16-tiff 3
         run_pdf_check png-depth 2
         run_pdf_check png-depth 1 --only-interpolation
+        run_pdf_check png-depth 1 --only mono
+        run_pdf_check png-depth 1 --only mono-bypass
         run_pdf_check png-depth 1 --only native-gray8
         run_pdf_check png-depth 1 --only native-gray16
         run_pdf_check png-depth 1 --only native-gray16-opaque
