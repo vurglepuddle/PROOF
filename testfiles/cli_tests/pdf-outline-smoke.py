@@ -19,6 +19,7 @@ def main():
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', required=True, type=Path)
     ap.add_argument('--output', required=True, type=Path)
+    ap.add_argument('--missing-glyph-only', action='store_true')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -38,7 +39,7 @@ def main():
         (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
         return result
 
-    def export(label, source, outlined, text=False):
+    def export(label, source, outlined, text=False, preflight=False):
         profile = out / (label + '-profile')
         profile.mkdir()
         environment = env.copy()
@@ -50,6 +51,11 @@ def main():
         extensions = ET.SubElement(preferences, 'group', id='extensions')
         extensions.set('org.inkscape.output.pdf.capypdf.strokesToPath', str(outlined).lower())
         ET.ElementTree(preferences).write(Path(environment['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
+        if preflight:
+            result = run(label + '-preflight', [args.inkscape.resolve(), '--preflight=print', source], environment)
+            findings = json.loads(result.stdout)['findings']
+            check(label + ': preflight confirms the unsupported character', result.returncode == 0 and any(
+                f['object'] == 'mixed' and f['rule'] == 'missing-glyph' and f['severity'] == 'problem' for f in findings))
         target = out / (label + '.pdf')
         command = [args.inkscape.resolve(), source, f'--export-filename={target}', '--export-pdf-version=1.7']
         if text:
@@ -103,7 +109,37 @@ def main():
           <use xlink:href="#source" y="25"/><g inkscape:groupmode="layer" inkscape:label="Thru-cut">
           <use xlink:href="#source" y="50"/></g></g>''',
     }
+    # U+0378 is unassigned. Valid neighbours still produce a usable outline,
+    # so an all-or-nothing conversion check cannot catch the missing glyph.
+    source = out / 'missing-glyph.svg'
+    source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+      width="220" height="110" style="font-family:sans-serif;font-size:20px">
+      <defs><text id="template" x="10" y="25">A&#x378;B</text></defs>
+      <text id="mixed" x="10" y="25">A<tspan fill="blue">&#x378;B&#x378;</tspan>C</text>
+      <use id="placed" xlink:href="#template" y="35"/>
+      <text id="ordinary" x="10" y="95">X Y<tspan visibility="hidden">&#x378;</tspan><tspan
+        opacity="0"><tspan>&#x378;</tspan></tspan><tspan fill="none">&#x378;</tspan>Z</text>
+      <g display="none"><text id="unused">H&#x378;</text></g>
+    </svg>''', encoding='utf-8')
+    digest = hashlib.sha256(source.read_bytes()).digest()
+    pdf = export('missing-glyph', source, False, text=True, preflight=True)
+    log = (out / 'missing-glyph.log').read_text(encoding='utf-8', errors='replace')
+    warnings = [line for line in log.splitlines() if 'Some characters have no matching glyph' in line]
+    check('missing-glyph: one warning for the visible text and detached copy only',
+          len(warnings) == 1 and warnings[0].startswith(('Warning [mixed, placed]:', 'Warning [placed, mixed]:')),
+          str(warnings))
+    ops = operators(PdfReader(pdf, strict=True))
+    check('missing-glyph: output is outlined', b'BT' not in ops and any(op in (b'f', b'f*') for op in ops))
+    image = render('missing-glyph-render', pdf).convert('L')
+    scale = image.height / 110
+    check('missing-glyph: all three rows retain their ordinary letters', all(
+        image.crop((0, round(y * scale), image.width, round((y + 30) * scale))).getextrema()[0] < 128
+        for y in (0, 35, 70)))
+    check('missing-glyph: source unchanged', hashlib.sha256(source.read_bytes()).digest() == digest)
+
     stroke_ops = {b'S', b's', b'B', b'B*', b'b', b'b*'}
+    if args.missing_glyph_only:
+        fixtures = {}
     for name, body in fixtures.items():
         source = out / (name + '.svg')
         source.write_text('''<svg xmlns="http://www.w3.org/2000/svg"

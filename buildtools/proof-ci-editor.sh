@@ -191,6 +191,11 @@ if [[ $scope == plates ]]; then
     grep -Fxq 'PASS blocked: export reports failure' "$run/results.log"
     grep -Fxq 'PASS hints-back.png: complete image of the right area' "$run/results.log"
     grep -Fxq 'PASS dithering preference unchanged' "$run/results.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-outline-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --missing-glyph-only \
+        --output "$(cygpath -am "$run/missing-glyph")" | tr -d '\r' | tee "$run/missing-glyph.log"
+    grep -Fq '7/7 checks passed.' "$run/missing-glyph.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi

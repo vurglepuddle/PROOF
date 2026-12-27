@@ -7,6 +7,7 @@
 #include <vector>
 #include <stdexcept>
 #include <glibmm/ustring.h>
+#include <pango/pango-font.h>
 
 #include "document.h"
 #include "colors/ink/paint-resolver.h"
@@ -107,6 +108,41 @@ bool has_stroked_child(SPObject *object)
     return false;
 }
 
+// A failed glyph load can leave all neighbouring letters intact. Once the
+// text becomes a path, there is no way to distinguish the gap from a space.
+bool missing_outline_glyph(SPItem *item, Text::Layout const &layout)
+{
+    bool clip = false;
+    bool transparent = false;
+    for (SPObject *node = item; node; node = node->parent) {
+        // Detached copies now carry their own IDs. Don't also blame a
+        // template left behind in defs, including a group of text objects.
+        if (is<SPDefs>(node->parent) && !node->isReferenced()) return false;
+        if (node->style && node->style->display.computed == SP_CSS_DISPLAY_NONE) return false;
+        if (node->style && !node->style->opacity.value) transparent = true;
+        if (is<SPClipPath>(node)) clip = true;
+    }
+    if (!clip && transparent) return false;
+
+    for (auto const &glyph : layout.glyphs()) {
+        // As in Print Preflight, ignore invisible layout controls, spaces
+        // and overflow. Glyph zero may produce a .notdef box instead.
+        if (glyph.glyph == PANGO_GLYPH_EMPTY || (glyph.glyph && !(glyph.glyph & PANGO_GLYPH_UNKNOWN_FLAG))) continue;
+        if (glyph.hidden || glyph.line(&layout).hidden) continue;
+        auto const chars = glyph.characters(&layout);
+        if (std::ranges::all_of(chars, [](gunichar c) { return g_unichar_isspace(c) || g_unichar_iscntrl(c); })) continue;
+        auto const &span = glyph.span(&layout);
+        if (clip) {
+            auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(
+                layout.input_stream()[span.in_input_stream_item]);
+            if (src && Text::span_outlines(*src)) return true;
+        } else if (Text::span_has_ink(layout, &span - layout.spans().data())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Called before replacing a carrier. Its proof attributes may disappear or
 // the old stroke may become a fill, so do not apply a stale flag to new art.
 void note_outline_overprint(SPObject *object, ExportReport &report)
@@ -174,6 +210,11 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                         return false;
                     };
                     if (!std::ranges::any_of(layout->spans(), contributes) && hidden) return;
+                    if (missing_outline_glyph(item, *layout)) {
+                        report.add(id, _("Some characters have no matching glyph and may be missing or replaced in the "
+                                         "outlined text. Choose a font that contains them."),
+                                   Severity::Warning, true);
+                    }
                     // Clones have already been detached. Their paint lives on
                     // the copies. An unused original directly in defs may
                     // still ask for a context colour that it cannot receive.

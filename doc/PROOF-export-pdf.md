@@ -805,6 +805,13 @@ Outlining the shared text also keeps explicit paint choices on each run.
 For example, a letter with no stroke keeps that choice when its clone
 supplies a coloured pen. An unspecified fill still follows the instance.
 
+With **Convert text to paths**, check the export report for missing
+characters even when most of a word looks right. If the layout reports
+a missing glyph in visible text, the warning lists the affected objects
+together. The PDF can still be written. Choose a font that covers those
+characters and check the result again. Print Preflight can also flag
+them before export.
+
 An SVG text span with zero opacity or hidden visibility leaves space in
 the line without printing. A child can restore visibility, but cannot
 undo zero opacity on an enclosing span. The same rules apply to
