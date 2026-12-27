@@ -17,7 +17,9 @@
 #include <utility>
 
 #include "bleed.h"
+#include "display/cairo-utils.h"
 #include "display/cmyk-tiff-peak.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "object/sp-clippath.h"
@@ -171,6 +173,7 @@ struct Capture {
     Report result;
     PaintInspector paints;
     PicturePeaks picture_peaks;
+    std::unordered_map<XML::Node const *, bool> devicen_previews;
     TextFrameCache frames;
     std::vector<Sheet> sheets;
     std::size_t items = 0;
@@ -179,6 +182,25 @@ struct Capture {
     std::vector<SpotSet> page_spots;
     std::size_t spot_name_bytes = 0, spot_pages = 0;
     bool spot_pages_full = false;
+
+    // Read the bytes already displayed, once per shared source. Replacing
+    // an image, even with one of the same dimensions, ends the warning.
+    bool devicen_preview(SPImage const &image, PictureInspection const &info)
+    {
+        auto const *node = image.getRepr();
+        auto const key = node ? node->attribute("proof:pdf-devicen-preview") : nullptr;
+        if (!key || !*key || info.linked || !image.pixbuf || image.missing || image.isInMask() ||
+            image.retainedState() != SPImage::RetainedState::Absent) return false;
+        auto [entry, fresh] = devicen_previews.try_emplace(node);
+        if (fresh) {
+            gsize length = 0;
+            std::string mime;
+            auto const *bytes = image.pixbuf->getMimeData(length, mime);
+            entry->second = bytes && length && mime == "image/png" &&
+                RetainedSamples::fingerprint({reinterpret_cast<char const *>(bytes), length}) == key;
+        }
+        return entry->second;
+    }
 
     explicit Capture(SPDocument &doc, Policy const &policy)
         : paints(doc, policy.maximum_cmyk_percent > 0)
@@ -379,7 +401,9 @@ struct Capture {
                     case PictureIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
                 }
             }
-            if (info.model == PictureModel::RGB) add(Rule::RgbImage, Severity::Warning);
+            if (info.model == PictureModel::RGB) {
+                add(capture.devicen_preview(image, info) ? Rule::DeviceNPreview : Rule::RgbImage, Severity::Warning);
+            }
             auto const limit = report.policy.maximum_cmyk_percent;
             if (limit > 0 && info.model == PictureModel::CMYK) {
                 // The peak is a property of the original picture. It may

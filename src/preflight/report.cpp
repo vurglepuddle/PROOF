@@ -48,6 +48,7 @@ Description description(Rule rule)
         case Rule::RgbFill: return {"rgb-fill", N_("The fill uses RGB. Check its conversion for print.")};
         case Rule::RgbStroke: return {"rgb-stroke", N_("The stroke uses RGB. Check its conversion for print.")};
         case Rule::RgbImage: return {"rgb-image", N_("The picture uses RGB. Check its conversion for print.")};
+        case Rule::DeviceNPreview: return {"devicen-preview", N_("This RGB preview lost the PDF picture’s separate ink channels (DeviceN). Keep the original PDF for printing with separate inks.")};
         case Rule::HighCmykFill: return {"high-cmyk-fill", N_("The highest CMYK mix in this fill is %1. The source colour limit is %2.")};
         case Rule::HighCmykStroke: return {"high-cmyk-stroke", N_("The highest CMYK mix in this stroke is %1. The source colour limit is %2.")};
         case Rule::HighCmykImage: return {"high-cmyk-image", N_("The highest CMYK mix in a source pixel is %1. The source colour limit is %2.")};

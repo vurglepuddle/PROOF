@@ -362,6 +362,7 @@ private:
     std::map<std::pair<int, int>, std::shared_ptr<Colors::CMS::Profile>> _object_profiles;
     std::shared_ptr<Colors::CMS::Profile> _objectProfile(GfxICCBasedColorSpace &space);
     bool _cmyk_picture = false;
+    bool _warned_devicen_preview = false;
 
     ClipHistoryEntry *_clip_history; // clip path stack
     Inkscape::XML::Node *_clip_text = nullptr;

@@ -18,6 +18,21 @@ as possible. Most of the TIFF created were created with the same exact profile
 that's used int he .AI file, but sometimes they might differ (subcontractor
 brought crusty RGB TIFF we converted to the best of our ability, for example)".
 
+## Separate inks in a PDF picture
+
+Some PDF pictures use **DeviceN** for several inks in the same pixel.
+PROOF can show their RGB preview without retaining the separate channels.
+Keep the source PDF for separations. A replacement PDF made from the
+preview cannot restore the original plates.
+
+The internal reader warns once when it detects a top-level picture
+with at least two distinct colourants, including a named ink outside
+CMYK. It also checks indexed pictures. It ignores mask-only data,
+registration and unused channels named `None`. Print Preflight can
+identify the loss on the embedded PNG while the stored preview bytes
+still match. A replacement image, an external link or a picture inside
+a pattern does not have this guarantee.
+
 ## Grey pictures on a CMYK page
 
 In a CMYK document a grey ramp goes from full black ink to paper. A bare

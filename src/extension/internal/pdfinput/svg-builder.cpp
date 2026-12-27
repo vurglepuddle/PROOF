@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <glibmm/i18n.h>
 
 #include <Dict.h>
 #include <Function.h>
@@ -2814,6 +2815,26 @@ static GfxColorSpace *picture_space(GfxImageColorMap *map)
     return space->getMode() == csIndexed ? static_cast<GfxIndexedColorSpace *>(space)->getBase() : space;
 }
 
+// DeviceN also describes ordinary process channels. Only flag a picture
+// with at least two distinct colourants, including a name outside CMYK.
+// This says nothing about ink coverage or the meaning of the tint transform.
+static bool multi_ink_picture(auto const &space)
+{
+    if constexpr (requires { std::string_view{space.getColorantName(0)}; }) {
+        bool named = false, multiple = false;
+        int first = -1;
+        for (int i = 0; i < space.getNComps(); ++i) {
+            auto const &name = space.getColorantName(i);
+            if (name.empty() || name == "None" || name == "All" || name == "[Registration]") continue;
+            if (first < 0) first = i;
+            else if (name != space.getColorantName(first)) multiple = true;
+            if (name != "Cyan" && name != "Magenta" && name != "Yellow" && name != "Black") named = true;
+            if (multiple && named) return true;
+        }
+    }
+    return false;
+}
+
 /// Require an opened profile for the declared number and kind of channels.
 static bool picture_profile(GfxColorSpace *space, int channels)
 {
@@ -3407,6 +3428,21 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
         image_node->setAttribute("xlink:href", file_name.get());
     }
 
+    if (visible && _is_top_level && !channels) {
+        auto *space = picture_space(color_map);
+        if (space->getMode() == csDeviceN && multi_ink_picture(*static_cast<GfxDeviceNColorSpace *>(space))) {
+            if (!_warned_devicen_preview) {
+                g_warning("%s", _("Some DeviceN pictures opened as RGB previews. Keep the original PDF to print the separate inks."));
+                _warned_devicen_preview = true;
+            }
+            if (_embed_images) {
+                // Bind only the advisory to this PNG. No retained print samples
+                // or swatches can be reconstructed from the preview.
+                image_node->setAttribute("proof:pdf-devicen-preview", RetainedSamples::fingerprint(
+                    {reinterpret_cast<char const *>(png_buffer.data()), png_buffer.size()}));
+            }
+        }
+    }
     return image_node;
 }
 

@@ -167,6 +167,9 @@ receive ink. Inspect a finished PDF before approving its separations.
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.
   A source in RGB can be intentional. Check how it will be converted.
+  A **DeviceN** warning means a picture from the PDF is now only an
+  RGB preview. Keep the original PDF to print its separate inks.
+  The picture adds no guessed channels to the spot ink list.
 - **Ink definitions** are checked across the document, including unused
   swatches and gradient stops. Two definitions of the same ink can
   disagree on the solid colour or printing properties. Similar names
