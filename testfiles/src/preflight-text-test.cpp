@@ -10,12 +10,16 @@
 #include <gtest/gtest.h>
 #include <2geom/affine.h>
 #include <2geom/rect.h>
+#include <glibmm/i18n.h>
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-text.h"
+#include "object/sp-use.h"
 #include "preflight/report.h"
 #include "preflight/text.h"
 #include "style.h"
+#include "text-editing.h"
+#include "text-overset.h"
 #include "xml/repr.h"
 
 namespace Inkscape::Preflight {
@@ -128,6 +132,36 @@ TEST_F(PreflightTextTest, IgnoresWhitespaceAndAReplacedStandIn)
     EXPECT_NEAR(result.runs.front().em->min_pt, 12., 1e-5);
 }
 
+TEST_F(PreflightTextTest, RetainedOversetStaysVisibleWhileEditing)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<text id='text' proof:text-frame='M0 0 H190 V35 H0 Z' proof:text-overflow='&#10;tail&#10;'>"
+        "<tspan x='8' y='26' proof:line-end='break'>A</tspan></text>"));
+    auto check = [&](bool hidden) {
+        EXPECT_FALSE(item->layout.inputTruncated());
+        EXPECT_EQ(Text::has_overset(item), hidden);
+        auto *description = item->description();
+        EXPECT_EQ(std::string_view(description).find(_(" [truncated]")) != std::string_view::npos, hidden);
+        g_free(description);
+        auto const report = inspect(*doc);
+        EXPECT_EQ(std::ranges::count(report.findings, Rule::Overset, &Finding::rule), hidden ? 1 : 0);
+    };
+    check(true);
+    iterator_pair deletion;
+    ASSERT_TRUE(sp_te_delete(item, item->layout.begin(), item->layout.end(), deletion));
+    doc->ensureUpToDate();
+    ASSERT_EQ(item, doc->getObjectById("text"));
+    EXPECT_TRUE(sp_te_output_is_empty(item));
+    EXPECT_STREQ(item->getAttribute("proof:text-overflow"), "\ntail\n");
+    check(true);
+    item->getRepr()->setAttribute("proof:text-overflow", "\n\n");
+    check(false);
+    item->getRepr()->setAttribute("proof:text-overflow", " \n");
+    check(true);
+    item->getRepr()->setAttribute("proof:text-overflow", nullptr);
+    check(false);
+}
+
 TEST_F(PreflightTextTest, RetainedOversetIsFindableEvenWithoutAVisibleLine)
 {
     ASSERT_NO_FATAL_FAILURE(open(
@@ -196,6 +230,59 @@ TEST_F(PreflightTextTest, LiveTruncationAndRetainedOversetCountOnce)
     ASSERT_TRUE(item->layout.inputTruncated());
     auto const report = inspect(*doc);
     EXPECT_EQ(std::ranges::count(report.findings, Rule::Overset, &Finding::rule), 1);
+}
+
+TEST_F(PreflightTextTest, RetainedFrameBoundsFollowTheTransformedOutline)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<g transform='translate(100 20)'><text id='text' transform='matrix(2 1 -1 2 3 4)' "
+        "proof:text-frame='M1 2 H11 L1 7 Z' proof:text-overflow='hidden&#10;'/></g>"));
+    ASSERT_FALSE(item->desktopVisualBounds());
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    auto check = [&](Geom::Rect const &document_box) {
+        auto const box = retained_frame_bounds(*item);
+        ASSERT_TRUE(box);
+        auto const expected = document_box * doc->doc2dt();
+        EXPECT_NEAR(box->left(), expected.left(), 1e-8);
+        EXPECT_NEAR(box->right(), expected.right(), 1e-8);
+        EXPECT_NEAR(box->top(), expected.top(), 1e-8);
+        EXPECT_NEAR(box->bottom(), expected.bottom(), 1e-8);
+    };
+    // The transformed triangle reaches y=39. Its local bounding rectangle
+    // would include an extra corner at y=49.
+    check(Geom::Rect(98, 29, 123, 39));
+    EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    item->setAttribute("transform", "matrix(0 2 3 0 5 7)");
+    doc->ensureUpToDate();
+    check(Geom::Rect(111, 29, 126, 49));
+    item->transform = Geom::Affine(1, 1, 2, 2, 3, 4); // Singular, with nonzero width and height.
+    EXPECT_FALSE(retained_frame_bounds(*item));
+    item->transform = Geom::Affine(1, 0, 0, 1, std::numeric_limits<double>::infinity(), 4);
+    EXPECT_FALSE(retained_frame_bounds(*item));
+}
+
+TEST_F(PreflightTextTest, RetainedFrameBoundsRejectUnusableOrIndirectTargets)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<defs><text id='text' proof:text-frame='M0 0 H80 V30 H0 Z'/></defs>"
+        "<g xmlns:xlink='http://www.w3.org/1999/xlink'><use id='copy' xlink:href='#text' x='20'/></g>"
+        "<text id='flow' x='0' y='24' style='inline-size:70px' proof:text-frame='M0 0 H80 V30 H0 Z'>A</text>"));
+    auto const *copy = cast<SPUse>(doc->getObjectById("copy"));
+    ASSERT_TRUE(copy && copy->child);
+    EXPECT_FALSE(retained_frame_bounds(*copy));
+    EXPECT_FALSE(retained_frame_bounds(*copy->child));
+    EXPECT_FALSE(retained_frame_bounds(*item));
+    auto const *flow = cast<SPText>(doc->getObjectById("flow"));
+    ASSERT_TRUE(flow && flow->has_inline_size());
+    EXPECT_FALSE(retained_frame_bounds(*flow));
+
+    ASSERT_NO_FATAL_FAILURE(open("<text id='text'/>"));
+    EXPECT_FALSE(retained_frame_bounds(*item));
+    for (auto path : {"M0 0 H80 V30 H0 Z invalid", "M0 0 H80", "M2 3 L8 9 L12 13 Z", "M0 0 H80 V0.01 H0 Z"}) {
+        SCOPED_TRACE(path);
+        item->setAttribute("proof:text-frame", path);
+        EXPECT_FALSE(retained_frame_bounds(*item));
+    }
 }
 
 std::vector<Finding> trim_findings(Report const &report)

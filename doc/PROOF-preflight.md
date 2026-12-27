@@ -85,7 +85,12 @@ receive ink. Inspect a finished PDF before approving its separations.
   overset text and invalid page sizes.
   An imported text frame can have hidden text after its visible lines.
   The check looks for that text even in a completely empty frame.
-  A frame with no visible bounds can still be found by object.
+  A frame with no visible bounds can still be found by object. For
+  a directly selected imported frame, **Go to object** can zoom to
+  the frame outline even if every character is hidden. A clone is
+  still selected by its own ID. PROOF does not zoom to the original
+  frame in its place. Selection and the Type tool also show
+  **[truncated]** when a frame has retained text.
   A suffix containing only paragraph returns is ignored. If PROOF
   cannot check the stored frame, it flags the layout as unchecked.
   The report does not include the hidden text.

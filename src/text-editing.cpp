@@ -17,10 +17,12 @@
 #endif
 
 #include "text-editing.h"
+#include "text-overset.h"
 
 #include <glibmm/i18n.h>
 
 #include "document.h"
+#include "extension/internal/ai/ai-native-import.h"
 #include "inkscape.h"
 #include "object/sp-flowdiv.h"
 #include "object/sp-flowregion.h"
@@ -95,6 +97,18 @@ bool sp_te_output_is_empty(SPItem const *item)
 {
     Text::Layout const *layout = te_get_layout(item);
     return layout->begin() == layout->end();
+}
+
+bool Inkscape::Text::has_overset(SPItem const *item)
+{
+    auto const *layout = te_get_layout(item);
+    if (!layout) return false;
+    if (layout->inputTruncated()) return true;
+    if (!is<SPText>(item) || !item->getRepr()) return false;
+
+    namespace AI = Inkscape::Extension::Internal::AiNative;
+    auto const *frame = item->getAttribute(AI::TEXT_FRAME_ATTRIBUTE);
+    return frame && *frame && has_retained_text(item->getAttribute(AI::TEXT_OVERFLOW_ATTRIBUTE));
 }
 
 bool sp_te_input_is_empty(SPObject const *item)

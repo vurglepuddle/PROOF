@@ -42,6 +42,7 @@
 #include "selection.h"
 #include "style.h"
 #include "text-editing.h"
+#include "text-overset.h"
 #include "ui/icon-names.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/shape-editor.h"
@@ -536,8 +537,7 @@ bool TextTool::root_handler(CanvasEvent const &event)
             bool enable_text_in_shape = prefs->getBool("/tools/text/text_in_shape", true) != shift;
 
             if (is<SPText>(item_ungrouped) || is<SPFlowtext>(item_ungrouped)) {
-                auto const layout = te_get_layout(item_ungrouped);
-                if (layout->inputTruncated()) {
+                if (Inkscape::Text::has_overset(item_ungrouped)) {
                     indicator->set_stroke(0xff0000ff);
                 } else {
                     indicator->set_stroke(0x0000ff7f);
@@ -1712,7 +1712,7 @@ void TextTool::_updateCursor(bool scroll_to_see)
         int const nChars = layout->iteratorToCharIndex(layout->end());
         char const *edit_message = ngettext("Type or edit text (%d character%s); <b>Enter</b> to start new line.", "Type or edit text (%d characters%s); <b>Enter</b> to start new line.", nChars);
         char const *edit_message_flowed = ngettext("Type or edit flowed text (%d character%s); <b>Enter</b> to start new paragraph.", "Type or edit flowed text (%d characters%s); <b>Enter</b> to start new paragraph.", nChars);
-        bool truncated = layout->inputTruncated();
+        bool const truncated = Inkscape::Text::has_overset(text);
         char const *trunc = truncated ? _(" [truncated]") : "";
 
         if (truncated) {

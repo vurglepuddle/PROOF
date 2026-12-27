@@ -6,6 +6,7 @@
 #include <cmath>
 #include <string_view>
 #include <2geom/affine.h>
+#include <2geom/bezier-curve.h>
 #include <2geom/svg-path-parser.h>
 #include <glibmm/ustring.h>
 
@@ -14,10 +15,14 @@
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/font-factory.h"
 #include "libnrtype/font-instance.h"
+#include "object/sp-defs.h"
 #include "object/sp-item.h"
 #include "object/sp-string.h"
+#include "object/sp-text.h"
+#include "object/sp-textpath.h"
 #include "style.h"
 #include "text-editing.h"
+#include "text-overset.h"
 #include "xml/node.h"
 
 namespace Inkscape::Preflight {
@@ -31,20 +36,45 @@ void add(std::vector<TextIssue> &issues, TextIssue issue)
     if (std::ranges::find(issues, issue) == issues.end()) issues.push_back(issue);
 }
 
-// A retained frame is path data, separate from the positioned SVG lines.
-// Bound the extra parsing per source and reject partial parses quietly.
-bool usable_frame(char const *path)
+// A collapsed frame can have a large bounding box along a diagonal.
+bool spans_plane(Geom::Path const &path)
 {
-    if (std::string_view(path).size() > 1024 * 1024) return false;
+    auto const start = path.initialPoint();
+    Geom::Point axis(0, 0);
+    for (auto const &curve : path) {
+        auto const *bezier = dynamic_cast<Geom::BezierCurve const *>(&curve);
+        if (!bezier) return !curve.isDegenerate(); // SVG arc
+        for (unsigned i = 1; i < bezier->size(); ++i) {
+            auto const offset = bezier->controlPoint(i) - start;
+            if (axis == Geom::Point(0, 0)) axis = offset;
+            else if (Geom::cross(axis, offset) != 0) return true;
+        }
+    }
+    return false;
+}
+
+// Bound parsing per source and reject partial parses quietly. Inspection
+// needs only the local extent. Navigation measures the transformed outline.
+Geom::OptRect frame_bounds(char const *path, Geom::Affine const *to_desktop = nullptr)
+{
+    if (!path || std::string_view(path).size() > 1024 * 1024) return {};
     try {
-        auto const outline = Geom::parse_svg_path(path);
+        auto outline = Geom::parse_svg_path(path);
         auto const box = outline.boundsFast();
-        return box && std::isfinite(box->width()) && std::isfinite(box->height()) &&
-               box->width() > 0 && box->height() > 0;
+        if (!box || !std::isfinite(box->width()) || !std::isfinite(box->height()) ||
+            box->width() <= 0 || box->height() <= 0) return {};
+        if (!to_desktop) return box;
+        if (std::none_of(outline.begin(), outline.end(), spans_plane)) return {};
+        outline *= *to_desktop;
+        auto const target = outline.boundsExact();
+        // Match SPDesktop::zoom_selection's minimum extent.
+        if (!target || !std::isfinite(target->width()) || !std::isfinite(target->height()) ||
+            !target->midpoint().isFinite() || target->minExtent() < 0.1) return {};
+        return target;
     } catch (Geom::SVGPathParseError const &) {
-        return false;
+        return {};
     } catch (Geom::Exception const &) {
-        return false;
+        return {};
     }
 }
 
@@ -125,6 +155,19 @@ std::optional<EmRange> extent(Geom::Affine const &m, double scale)
 
 } // namespace
 
+Geom::OptRect retained_frame_bounds(SPItem const &item)
+{
+    auto const *text = cast<SPText>(&item);
+    if (!text || text->cloned || !text->document || !text->getRepr() || !text->style || text->isHidden() ||
+        text->has_shape_inside() || text->has_inline_size() || SP_IS_TEXT_TEXTPATH(text)) return {};
+    for (auto parent = text->parent; parent; parent = parent->parent) {
+        if (parent->cloned || is<SPDefs>(parent)) return {};
+    }
+    auto const matrix = text->i2dt_affine();
+    if (!extent(matrix, 1.)) return {};
+    return frame_bounds(text->getAttribute(AI::TEXT_FRAME_ATTRIBUTE), &matrix);
+}
+
 TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_document_px, double output_scale,
                             TextFrameCache *frames)
 {
@@ -138,9 +181,9 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
             if (frames) {
                 if (auto const found = frames->find(&text); found != frames->end()) return found->second;
             }
-            bool const hidden = suffix && std::string_view(suffix).find_first_not_of('\n') != std::string_view::npos;
+            bool const hidden = Text::has_retained_text(suffix);
             std::optional<TextIssue> value;
-            if (frame ? !usable_frame(frame) : hidden) value = TextIssue::LayoutUnavailable;
+            if (frame ? !frame_bounds(frame) : hidden) value = TextIssue::LayoutUnavailable;
             else if (hidden) value = TextIssue::Overset;
             if (frames) frames->emplace(&text, value);
             return value;

@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <2geom/rect.h>
 
 class SPItem;
 class SPObject;
@@ -48,6 +49,10 @@ struct TextInspection {
 /// The retained frame and hidden text are identical for each clone of
 /// a given source. Never share this cache across document inspections.
 using TextFrameCache = std::unordered_map<SPItem const *, std::optional<TextIssue>>;
+
+/// Desktop bounds for navigating to a directly selected imported text frame
+/// without a usable ink box. Clones and live flow shapes have no such fallback.
+Geom::OptRect retained_frame_bounds(SPItem const &item);
 
 /// Inspect one up-to-date placement of live text. The map includes this
 /// item, its ancestors, any clone placement and the document viewBox.

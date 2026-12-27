@@ -40,6 +40,7 @@
 #include "inkscape-window.h"
 #include "object/sp-item.h"
 #include "preflight/report.h"
+#include "preflight/text.h"
 #include "preferences.h"
 #include "selection.h"
 #include "ui/widget/drop-down-list.h"
@@ -755,7 +756,13 @@ void PreflightWindow::select(Gtk::ListBoxRow *row)
     if (!item) return;
     _desktop->getSelection()->set(item);
     if (_desktop && _desktop->getDesktopWidget() && _desktop->getSelection()->singleItem() == item) {
-        _desktop->zoom_selection();
+        // A wholly overset story can have no visible letters to zoom to.
+        auto const visible = _desktop->getSelection()->visualBounds();
+        if (visible && visible->minExtent() >= 0.1) {
+            _desktop->set_display_area(*visible, 10);
+        } else if (auto frame = Preflight::retained_frame_bounds(*item)) {
+            _desktop->set_display_area(*frame, 10);
+        }
     }
 }
 

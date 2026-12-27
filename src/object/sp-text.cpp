@@ -41,6 +41,7 @@
 #include "snap-candidate.h"                          // for SnapCandidatePoint
 #include "snap-preferences.h"                        // for SnapPreferences
 #include "text-editing.h"
+#include "text-overset.h"
 #include "style-text.h"
 
 #include "sp-desc.h"
@@ -356,7 +357,7 @@ const char* SPText::displayName() const {
 
 gchar* SPText::description() const {
     int const nChars = layout.iteratorToCharIndex(layout.end());
-    char const *trunc = (layout.inputTruncated()) ? _(" [truncated]") : "";
+    char const *trunc = Inkscape::Text::has_overset(this) ? _(" [truncated]") : "";
 
     return g_strdup_printf(ngettext("(%d character%s)", "(%d characters%s)", nChars), nChars, trunc);
 }
