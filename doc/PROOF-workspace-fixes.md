@@ -1,5 +1,21 @@
 # Workspace fixes (2026-10-03)
 
+## Measurement defaults
+
+Open **Preferences > Interface > Units** to choose points, picas,
+millimetres, centimetres, inches or pixels.
+
+- **General** supplies the ruler unit when you open a scalable SVG with
+  a viewBox and no fixed page dimensions or saved ruler unit. Automatic
+  uses pixels. A saved ruler unit or an absolute page dimension still
+  takes precedence. Changing this default does not resize artwork.
+- **Stroke** follows the document by default. Pick a length unit here
+  to read stroke widths in that unit across drawings. A unit you choose
+  directly on a stroke control takes priority while that control is
+  attached to the drawing.
+- **Type** shares its setting with the font size controls. Change it in
+  either place without changing the size of the type.
+
 ## Selection toolbar units
 
 Pick a unit in the Selection toolbar to measure your selection. Showing or
@@ -88,7 +104,7 @@ On Windows, floating panels now remember their position at close and on
 restart. PROOF saves the visible normal window’s offset from the monitor
 work area and its DPI. It restores the position once, adjusts for a change
 of scale and keeps the title bar in reach. Hiding the panel with F12 and
-showing it again leaves a later drag alone.
+showing it again uses the position just before hiding.
 
 Older settings contain a placeholder position. Those windows keep their
 size and use the position supplied by Windows until a real position is

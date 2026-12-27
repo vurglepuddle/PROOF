@@ -103,6 +103,8 @@ class Scale;
 
 namespace Inkscape::UI::Dialog {
 
+void add_unit_preferences(Widget::DialogPage &page);
+
 class InkscapePreferences final : public DialogBase
 {
 public:
@@ -426,7 +428,6 @@ protected:
     UI::Widget::PrefCheckButton _font_dialog;
     UI::Widget::PrefCheckButton _font_missing_dialog; ///< PROOF
     UI::Widget::PrefCheckButton _font_missing_highlight; ///< PROOF
-    UI::Widget::PrefCombo       _font_unit_type;
     UI::Widget::PrefCheckButton _font_output_px;
     UI::Widget::PrefCheckButton _font_fontsdir_system;
     UI::Widget::PrefCheckButton _font_fontsdir_user;

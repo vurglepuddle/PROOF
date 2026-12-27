@@ -48,6 +48,7 @@
 #include "ui/widget/canvas.h"
 #include "ui/widget/canvas-grid.h"
 #include "ui/widget/desktop-widget.h"
+#include "util/display-units.h"
 #include "util/units.h"
 
 using Inkscape::DocumentUndo;
@@ -69,6 +70,13 @@ void SPNamedView::build(SPDocument *document, Inkscape::XML::Node *repr) {
     SPObjectGroup::build(document, repr);
 
     readAttr(SPAttr::INKSCAPE_DOCUMENT_UNITS);
+    // General is a display fallback for an existing scalable page only. Importers
+    // build their viewBox from the initial pixel unit of a blank document.
+    auto const root = document->getRoot();
+    if (!repr->attribute("inkscape:document-units") && root && root->viewBox_set &&
+        root->width.unit == SVGLength::PERCENT && root->height.unit == SVGLength::PERCENT) {
+        display_units = Inkscape::Util::DisplayUnits::general();
+    }
     readAttr(SPAttr::UNITS);
     readAttr(SPAttr::VIEWONLY);
     readAttr(SPAttr::SHOWGUIDES);

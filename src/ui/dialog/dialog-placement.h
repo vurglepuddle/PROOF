@@ -70,6 +70,7 @@ struct DialogPlacement
         }
     }
 
+    static void hide(Gtk::Window &window);
 #ifdef _WIN32
     static void save(Gtk::Window &window, Glib::KeyFile &file, Glib::ustring const &group);
     static void restore(Gtk::Window &window, Glib::KeyFile const &file, Glib::ustring const &group);

@@ -44,6 +44,7 @@
 #include "ui/widget/generic/popover-menu.h"
 #include "ui/widget/generic/spin-button.h"
 #include "util-string/ustring-format.h"
+#include "util/display-units.h"
 #include "util/units.h"
 #include "util/value-utils.h"
 #include "util/variant-visitor.h"
@@ -253,6 +254,7 @@ SelectedStyle::~SelectedStyle() = default;
 
 void SelectedStyle::setDesktop(SPDesktop *desktop)
 {
+    _stroke_unit_watch.reset();
     if (_desktop) {
         selection_changed_connection.disconnect();
         selection_modified_connection.disconnect();
@@ -277,9 +279,12 @@ void SelectedStyle::setDesktop(SPDesktop *desktop)
             if (stop_refresh_connection.connected()) return;
             stop_refresh_connection = Glib::signal_idle().connect([this] { update(); return false; });
         });
-        update();
-
-        _sw_unit = desktop->getNamedView()->display_units;
+        auto refresh = [this] {
+            _sw_unit = Inkscape::Util::DisplayUnits::stroke(_desktop->getNamedView()->getDisplayUnit());
+            update();
+        };
+        refresh();
+        _stroke_unit_watch = Preferences::get()->createObserver(Inkscape::Util::DisplayUnits::STROKE, refresh);
     }
 }
 
@@ -700,6 +705,7 @@ void SelectedStyle::make_popup_units()
 }
 
 void SelectedStyle::on_popup_units(Inkscape::Util::Unit const *unit) {
+    _stroke_unit_watch.reset(); // An explicit local choice takes precedence.
     _sw_unit = unit;
     update();
 }

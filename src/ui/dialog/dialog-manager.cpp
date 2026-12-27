@@ -21,6 +21,21 @@ namespace filesystem = std::filesystem;
 
 namespace Inkscape::UI::Dialog {
 
+void DialogPlacement::hide(Gtk::Window &window)
+{
+    // GTK can discard the native position on unmap. Queue the latest
+    // frame for the next map, independently of the saved layout on disk.
+#ifdef _WIN32
+    auto file = Glib::KeyFile::create();
+    file->set_boolean("Window0", "Position", true);
+    save(window, *file, "Window0");
+    window.set_visible(false);
+    restore(window, *file, "Window0");
+#else
+    window.set_visible(false);
+#endif
+}
+
 #ifdef _WIN32
 namespace {
 
@@ -151,7 +166,7 @@ void DialogManager::set_floating_dialog_visibility(DialogWindow* wnd, bool show)
         if (!wnd->is_visible()) return;
 
         _hidden_dlg_windows.insert(wnd);
-        wnd->set_visible(false);
+        DialogPlacement::hide(*wnd);
     }
 }
 

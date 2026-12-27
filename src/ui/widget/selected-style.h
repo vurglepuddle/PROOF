@@ -16,6 +16,7 @@
 #include <gtkmm/grid.h>
 
 #include "colors/color.h"
+#include "preferences.h"
 #include "rotateable.h"
 #include "ui/defocus-target.h"
 #include "ui/popup-menu.h"
@@ -132,6 +133,7 @@ public:
 
 protected:
     SPDesktop *_desktop = nullptr;
+    Inkscape::PrefObserver _stroke_unit_watch;
 
     // Widgets
     Gtk::Grid  *grid;

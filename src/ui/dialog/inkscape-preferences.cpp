@@ -21,6 +21,7 @@
 #endif
 
 #include <fstream>
+#include <iterator>
 #include <gio/gio.h>
 #include <giomm/themedicon.h>
 #include <glibmm/i18n.h>
@@ -91,6 +92,7 @@
 #include "ui/util.h"
 #include "ui/widget/desktop-widget.h"
 #include "ui/widget/style-swatch.h"
+#include "util/display-units.h"
 #include "util/recently-used-fonts.h"
 #include "util/trim.h"
 #include "widgets/spw-utilities.h"
@@ -1612,7 +1614,77 @@ static Cairo::RefPtr<Cairo::Surface> draw_color_preview(unsigned int rgb, unsign
     return surface;
 }
 
-// create a preview of few selected handles
+namespace {
+
+// Type shares the existing integer preference with the font size controls.
+// General and Stroke use an empty string for their automatic choice.
+class DisplayUnitMenu final : public Widget::DropDownList
+{
+public:
+    DisplayUnitMenu(char const *path, char const *fallback = nullptr)
+    {
+        static constexpr struct { int css; char const *label; } units[] = {
+            {SP_CSS_UNIT_PT, N_("Points (pt)")}, {SP_CSS_UNIT_PC, N_("Picas (pc)")},
+            {SP_CSS_UNIT_MM, N_("Millimeters (mm)")}, {SP_CSS_UNIT_CM, N_("Centimeters (cm)")},
+            {SP_CSS_UNIT_IN, N_("Inches (in)")}, {SP_CSS_UNIT_PX, N_("Pixels (px)")},
+        };
+        set_ellipsize_button();
+        set_button_max_chars(24);
+        unsigned const first = fallback ? 1 : 0;
+        if (fallback) append(fallback);
+        for (auto const &unit : units) append(_(unit.label));
+
+        auto prefs = Preferences::get();
+        auto refresh = [this, prefs, path, first] {
+            auto const abbr = first ? prefs->getString(path)
+                                    : Glib::ustring(sp_style_get_css_unit_string(prefs->getInt(path, SP_CSS_UNIT_PT)));
+            unsigned row = 0;
+            for (unsigned i = 0; i < std::size(units); ++i) {
+                if (abbr == sp_style_get_css_unit_string(units[i].css)) row = first + i;
+            }
+            _refreshing = true;
+            set_selected(row);
+            _refreshing = false;
+        };
+        refresh();
+        _watch = prefs->createObserver(path, refresh);
+        signal_changed().connect([this, prefs, path, first] {
+            auto const row = get_selected();
+            if (_refreshing || row >= first + std::size(units)) return;
+            if (first) {
+                prefs->setString(path, row ? sp_style_get_css_unit_string(units[row - first].css) : "");
+            } else {
+                prefs->setInt(path, units[row].css);
+            }
+        });
+    }
+
+private:
+    bool _refreshing = false;
+    PrefObserver _watch;
+};
+
+} // namespace
+
+void add_unit_preferences(DialogPage &page)
+{
+    namespace Units = Util::DisplayUnits;
+    page.add_group_header(_("Units"), 2);
+    page.add_group_note(_("General applies when opening a scalable page with no saved ruler unit or fixed page dimensions."));
+    auto general = Gtk::make_managed<DisplayUnitMenu>(Units::GENERAL, _("Automatic (px)"));
+    auto stroke = Gtk::make_managed<DisplayUnitMenu>(Units::STROKE, _("Document unit"));
+    auto type = Gtk::make_managed<DisplayUnitMenu>(Units::TYPE);
+    general->set_name("GeneralUnit");
+    stroke->set_name("StrokeUnit");
+    type->set_name("TypeUnit");
+    page.add_line(false, C_("Units", "General"), *general, "",
+                  _("Ruler unit for SVG files with a viewBox and no specified units"), false);
+    page.add_line(false, C_("Units", "Stroke"), *stroke, "",
+                  _("Default for stroke widths until you choose a unit in a stroke control"), false);
+    page.add_line(false, C_("Units", "Type"), *type, "",
+                  _("Use this unit in the font size controls"), false);
+}
+
 void InkscapePreferences::initPageUI()
 {
     Gtk::TreeModel::iterator iter_ui = this->AddPage(_page_ui, _("Interface"), PREFS_PAGE_UI);
@@ -1705,6 +1777,8 @@ void InkscapePreferences::initPageUI()
 
     _page_ui.add_line( false, _("Maximum documents\n in Open _Recent:"), _misc_recent, "",
                               _("Set the maximum length of the Open Recent list in the File menu, or clear the list"), false, reset_recent);
+
+    add_unit_preferences(_page_ui);
 
     _page_ui.add_group_header(_("_Zoom correction factor (in %)"), 2);
     _page_ui.add_group_note(_("Adjust the slider until the length of the ruler on your screen matches its real length. This information is used when zooming to 1:1, 1:2, etc., to display objects in their true sizes"));

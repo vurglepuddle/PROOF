@@ -246,8 +246,13 @@ TEST_F(StrokeStyleTest, WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairline
     DocumentUndo::clearRedo(doc.get());
     doc->setModifiedSinceSave(false);
     auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Preferences::get()->setString("/options/units/stroke", "in");
+    EXPECT_EQ(unit->getUnitAbbr(), "in");
+    EXPECT_NEAR(width->get_value(), 8.0 / 96, 1e-5);
     unit->setUnit("pt");
+    Preferences::get()->setString("/options/units/stroke", "px");
     pump();
+    EXPECT_EQ(unit->getUnitAbbr(), "pt");
     EXPECT_NEAR(width->get_value(), 6.0, 1e-5);
     EXPECT_TRUE(fixed->style->vector_effect.stroke);
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
@@ -366,8 +371,13 @@ TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
     DocumentUndo::clearRedo(doc.get());
     doc->setModifiedSinceSave(false);
     auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Preferences::get()->setString("/options/units/stroke", "in");
+    EXPECT_EQ(unit->getUnitAbbr(), "in");
+    EXPECT_NEAR(width->get_value(), 8.1234567 / 96, 1e-5);
     unit->setUnit("pt");
+    Preferences::get()->setString("/options/units/stroke", "px");
     pump();
+    EXPECT_EQ(unit->getUnitAbbr(), "pt");
     EXPECT_NEAR(width->get_value(), 8.1234567 * 0.75, 1e-5);
     EXPECT_TRUE(dashed->style->vector_effect.stroke);
     paint.update_from_object(hair);

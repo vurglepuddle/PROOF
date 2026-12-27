@@ -43,6 +43,7 @@
 #include "ui/tools/marker-tool.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/popover-utils.h"
+#include "util/display-units.h"
 #include "util/expression-evaluator.h"
 #include "xml/attribute-record.h"
 #include "xml/sp-css-attr.h"
@@ -763,7 +764,10 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         if (!can_update()) return;
         auto const hairline = _unit_selector.get_selected() == _hairline_item;
         auto const was_hairline = _current_item->style->stroke_extensions.hairline;
-        if (!hairline) _current_unit = _unit_selector.getUnit();
+        if (!hairline) {
+            _current_unit = _unit_selector.getUnit();
+            _local_width_unit = true;
+        }
 
         // A change of length unit only affects the readout. Re-read the
         // original width rather than writing a converted value back to XML.
@@ -917,15 +921,25 @@ void PaintAttribute::set_document(SPDocument* document) {
 }
 
 void PaintAttribute::set_desktop(SPDesktop* desktop) {
-    if (_desktop != desktop && desktop) {
-        auto unit = desktop->getNamedView()->display_units;
-        if (unit != _unit_selector.getUnit()) {
-            auto scoped(_update.block());
-            _unit_selector.setUnit(unit->abbr);
+    if (_desktop != desktop) {
+        _stroke_unit_watch.reset();
+        _desktop = desktop;
+        _local_width_unit = false;
+        if (desktop) {
+            auto refresh = [this] {
+                if (_local_width_unit) return;
+                auto unit = Inkscape::Util::DisplayUnits::stroke(_desktop->getNamedView()->getDisplayUnit());
+                auto previous = _current_unit;
+                _current_unit = unit;
+                if (_unit_selector.get_selected() == _hairline_item || unit == _unit_selector.getUnit()) return;
+                auto scoped(_update.block());
+                _unit_selector.setUnit(unit->abbr);
+                if (previous) _stroke_width.set_value(Quantity::convert(_stroke_width.get_value(), previous, unit));
+            };
+            refresh();
+            _stroke_unit_watch = Preferences::get()->createObserver(Inkscape::Util::DisplayUnits::STROKE, refresh);
         }
-        _current_unit = unit;
     }
-    _desktop = desktop;
     if (_fill._switch) _fill._switch->set_desktop(desktop);
     if (_stroke._switch) _stroke._switch->set_desktop(desktop);
 }

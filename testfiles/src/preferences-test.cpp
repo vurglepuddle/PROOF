@@ -12,11 +12,87 @@
 #include "preferences.h"
 
 #include <climits>
+#include <string_view>
 #include <gtest/gtest.h>
+#include <gtkmm/init.h>
 
 #include "colors/color.h"
+#include "document.h"
+#include "inkscape.h"
+#include "object/sp-namedview.h"
+#include "style.h"
+#include "ui/dialog/inkscape-preferences.h"
 #include "ui/dialog/dialog-placement.h"
 #include "ui/dialog/saved-dialogs.h"
+#include "ui/util.h"
+#include "util/display-units.h"
+#include "xml/node.h"
+
+#ifdef _WIN32
+#include <gtkmm/window.h>
+#include <gdk/win32/gdkwin32.h>
+
+TEST(SavedDialogs, FloatingPlacementRestoresTheFirstMappedFrameOnce)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP() << "Requires the window test desktop";
+    using Inkscape::UI::Dialog::DialogPlacement;
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto file = Glib::KeyFile::create();
+    file->set_boolean("Window0", "Position", true);
+    auto show = [](Gtk::Window &window) {
+        window.present();
+        auto const end = g_get_monotonic_time() + 250000;
+        while (g_get_monotonic_time() < end) {
+            g_main_context_iteration(nullptr, false);
+            g_usleep(1000);
+        }
+        auto surface = window.get_surface();
+        return surface && GDK_IS_WIN32_SURFACE(surface->gobj())
+               ? gdk_win32_surface_get_handle(surface->gobj()) : nullptr;
+    };
+    constexpr UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER;
+    {
+        Gtk::Window first;
+        first.set_default_size(260, 180);
+        auto handle = show(first);
+        ASSERT_TRUE(handle);
+        MONITORINFO monitor{sizeof(MONITORINFO)};
+        ASSERT_TRUE(GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor));
+        auto const x = monitor.rcWork.left + 135;
+        auto const y = monitor.rcWork.top + 109;
+        ASSERT_TRUE(SetWindowPos(handle, nullptr, x, y, 0, 0, flags));
+        DialogPlacement::save(first, *file, "Window0");
+        auto saved = DialogPlacement::read(*file, "Window0");
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(saved->top_left.x, x);
+        EXPECT_EQ(saved->top_left.y, y);
+        first.hide();
+    }
+
+    auto saved = DialogPlacement::read(*file, "Window0");
+    ASSERT_TRUE(saved);
+    Gtk::Window reopened;
+    reopened.set_default_size(260, 180);
+    DialogPlacement::restore(reopened, *file, "Window0");
+    auto handle = show(reopened);
+    ASSERT_TRUE(handle);
+    RECT frame;
+    ASSERT_TRUE(GetWindowRect(handle, &frame));
+    EXPECT_EQ(frame.left, saved->top_left.x);
+    EXPECT_EQ(frame.top, saved->top_left.y);
+
+    // A later hide/show must not restore the earlier position over a user move.
+    auto const moved = frame.left + 43;
+    ASSERT_TRUE(SetWindowPos(handle, nullptr, moved, frame.top, 0, 0, flags));
+    DialogPlacement::hide(reopened);
+    handle = show(reopened);
+    ASSERT_TRUE(handle);
+    ASSERT_TRUE(GetWindowRect(handle, &frame));
+    EXPECT_EQ(frame.left, moved);
+    reopened.hide();
+}
+#endif
 
 TEST(SavedDialogs, FloatingPlacementDistinguishesLegacySizeFromRealOrigin)
 {
@@ -498,6 +574,142 @@ TEST_F(PreferencesTest, testTemporaryPreferences)
     }
     ASSERT_EQ(prefs->getInt(pref), 100);
 }
+
+namespace Inkscape {
+namespace Units = Util::DisplayUnits;
+
+TEST(DisplayUnits, MissingAndInvalidChoicesKeepExistingDefaults)
+{
+    if (!Application::exists()) Application::create(false);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    auto const &table = Util::UnitTable::get();
+    auto const mm = table.getUnit("mm");
+    prefs->remove(Units::GENERAL);
+    prefs->remove(Units::STROKE);
+    EXPECT_EQ(Units::general(), table.getUnit("px"));
+    EXPECT_EQ(Units::stroke(mm), mm);
+    for (auto bad : {"", "%", "em", "rad", "ft", "pt-extra", "invalid"}) {
+        prefs->setString(Units::GENERAL, bad);
+        prefs->setString(Units::STROKE, bad);
+        EXPECT_EQ(Units::general(), table.getUnit("px"));
+        EXPECT_EQ(Units::stroke(mm), mm);
+        EXPECT_EQ(prefs->getString(Units::STROKE), bad);
+    }
+    prefs->setString(Units::GENERAL, "cm");
+    EXPECT_EQ(Units::stroke(nullptr), table.getUnit("cm"));
+    EXPECT_EQ(Units::stroke(mm), mm);
+    prefs->setString(Units::STROKE, "pt");
+    EXPECT_EQ(Units::stroke(mm), table.getUnit("pt"));
+}
+
+TEST(DisplayUnits, SavedRulersAndPageDimensionsOverrideGeneral)
+{
+    if (!Application::exists()) Application::create(false);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString(Units::GENERAL, "pt");
+    auto saved = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='80mm' height='40mm' "
+        "xmlns:sodipodi='http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd' "
+        "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'>"
+        "<sodipodi:namedview inkscape:document-units='in'/></svg>"));
+    auto width = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='80mm' height='40mm'/>"));
+    auto height = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='4cm' viewBox='0 0 80 40'/>"));
+    auto pixels = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='80' height='40' viewBox='0 0 80 40'/>"));
+    constexpr std::string_view relative =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='100%' height='100%' viewBox='0 0 80 40'/>";
+    auto fallback = SPDocument::createNewDocFromMem(relative);
+    ASSERT_TRUE(saved && width && height && pixels && fallback);
+    EXPECT_EQ(saved->getDisplayUnit()->abbr, "in");
+    EXPECT_EQ(width->getDisplayUnit()->abbr, "mm");
+    EXPECT_EQ(height->getDisplayUnit()->abbr, "cm");
+    EXPECT_EQ(pixels->getDisplayUnit()->abbr, "px");
+    EXPECT_EQ(fallback->getDisplayUnit()->abbr, "pt");
+
+    prefs->setString(Units::GENERAL, "pc");
+    auto reopened = SPDocument::createNewDocFromMem(relative);
+    ASSERT_TRUE(reopened);
+    EXPECT_EQ(reopened->getDisplayUnit()->abbr, "pc");
+    EXPECT_EQ(fallback->getDisplayUnit()->abbr, "pt");
+    EXPECT_EQ(saved->getDisplayUnit()->abbr, "in");
+    EXPECT_EQ(fallback->getNamedView()->getAttribute("inkscape:document-units"), nullptr);
+    EXPECT_EQ(reopened->getNamedView()->getAttribute("inkscape:document-units"), nullptr);
+    EXPECT_FALSE(fallback->isModifiedSinceSave());
+    EXPECT_FALSE(saved->isModifiedSinceSave());
+
+    // PDF and raster import start from a blank document and construct the
+    // viewBox after filling in pixel dimensions. Never change that scale.
+    auto generated = SPDocument::createNewDoc(nullptr, true);
+    ASSERT_TRUE(generated);
+    generated->getReprRoot()->setAttributeSvgDouble("width", 96);
+    generated->getReprRoot()->setAttributeSvgDouble("height", 48);
+    generated->ensureUpToDate();
+    EXPECT_EQ(generated->getDisplayUnit()->abbr, "px");
+    generated->setViewBox();
+    EXPECT_DOUBLE_EQ(generated->getViewBox().width(), 96);
+    EXPECT_DOUBLE_EQ(generated->getViewBox().height(), 48);
+}
+
+TEST(DisplayUnits, PreferencesShareTypeAndKeepStrokeIndependent)
+{
+    if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP();
+    if (!Application::exists()) Application::create(false);
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(Units::GENERAL);
+    prefs->remove(Units::STROKE);
+    prefs->setInt("/options/font/unitType", SP_CSS_UNIT_IN);
+    UI::Widget::DialogPage page;
+    UI::Dialog::add_unit_preferences(page);
+    auto menu = [&](char const *name) {
+        return dynamic_cast<UI::Widget::DropDownList *>(UI::find_widget_by_name(page, name, false));
+    };
+    auto general = menu("GeneralUnit");
+    auto stroke = menu("StrokeUnit");
+    auto type = menu("TypeUnit");
+    ASSERT_TRUE(general && stroke && type);
+    for (auto control : {general, stroke, type}) {
+        EXPECT_FALSE(control->list_mnemonic_labels().empty());
+        EXPECT_TRUE(control->get_has_tooltip());
+    }
+    EXPECT_FALSE(prefs->getEntry(Units::GENERAL).isSet());
+    EXPECT_FALSE(prefs->getEntry(Units::STROKE).isSet());
+    EXPECT_EQ(general->get_selected(), 0u);
+    EXPECT_EQ(stroke->get_selected(), 0u);
+    EXPECT_EQ(type->get_selected(), 4u);
+    ASSERT_EQ(type->get_item_count(), 6u);
+    ASSERT_EQ(stroke->get_item_count(), 7u);
+    ASSERT_EQ(general->get_item_count(), 7u);
+
+    unsigned i = 0;
+    for (int css : {SP_CSS_UNIT_PT, SP_CSS_UNIT_PC, SP_CSS_UNIT_MM, SP_CSS_UNIT_CM, SP_CSS_UNIT_IN, SP_CSS_UNIT_PX}) {
+        auto const abbr = sp_style_get_css_unit_string(css);
+        general->set_selected(i + 1);
+        EXPECT_EQ(Units::general()->abbr, abbr);
+        EXPECT_EQ(stroke->get_selected(), 0u);
+        stroke->set_selected(i + 1);
+        EXPECT_EQ(Units::stroke(nullptr)->abbr, abbr);
+        stroke->set_selected(0);
+        EXPECT_TRUE(prefs->getString(Units::STROKE).empty());
+        type->set_selected(i);
+        EXPECT_EQ(prefs->getInt("/options/font/unitType"), css);
+        ++i;
+    }
+    prefs->setInt("/options/font/unitType", SP_CSS_UNIT_MM);
+    EXPECT_EQ(type->get_selected(), 2u);
+    EXPECT_EQ(general->get_selected(), 6u);
+    general->set_selected(0);
+    EXPECT_TRUE(prefs->getString(Units::GENERAL).empty());
+    EXPECT_EQ(prefs->getInt(Units::TYPE), SP_CSS_UNIT_MM);
+}
+
+} // namespace Inkscape
 
 /*
   Local Variables:

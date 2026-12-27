@@ -20,6 +20,7 @@
 #include <gtkmm/togglebutton.h>
 
 #include "object/sp-marker-loc.h"
+#include "preferences.h"
 #include "ui/widget/spinbutton.h"
 #include "ui/widget/style/paint-order.h"
 
@@ -156,6 +157,7 @@ private:
     
     Inkscape::Util::Unit const *_old_unit; // nullptr for the Hairline entry
     Inkscape::Util::Unit const *_chosen_width_unit = nullptr;
+    Inkscape::PrefObserver _stroke_unit_watch;
 
     void _handleDocumentReplaced(SPDesktop *, SPDocument *);
     void enterEditMarkerMode(SPMarkerLoc editMarkerMode);

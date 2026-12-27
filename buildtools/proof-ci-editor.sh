@@ -600,6 +600,10 @@ case "$scope" in
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_preferences \
+            DisplayUnits.MissingAndInvalidChoicesKeepExistingDefaults \
+            DisplayUnits.SavedRulersAndPageDimensionsOverrideGeneral \
+            DisplayUnits.PreferencesShareTypeAndKeepStrokeIndependent
         run_suite test_preferences \
             SavedDialogs.FloatingPlacementDistinguishesLegacySizeFromRealOrigin \
             SavedDialogs.FloatingPlacementScalesOnlyMonitorRelativeOffsets \

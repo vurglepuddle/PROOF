@@ -49,6 +49,7 @@
 #include "ui/util.h"
 #include "ui/widget/style/marker-combo-box.h"
 #include "ui/widget/unit-menu.h"
+#include "util/display-units.h"
 #include "widgets/style-utils.h"
 
 using Inkscape::DocumentUndo;
@@ -262,8 +263,8 @@ StrokeStyle::StrokeStyle() :
     _hairline_item = unitSelector->append(_("Hairline"));
     _old_unit = unitSelector->getUnit();
     if (desktop) {
-        unitSelector->setUnit(desktop->getNamedView()->display_units->abbr);
-        _old_unit = desktop->getNamedView()->display_units;
+        _old_unit = Inkscape::Util::DisplayUnits::stroke(desktop->getNamedView()->getDisplayUnit());
+        unitSelector->setUnit(_old_unit->abbr);
     }
     widthSpin->setUnitMenu(unitSelector);
     unitSelector->signal_changed().connect(sigc::mem_fun(*this, &StrokeStyle::unitChangedCB));
@@ -505,6 +506,13 @@ void StrokeStyle::setDesktop(SPDesktop *desktop)
 void StrokeStyle::_handleDocumentReplaced(SPDesktop *, SPDocument *document)
 {
     _chosen_width_unit = nullptr;
+    _stroke_unit_watch.reset();
+    if (desktop && document) {
+        _stroke_unit_watch = Inkscape::Preferences::get()->createObserver(
+            Inkscape::Util::DisplayUnits::STROKE, [this] {
+                if (!_chosen_width_unit && get_parent()) updateLine();
+            });
+    }
     for (MarkerComboBox *combo : { startMarkerCombo, midMarkerCombo, endMarkerCombo }) {
         combo->setDocument(document);
     }
@@ -797,7 +805,9 @@ StrokeStyle::updateLine()
         return;
     }
 
-    auto *widg = get_parent()->get_parent()->get_parent()->get_parent(); 
+    // Preference changes may arrive before the page has been fully packed.
+    Gtk::Widget *widg = this;
+    for (unsigned i = 0; widg && i < 4; ++i) widg = widg->get_parent();
     auto dialogbase = dynamic_cast<Inkscape::UI::Dialog::DialogBase*>(widg);
     if (dialogbase && !dialogbase->getShowing()) {
         return;
@@ -862,12 +872,10 @@ StrokeStyle::updateLine()
             unitSelector->set_selected(_hairline_item);
         } else {
             // same width, or only one object; no sense to keep percent, switch to absolute
-            Inkscape::Util::Unit const *tempunit = unitSelector->getUnit();
-            if (tempunit->type != Inkscape::Util::UNIT_TYPE_LINEAR) {
-                // Mixed widths and hairlines temporarily replace the chosen display unit.
-                auto const unit = _chosen_width_unit ? _chosen_width_unit : desktop->getNamedView()->getDisplayUnit();
-                unitSelector->setUnit(unit->abbr);
-            }
+            // A local choice wins over the preference until the document changes.
+            auto const unit = _chosen_width_unit ? _chosen_width_unit
+                : Inkscape::Util::DisplayUnits::stroke(desktop->getNamedView()->getDisplayUnit());
+            if (unitSelector->getUnit() != unit) unitSelector->setUnit(unit->abbr);
         }
 
         Inkscape::Util::Unit const *unit = unitSelector->getUnit();

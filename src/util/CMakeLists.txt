@@ -78,6 +78,7 @@ target_sources(inkscape_base PRIVATE
     trim.h
     smart_ptr_keys.h
 	unicode.h
+    display-units.h
     units.h
     unsafe-optional.h
     uri.h

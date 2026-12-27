@@ -26,6 +26,7 @@
 #include "paint-switch.h"
 #include "stroke-options.h"
 #include "style-internal.h"
+#include "preferences.h"
 #include "unit-menu.h"
 #include "ui/widget/paint-popover-manager.h"
 #include "widget-group.h"
@@ -127,6 +128,8 @@ private:
     OperationBlocker _update;
     SPDesktop* _desktop = nullptr;
     const Unit* _current_unit = nullptr;
+    Inkscape::PrefObserver _stroke_unit_watch;
+    bool _local_width_unit = false;
     Parts _added_parts;
     unsigned int _modified_tag;
     Gtk::Button& _visible;
