@@ -21,6 +21,7 @@
 #endif
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2680,7 +2681,31 @@ void PdfParser::doImage(Object * /*ref*/, Stream *str, GBool inlineImg)
         if (!colorMap->isOk()) {
             goto err1;
         }
-        
+
+        // A /None separation makes no mark, including through a palette
+        // or an image mask. Its alternate would otherwise paint over the
+        // page as an ordinary RGB preview.
+        auto *ink = colorMap->getColorSpace();
+        if (ink->getMode() == csIndexed) ink = static_cast<GfxIndexedColorSpace *>(ink)->getBase();
+        if (ink->getMode() == csSeparation && ink->isNonMarking()) {
+            // Inline data shares the content stream. Consume each packed
+            // single-component row before opBeginImage searches for EI,
+            // since those two bytes can also occur in the samples.
+            if (inlineImg && width > 0 && height > 0 && bits > 0 && bits <= 16) {
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+                if (!str->rewind()) return;
+#else
+                str->reset();
+#endif
+                auto const row = static_cast<unsigned>((std::uint64_t(width) * bits + 7) / 8);
+                for (int y = 0; y < height; ++y) {
+                    if (str->discardChars(row) != row) break;
+                }
+                str->close();
+            }
+            return;
+        }
+
         // get the mask
         int maskColors[2 * gfxColorMaxComps] = {};
         haveColorKeyMask = haveExplicitMask = haveSoftMask = gFalse;

@@ -9,8 +9,8 @@ import subprocess
 from xml.etree import ElementTree as ET
 
 from pypdf import PdfWriter
-from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject as Dict, FloatObject,
-                           NameObject as N, NumberObject, TextStringObject)
+from pypdf.generic import (ArrayObject, BooleanObject, ByteStringObject, DecodedStreamObject,
+                           DictionaryObject as Dict, FloatObject, NameObject as N, NumberObject, TextStringObject)
 
 
 def original(path, case):
@@ -45,6 +45,41 @@ def original(path, case):
                      N('/TilingType'): NumberObject(1), N('/BBox'): numbers(0, 0, 8, 8), N('/XStep'): NumberObject(8),
                      N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
         return writer._add_object(tile)
+
+    if case == 'nonmarking':
+        writer.pdf_header = '%PDF-1.7'
+
+        def picture(space, samples, mask=None):
+            image = DecodedStreamObject()
+            image.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/ColorSpace'): space,
+                          N('/BitsPerComponent'): NumberObject(8), N('/Width'): NumberObject(2),
+                          N('/Height'): NumberObject(1)})
+            image.set_data(bytes(samples))
+            if mask:
+                image[N('/SMask')] = mask
+            return writer._add_object(image)
+
+        blank = spot('None')
+        indexed = ArrayObject([N('/Indexed'), blank, NumberObject(1), ByteStringObject(bytes([32, 255]))])
+        cover = picture(N('/DeviceGray'), (64, 192))
+        cal = ArrayObject([N('/CalGray'), Dict({N('/WhitePoint'): numbers(1, 1, 1), N('/Gamma'): FloatObject(1.2)})])
+        pictures = Dict({N('/Plain'): picture(blank, (255, 32)), N('/Masked'): picture(blank, (255, 32), cover),
+                         N('/Index'): picture(indexed, (1, 0)), N('/Real'): picture(spot('NoneRed'), (0, 255), cover),
+                         N('/Gray'): picture(cal, (32, 224), cover)})
+        page[N('/Resources')] = Dict({N('/XObject'): pictures, N('/ColorSpace'): Dict({N('/Blank'): blank})})
+        # The four inline samples start with the bytes EI. The two
+        # following pictures must still be read, including their coverage.
+        page[N('/Contents')] = writer._add_object(stream("""
+            0 0 1 rg 0 0 160 24 re f
+            q 20 0 0 20 2 2 cm /Plain Do Q
+            q 20 0 0 20 26 2 cm /Masked Do Q
+            q 20 0 0 20 50 2 cm /Index Do Q
+            q 20 0 0 20 74 2 cm BI /CS /Blank /W 4 /H 1 /BPC 8 ID EInk EI Q
+            q 20 0 0 20 98 2 cm /Real Do Q
+            q 20 0 0 20 122 2 cm /Gray Do Q
+        """))
+        writer.write(path)
+        return
 
     if case == 'nested-layers':
         writer.pdf_header = '%PDF-1.7'
@@ -384,6 +419,25 @@ def verify(path, expected):
     root = ET.parse(path).getroot()
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
+    if path.parent.name == 'nonmarking':
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+
+        images = [image for child in root if child.tag != svg + 'defs' for image in child.iter(svg + 'image')]
+        assert len(images) == 2, (path, 'expected only the real ink and calibrated gray', len(images))
+        if path.name == 'converted.svg':
+            assert not swatches and all(proof + 'samples' not in n.attrib for n in images), path
+            return
+        real, gray = images
+        assert not list(root.iter(svg + 'mask')), path
+        assert real.get(proof + 'ink') == 'NoneRed' and real.get(proof + 'samples'), path
+        assert gray.get(proof + 'calibrated-gray') == gray.attrib[proof + 'samples-for'], path
+        for node in images:
+            href = node.get('href') or node.attrib['{http://www.w3.org/1999/xlink}href']
+            with Image.open(BytesIO(b64decode(href.split(',', 1)[1]))) as png:
+                assert png.getchannel('A').tobytes() == bytes([64, 192]), path
+        return
     if path.parent.name == 'nested-layers':
         return verify_nested_layers(path, root, svg, swatches)
     if path.parent.name == 'layer-opacity':
@@ -418,7 +472,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers', 'nonmarking')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -437,7 +491,7 @@ def main():
         steps = [('source.pdf', 'opened.svg')]
         if case == 'nested-layers':
             steps.append(('source.pdf', 'xobject.svg'))
-        if case in ('text', 'tiles'):
+        if case in ('text', 'tiles', 'nonmarking'):
             steps.append(('source.pdf', 'converted.svg'))
         if case in ('tints', 'forms', 'tiles', 'layer-opacity'):
             steps.extend([('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')])
@@ -452,6 +506,8 @@ def main():
             log = result.stdout + result.stderr
             (cwd / (target + '.log')).write_bytes(log)
             assert result.returncode == 0 and b'Error [' not in log, (case, target, log[-600:])
+            if case == 'nonmarking':
+                assert b"got 'EI' operator" not in log and b'Unknown operator' not in log, log[-600:]
             if target.endswith('.svg'):
                 verify(cwd / target, expected)
         print('PASS PDF solid ink', case, flush=True)
