@@ -310,6 +310,18 @@ coverage in a luminosity mask. Editable Illustrator export still refuses
 the separate mask. Use `pdf-mask16-smoke.py --only mixed` for 16-bit
 colour or `--only coverage` for a 16-bit mask. Both check the association
 between image and mask and compare interior pixels.
+
+On reopening that PDF, PROOF keeps the visible picture’s own print
+samples even inside a masked group. It can also recover the low byte of
+16-bit coverage from a separate plain DeviceGray image in an isolated
+luminosity group. This requires identity decoding, no interpolation
+or transfer function, and a non-knockout group in DeviceGray or
+DeviceRGB. Other mask artwork keeps its preview. A spot used only
+to make a mask stays out of the preflight list of source spot inks.
+Use `pdf-mask16-smoke.py --only mask-reprint` to compare the original
+and second PDF and `--only mask-guards` to check the exclusions.
+Explicit conversion to sRGB still discards retained ink samples.
+
 `--only icc-mixed` checks both combinations with a CMYK profile against
 the same ink amounts in DeviceCMYK.
 `--only calibrated-mixed` checks both combinations for ICCBased grey

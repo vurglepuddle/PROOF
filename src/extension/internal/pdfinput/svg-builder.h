@@ -152,7 +152,7 @@ public:
 
     // Groups, Transparency group and soft mask handling
     void startGroup(GfxState *state, double *bbox, GfxColorSpace *blending_color_space, bool isolated, bool knockout,
-                   bool for_softmask);
+                    bool for_softmask, bool plain_luminosity);
     void finishGroup(GfxState *state, bool for_softmask);
     void popGroup(GfxState *state);
     void pruneGroups();
@@ -245,7 +245,11 @@ private:
     Inkscape::XML::Node *_pushContainer(Inkscape::XML::Node *node);
     Inkscape::XML::Node *_popContainer();
     std::vector<Inkscape::XML::Node *> _node_stack;
-    std::vector<GfxState *> _mask_groups;
+    struct MaskGroup {
+        GfxState *state;
+        bool gray_coverage;
+    };
+    std::vector<MaskGroup> _mask_groups;
     // A clip can outlive an inner q/Q pair, including a nested Form.
     struct ClipGroup {
         std::size_t depth;

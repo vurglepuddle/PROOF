@@ -311,7 +311,7 @@ void SvgBuilder::saveState(GfxState *state)
 
 void SvgBuilder::restoreState(GfxState *state) {
     auto close_masks = [&](std::size_t outer) {
-        while (_mask_groups.size() > outer && _mask_groups.back() == state) {
+        while (_mask_groups.size() > outer && _mask_groups.back().state == state) {
             popGroup(state);
             _mask_groups.pop_back();
         }
@@ -3089,7 +3089,10 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     if (components <= 0 || width > std::numeric_limits<int>::max() / components ||
         std::size_t(width) > std::string{}.max_size() / height / 4) return nullptr;
     auto const pixels = std::size_t(width) * height;
-    if (color_map && !alpha_only && _mask_groups.empty()) {
+    // A visible picture still has its own print samples while a group
+    // mask is active. Only the artwork defining that mask is coverage.
+    bool const visible = color_map && !alpha_only && !_insideSoftMask();
+    if (visible) {
         auto *space = color_map->getColorSpace();
         if (space->getMode() == csIndexed) space = static_cast<GfxIndexedColorSpace *>(space)->getBase();
         auto const mode = space->getMode();
@@ -3102,10 +3105,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     // So does the ink of a picture printed in one.
     if (!own.empty() && alpha_only) return nullptr;
     bool const keyed16 = mask_colors && color_map && color_map->getBits() == 16;
-    int const channels = color_map && !alpha_only && _embed_images && !_convert_colors &&
-                                 _mask_groups.empty()
-                             ? own_channels(color_map)
-                             : 0;
+    int const channels = visible && _embed_images && !_convert_colors ? own_channels(color_map) : 0;
     // Keep the unscaled eight-bit ink just as for a verified pair of ink
     // and coverage planes. Poppler still applies Decode to the preview.
     bool const opaque_spot = own.empty() && channels == 1 && !mask_colors && !invert_alpha && _is_top_level &&
@@ -3389,10 +3389,48 @@ static void set_picture_opacity(Inkscape::XML::Node *node, GfxState *state)
     }
 }
 
+static bool unit_intervals(Object const &values, int channels);
+
+// A mixed-depth soft mask prints as a separate luminosity Form. Read
+// its plain gray image as numeric coverage again, including the low
+// bytes that would be lost from an RGB preview. Leave other mask art
+// (in particular calibrated gray, CMYK and ink pictures) on that preview.
+static std::string read_gray_coverage(Stream *stream, GfxImageColorMap *map, int width, int height)
+{
+    if (!stream || !map || width <= 0 || height <= 0 || width > (1 << 25) / height ||
+        dynamic_cast<EmbedStream *>(stream->getBaseStream()) || map->getColorSpace()->getMode() != csDeviceGray ||
+        map->getNumPixelComps() != 1 || map->getDecodeLow(0) != 0 || map->getDecodeHigh(0) != 1 ||
+        (map->getBits() != 8 && map->getBits() != 16)) return {};
+    auto *dict = stream->getDict();
+    if (!dict || !dict->lookup("Type").isName("XObject") || !dict->lookup("Subtype").isName("Image") ||
+        !dict->lookup("ColorSpace").isName("DeviceGray") || !dict->hasKey("Length")) return {};
+    auto const matches = [&](char const *key, int expected) {
+        auto value = dict->lookup(key);
+        return value.isInt() && value.getInt() == expected;
+    };
+    // Seven required keys and only the three optional ones checked here.
+    if (!matches("Width", width) || !matches("Height", height) || !matches("BitsPerComponent", map->getBits()) ||
+        dict->getLength() != 7 + dict->hasKey("Filter") + dict->hasKey("Interpolate") + dict->hasKey("Decode") ||
+        (dict->hasKey("Filter") &&
+         (!dict->lookup("Filter").isName("FlateDecode") || stream->getKind() != strFlate)) ||
+        (dict->hasKey("Interpolate") && !dict->lookup("Interpolate").isBool()) ||
+        (dict->hasKey("Decode") && !unit_intervals(dict->lookup("Decode"), 1))) return {};
+    std::string coverage;
+    if (!read_picture_plane(stream, std::size_t(width) * height * (map->getBits() / 8), coverage)) return {};
+    return coverage;
+}
+
 void SvgBuilder::addImage(GfxState *state, Stream *str, int width, int height, GfxImageColorMap *color_map,
                           bool interpolate, int *mask_colors)
 {
-    Inkscape::XML::Node *image_node = _createImage(str, width, height, color_map, interpolate, mask_colors);
+    std::string coverage;
+    if (_is_top_level && _embed_images && !_convert_colors && !interpolate && !mask_colors &&
+        _mask_groups.size() == 1 && _mask_groups.back().gray_coverage && _insideSoftMask()) {
+        coverage = read_gray_coverage(str, color_map, width, height);
+    }
+    bool const alpha_only = !coverage.empty();
+    auto *image_node = _createImage(str, width, height, color_map, interpolate, mask_colors,
+                                    alpha_only, false, std::move(coverage));
     if (image_node) {
         set_picture_opacity(image_node, state);
         _setBlendMode(image_node, state);
@@ -3806,7 +3844,7 @@ void SvgBuilder::addSoftMaskedImage(GfxState *state, Stream *str, int width, int
                                     GfxImageColorMap *mask_color_map, bool mask_interpolate)
 {
     PicturePlanes separate;
-    if (_is_top_level && _embed_images && !_convert_colors && _mask_groups.empty() && !interpolate &&
+    if (_is_top_level && _embed_images && !_convert_colors && !_insideSoftMask() && !interpolate &&
         !mask_interpolate && width == mask_width && height == mask_height) {
         auto planes = picture_planes(str, color_map, mask_str, mask_color_map, width, height);
         if (planes && color_map->getBits() != mask_color_map->getBits()) {
@@ -3971,8 +4009,8 @@ void SvgBuilder::applyOptionalMask(Inkscape::XML::Node *mask, Inkscape::XML::Nod
 /**
  * \brief Starts building a new transparency group
  */
-void SvgBuilder::startGroup(GfxState *state, double *bbox, GfxColorSpace * /*blending_color_space*/, bool isolated,
-                           bool knockout, bool for_softmask)
+void SvgBuilder::startGroup(GfxState *state, double *bbox, GfxColorSpace *blending_color_space, bool isolated,
+                           bool knockout, bool for_softmask, bool plain_luminosity)
 {
     if (_group_by == GroupBy::BY_XOBJECT || for_softmask) {
         // Push group node, but don't attach to previous container yet
@@ -3980,7 +4018,10 @@ void SvgBuilder::startGroup(GfxState *state, double *bbox, GfxColorSpace * /*ble
     }
 
     if (for_softmask) {
-        _mask_groups.push_back(state);
+        bool const gray_coverage = plain_luminosity && isolated && !knockout && blending_color_space &&
+                                   (blending_color_space->getMode() == csDeviceGray ||
+                                    blending_color_space->getMode() == csDeviceRGB);
+        _mask_groups.push_back({state, gray_coverage});
         // Create a container for the mask
         _pushContainer(_createMask(1.0, 1.0));
     }

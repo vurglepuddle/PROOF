@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -245,64 +246,27 @@ def check_pdf(path, editable=False, rows=ROWS):
             assert image.get_data() == data, (name, path)
 
 
-def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
-    """Keep both planes of different depths editable separately."""
-    prefix = 'coverage' if wide_mask else 'mixed'
-    rows = COVERAGE if wide_mask else MIXED
-    if icc:
-        prefix = 'icc-' + prefix
-        rows = ICC_COVERAGE if wide_mask else ICC_MIXED
-    elif gray_profile:
-        prefix = 'calibrated-' + prefix
-        rows = tuple(name + ('-8-colour' if wide_mask else '-8-mask') for name in ('gray-icc-flate', 'gray-cal'))
-    source, svg, printed = prefix + '.pdf', prefix + '.svg', prefix + '-print.pdf'
-    generate(out / source, rows, gray_profile=gray_profile)
-    export(source, svg)
-    tree = ET.parse(out / svg)
-    ns = '{http://www.w3.org/2000/svg}'
-    nodes = [node for node in tree.iter(ns + 'image') if 'mask' in node.attrib]
-    assert len(nodes) == len(rows)
+def check_plane(node, n, depth, expected, profile=None):
+    tags, raw = retained(node, profile)
+    assert tags[277] == n and 338 not in tags
+    assert tags[258] == (depth,) * n
+    if depth == 16:
+        assert struct.unpack(f'<{W * H * n}H', raw) == struct.unpack(f'>{W * H * n}H', expected)
+    else:
+        assert raw == expected[::2]
 
-    def check_tiff(node, n, depth, expected, profile=None):
-        tags, raw = retained(node, profile)
-        assert tags[277] == n and 338 not in tags
-        assert tags[258] == (depth,) * n
-        if depth == 16:
-            assert struct.unpack(f'<{W * H * n}H', raw) == struct.unpack(f'>{W * H * n}H', expected)
-        else:
-            assert raw == expected[::2]
 
-    for name, node in zip(rows, nodes):
-        n, colour, alpha = planes(name)
-        check_tiff(node, n, 8 if wide_mask else 16, colour, gray_profile if '-icc' in name else None)
-        if gray_profile:
-            assert preview(node, True).getchannel('A').getextrema() == (255, 255)
-        ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
-        cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
-        assert PROOF + 'calibrated-gray' not in cover.attrib
-        if wide_mask:
-            check_tiff(cover, 1, 16, alpha)
-        else:
-            assert PROOF + 'samples' not in cover.attrib
-        href = cover.get('href') or cover.attrib['{http://www.w3.org/1999/xlink}href']
-        with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
-            assert png.mode == 'L' and png.tobytes() == alpha[::2], name
+def centres(dll, path, rows):
+    tool = dll / ('pdftoppm.exe' if os.name == 'nt' else 'pdftoppm')
+    p = subprocess.run([tool, '-png', '-singlefile', '-r', '288', path], capture_output=True,
+                       timeout=30, check=True, stdin=subprocess.DEVNULL)
+    with Image.open(io.BytesIO(p.stdout)) as result:
+        assert result.size == (W * 4, H * len(rows) * 4)
+        return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(rows)) for x in range(W)]
 
-    if wide_mask:
-        # A mask is neutral coverage even in a CMYK document. A retained
-        # gray picture outside a mask may instead preview as black ink.
-        export(svg, prefix + '.png', f'--export-width={4 * W}', '--export-background-opacity=0')
-        with Image.open(out / (prefix + '.png')) as picture:
-            assert picture.size == (4 * W, 4 * H * len(rows))
-            shown = picture.getchannel('A')
-            target = b''.join(planes(name)[2][::2] for name in rows)
-            assert bytes(shown.getpixel((4 * x + 2, 4 * y + 2))
-                         for y in range(H * len(rows)) for x in range(W)) == target
 
-    log = export(svg, printed)
-    if gray_profile:
-        GRAY_HELPERS['check_warning'](log, {node.attrib['id'] for node in nodes})
-    reader = PdfReader(out / printed)
+def check_separate_pdf(path, rows):
+    reader = PdfReader(path)
     page = reader.pages[0]
     images = GRAY_HELPERS['pdf_images']
 
@@ -333,19 +297,64 @@ def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
     assert len(found) == len(rows)
     for name, (obj, mask) in zip(rows, found):
         n, colour, alpha = planes(name)
+        wide_mask = name.endswith('-8-colour')
+        assert mask is not None, (path, name)
         assert obj['/ColorSpace'] == ('/DeviceGray' if n == 1 else '/DeviceCMYK')
         assert obj['/BitsPerComponent'] == (8 if wide_mask else 16)
         assert obj.get_data() == (colour[::2] if wide_mask else colour), name
         assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == (16 if wide_mask else 8)
         assert mask.get_data() == (alpha if wide_mask else alpha[::2]), name
 
-    def centres(file):
-        tool = dll / ('pdftoppm.exe' if os.name == 'nt' else 'pdftoppm')
-        p = subprocess.run([tool, '-png', '-singlefile', '-r', '288', out / file], capture_output=True,
-                           timeout=30, check=True, stdin=subprocess.DEVNULL)
-        with Image.open(io.BytesIO(p.stdout)) as result:
-            assert result.size == (W * 4, H * len(rows) * 4)
-            return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(rows)) for x in range(W)]
+
+def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
+    """Keep both planes of different depths editable separately."""
+    prefix = 'coverage' if wide_mask else 'mixed'
+    rows = COVERAGE if wide_mask else MIXED
+    if icc:
+        prefix = 'icc-' + prefix
+        rows = ICC_COVERAGE if wide_mask else ICC_MIXED
+    elif gray_profile:
+        prefix = 'calibrated-' + prefix
+        rows = tuple(name + ('-8-colour' if wide_mask else '-8-mask') for name in ('gray-icc-flate', 'gray-cal'))
+    source, svg, printed = prefix + '.pdf', prefix + '.svg', prefix + '-print.pdf'
+    generate(out / source, rows, gray_profile=gray_profile)
+    export(source, svg)
+    tree = ET.parse(out / svg)
+    ns = '{http://www.w3.org/2000/svg}'
+    nodes = [node for node in tree.iter(ns + 'image') if 'mask' in node.attrib]
+    assert len(nodes) == len(rows)
+
+    for name, node in zip(rows, nodes):
+        n, colour, alpha = planes(name)
+        check_plane(node, n, 8 if wide_mask else 16, colour, gray_profile if '-icc' in name else None)
+        if gray_profile:
+            assert preview(node, True).getchannel('A').getextrema() == (255, 255)
+        ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
+        cover = tree.find(f".//{ns}mask[@id='{ref}']/{ns}image")
+        assert PROOF + 'calibrated-gray' not in cover.attrib
+        if wide_mask:
+            check_plane(cover, 1, 16, alpha)
+        else:
+            assert PROOF + 'samples' not in cover.attrib
+        href = cover.get('href') or cover.attrib['{http://www.w3.org/1999/xlink}href']
+        with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
+            assert png.mode == 'L' and png.tobytes() == alpha[::2], name
+
+    if wide_mask:
+        # A mask is neutral coverage even in a CMYK document. A retained
+        # gray picture outside a mask may instead preview as black ink.
+        export(svg, prefix + '.png', f'--export-width={4 * W}', '--export-background-opacity=0')
+        with Image.open(out / (prefix + '.png')) as picture:
+            assert picture.size == (4 * W, 4 * H * len(rows))
+            shown = picture.getchannel('A')
+            target = b''.join(planes(name)[2][::2] for name in rows)
+            assert bytes(shown.getpixel((4 * x + 2, 4 * y + 2))
+                         for y in range(H * len(rows)) for x in range(W)) == target
+
+    log = export(svg, printed)
+    if gray_profile:
+        GRAY_HELPERS['check_warning'](log, {node.attrib['id'] for node in nodes})
+    check_separate_pdf(out / printed, rows)
 
     reference = source
     if icc or gray_profile:
@@ -353,11 +362,132 @@ def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
         # device values so the viewer does not apply the calibration first.
         reference = prefix + '-device.pdf'
         generate(out / reference, rows, device_reference=True)
-    assert centres(reference) == centres(printed)
+    assert centres(dll, out / reference, rows) == centres(dll, out / printed, rows)
     export(svg, prefix + '.ai', NATIVE, refusal='pictures in opacity masks')
     label = ' ICCBased CMYK' if icc else ' calibrated gray' if gray_profile else ''
     print('PASS' + label, 'separate 16-bit', 'coverage' if wide_mask else 'inks',
           'with exact printed sample centres and native refusal', flush=True)
+
+
+def mask_reprint(out, dll, export):
+    # Different depths force the first export to put the coverage in a
+    # separate luminosity Form. Reopen that PDF, not the original pair.
+    rows = (MIXED[0], MIXED[3], COVERAGE[1], COVERAGE[2])
+    generate(out / 'mixed.pdf', rows)
+    export('mixed.pdf', 'working.svg')
+    export('working.svg', 'first.pdf')
+    check_separate_pdf(out / 'first.pdf', rows)
+    export('first.pdf', 'reopened.svg')
+    tree = ET.parse(out / 'reopened.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    targets = [node for node in tree.iter() if node.get('mask', '').startswith('url(#')]
+    assert len(targets) == len(rows), len(targets)
+    for name, target in zip(rows, targets):
+        n, colour, alpha = planes(name)
+        wide_mask = name in COVERAGE
+        picture, = target.iter(ns + 'image')
+        assert PROOF + 'samples' in picture.attrib, (name, 'lost visible samples')
+        check_plane(picture, n, 8 if wide_mask else 16, colour)
+        ref = re.fullmatch(r'url\(#([^)]+)\)', target.attrib['mask'])[1]
+        mask, = tree.findall(f".//{ns}mask[@id='{ref}']//{ns}image")
+        assert PROOF + 'ink' not in mask.attrib and PROOF + 'calibrated-gray' not in mask.attrib
+        if wide_mask:
+            check_plane(mask, 1, 16, alpha)
+        else:
+            assert PROOF + 'samples' not in mask.attrib
+        href = mask.get('href') or mask.attrib['{http://www.w3.org/1999/xlink}href']
+        with Image.open(io.BytesIO(base64.b64decode(href.split(',', 1)[1]))) as png:
+            assert png.mode == 'L' and png.tobytes() == alpha[::2], name
+    assert tree.getroot().get(PROOF + 'color-mode') == 'CMYK'
+    export('reopened.svg', 'second.pdf')
+    check_separate_pdf(out / 'second.pdf', rows)
+    assert centres(dll, out / 'first.pdf', rows) == centres(dll, out / 'second.pdf', rows)
+    print('PASS separate gray coverage and visible gray and CMYK samples after PDF reopen and reprint', flush=True)
+
+
+def mask_guards(out, export, exe, env):
+    # A visible spot picture with its own soft mask, followed by mask
+    # artwork that must never register an ink or retain print colours.
+    cases = ('pair', 'spot', 'process', 'calibrated', 'reversed', 'smooth', 'short', 'alpha', 'transfer')
+    writer = PdfWriter()
+    writer.pdf_header = '%PDF-1.7'
+    page = writer.add_blank_page(W, H * len(cases))
+    states, pictures, commands = D(), D(), []
+    gray = N('/DeviceGray')
+    _, levels, alpha = planes('gray')
+
+    def picture(space, samples):
+        image = DecodedStreamObject()
+        image.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/Width'): I(W),
+                      N('/Height'): I(H), N('/BitsPerComponent'): I(16), N('/ColorSpace'): space})
+        image.set_data(samples)
+        return image
+
+    def spot(name):
+        curve = D({N('/FunctionType'): I(2), N('/Domain'): A([I(0), I(1)]), N('/N'): I(1),
+                   N('/C0'): A([I(0)] * 4), N('/C1'): A([I(1), I(0), I(0), I(0)])})
+        return A([N('/Separation'), N(name), N('/DeviceCMYK'), curve])
+
+    for i, case in enumerate(cases):
+        subject = picture(gray, levels)
+        artwork = picture(gray, alpha)
+        if case == 'pair':
+            subject = picture(spot('/Printed'), levels)
+            subject[N('/SMask')] = writer._add_object(picture(gray, alpha))
+            artwork[N('/Decode')] = A([I(0), I(1)])
+        elif case == 'spot':
+            artwork[N('/ColorSpace')] = spot('/Hidden')
+        elif case == 'process':
+            artwork = picture(N('/DeviceCMYK'), planes('process')[1])
+        elif case == 'calibrated':
+            artwork[N('/ColorSpace')] = A([N('/CalGray'), D({N('/WhitePoint'): A([I(1)] * 3)})])
+        elif case == 'reversed':
+            artwork[N('/Decode')] = A([I(1), I(0)])
+        elif case == 'smooth':
+            artwork[N('/Interpolate')] = B(True)
+        elif case == 'short':
+            artwork.set_data(alpha[:-1])
+        group = DecodedStreamObject()
+        group.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Form'), N('/BBox'): A([I(0)] * 2 + [I(1)] * 2),
+                      N('/Group'): D({N('/S'): N('/Transparency'), N('/I'): B(True), N('/CS'): N('/DeviceRGB')}),
+                      N('/Resources'): D({N('/XObject'): D({N('/Art'): writer._add_object(artwork)})})})
+        group.set_data(b'/Art Do\n')
+        soft = D({N('/S'): N('/Alpha' if case == 'alpha' else '/Luminosity'), N('/G'): writer._add_object(group)})
+        if case == 'transfer':
+            soft[N('/TR')] = D({N('/FunctionType'): I(2), N('/Domain'): A([I(0), I(1)]), N('/N'): I(2)})
+        states[N(f'/G{i}')] = D({N('/SMask'): soft})
+        pictures[N(f'/P{i}')] = writer._add_object(subject)
+        commands.append(f'q {W} 0 0 {H} 0 {H * (len(cases) - i - 1)} cm /G{i} gs /P{i} Do Q')
+    contents = DecodedStreamObject()
+    contents.set_data(('\n'.join(commands) + '\n').encode('ascii'))
+    page[N('/Contents')] = writer._add_object(contents)
+    page[N('/Resources')] = D({N('/ExtGState'): states, N('/XObject'): pictures})
+    writer.write(out / 'guards.pdf')
+    export('guards.pdf', 'guards.svg')
+    tree = ET.parse(out / 'guards.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    masks = list(tree.iter(ns + 'mask'))
+    assert len(masks) == len(cases), len(masks)
+    for case, mask in zip(cases, masks):
+        art, = mask.iter(ns + 'image')
+        assert PROOF + 'ink' not in art.attrib and PROOF + 'calibrated-gray' not in art.attrib, case
+        if case == 'pair':
+            check_plane(art, 1, 16, alpha)
+        else:
+            assert PROOF + 'samples' not in art.attrib, case
+    printed, = [n for n in tree.iter(ns + 'image') if PROOF + 'ink' in n.attrib]
+    assert printed.attrib[PROOF + 'ink'] == 'Printed'
+    tags, _ = retained(printed)
+    assert tags[258] == (16, 16) and tags[338] == 2
+    result = subprocess.run([exe, '--preflight=print', out / 'guards.svg'], cwd=out, env=env, capture_output=True,
+                            timeout=60, check=True, stdin=subprocess.DEVNULL)
+    report = json.loads(result.stdout)
+    assert report['spot_inks'] == [{'name': 'Printed', 'pages': [1], 'unplaced': False}], report
+    assert not report['spot_inks_truncated']
+    export('guards.pdf', 'converted.svg', '--pdf-convert-colors')
+    converted = list(ET.parse(out / 'converted.svg').iter(ns + 'image'))
+    assert converted and all(PROOF + 'samples' not in n.attrib and PROOF + 'ink' not in n.attrib for n in converted)
+    print('PASS visible masked spot only in preflight, mask artwork exclusions and explicit conversion', flush=True)
 
 
 def luminosity_masks(out, export, gray_profile, pdftocairo):
@@ -535,7 +665,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'icc', 'icc-mixed',
+    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'mask-reprint', 'mask-guards', 'icc', 'icc-mixed',
                                            'calibrated', 'calibrated-mixed', 'calibrated-comparison',
                                            'calibrated-luminosity', 'cmyk-luminosity'))
     parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for the luminosity checks')
@@ -564,6 +694,12 @@ def main():
 
     gray_profile = None
     dll = args.dll_dir.resolve()
+    if args.only == 'mask-reprint':
+        mask_reprint(out, dll, export)
+        return
+    if args.only == 'mask-guards':
+        mask_guards(out, export, args.inkscape.resolve(), env)
+        return
     if args.only and args.only.startswith('calibrated'):
         helper = runpy.run_path(str(Path(__file__).with_name('pdf-picture-profiles-smoke.py')))
         gray_profile = helper['profiles'](dll / 'liblcms2-2.dll' if os.name == 'nt' else 'liblcms2.so.2')[1]

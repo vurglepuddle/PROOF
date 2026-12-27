@@ -2977,7 +2977,8 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     pushResources(resDict);
 
     // set up clipping groups, letting builder handle SVG group creation
-    builder->startGroup(state, bbox, blendingColorSpace, isolated, knockout, softMask);
+    builder->startGroup(state, bbox, blendingColorSpace, isolated, knockout, softMask,
+                        softMask && !alpha && !transferFunc);
 
     // save current graphics state
     saveState();
