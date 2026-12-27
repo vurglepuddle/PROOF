@@ -107,7 +107,12 @@ bool gray_png_header(std::string_view data)
            data[25] == 0;
 }
 
-static bool plain_png(std::string_view data, RgbDownsample const &plan, int colour_type)
+bool mono_png_header(std::string_view data)
+{
+    return gray_png_header(data) && data[24] == 1;
+}
+
+static bool plain_png(std::string_view data, RgbDownsample const &plan, int colour_type, int depth = 8)
 {
     if (!allowed_size(plan.source_width, plan.source_height) || data.size() > 64 * 1024 * 1024 ||
         !data.starts_with("\x89PNG\r\n\x1a\n")) return false;
@@ -129,7 +134,7 @@ static bool plain_png(std::string_view data, RgbDownsample const &plan, int colo
             // Only non-interlaced, opaque gray or RGB with standard compression and filters.
             if (type != "IHDR" || size != 13 || word(body) != std::uint32_t(plan.source_width) ||
                 word(body.substr(4)) != std::uint32_t(plan.source_height) ||
-                body[8] != 8 || body[9] != colour_type || body[10] || body[11] || body[12]) return false;
+                body[8] != depth || body[9] != colour_type || body[10] || body[11] || body[12]) return false;
         } else if (type == "IDAT") {
             if (!size || after_pixels) return false;
             pixels = true;
@@ -154,6 +159,33 @@ bool plain_rgb_png(std::string_view data, RgbDownsample const &plan)
 bool plain_gray_png(std::string_view data, RgbDownsample const &plan)
 {
     return plain_png(data, plan, 0);
+}
+
+bool plain_mono_png(std::string_view data, RgbDownsample const &plan)
+{
+    return plan.width == plan.source_width && plan.height == plan.source_height && plain_png(data, plan, 0, 1);
+}
+
+std::optional<std::vector<std::uint8_t>> pack_mono_png(std::span<std::uint8_t const> samples,
+                                                     RgbDownsample const &plan)
+try {
+    auto const [sw, sh, w, h] = plan;
+    if (!allowed_size(w, h) || w != sw || h != sh || samples.size() != std::size_t(w) * h) return {};
+    auto const stride = (std::size_t(w) + 7) / 8;
+    std::vector<std::uint8_t> packed(stride * h);
+    for (int y = 0; y < h; ++y) {
+        auto const row = samples.subspan(std::size_t(y) * w, w);
+        auto *dst = packed.data() + y * stride;
+        for (int x = 0; x < w; ++x) {
+            // DeviceGray and a grayscale PNG agree on black (0) and white (1).
+            // The first sample is the high bit. Unused bits stay zero in each row.
+            if (row[x] == 255) dst[x / 8] |= std::uint8_t(0x80u >> (x % 8));
+            else if (row[x] != 0) return {};
+        }
+    }
+    return packed;
+} catch (std::bad_alloc const &) {
+    return {};
 }
 
 template <int channels>

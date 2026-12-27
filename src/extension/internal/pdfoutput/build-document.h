@@ -192,11 +192,12 @@ public:
         int ppi = 0;
         int jpeg_quality = 0;
     };
-    void set_png_picture_options(SPDocument const &source, PngSettings rgb, PngSettings gray)
+    void set_png_picture_options(SPDocument const &source, PngSettings rgb, PngSettings gray, bool mono = false)
     {
-        _png_source = (rgb.ppi || gray.ppi || rgb.jpeg_quality || gray.jpeg_quality) ? &source : nullptr;
+        _png_source = (rgb.ppi || gray.ppi || rgb.jpeg_quality || gray.jpeg_quality || mono) ? &source : nullptr;
         _rgb = rgb;
         _gray = gray;
+        _mono_png = mono;
     }
     void set_printer_marks(bool trim, bool bleed, bool registration, bool colour_bar,
                            unsigned info_pages, double gap, double width)
@@ -355,13 +356,15 @@ private:
     SPDocument const *_png_source = nullptr;
     PngSettings _rgb;
     PngSettings _gray;
+    bool _mono_png = false;
     // Limit extra work even for a link placed at many different output sizes.
     std::size_t _remaining_source_pixels = 64 * 1024 * 1024;
-    // A full-size JPEG has a plan. Keep the original separate for excluded
-    // placements of the same link. Quality is fixed throughout one export.
+    // Full-size JPEG and packed monochrome have a plan too. Keep the original
+    // separate for excluded placements. Options are fixed throughout one export.
     using RasterKey = std::pair<CapyPDF_Image_Interpolation, std::optional<RgbDownsample>>;
     struct LinkedRaster {
         bool gray = false;
+        bool mono = false;
         std::map<RasterKey, CapyPDF_ImageId> images;
     };
     std::map<std::string, LinkedRaster> _raster_cache;

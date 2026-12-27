@@ -9,6 +9,7 @@ import re
 import runpy
 import struct
 import subprocess
+import xml.etree.ElementTree as ET
 import zlib
 
 from pypdf import PdfReader
@@ -136,6 +137,89 @@ def check_page(path, expected, *, nearest=False):
         if nearest:
             for plane in (obj, obj['/SMask']) if alpha else (obj,):
                 assert plane['/Interpolate'].value is False, (path, name, 'lost nearest sampling')
+    return found
+
+
+def bitonal(width):
+    # Fill any PNG padding with ones. The PDF must start a fresh byte for
+    # each row, with white as one and the unused low bits cleared.
+    header = struct.pack('>IIBBBBB', width, H, 1, 0, 0, 0, 0)
+    stride, padding = (width + 7) // 8, -width % 8
+    raw, packed, expanded = bytearray(), bytearray(), bytearray()
+    for bits in (0x8921, 0x7e02, 0xf013):
+        value = (bits >> (16 - width)) << padding
+        raw.append(0)
+        raw.extend((value | ((1 << padding) - 1)).to_bytes(stride, 'big'))
+        packed.extend(value.to_bytes(stride, 'big'))
+        expanded.extend(255 if bits & (0x8000 >> x) else 0 for x in range(width))
+    data = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(raw)) +
+            chunk(b'IEND', b''))
+    return data, (1, 8, b'', bytes(expanded), b''), (1, 1, b'', bytes(packed), b'')
+
+
+def check_mono(out, dll, export, bypass):
+    def embedded(data):
+        return 'data:image/png;base64,' + base64.b64encode(data).decode('ascii')
+
+    rows, ordinary, packed = [], [], []
+
+    def place(label, width, href, before, after=None, extra='', scale=1):
+        rows.append(f'<g transform="translate(0 {H * len(rows)})"><image id="{label}" href="{href}" '
+                    f'width="{width * scale}" height="{H * scale}" {extra}/></g>')
+        ordinary.append((label, width, before))
+        packed.append((label, width, after or before))
+
+    data, before, after = bitonal(W)
+    link = out / 'mono.png'
+    link.write_bytes(data)
+    uri = link.as_uri()
+    place('linked', W, uri, before, after)
+    place('embedded', W, embedded(data), before, after)
+    if not bypass:
+        for width in (1, 7, 8, 9, 13):
+            payload, full, small = bitonal(width)
+            place(f'width-{width}', width, embedded(payload), full, small)
+        # The same file can need an untouched version and a packed version.
+        place('masked', W, uri, before, extra='mask="url(#fade)"')
+        place('assigned', W, uri, before, extra='color-profile="Press"')
+        place('marked', W, embedded(data), before, extra='proof:ink-tint="0.25"')
+        place('nearest', W, uri, before, extra='style="image-rendering:pixelated"')
+        place('smooth', W, uri, before, after, 'style="image-rendering:optimizeQuality"')
+        place('smaller', W, uri, before, after, scale=.25)
+        _, profile = picture_profiles(dll)
+        for label, (payload, expected) in {
+                'tagged': png(0, 1, profile), 'keyed': png(0, 1, b'', keyed=True),
+                'gamma': (data[:33] + chunk(b'gAMA', struct.pack('>I', 100000)) + data[33:], before),
+                'two-bit': png(0, 2, b''), 'four-bit': png(0, 4, b''), 'deep': png(0, 16, b''),
+                'alpha': png(4, 8, b''), 'reversed': palette(W, 1, (b'\xff' * 3, bytes(3))),
+                'two-colours': palette(W, 1, (b'\x30\x80\x10', b'\xff\x11\x08'))}.items():
+            place(label, W, embedded(payload), expected)
+
+    source = out / 'mono.svg'
+    mask = '' if bypass else '<defs><mask id="fade"><rect width="16" height="3" fill="#888"/></mask></defs>'
+    source.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                      f'width="{W}" height="{H * len(rows)}">{mask}' + ''.join(rows) + '</svg>', encoding='utf-8')
+    if bypass:
+        check_page(export(source, 'mono.ai', 'ai.native', monoPng1Bit=True), ordinary)
+        check_page(export(source, 'latex.pdf', 'pdf.capypdf', '--export-latex', monoPng1Bit=True), ordinary)
+        result = 'native AI and LaTeX leave one-bit PNG processing off'
+    else:
+        check_page(export(source, 'ordinary.pdf', 'pdf.capypdf'), ordinary)
+        for name, settings in [('mono', {}), ('combined', dict(jpegGray=80, downsampleGray=96, predictRgbImages=True))]:
+            target = export(source, name + '.pdf', 'pdf.capypdf', monoPng1Bit=True, **settings)
+            images = check_page(target, packed)
+            ids = {}
+            for (label, _, _), obj in zip(packed, images):
+                if obj['/BitsPerComponent'] == 1:
+                    assert obj['/Filter'] == '/FlateDecode' and '/DecodeParms' not in obj, (name, label)
+                hint = obj['/Interpolate'].value if '/Interpolate' in obj else None
+                assert hint is {'nearest': False, 'smooth': True}.get(label), (name, label, hint)
+                ids[label] = obj.indirect_reference.idnum
+            assert ids['linked'] == ids['smaller'] != ids['masked'] == ids['assigned'], ids
+            assert ids['smooth'] != ids['linked'], ids
+        result = 'one-bit gray PNG rows, sampling, placement reuse and exclusions'
+    assert link.read_bytes() == data
+    print('PASS', result, flush=True)
 
 
 def check_interpolation(out, export):
@@ -328,7 +412,7 @@ def main():
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--only-interpolation', action='store_true', help='check repeated links in one PDF')
     selection.add_argument('--only', choices=('native-gray8', 'native-gray16', 'native-gray16-opaque',
-                                             'native-gray16-exclusions'), help='check editable grey PNG copies')
+                                             'native-gray16-exclusions', 'mono', 'mono-bypass'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -340,10 +424,16 @@ def main():
         folder.mkdir()
         env[key] = str(folder)
 
-    def export(source, name, extension):
+    def export(source, name, extension, *options, **settings):
         dest = out / name
+        if settings:
+            prefs = ET.Element('inkscape')
+            group = ET.SubElement(prefs, 'group', id='extensions')
+            for key, value in settings.items():
+                group.set('org.inkscape.output.pdf.capypdf.' + key, str(value).lower())
+            ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
         command = [args.inkscape.resolve(), source, '--export-extension=org.inkscape.output.' + extension,
-                   '--export-filename=' + str(dest)]
+                   *options, '--export-filename=' + str(dest)]
         p = subprocess.run(command, cwd=out, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         (out / (name + '.log')).write_bytes(p.stdout + p.stderr)
         p.check_returncode()
@@ -352,6 +442,9 @@ def main():
 
     if args.only_interpolation:
         check_interpolation(out, export)
+        return
+    if args.only in ('mono', 'mono-bypass'):
+        check_mono(out, dll, export, args.only == 'mono-bypass')
         return
     if args.only == 'native-gray16-exclusions':
         check_native_exclusions(out, dll, export)

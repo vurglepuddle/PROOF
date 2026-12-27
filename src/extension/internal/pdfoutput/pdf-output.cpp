@@ -351,7 +351,7 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         rgb.jpeg_quality = quality(mod->get_param_optiongroup("jpegRgb", "off"));
         gray.jpeg_quality = quality(mod->get_param_optiongroup("jpegGray", "off"));
 #endif
-        pdf.set_png_picture_options(*doc, rgb, gray);
+        pdf.set_png_picture_options(*doc, rgb, gray, mod->get_param_bool("monoPng1Bit", false));
     }
 #endif
     if (pdf_export) {
@@ -529,6 +529,7 @@ void PdfOutput::init()
 #ifdef PROOF_CAPYPDF_PDF17
             "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
             "<param name='predictRgbImages' gui-text='" N_("Optimize RGB pictures without losing detail") "' type='bool'>false</param>\n"
+            "<param name='monoPng1Bit' gui-text='" N_("Keep monochrome PNGs at 1 bit") "' type='bool'>false</param>\n"
             "<param name='downsampleRgb' gui-text='" N_("Bicubic downsampling for RGB PNG pictures") "' type='optiongroup' appearance='combo'>\n"
                 "<option value='off'>" N_("Off") "</option>\n"
                 "<option value='300'>" N_("300 ppi for pictures above 450 ppi") "</option>\n"

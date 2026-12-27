@@ -18,10 +18,14 @@ struct RgbDownsample {
 };
 
 /// A placement can be measured before the linked or embedded PNG has been read.
-/// The file's colour type selects its size. A full-size plan requests JPEG only.
+/// The file's colour type selects its size. Monochrome is always full-size.
 struct PngPlans {
     std::optional<RgbDownsample> rgb, gray;
-    auto const &select(bool is_gray) const { return is_gray ? gray : rgb; }
+    std::optional<RgbDownsample> mono = {};
+    auto const &select(bool is_gray, bool one_bit = false) const
+    {
+        return is_gray ? (one_bit ? mono : gray) : rgb;
+    }
 };
 
 /// Reduce both dimensions by the same ratio only when the weakest fitted
@@ -30,10 +34,16 @@ std::optional<RgbDownsample> plan_rgb_downsample(int width, int height, double p
 
 /// Used to select a plan only. Eligibility still requires the complete PNG checks.
 bool gray_png_header(std::string_view data);
+bool mono_png_header(std::string_view data);
 
 /// Pre-decode eligibility only. The PNG decoder still checks CRCs and pixels.
 bool plain_rgb_png(std::string_view data, RgbDownsample const &plan);
 bool plain_gray_png(std::string_view data, RgbDownsample const &plan);
+bool plain_mono_png(std::string_view data, RgbDownsample const &plan);
+
+/// Repack libpng's expanded black and white samples with byte-aligned PDF rows.
+std::optional<std::vector<std::uint8_t>> pack_mono_png(std::span<std::uint8_t const> samples,
+                                                     RgbDownsample const &plan);
 
 /// Opaque, tightly packed RGB8 or Gray8 source and result, in the same row order.
 /// On failure keep the original full-resolution image.

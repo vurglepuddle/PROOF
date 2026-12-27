@@ -176,7 +176,9 @@ void DrawContext::paint_raster(SPImage const *image)
                 }
                 return size;
             };
-            return PngPlans{.rgb = plan(_doc._rgb), .gray = plan(_doc._gray)};
+            PngPlans result{.rgb = plan(_doc._rgb), .gray = plan(_doc._gray)};
+            if (_doc._mono_png) result.mono = RgbDownsample{img_width, img_height, img_width, img_height};
+            return result;
         }
         return {};
     }();
@@ -286,7 +288,9 @@ void DrawContext::paint_raster(SPImage const *image)
         try {
             auto const data = std::string_view(decoded, decoded_len);
             bool const gray = gray_png_header(data);
-            if (auto const &plan = plans.select(gray)) raster_id = _doc.try_process_png(data, props, *plan, gray);
+            if (auto const &plan = plans.select(gray, _doc._mono_png && mono_png_header(data))) {
+                raster_id = _doc.try_process_png(data, props, *plan, gray);
+            }
             if (!raster_id) raster_id = _doc.add_own_pixels(data, props);
             if (!raster_id) {
                 // Note this memory image is not cached.

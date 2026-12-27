@@ -101,6 +101,49 @@ TEST(PdfGrayDownsample, OnlyPlainOpaqueGray8WithMatchingDimensions)
     }
 }
 
+TEST(PdfGrayDownsample, MonoRestartsEachRowAndRefusesPartialSamples)
+{
+    RgbDownsample const size{9, 2, 9, 2};
+    Bytes raw{255, 0, 0, 0, 0, 0, 0, 255, 255, 0, 255, 0, 0, 0, 0, 0, 0, 0};
+    auto bits = pack_mono_png(raw, size);
+    ASSERT_TRUE(bits);
+    EXPECT_EQ(*bits, (Bytes{0x81, 0x80, 0x40, 0x00}));
+    EXPECT_FALSE(pack_mono_png(raw, {9, 2, 8, 2}));
+    EXPECT_FALSE(pack_mono_png({}, {0, 0, 0, 0}));
+    raw[0] = 254;
+    EXPECT_FALSE(pack_mono_png(raw, size));
+    raw[0] = 0;
+    raw.pop_back();
+    EXPECT_FALSE(pack_mono_png(raw, size));
+}
+
+TEST(PdfGrayDownsample, MonoRequiresDirectOneBitGrayAtFullSize)
+{
+    // One row, a black pixel and a white one.
+    auto const mono = "\x89PNG\r\n\x1a\n"
+                      "\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x01\0\0\0\0\xdc\x59\x42\x27"
+                      "\0\0\0\x0aIDAT\x78\x9c\x63\x70\0\0\0\x42\0\x41\x29\x37\xf4\xef"
+                      "\0\0\0\0IEND\xae\x42\x60\x82"s;
+    RgbDownsample const size{2, 1, 2, 1};
+    EXPECT_TRUE(mono_png_header(mono));
+    EXPECT_TRUE(plain_mono_png(mono, size));
+    EXPECT_FALSE(plain_mono_png(mono, {2, 1, 1, 1}));
+    EXPECT_FALSE(plain_mono_png(gray_png, size));
+    EXPECT_FALSE(mono_png_header(gray_png));
+    for (std::size_t n = 0; n < mono.size(); ++n) {
+        if (n <= 25) {
+            EXPECT_FALSE(mono_png_header(std::string_view(mono).substr(0, n)));
+        }
+        EXPECT_FALSE(plain_mono_png(std::string_view(mono).substr(0, n), size)) << n;
+    }
+    for (auto tag : {"iCCP", "sRGB", "gAMA", "tRNS", "PLTE", "eXIf", "acTL", "sBIT"}) {
+        auto tagged = mono;
+        tagged.insert(33, "\0\0\0\x03tEXtK\0V\xc8\x27\x95\xb8"s);
+        tagged.replace(37, 4, tag);
+        EXPECT_FALSE(plain_mono_png(tagged, size)) << tag;
+    }
+}
+
 TEST(PdfGrayDownsample, IndependentPlacementSizesAndJpeg)
 {
     PngPlans plans{plan_rgb_downsample(300, 150, 600, 150), plan_rgb_downsample(300, 150, 600, 300)};
