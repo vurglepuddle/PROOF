@@ -9792,6 +9792,49 @@ TEST_F(AiNativeImportTest, WrittenTypeKeepsItsFeaturesInTheStory)
     EXPECT_EQ(texts->stories[2]->lines.at(0).runs.at(0).style.font, "PROOFNoSuchFont-Bold");
 }
 
+TEST_F(AiNativeImportTest, WrittenTypeKeepsGapsInInheritedCharacterLines)
+{
+    // Both lines start on. The middle letters keep only the strike, neither line,
+    // then only the underline. The last letter inherits both again.
+    auto doc = svg_document(
+        "<text id='type' x='10' y='30' font-family='Arial' font-size='16' "
+        "text-decoration-line='underline line-through'>"
+        "A<tspan text-decoration-line='line-through'>B<tspan text-decoration-line='none'>C</tspan></tspan>"
+        "<tspan text-decoration-line='underline'>D</tspan><tspan>E</tspan></text>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto text = cast<SPText>(doc->getObjectById("type"));
+    ASSERT_TRUE(text);
+    auto const &layout = text->layout;
+    ASSERT_EQ(layout.iteratorToCharIndex(layout.end()), 5);
+    std::string painted;
+    for (int i = 0; i < 5; ++i) {
+        auto const marks = layout.decoration(layout.spanIndex(layout.charIndexToIterator(i)));
+        painted += marks.under.empty() ? '-' : 'U';
+        painted += marks.over.empty() ? '-' : 'S';
+    }
+    ASSERT_EQ(painted, "US-S--U-US");
+
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const read = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(read);
+    ASSERT_EQ(read->stories.size(), 1u) << read->error;
+    ASSERT_TRUE(read->stories[0]) << read->errors[0];
+    auto const &lines = read->stories[0]->lines;
+    ASSERT_EQ(lines.size(), 1u);
+    std::string content, saved;
+    for (auto const &run : lines[0].runs) {
+        content += run.text;
+        for (std::size_t i = 0; i < run.text.size(); ++i) {
+            saved += run.style.underline ? 'U' : '-';
+            saved += run.style.strikethrough ? 'S' : '-';
+        }
+    }
+    EXPECT_EQ(content, "ABCDE");
+    EXPECT_EQ(saved, painted);
+}
+
 TEST_F(AiNativeImportTest, WrittenTypeInInksNamesTheirArtStylesAndReadsBack)
 {
     auto doc = svg_document(R"(<text id="whole" xml:space="preserve" x="10" y="20" style="font-family:Arial;font-size:16px">Spot</text>)"

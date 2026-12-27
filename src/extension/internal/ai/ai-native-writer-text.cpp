@@ -1176,8 +1176,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             if (o == text) break;
         }
         f[9] = real(shift * s);
-        f[15] = strikethrough ? "1" : "0";
-        f[16] = underline ? "1" : "0";
+        // A span can clear either inherited line. Keep checking all declarations
+        // for unsupported cases, but write only what the layout draws on this run.
+        auto const &decoration = st->text_decoration_line;
+        f[15] = strikethrough && decoration.line_through ? "1" : "0";
+        f[16] = underline && decoration.underline ? "1" : "0";
         // Not yet on a path: PROOF's reader doesn't read them there.
         if (on_path && (shift != 0 || f[13] != "0")) own.insert("type on a path raised, lowered or shifted");
         if (on_path && (underline || strikethrough)) own.insert("type on a path underlined or struck through");
