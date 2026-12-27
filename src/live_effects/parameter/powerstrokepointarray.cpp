@@ -7,6 +7,8 @@
 
 #include "powerstrokepointarray.h"
 
+#include <algorithm>
+#include <optional>
 #include <glibmm/i18n.h>
 #include <2geom/bezier-to-sbasis.h>
 #include <2geom/piecewise.h>
@@ -61,19 +63,37 @@ void PowerStrokePointArrayParam::param_transform_multiply(Geom::Affine const &po
     }
 }
 
-/** call this method to recalculate the controlpoints such that they stay at the same location relative to the new path. Useful after adding/deleting nodes to the path.*/
-void
-PowerStrokePointArrayParam::recalculate_controlpoints(Geom::PathVector pv)
+// Breaking at a node keeps the same directed curves. Opening a closed
+// path can also move the first curve. Verify the entire sequence before
+// reusing the original parameters (one unit per non-degenerate curve).
+static std::optional<size_t> unchanged_curve_start(Geom::Piecewise<Geom::D2<Geom::SBasis>> const &old,
+                                                  Geom::PathVector const &paths)
 {
-    Inkscape::LivePathEffect::LPEPowerStroke *lpe = dynamic_cast<Inkscape::LivePathEffect::LPEPowerStroke *>(param_effect);
-    Geom::PathVector prev_pv = path_from_piecewise(last_pwd2, 0.01);
-    if (lpe) {
-        std::vector<Geom::Point> points;
+    if (old.empty() || paths.empty()) return {};
+    auto const next = Geom::paths_to_pw(paths);
+    if (old.size() != next.size()) return {};
+    auto const first = std::find(old.segs.begin(), old.segs.end(), next.segs.front());
+    if (first == old.segs.end() ||
+        !std::equal(first, old.segs.end(), next.segs.begin()) ||
+        !std::equal(old.segs.begin(), first, next.segs.begin() + (old.segs.end() - first))) return {};
+    return first - old.segs.begin();
+}
+
+void PowerStrokePointArrayParam::recalculate_controlpoints(Geom::PathVector pv)
+{
+    if (!dynamic_cast<LPEPowerStroke *>(param_effect)) return;
+    if (auto start = unchanged_curve_start(last_pwd2, pv)) {
+        // Projecting the handle can jump to a nearby return leg of a narrow path.
+        for (auto &point : _vector) {
+            auto &t = point[Geom::X];
+            if (last_pwd2.domain().contains(t)) t = t < *start ? t + (last_pwd2.size() - *start) : t - *start;
+        }
+    } else {
         for (size_t index = 0; index < _vector.size(); index++) {
             knot_reposition(index, pv);
         }
-        write_to_SVG();
     }
+    write_to_SVG();
 }
 
 Geom::Point
