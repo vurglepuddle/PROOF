@@ -3,8 +3,8 @@
 # Run in an MSYS2 UCRT64 login shell with the repository's pinned submodules.
 set -euo pipefail
 
-if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates|preflight)$ ]]; then
-    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates|preflight}" >&2
+if [[ $# != 1 || ! $1 =~ ^(configure|inks|clones|pictures|plates|preflight|suites)$ ]]; then
+    echo "Usage: bash buildtools/proof-ci-editor.sh {configure|inks|clones|pictures|plates|preflight|suites}" >&2
     exit 2
 fi
 scope=$1
@@ -123,6 +123,12 @@ case "$scope" in
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
                         test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
                         test_pdf-outline test_svg-extension) ;;
+    # Whole suites that no other scope builds.
+    suites)    targets=(test_geom-kernel test_path-unite test_boolop-attr test_mcp-{json,protocol,pipe,tools}
+                        test_ai-native-reader test_ai-native-writer-gradient test_extensions-pdfoutput
+                        test_tiff-pixels test_psd-pixels test_ink-model test_path-print-settings test_clip-blend
+                        test_select-duplicate test_object-links test_style-internal test_pdf-utils
+                        test_page-management test_print-dialog) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -330,10 +336,11 @@ run_pdf_check() {
     fi
 }
 
+# With no names after the suite, every case in it runs and any that skip are listed.
 run_suite() {
     local suite=$1 IFS=: filter run var
     shift
-    filter=$*
+    filter=${*:-*}
     run=$(mktemp -d "./$suite.XXXXXXXX")
     for var in INKSCAPE_PROFILE_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
         mkdir "$run/$var"
@@ -350,16 +357,23 @@ import sys
 import xml.etree.ElementTree as ET
 
 expected = set(sys.argv[2:])
-passed = set()
+passed, skipped = set(), set()
 for case in ET.parse(sys.argv[1]).iter('testcase'):
     if case.get('status') == 'run' and case.get('result') == 'completed':
         passed.add(case.get('classname') + '.' + case.get('name'))
-if not passed or passed != expected:
+    elif case.get('result') == 'skipped':
+        skipped.add(case.get('classname') + '.' + case.get('name'))
+if passed and not expected:
+    print(f'PASS whole suite, {len(passed)} cases. Skipped: {sorted(skipped) or "none"}')
+elif not passed or passed != expected:
     sys.exit(f'Unexpected GTest results. Missing {sorted(expected - passed)}, extra {sorted(passed - expected)}')
 PY
 }
 
 case "$scope" in
+    suites)
+        for suite in "${targets[@]}"; do run_suite "$suite"; done
+        ;;
     preflight)
         run_suite test_svg-extension \
             SvgExtensionTest.AuthoredVisibilitySurvivesTextFallback \
