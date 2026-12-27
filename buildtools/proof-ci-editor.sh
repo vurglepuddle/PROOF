@@ -114,7 +114,7 @@ PY
 fi
 
 case "$scope" in
-    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint) ;;
+    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
@@ -454,6 +454,8 @@ case "$scope" in
         run_suite test_preflight-paint \
             PreflightPaintTest.SourceCmykPercentUsesTheOriginalRecipe \
             PreflightPaintTest.SourceCmykPercentUsesOnlyRelevantStops \
+            PreflightPaintTest.SourceCmykMeshKeepsKnownRecipesWithoutCountingInkPreviews \
+            PreflightPaintTest.SourceCmykMeshUsesTheTaggedCornerNumbers \
             PreflightPaintTest.SpotInventoryUsesResolvedSolidAndContextAtZeroTint \
             PreflightPaintTest.SpotInventoryKeepsPartialEvidenceAndSeparatesCollapsedRamps \
             PreflightPaintTest.SpotInventoryLimitsDistinctNamesAndRetainsSortedPrefix \
@@ -464,6 +466,11 @@ case "$scope" in
             PreflightPaintTest.ZeroLengthGradientsUseOnlyTheLastStop \
             PreflightPaintTest.AssignedPressKeepsSourceModel
         run_suite test_preflight-picture \
+            PreflightPicture.CmykPeakPreservesRetainedTiffBytes \
+            PreflightPicture.CmykPeakUsesEachFullPrecisionPixel \
+            PreflightPicture.CmykPeakDeclinesMaskedUnsupportedAndCorruptData \
+            PreflightPicture.SourceCmykUsesVerifiedSamplesAtEachPlacement \
+            PreflightPicture.SourceCmykDeclinesMaskedSamplesAndStaleBindings \
             PreflightPicture.SpotInventoryOnlyNamesVerifiedActivePictures \
             PreflightPicture.FittedRectanglesAndViewBox \
             PreflightPicture.EmptyMarginsDoNotPrintOnAnotherPage \
@@ -477,6 +484,7 @@ case "$scope" in
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
             PreflightReportTest.SourceCmykIsOptionalAndFlagsOnlyStrongerMixes \
+            PreflightReportTest.SourceCmykMeshUsesTheStrongestAuthoredCornerOncePerPaint \
             PreflightReportTest.SourceCmykLimitIsAWholePercentage \
             PreflightReportTest.SourceCmykChecksOnlyPaintedTextSpans \
             PreflightReportTest.TextSpanOpacityNamesEachPaintedSourceAndItsClone \
@@ -557,6 +565,27 @@ case "$scope" in
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
+        run_suite test_sp-gradient \
+            MeshObjectTest.FittingAReferencedMeshKeepsTheOriginalRowsAndDropsTheLink \
+            MeshObjectTest.BatchFillsAreFittedIndependentlyAcrossUndoAndReload \
+            MeshObjectTest.InvalidBatchDoesNotAddDefinitionsOrChangeAnyFill \
+            MeshObjectTest.MeshStopRulesSurviveNewIdsAndReload \
+            MeshObjectTest.IncompleteRowsAndInvalidSidesCannotPopulateOrCopyAMesh \
+            MeshObjectTest.ClearedPathsAndTensorsInvalidateAndRecoverTheMesh \
+            MeshObjectTest.ClosedSidesCanOmitTheirLastPoint
+        run_suite test_mesh-editor \
+            MeshPreviewDocumentTest.AllFourPatchesFitAtBothScalesWithoutMovingTheMesh \
+            MeshPreviewDocumentTest.TransparentAndSingularMeshesShowTheCheckerboard
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_mesh-editor \
+            MeshEditorTest.TwoListsRefreshTheirOwnChangedPreview \
+            MeshEditorTest.GeometryAndRootChangesRefreshOnlyTheirPreview \
+            MeshDropperTest.CopiesSelectedFillsTogetherAndUndoesOnce \
+            MeshDropperTest.RejectsSelfLockedAndTransparentHits \
+            MeshDropperTest.ColorGesturesStillSample \
+            MeshDropperTest.ReverseClickKeepsTheSelectionAndDropsAColor
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
+            TypeSelectionCues.InlineKnotTracksFirstPositionedSpan \
+            TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.PaintOpacityScalesEachRadialAndLinearStopOnce \
             GradientRenderingTest.AssignStopInkIsolatesSharedPaintAndUndoesInOneStep \
@@ -657,6 +686,7 @@ case "$scope" in
         run_pdf_check cmyk-mask 3
         run_pdf_check mask16 5
         run_pdf_check mask16 1 --only mask-reprint
+        run_pdf_check mask16 1 --only interpolation
         run_pdf_check mask16 1 --only mask-guards
         run_pdf_check mask16 3 --only icc
         run_pdf_check mask16 2 --only icc-mixed
