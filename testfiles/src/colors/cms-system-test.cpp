@@ -11,6 +11,8 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <string_view>
 #include <glib/gstdio.h>
 #include <glibmm/miscutils.h>
 
@@ -21,6 +23,10 @@
 #include "ui/widget/canvas/screen-proof-status.h"
 #include "util/scope_exit.h"
 
+#if LCMS_VERSION == 2190 && __has_include(<lcms2_plugin.h>)
+#include "gradient-q1.h"
+#endif
+
 static std::string icc_dir = INKSCAPE_TESTS_DIR "/data/colors/";
 static std::string grb_profile = INKSCAPE_TESTS_DIR "/data/colors/SwappedRedAndGreen.icc";
 static std::string display_profile = INKSCAPE_TESTS_DIR "/data/colors/display.icc";
@@ -29,6 +35,18 @@ using namespace Inkscape::Colors;
 using namespace Inkscape::Colors::CMS;
 
 namespace {
+
+TEST(GradientQ1, BundledSrgbToCmyk)
+{
+    auto const flag = std::getenv("INKSCAPE_TEST_GRADIENT_Q1");
+    if (!flag || std::string_view(flag) != "1") GTEST_SKIP() << "Set INKSCAPE_TEST_GRADIENT_Q1=1";
+#if LCMS_VERSION == 2190 && __has_include(<lcms2_plugin.h>)
+    if (cmsGetEncodedCMMversion() != 2190) GTEST_SKIP() << "This probe requires LittleCMS 2.19";
+    Inkscape::GradientQ1Probe::measure(icc_dir + "default_cmyk.icc");
+#else
+    GTEST_SKIP() << "Requires LittleCMS 2.19 headers including lcms2_plugin.h";
+#endif
+}
 
 // ================= CMS::System ================= //
 

@@ -351,6 +351,46 @@ acceptance are not part of this round. The qualified CMYK comparison uses
 the supplied SWOP v2 controls; other RGB working-space setups need separate
 qualification rather than a claim of exact Illustrator agreement.
 
+### Comparing RGB-to-CMYK gradient conversion (Q1, 2026-12-27)
+
+**Canvas and export keep the current LittleCMS conversion.** The largest
+yellow difference on the sRGB grid exceeded the normal limit. At RGB fractions
+`(0.4375, 0.5, 0.25)`, yellow changed from 91.683835% to 91.699682%, a
+difference of 0.015847 percentage points.
+
+This developer probe compares `TransformColor` with a binary64 evaluation
+of its optimized LittleCMS 2.19 stages using the bundled
+`testfiles/data/colors/default_cmyk.icc`, relative colorimetric intent
+and black point compensation. Only the final sRGB-to-CMYK step changes.
+The 900 mm Perceptual ramp from 100% K to 100% C keeps the current
+endpoint conversions, Oklab blend and 35% midpoint.
+
+Largest sampled absolute differences per plate, in ink fractions (1 = 100%)
+
+| Samples | C | M | Y | K |
+|---|---:|---:|---:|---:|
+| 33³ sRGB grid | 0.000100848 | 0.000101831 | 0.000158470 | 0.000069827 |
+| 10,001 ramp positions | 0.000117804 | 0.000081323 | 0.000106158 | 0.000052812 |
+| 129 ramp knots and their binary64 neighbors (385 positions) | 0.000046905 | 0.000059855 | 0.000069278 | 0.000041425 |
+
+The comparison uses one quarter of the proposed approximation budget
+per plate, 0.000125 for normal and 0.000025 for strict. Every maximum in
+the table exceeds the strict limit. Sampling cannot bound the entire
+gradient, establish visibility or predict a printed result.
+
+Run from a configured build directory with LittleCMS 2.19 and its plugin
+header. The test skips without the opt-in flag or the matching library.
+
+```sh
+cmake --build . --target test_colors_cms-system
+cmake -E env INKSCAPE_TEST_GRADIENT_Q1=1 GTEST_FILTER=GradientQ1.BundledSrgbToCmyk ctest -V -R "^test_colors_cms-system$"
+```
+
+Check that the verbose output contains all three sample sets. CTest can
+report success for a skipped probe, and the probe records differences
+even when they exceed the limits. It prints profile and stage hashes.
+The generated sRGB profile includes a creation time, so its hash can vary.
+
 ### Illustrator 30.6 return qualification (2026-10-23)
 
 Two synthetic RGB/CMYK documents from `209a170c14` were opened in Illustrator
