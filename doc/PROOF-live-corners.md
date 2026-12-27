@@ -33,9 +33,14 @@ Alt-click cycles Round, Inverted Round and Chamfer. Double-click opens Corners,
 with a numeric radius in the document's display units, corner type, and Absolute
 or Relative rounding. Absolute specifies a circular radius at straight-sided
 corners; Relative specifies the distance along each side. Enter accepts the
-popup, Escape cancels it. The widget and rounded curve become red when a drag
-reaches the largest radius that fits the neighbouring sides. A completed drag, style change or popup
-edit makes one Undo step. A cancelled edit makes none.
+popup, Escape cancels it. If the requested radius is too large, the
+status bar shows the largest value that fits. The affected widgets
+and curves turn red. The popup also says **Radius limit reached**
+and shows the applied value in the drawing's units. Typing a new
+value and then changing style or clicking outside applies that value.
+Opening and closing the popup keeps the full radius even though only
+two decimals are shown. A completed drag, style change or popup edit
+makes one Undo step. A cancelled edit makes none.
 
 ## Editable geometry and persistence
 

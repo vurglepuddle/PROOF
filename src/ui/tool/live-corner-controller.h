@@ -70,6 +70,7 @@ private:
     Gtk::Box _fields{Gtk::Orientation::VERTICAL, 5};
     Gtk::Label _title, _radius_label, _type_label, _rounding_label;
     Gtk::SpinButton _radius;
+    Glib::ustring _displayed_radius;
     Gtk::DropDown _type, _rounding;
 
     friend class LiveCornerWidget;

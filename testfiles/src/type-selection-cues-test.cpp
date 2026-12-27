@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Render Direct Selection controls to memory without physical input.
-// Only GroupedCornersPopup requires a window. It needs PROOF_SHOW_WINDOWS=1.
+// Only the grouped popup cases need a window. They require PROOF_SHOW_WINDOWS=1.
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,7 +9,9 @@
 #include <string_view>
 #include <gtest/gtest.h>
 #include <glibmm/main.h>
+#include <gtkmm/dropdown.h>
 #include <gtkmm/init.h>
+#include <gtkmm/label.h>
 #include <gtkmm/popover.h>
 #include <gtkmm/spinbutton.h>
 #include <gtkmm/window.h>
@@ -134,7 +136,7 @@ protected:
     }
 
     void dragTransformedClip(bool grouped);
-    enum class CornerAction { Click, AcceptPopup, ReleasePeer, ReleaseLeader, ReplacePeer };
+    enum class CornerAction { Click, AcceptPopup, ChangeStyle, ClosePending, ReleasePeer, ReleaseLeader, ReplacePeer };
     void groupedCorners(CornerAction action);
 
     void dragCorner(Geom::Point from, Geom::Point delta)
@@ -374,9 +376,15 @@ TEST_F(TypeSelectionCues, LiveCornerDragPreviewsBothEndsAndEscapeRestoresThePath
         ASSERT_TRUE(widget->handle_event(press));
         MotionEvent drag;
         drag.modifiers = GDK_BUTTON1_MASK;
+        // All four corners share a 120 px side. Asking for 90 px shows
+        // the actual limit as text as well as colouring the curves.
+        drag.pos = desktop->d2w(centre + desktop->doc2dt({45, 45}) - desktop->doc2dt({0, 0}));
+        EXPECT_TRUE(widget->handle_event(drag));
+        EXPECT_STREQ(desktop->messageStack()->currentMessage(), "Radius limited to 60.00 px");
         for (double radius : {16., 40.}) {
             drag.pos = desktop->d2w(centre + desktop->doc2dt({radius / 2, radius / 2}) - desktop->doc2dt({0, 0}));
             EXPECT_TRUE(widget->handle_event(drag));
+            if (radius == 16.) EXPECT_STREQ(desktop->messageStack()->currentMessage(), "Corner radius: 16.00 px");
             auto image = render(*controls);
             for (auto point : {Geom::Point(40 + radius, 40), Geom::Point(40, 40 + radius)}) {
                 EXPECT_NE(at(*initial, point), cyan);
@@ -1565,6 +1573,18 @@ TEST_F(TypeSelectionCues, GroupedCornersPopupChangesBothObjectsInOneUndo)
     groupedCorners(CornerAction::AcceptPopup);
 }
 
+TEST_F(TypeSelectionCues, GroupedCornersPopupAcceptsPendingRadiusOnStyleChange)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::ChangeStyle);
+}
+
+TEST_F(TypeSelectionCues, GroupedCornersPopupAcceptsPendingRadiusOnClose)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::ClosePending);
+}
+
 TEST_F(TypeSelectionCues, GroupedCornersPopupCancelsWhenPeerIsReleased)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -1604,9 +1624,10 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
     DocumentUndo::setUndoSensitive(doc.get(), true);
     DocumentUndo::clearUndo(doc.get());
     auto const original = sp_repr_save_buf(doc->getReprDoc());
+    double saved_radius = 0;
     auto click = [&](double x, unsigned modifiers = 0, bool twice = false) {
         controls->update(true);
-        auto const offset = 21. / std::sqrt(2.) / desktop->current_zoom();
+        auto const offset = saved_radius * .5 + 21. / std::sqrt(2.) / desktop->current_zoom();
         auto const pos = desktop->doc2dt({x + offset, 30. + offset});
         auto widget = controls->pick_item(pos * desktop->getCanvas()->get_geom_affine());
         ASSERT_TRUE(widget);
@@ -1703,9 +1724,26 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
         if (auto spin = dynamic_cast<Gtk::SpinButton *>(child)) radius = spin;
     }
     ASSERT_TRUE(radius);
-    radius->set_text("12");
+    auto title = dynamic_cast<Gtk::Label *>(popup->get_child()->get_first_child());
+    ASSERT_TRUE(title);
+    EXPECT_EQ(title->get_text(), _("Corners"));
+    radius->set_text("500");
     radius->update();
-    if (action != CornerAction::AcceptPopup) {
+    EXPECT_NEAR(radius->get_value(), 100., .001);
+    EXPECT_EQ(title->get_text(), _("Radius limit reached"));
+    radius->set_text(action == CornerAction::ClosePending ? "12.345678" : "12");
+    if (action == CornerAction::ChangeStyle) {
+        Gtk::DropDown *style = nullptr;
+        for (auto child = title->get_next_sibling(); child; child = child->get_next_sibling()) {
+            if (auto list = dynamic_cast<Gtk::DropDown *>(child)) { style = list; break; }
+        }
+        ASSERT_TRUE(style);
+        style->set_selected(unsigned(UI::LiveCorners::Style::Chamfer));
+    } else if (action != CornerAction::ClosePending) {
+        radius->update();
+    }
+    if (action != CornerAction::ClosePending) EXPECT_EQ(title->get_text(), _("Corners"));
+    if (action == CornerAction::ReleasePeer || action == CornerAction::ReleaseLeader || action == CornerAction::ReplacePeer) {
         // The popup belongs to the left path. Losing or replacing either
         // outline must cancel both previews and dismiss the popup.
         ASSERT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
@@ -1761,8 +1799,23 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
             ++positive;
             if (!common) common = corner.radius;
             EXPECT_DOUBLE_EQ(corner.radius, common);
+            EXPECT_NEAR(corner.radius, action == CornerAction::ClosePending ? 12.345678 : 12., 1e-6);
+            EXPECT_EQ(corner.style, action == CornerAction::ChangeStyle ? UI::LiveCorners::Style::Chamfer
+                                                                       : UI::LiveCorners::Style::Round);
         }
         EXPECT_EQ(positive, 1u);
+    }
+    if (action == CornerAction::ClosePending) {
+        auto const precise = sp_repr_save_buf(doc->getReprDoc());
+        saved_radius = common;
+        ASSERT_NO_FATAL_FAILURE(click(30));
+        ASSERT_NO_FATAL_FAILURE(click(30, 0, true));
+        flush();
+        ASSERT_TRUE(popup->get_visible());
+        EXPECT_EQ(radius->get_text(), "12.35");
+        popup->popdown();
+        flush();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), precise);
     }
     ASSERT_TRUE(DocumentUndo::undo(doc.get()));
     doc->ensureUpToDate();

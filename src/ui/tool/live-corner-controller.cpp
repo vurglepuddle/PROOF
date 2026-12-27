@@ -98,8 +98,10 @@ protected:
     Glib::ustring _getDragTip(MotionEvent const &) const override
     {
         auto unit = _owner._pm._desktop->getNamedView()->getDisplayUnit();
-        return format_tip(_("Corner radius: %.2f %s"),
-            _owner._model.corners[_corner].radius * _owner.displayScale(), unit ? unit->abbr.c_str() : "px");
+        auto const amount = _owner._model.corners[_corner].radius * _owner.displayScale();
+        auto const abbreviation = unit ? unit->abbr.c_str() : "px";
+        if (_owner._limit_preview) return format_tip(_("Radius limited to %.2f %s"), amount, abbreviation);
+        return format_tip(_("Corner radius: %.2f %s"), amount, abbreviation);
     }
     bool _hasDragTips() const override { return true; }
 private:
@@ -121,16 +123,40 @@ LiveCornerController::LiveCornerController(PathManipulator &pm) : _pm(pm)
     _radius.set_range(0, 1e9);
     _radius.set_increments(1, 10);
     _radius.set_digits(2);
+    _radius_label.set_mnemonic_widget(_radius);
+    _type_label.set_mnemonic_widget(_type);
+    _rounding_label.set_mnemonic_widget(_rounding);
     _fields.set_margin(10);
     for (Gtk::Widget *widget : std::initializer_list<Gtk::Widget *>{&_title, &_type_label, &_type,
          &_radius_label, &_radius, &_rounding_label, &_rounding}) _fields.append(*widget);
     _popup.set_child(_fields);
     _popup.set_autohide(true);
-    _radius.signal_value_changed().connect([this] { applyFields(); });
-    _type.property_selected().signal_changed().connect([this] { applyFields(); });
-    _rounding.property_selected().signal_changed().connect([this] { applyFields(); });
+    _radius.signal_value_changed().connect([this] {
+        if (_updating || !_dragging || _editing.empty()) return;
+        // GTK can deliver another notification after set_value() clamps
+        // the entry. Keep the limit cue until the user changes the number.
+        if (_limit_preview && std::abs(_radius.get_value() -
+                _model.corners[_editing.front()].radius * displayScale()) < 1e-8) return;
+        applyFields();
+    });
+    auto change_style = [this] {
+        if (_updating || !_dragging || _editing.empty()) return;
+        // A dropdown can change with text still pending. Only parse it
+        // here. Re-parsing a rounded value in value_changed can alternate
+        // forever between e.g. a 99.9999 limit and a 100.00 display.
+        _updating = true;
+        if (_radius.get_text() != _displayed_radius) _radius.update();
+        _updating = false;
+        applyFields();
+    };
+    _type.property_selected().signal_changed().connect(change_style);
+    _rounding.property_selected().signal_changed().connect(change_style);
     _popup.signal_closed().connect([this] {
-        if (!_updating && !_editing.empty()) finish();
+        if (_updating || _editing.empty()) return;
+        // Clicking outside can close the popup before the entry loses
+        // focus. Do not round an untouched radius to the display precision.
+        if (_radius.get_text() != _displayed_radius) _radius.update();
+        finish();
     });
     auto keys = Gtk::EventControllerKey::create();
     keys->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
@@ -151,7 +177,7 @@ LiveCornerController::LiveCornerController(PathManipulator &pm) : _pm(pm)
         if (nested) return false;
         if (key != GDK_KEY_Escape && (!focus ||
             (focus != GTK_WIDGET(_radius.gobj()) && !gtk_widget_is_ancestor(focus, GTK_WIDGET(_radius.gobj()))))) return false;
-        if (key != GDK_KEY_Escape) _radius.update();
+        if (key != GDK_KEY_Escape && _radius.get_text() != _displayed_radius) _radius.update();
         finish(key == GDK_KEY_Escape);
         _popup.popdown();
         _pm._desktop->getCanvas()->grab_focus();
@@ -400,7 +426,9 @@ double LiveCornerController::updateGroupRadius(double displayed_amount)
     for (auto peer : peers) {
         peer->_points = peer->_model.nodePoints();
         for (std::size_t i = 0; i < peer->_widgets.size(); ++i) {
-            peer->_widgets[i]->display(peer->widgetPosition(peer->_shown[i]), peer->_selected.contains(peer->_shown[i]), limit);
+            auto const corner = peer->_shown[i];
+            bool const limited = limit && std::binary_search(peer->_editing.begin(), peer->_editing.end(), corner);
+            peer->_widgets[i]->display(peer->widgetPosition(corner), peer->_selected.contains(corner), limited);
         }
         if (limit) {
             if (!peer->_limit_preview) peer->_limit_preview = make_canvasitem<Inkscape::CanvasItemBpath>(peer->_pm._desktop->getCanvasTemp());
@@ -574,10 +602,12 @@ void LiveCornerController::open(std::size_t c, Geom::Point const &at)
 {
     begin(c);
     _updating = true;
+    _title.set_text(_("Corners"));
     auto const &corner = _model.corners[c];
     auto unit = _pm._desktop->getNamedView()->getDisplayUnit();
     _radius_label.set_text(Glib::ustring(_("Radius")) + " (" + (unit ? unit->abbr : "px") + ")");
     _radius.set_value(corner.radius * displayScale());
+    _displayed_radius = _radius.get_text();
     _type.set_selected(unsigned(corner.style));
     _rounding.set_selected(unsigned(corner.rounding));
     _updating = false;
@@ -591,11 +621,6 @@ void LiveCornerController::open(std::size_t c, Geom::Point const &at)
 void LiveCornerController::applyFields()
 {
     if (_updating || !_dragging || _editing.empty()) return;
-    // A dropdown change can arrive before the spin entry commits its text.
-    // Parse it under the update guard before applying the other fields.
-    _updating = true;
-    _radius.update();
-    _updating = false;
     for (auto peer : groupControllers()) {
         for (auto c : peer->_editing) {
             peer->_model.corners[c].style = Style(_type.get_selected());
@@ -604,7 +629,9 @@ void LiveCornerController::applyFields()
     }
     auto amount = updateGroupRadius(_radius.get_value());
     _updating = true;
+    _title.set_text(_limit_preview ? _("Radius limit reached") : _("Corners"));
     _radius.set_value(amount);
+    _displayed_radius = _radius.get_text();
     _updating = false;
 }
 
