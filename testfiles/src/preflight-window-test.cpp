@@ -99,12 +99,22 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         auto summary = dynamic_cast<Gtk::Label *>(widget("PreflightSummary"));
         auto scale = dynamic_cast<Gtk::SpinButton *>(widget("PreflightScale"));
         auto ppi = dynamic_cast<Gtk::SpinButton *>(widget("PreflightPpi"));
+        auto margin = dynamic_cast<Gtk::SpinButton *>(widget("PreflightTextMargin"));
         auto bleed = dynamic_cast<Gtk::CheckButton *>(widget("PreflightBleed"));
         auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
         auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
-        ASSERT_TRUE(list && counts && summary && scale && ppi && recheck && go && bleed);
+        ASSERT_TRUE(list && counts && summary && scale && ppi && margin && recheck && go && bleed);
         EXPECT_DOUBLE_EQ(scale->get_value(), 100.);
         EXPECT_DOUBLE_EQ(ppi->get_value(), 150.);
+        EXPECT_DOUBLE_EQ(margin->get_value(), 0.);
+        EXPECT_EQ(margin->get_digits(), 2u);
+        EXPECT_FALSE(margin->get_tooltip_text().empty());
+        auto const labels = margin->list_mnemonic_labels();
+        ASSERT_EQ(labels.size(), 1u);
+        auto label = dynamic_cast<Gtk::Label *>(labels.front());
+        ASSERT_TRUE(label);
+        EXPECT_EQ(label->get_mnemonic_widget(), margin);
+        EXPECT_NE(label->get_mnemonic_keyval(), GDK_KEY_VoidSymbol);
         EXPECT_FALSE(counts->get_text().empty());
         EXPECT_FALSE(summary->get_text().empty());
         auto row = list->get_row_at_index(0);
@@ -113,6 +123,8 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
             EXPECT_GE(window->get_width(), 600);
             EXPECT_GE(window->get_height(), 460);
             EXPECT_LE(window->get_height(), 800);
+            expect_in_view(*label, 85, 12);
+            expect_in_view(*margin, 90, 22);
             expect_in_view(*summary, 250, 12);
             expect_in_view(*row, 250, 40);
             expect_in_view(*recheck, 55, 22);
@@ -197,11 +209,12 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
         auto ppi = dynamic_cast<Gtk::SpinButton *>(widget("PreflightPpi"));
         auto type = dynamic_cast<Gtk::SpinButton *>(widget("PreflightType"));
         auto line = dynamic_cast<Gtk::SpinButton *>(widget("PreflightLine"));
+        auto margin = dynamic_cast<Gtk::SpinButton *>(widget("PreflightTextMargin"));
         auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
         auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
         auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
         auto status = dynamic_cast<Gtk::Label *>(widget("PreflightStatus"));
-        ASSERT_TRUE(scale && ppi && type && line && recheck && list && counts && status);
+        ASSERT_TRUE(scale && ppi && type && line && margin && recheck && list && counts && status);
         ASSERT_TRUE(list->get_row_at_index(0));
         auto check = [&] {
             g_signal_emit_by_name(recheck->gobj(), "clicked");
@@ -231,18 +244,89 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
         type->set_text("6");
         reject(*line, "0", false);
         line->set_text("0.07");
+        reject(*margin, "100000.01", true);
+        // Exercise validation independently of GTK filtering extra keystrokes.
+        margin->set_numeric(false);
+        reject(*margin, "0.001", true);
+        margin->set_text("0.01");
+        margin->set_numeric(true);
         check();
         EXPECT_EQ(ppi->get_value_as_int(), 457);
         EXPECT_DOUBLE_EQ(line->get_value(), .07);
+        EXPECT_DOUBLE_EQ(margin->get_value(), .01);
+        EXPECT_FALSE(margin->has_css_class("error"));
         EXPECT_FALSE(counts->get_text().empty());
         EXPECT_FALSE(list->get_row_at_index(0));
         line->set_text("0.08");
+        margin->set_text("100000");
         check();
+        EXPECT_DOUBLE_EQ(margin->get_value(), 100000.);
         EXPECT_TRUE(list->get_row_at_index(0));
         EXPECT_FALSE(list->get_row_at_index(1));
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
         EXPECT_TRUE(prefs->getBool(prefix + "usePageBleed", false));
         EXPECT_DOUBLE_EQ(prefs->getDouble(prefix + "bleedTop"), 5);
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, TextMarginUsesFinalSizeAndCanBeDisabled)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    // The live letter is about 5 mm from trim. An outline lies even closer.
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">
+          <g fill="device-cmyk(0 0 0 1)">
+            <path id="outline" d="M2 20h3v4h3v-4h3v12H8v-5H5v5H2Z"/>
+            <text id="letter" x="16" y="66" font-size="20" font-family="sans-serif">H</text>
+          </g>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto scale = dynamic_cast<Gtk::SpinButton *>(widget("PreflightScale"));
+        auto margin = dynamic_cast<Gtk::SpinButton *>(widget("PreflightTextMargin"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
+        ASSERT_TRUE(scale && margin && recheck && list && counts);
+        EXPECT_FALSE(list->get_row_at_index(0));
+        auto check = [&] {
+            EXPECT_TRUE(counts->get_text().empty());
+            EXPECT_FALSE(list->get_row_at_index(0));
+            g_signal_emit_by_name(recheck->gobj(), "clicked");
+            settle();
+            EXPECT_FALSE(counts->get_text().empty());
+        };
+        margin->set_text("6");
+        check();
+        auto row = list->get_row_at_index(0);
+        ASSERT_TRUE(row && row->get_activatable());
+        EXPECT_FALSE(list->get_row_at_index(1));
+        g_signal_emit_by_name(list->gobj(), "row-activated", row->gobj());
+        EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById("letter"));
+        scale->set_value(200);
+        check();
+        EXPECT_FALSE(list->get_row_at_index(0));
+        scale->set_value(100);
+        check();
+        EXPECT_TRUE(list->get_row_at_index(0));
+        margin->set_text("0");
+        check();
+        EXPECT_DOUBLE_EQ(margin->get_value(), 0.);
+        EXPECT_FALSE(list->get_row_at_index(0));
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
     }
     settle();
     EXPECT_FALSE(visible_preflight());

@@ -29,6 +29,20 @@ converting layout pixels back to points.
 | Minimum resolution | 150 ppi | The least detailed direction after fitting, placement and scaling |
 | Minimum type | 6 pt | The smallest transformed em in the laid-out text |
 | Minimum line | 0.25 pt | Regular stroke width in the printed direction |
+| Text margin | 0 mm (off) | Gap between live text bounds and the nearest trim edge at final size |
+
+If the printer asks for 3 mm of clear space inside the cut line, enter
+**3** in **Text margin**. A placement with less room gets a warning on
+each page it reaches. Text crossing the trim gets a separate message
+about possible cut-off letters. Including bleed does not move the cut
+line. A text box entirely in the bleed is outside this check.
+
+Use the warning to find the text and inspect it. PROOF measures a box
+around the live layout, which can include whitespace. It does not
+trace the visible edge of each glyph. Clipping, strokes, decorations
+and other artwork can affect what is visible. Outlined lettering,
+masks and filtered text are outside the check. An unflagged text
+object can still need the printer's attention.
 
 A thin-stroke warning needs an upper bound on the minimum width below
 the chosen limit. A lower bound alone leaves the result uncertain. A
@@ -101,7 +115,7 @@ joins, narrow filled shapes and registration have separate concerns.
 
 This is a check of the document at the proposed size. A particular
 export can select different pages, remove objects, apply conversions
-or rasterize effects. Total ink coverage, safety margins, confirmed
+or rasterize effects. Total ink coverage, final artwork safety, confirmed
 bleed depth and the actual separations in a finished PDF are outside
 these checks. An empty list does not certify a file for production.
 
@@ -112,6 +126,7 @@ Run the command without actions or export options, for example
 ```sh
 inkscape --preflight=print --preflight-scale=2 --preflight-ppi=200 drawing.svg
 inkscape --preflight=print --preflight-trim-only drawing.svg
+inkscape --preflight=print --preflight-text-margin=3 drawing.svg
 inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-strict first.svg second.svg
 ```
 
@@ -121,7 +136,12 @@ It does not read the PDF dialog for this choice. In report data,
 whether the document has bleed (`bleed`) and whether the plan includes
 any bleed (`bleed_included`). A custom plan also records `custom_bleed_pt`
 with `top`, `right`, `bottom` and `left` in points.
-The command-line scale is a factor, so 2 means 200%. Use positive
+The command-line scale is a factor, so 2 means 200%. The optional
+`--preflight-text-margin` takes 0 to switch off or 0.01 to 100000 mm.
+The report includes `advisory.text_margin_mm`. For a `text-near-trim`
+warning, `edge` names the closest side, and `measurement.low` and
+`measurement.high` both give the gap in millimetres. A negative gap
+means the box extends beyond trim. For the other limits use positive
 numbers with a decimal point where needed. The same input and output
 rules apply to SVG piped to `--pipe`. The command writes one UTF-8 JSON
 object per successfully inspected drawing to standard output in input

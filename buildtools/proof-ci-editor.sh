@@ -371,6 +371,8 @@ case "$scope" in
             ExportWindow.CustomPdfPageBleed \
             ExportWindow.TrimMarksOnlyOnArtboards
         run_suite test_preflight-bleed \
+            PreflightBleedTest.TextMarginUsesFinalSizeAndAllowsEquality \
+            PreflightBleedTest.TextMarginMeasuresCrossingsAndSkipsBleedOnlyBounds \
             PreflightBleedTest.OpenEdgesAfterRotationReflectionAndShear \
             PreflightBleedTest.BoundingBoxesAndGrazingAreInsufficient \
             PreflightBleedTest.PaperSpecialInksAndPaintServers \
@@ -415,6 +417,7 @@ case "$scope" in
             PreflightReportTest.UnresolvedPaintServersAreNotNone \
             PreflightReportTest.SuppressedPaintDoesNotNeedAServer \
             PreflightReportTest.TypeAtMinimumSurvivesLayoutRounding \
+            PreflightReportTest.TextMarginUsesSignedFinalDistanceAndNamesTheEdge \
             PreflightReportTest.BadPolicyAndDepthLimit
         run_suite test_preflight-stroke \
             PreflightStrokeTest.DirectionScaleShearAndClosingEdge \
@@ -423,13 +426,17 @@ case "$scope" in
             PreflightStrokeTest.DeviceHairlineVersusAbsentAndDegenerate \
             PreflightStrokeTest.EachCloneHasItsOwnPen
         run_suite test_preflight-text \
+            PreflightTextTest.TextMarginFollowsLiveLayoutAndReportsOncePerPlacement \
+            PreflightTextTest.TextMarginFollowsReflectedCloneAndNamesItsSource \
+            PreflightTextTest.TextMarginUsesClipsAndSkipsEffectsAndUnpaintedType \
+            PreflightTextTest.TextMarginChecksEachShiftedTrimEvenWithBleed \
             PreflightTextTest.MeasuresRenderedSpansAtFinalSizeWithoutChangingTheSource \
             PreflightTextTest.MeasuresShapedEmIncludingLengthAdjustment \
             PreflightTextTest.DistinguishesMissingFontFromFallbackAndAnOverriddenFamily \
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages shifted edge-bleed links limits invalid inks)
+        groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"

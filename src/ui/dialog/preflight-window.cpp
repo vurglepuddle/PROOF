@@ -80,8 +80,11 @@ public:
         value = g_strtod(text.c_str(), &end);
         double low, high;
         get_range(low, high);
-        return end != text.c_str() && !*end && std::isfinite(value) && low <= value && value <= high &&
-               (get_digits() || value == std::floor(value));
+        if (end == text.c_str() || *end || !std::isfinite(value) || value < low || value > high) return false;
+        if (!get_digits()) return value == std::floor(value);
+        // Only the optional margin starts at zero. An extra decimal must
+        // never turn the check off or use a different limit from the display.
+        return low != 0 || value == std::round(value * 100.) / 100.;
     }
 
 private:
@@ -102,7 +105,7 @@ private:
     SPItem *target(Gtk::ListBoxRow *row) const;
     void select(Gtk::ListBoxRow *row);
     void field(char const *label, char const *name, Gtk::SpinButton &spin, int x, int y,
-               double value, double step, int digits);
+               double value, double step, int digits, double minimum = .01);
 
     SPDesktop *_desktop;
     SPDocument *_doc;
@@ -115,7 +118,7 @@ private:
     Gtk::Box _heading{Gtk::Orientation::HORIZONTAL, 12};
     Gtk::Label _scope, _counts, _summary, _status, _range;
     Gtk::Grid _settings;
-    PolicyField _scale, _ppi, _type, _line;
+    PolicyField _scale, _ppi, _type, _line, _margin;
     Gtk::SpinButton *_invalid = nullptr;
     Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
     Gtk::CheckButton _custom{_("Use sa_ved custom PDF bleed in this check"), true}, _trim{_("Tr_im only"), true};
@@ -151,16 +154,25 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _root.append(_scroll);
     _body.set_margin_end(10);
     for (auto label : {&_scope, &_counts, &_summary, &_status}) readable(*label);
-    _scope.set_text(_("Advisory checks on the document at final size. The exported PDF, total ink coverage and safety margins are outside this check."));
+    _scope.set_text(_("Advisory checks on the document at final size. The exported PDF and total ink coverage are outside this check."));
     _body.append(_scope);
 
     Preflight::Policy policy;
     _settings.set_column_spacing(12);
     _settings.set_row_spacing(8);
     field(_("_Output scale (%)"), "PreflightScale", _scale, 0, 0, policy.output_scale * 100, 1, 2);
-    field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0);
+    field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0, 1);
     field(_("Minimum _type (pt)"), "PreflightType", _type, 0, 1, policy.minimum_em_pt, .5, 2);
     field(_("Minimum _line (pt)"), "PreflightLine", _line, 2, 1, policy.minimum_line_pt, .05, 2);
+    field(_("Text _margin (mm)"), "PreflightTextMargin", _margin, 0, 2, policy.text_margin_mm, .1, 2, 0);
+    _margin.set_width_chars(9);
+    _margin.set_tooltip_text(_("Approximate distance from live text bounds to the nearest trim edge in mm at final size. "
+                               "Text converted to paths is excluded. Set to 0 to turn off."));
+    auto hint = Gtk::make_managed<Gtk::Label>(_("Minimum gap to trim. Set to 0 to turn off."));
+    readable(*hint);
+    _settings.attach(*hint, 2, 2, 2, 1);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_margin.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   hint->gobj(), nullptr, -1);
     bleed_options();
     _recheck.set_name("PreflightRecheck");
     _recheck.set_valign(Gtk::Align::CENTER);
@@ -225,14 +237,14 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
 }
 
 void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton &spin, int x, int y,
-                            double value, double step, int digits)
+                            double value, double step, int digits, double minimum)
 {
     auto label = Gtk::make_managed<Gtk::Label>(text, true);
     readable(*label);
     label->set_mnemonic_widget(spin);
     spin.set_name(name);
     spin.set_numeric();
-    spin.set_range(digits ? .01 : 1., 100000.);
+    spin.set_range(minimum, 100000.);
     spin.set_digits(digits);
     spin.set_increments(step, 10 * step);
     spin.set_width_chars(6);
@@ -271,7 +283,7 @@ void PreflightWindow::bleed_options()
     _bleed.set_tooltip_text(_("This reads the saved PDF setting when the window opens. Change the actual PDF under Marks and Bleeds."));
     _bleed.signal_toggled().connect([this] { changed(); });
     if (_saved_bleed == PageBleed::Sides{}) {
-        _settings.attach(_bleed, 0, 2, 4, 1);
+        _settings.attach(_bleed, 0, 3, 4, 1);
         return;
     }
 
@@ -284,15 +296,15 @@ void PreflightWindow::bleed_options()
         button->signal_toggled().connect([this] { changed(); });
     }
     _custom.set_active(true);
-    _settings.attach(_bleed, 0, 2, 2, 1);
-    _settings.attach(_trim, 2, 2, 2, 1);
-    _settings.attach(_custom, 0, 3, 4, 1);
+    _settings.attach(_bleed, 0, 3, 2, 1);
+    _settings.attach(_trim, 2, 3, 2, 1);
+    _settings.attach(_custom, 0, 4, 4, 1);
     auto const &[top, right, bottom, left] = _saved_bleed;
     auto details = Gtk::make_managed<Gtk::Label>(Glib::ustring::compose(
         _("Saved PDF bleed    Top %1 pt    Right %2 pt    Bottom %3 pt    Left %4 pt"), top, right, bottom, left));
     details->set_name("PreflightBleedAmounts");
     readable(*details);
-    _settings.attach(*details, 0, 4, 4, 1);
+    _settings.attach(*details, 0, 5, 4, 1);
 }
 
 void PreflightWindow::changed()
@@ -326,7 +338,9 @@ void PreflightWindow::recheck()
     if (!accept(_scale, policy.output_scale, _("Enter an output scale from 0.01% to 100000%.")) ||
         !accept(_ppi, policy.minimum_ppi, _("For minimum resolution, enter a whole number from 1 to 100000 ppi.")) ||
         !accept(_type, policy.minimum_em_pt, _("Enter a minimum type size from 0.01 to 100000 pt.")) ||
-        !accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt."))) return;
+        !accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt.")) ||
+        !accept(_margin, policy.text_margin_mm,
+                _("Enter a text margin from 0.01 to 100000 mm with up to two decimal places, or 0 to turn off."))) return;
     policy.output_scale /= 100;
     policy.include_page_bleed = _bleed.get_active();
     if (_custom.get_active()) policy.custom_bleed_pt = _saved_bleed;
