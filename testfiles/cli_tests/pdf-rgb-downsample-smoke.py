@@ -54,6 +54,18 @@ def picture(href, w=48, h=24, **attrs):
     return ET.Element('image', href=href, width=str(w), height=str(h), **attrs)
 
 
+def protected_placements(link, png):
+    # A second use of the ordinary link has a profile on the SVG image.
+    # Embedded previews may have just one tag left from their print samples.
+    cases = {'assigned': picture(link, **{'color-profile': 'Press'})}
+    embedded = 'data:image/png;base64,' + b64encode(png).decode('ascii')
+    binding = sha256(png).hexdigest()[:16]
+    for key, value in [('samples-for', binding), ('calibrated-gray', binding),
+                       ('ink-alternate', 'device-cmyk(0 1 1 0)'), ('ink-tint', '0.25')]:
+        cases[key] = picture(embedded, **{'proof:' + key: value})
+    return cases
+
+
 def check_rgb(obj, label, size, raw):
     actual = (obj['/Width'], obj['/Height'])
     assert actual == size, (label, 'expected', size, 'got', actual)
@@ -111,6 +123,7 @@ def gray_page(export, dll, link, png, gray):
         'masked': (picture(link, mask='url(#fade)'), SIZE),
         'pixelated': (picture(link, style='image-rendering:pixelated'), SIZE),
     }
+    cases.update({key: (node, SIZE) for key, node in protected_placements(link, png).items()})
     # Otherwise identical PNGs with calibration, transparency, deeper samples or Adam7.
     chunk = PNG['chunk']
     _, profile = PNG['picture_profiles'](dll)
@@ -201,8 +214,7 @@ def main():
             group.set('org.inkscape.output.pdf.capypdf.downsampleGray', gray_setting)
         ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
         svg = ET.Element('svg', xmlns='http://www.w3.org/2000/svg', width='120', height=str(60 * len(images)))
-        if gray_setting is not None:
-            svg.set('xmlns:proof', 'urn:x-proof:document:1')
+        svg.set('xmlns:proof', 'urn:x-proof:document:1')
         if any('mask' in image.attrib for image in images):
             mask = ET.SubElement(ET.SubElement(svg, 'defs'), 'mask', id='fade')
             ET.SubElement(mask, 'rect', width='48', height='24', fill='#888')
@@ -287,6 +299,7 @@ def main():
     if 'exclusions' in args.only:
         cases = {'ordinary': picture(link), 'pixelated': picture(link, style='image-rendering:pixelated'),
                  'masked': picture(link, mask='url(#fade)')}
+        cases.update(protected_placements(link, sources[out / 'rgb.png']))
         for name in ('alpha', 'tagged', 'deep', 'gray', 'jpeg'):
             cases[name] = picture((out / (name + ('.jpg' if name == 'jpeg' else '.png'))).as_uri())
         images = export('exclusions', list(cases.values()))

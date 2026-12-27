@@ -121,6 +121,7 @@ def main():
         # streams for a masked and an ordinary use, despite identical sizes.
         cases = {'masked': picture(link, mask='url(#fade)'), 'ordinary': picture(link),
                  'pixelated': picture(link, style='image-rendering:pixelated')}
+        cases.update(RGB['protected_placements'](link, sources[out / 'rgb.png']))
         for name in names[1:]:
             cases[Path(name).stem] = picture((out / name).as_uri())
         # This otherwise eligible embedded PNG is only a preview. The bound

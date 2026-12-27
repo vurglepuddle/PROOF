@@ -152,8 +152,14 @@ void DrawContext::paint_raster(SPImage const *image)
     // start at a Form boundary and need not include all parent transforms.
     auto const plans = [&]() -> PngPlans {
         if (!_doc._png_source || image->document != _doc._png_source || _soft_mask ||
-            interpolation == CAPY_INTERPOLATION_PIXELATED || image->isInMask() ||
-            image->getRepr()->attribute("proof:samples") || image->getRepr()->attribute("proof:ink")) return {};
+            interpolation == CAPY_INTERPOLATION_PIXELATED || image->isInMask()) return {};
+        // A profile can belong to the placement. Either PNG type can also be a
+        // preview of retained print samples, even when only some tags remain.
+        auto const *repr = image->getRepr();
+        if (repr->attribute("color-profile") || repr->attribute("proof:samples") ||
+            repr->attribute("proof:samples-for") || repr->attribute("proof:calibrated-gray") ||
+            repr->attribute("proof:ink") || repr->attribute("proof:ink-alternate") ||
+            repr->attribute("proof:ink-tint")) return {};
         // Only ordinary document placements have an unambiguous print size.
         // A marker outside <defs> is itself a group. Its stroke-dependent
         // scale is applied when the path paints it, outside i2doc_affine().
@@ -168,14 +174,7 @@ void DrawContext::paint_raster(SPImage const *image)
             if (!result.rgb && _doc._jpeg_quality) {
                 result.rgb = RgbDownsample{img_width, img_height, img_width, img_height};
             }
-            // A retained or calibrated grey preview must never replace its print samples,
-            // even when only part of the metadata remains.
-            auto const *repr = image->getRepr();
-            if (_doc._gray_ppi && !repr->attribute("color-profile") && !repr->attribute("proof:samples-for") &&
-                !repr->attribute("proof:calibrated-gray") && !repr->attribute("proof:ink-alternate") &&
-                !repr->attribute("proof:ink-tint")) {
-                result.gray = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._gray_ppi);
-            }
+            result.gray = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._gray_ppi);
             return result;
         }
         return {};
