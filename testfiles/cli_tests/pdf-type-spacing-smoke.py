@@ -38,6 +38,46 @@ REFERENCE = 'ABCDEFH'
 # Opacity affects the paint of E and F, but both still contribute clip geometry.
 VISIBLE = {'visibility': 'ADH', 'visibility-clip': 'ADEFH'}
 
+# Two coincident Hs in one group, then the same pair in separate groups.
+# A nested half, a stroked underlined letter and an opaque sibling follow.
+OPACITY = ('<text x="7" y="76" font-size="52" font-family="Arial" font-weight="bold">H'
+           '<tspan x="65" opacity=".5">H</tspan>'
+           '<tspan opacity=".5"><tspan x="123">H</tspan><tspan x="123">H</tspan></tspan>'
+           '<tspan x="181" opacity=".5">H</tspan><tspan x="181" opacity=".5">H</tspan>'
+           '<tspan opacity=".5"><tspan x="239" opacity=".5">H</tspan></tspan>'
+           '<tspan x="297" opacity=".5" stroke="black" stroke-width="4" text-decoration="underline">H</tspan>'
+           '<tspan x="355">H</tspan></text>')
+
+CLONES = ('<g font-size="52" font-family="Arial" font-weight="bold">'
+          '<text id="original" x="7" y="76"><tspan opacity=".5">X</tspan></text>'
+          '<use id="one-copy" xlink:href="#original" x="58"/>'
+          '<use xlink:href="#one-copy" x="58"/>'
+          '<use xlink:href="#original" x="174" opacity=".5"/>'
+          '<use xlink:href="#original" x="232" fill="#008"/>'
+          '<defs><text id="from-ink" x="297" y="76"><tspan opacity=".5" fill="context-fill">X</tspan></text>'
+          '<text id="from-line" x="355" y="76"><tspan opacity=".5" fill="context-stroke">X</tspan></text></defs>'
+          '<use xlink:href="#from-ink" fill="#008"/><use xlink:href="#from-line" stroke="#008"/></g>')
+
+
+def clone_samples(file, image, top):
+    gray, light, blue = (127, 127, 127), (191, 191, 191), (127, 127, 195)
+    for x, expected in zip(range(7, 356, 58), (gray, gray, gray, light, blue, blue, blue)):
+        patch = image.crop((x * Z, top + 22 * Z, (x + 50) * Z, top + 76 * Z))
+        ink = tuple(channel[0] for channel in patch.convert('RGB').getextrema())
+        assert max(abs(a - b) for a, b in zip(ink, expected)) <= 2, (file.name, 'clone', x, ink, expected)
+
+
+def opacity_samples(file, image, top):
+    # Interior coverage, independent of hinting or subpixel edge positions.
+    def darkest(x, a=22, b=76):
+        rect = (x * Z, top + a * Z, (x + 50) * Z, top + b * Z)
+        return image.crop(rect).convert('L').getextrema()[0]
+
+    shades = [darkest(x) for x in range(7, 356, 58)]
+    assert all(abs(v - want) <= 2 for v, want in zip(shades, (0, 127, 127, 63, 191, 127, 0))), (
+        file.name, 'opacity on overlapping letters', shades)
+    assert abs(darkest(297, 78, 97) - 127) <= 2, (file.name, 'opacity on underline', darkest(297, 78, 97))
+
 
 def visibility_line(text):
     return f'<text x="24" y="80" font-size="56" font-family="Arial" letter-spacing="4">{text}</text>'
@@ -47,9 +87,15 @@ def centres(file, names):
     # At mid-height every I has one stem. Measure both edges to avoid confusing
     # slight differences in the weight or hinting of a font with a misplaced glyph.
     with Image.open(file) as image:
+        if 'opacity' in names:
+            opacity_samples(file, image, names.index('opacity') * H * Z)
+        if 'opacity-clones' in names:
+            clone_samples(file, image, names.index('opacity-clones') * H * Z)
         ink = image.convert('L').point(lambda value: int(value < 128))
     result = {}
     for i, name in enumerate(names):
+        if name in ('opacity', 'opacity-clones'):
+            continue
         if name in VISIBLE or name == 'reference':
             # All columns covered by each uppercase letter, including its curved edges.
             top = i * H * Z
@@ -73,11 +119,12 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftoppm', 'gs'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=[*CASES, *VISIBLE], nargs='+')
+    parser.add_argument('--only', choices=[*CASES, *VISIBLE, 'opacity', 'opacity-clones'], nargs='+')
     parser.add_argument('--outline', action='store_true', help='Check the PDF after converting text to paths')
     args = parser.parse_args()
     names = list(dict.fromkeys(args.only or CASES))
-    rows = dict(CASES)
+    rows = dict(CASES, opacity=OPACITY)
+    rows['opacity-clones'] = CLONES
     if any(name in VISIBLE for name in names):
         names.append('reference')
         rows.update(visibility=visibility_line(VISIBILITY), reference=visibility_line(REFERENCE))
@@ -96,25 +143,30 @@ def main():
     def run(*command):
         done = subprocess.run(command, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=90)
         assert not done.returncode, (done.returncode, done.stderr[-600:])
+        assert b'Partial opacity on a text span' not in done.stderr + done.stdout, done.stderr[-600:]
 
     svg, pdf = out / 'spacing.svg', out / 'spacing.pdf'
     height = H * len(names)
     body = ''.join(f'<g transform="translate(0 {H*i})">{rows[name]}</g>' for i, name in enumerate(names))
-    svg.write_text(f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{height}" viewBox="0 0 {W} {height}">
+    svg.write_text(f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+      width="{W}" height="{height}" viewBox="0 0 {W} {height}">
       <rect width="{W}" height="{height}" fill="white"/>{body}</svg>''', encoding='utf-8')
     options = ['--export-text-to-path'] if args.outline else []
     run(args.inkscape.resolve(), svg, '--export-area-page', f'--export-dpi={96*Z}', '--export-type=png,pdf', *options)
-    if 'visibility' in names or args.outline:
+    if {'visibility', 'opacity', 'opacity-clones'}.intersection(names) or args.outline:
         from pypdf import PdfReader
         # Tracking controls, if also requested, contain only I and spaces.
         page, = PdfReader(pdf).pages
         extracted = ''.join(page.extract_text().split())
         # A clip may be stored as live text or outlines. The painted row must still extract once.
-        expected = ''.join(VISIBLE.get(name, '') for name in names) + REFERENCE
+        letters = dict(VISIBLE, reference=REFERENCE, opacity='H' * 9)
+        letters['opacity-clones'] = 'X' * 7
+        expected = ''.join(letters.get(name, '') for name in names)
+        without_clip = ''.join(letters.get(name, '') for name in names if name != 'visibility-clip')
         if args.outline:
             assert not extracted, ('letters left in an outlined PDF', extracted)
         else:
-            assert extracted.replace('I', '') in (expected, 'ADH' + REFERENCE), ('extracted text', extracted)
+            assert extracted.replace('I', '') in (expected, without_clip), ('extracted text', extracted)
     run(args.pdftoppm.resolve(), '-singlefile', '-png', '-r', str(96*Z), pdf, out / 'poppler')
     run(args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m', f'-r{96*Z}',
         '-dGridFitTT=0', '-dGraphicsAlphaBits=4', '-dTextAlphaBits=4', '-o', out / 'gs.png', pdf)
@@ -126,7 +178,7 @@ def main():
     errors = []
     for renderer in ('poppler', 'gs'):
         actual = centres(out / (renderer + '.png'), names)
-        for name in names:
+        for name in screen:
             delta = [a - b for a, b in zip(actual[name], screen[name])]
             if max(map(abs, delta)) > .5:
                 errors.append((renderer, name, delta))
@@ -136,6 +188,10 @@ def main():
         print(f'PASS visible letters {action} and keep their advances on canvas, in Poppler and in Ghostscript')
     if 'visibility-clip' in names:
         print('PASS transparent letters clip and later letters stay aligned on canvas, in Poppler and in Ghostscript')
+    if 'opacity' in names:
+        print('PASS grouped opacity on nested, overlapping, stroked and underlined letters')
+    if 'opacity-clones' in names:
+        print('PASS clone opacity on plain, nested and context-coloured type')
     tracking = sum(name in CASES for name in names)
     if tracking:
         print(f'PASS {tracking} tracking controls in Poppler and Ghostscript')

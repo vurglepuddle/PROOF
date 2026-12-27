@@ -12,6 +12,7 @@
 #include "colors/ink/paint-resolver.h"
 #include "libnrtype/text-paint.h"
 #include "object/sp-clippath.h"
+#include "object/sp-defs.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item-group.h"
@@ -29,13 +30,18 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 
 void check_text_opacity(Text::Layout const &layout, std::string const &id, ExportReport &report)
 {
-    for (auto const &span : layout.spans()) {
+    for (unsigned i = 0; i < layout.spans().size(); ++i) {
+        auto const &span = layout.spans()[i];
         auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(
             layout.input_stream()[span.in_input_stream_item]);
         if (!src || span.line(&layout).hidden || Text::span_paint(*src) != Text::SpanPaint::PartialOpacity) continue;
         auto const &style = *src->style;
-        if ((style.fill.isNone() || !style.fill_opacity.value) &&
-            (style.stroke.isNone() || !style.stroke_opacity.value)) continue;
+        // A clip uses the silhouette regardless of alpha. There is no
+        // partial colour to lose when this letter becomes a clipping path.
+        for (auto p = style.object; p; p = p->parent) {
+            if (is<SPClipPath>(p)) return;
+        }
+        if (!Text::span_has_ink(layout, i)) continue;
         report.add(id, _("Partial opacity on a text span was ignored. Set fill or stroke opacity instead."),
                    Severity::Warning, true);
         break;
@@ -168,7 +174,12 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                         return false;
                     };
                     if (!std::ranges::any_of(layout->spans(), contributes) && hidden) return;
-                    check_text_opacity(*layout, id, report);
+                    // Clones have already been detached. Their paint lives on
+                    // the copies. An unused original directly in defs may
+                    // still ask for a context colour that it cannot receive.
+                    if ((!is<SPDefs>(item->parent) || item->isReferenced()) && !Text::simple_span_opacity(*layout)) {
+                        check_text_opacity(*layout, id, report);
+                    }
                 }
                 // Glyph paths keep the flags of each run. Painting paths
                 // separately can change the result where stroked runs overlap.

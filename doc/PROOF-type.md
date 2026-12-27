@@ -62,6 +62,13 @@ Letters inside `display:none` take up none. In a clipping path an
 invisible letter leaves no cutout, while a transparent letter still
 contributes its outline.
 
+For solid lettering, applying opacity to a span fades the letters,
+their strokes and their decorations together. A second span inside
+the first fades within that group. The same grouping is used when
+converting the text to paths. For other paints and effects see
+[Export PDF](PROOF-export-pdf.md) and check Print Preflight before
+sending the file to print.
+
 When PROOF adds positioned lines for older SVG readers it marks any
 overflow it has hidden. Enlarging the frame in PROOF can bring back
 those lines without revealing letters the author hid. An older file

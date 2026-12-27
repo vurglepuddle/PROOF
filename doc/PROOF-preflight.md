@@ -6,6 +6,11 @@ not check. Pick a row and press Enter or use the button to find that
 object on the canvas. A placement of a clone selects the clone. The
 report also records the source inside it.
 
+Select a finding and open **Details** to read the full object and
+source names, their IDs, the page and the reason for the finding.
+You can select and copy the text. Press Escape to return to the list.
+If a measurement spans a range, the details show both ends.
+
 For a long report, use **Show** above the list to focus on **Problems**,
 **Warnings** or **Not checked**. With several artboards, choose a
 **Page** to narrow that list. **No page** covers document-wide
@@ -112,10 +117,12 @@ receive ink. Inspect a finished PDF before approving its separations.
   The report does not include the hidden text.
 - **Hidden letters** keep their place in the story. Runs hidden by
   visibility or zero opacity are excluded from font, source colour
-  and live text margin checks. Preflight reports partial opacity on
-  an individual run as **Not checked** (`text-span-opacity`). The
-  PDF writer can print it too dark. Whole-text opacity and separate
-  fill and stroke opacity do not produce this notice.
+  and live text margin checks. Ordinary solid text can use partial
+  opacity on a span. Combinations the writer cannot preserve, such
+  as partial span opacity with a gradient, are **Not checked**
+  (`text-span-opacity`). The letters may print too dark. Whole-text
+  opacity and separate fill and stroke opacity do not trigger this
+  warning on their own.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

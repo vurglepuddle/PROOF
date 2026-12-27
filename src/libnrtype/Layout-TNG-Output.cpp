@@ -22,6 +22,7 @@
 #include "style-attachments.h"
 #include "text-paint.h"
 #include "text-editing.h"
+#include "colors/ink/paint-resolver.h"
 #include "display/drawing-text.h"
 #include "helper/geom.h"
 #include "helper/geom-pathstroke.h"
@@ -29,6 +30,9 @@
 #include "extension/print.h"
 #include "object/even-stroke.h"
 #include "object/sp-clippath.h"
+#include "object/sp-marker.h"
+#include "object/sp-mask.h"
+#include "object/sp-use.h"
 #include "livarot/Path.h"
 #include "livarot/path-description.h"
 #include "font-instance.h"
@@ -70,6 +74,93 @@ SpanPaint span_paint(Layout::InputStreamTextSource const &source)
 bool span_paints(Layout::InputStreamTextSource const &source)
 {
     return span_paint(source) != SpanPaint::Hidden;
+}
+
+std::vector<SPObject const *> span_opacity_groups(SPStyle const &style)
+{
+    std::vector<SPObject const *> groups;
+    for (auto node = style.object; node && node->parent && !is_top_level_text_object(node); node = node->parent) {
+        if (node->style && node->style->opacity.value && node->style->opacity.value < SP_SCALE24_MAX) {
+            groups.push_back(node);
+        }
+    }
+    std::ranges::reverse(groups);
+    return groups;
+}
+
+bool span_has_ink(Layout const &layout, unsigned index)
+{
+    auto const &span = layout.spans()[index];
+    auto const src = dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[span.in_input_stream_item]);
+    if (!src || !span_paints(*src) || span.line(&layout).hidden) return false;
+    auto const painted = [](SPStyle const &style) {
+        auto const visible = [](SPIPaint const &paint) {
+            return !paint.isNone() && (!paint.isColor() || paint.getColor().getOpacity() > 0);
+        };
+        return (style.fill_opacity.value && visible(style.fill)) ||
+               (style.stroke_opacity.value && (style.stroke_extensions.hairline || style.stroke_width.computed >= 1e-9) &&
+                visible(style.stroke));
+    };
+    if (painted(*src->style)) return true;
+    auto const lines = layout.decoration(index);
+    return (!lines.under.empty() || !lines.over.empty()) && painted(*Layout::decorationStyle(*src->style));
+}
+
+bool simple_span_opacity(Layout const &layout)
+{
+    auto const source_of = [&](auto const &span) {
+        return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[span.in_input_stream_item]);
+    };
+    if (!std::ranges::any_of(layout.spans(), [&](auto const &span) {
+        auto const src = source_of(span);
+        return src && span.font && !span.line(&layout).hidden && span_paint(*src) == SpanPaint::PartialOpacity;
+    })) return false;
+
+    // Only group stories for which the live PDF, outlined PDF and canvas
+    // can all paint the same spans. In particular a sibling with overprint
+    // can require two passes over an entire line.
+    auto const solid = [](SPStyle const &style, SPObject const *carrier) {
+        auto flat = [carrier](SPIPaint const &paint) {
+            if (!paint.isContext()) return paint.isNone() || paint.isColor();
+            // On unlink a clone's context paint becomes an ordinary solid.
+            // Use the same eligibility while this is still a live instance.
+            for (auto p = carrier; p; p = p->parent) {
+                if (!is<SPUse>(p)) continue;
+                if (!p->style) return false;
+                auto const &from = paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                                 ? static_cast<SPIPaint const &>(p->style->fill) : p->style->stroke;
+                return !from.isContext() && from.isColor();
+            }
+            return false;
+        };
+        return flat(style.fill) && flat(style.stroke);
+    };
+    bool checked_root = false;
+    for (auto const &span : layout.spans()) {
+        auto const src = source_of(span);
+        if (!src || span.line(&layout).hidden || !span_paints(*src) || !src->text_length) continue;
+        auto const &style = *src->style;
+        if (!style.object || !solid(style, style.object) || (span.font && span.font->FontHasSVG())) return false;
+        auto const &lines = style.text_decoration_line;
+        if ((lines.underline || lines.overline || lines.line_through || lines.blink) &&
+            !solid(*Layout::decorationStyle(style), style.object)) return false;
+        auto const flags = Ink::PaintResolver::instance_overprint(*style.object);
+        if (flags.fill || flags.stroke || !flags.unknown.empty()) return false;
+        for (auto node = style.object; node; node = node->parent) {
+            if (node->style && (node->style->getFilter() || node->style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL)) {
+                return false;
+            }
+            if (!is_top_level_text_object(node)) continue;
+            if (!checked_root) {
+                for (auto p = node->parent; p; p = p->parent) {
+                    if (is<SPClipPath>(p) || is<SPMask>(p) || is<SPMarker>(p)) return false;
+                }
+                checked_root = true;
+            }
+            break;
+        }
+    }
+    return checked_root;
 }
 
 bool span_outlines(Layout::InputStreamTextSource const &source)
@@ -720,6 +811,8 @@ unsigned Layout::spanIndex(iterator const &character) const
 void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geom::OptRect const &paintbox) const
 {
     int glyph_index = 0;
+    bool const group_opacity = simple_span_opacity(*this);
+    std::vector<std::pair<SPObject const *, DrawingGroup *>> open;
 
     for (int i = 0; i < _spans.size(); i++) {
         if (_input_stream[_spans[i].in_input_stream_item]->Type() != TEXT_SOURCE) {
@@ -770,7 +863,22 @@ void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geo
         drawing_text->setDecoration(std::move(lines.under), std::move(lines.over));
         drawing_text->setItemBounds(paintbox);
         // Text spans must be painted in the right order (see inkscape/685)
-        parent->appendChild(drawing_text);
+        if (group_opacity && span_paints(*text_source)) {
+            auto const groups = span_opacity_groups(*style);
+            std::size_t common = 0;
+            while (common < open.size() && common < groups.size() && open[common].first == groups[common]) ++common;
+            open.resize(common);
+            for (; common < groups.size(); ++common) {
+                auto const owner = groups[common];
+                auto group = new DrawingGroup(parent->drawing());
+                (open.empty() ? parent : open.back().second)->appendChild(group);
+                group->setStyle(nullptr); // Carry the parent's context-fill and context-stroke through the group.
+                group->setItemBounds(paintbox);
+                group->setOpacity(owner->style->opacity.as_double());
+                open.emplace_back(owner, group);
+            }
+        }
+        (open.empty() ? parent : open.back().second)->appendChild(drawing_text);
         // The style comes after that: a colour can be that of the marker's line or of the clone, which
         // the parent knows.
         drawing_text->setStyle(style);
@@ -1027,6 +1135,26 @@ void Layout::showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const
 {
     if (_input_stream.empty()) return;
 
+    bool const group_opacity = simple_span_opacity(*this);
+    std::vector<SPObject const *> open;
+    auto set_groups = [&](std::vector<SPObject const *> const &groups) {
+        std::size_t common = 0;
+        while (common < open.size() && common < groups.size() && open[common] == groups[common]) ++common;
+        while (open.size() > common) {
+            ctx->popLayer();
+            ctx->popState();
+            open.pop_back();
+        }
+        for (; common < groups.size(); ++common) {
+            auto owner = groups[common];
+            ctx->pushState();
+            ctx->setStateForStyle(owner->style);
+            ctx->setStateMergeOpacity(false);
+            ctx->pushLayer();
+            open.push_back(owner);
+        }
+    };
+
     // The letters can come in several pieces and passes. The lines under them all come
     // first, and those through them last.
     auto show_lines = [&](bool under) {
@@ -1038,7 +1166,7 @@ void Layout::showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const
             ctx->renderTextDecoration(path, *decorationStyle(*style), box);
         }
     };
-    show_lines(true);
+    if (!group_opacity) show_lines(true);
 
     // The second pass is used to draw fill over stroke in a way that doesn't
     // cause some glyph chunks to be painted over others.
@@ -1072,11 +1200,26 @@ void Layout::showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const
                 runs.back().glyphs.push_back({_glyphs[glyph_index].glyph, place[4], place[5]});
             }
 
-            if (runs.empty()) continue;
-            second_pass |= ctx->renderGlyphtext(span.font->get_font(), runs, text_source->style, pass, box);
+            if (runs.empty() || span.line(this).hidden) continue;
+            auto const *style = text_source->style;
+            if (group_opacity) {
+                // Close the pen, fill and both decorations together before
+                // changing groups. A second pass over the story would
+                // apply opacity twice where the pen touches its fill.
+                set_groups(span_opacity_groups(*style));
+                auto const lines = decoration(this_span);
+                if (!lines.under.empty()) ctx->renderTextDecoration(lines.under, *decorationStyle(*style), box);
+                if (ctx->renderGlyphtext(span.font->get_font(), runs, style, false, box)) {
+                    ctx->renderGlyphtext(span.font->get_font(), runs, style, true, box);
+                }
+                if (!lines.over.empty()) ctx->renderTextDecoration(lines.over, *decorationStyle(*style), box);
+            } else {
+                second_pass |= ctx->renderGlyphtext(span.font->get_font(), runs, style, pass, box);
+            }
         }
     }
-    show_lines(false);
+    if (group_opacity) set_groups({});
+    else show_lines(false);
 }
 
 #if DEBUG_TEXTLAYOUT_DUMPASTEXT

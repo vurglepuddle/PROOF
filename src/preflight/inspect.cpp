@@ -360,7 +360,13 @@ struct Capture {
                     add(Rule::TextLayout);
                     continue;
                 }
-                if (!paint(*run.carrier, *run.style, matrix, &run)) continue;
+                // A coloured underline can be the only visible part of a
+                // run. Its opacity issue still matters without glyph paint.
+                bool const painted = paint(*run.carrier, *run.style, matrix, &run);
+                for (auto issue : run.issues) {
+                    if (painted || issue == TextIssue::SpanOpacity) text_issue(issue, &run);
+                }
+                if (!painted) continue;
                 if (check_text_margin) {
                     // The whole placement shares a box. Avoid attributing
                     // hidden or filtered spans to a neighbouring visible run.
@@ -368,7 +374,6 @@ struct Capture {
                     if (!run.em || !run.style->opacity.value || run.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE ||
                         run.style->getFilter() || (part && part->getMaskObject())) check_text_margin = false;
                 }
-                for (auto issue : run.issues) text_issue(issue, &run);
                 // Layout stores span sizes in float pixels. Allow for that one
                 // rounding step at the threshold (e.g. 7 pt is 28/3 px).
                 constexpr double rounding = std::numeric_limits<float>::epsilon() * .5;

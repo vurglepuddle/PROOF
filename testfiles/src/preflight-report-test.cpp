@@ -264,13 +264,14 @@ TEST_F(PreflightReportTest, SourceCmykChecksOnlyPaintedTextSpans)
 TEST_F(PreflightReportTest, TextSpanOpacityNamesEachPaintedSourceAndItsClone)
 {
     load(R"svg(<g font-family="sans-serif" font-size="12" fill="device-cmyk(0 0 0 1)">
-      <text id="story" x="10" y="20" opacity=".6">A<tspan id="partial" x="25 40" opacity=".5">HH</tspan>
+      <text id="story" x="10" y="20" opacity=".6" style="mix-blend-mode:multiply">A<tspan id="partial" x="25 40" opacity=".5">HH</tspan>
         <tspan opacity=".25"><tspan id="nested" opacity="1">B</tspan></tspan>
         <tspan opacity=".5" visibility="hidden">C</tspan>
         <tspan opacity="0"><tspan opacity=".5">D</tspan></tspan>
         <tspan opacity=".5" fill="none">E</tspan></text>
       <use id="copy" y="30" xlink:href="#story"/>
       <text id="controls" x="10" y="80" opacity=".4">F<tspan fill-opacity=".5">G</tspan>
+        <tspan opacity=".5">J<tspan opacity=".5">K</tspan></tspan>
         <tspan fill="none" stroke="device-cmyk(0 0 0 1)" stroke-opacity=".5">H</tspan></text>
     </g>)svg");
     auto const before = sp_repr_save_buf(doc->getReprDoc());
@@ -289,6 +290,28 @@ TEST_F(PreflightReportTest, TextSpanOpacityNamesEachPaintedSourceAndItsClone)
         }
     }
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(PreflightReportTest, TextSpanOpacityIncludesAnIndependentlyPaintedUnderline)
+{
+    load(R"svg(<g font-family="sans-serif" font-size="12" fill="none" stroke="none">
+      <text id="blended" x="10" y="20" style="mix-blend-mode:multiply">
+        <tspan id="line" opacity=".5" style="text-decoration-line:underline;text-decoration-fill:red">HH</tspan>
+        <tspan id="blank" opacity=".5">KK</tspan>
+      </text>
+      <text id="ordinary" x="10" y="42">
+        <tspan opacity=".5" style="text-decoration-line:underline;text-decoration-fill:red">HH</tspan>
+      </text>
+    </g>)svg");
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::TextSpanOpacity), 1u) << json(report);
+    auto const row = std::ranges::find_if(report.findings, [](auto const &f) {
+        return f.rule == Rule::TextSpanOpacity;
+    });
+    ASSERT_NE(row, report.findings.end());
+    EXPECT_EQ(row->object, "blended");
+    EXPECT_EQ(row->source, "line");
+    EXPECT_EQ(row->severity, Severity::NotChecked);
 }
 
 TEST_F(PreflightReportTest, SourceCmykLimitIsAWholePercentage)

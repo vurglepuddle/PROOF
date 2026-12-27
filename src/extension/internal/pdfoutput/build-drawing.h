@@ -103,6 +103,8 @@ protected:
 private:
     void export_item(SPItem const *item, std::function<void()> const &paint);
     bool paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPath::Part> const &clips);
+    void paint_opacity_spans(Text::Layout const &layout, SPItem const &item, PaintFrame const &frame,
+                             bool split, SPStyle const *context_style);
     bool begin_layer(SPStyle const &style, bool stroke, SPStyle const *context_style, PaintFrame const &frame,
                      std::function<void(DrawContext &, PaintFrame const &)> const &paint);
     void paint_item_impl(SPItem const *item, Geom::Affine const &tr, SPStyle const *context_style);

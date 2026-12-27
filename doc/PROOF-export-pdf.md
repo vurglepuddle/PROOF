@@ -685,8 +685,10 @@ transform to the supported single user-space path. It still refuses box-relative
 A `clip-path` on a `clipPath` intersects the combined outlines of its children.
 This follows the [SVG clipping rules](https://www.w3.org/TR/css-masking-1/#elementdef-clippath).
 For a box-relative second clip its reference box encloses the children in the
-first definition's own coordinates. Moving a clipped object carries both clips
-with it. The native writer refuses this combination. The eleven rows in
+first definition's own coordinates. A child excluded by `display:none`
+does not enlarge this box, even if it is a group. A transparent shape
+still contributes geometry. Moving a clipped object carries both clips
+with it. The native writer refuses this combination. The sixteen rows in
 `clip-definition-intersection-smoke.py` compare canvas, SVG reload, PDF and
 PostScript with exact rectangles, including an empty result, a pair of
 siblings, a CSS reference and invalid references.
@@ -788,11 +790,18 @@ undo zero opacity on an enclosing span. The same rules apply to
 the span's underline and strikethrough. For text used to clip other
 artwork, a transparent glyph still contributes its silhouette.
 
-Partial opacity on a span can make the letters print darker than
-intended. PROOF ignores that value and warns on export. Use the
-fill and stroke opacity controls for individual runs. Whole-text
-opacity still applies to the entire object. Effects on an individual
-span remain unsupported.
+For ordinary solid text, partial opacity on a span applies once to
+the letters, strokes and decorations inside it. Two overlapping
+letters in a single 50% span share that opacity. Put the letters in
+separate 50% spans and the overlap is darker. A 50% span inside
+another 50% span prints at 25% on an otherwise empty background.
+This works with live type and **Convert text to paths**.
+
+Check the export warnings for stories that combine partial span
+opacity with other effects, overprint, masks, gradients or patterns.
+Where the span opacity cannot be kept, the letters can print too
+dark. Whole-text opacity still applies to the entire object.
+Separate fill and stroke opacity remain available.
 
 Object to Path keeps gradients and patterns where they were, and leaves underlines undashed when the type has a dash.
 

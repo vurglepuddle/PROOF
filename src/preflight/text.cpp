@@ -207,6 +207,7 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
 
     auto const &spans = layout->spans();
     auto const &input = layout->input_stream();
+    bool const grouped_opacity = Text::simple_span_opacity(*layout);
     std::vector<std::optional<std::size_t>> index(spans.size());
     // One input can be split into many spans by positioning or font fallback.
     std::vector<std::optional<Text::SpanPaint>> paints(input.size());
@@ -238,7 +239,9 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
             index[i] = result.runs.size();
             auto &run = result.runs.emplace_back(
                 TextRun{carrier, source->style, i, span.in_input_stream_item, {}, {}, {}, {}});
-            if (*paint == Text::SpanPaint::PartialOpacity) add(run.issues, TextIssue::SpanOpacity);
+            if (*paint == Text::SpanPaint::PartialOpacity && !grouped_opacity && Text::span_has_ink(*layout, i)) {
+                add(run.issues, TextIssue::SpanOpacity);
+            }
             inspect_font(run, span, text);
         }
         auto &run = result.runs[*index[i]];

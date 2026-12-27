@@ -98,8 +98,10 @@ def paint(run):
         <rect id="ink" x="70" y="10" width="20" height="20" fill="url(#plate)"/>
         <rect id="edge" x="100" y="10" width="20" height="20" fill="none" stroke="#1158af" stroke-width="2"/>
         <text id="label" x="10" y="70" font-family="sans-serif" font-size="14"
-              fill="device-cmyk(0 0 0 1)" opacity=".8">A<tspan id="part" opacity=".5">B</tspan>
+              fill="device-cmyk(0 0 0 1)" opacity=".8" style="mix-blend-mode:multiply">A<tspan id="part" opacity=".5">B</tspan>
           <tspan fill-opacity=".5">C</tspan><tspan opacity="0">D</tspan></text>
+        <text id="faded" x="100" y="70" font-family="sans-serif" font-size="14"
+              fill="device-cmyk(0 0 0 1)"><tspan opacity=".5">E<tspan opacity=".5">F</tspan></tspan></text>
     ''')
     report, = run('colours', [src])
     assert [item['object'] for item in findings(report, 'rgb-fill')] == ['été-цвет'], report

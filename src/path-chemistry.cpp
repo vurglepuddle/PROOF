@@ -28,6 +28,7 @@
 #include "message-stack.h"
 #include "path-chemistry.h"
 #include "text-editing.h"
+#include "libnrtype/text-paint.h"
 #include "colors/ink/paint-resolver.h"
 #include "attributes.h"
 
@@ -572,12 +573,29 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
     // Save original text for accessibility.
     Glib::ustring original_text = sp_te_get_string_multiline(item, layout->begin(), layout->end());
 
+    // Flattening a run merges the dying parent styles. Keep the original
+    // group identities and alphas before that changes any child opacity.
+    using Fade = std::pair<SPObject const *, double>;
+    std::vector<std::vector<Fade>> opacity;
+    if (Inkscape::Text::simple_span_opacity(*layout)) {
+        for (auto const &s : layout->spans()) {
+            auto &groups = opacity.emplace_back();
+            auto const src = dynamic_cast<Inkscape::Text::Layout::InputStreamTextSource const *>(
+                layout->input_stream()[s.in_input_stream_item]);
+            if (!src || !Inkscape::Text::span_paints(*src)) continue;
+            for (auto owner : Inkscape::Text::span_opacity_groups(*src->style)) {
+                groups.emplace_back(owner, owner->style->opacity.as_double());
+            }
+        }
+    }
+
     SPObject *prev_parent = nullptr;
     struct Run {
         Geom::PathVector path;
         SPStyle const *style;
         Inkscape::Ink::Overprint flags;
         std::shared_ptr<SPStyle const> lines; ///< Of an underline or a line through the text.
+        unsigned span;
     };
     std::vector<Run> curves;
     // PROOF: these lines are outlined with the letters: under them, or over them once the span is done.
@@ -618,8 +636,8 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
             if (!under.empty() || !through.empty()) {
                 auto lines = Inkscape::Text::Layout::decorationStyle(*pos_obj->style);
                 auto const flags = Inkscape::Ink::PaintResolver::overprint(*pos_obj);
-                if (!under.empty()) curves.push_back({std::move(under), lines.get(), flags, lines});
-                if (!through.empty()) over = Run{std::move(through), lines.get(), flags, lines};
+                if (!under.empty()) curves.push_back({std::move(under), lines.get(), flags, lines, in_span});
+                if (!through.empty()) over = Run{std::move(through), lines.get(), flags, lines, in_span};
                 prev_parent = nullptr; // The letters of this span are a path of their own.
             }
         }
@@ -659,7 +677,7 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
             for (auto sp = direct ? nullptr : pos_obj->parent; sp && sp != item; sp = sp->parent) {
                 style->merge(sp->style);
             }
-            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj), {}});
+            curves.push_back({curve, style, Inkscape::Ink::PaintResolver::overprint(*pos_obj), {}, *span});
         } else {
             for (auto &path : curve) {
                 curves.back().path.push_back(path);
@@ -678,11 +696,25 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 
     auto result_style = std::make_unique<SPStyle>(item->document);
 
-    for (auto &[pathv, style, flags, lines] : curves) {
+    std::vector<std::pair<SPObject const *, Inkscape::XML::Node *>> open;
+    for (auto &[pathv, style, flags, lines, index] : curves) {
+        if (!opacity.empty()) {
+            auto const &groups = opacity[index];
+            std::size_t common = 0;
+            while (common < open.size() && common < groups.size() && open[common].first == groups[common].first) ++common;
+            open.resize(common);
+            for (; common < groups.size(); ++common) {
+                auto group = xml_doc->createElement("svg:g");
+                group->setAttributeSvgDouble("opacity", groups[common].second);
+                (open.empty() ? result : open.back().second)->appendChild(group);
+                Inkscape::GC::release(group);
+                open.emplace_back(groups[common].first, group);
+            }
+        }
         auto *own = sp_repr_css_attr_new();
         if (style != item->style) {
             sp_repr_css_attr_add_from_string(own, style->writeIfDiff(item->style).c_str());
-            own->removeAttribute("opacity"); // A part of a text has none of its own, on the canvas either.
+            own->removeAttribute("opacity"); // Applied once to the enclosing group, never to each path.
         }
         if (lines && !lines->stroke.isNone()) {
             // The lines are not dashed with the letters, and their corners are square.
@@ -700,12 +732,12 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
         }
         if (flags.unknown.empty()) Inkscape::Ink::write_overprint(*new_path, flags);
         new_path->setAttribute("d", sp_svg_write_path(pathv));
-        if (curves.size() == 1 && !need_group) {
+        if (curves.size() == 1 && !need_group && open.empty()) {
             Inkscape::GC::release(result);
             result = new_path;
             result_style->mergeString(glyph_style.c_str());
         } else {
-            result->appendChild(new_path);
+            (open.empty() ? result : open.back().second)->appendChild(new_path);
             Inkscape::GC::release(new_path);
         }
     }

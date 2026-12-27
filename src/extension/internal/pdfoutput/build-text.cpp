@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <vector>
 
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/text-paint.h"
@@ -133,8 +135,8 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
         }
         _dashed = !values.empty();
     }
-    // Transparent runs have already been left out. Partial span group opacity
-    // remains unsupported. Fill and stroke have separate alpha below.
+    // Transparent runs have already been left out. Span opacity belongs to
+    // the enclosing group. Fill and stroke have separate alpha below.
     double const ca = style->fill_opacity.as_double(), CA = style->stroke_opacity.as_double();
     if (ca != last_ca || CA != last_CA) {
         auto gstate = capypdf::GraphicsState();
@@ -440,7 +442,8 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
             return;
         }
     }
-    auto style_map = _soft_mask ? memory.get_all(style) : memory.get_changes(style);
+    // A span in a new transparency group cannot rely on the caller's colours or pen.
+    auto style_map = _soft_mask || (_form && !_save_depth) ? memory.get_all(style) : memory.get_changes(style);
     style_map.erase(SPAttr::STROKE_DASHARRAY);
     style_map.erase(SPAttr::STROKE_DASHOFFSET);
     style_map.erase(SPAttr::STROKE_MITERLIMIT);
@@ -493,6 +496,87 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
     restore_state();
 }
 
+// A single SVG span may produce many layout spans, including across lines. Paint
+// all its children into one isolated form before applying opacity to the result.
+// Even equal opacities on adjacent siblings must composite independently.
+void DrawContext::paint_opacity_spans(Text::Layout const &layout, SPItem const &item,
+                                      PaintFrame const &frame, bool split, SPStyle const *context_style)
+{
+    using Inkscape::Text::Layout;
+    struct Group {
+        SPObject const *owner;
+        std::unique_ptr<GroupContext> context;
+    };
+    std::vector<Group> groups;
+    auto target = [&]() -> DrawContext & { return groups.empty() ? *this : *groups.back().context; };
+    auto close_to = [&](std::size_t depth) {
+        while (groups.size() > depth) {
+            auto const *owner = groups.back().owner;
+            auto const id = _doc.generator().add_transparency_group(groups.back().context->_ctx);
+            groups.pop_back();
+            target().paint_group(id, owner->style);
+        }
+    };
+    PaintFrame const local{frame.box, frame.cover, Geom::identity()};
+    for (unsigned i = 0; i < layout.spans().size(); ++i) {
+        auto const &span = layout.spans()[i];
+        auto const *entry = layout.input_stream()[span.in_input_stream_item];
+        auto src = dynamic_cast<Layout::InputStreamTextSource const *>(entry);
+        if (!src || span.line(&layout).hidden || !Text::span_paints(*src)) continue;
+        auto const *style = src->style;
+        auto layers = get_paint_layers(style, context_style);
+        std::erase(layers, PAINT_MARKERS);
+        auto const lines = layout.decoration(i);
+        bool const letters = !layers.empty() && std::ranges::any_of(span_glyphs(layout, span), [&](auto const &glyph) {
+            if (glyph.hidden) return false;
+            auto const chars = glyph.characters(&layout);
+            return !chars.empty() && !(chars.size() == 1 && (chars[0] == '\n' || chars[0] == '\r'));
+        });
+        if (!letters && lines.under.empty() && lines.over.empty()) continue;
+
+        auto const owners = Text::span_opacity_groups(*style);
+        std::size_t common = 0;
+        while (common < groups.size() && common < owners.size() && groups[common].owner == owners[common]) ++common;
+        close_to(common);
+        for (auto depth = common; depth < owners.size(); ++depth) {
+            groups.push_back({owners[depth], std::make_unique<GroupContext>(_doc, frame.cover)});
+        }
+
+        auto &out = target();
+        auto const &here = groups.empty() ? frame : local;
+        out.paint_text_lines(lines.under, src->source, *style, context_style, item, here);
+        if (letters) {
+            if (!span.font) {
+                _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
+            } else if (!split && layers.size() == 1) {
+                // Keep an ordinary stroke-only run selectable too. Finish the text
+                // object before placing another form or drawing a decoration.
+                bool const stroke = layers.front() == PAINT_STROKE;
+                TextContext tx(_doc, out._ctx, false, &item, here);
+                if (tx.try_set_font(span.font)) {
+                    out.save_state();
+                    tx.set_paint_style(_doc.paint_memory().get_all(style), style, context_style);
+                    tx.set_operation(src->source, style, context_style, stroke, false);
+                    tx.set_text_mode(stroke ? CAPY_TEXT_STROKE : CAPY_TEXT_FILL);
+                    tx.render_text(layout, span);
+                    tx.finalize();
+                    out.restore_state();
+                } else {
+                    _doc.report.error(_doc.current_object, _("Could not load font for PDF export."));
+                }
+            } else {
+                // A filled glyph is already live. Stroke its outline in the same
+                // form so the fill and the pen overlap before the group fades.
+                for (auto layer : layers) {
+                    out.paint_text_span(layout, i, layer == PAINT_STROKE, context_style, item, here, false);
+                }
+            }
+        }
+        out.paint_text_lines(lines.over, src->source, *style, context_style, item, here);
+    }
+    close_to(0);
+}
+
 /**
  * Paint the given layout into the PDF document Drawing content.
  *
@@ -506,15 +590,8 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         return;
     }
 
-    check_text_opacity(layout, _doc.current_object, _doc.report);
     bool const split = splits_text(item);
     auto const frame = frame_of(item);
-    auto tx = TextContext(_doc, _ctx, _soft_mask, &item, frame);
-
-    // Copy the paint style memory as the entire text block has a continuous style which does
-    // inherit from what was set just before this call, but may also modify styles in a linear fashion.
-    StyleMemory text_paint_memory = _doc.paint_memory();
-
     auto const &input = layout.input_stream();
     auto const &spans = layout.spans();
     // A gs can change between two otherwise identical spans. Do not inherit
@@ -523,6 +600,17 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         auto match = _doc._text_inks.find(entry->source);
         return match != _doc._text_inks.end() && (match->second.fill || match->second.stroke);
     });
+    // A clone can inherit a solid colour or take it from the caller's style.
+    if (!_soft_mask && !scoped && frame.cover && !frame.cover->hasZeroArea(0) &&
+        std::isfinite(frame.cover->area()) && Text::simple_span_opacity(layout)) {
+        return paint_opacity_spans(layout, item, frame, split, context_style);
+    }
+    check_text_opacity(layout, _doc.current_object, _doc.report);
+    auto tx = TextContext(_doc, _ctx, _soft_mask, &item, frame);
+
+    // Copy the paint style memory as the entire text block has a continuous style which does
+    // inherit from what was set just before this call, but may also modify styles in a linear fashion.
+    StyleMemory text_paint_memory = _doc.paint_memory();
     auto paint = [&](unsigned index, int pass) {
         auto const &span = spans[index];
         auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item]);
