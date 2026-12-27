@@ -1304,6 +1304,90 @@ TEST(PreflightWindowTest, FindKeepsTheSelectionAndResetsWithTheReport)
     EXPECT_FALSE(visible_preflight());
 }
 
+TEST(PreflightWindowTest, ReportTextIncludesAllMatchesAndClearsOnEdit)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true);
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+        width="700" height="100" viewBox="0 0 700 100">)svg";
+    for (int i = 0; i < 60; ++i) {
+        svg += "<rect id='chip" + std::to_string(i) + "' x='" + std::to_string(8 + 11 * i) +
+               "' y='30' width='9' height='18' fill='#e31'" +
+               (i == 59 ? " inkscape:label='A &amp; B'/>" : "/>");
+    }
+    svg += "</svg>";
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const report = Preflight::inspect(*doc);
+    ASSERT_EQ(report.findings.size(), 60u) << Preflight::json(report);
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    show_preflight(desktop);
+    settle();
+    auto window = visible_preflight();
+    ASSERT_TRUE(window);
+    auto close = scope_exit([&] { window->close(); settle(); });
+    window->set_default_size(600, 360);
+    settle();
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
+    auto read = dynamic_cast<Gtk::MenuButton *>(widget("PreflightReadReport"));
+    auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+    auto find = dynamic_cast<Gtk::Entry *>(widget("PreflightFind"));
+    auto open = dynamic_cast<Gtk::Button *>(widget("PreflightFindOpen"));
+    auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+    ASSERT_TRUE(recheck && read && read->get_popover() && find && open && list);
+    auto text = dynamic_cast<Gtk::TextView *>(UI::find_widget_by_name(
+        *read->get_popover(), "PreflightReportText", false));
+    ASSERT_TRUE(text);
+    auto buffer = text->get_buffer();
+    EXPECT_TRUE(buffer->get_text().empty());
+    ASSERT_EQ(listed(*list).size(), 50u);
+    read->popup();
+    settle();
+    EXPECT_TRUE(text->get_mapped() && UI::contains_focus(*text));
+    EXPECT_FALSE(text->get_editable() || text->get_accepts_tab());
+    auto const whole = buffer->get_text().raw();
+    EXPECT_NE(whole.find("100%"), std::string::npos);
+    EXPECT_NE(whole.find("150 ppi"), std::string::npos);
+    EXPECT_NE(whole.find("#chip0"), std::string::npos);
+    EXPECT_NE(whole.find("#chip59"), std::string::npos);
+    EXPECT_NE(whole.find("\"A & B\""), std::string::npos);
+    read->popdown();
+    settle();
+    EXPECT_TRUE(buffer->get_text().empty());
+    g_signal_emit_by_name(open->gobj(), "clicked");
+    settle();
+    find->set_text("not found");
+    read->popup();
+    settle();
+    EXPECT_NE(buffer->get_text().raw().find("0 of 60"), std::string::npos);
+    EXPECT_EQ(buffer->get_text().raw().find("#chip"), std::string::npos);
+    read->popdown();
+    settle();
+    find->set_text("CHIP59");
+    read->popup();
+    settle();
+    auto const part = buffer->get_text().raw();
+    EXPECT_NE(part.find("1 of 60"), std::string::npos);
+    EXPECT_NE(part.find("\"CHIP59\""), std::string::npos);
+    EXPECT_NE(part.find("#chip59"), std::string::npos);
+    EXPECT_EQ(part.find("#chip0"), std::string::npos);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), xml.raw());
+    buffer->select_range(buffer->begin(), buffer->end());
+    doc->getObjectById("chip59")->setAttribute("fill", "#134");
+    doc->ensureUpToDate();
+    settle();
+    EXPECT_TRUE(buffer->get_text().empty());
+    EXPECT_FALSE(read->get_sensitive() || text->get_mapped());
+    EXPECT_EQ(window->get_focus(), recheck);
+}
+
 TEST(PreflightWindowTest, GoToFramesTinyMarksAndDeviceHairlines)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

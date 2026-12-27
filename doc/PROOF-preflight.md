@@ -17,6 +17,20 @@ source names, their IDs, the page and the reason for the finding.
 You can select and copy the text. Press Escape to return to the list.
 If a measurement spans a range, the details show both ends.
 
+Use **Report** beside the counts for a selectable text version of
+the results. Press Ctrl+A and Ctrl+C in the report to copy it. The
+text includes the output scale, limits and bleed choice. Overall
+counts come first, followed by the findings that match your page,
+category and search across the full list, including those beyond
+the first 50. Object and source labels are included. Check those
+names before sharing a copy.
+
+If the check stopped early, the text says so. If the matching
+details exceed 2 MiB, the report shows how many fit. Narrow the
+filter to read the rest. Closing the report or editing the document
+clears the text in the window. The clipboard keeps anything you
+copied yourself.
+
 For a long report, use **Show** above the list to focus on **Problems**,
 **Warnings** or **Not checked**. With several artboards, choose a
 **Page** to narrow that list. **No page** covers document-wide

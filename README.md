@@ -37,7 +37,9 @@ may offer fewer controls.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim
-   edges. Filter findings by page or severity. Expand the spot ink list
+   edges. Filter by page or severity, or press **Ctrl+F** to find an object.
+   Open **Report** to copy matching findings and the limits you used.
+   Expand the spot ink list
    to see which pages use each ink.
    Set an optional **text margin** to flag live text near a trim edge
    at the final print size. If the printer gives you a **CMYK limit**,

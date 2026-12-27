@@ -361,6 +361,7 @@ private:
     /// The chosen category, or none for all findings.
     std::optional<Preflight::Severity> filter() const;
     Glib::ustring report_status() const;
+    Glib::ustring report_text() const;
     void check(Preflight::Policy const &policy);
     void show_page(std::size_t offset, std::optional<std::size_t> keep = {});
     Preflight::Finding const *finding(Gtk::ListBoxRow *row) const;
@@ -410,8 +411,8 @@ private:
     Gtk::ComboBoxText _filter;
     Gtk::Label _page_label{_("P_age:"), true};
     UI::Widget::DropDownList _page_filter;
-    Gtk::MenuButton _details;
-    Gtk::TextView _detail_text;
+    Gtk::MenuButton _details, _read_report;
+    Gtk::TextView _detail_text, _report_text;
     Gtk::ListBox _list;
     Gtk::Box _find_box{Gtk::Orientation::HORIZONTAL, 8}; ///< Only takes up room while searching.
     Gtk::Entry _find;
@@ -485,7 +486,39 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_recheck.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                    _status.gobj(), nullptr, -1);
     limit_sets();
+    _read_report.set_name("PreflightReadReport");
+    _read_report.set_label(_("Rep_ort"));
+    _read_report.set_use_underline();
+    _read_report.set_valign(Gtk::Align::CENTER);
+    _read_report.set_sensitive(false);
+    _read_report.set_tooltip_text(_("Read and copy the limits and matching findings, across the full list."));
+    _report_text.set_name("PreflightReportText");
+    _report_text.set_editable(false);
+    _report_text.set_accepts_tab(false);
+    _report_text.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+    _report_text.set_right_margin(8);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(_report_text.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   _("Preflight report with matching findings"), -1);
+    auto report_view = Gtk::make_managed<Gtk::ScrolledWindow>();
+    report_view->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    report_view->set_size_request(400, 260);
+    report_view->set_child(_report_text);
+    auto report_popup = Gtk::make_managed<Gtk::Popover>();
+    report_popup->set_child(*report_view);
+    _read_report.set_popover(*report_popup);
+    // Format only on request, never per keystroke in Find.
+    report_popup->signal_show().connect([this] {
+        auto buffer = _report_text.get_buffer();
+        buffer->set_text(report_text());
+        buffer->place_cursor(buffer->begin());
+    });
+    report_popup->signal_map().connect([this, report_view] {
+        report_view->get_vadjustment()->set_value(0);
+        _report_text.grab_focus();
+    });
+    report_popup->signal_hide().connect([this] { _report_text.get_buffer()->set_text(""); });
     _heading.append(_counts);
+    _heading.append(_read_report);
     _heading.append(_saved);
     _heading.append(_recheck);
     _body.append(_heading);
@@ -677,7 +710,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     gtk_event_controller_set_name(GTK_EVENT_CONTROLLER(keys->gobj()), "PreflightEscape");
     keys->signal_key_pressed().connect([this](guint key, guint, Gdk::ModifierType) {
         if (key != GDK_KEY_Escape) return false;
-        for (auto button : {&_details, &_saved}) {
+        for (auto button : {&_details, &_read_report, &_saved}) {
             if (!button->get_popover()->get_visible()) continue;
             button->popdown();
             return true;
@@ -707,6 +740,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
         _cue.reset();
         _say.disconnect();
         _pending.disconnect();
+        _read_report.popdown();
         _connections.clear();
         _report.reset();
         _desktop = nullptr;
@@ -795,7 +829,8 @@ void PreflightWindow::changed()
         return focus && (focus == &widget || focus->is_ancestor(widget));
     };
     bool const losing_focus = focused(_inks) || focused(_filter_box) || focused(_find_box) || focused(_list) ||
-                              focused(_previous) || focused(_next) || focused(_details) || focused(_go);
+                              focused(_previous) || focused(_next) || focused(_details) || focused(_go) ||
+                              focused(_read_report) || focused(_report_text);
     _report.reset();
     show_page(0);
     _status.set_text(_("The document or limits changed. Recheck to see current findings."));
@@ -1198,6 +1233,7 @@ bool PreflightWindow::open_find()
     if (!_report || _report->findings.empty()) return false;
     // Closing a popover restores focus to its button, so do that first.
     _details.popdown();
+    _read_report.popdown();
     _saved.popdown();
     _find_box.set_visible(true);
     _find.grab_focus();
@@ -1288,6 +1324,52 @@ void PreflightWindow::apply_filter(Gtk::Widget &control, std::optional<std::size
     view->set_value(in_view ? place : top);
 }
 
+Glib::ustring PreflightWindow::report_text() const
+{
+    if (!_report || !_doc) return {};
+    auto const &report = *_report;
+    auto const &policy = report.policy;
+    auto header = Glib::ustring(_("Print Preflight")) + "\n" + _scope.get_text() + "\n\n" +
+                  Glib::ustring::compose(_("Output scale %1%%"), policy.output_scale * 100) + "\n" +
+                  limits_text(policy) + "\n";
+    if (policy.include_page_bleed) {
+        header += _("Document bleed");
+    } else if (policy.uses_custom_bleed()) {
+        auto const &[top, right, bottom, left] = policy.custom_bleed_pt;
+        header += Glib::ustring::compose(
+            _("Saved PDF bleed    Top %1 pt    Right %2 pt    Bottom %3 pt    Left %4 pt"), top, right, bottom, left);
+    } else {
+        header += _("Trim only");
+    }
+    header += "\n\n" + _summary.get_text() + "\n" + _counts.get_text();
+    if (report.truncated) header += "\n" + Glib::ustring(_("The check reached its limit. Some artwork remains unchecked."));
+    header += "\n\n" + Glib::ustring::compose(_("Matching findings    %1 of %2"), _shown.size(), report.findings.size());
+    if (auto const page = page_filter()) {
+        header += "    " + (*page ? Glib::ustring::compose(_("Page %1"), *page) : Glib::ustring(_("No page")));
+    }
+    if (auto const category = filter()) header += "    " + Glib::ustring(category_name(*category));
+    if (!_query.empty()) header += "\n" + Glib::ustring::compose(_("Find    %1"), quoted_name(_find.get_text()));
+
+    // The check itself limits the number of findings. Long repeated labels
+    // can still make a huge text buffer. Stop before a finding, never mid-ID.
+    constexpr std::size_t budget = 2 * 1024 * 1024;
+    std::string rows;
+    std::size_t included = 0;
+    for (auto i : _shown) {
+        auto const detail = finding_detail(report.findings[i], *_doc);
+        if (rows.size() + 2 + detail.bytes() > budget) {
+            header += "\n" + Glib::ustring::compose(
+                _("Text limit reached. Included %1 of %2 matches. Narrow the filter for the others."),
+                included, _shown.size());
+            break;
+        }
+        rows += "\n\n";
+        rows += detail.raw();
+        ++included;
+    }
+    return header + rows;
+}
+
 Glib::ustring PreflightWindow::report_status() const
 {
     auto const &r = *_report;
@@ -1307,6 +1389,8 @@ Glib::ustring PreflightWindow::report_status() const
 
 void PreflightWindow::show_page(std::size_t offset, std::optional<std::size_t> keep)
 {
+    if (_read_report.get_popover()->get_visible()) _read_report.popdown();
+    _read_report.set_sensitive(_report.has_value());
     _scroll.get_vadjustment()->set_value(0);
     show_finding(nullptr);
     while (auto row = _list.get_row_at_index(0)) _list.remove(*row);
