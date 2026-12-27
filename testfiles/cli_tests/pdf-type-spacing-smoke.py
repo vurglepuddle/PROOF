@@ -59,6 +59,28 @@ CLONES = ('<g font-size="52" font-family="Arial" font-weight="bold">'
           '<use xlink:href="#from-ink" fill="#008"/><use xlink:href="#from-line" stroke="#008"/></g>')
 
 
+# Only the source, just left of the page, is selected for Object to Path.
+# Each clone supplies two colours. Explicit black and no stroke look like
+# the defaults on the source but must still override both clones' paints.
+CONTEXT = ('<text id="shared-letters" x="-412" y="76" font-size="52" font-family="Arial" font-weight="bold">'
+           '<tspan fill="context-fill" stroke="none" fill-opacity=".5"><tspan>I</tspan></tspan>'
+           '<tspan x="-362" fill="context-stroke" stroke="none">I</tspan>'
+           '<tspan x="-312" fill="black" stroke="none">I</tspan>'
+           '<tspan x="-262" stroke="none">I</tspan></text>'
+           '<use xlink:href="#shared-letters" x="420" fill="#c24" stroke="#268" stroke-width="4"/>'
+           '<use xlink:href="#shared-letters" x="620" fill="#268" stroke="#c24" stroke-width="4"/>')
+
+
+def context_samples(file, image, top):
+    red, blue, black = (204, 34, 68), (34, 102, 136), (0, 0, 0)
+    for start, fill, stroke in ((8, red, blue), (208, blue, red)):
+        half = tuple((255 + c) // 2 for c in fill)
+        for x, expected in zip(range(start, start + 200, 50), (half, stroke, black, fill)):
+            patch = image.crop(((x - 4) * Z, top + 22 * Z, (x + 42) * Z, top + 82 * Z))
+            ink = tuple(channel[0] for channel in patch.convert('RGB').getextrema())
+            assert max(abs(a - b) for a, b in zip(ink, expected)) <= 2, (file.name, x, ink, expected)
+
+
 def clone_samples(file, image, top):
     gray, light, blue = (127, 127, 127), (191, 191, 191), (127, 127, 195)
     for x, expected in zip(range(7, 356, 58), (gray, gray, gray, light, blue, blue, blue)):
@@ -91,10 +113,12 @@ def centres(file, names):
             opacity_samples(file, image, names.index('opacity') * H * Z)
         if 'opacity-clones' in names:
             clone_samples(file, image, names.index('opacity-clones') * H * Z)
+        if 'context-path' in names:
+            context_samples(file, image, names.index('context-path') * H * Z)
         ink = image.convert('L').point(lambda value: int(value < 128))
     result = {}
     for i, name in enumerate(names):
-        if name in ('opacity', 'opacity-clones'):
+        if name in ('opacity', 'opacity-clones', 'context-path'):
             continue
         if name in VISIBLE or name == 'reference':
             # All columns covered by each uppercase letter, including its curved edges.
@@ -119,12 +143,13 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftoppm', 'gs'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=[*CASES, *VISIBLE, 'opacity', 'opacity-clones'], nargs='+')
+    parser.add_argument('--only', choices=[*CASES, *VISIBLE, 'opacity', 'opacity-clones', 'context-path'], nargs='+')
     parser.add_argument('--outline', action='store_true', help='Check the PDF after converting text to paths')
     args = parser.parse_args()
     names = list(dict.fromkeys(args.only or CASES))
     rows = dict(CASES, opacity=OPACITY)
     rows['opacity-clones'] = CLONES
+    rows['context-path'] = CONTEXT
     if any(name in VISIBLE for name in names):
         names.append('reference')
         rows.update(visibility=visibility_line(VISIBILITY), reference=visibility_line(REFERENCE))
@@ -171,6 +196,20 @@ def main():
     run(args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=png16m', f'-r{96*Z}',
         '-dGridFitTT=0', '-dGraphicsAlphaBits=4', '-dTextAlphaBits=4', '-o', out / 'gs.png', pdf)
     screen = centres(out / 'spacing.png', names)
+    if 'context-path' in names:
+        from xml.etree import ElementTree as ET
+        outlined = out / 'source-path.png'
+        saved = out / 'source-path.svg'
+        run(args.inkscape.resolve(), svg, '--actions=select-by-id:shared-letters;object-to-path;select-clear;'
+            f'export-area-page;export-dpi:{96*Z};export-filename:{outlined.as_posix()};export-do;'
+            f'export-filename:{saved.as_posix()};export-do')
+        tree = ET.parse(saved)
+        source = tree.find('.//*[@id="shared-letters"]')
+        assert source is not None and len(source.findall('.//{*}path')) == 4, 'source was not outlined'
+        assert sum(u.get('{http://www.w3.org/1999/xlink}href', u.get('href')) == '#shared-letters'
+                   for u in tree.findall('.//{*}use')) == 2, 'clone was unlinked'
+        with Image.open(outlined) as image:
+            context_samples(outlined, image, names.index('context-path') * H * Z)
     if {'positive', 'plain', 'negative'}.issubset(names):
         for name, spacing in (('positive', 8), ('negative', -6)):
             gaps = [a - b for a, b in zip(screen[name], screen['plain'])]
@@ -192,6 +231,8 @@ def main():
         print('PASS grouped opacity on nested, overlapping, stroked and underlined letters')
     if 'opacity-clones' in names:
         print('PASS clone opacity on plain, nested and context-coloured type')
+    if 'context-path' in names:
+        print('PASS both clones keep context colours, explicit paint and opacity after outlining the source')
     tracking = sum(name in CASES for name in names)
     if tracking:
         print(f'PASS {tracking} tracking controls in Poppler and Ghostscript')

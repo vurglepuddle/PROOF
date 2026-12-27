@@ -44,6 +44,7 @@
 #include "object/sp-root.h"
 #include "object/sp-string.h"
 #include "object/sp-text.h"
+#include "object/sp-use.h"
 #include "style.h"
 
 #include "ui/icon-names.h"
@@ -560,10 +561,24 @@ static void keep_gradients_in_place(SPItem *text)
     text->document->ensureUpToDate();
 }
 
+static bool in_clone_source(SPObject const *text)
+{
+    for (auto part = text; part; part = part->parent) {
+        for (auto ref : part->hrefList) {
+            if (is<SPUse>(ref)) return true;
+        }
+    }
+    return false;
+}
+
 Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
 {
     keep_gradients_in_place(item);
 
+    // A declaration such as stroke:none may match the source's parent
+    // yet override the pen of a clone. Keep explicitly set properties on
+    // both the runs and their container, leaving inherited paint open.
+    bool const shared = in_clone_source(item);
     Inkscape::XML::Document *xml_doc = item->getRepr()->document();
     auto target_doc = item->document;
 
@@ -713,7 +728,8 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
         }
         auto *own = sp_repr_css_attr_new();
         if (style != item->style) {
-            sp_repr_css_attr_add_from_string(own, style->writeIfDiff(item->style).c_str());
+            auto const css = shared ? style->write() : style->writeIfDiff(item->style);
+            sp_repr_css_attr_add_from_string(own, css.c_str());
             own->removeAttribute("opacity"); // Applied once to the enclosing group, never to each path.
         }
         if (lines && !lines->stroke.isNone()) {
@@ -743,7 +759,8 @@ Inkscape::XML::Node *sp_text_to_curve_repr(SPItem *item)
     }
 
     result_style->merge(item->style);
-    Glib::ustring css = result_style->writeIfDiff(item->parent ? item->parent->style : nullptr);
+    auto const css = shared ? result_style->write()
+                            : result_style->writeIfDiff(item->parent ? item->parent->style : nullptr);
 
     Inkscape::copy_object_properties(result, item->getRepr());
     result->setAttributeOrRemoveIfEmpty("style", css);

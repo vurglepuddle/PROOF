@@ -180,12 +180,13 @@ if [[ $scope == plates ]]; then
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-type-spacing-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --pdftoppm "$prefix/bin/pdftoppm.exe" --gs "$prefix/bin/gswin64c.exe" \
-            --output "$(cygpath -am "$run/letters-$mode")" --only visibility visibility-clip opacity opacity-clones "${options[@]}" \
+            --output "$(cygpath -am "$run/letters-$mode")" --only visibility visibility-clip opacity opacity-clones context-path "${options[@]}" \
             | tr -d '\r' | tee "$run/letters-$mode.log"
         grep -q '^PASS visible letters ' "$run/letters-$mode.log"
         grep -q '^PASS transparent letters clip ' "$run/letters-$mode.log"
         grep -q '^PASS grouped opacity ' "$run/letters-$mode.log"
         grep -q '^PASS clone opacity ' "$run/letters-$mode.log"
+        grep -q '^PASS both clones keep context colours' "$run/letters-$mode.log"
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \

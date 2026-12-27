@@ -801,6 +801,9 @@ Type inside a marker, or in an object whose clone recolours it, can take its col
 `context-stroke`). The canvas, EPS, Print and PDF draw it. Object to Path keeps the context
 keyword when outlining the source text. When it unlinks a clone, the new paths take their
 colours from that instance. The source and the other instances keep their own paints.
+Outlining the shared text also keeps explicit paint choices on each run.
+For example, a letter with no stroke keeps that choice when its clone
+supplies a coloured pen. An unspecified fill still follows the instance.
 
 An SVG text span with zero opacity or hidden visibility leaves space in
 the line without printing. A child can restore visibility, but cannot
