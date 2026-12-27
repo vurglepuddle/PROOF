@@ -30,6 +30,7 @@
  */
 
 #include "toolbar.h"
+#include "ui/simple-pref-pusher.h"
 
 namespace Gtk {
 class Builder;
@@ -54,6 +55,9 @@ private:
 
     // Control whether to set opacity.
     Gtk::ToggleButton &_set_alpha_btn;
+
+    Gtk::ToggleButton &_copy_mesh_btn;
+    SimplePrefPusher _copy_mesh_pref;
 
     // Event handlers
     void on_pick_alpha_button_toggled();

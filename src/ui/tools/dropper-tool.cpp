@@ -12,17 +12,27 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <cairomm/surface.h>
 #include <glibmm/i18n.h>
 #include <2geom/circle.h>
 
 #include "desktop-style.h"
 #include "document-undo.h"
+#include "gradient-drag.h"
+#include "mesh-copy.h"
 #include "message-context.h"
+#include "object/mesh-object.h"
+#include "object/sp-mesh-gradient.h"
+#include "object/sp-shape.h"
 #include "selection.h"
 #include "style.h"
 #include "page-manager.h"
 
+#include "display/cairo-utils.h"
 #include "display/drawing.h"
+#include "display/drawing-context.h"
+#include "display/drawing-item.h"
+#include "display/drawing-paintserver.h"
 #include "display/control/canvas-item-bpath.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/translucency-group.h"
@@ -108,6 +118,92 @@ std::optional<Colors::Color> DropperTool::get_color(bool invert, bool non_droppi
     return color;
 }
 
+// A hit on the outline or on a transparent part of a mesh need not have any
+// fill here. Check the item alone so the page or another object can't supply alpha.
+static bool painted_here(SPShape &shape, SPMeshGradient &mesh, unsigned key, Geom::Point const &pos)
+{
+    auto view = shape.get_arenaitem(key);
+    auto curve = shape.curve();
+    if (!view || !curve || view->ctm().isSingular() || !shape.style->fill_opacity.value) return false;
+    auto const wind = curve->winding(pos * view->ctm().inverse());
+    if (shape.style->fill_rule.computed == SP_WIND_RULE_EVENODD ? !(wind & 1) : !wind) return false;
+
+    for (auto item = static_cast<SPItem *>(&shape); item; item = cast<SPItem>(item->parent)) {
+        if (!item->style || !item->style->opacity.value || item->getMaskObject() || item->style->getFilter()) {
+            return false;
+        }
+    }
+    auto const pixel = Geom::IntRect::from_xywh(0, 0, 1, 1) + pos.floor();
+    auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, 1, 1);
+    DrawingContext dc(surface->cobj(), pixel.min());
+    dc.save();
+    view->render(dc, pixel);
+    dc.restore();
+    if (!ink_cairo_surface_average_color(surface->cobj()).getOpacity()) return false;
+    if (shape.style->stroke.isNone() && !shape.hasMarkers()) return true;
+
+    // A stroke or marker can cover an otherwise transparent part of the interior.
+    // Replace the sample with the canvas mesh paint at the same position.
+    auto const fill = create_drawing_paintserver(&mesh);
+    if (!fill) return false;
+    dc.transform(view->ctm());
+    auto pattern = fill->create_pattern(dc.raw(), shape.geometricBounds(), shape.style->fill_opacity.as_double());
+    if (!pattern) return false;
+    dc.setOperator(CAIRO_OPERATOR_SOURCE);
+    dc.setSource(pattern);
+    cairo_pattern_destroy(pattern);
+    dc.paint();
+    return cairo_status(dc.raw()) == CAIRO_STATUS_SUCCESS &&
+           ink_cairo_surface_average_color(surface->cobj()).getOpacity() > 0;
+}
+
+void DropperTool::pick_mesh_fill(Geom::Point const &pos)
+{
+    auto const targets = _desktop->getSelection()->items_vector();
+    auto doc = _desktop->getDocument();
+    auto const key = _desktop->dkey;
+    if (targets.empty() || !DocumentUndo::getUndoSensitive(doc)) {
+        defaultMessageContext()->flash(WARNING_MESSAGE, _("Select editable shapes to receive the mesh fill."));
+        return;
+    }
+
+    // Pick only the top hit, including locked objects so we never reach through one.
+    auto canvas = _desktop->getCanvas();
+    auto const hits = _desktop->getItemsAtPoints({pos}, true, true, 1, false, 0);
+    auto source = hits.empty() ? nullptr : cast<SPShape>(hits.front());
+    auto mesh = source && source->style ? cast<SPMeshGradient>(source->style->getFillPaintServer()) : nullptr;
+    if (!mesh || source->cloned || source->document != doc || !source->isVisibleAndUnlocked(key) ||
+        source->style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE ||
+        canvas->canvas_point_in_outline_zone(pos - canvas->get_pos()) || !painted_here(*source, *mesh, key, pos)) {
+        defaultMessageContext()->flash(WARNING_MESSAGE,
+                                       _("Click inside a visible, unlocked mesh fill without a mask or filter."));
+        return;
+    }
+    for (auto item : targets) {
+        if (item == source || item->isAncestorOf(source) || source->isAncestorOf(item)) {
+            defaultMessageContext()->flash(WARNING_MESSAGE, _("Choose a mesh outside the selection."));
+            return;
+        }
+        if (item->style && (MeshObject::is_mesh_object(item) || is<SPMeshGradient>(item->style->getFillPaintServer()))) {
+            defaultMessageContext()->flash(WARNING_MESSAGE,
+                                           _("A selected shape already has a mesh. Deselect it to copy to the other shapes."));
+            return;
+        }
+        if (item->document != doc || !item->style || !item->isVisibleAndUnlocked(key) ||
+            item->style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) {
+            defaultMessageContext()->flash(WARNING_MESSAGE,
+                                           _("Select visible, unlocked shapes with ordinary outlines."));
+            return;
+        }
+    }
+    if (!sp_items_copy_mesh_fill(targets, mesh)) {
+        defaultMessageContext()->flash(WARNING_MESSAGE,
+                                       _("This mesh can't be fitted to every selected shape. Nothing changed."));
+        return;
+    }
+    DocumentUndo::done(doc, RC_("Undo", "Copy mesh fill"), INKSCAPE_ICON("color-picker"));
+}
+
 bool DropperTool::root_handler(CanvasEvent const &event)
 {
     auto prefs = Preferences::get();
@@ -118,6 +214,9 @@ bool DropperTool::root_handler(CanvasEvent const &event)
     stroke   = mod_dropper_stroke->active(modifiers);
     dropping = mod_dropper_dropping->active(modifiers);
     invert   = mod_dropper_invert->active(modifiers);
+    bool const mesh_mode = prefs->getBool("/tools/dropper/copymesh", false) && mod_none(modifiers) &&
+                           !stroke && !dropping && !invert && onetimepick_signal.empty() &&
+                           !(_grdrag && _grdrag->hasSelection());
 
     // Get color from selected object
     // Only if dropping mode enabled and object's color is set.
@@ -159,6 +258,7 @@ bool DropperTool::root_handler(CanvasEvent const &event)
 
             if (event.button == 1) {
                 centre = event.pos;
+                radius = 0;
                 dragging = true;
                 ret = true;
             }
@@ -238,10 +338,19 @@ bool DropperTool::root_handler(CanvasEvent const &event)
                 return;
             }
 
+            // Once the averaging circle has appeared the gesture stays a drag,
+            // including when the pointer returns to its starting point.
+            bool const pressed = dragging;
             area->set_visible(false);
             dragging = false;
 
             ungrabCanvasEvents();
+
+            if (mesh_mode && (!pressed || !radius)) {
+                if (pressed) pick_mesh_fill(event.pos);
+                ret = true;
+                return;
+            }
 
             auto selection = _desktop->getSelection();
             g_assert(selection);
@@ -320,7 +429,13 @@ bool DropperTool::root_handler(CanvasEvent const &event)
     // set the status message to the right text.
     auto color = get_color(invert);
 
-    if (color) {
+    bool const hint = mesh_mode && (!dragging || !radius);
+    if (hint && !_mesh_hint) {
+        defaultMessageContext()->set(NORMAL_MESSAGE, _("<b>Click</b> a mesh fill to fit a copy to each selected shape. "
+                                                        "<b>Drag</b> to average colors."));
+    }
+    _mesh_hint = hint;
+    if (color && !hint) {
         // alpha of color under cursor, to show in the statusbar
         // locale-sensitive printf is OK, since this goes to the UI, not into SVG
         auto alphastr = g_strdup_printf(_(" alpha %.3g"), color->getOpacity());

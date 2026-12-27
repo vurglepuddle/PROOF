@@ -4,6 +4,31 @@ Implemented and checked on `collaborator/editing-ui`, 2026-10-17, based on
 shared source `40ef374612`. The owner's mesh-object brief is the scope of
 this round; importer integration remains on the owner's side.
 
+## Copy a mesh fill
+
+Select one or more ordinary shapes. In the Eyedropper toolbar, turn on
+**Copy mesh fills** and click inside the coloured area of a mesh. Each
+shape gets an independent copy fitted to its own bounds. The outlines,
+strokes and source mesh stay in place. One Undo removes all the copies.
+You can edit the new fills separately with the Mesh tool.
+
+Use visible, unlocked shapes. Leave the source out of the selection.
+If a target already has a mesh, the whole selection stays unchanged.
+Use the Mesh list for a deliberate replacement. Mesh objects with
+outlines tied to their mesh points cannot receive this Eyedropper copy.
+Transparent areas, outlines alone, masked or filtered sources and
+outline display are unsuitable for picking a mesh.
+
+**Copy mesh fills** starts off. Turn it off to pick a single colour.
+Dragging to average colours and using modifiers to sample the stroke,
+invert a colour or apply colour in reverse still work in either mode.
+
+Both Mesh lists show the full patch grid over a transparency checker.
+The thumbnail keeps the mesh orientation and fits the control points
+inside its frame. It does not show the shape clipping the fill. A very
+dense grid uses its corner colours without extra CMYK subdivision.
+An incomplete grid shows the checker and cannot be copied.
+
 ## The behaviour
 
 A mesh object owns its outline. Move an outer mesh point or its handles and

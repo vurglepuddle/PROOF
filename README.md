@@ -29,6 +29,9 @@ may offer fewer controls.
    its linked tints. Searching the list keeps the current paint active.
    To join compatible inks under one name, use **Combine inks**.
    Typing a name alone keeps the inks separate.
+   For [mesh fills](doc/PROOF-mesh-objects.md#copy-a-mesh-fill), select
+   shapes without meshes, turn on **Copy mesh fills** in the Eyedropper
+   toolbar and click inside a mesh. Each shape gets an editable copy.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim

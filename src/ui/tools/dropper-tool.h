@@ -33,6 +33,9 @@ protected:
     bool root_handler(CanvasEvent const &event) override;
 
 private:
+    void pick_mesh_fill(Geom::Point const &pos);
+    bool _mesh_hint = false;
+
     unsigned _translucency_key;
 
     // Stored color.

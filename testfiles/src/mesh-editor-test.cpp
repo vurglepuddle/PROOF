@@ -11,21 +11,36 @@
 #include <string>
 #include <vector>
 
+#include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtest/gtest.h>
 #include <gtkmm/adjustment.h>
 #include <gtkmm/button.h>
 #include <gtkmm/init.h>
+#include <gtkmm/togglebutton.h>
 
+#include "desktop.h"
+#include "display/control/canvas-item-drawing.h"
+#include "display/drawing.h"
 #include "document.h"
+#include "document-undo.h"
 #include "extension/init.h"
 #include "inkscape.h"
 #include "object/sp-defs.h"
 #include "object/sp-mesh-gradient.h"
+#include "object/sp-root.h"
 #include "object/sp-stop.h"
+#include "preferences.h"
+#include "selection.h"
+#include "style.h"
+#include "ui/toolbar/dropper-toolbar.h"
+#include "ui/tools/dropper-tool.h"
+#include "ui/util.h"
+#include "ui/widget/events/canvas-event.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/mesh-editor.h"
 #include "util/object-renderer.h"
+#include "xml/document.h"
 #include "xml/repr.h"
 
 namespace Inkscape::UI::Widget {
@@ -513,6 +528,201 @@ TEST_F(MeshEditorTest, EditorDestructionDisconnectsPendingWork)
     editor.reset();
     change_stop(*document, "#ffffff");
     pump();
+}
+
+// Dispatch directly to the active tool on an in-memory desktop. No window or pointer input.
+class MeshDropperTest : public MeshEditorTest
+{
+protected:
+    void activate(bool enabled)
+    {
+        auto prefs = Preferences::get();
+        prefs->setBool("/tools/dropper/copymesh", enabled);
+        prefs->setBool("/tools/dropper/gradientdrag", false);
+        // An opaque target under both meshes must not make a transparent mesh pickable.
+        auto rect = document->getReprDoc()->createElement("svg:rect");
+        rect->setAttribute("id", "paper");
+        rect->setAttribute("width", "100");
+        rect->setAttribute("height", "50");
+        rect->setAttribute("fill", "#010203");
+        document->getRoot()->getRepr()->addChild(rect, nullptr);
+        GC::release(rect);
+        document->ensureUpToDate();
+        DocumentUndo::done(document.get(), RC_("Undo", "Add rectangle"), "");
+        desktop = std::make_unique<SPDesktop>(document->getNamedView());
+        INKSCAPE.add_desktop(desktop.get());
+        desktop->setTool("/tools/dropper");
+        tool = desktop->getTool();
+        ASSERT_TRUE(dynamic_cast<Tools::DropperTool *>(tool));
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        source = desktop->getItemAtPoint(point, true);
+        other = desktop->getItemAtPoint({70, 20}, true);
+        paper = cast<SPItem>(document->getObjectById("paper"));
+        ASSERT_TRUE(source && other && paper);
+        ASSERT_EQ(source->style->getFillPaintServer(), first);
+        ASSERT_EQ(other->style->getFillPaintServer(), second);
+        desktop->getSelection()->set(paper);
+    }
+
+    void TearDown() override
+    {
+        if (desktop) INKSCAPE.remove_desktop(desktop.get());
+    }
+
+    void click(unsigned modifiers = 0, bool drag = false)
+    {
+        document->ensureUpToDate();
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        MotionEvent move;
+        move.pos = point;
+        move.modifiers = modifiers;
+        ASSERT_TRUE(tool->root_handler(move));
+        ButtonPressEvent press;
+        press.button = 1;
+        press.modifiers = modifiers;
+        press.pos = point;
+        ASSERT_TRUE(tool->root_handler(press));
+        if (drag) {
+            move.modifiers |= GDK_BUTTON1_MASK;
+            move.pos += Geom::Point(6, 0);
+            ASSERT_TRUE(tool->root_handler(move));
+            move.pos = point;
+            tool->root_handler(move);
+        }
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.modifiers = modifiers | GDK_BUTTON1_MASK;
+        release.pos = point;
+        ASSERT_TRUE(tool->root_handler(release));
+        document->ensureUpToDate();
+    }
+
+    std::unique_ptr<SPDesktop> desktop;
+    Tools::ToolBase *tool = nullptr;
+    SPItem *paper = nullptr;
+    SPItem *source = nullptr;
+    SPItem *other = nullptr;
+    Geom::Point point{20, 20};
+};
+
+TEST_F(MeshDropperTest, CopiesSelectedFillsTogetherAndUndoesOnce)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    ASSERT_NO_FATAL_FAILURE(activate(false));
+    UI::Toolbar::DropperToolbar toolbar;
+    toolbar.setDesktop(desktop.get());
+    auto toggle = dynamic_cast<Gtk::ToggleButton *>(UI::find_widget_by_name(toolbar, "DropperCopyMesh", false));
+    ASSERT_TRUE(toggle && toggle->get_focusable() && !toggle->get_label().empty());
+    EXPECT_FALSE(toggle->get_active());
+    toggle->set_active(true);
+    ASSERT_TRUE(Preferences::get()->getBool("/tools/dropper/copymesh"));
+    source->setAttribute("stroke", "#00ff00"); // The interior still has a visible mesh.
+    other->setAttribute("fill", "#334466");
+    DocumentUndo::done(document.get(), RC_("Undo", "Set stroke"), "");
+    auto selection = desktop->getSelection();
+    selection->setList(std::vector<SPItem *>{paper, other});
+    auto const before = selection->items_vector();
+    ASSERT_NO_FATAL_FAILURE(click());
+    EXPECT_EQ(selection->items_vector(), before);
+    auto a = cast<SPMeshGradient>(paper->style->getFillPaintServer());
+    auto b = cast<SPMeshGradient>(other->style->getFillPaintServer());
+    ASSERT_TRUE(a && b && a != b && a != first && b != first && b != second);
+    EXPECT_EQ(source->style->getFillPaintServer(), first);
+    ASSERT_TRUE(DocumentUndo::undo(document.get()));
+    document->ensureUpToDate();
+    EXPECT_TRUE(paper->style->fill.isColor());
+    ASSERT_TRUE(other->style->fill.isColor());
+    EXPECT_EQ(other->style->fill.getColor().toRGBA() >> 8, 0x334466u);
+    EXPECT_EQ(source->style->getFillPaintServer(), first);
+    Preferences::get()->setBool("/tools/dropper/copymesh", false);
+    EXPECT_FALSE(toggle->get_active());
+}
+
+TEST_F(MeshDropperTest, RejectsSelfLockedAndTransparentHits)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    ASSERT_NO_FATAL_FAILURE(activate(true));
+    auto selection = desktop->getSelection();
+    auto unchanged = [&] {
+        document->ensureUpToDate();
+        auto const objects = selection->items_vector();
+        auto const before = sp_repr_save_buf(document->getReprDoc()).raw();
+        ASSERT_NO_FATAL_FAILURE(click());
+        EXPECT_EQ(selection->items_vector(), objects);
+        EXPECT_EQ(sp_repr_save_buf(document->getReprDoc()).raw(), before);
+    };
+    selection->setList(std::vector<SPItem *>{paper, source});
+    unchanged();
+    // One existing mesh blocks even a different source and protects every
+    // other target in the selection from a partial paste.
+    selection->setList(std::vector<SPItem *>{paper, other});
+    unchanged();
+    selection->set(paper);
+    source->setLocked(true);
+    unchanged();
+    source->setLocked(false);
+    source->setAttribute("opacity", "0");
+    unchanged();
+    source->setAttribute("opacity", "1");
+    first->ensureArray();
+    ASSERT_EQ(first->array.corners.size(), 4u);
+    for (auto &row : first->children) {
+        for (auto &patch : row.children) {
+            for (auto &stop : patch.children) stop.setAttribute("style", "stop-color:#ff0000;stop-opacity:0");
+        }
+    }
+    unchanged();
+    // An opaque stroke over the transparent interior is not a mesh hit.
+    source->setAttribute("stroke", "#00ff00");
+    source->setAttribute("stroke-width", "8");
+    point = {2, 20};
+    document->ensureUpToDate();
+    auto drawing = desktop->getCanvasDrawing()->get_drawing();
+    drawing->update();
+    ASSERT_EQ(drawing->averageColor(Geom::IntRect::from_xywh(2, 20, 1, 1)).toRGBA() >> 8, 0x00ff00u);
+    unchanged();
+    point = {96, 20}; // Plain color hit while mesh mode is on.
+    unchanged();
+}
+
+TEST_F(MeshDropperTest, ColorGesturesStillSample)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    ASSERT_NO_FATAL_FAILURE(activate(false));
+    auto dropper = dynamic_cast<Tools::DropperTool *>(tool);
+    ASSERT_TRUE(dropper);
+    auto const original = paper->style->fill.getColor().toRGBA();
+    ASSERT_NO_FATAL_FAILURE(click());
+    ASSERT_TRUE(paper->style->fill.isColor());
+    EXPECT_NE(paper->style->fill.getColor().toRGBA(), original);
+    Preferences::get()->setBool("/tools/dropper/copymesh", true);
+    ASSERT_NO_FATAL_FAILURE(click(GDK_SHIFT_MASK));
+    EXPECT_TRUE(paper->style->stroke.isColor());
+    ASSERT_NO_FATAL_FAILURE(click(GDK_ALT_MASK));
+    ASSERT_TRUE(paper->style->fill.isColor());
+    auto const inverse = paper->style->fill.getColor().toRGBA();
+    ASSERT_NO_FATAL_FAILURE(click(0, true)); // Average, then return to the press point.
+    ASSERT_TRUE(paper->style->fill.isColor());
+    EXPECT_NE(paper->style->fill.getColor().toRGBA(), inverse);
+    EXPECT_TRUE(dropper->get_color(false, true)); // The color used by Ctrl+C remains available.
+    bool sampled = false;
+    dropper->onetimepick_signal.connect([&](Colors::Color const &) { sampled = true; });
+    auto const before = sp_repr_save_buf(document->getReprDoc()).raw();
+    ASSERT_NO_FATAL_FAILURE(click());
+    EXPECT_TRUE(sampled);
+    EXPECT_EQ(sp_repr_save_buf(document->getReprDoc()).raw(), before);
+}
+
+TEST_F(MeshDropperTest, ReverseClickKeepsTheSelectionAndDropsAColor)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    ASSERT_NO_FATAL_FAILURE(activate(true));
+    auto const original = paper->style->fill.getColor().toRGBA();
+    ASSERT_NO_FATAL_FAILURE(click(GDK_CONTROL_MASK));
+    EXPECT_EQ(desktop->getSelection()->singleItem(), paper);
+    ASSERT_TRUE(source->style->fill.isColor());
+    EXPECT_EQ(source->style->fill.getColor().toRGBA(), original);
+    EXPECT_EQ(paper->style->fill.getColor().toRGBA(), original);
 }
 
 } // namespace Inkscape::UI::Widget

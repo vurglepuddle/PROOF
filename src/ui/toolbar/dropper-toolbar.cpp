@@ -36,6 +36,8 @@
 
 namespace Inkscape::UI::Toolbar {
 
+static constexpr char copy_mesh_pref[] = "/tools/dropper/copymesh";
+
 /*
  * TODO: Would like to add swatch of current color.
  * TODO: Add queue of last 5 or so colors selected with new swatches so that
@@ -49,6 +51,8 @@ DropperToolbar::DropperToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
     : Toolbar{get_widget<Gtk::Box>(builder, "dropper-toolbar")}
     , _pick_alpha_btn(get_widget<Gtk::ToggleButton>(builder, "_pick_alpha_btn"))
     , _set_alpha_btn(get_widget<Gtk::ToggleButton>(builder, "_set_alpha_btn"))
+    , _copy_mesh_btn(get_widget<Gtk::ToggleButton>(builder, "_copy_mesh_btn"))
+    , _copy_mesh_pref(&_copy_mesh_btn, copy_mesh_pref)
 {
     auto prefs = Preferences::get();
 
@@ -68,6 +72,12 @@ DropperToolbar::DropperToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
 
     _pick_alpha_btn.signal_toggled().connect(pick_alpha_button_toggled_cb);
     _set_alpha_btn.signal_toggled().connect(set_alpha_button_toggled_cb);
+    _copy_mesh_btn.signal_toggled().connect([this] {
+        auto prefs = Preferences::get();
+        // Another window may already have changed the preference.
+        auto const active = _copy_mesh_btn.get_active();
+        if (prefs->getBool(copy_mesh_pref) != active) prefs->setBool(copy_mesh_pref, active);
+    });
 
     _initMenuBtns();
 }

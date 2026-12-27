@@ -51,6 +51,17 @@
         <property name="tooltip-text" translatable="yes">If alpha was picked, assign it to selection as fill or stroke transparency</property>
       </object>
     </child>
+    <child>
+      <object class="GtkToggleButton" id="_copy_mesh_btn">
+        <property name="name">DropperCopyMesh</property>
+        <property name="margin-start">12</property>
+        <property name="valign">center</property>
+        <property name="label" translatable="yes">Copy mesh fills</property>
+        <property name="focusable">True</property>
+        <property name="focus-on-click">False</property>
+        <property name="tooltip-text" translatable="yes">Select shapes without mesh fills, then click inside a mesh to fit a separate copy to each shape. Turn this off to pick a single color. Drag to average colors in either mode.</property>
+      </object>
+    </child>
     <style>
       <class name="inkscape-toolbar"/>
     </style>
