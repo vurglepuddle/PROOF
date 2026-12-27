@@ -8,6 +8,8 @@ its mouse behaviour closer to Illustrator's Direct Selection tool.
 For selected type, pure cyan lines show the actual baselines. Horizontal
 and vertical lines sit on one device pixel at both display scales. Sloping
 lines keep their actual direction. The lines do not take pointer events.
+When you drag a whole text object, the lines hide as the move starts
+and return at the new position. Escape brings them back at the start.
 The line-length diamond on point and inline text now looks like a small
 corner anchor and keeps the larger area for grabbing it. The Text tool
 shares this control. Text frames and text on a path keep their own handles.
@@ -15,8 +17,8 @@ With no editable path nodes, Tab and Shift+Tab step through objects in
 the same order as the Selection tool. This lets you move between text
 objects while the cyan baseline follows the selection. With path nodes,
 the same keys step through anchors. Ctrl+Tab stays with document tabs.
-The three `TypeSelectionCues` checks exercise these selection changes,
-a rotated baseline, deselection and the handle at two grab sizes.
+The `TypeSelectionCues` checks exercise these selection changes, drag
+and cancel, a rotated baseline, deselection and the handle at two grab sizes.
 
 - **Press on an object** outside any handle, with no modifier: the object is
   selected on its own, including an object inside a group.

@@ -1056,6 +1056,9 @@ void NodeTool::_directDrag(MotionEvent const &event)
             return;
         }
         press.moved = true;
+        // Whole-object drags here bypass SelTrans. Hide the text baselines
+        // during the move, keeping them visible for a click inside tolerance.
+        if (press.whole_items && _text_cue) _text_cue->setTransforming(true);
     }
 
     Geom::Point delta = _desktop->w2d(event.pos) - press.origin;
@@ -1105,6 +1108,7 @@ void NodeTool::_directRelease()
     auto const press = *_direct_press;
     _direct_press.reset();
     _desktop->getSnapIndicator()->remove_snaptarget();
+    if (_text_cue) _text_cue->setTransforming(false);
     if (!press.moved || press.applied == Geom::Point()) {
         return;
     }
@@ -1130,6 +1134,7 @@ void NodeTool::_directCancel()
     } else {
         _selected_nodes->transform(Geom::Translate(-press.applied));
     }
+    if (_text_cue) _text_cue->setTransforming(false);
     _desktop->messageStack()->flash(Inkscape::NORMAL_MESSAGE, _("Move canceled."));
 }
 

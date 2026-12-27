@@ -6,7 +6,9 @@
 #include <gtkmm/init.h>
 
 #include "desktop.h"
+#include "display/control/canvas-item-drawing.h"
 #include "display/control/canvas-item-group.h"
+#include "display/drawing.h"
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
@@ -142,6 +144,77 @@ TEST_F(TypeSelectionCues, PureCyanOneDevicePixelAndDeselect)
     selection->clear();
     auto const cleared = render(*controls, 2);
     EXPECT_EQ(pixel(*cleared, x, row) | pixel(*cleared, x, row - 1), 0u);
+}
+
+TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/dragtolerance/value", 4);
+    activate();
+    auto *nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto *selection = desktop->getSelection();
+    auto *first = doc->getObjectById("first");
+    ASSERT_TRUE(first && controls && desktop->getCanvasDrawing() && desktop->getCanvasDrawing()->get_drawing());
+    auto check = [&](bool original, bool moved) {
+        doc->ensureUpToDate();
+        selection->emitModified(); // Exercise the redraw any document change could schedule.
+        auto const image = render(*controls);
+        auto const a = desktop->doc2dt({35., 120.});
+        auto const b = desktop->doc2dt({115., 120.});
+        EXPECT_EQ(pixel(*image, int(a.x()), int(a.y())) == cyan, original);
+        EXPECT_EQ(pixel(*image, int(b.x()), int(b.y())) == cyan, moved);
+    };
+    enum class Finish { Escape, BackAtStart, Moved };
+    for (auto finish : {Finish::Escape, Finish::BackAtStart, Finish::Moved}) {
+        SCOPED_TRACE(static_cast<int>(finish));
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        ButtonPressEvent press;
+        press.button = 1;
+        // Pick a painted part of the word without depending on the default font.
+        bool picked = false;
+        for (int y = 112; y < 120 && !picked; ++y) {
+            for (int x = 21; x < 60 && !picked; ++x) {
+                press.pos = Geom::Point(x, y);
+                picked = desktop->getItemAtPoint(press.pos, true) == first;
+            }
+        }
+        ASSERT_TRUE(picked);
+        ASSERT_TRUE(nodes->root_handler(press));
+        ASSERT_EQ(selection->single(), first);
+        MotionEvent drag;
+        drag.modifiers = GDK_BUTTON1_MASK | GDK_SHIFT_MASK;
+        drag.pos = press.pos + Geom::Point(1, 0);
+        ASSERT_TRUE(nodes->root_handler(drag));
+        check(true, false); // Within the click tolerance.
+        drag.pos = press.pos + Geom::Point(80, 0) * desktop->d2w().withoutTranslation();
+        ASSERT_TRUE(nodes->root_handler(drag));
+        check(false, false);
+        if (finish == Finish::Escape) {
+            GdkKeymapKey *keys = nullptr;
+            int count = 0;
+            ASSERT_TRUE(gdk_display_map_keyval(gdk_display_get_default(), GDK_KEY_Escape, &keys, &count));
+            auto free_keys = scope_exit([&] { g_free(keys); });
+            ASSERT_GT(count, 0);
+            KeyPressEvent escape;
+            escape.keyval = GDK_KEY_Escape;
+            escape.keycode = keys[0].keycode;
+            escape.group = keys[0].group;
+            ASSERT_TRUE(nodes->root_handler(escape));
+        } else {
+            if (finish == Finish::BackAtStart) {
+                drag.pos = press.pos;
+                ASSERT_TRUE(nodes->root_handler(drag));
+                check(false, false);
+            }
+            ButtonReleaseEvent release;
+            release.button = 1;
+            release.pos = drag.pos;
+            release.modifiers = drag.modifiers;
+            ASSERT_TRUE(nodes->root_handler(release));
+        }
+        check(finish != Finish::Moved, finish == Finish::Moved);
+    }
 }
 
 TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)
