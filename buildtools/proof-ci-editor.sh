@@ -716,6 +716,10 @@ case "$scope" in
             SpotInkTest.NameGuardKeepsSeparateColourModelsAndExistingTints \
             SpotInkTest.NameGuardMovesThePlateRecordAndUndoesItWithTheInk \
             SpotInkTest.NameGuardRefusesToCombineOrSplitPlateRecords \
+            SpotInkTest.EditDefinitionKeepsPrecisePlateChannels \
+            SpotInkTest.EditDefinitionKeepsRgbAndLabNumbers \
+            SpotInkTest.SharedPreviewRefusesEitherInkAndRegistration \
+            SpotInkTest.SharedPreviewRequiresOneTintAndCompleteMetadata \
             SpotInkTest.RecolouringATintUpdatesItsPlateRecordInOneUndoStep \
             SpotInkTest.RecolouringRefusesAmbiguousPlateRecordsBeforeEditing \
             SpotInkTest.InksOfOneDefinitionCombineOnlyOnPurpose \

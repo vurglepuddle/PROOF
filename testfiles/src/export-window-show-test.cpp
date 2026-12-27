@@ -35,6 +35,7 @@
 #include "ui/util.h"
 #include "xml/attribute-record.h"
 #include "xml/repr.h"
+#include "ui/widget/generic/spin-button.h"
 #include "ui/widget/gradient-editor.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/ink-inspector.h"
@@ -1984,6 +1985,166 @@ static GdkTexture *paint_picture(GtkWidget *root)
 // Drive the real selection and notebook without sending any input.
 class PaintTabPictures {
 public:
+    static void edit_ink(SPDesktop &desktop, SPGradient *tint, SPGradient *full)
+    {
+        auto doc = desktop.getDocument();
+        auto selected = cast<SPItem>(doc->getObjectById("other"));
+        ASSERT_TRUE(selected);
+        desktop.getSelection()->set(selected);
+        DialogBase panel("/dialogs/swatches", "Swatches");
+        panel.setDesktop(&desktop);
+        Gtk::Window window;
+        ColorItem tile(tint, &panel);
+        tile.set_size_request(48, 32);
+        window.set_child(tile);
+        window.present();
+        auto editor = []() -> Gtk::Dialog * {
+            for (auto top : Gtk::Window::list_toplevels()) {
+                if (top->get_name() == "InkDefinitionDialog") return dynamic_cast<Gtk::Dialog *>(top);
+            }
+            return nullptr;
+        };
+        auto close = scope_exit([&] {
+            if (auto dlg = editor()) dlg->response(Gtk::ResponseType::CANCEL);
+            window.unset_child();
+            window.close();
+        });
+        wait_for_paint();
+        ASSERT_TRUE(tile.get_focusable());
+        ASSERT_TRUE(tile.grab_focus());
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        auto const full_id = std::string(full->getId());
+        auto const tint_id = std::string(tint->getId());
+
+        // Open the document swatch menu from the keyboard, without sending input.
+        auto controllers = gtk_widget_observe_controllers(tile.gobj());
+        auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+        gboolean handled = false;
+        for (guint i = 0; !handled && i < g_list_model_get_n_items(controllers); ++i) {
+            auto key = g_list_model_get_item(controllers, i);
+            if (GTK_IS_EVENT_CONTROLLER_KEY(key)) {
+                g_signal_emit_by_name(key, "key-pressed", GDK_KEY_F10, 0u, GDK_SHIFT_MASK, &handled);
+            }
+            g_object_unref(key);
+        }
+        ASSERT_TRUE(handled);
+        wait_for_paint();
+        ASSERT_TRUE(gtk_widget_activate_action(tile.gobj(), "color-item.edit", nullptr));
+        wait_for_paint();
+
+        auto draft = [&](Gtk::Dialog &dlg) {
+            auto const initial = sp_repr_save_buf(doc->getReprDoc());
+            EXPECT_EQ(dlg.get_transient_for(), &window);
+            EXPECT_TRUE(dlg.get_modal());
+            auto scope = part<Gtk::Label>(dlg, "InkDefinitionScope");
+            ASSERT_TRUE(scope && scope->get_mapped() && !scope->get_text().empty());
+            auto apply = dlg.get_widget_for_response(Gtk::ResponseType::APPLY);
+            ASSERT_TRUE(apply);
+            EXPECT_FALSE(apply->get_sensitive());
+            auto cyan = dynamic_cast<Widget::InkSpinButton *>(UI::for_each_descendant(dlg, [](Gtk::Widget &w) {
+                auto spin = dynamic_cast<Widget::InkSpinButton *>(&w);
+                return spin && std::abs(spin->get_value() - 80) < .001 ? UI::ForEachResult::_break
+                                                                       : UI::ForEachResult::_continue;
+            }));
+            ASSERT_TRUE(cyan); // 80% in the full ink, 30% in the clicked 37.5% tint.
+            cyan->set_value(35);
+            EXPECT_TRUE(apply->get_sensitive());
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), initial);
+        };
+        ASSERT_TRUE(editor());
+        ASSERT_NO_FATAL_FAILURE(draft(*editor()));
+        editor()->response(Gtk::ResponseType::CANCEL);
+        wait_for_paint();
+        EXPECT_FALSE(editor());
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        EXPECT_FALSE(DocumentUndo::undo(doc));
+
+        tile.action_edit();
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        ASSERT_NO_FATAL_FAILURE(draft(*editor()));
+        editor()->response(Gtk::ResponseType::APPLY);
+        wait_for_paint();
+        ASSERT_FALSE(editor());
+        auto check = [&](double c) {
+            for (auto const &id : {full_id, tint_id}) {
+                auto swatch = doc->getObjectById(id);
+                ASSERT_TRUE(swatch);
+                auto ink = SpotInk::read(swatch->getRepr());
+                ASSERT_TRUE(ink);
+                EXPECT_EQ(ink->name, "Lake & <Foil>");
+                EXPECT_DOUBLE_EQ(ink->tint, id == full_id ? 1 : .375);
+                EXPECT_NEAR(ink->alternate[0], c, 1e-5);
+                EXPECT_EQ(ink->alternate[1], .4004); // Untouched by the cyan edit.
+            }
+            EXPECT_EQ(desktop.getSelection()->singleItem(), selected);
+            EXPECT_FALSE(selected->style->fill.isPaintserver());
+        };
+        check(.35);
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        wait_for_paint();
+        check(.8);
+        EXPECT_FALSE(DocumentUndo::undo(doc));
+
+        // A replacement drawing can even contain an identical swatch with the same XML id.
+        auto replacement = SPDocument::createNewDocFromMem(std::string_view(before.raw()));
+        ASSERT_TRUE(replacement && replacement->getObjectById(tint_id));
+        tile.action_edit();
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        ASSERT_NO_FATAL_FAILURE(draft(*editor()));
+        desktop.getSelection()->clear();
+        desktop.setDocument(replacement.get());
+        auto restore = scope_exit([&] { if (desktop.getDocument() != doc) desktop.setDocument(doc); });
+        auto unchanged = sp_repr_save_buf(replacement->getReprDoc());
+        EXPECT_FALSE(editor()->get_widget_for_response(Gtk::ResponseType::APPLY)->get_sensitive());
+        editor()->response(Gtk::ResponseType::APPLY);
+        ASSERT_TRUE(editor());
+        EXPECT_EQ(sp_repr_save_buf(replacement->getReprDoc()), unchanged);
+        editor()->response(Gtk::ResponseType::CANCEL);
+        desktop.setDocument(doc);
+        desktop.getSelection()->set(selected);
+        check(.8);
+
+        // Both members still agree. The new value has the same ordinary
+        // CSS spelling as the old one, but it invalidates the open draft.
+        tile.action_edit();
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        ASSERT_NO_FATAL_FAILURE(draft(*editor()));
+        for (auto const &id : {full_id, tint_id}) {
+            doc->getObjectById(id)->getRepr()->setAttribute("proof:ink-alternate", "device-cmyk(.8 .4003 .2 .1)");
+        }
+        auto const changed = sp_repr_save_buf(doc->getReprDoc());
+        editor()->response(Gtk::ResponseType::APPLY);
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        EXPECT_FALSE(editor()->get_widget_for_response(Gtk::ResponseType::APPLY)->get_sensitive());
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), changed);
+        editor()->response(Gtk::ResponseType::CANCEL);
+        wait_for_paint();
+
+        // The document gains a subtle same-name contradiction while the draft is open.
+        tile.action_edit();
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        ASSERT_NO_FATAL_FAILURE(draft(*editor()));
+        auto collision = Colors::Color(Colors::Space::Type::CMYK, {.8005, .4, .2, .1});
+        doc->getObjectById(full_id)->getRepr()->setAttribute("proof:ink-alternate", collision.toString(false));
+        auto const conflict = sp_repr_save_buf(doc->getReprDoc());
+        editor()->response(Gtk::ResponseType::APPLY);
+        wait_for_paint();
+        ASSERT_TRUE(editor());
+        EXPECT_FALSE(editor()->get_widget_for_response(Gtk::ResponseType::APPLY)->get_sensitive());
+        editor()->response(Gtk::ResponseType::CANCEL);
+        EXPECT_FALSE(tile.edit_ink());
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), conflict);
+        ColorItem library(collision, &panel, true);
+        EXPECT_FALSE(library.edit_ink());
+        ColorItem gradient(cast<SPGradient>(doc->getObjectById("ramp")), &panel);
+        EXPECT_FALSE(gradient.edit_ink());
+    }
+
     static void swatches(SPDesktop &desktop, SPGradient *swatch)
     {
         auto doc = desktop.getDocument();
@@ -2741,6 +2902,35 @@ public:
         window.close();
     }
 };
+
+TEST(PaintTabPictures, EditDocumentInkFromTint)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><linearGradient id="ramp">
+          <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </linearGradient></defs>
+        <rect id="other" width="20" height="10" fill="#ffcc00"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    SpotInk::Ink lake{"Lake & <Foil>", Colors::Color(Colors::Space::Type::CMYK, {.8, .4, .2, .1}), .375};
+    auto tint = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), lake)));
+    lake.tint = 1;
+    auto full = cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), lake)));
+    ASSERT_TRUE(full && tint && full != tint);
+    for (auto swatch : {full, tint}) {
+        swatch->getRepr()->setAttribute("proof:ink-alternate", "device-cmyk(.8 .4004 .2 .1)");
+    }
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    PaintTabPictures::edit_ink(desktop, tint, full);
+}
 
 TEST(PaintTabPictures, SpotSwatchTargets)
 {

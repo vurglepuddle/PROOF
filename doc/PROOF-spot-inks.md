@@ -120,6 +120,24 @@ different definitions.
 A half-typed name that was accepted stays if you stop there. Use **Undo** to
 get the earlier name back.
 
+## Change the full spot ink
+
+In **Swatches**, right-click a document spot or focus it and press
+**Shift+F10**. Choose **Edit...**. The ink name and colour space appear
+above the preview. A 37.5% swatch opens the 100% recipe. For example,
+if the full ink contains 80% cyan, the cyan control starts at 80%.
+
+**Apply** changes the full recipe for the ink across the document,
+including its tints, eligible stops and pictures. The tint percentages
+stay put. One **Undo** restores the previous definition. **Cancel**
+discards the draft. If a swatch has changed while the window is open,
+cancel and open it again. Resolve conflicting definitions or a shared
+preview that belongs to a different ink before editing.
+
+For CMYK and RGB use the original channels. Where the dialog offers
+RGB controls for another space, it converts the result back to the
+original space. Check the preview before applying.
+
 ## Change one tint
 
 Select one shape whose fill or stroke uses a solid spot swatch.
@@ -246,9 +264,9 @@ swatch files that Illustrator opens is future writer work.
 
 ## Known gaps, in suggested order
 
-1. The Swatches panel's right-click "Edit…" opens Fill & Stroke or the
-   Gradient tool. There is no dedicated ink dialog. Edit the ink definition
-   to change all its tints together.
+1. The full-ink dialog is for consistent, editable document spots.
+   Library colours, Registration and ordinary gradients retain their
+   existing controls.
 2. **Export.** CapyPDF PDF output writes Separation colour spaces from these
    swatches and can also use them in gradients (below). The native `.ai`
    writer writes them too (`x`/`Xx`, the tint taken from 1; Lab and RGB

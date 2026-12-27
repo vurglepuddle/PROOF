@@ -13,13 +13,19 @@
 #include <glibmm/markup.h>
 #include <gdkmm/general.h>
 #include <gtkmm/binlayout.h>
+#include <gtkmm/button.h>
+#include <gtkmm/dialog.h>
 #include <gtkmm/dragsource.h>
+#include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
+#include <gtkmm/label.h>
 #include <gtkmm/iconpaintable.h>
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/popovermenu.h>
 #include <gtkmm/snapshot.h>
 
+#include "colors/color-set.h"
+#include "colors/manager.h"
 #include "colors/spaces/base.h"
 #include "colors/document-colors.h"
 #include "desktop.h"
@@ -30,28 +36,188 @@
 #include "gradient-chemistry.h"
 #include "gradient-drag.h"
 #include "message-context.h"
+#include "message-stack.h"
 #include "object/sp-image.h"
+#include "object/weakptr.h"
 #include "preferences.h"
 #include "selection.h"
 #include "actions/actions-tools.h"
 #include "io/resource.h"
 #include "style.h"
+#include "ui/accessible-status.h"
 #include "ui/containerize.h"
 #include "ui/controller.h"
+#include "ui/dialog-run.h"
 #include "ui/dialog/dialog-base.h"
 #include "ui/dialog/dialog-container.h"
 #include "ui/icon-names.h"
 #include "ui/snapshot-utils.h"
 #include "ui/tools/tool-base.h"
+#include "ui/widget/color-page.h"
+#include "ui/widget/color-preview.h"
 #include "ui/widget/gradient-editor.h"
 #include "ui/util.h"
 #include "util/value-utils.h"
 #include "util/variant-visitor.h"
 #include "colors/xml-color.h"
-#include "spot-ink.h"
+#include "spot-ink-name.h"
 
 namespace Inkscape::UI::Dialog {
 namespace {
+
+char const *ink_stop_warning()
+{
+    return _("A swatch and its first stop disagree about this ink. In XML Editor, check the name, colour and tint on both.");
+}
+
+std::optional<SpotInk::Ink> swatch_ink(SPGradient *swatch)
+{
+    if (!swatch || !swatch->document || !swatch->isSolid() || !swatch->getId() ||
+        swatch->document->getObjectById(swatch->getId()) != swatch) return {};
+    return SpotInk::read(swatch->getRepr());
+}
+
+// Reuse the swatch picker's channel controls without its selection assignment,
+// tint, opacity or canvas dropper. The draft is always the full-strength ink.
+class InkDefinitionDialog final : public Gtk::Dialog
+{
+public:
+    InkDefinitionDialog(DialogBase &panel, SPGradient *swatch, SpotInk::Ink const &ink)
+        : Gtk::Dialog(_("Edit spot ink"), true)
+        , _swatch(swatch)
+        , _ink(ink)
+    {
+        using Colors::Space::Type;
+        set_name("InkDefinitionDialog");
+        auto body = get_content_area();
+        body->set_margin(12);
+        body->set_spacing(10);
+        auto label = [body](Glib::ustring const &text) {
+            auto result = Gtk::make_managed<Gtk::Label>(text);
+            result->set_xalign(0);
+            result->set_wrap();
+            result->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+            result->set_width_chars(42);
+            result->set_max_width_chars(42);
+            body->append(*result);
+            return result;
+        };
+        auto const space = ink.alternate.getSpace();
+        auto title = label(Glib::ustring::compose(_("%1 at full strength (%2)"), ink.name, space->getName()));
+        title->add_css_class("heading");
+        title->set_lines(2);
+        title->set_ellipsize(Pango::EllipsizeMode::END);
+        title->set_tooltip_text(title->get_text());
+        auto scope = label(_("Changing this colour updates all tints of this ink in the document, "
+                             "including gradient stops and pictures. Tint percentages stay the same."));
+        scope->set_name("InkDefinitionScope");
+        _preview.set_size_request(-1, 30);
+        _preview.setStyle(UI::Widget::ColorPreview::Outlined);
+        body->append(_preview);
+
+        auto const type = space->getComponentType();
+        auto const direct = type == Type::CMYK || type == Type::RGB;
+        if (!direct) {
+            label(Glib::ustring::compose(_("The RGB controls convert your edits back to %1."), space->getName()));
+        }
+        auto page = Gtk::make_managed<UI::Widget::ColorPage>(
+            direct ? space : Colors::Manager::get().find(Type::RGB), _colors);
+        page->show_expander(false);
+        page->set_spinner_size_pattern("999.9%");
+        body->append(*page);
+        _message = label({});
+        _message->set_visible(false);
+        add_button(_("_Cancel"), Gtk::ResponseType::CANCEL);
+        _apply = add_button(_("_Apply"), Gtk::ResponseType::APPLY);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_apply->gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       title->gobj(), scope->gobj(), _message->gobj(), nullptr, -1);
+        _colors->signal_changed.connect([this] {
+            auto draft = colour();
+            if (draft) _preview.setRgba32(draft->toRGBA());
+            _apply->set_sensitive(_swatch && draft && changed(*draft));
+        });
+        _colors->set(ink.alternate);
+        auto desktop = panel.getDesktop();
+        _current = sigc::track_object([desktop, &panel, doc = swatch->document] {
+            return panel.getDesktop() == desktop && desktop->getDocument() == doc;
+        }, panel);
+        _replaced = desktop->connectDocumentReplaced([this](auto, auto) { expire(); });
+        _destroyed = desktop->connectDestroy([this](auto) { expire(); });
+        signal_response().connect(sigc::mem_fun(*this, &InkDefinitionDialog::answer), false);
+    }
+
+private:
+    std::optional<Colors::Color> colour() const
+    {
+        auto value = _colors->get();
+        auto draft = value ? value->converted(_ink.alternate.getSpace()) : std::nullopt;
+        if (!draft) return {};
+        // An adjustment may scale every channel for display, even when only
+        // one was edited. Restore an exact round trip through those controls.
+        using Colors::Space::Type;
+        auto const type = draft->getSpace()->getType();
+        if (type == Type::CMYK || type == Type::RGB) {
+            double const scale = type == Type::CMYK ? 100 : 255;
+            for (unsigned i = 0; i < draft->getSpace()->getComponentCount(); ++i) {
+                auto const old = _ink.alternate[i];
+                if ((*draft)[i] == old * scale / scale) draft->set(i, old);
+            }
+        }
+        return draft;
+    }
+
+    bool changed(Colors::Color const &draft) const
+    {
+        for (unsigned i = 0; i < draft.getSpace()->getComponentCount(); ++i) {
+            if (draft[i] != _ink.alternate[i]) return true;
+        }
+        return false;
+    }
+
+    bool current_definition() const
+    {
+        auto const now = swatch_ink(_swatch.get());
+        // The normal CSS spelling rounds channels and can hide an intervening edit.
+        return now && now->name == _ink.name && now->tint == _ink.tint &&
+               now->alternate.getSpace() == _ink.alternate.getSpace() &&
+               now->alternate.getValues() == _ink.alternate.getValues();
+    }
+
+    void expire(bool conflicting_stop = false)
+    {
+        _swatch.reset();
+        _apply->set_sensitive(false);
+        _message->set_text(conflicting_stop ? ink_stop_warning() :
+                           _("The ink or document changed. Cancel and reopen the swatch to edit it."));
+        _message->set_visible();
+        announce_status(*_apply, _message->get_text());
+    }
+
+    void answer(int response)
+    {
+        if (response != Gtk::ResponseType::APPLY) return;
+        auto draft = colour();
+        if (!draft || !changed(*draft)) return;
+        auto doc = _swatch ? _swatch->document : nullptr;
+        bool conflicting_stop = false;
+        if (!doc || !_current() || !DocumentUndo::getUndoSensitive(doc) || !current_definition() ||
+            !SpotInk::edit_definition(doc, _ink, *draft, &conflicting_stop)) {
+            g_signal_stop_emission_by_name(gobj(), "response");
+            expire(conflicting_stop);
+            return;
+        }
+        DocumentUndo::done(doc, RC_("Undo", "Change spot ink colour"), INKSCAPE_ICON("swatches"));
+    }
+
+    SPWeakPtr<SPGradient> _swatch;
+    SpotInk::Ink const _ink;
+    std::shared_ptr<Colors::ColorSet> _colors = std::make_shared<Colors::ColorSet>(nullptr, false);
+    UI::Widget::ColorPreview _preview;
+    Gtk::Label *_message;
+    Gtk::Button *_apply;
+    sigc::slot<bool ()> _current;
+    sigc::scoped_connection _replaced, _destroyed;
+};
 
 // A spot swatch routed through the ordinary style setter reaches GrDrag
 // as a paint URL. At that point it would be reduced to an opaque colour.
@@ -201,10 +367,14 @@ ColorItem::ColorItem(SPGradient *gradient, DialogBase *dialog)
     }, *this));
 
     gradient->connectModified(sigc::track_object([this] (SPObject *obj, unsigned flags) {
-        if (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) {
+        if (flags & (SP_OBJECT_STYLE_MODIFIED_FLAG | SP_OBJECT_CHILD_MODIFIED_FLAG)) {
             queue_draw();
         }
         description = obj->defaultLabel();
+        if (get_focusable()) {
+            set_tooltip_text(description);
+            gtk_accessible_update_property(GTK_ACCESSIBLE(gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, description.c_str(), -1);
+        }
         _signal_modified.emit();
         if (is_pinned() != was_grad_pinned) {
             was_grad_pinned = is_pinned();
@@ -214,6 +384,22 @@ ColorItem::ColorItem(SPGradient *gradient, DialogBase *dialog)
 
     was_grad_pinned = is_pinned();
     common_setup();
+    if (gradient->isSolid() && is_spot()) {
+        set_focusable(true);
+        set_focus_on_click(false);
+        auto keys = Gtk::EventControllerKey::create();
+        keys->signal_key_pressed().connect([this](unsigned key, unsigned, Gdk::ModifierType state) {
+            if (key != GDK_KEY_Menu && !(key == GDK_KEY_F10 && Controller::has_flag(state, Gdk::ModifierType::SHIFT_MASK))) {
+                return false;
+            }
+            if (!this->dialog || !this->dialog->getDesktop()) return false;
+            on_rightclick();
+            return true;
+        }, false);
+        add_controller(keys);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, description.c_str(),
+                                       GTK_ACCESSIBLE_PROPERTY_KEY_SHORTCUTS, "Shift+F10", -1);
+    }
 }
 
 ColorItem::ColorItem(Glib::ustring name)
@@ -343,6 +529,18 @@ void ColorItem::snapshot_vfunc(Glib::RefPtr<Gtk::Snapshot> const &snapshot)
     int h = get_height();
 
     draw_color(snapshot, w, h);
+    if (gtk_widget_has_visible_focus(gobj()) && w > 4 && h > 4) {
+        auto outline = [&](int p, GdkRGBA const &c) {
+            auto const box = pass_in(Geom::IntRect::from_xywh(p, p, w - 2 * p, h - 2 * p));
+            GskRoundedRect border;
+            gsk_rounded_rect_init_from_rect(&border, box, 0);
+            float const widths[] = {1, 1, 1, 1};
+            GdkRGBA const colours[] = {c, c, c, c};
+            gtk_snapshot_append_border(snapshot->gobj(), &border, widths, colours);
+        };
+        outline(0, {0, 0, 0, 1});
+        outline(1, {0, 1, 1, 1});
+    }
 
     // PROOF: spot-ink marker, a white corner triangle with a dot (as in Illustrator).
     if (is_spot()) {
@@ -609,12 +807,37 @@ void ColorItem::action_delete()
     }
 }
 
+bool ColorItem::edit_ink()
+{
+    auto graddata = std::get_if<GradientData>(&data);
+    auto swatch = graddata ? graddata->gradient : nullptr;
+    auto desktop = dialog ? dialog->getDesktop() : nullptr;
+    if (!swatch || !desktop || desktop->getDocument() != swatch->document) return false;
+    bool conflicting_stop = false;
+    auto ink = swatch_ink(swatch);
+    if (!ink) return false;
+    bool const allowed = SpotInk::can_edit_definition(swatch->document, *ink, &conflicting_stop);
+    if (conflicting_stop) {
+        if (_popover) _popover->popdown();
+        desktop->messageStack()->flash(WARNING_MESSAGE, ink_stop_warning());
+        announce_status(*this, ink_stop_warning());
+        return true;
+    }
+    if (!allowed) return false;
+
+    auto editor = std::make_unique<InkDefinitionDialog>(*dialog, swatch, *ink);
+    if (_popover) _popover->popdown();
+    dialog_show_modal_and_selfdestruct(std::move(editor), get_root());
+    return true;
+}
+
 void ColorItem::action_edit()
 {
-    auto const grad = std::get<GradientData>(data).gradient;
-    if (!grad) return;
+    auto const graddata = std::get_if<GradientData>(&data);
+    auto const grad = graddata ? graddata->gradient : nullptr;
+    auto desktop = dialog ? dialog->getDesktop() : nullptr;
+    if (!grad || !desktop || desktop->getDocument() != grad->document || edit_ink()) return;
 
-    auto desktop = dialog->getDesktop();
     auto selection = desktop->getSelection();
     auto items = selection->items_vector();
 

@@ -105,6 +105,7 @@ private:
     void action_set_stroke();
     void action_delete();
     void action_edit();
+    bool edit_ink();
     void action_toggle_pin();
     void action_convert(Glib::ustring const &name);
 

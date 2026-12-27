@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,8 @@
 #include "display/retained-samples.h"
 #include "document.h"
 #include "object/sp-defs.h"
+#include "object/sp-gradient.h"
+#include "object/sp-stop.h"
 #include "object/sp-object-iterator.h"
 #include "object/sp-root.h"
 #include "svg/css-ostringstream.h"
@@ -445,20 +448,51 @@ std::vector<Member> family_including_recoloured(SPDocument *doc, Ink const &ink)
     return members;
 }
 
-/// The colour of a stop, or of a swatch's first.
-void set_stop_color(XML::Node *node, Colors::Color const &color)
+XML::Node *preview_stop(XML::Node *node)
 {
-    if (!is_element(node, "svg:stop")) {
-        node = node->firstChild();
-        while (node && !is_element(node, "svg:stop")) {
-            node = node->next();
-        }
-        if (!node) {
-            return;
-        }
+    if (is_element(node, "svg:stop")) return node;
+    for (auto child = node->firstChild(); child; child = child->next()) {
+        if (is_element(child, "svg:stop")) return child;
     }
+    return nullptr;
+}
+
+// The ordinary CSS spelling can round a process component to three decimal
+// places or an RGB component to a byte. Only the full-ink editor needs more.
+std::string definition_text(Colors::Color const &color)
+{
+    using Colors::Space::Type;
+    using Lab = Colors::Space::Lab;
+    auto const ordinary = color.toString(false);
+    auto const type = color.getSpace()->getType();
+    if (type != Type::CMYK && type != Type::RGB && type != Type::LAB) return ordinary;
+    auto const back = Colors::Color::parse(ordinary);
+    if (back && back->getSpace() == color.getSpace() && back->getValues() == color.getValues()) return ordinary;
+
+    std::string text = type == Type::CMYK ? "device-cmyk(" : type == Type::RGB ? "rgb(" : "lab(";
+    for (unsigned i = 0; i < color.getSpace()->getComponentCount(); ++i) {
+        double value = color[i];
+        if (type == Type::RGB) value *= 255;
+        if (type == Type::LAB) {
+            value = i == 0 ? value * Lab::LUMA_SCALE : Lab::MIN_SCALE + value * (Lab::MAX_SCALE - Lab::MIN_SCALE);
+        }
+        char buf[350]; // Shortest fixed spelling, including subnormal values.
+        auto const [end, ec] = std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed);
+        if (ec != std::errc{}) return ordinary;
+        if (i) text += ' ';
+        text.append(buf, end);
+    }
+    text += ')';
+    return text;
+}
+
+/// The colour of a stop, or of a swatch's first.
+void set_stop_color(XML::Node *node, Colors::Color const &color, bool precise = false)
+{
+    node = preview_stop(node);
+    if (!node) return;
     auto css = sp_repr_css_attr(node, "style");
-    sp_repr_css_set_property_string(css, "stop-color", color.toString(false));
+    sp_repr_css_set_property_string(css, "stop-color", precise ? definition_text(color) : color.toString(false));
     sp_repr_css_change(node, css, "style");
     sp_repr_css_attr_unref(css);
 }
@@ -517,18 +551,44 @@ std::optional<Colors::Color> swatch_colour(XML::Node const *swatch)
     return {};
 }
 
+bool valid_tint(XML::Node const *node)
+{
+    auto const text = node->attribute(ATTR_TINT);
+    if (!text) return true;
+    auto const tint = Inkscape::Ink::Detail::number(text);
+    return tint && *tint >= 0 && *tint <= 1;
+}
+
+// A swatch and its first stop share a single preview. Check both directions
+// before a recolour, even if two different inks happen to look identical.
+bool conflicting_preview(XML::Node *node, Ink const &ink, double tint)
+{
+    if (is_element(node, "svg:image")) return false;
+    bool const stop = is_element(node, "svg:stop");
+    auto const other = stop ? node->parent() : preview_stop(node);
+    if (!other || (!other->attribute(ATTR_INK) && !other->attribute(ATTR_ALTERNATE) && !other->attribute(ATTR_TINT))) {
+        return false;
+    }
+    if (stop && preview_stop(other) != node) return false;
+    auto const owner = read(other);
+    return !owner || owner->name != ink.name || !owner->alternate.isClose(ink.alternate, 1e-3) ||
+           owner->tint != tint || !valid_tint(node) || !valid_tint(other);
+}
+
 // An explicit plate record is keyed by name, independently of the swatches.
 // It may follow one complete family to a free name or a new colour. Never
 // assign its role, laydown or density to another family by combining names.
 struct PlateEdit {
     XML::Node *record = nullptr;
     std::vector<Member> moving;
+    bool conflicting_stop = false;
 
     NameUse check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch,
                   bool prepare = false);
     // Without a target name the existing ink is being recoloured in place.
+    enum class Scope { Check, Prepare, WholePlate };
     NameUse collect(SPDocument *doc, Ink const *ink, std::string const *target = nullptr,
-                    XML::Node const *swatch = nullptr, bool prepare = true);
+                    XML::Node const *swatch = nullptr, Scope scope = Scope::Prepare);
 };
 
 NameUse PlateEdit::check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch,
@@ -545,11 +605,11 @@ NameUse PlateEdit::check(SPDocument *doc, std::string const &name, Ink const *in
     if (name == "All" || name == shown_name("All")) return NameUse::EveryPlate;
     if (name == "None") return NameUse::NoPlate;
     if (name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black") return NameUse::Process;
-    return collect(doc, ink, &name, swatch, prepare);
+    return collect(doc, ink, &name, swatch, prepare ? Scope::Prepare : Scope::Check);
 }
 
 NameUse PlateEdit::collect(SPDocument *doc, Ink const *ink, std::string const *target, XML::Node const *swatch,
-                           bool prepare)
+                           Scope scope)
 {
     namespace Table = Inkscape::Ink;
     // A keypress normally proposes a free name. Read only names on that
@@ -574,20 +634,31 @@ NameUse PlateEdit::collect(SPDocument *doc, Ink const *ink, std::string const *t
         }
     });
     if (ambiguous || (record && !to.empty())) return NameUse::PlateRecord;
-    if (!prepare && !record && to.empty()) return NameUse::Free;
+    if (scope == Scope::Check && !record && to.empty()) return NameUse::Free;
+    bool const whole = scope == Scope::WholePlate;
     // Read tints before editing. Updating a swatch also writes its first stop,
     // which can temporarily disagree with that stop's old ink definition.
     for (auto node : from) {
         auto member = read(node);
         if (member && member->alternate.isClose(ink->alternate, 1e-3)) {
+            if (!target && conflicting_preview(node, *ink, member->tint)) {
+                conflicting_stop = true;
+                return record ? NameUse::PlateRecord : NameUse::Conflict;
+            }
+            if (whole && !is_element(node, "svg:stop") && !is_element(node, "svg:image")) {
+                auto gradient = cast<SPGradient>(doc->getObjectByRepr(node));
+                if (!gradient || !gradient->isSolid() || !shows(*member, gradient->getFirstStop()->getColor())) {
+                    return NameUse::Conflict;
+                }
+            }
             moving.push_back({node, member->tint});
-        } else if ((record || !to.empty()) && !recoloured(node)) {
+        } else if ((whole || record || !to.empty()) && !recoloured(node)) {
             // A free name can repair one of two imported definitions.
             // Combining plates must not leave the other definition behind.
             return record ? NameUse::PlateRecord : NameUse::Conflict;
         }
     }
-    if (!record && to.empty()) return NameUse::Free;
+    if (!whole && !record && to.empty()) return NameUse::Free;
 
     // Check the complete span of the definitions that would share a plate.
     // Comparing only each one with the selected swatch misses opposite deviations.
@@ -602,6 +673,7 @@ NameUse PlateEdit::collect(SPDocument *doc, Ink const *ink, std::string const *t
     };
     if (record && (moving.empty() || !add(record->attribute("alternate")))) return NameUse::PlateRecord;
     for (auto const &member : moving) {
+        if (whole && !valid_tint(member.node)) return NameUse::Conflict;
         if (!add(member.node->attribute(ATTR_ALTERNATE))) return record ? NameUse::PlateRecord : NameUse::Conflict;
     }
     auto const alternate = ink ? std::optional(ink->alternate) : swatch_colour(swatch);
@@ -615,7 +687,7 @@ NameUse PlateEdit::collect(SPDocument *doc, Ink const *ink, std::string const *t
         }
     }
     if (Table::Detail::conflicting_definitions(definitions)) return record ? NameUse::PlateRecord : NameUse::Conflict;
-    return record ? NameUse::Free : NameUse::Same;
+    return whole || record ? NameUse::Free : NameUse::Same;
 }
 
 /// Validate and collect the complete edit before touching the XML.
@@ -638,26 +710,44 @@ int put_name(SPDocument *doc, Ink const &ink, std::string const &new_name, NameU
     return changed;
 }
 
+bool collect_definition(PlateEdit &edit, SPDocument *doc, Ink const &ink)
+{
+    auto const &name = ink.name;
+    if (!doc || !Inkscape::Ink::Detail::valid_ink_name(name) || is_blank(name) ||
+        name == "All" || name == "[Registration]" || name == "None" ||
+        name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black") return false;
+    auto const result = edit.collect(doc, &ink, nullptr, nullptr, PlateEdit::Scope::WholePlate);
+    return result == NameUse::Free && !edit.moving.empty();
+}
+
 } // namespace
+
+bool can_edit_definition(SPDocument *doc, Ink const &ink, bool *conflicting_stop)
+{
+    PlateEdit edit;
+    bool const allowed = collect_definition(edit, doc, ink);
+    if (conflicting_stop) *conflicting_stop = edit.conflicting_stop;
+    return allowed;
+}
 
 bool plate_blocks_recolour(SPDocument *doc, Ink const &ink)
 {
     // XML element names are interned. Until a plate table has been opened
     // there is no reason to search the drawing every time the picker updates.
     if (!g_quark_try_string("proof:inks")) return false;
-    return PlateEdit{}.collect(doc, &ink, nullptr, nullptr, false) == NameUse::PlateRecord;
+    return PlateEdit{}.collect(doc, &ink, nullptr, nullptr, PlateEdit::Scope::Check) == NameUse::PlateRecord;
 }
 
-int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)
+static int write_alternate(SPDocument *doc, PlateEdit const &edit, Colors::Color const &new_alternate, bool precise)
 {
-    PlateEdit edit;
-    if (edit.collect(doc, &ink) != NameUse::Free || edit.moving.empty()) return 0;
-    auto const text = new_alternate.toString(false);
+    auto const text = precise ? definition_text(new_alternate) : new_alternate.toString(false);
     int changed = 0;
-    if (edit.record) {
+    if (edit.record || precise) {
         namespace Table = Inkscape::Ink;
         auto const colour = Table::Detail::original(*doc, text);
         if (!colour || colour->getOpacity() != 1 || !Table::Detail::Sources{}.components(*colour)) return 0;
+    }
+    if (edit.record) {
         edit.record->setAttribute("alternate", text);
         ++changed;
     }
@@ -666,11 +756,27 @@ int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate
         if (is_element(member, "svg:image")) {
             RetainedSamples::redraw(*member, doc);
         } else {
-            set_stop_color(member, display_color(new_alternate, tint));
+            set_stop_color(member, display_color(new_alternate, tint), precise);
         }
         ++changed;
     }
     return changed;
+}
+
+int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)
+{
+    PlateEdit edit;
+    if (edit.collect(doc, &ink) != NameUse::Free || edit.moving.empty()) return 0;
+    return write_alternate(doc, edit, new_alternate, false);
+}
+
+int edit_definition(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate, bool *conflicting_stop)
+{
+    PlateEdit edit;
+    bool const allowed = new_alternate.getSpace() == ink.alternate.getSpace() && new_alternate.getOpacity() == 1 &&
+                         collect_definition(edit, doc, ink);
+    if (conflicting_stop) *conflicting_stop = edit.conflicting_stop;
+    return allowed ? write_alternate(doc, edit, new_alternate, true) : 0;
 }
 
 NameUse name_use(SPDocument *doc, Ink const &ink, std::string const &new_name)

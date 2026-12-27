@@ -316,6 +316,135 @@ TEST_F(SpotInkTest, EditingATintRedefinesTheWholeInk)
     EXPECT_TRUE(untouched->alternate.isClose(other.alternate, 1e-9)) << "other inks are not affected";
 }
 
+TEST_F(SpotInkTest, SharedPreviewRefusesEitherInkAndRegistration)
+{
+    Color const red(Type::RGB, {1, 0, 0}), green(Type::RGB, {0, 1, 0});
+    auto const lake = ink_swatch({"Lake", red});
+    auto const foil = ink_swatch({"Foil", red});
+    ASSERT_TRUE(lake && foil && lake->getFirstStop());
+    auto const shared = lake->getFirstStop()->getRepr();
+    SpotInk::write(shared, {"Foil", red});
+    doc->ensureUpToDate();
+    ASSERT_TRUE(SpotInk::read(shared));
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    for (auto swatch : {lake, foil}) {
+        auto const ink = SpotInk::read(swatch->getRepr());
+        ASSERT_TRUE(ink);
+        bool blocked = false;
+        EXPECT_FALSE(SpotInk::can_edit_definition(doc.get(), *ink, &blocked)) << ink->name;
+        EXPECT_TRUE(blocked);
+        sp_change_swatch_color(swatch, green);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    }
+
+    // Matching screen colours don't make a registration stop part of Lake.
+    SpotInk::write(shared, {"All", red});
+    auto const registered = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_FALSE(SpotInk::can_edit_definition(doc.get(), {"Lake", red}));
+    EXPECT_FALSE(SpotInk::can_edit_definition(doc.get(), {"All", red}));
+    EXPECT_EQ(SpotInk::redefine(doc.get(), {"Lake", red}, green), 0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), registered);
+}
+
+TEST_F(SpotInkTest, SharedPreviewRequiresOneTintAndCompleteMetadata)
+{
+    Color const white(Type::RGB, {1, 1, 1}), green(Type::RGB, {0, 1, 0});
+    SpotInk::Ink const ink{"Paper", white};
+    auto const swatch = ink_swatch(ink);
+    ASSERT_TRUE(swatch && swatch->getFirstStop());
+    auto const child = swatch->getFirstStop()->getRepr();
+    auto refuse = [&] {
+        auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+        bool blocked = false;
+        EXPECT_FALSE(SpotInk::can_edit_definition(doc.get(), ink, &blocked));
+        EXPECT_TRUE(blocked);
+        EXPECT_EQ(SpotInk::redefine(doc.get(), ink, green), 0);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    };
+    SpotInk::write(child, {"Paper", white, .25}); // Still white on screen.
+    refuse();
+    child->setAttribute("proof:ink", nullptr);
+    refuse();
+
+    // A matching pair is safe to update, including the child's own ink.
+    SpotInk::write(child, ink);
+    bool blocked = true;
+    ASSERT_TRUE(SpotInk::can_edit_definition(doc.get(), ink, &blocked));
+    EXPECT_FALSE(blocked);
+    EXPECT_EQ(SpotInk::redefine(doc.get(), ink, green), 2);
+    for (auto node : {child, swatch->getRepr()}) {
+        auto const updated = SpotInk::read(node);
+        ASSERT_TRUE(updated);
+        EXPECT_EQ(updated->alternate, green);
+    }
+}
+
+TEST_F(SpotInkTest, EditDefinitionKeepsPrecisePlateChannels)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Die" alternate="device-cmyk(.8 .4004 .0000001 .1)" role="Cut"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    Color const old(Type::CMYK, {.8, .4004, .0000001, .1});
+    auto full = ink_swatch({"Die", old});
+    auto half = ink_swatch({"Die", old, .5});
+    ASSERT_TRUE(full && half);
+    for (auto swatch : {full, half}) {
+        swatch->getRepr()->setAttribute("proof:ink-alternate", "device-cmyk(.8 .4004 .0000001 .1)");
+    }
+    doc->ensureUpToDate();
+    auto const ink = SpotInk::read(half->getRepr());
+    ASSERT_TRUE(ink);
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_EQ(SpotInk::edit_definition(doc.get(), *ink, Color(Type::RGB, {1, 0, 0})), 0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    Color const edited(Type::CMYK, {.35, .4004, .0000001, .1});
+    ASSERT_EQ(SpotInk::edit_definition(doc.get(), *ink, edited), 3);
+    doc->ensureUpToDate();
+    for (auto swatch : {full, half}) {
+        auto const updated = SpotInk::read(swatch->getRepr());
+        ASSERT_TRUE(updated);
+        EXPECT_EQ(updated->alternate.getValues(), edited.getValues());
+        auto const tint = swatch == full ? 1. : .5;
+        EXPECT_EQ(updated->tint, tint);
+        auto const shown = swatch->getFirstStop()->getColor();
+        for (unsigned i = 0; i < 4; ++i) EXPECT_EQ(shown[i], edited[i] * tint);
+    }
+    auto const table = Ink::InkTable::build(*doc);
+    auto const id = table->find("Die");
+    ASSERT_TRUE(id);
+    EXPECT_TRUE(table->conflicts().empty());
+    auto const &plate = table->inks()[*id];
+    EXPECT_EQ(plate.role, Ink::InkRole::Cut);
+    ASSERT_TRUE(plate.canonical && plate.canonical->properties);
+    for (unsigned i = 0; i < 4; ++i) EXPECT_EQ(plate.canonical->alternate.solid[i], edited[i]);
+}
+
+TEST_F(SpotInkTest, EditDefinitionKeepsRgbAndLabNumbers)
+{
+    auto check = [&](char const *name, char const *before, char const *after) {
+        auto const old = Color::parse(before);
+        auto const edited = Color::parse(after);
+        ASSERT_TRUE(old && edited);
+        auto swatch = ink_swatch({name, *old});
+        ASSERT_TRUE(swatch);
+        swatch->getRepr()->setAttribute("proof:ink-alternate", before);
+        doc->ensureUpToDate();
+        auto const ink = SpotInk::read(swatch->getRepr());
+        ASSERT_TRUE(ink);
+        ASSERT_EQ(SpotInk::edit_definition(doc.get(), *ink, *edited), 1);
+        auto const saved = SpotInk::read(swatch->getRepr());
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(saved->alternate.getSpace(), old->getSpace());
+        EXPECT_EQ(saved->alternate.getValues(), edited->getValues());
+    };
+    check("Ramp", "rgb(17.25 55.125 222.75)", "rgb(88.5 55.125 222.75)");
+    check("Paper", "lab(42.15625 10.0625 -7.03125)", "lab(51.03125 10.0625 -7.03125)");
+}
+
 TEST_F(SpotInkTest, RecolouringATintUpdatesItsPlateRecordInOneUndoStep)
 {
     doc = SPDocument::createNewDocFromMem(R"svg(

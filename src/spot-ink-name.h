@@ -24,6 +24,13 @@ NameUse name_use(SPDocument *doc, Ink const &ink, std::string const &new_name);
 /// The same for a swatch that is to become a spot ink.
 NameUse name_use(SPDocument *doc, XML::Node const *swatch, std::string const &name);
 
+/// Can a document swatch edit this ink without leaving another definition under the same plate name?
+/// A conflicting stop needs repair even when there is no separate plate record.
+bool can_edit_definition(SPDocument *doc, Ink const &ink, bool *conflicting_stop = nullptr);
+/// Apply a full-strength edit in the original space without rounding other channels.
+int edit_definition(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate,
+                    bool *conflicting_stop = nullptr);
+
 /// A separate record under this name would be left inconsistent by recolouring.
 bool plate_blocks_recolour(SPDocument *doc, Ink const &ink);
 
