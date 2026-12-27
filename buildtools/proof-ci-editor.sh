@@ -181,6 +181,8 @@ if [[ $scope == plates ]]; then
     grep -Fxq 'PASS Source untouched' "$run/names.log"
     grep -Fxq 'PASS Both actions keep the revision' "$run/names.log"
     grep -Fxq 'PASS shared-png reports failure' "$run/names.log"
+    grep -Fxq 'PASS Hints leave the drawing untouched' "$run/names.log"
+    grep -Fxq 'PASS Unrelated hint.png untouched' "$run/names.log"
     grep -Fxq 'PASS case reports failure' "$run/names.log"
     grep -Fxq 'PASS Distinct IDs keep both formats' "$run/names.log"
     python -sPB testfiles/cli_tests/png-result-smoke.py \

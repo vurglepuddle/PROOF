@@ -440,25 +440,42 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
     }
 }
 
+// Compare paths without changing the spelling passed to the writer.
+static std::string export_path_key(std::string const &name)
+{
+    auto key = Glib::canonicalize_filename(name);
+#ifdef G_OS_WIN32
+    key = Glib::ustring(key).casefold().raw();
+#endif
+    return key;
+}
+
 // Check the actual destinations before writing the first object. A single
 // explicit filename, stdout or --export-overwrite can give every ID the same
 // destination. Leave missing items to the exporters' existing error handling.
 static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> const &ids,
-                                    auto const &filename_for)
+                                    auto const &filename_for, bool hints = false)
 {
-    if (ids.size() < 2) return true;
+    if (ids.size() < 2 && !hints) return true;
+    std::string input;
+    if (hints && doc->getDocumentFilename()) input = export_path_key(doc->getDocumentFilename());
     std::set<std::string> used;
     for (auto const &id : ids) {
-        auto const *object = doc->getObjectById(id);
-        if (!object || !is<SPItem>(object)) continue;
-        auto name = filename_for(id);
-        if (name.empty()) return false;
-#ifdef G_OS_WIN32
-        name = Glib::ustring(name).casefold().raw();
-#endif
-        if (!used.insert(name).second) {
-            std::cerr << "Several --export-id objects would write to the same file. Export separately or "
-                         "use distinct IDs without --export-filename or --export-overwrite." << std::endl;
+        if (!id.empty() && !is<SPItem>(doc->getObjectById(id))) continue;
+        auto const name = filename_for(id);
+        if (name.empty()) {
+            if (hints) continue; // A missing hint is reported per item. Others may still be usable.
+            return false;
+        }
+        auto const key = export_path_key(name);
+        if (key == input) {
+            std::cerr << "A saved PNG export hint points at the input file. "
+                         "Choose a different destination with --export-filename instead." << std::endl;
+            return false;
+        }
+        if (!used.insert(key).second) {
+            std::cerr << "Several --export-id objects would write to the same file. "
+                         "Export them separately or give each one a distinct destination." << std::endl;
             return false;
         }
     }
@@ -762,16 +779,25 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         return status;
     }
 
-    auto const filename_for = [&](Glib::ustring const &id) {
-        return get_filename_out(filename_in, Glib::filename_from_utf8(id));
+    // Check exactly the paths that will be written, including saved names
+    // relative to the original drawing. A hint is never permission to replace it.
+    auto const filename_for = [&](Glib::ustring const &id) -> std::string {
+        if (!export_use_hints) return get_filename_out(filename_in, Glib::filename_from_utf8(id));
+        SPObject *object = id.empty() ? doc->getRoot() : doc->getObjectById(id);
+        auto const *hint = object ? object->getRepr()->attribute("inkscape:export-filename") : nullptr;
+        if (!hint || !*hint) return {};
+        if (!Glib::path_is_absolute(hint) && doc->getDocumentFilename()) {
+            return Glib::build_filename(Glib::path_get_dirname(doc->getDocumentFilename()), hint);
+        }
+        return hint;
     };
-    if (!export_use_hints && !distinct_object_outputs(doc, objects_found, filename_for)) return 1;
     if (objects.empty()) {
         objects_found.emplace_back(); // So we do loop at least once for root.
     } else if (objects_found.empty()) {
         status = 1; // Nothing is left to export, even if the list only had separators.
     }
 
+    if (!distinct_object_outputs(doc, objects_found, filename_for, export_use_hints)) return 1;
     for (auto const &object_id : objects_found) {
         auto copy_doc = doc->copy();
 
@@ -784,15 +810,8 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
 
         // A hint belongs to one object, even when its neighbour has none.
         double dpi = 0.0;
-        bool filename_from_hint = false;
         if (export_use_hints) {
-
-            // Retrieve export filename hint.
-            const gchar *fn_hint = object->getRepr()->attribute("inkscape:export-filename");
-            if (fn_hint) {
-                filename_out = fn_hint;
-                filename_from_hint = true;
-            } else {
+            if (filename_out.empty()) {
                 std::cerr << "InkFileExport::do_export_png: "
                           << "Export filename hint not found for object " << object_id.raw() << ". Skipping." << std::endl;
                 status = 1;
@@ -824,14 +843,6 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
                       << "No valid export filename given and no filename hint. Skipping." << std::endl;
             status = 1;
             continue;
-        }
-
-        //Make relative paths go from the document location, if possible:
-        if (filename_from_hint && !Glib::path_is_absolute(filename_out) && copy_doc->getDocumentFilename()) {
-            std::string dirname = Glib::path_get_dirname(copy_doc->getDocumentFilename());
-            if (!dirname.empty()) {
-                filename_out = Glib::build_filename(dirname, filename_out);
-            }
         }
 
         // Check if directory exists

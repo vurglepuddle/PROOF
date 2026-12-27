@@ -145,3 +145,23 @@ The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.BackgroundWriteAndUndo` and
 `ExportWindowPictures.PreviewFiltersAndBackground`. They check a PNG pixel,
 a cancelled export, a write failure, document Undo and previews on 20 pages.
+
+## Command-line destinations
+
+To export several objects in one command, give them distinct IDs and
+let PROOF add each ID to the drawing name. A shared output name or a
+request to overwrite one file with several objects stops that export
+before the first write. On Windows this check ignores case. If an ID
+would become a path, export that object separately with an explicit
+`--export-filename`.
+
+For PNG, `--export-use-hints` takes saved destinations from the drawing.
+Use it only with drawings you trust. Relative names start in the
+drawing’s folder. PROOF checks for duplicate names and names pointing
+back to the SVG input, including ordinary `.` and `..` components.
+These name checks cannot detect every alias such as a hard link.
+An existing file at another saved destination can still be replaced.
+
+If a page cannot be written, PROOF continues with the remaining PNG
+pages and returns a failure status. Each object's saved resolution
+applies only to that object. Explicit size options take precedence.

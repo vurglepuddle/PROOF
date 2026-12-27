@@ -39,6 +39,16 @@ def main():
     id_drawing = drawing.replace(b'</svg>', b'''<rect id="safe" width="8" height="8"/>
       <rect id="SAFE" width="7" height="7"/><rect id="nest/bad" width="6" height="6"/></svg>''')
     ids.write_bytes(id_drawing)
+    # Two objects can remember the same output (also via a relative alias).
+    # A hint on either the drawing or an object must never replace the drawing.
+    hints = folder / 'hints.svg'
+    hinted = (drawing.replace(b'<svg ', b'<svg inkscape:export-filename="./hints.svg" ')
+              .replace(b'id="left"', b'id="left" inkscape:export-filename="hint.png"')
+              .replace(b'id="right"', b'id="right" inkscape:export-filename="ids_nest/../hint.png"'))
+    hints.write_bytes(hinted)
+    self_hint = folder / 'again.svg'
+    self_named = drawing.replace(b'id="right"', b'id="right" inkscape:export-filename="again.svg"')
+    self_hint.write_bytes(self_named)
     overwrite = folder / 'overwrite.svg'
     overwrite.write_bytes(drawing)
     bare = folder / 'bare'
@@ -46,7 +56,7 @@ def main():
     (folder / 'ids_nest').mkdir()
     guards = [folder / name for name in ('proof.png', 'object.png', 'pages_p1.svg', 'pages_p2.svg',
                                           'shared.png', 'shared.svg', 'bare.svg', 'ids_safe.svg',
-                                          'ids_safe.png', 'ids_nest/bad.svg', 'ids_nest/bad.png')]
+                                          'ids_safe.png', 'ids_nest/bad.svg', 'ids_nest/bad.png', 'hint.png')]
     guards.append(root / 'revision.png')
     for path in guards:
         path.write_bytes(b'unrelated file')
@@ -97,6 +107,10 @@ def main():
     if os.name == 'nt':
         run('case', '--export-id=safe;SAFE', '--export-type=svg', input_file=ids, error='same file')
     run('overwrite', pair, '--export-type=svg', '--export-overwrite', input_file=overwrite, error='same file')
+    run('hints', pair, '--export-use-hints', input_file=hints, error='same file')
+    run('drawing-hint', '--export-area-drawing', '--export-use-hints', input_file=hints, error='input file')
+    run('object-hint', '--export-id=right', '--export-use-hints', input_file=self_hint, error='input file')
+    check('Hints leave the drawing untouched', hints.read_bytes() == hinted and self_hint.read_bytes() == self_named)
     run('bare-page', '--export-type=svg', '--export-page=1', input_file=bare, error='cannot determine input')
     run('distinct', pair, '--export-type=png,svg', input_file=ids)
     check('Distinct IDs keep both formats', all(output('ids_' + name + '.' + extension)
