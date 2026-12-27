@@ -79,6 +79,11 @@ protected:
             "transform='matrix(0 1 -1 0 200 10)'><tspan y='80'>Alpha Beta Gamma</tspan></text>"
             "<text id='vertical-child-x' y='20' style='writing-mode:vertical-rl;inline-size:120px'>"
             "<tspan x='180'>Alpha</tspan></text>"
+            "<text id='nested-dy' x='20'><tspan y='50'><tspan dy='30'>Alpha</tspan></tspan></text>"
+            "<g transform='translate(20 10)'><text id='turned-dy' x='20' transform='matrix(0 1 -1 0 200 0)'>"
+            "<tspan y='50' dy='30'>Alpha</tspan></text></g>"
+            "<text id='vertical-dx' y='20' style='writing-mode:vertical-rl'>"
+            "<tspan x='210' dx='-30'>Alpha</tspan></text>"
             "<text id='explicit-zero' x='20' y='0'><tspan y='80'>Alpha</tspan></text>"
             "</g>"
             "<text id='first' x='20' y='120' font-size='20'>First</text>"
@@ -325,6 +330,27 @@ TEST_F(TypeSelectionCues, InlineKnotTracksFirstPositionedSpan)
     // A positioned span must not replace an explicit origin, including zero.
     check("explicit-zero", {35, 80}, 0);
     check("point", {35, 40}, 40);
+}
+
+TEST_F(TypeSelectionCues, PointKnotIncludesRelativeBaselineOffsets)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    activate();
+    auto check = [&](char const *id, Geom::Point sample, Geom::Dim2 axis) {
+        SCOPED_TRACE(id);
+        SPKnot *knot = nullptr;
+        ASSERT_NO_FATAL_FAILURE(selectInlineKnot(id, knot));
+        // The advance depends on the font. The other coordinate is fixed by the baseline.
+        auto const p = desktop->doc2dt(sample);
+        EXPECT_NEAR(knot->pos[axis], p[axis], 1e-5);
+        for (int scale : {1, 2}) {
+            auto const image = render(*controls, scale);
+            EXPECT_EQ(pixel(*image, int(p.x() * scale), int(p.y() * scale)), cyan);
+        }
+    };
+    check("nested-dy", {35, 80}, Geom::Y);
+    check("turned-dy", {140, 45}, Geom::X);
+    check("vertical-dx", {180, 35}, Geom::X);
 }
 
 TEST_F(TypeSelectionCues, InlineKnotMatchesCornerAndKeepsShaperHitArea)

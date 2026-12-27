@@ -2252,7 +2252,12 @@ TextKnotHolderEntityInlineSize::knot_get() const
     auto const axis = text->is_horizontal() ? Geom::Y : Geom::X;
     auto const origin = axis == Geom::Y ? text->attributes.getFirstYLength() : text->attributes.getFirstXLength();
     if (!origin && text->layout.outputExists()) {
-        p[axis] = text->layout.chunkAnchorPoint(text->layout.begin())[axis];
+        auto const first = text->layout.begin();
+        auto const &span = text->layout.spans()[text->layout.spanIndex(first)];
+        p[axis] = text->layout.chunkAnchorPoint(first)[axis];
+        // Match the cyan baseline, including dy (dx for vertical writing).
+        // Empty paragraph markers have no positioned span or offset.
+        if (span.x_start != span.x_end) p[axis] += span.y_offset;
     }
 
     if (text->has_inline_size()) {

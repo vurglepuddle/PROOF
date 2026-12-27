@@ -625,6 +625,7 @@ case "$scope" in
             MeshDropperTest.ReverseClickKeepsTheSelectionAndDropsAColor
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeSelectionCues.InlineKnotTracksFirstPositionedSpan \
+            TypeSelectionCues.PointKnotIncludesRelativeBaselineOffsets \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.PaintOpacityScalesEachRadialAndLinearStopOnce \
