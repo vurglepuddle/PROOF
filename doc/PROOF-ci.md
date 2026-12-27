@@ -36,8 +36,12 @@ examples check release positions and legacy text frames made with a
 clone. Live Corners checks include the selected dot, hit area, grouped
 adjustments, preview anchors, manual handle edits and Undo. The widget
 cases dispatch events directly, with no pointer or keyboard input.
-The separate grouped popup check runs locally with a window on an
-isolated desktop.
+Additional cases cover overlapping anchors, selected segments, a loop
+at the closing anchor, a rectangle with two fully rounded sides and SVG
+after retracting a handle. The grouped
+popup checks open a local window on an isolated desktop. They cover
+numeric entry and cancelling a preview if either shape goes away
+or its outline changes.
 **Pictures** checks independent smoothing on pictures and masks.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes

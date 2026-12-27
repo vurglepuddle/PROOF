@@ -717,6 +717,8 @@ case "$scope" in
             ObjectSetTest.ReleasedMaskLeavesInternalOrStrokedTemplatesAlone
         run_suite test_live-corners \
             LiveCorners.DragPreviewTracksTheEditedSplitThroughBothTransforms \
+            LiveCorners.DragPreviewMapsClosedSeamAndOpenEndsToTheSource \
+            LiveCorners.DragPreviewKeepsTheFinalCubicLoopAtACoincidentSeam \
             LiveCorners.DragPreviewUsesLimitedPeerEndpointsAndClearsUnusedMarkers
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
@@ -740,6 +742,11 @@ case "$scope" in
             TypeSelectionCues.LiveCornerClickTogglesOneMemberAcrossObjects \
             TypeSelectionCues.LiveCornerSecondDragKeepsTheSubsetWithoutSelectingSplitEnds \
             TypeSelectionCues.LiveCornerMixedPeersKeepTheirChosenCornersOnASecondDrag \
+            TypeSelectionCues.LiveCornerSelectionBelongsToOnePathAtASharedPoint \
+            TypeSelectionCues.LiveCornerSplitPreservesAnUnrelatedCusp \
+            TypeSelectionCues.LiveCornerSplitDoesNotPromoteSegmentEndsToAnchors \
+            TypeSelectionCues.LiveCornerNativeRectangleWithSharedSideEndpoints \
+            TypeSelectionCues.DetachedRoundSecondHandleRetractsInSvgAndUndo \
             TypeSelectionCues.FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles \
             TypeSelectionCues.LiveRoundHandleDragCancelsOrCommitsItsLastSample \
             TypeSelectionCues.HandleMoveLeavesTheTangentOnlyForAnIntactLiveRound \
