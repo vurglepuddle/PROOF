@@ -164,6 +164,7 @@ void SvgBuilder::_init() {
 void SvgBuilder::pushPage(const std::string &label, GfxState *state)
 {
     _graphics = {};
+    _last_path.reset();
     // Move page over by the last page width
     if (_page_offset && this->_width) {
         int gap = 20;
@@ -345,6 +346,11 @@ void SvgBuilder::restoreState(GfxState *state) {
         popGroup(nullptr);
         _clip_groups.pop_back();
     }
+    // A plain q/Q leaves the clip alone. A clip installed inside q must
+    // never be carried onto the next sibling by a path merge.
+    if (!_clip_history->isCopied()) {
+        _last_path.reset();
+    }
     _clip_history = _clip_history->restore();
     if (!_saved_graphics.empty()) {
         _graphics = _saved_graphics.back();
@@ -360,6 +366,7 @@ Inkscape::XML::Node *SvgBuilder::_pushContainer(const char *name)
 
 Inkscape::XML::Node *SvgBuilder::_pushContainer(Inkscape::XML::Node *node)
 {
+    _last_path.reset();
     _node_stack.push_back(node);
     _container = node;
     return node;
@@ -367,6 +374,7 @@ Inkscape::XML::Node *SvgBuilder::_pushContainer(Inkscape::XML::Node *node)
 
 Inkscape::XML::Node *SvgBuilder::_popContainer()
 {
+    _last_path.reset();
     Inkscape::XML::Node *node = nullptr;
     if ( _node_stack.size() > 1 ) {
         node = _node_stack.back();
@@ -396,6 +404,7 @@ Inkscape::XML::Node *SvgBuilder::_addToContainer(const char *name)
  */
 void SvgBuilder::_addToContainer(Inkscape::XML::Node *node, bool release)
 {
+    _last_path.reset();
     if (!node->parent()) {
         _container->appendChild(node);
     }
@@ -848,8 +857,7 @@ SPCSSAttr *SvgBuilder::_setStyle(GfxState *state, bool fill, bool stroke, bool e
 }
 
 /**
- * Returns the CSSAttr of the previously added path if it's exactly
- * the same path AND is missing the fill or stroke that is now being painted.
+ * Check the previous path's local geometry and whether it lacks this paint.
  */
 bool SvgBuilder::shouldMergePath(bool is_fill, const std::string &path)
 {
@@ -866,6 +874,7 @@ bool SvgBuilder::shouldMergePath(bool is_fill, const std::string &path)
 
     auto prev_css = sp_repr_css_attr(prev, "style");
     std::string prev_val = sp_repr_css_property(prev_css, is_fill ? "fill" : "stroke", "");
+    sp_repr_css_attr_unref(prev_css);
     // Very specific check excludes paths created elsewhere who's fill/stroke was unset.
     return prev_val == "none";
 }
@@ -888,10 +897,15 @@ static void set_overprint(Inkscape::XML::Node *node, GfxState *state, bool fill,
  */
 bool SvgBuilder::mergePath(GfxState *state, bool is_fill, const std::string &path, bool even_odd)
 {
+    // PDF path commands are local. The same rectangle under a different
+    // cm must keep its own placement, including any overprinting stroke.
+    if (!_last_path || _last_path->transform != stateToAffine(state) * _page_affine) return false;
+
     if (shouldMergePath(is_fill, path)) {
         auto prev = _container->lastChild();
         bool const over = is_fill ? state->getFillOverprint() : state->getStrokeOverprint();
-        if ((over || prev->attribute("proof:overprint")) && _last_path_mode != state->getOverprintMode()) return false;
+        if ((over || prev->attribute("proof:overprint")) && _last_path->overprint_mode != state->getOverprintMode()) return false;
+        _last_path.reset();
         if (over) {
             prev->setAttribute("proof:overprint-mode", state->getOverprintMode() ? "1" : "0");
             prev->setAttribute("proof:overprint", prev->attribute("proof:overprint") ? "fill stroke" :
@@ -926,7 +940,10 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
     if (!pathtext)
         return;
 
-    if (!strlen(pathtext) || (fill != stroke && mergePath(state, fill, pathtext, even_odd))) {
+    // Blend and group opacity apply to the whole object. A text clip is
+    // consumed by _setClipPath, so remember its presence before painting.
+    bool const mergeable = fill != stroke && state->getBlendMode() == gfxBlendNormal && _group_alpha == 1 && !_clip_text;
+    if (!strlen(pathtext) || (mergeable && mergePath(state, fill, pathtext, even_odd))) {
         g_free(pathtext);
         return;
     }
@@ -934,7 +951,6 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
     Inkscape::XML::Node *path = _addToContainer("svg:path");
     path->setAttribute("d", pathtext);
     set_overprint(path, state, fill, stroke);
-    _last_path_mode = state->getOverprintMode();
     g_free(pathtext);
 
     // Set style
@@ -944,6 +960,9 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
     _setBlendMode(path, state);
     _setTransform(path, state);
     _setClipPath(path);
+    if (mergeable) {
+        _last_path = PathPaint{stateToAffine(state) * _page_affine, state->getOverprintMode()};
+    }
 }
 
 /**
@@ -1013,6 +1032,7 @@ std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, cons
  */
 void SvgBuilder::setClip(GfxState *state, GfxClipType clip, bool is_bbox)
 {
+    _last_path.reset();
     // When there's already a clip path, we add clipping groups to handle them.
     if (!is_bbox && _clip_history->hasClipPath() && _group_by == GroupBy::BY_XOBJECT) {
         _pushContainer("svg:g");
@@ -1169,8 +1189,7 @@ void SvgBuilder::beginMarkedContent(const char *name, const char *group)
         auto layer_id = std::string("layer-") + sanitizeId(group);
         if (auto existing = _doc->getObjectById(layer_id)) {
             if (existing->getRepr()->parent() == _container) {
-                _container = existing->getRepr();
-                _node_stack.push_back(_container);
+                _pushContainer(existing->getRepr());
             } else {
                 g_warning("Unexpected marked content group in PDF!");
                 _pushGroup();

@@ -131,7 +131,6 @@ public:
 
     // Path adding
     bool shouldMergePath(bool is_fill, const std::string &path);
-    int _last_path_mode = 0; // Remember the first operation without tagging ordinary paths.
     bool mergePath(GfxState *state, bool is_fill, const std::string &path, bool even_odd = false);
     void addPath(GfxState *state, bool fill, bool stroke, bool even_odd=false);
     std::string addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr);
@@ -253,6 +252,12 @@ private:
         std::size_t masks;
     };
     std::vector<ClipGroup> _clip_groups;
+    // Only adjacent plain paints in the same container and clip can share a path.
+    struct PathPaint {
+        Geom::Affine transform;
+        int overprint_mode;
+    };
+    std::optional<PathPaint> _last_path;
     // The parts of a saved graphics state lost in Poppler's fixed-point colours.
     struct GraphicsState {
         std::optional<double> fill_tint;

@@ -108,11 +108,55 @@ def nested(reverse):
     return svg, [name for name, _ in cells]
 
 
+def placement_control(filename):
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+    def obj(**pairs):
+        return DictionaryObject({NameObject('/' + k): v for k, v in pairs.items()})
+
+    def flags(fill, stroke, mode=1):
+        return obj(op=BooleanObject(fill), OP=BooleanObject(stroke), OPM=NumberObject(mode))
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=180)
+    states = obj(F=flags(True, False), S=flags(False, True), Z=flags(False, True, 0), M=obj(BM=NameObject('/Multiply')))
+    font = obj(Type=NameObject('/Font'), Subtype=NameObject('/Type1'), BaseFont=NameObject('/Helvetica'))
+    form = DecodedStreamObject()
+    form.set_data(b'BT /Font 12 Tf 2 Tr 10 145 Td (A) Tj /Z gs 24 0 Td (B) Tj ET')
+    form.update(obj(Type=NameObject('/XObject'), Subtype=NameObject('/Form'),
+                    BBox=ArrayObject(NumberObject(x) for x in (0, 0, 300, 180)),
+                    Resources=obj(ExtGState=states, Font=obj(Font=writer._add_object(font)))))
+    page[NameObject('/Resources')] = obj(ExtGState=states, XObject=obj(Text=writer._add_object(form)))
+    content = DecodedStreamObject()
+    # Each pair has identical local path commands. Only matching placements,
+    # clips, blend and overprint mode can share one editable object.
+    content.set_data(b"""
+        0 0 1 0 k 0 0 0 1 K 2 w
+        q /F gs 1 0 0 1 10 20 cm 0 0 20 20 re f Q
+        q /S gs 1 0 0 1 80 20 cm 0 0 20 20 re S Q
+        /F gs 10 60 20 20 re f
+        q 0 55 20 30 re W n /S gs 10 60 20 20 re S Q
+        q 60 55 20 30 re W n /S gs 70 60 20 20 re S Q
+        /F gs 70 60 20 20 re f
+        q /M gs /F gs 110 60 20 20 re f Q /S gs 110 60 20 20 re S
+        /F gs 160 60 20 20 re f q /M gs /S gs 160 60 20 20 re S Q
+        q 1 0 0 1 10 100 cm /F gs 0 0 20 20 re f /S gs 0 0 20 20 re S Q
+        q 65 95 15 30 re W n
+            q /S gs 70 100 20 20 re S Q /F gs 70 100 20 20 re f
+        Q
+        /F gs 110 100 20 20 re f /Z gs 110 100 20 20 re S
+        /F gs /Text Do 160 100 20 20 re B
+    """)
+    page[NameObject('/Contents')] = writer._add_object(content)
+    writer.write(filename)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -136,7 +180,44 @@ def main():
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
 
-    if args.only != 'text':
+    if args.only in (None, 'placements'):
+        original, saved = out / 'placements.pdf', out / 'placements.svg'
+        placement_control(original)
+        run('placements', args.inkscape, original, f'--export-filename={saved}')
+        root = ET.parse(saved).getroot()
+        svg, proof = '{http://www.w3.org/2000/svg}', '{urn:x-proof:document:1}'
+        paths = [p for group in root if group.tag != svg + 'defs' for p in group.iter(svg + 'path')]
+
+        def ops(nodes):
+            return [(p.get(proof + 'overprint'), p.get(proof + 'overprint-mode')) for p in nodes]
+
+        fill, stroke, zero, both = ('fill', '1'), ('stroke', '1'), ('stroke', '0'), ('fill stroke', '1')
+        expected = [fill, stroke, fill, stroke, stroke, fill, fill, stroke, fill, stroke,
+                    both, both, fill, zero, fill]
+        got = ops(paths)
+        check('placed paints and compatible pairs', got == expected, got)
+        if len(paths) == len(expected):
+            # PDF points become SVG px at 96/72, with the y origin at the top.
+            def placed(node, x):
+                tr = node.get('transform', '')
+                if not tr.startswith('matrix(') or not tr.endswith(')'):
+                    return False
+                matrix = [float(v) for v in tr[7:-1].replace(',', ' ').split()]
+                want = (1, 0, 0, -1, x, 180 - 20)
+                return len(matrix) == 6 and all(abs(a - b * 96 / 72) < 1e-5 for a, b in zip(matrix, want))
+
+            check('translated stroke stays separate', paths[0].get('d') == paths[1].get('d')
+                  and placed(paths[0], 10) and placed(paths[1], 80), [p.get('transform') for p in paths[:2]])
+            clipped = [i for i, p in enumerate(paths) if p.get('clip-path')]
+            check('separate clips and unchanged clip across q/Q', clipped == [3, 4, 11], clipped)
+            blended = [i for i, p in enumerate(paths) if 'multiply' in p.get('style', '')]
+            check('blend applies only to its own paint', blended == [6, 9], blended)
+            check('stroke first stays first', 'paint-order:stroke' in paths[11].get('style', ''),
+                  paths[11].get('style'))
+        spans = ops(root.iter(svg + 'tspan'))
+        check('Form inherits, changes and restores overprint', spans == [fill, zero], spans)
+
+    if args.only in (None, 'paths'):
         svg = out / 'paths.svg'
         svg.write_text(control(), encoding='utf-8')
         on, off = (True, 1), (False, 1)
@@ -232,7 +313,7 @@ def main():
                     reported = any(f'[{name}]' in line for line in warnings)
                     check(prefix + ' ' + name, got == want and reported == (name in refused), (got, reported))
 
-    if args.only != 'paths':
+    if args.only in (None, 'text'):
         def text_document(body, defs=''):
             return (control().split('<defs>')[0].replace('880', '640')
                     + f'<defs>{defs}</defs><rect width="640" height="80" fill="device-cmyk(.2 .6 0 0)"/>'
