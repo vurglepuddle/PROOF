@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class SPItem;
@@ -44,11 +45,16 @@ struct TextInspection {
     std::vector<TextIssue> issues;
 };
 
+/// The retained frame and hidden text are identical for each clone of
+/// a given source. Never share this cache across document inspections.
+using TextFrameCache = std::unordered_map<SPItem const *, std::optional<TextIssue>>;
+
 /// Inspect one up-to-date placement of live text. The map includes this
 /// item, its ancestors, any clone placement and the document viewBox.
 /// output_scale is final size / document size. Run pointers and layout
 /// indices are borrowed and valid only for this document snapshot.
-TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_document_px, double output_scale);
+TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_document_px, double output_scale,
+                            TextFrameCache *frames = nullptr);
 
 } // namespace Inkscape::Preflight
 

@@ -102,6 +102,7 @@ struct Location {
 struct Capture {
     Report result;
     PaintInspector paints;
+    TextFrameCache frames;
     std::vector<Sheet> sheets;
     std::size_t items = 0;
     std::size_t page_tests = 0;
@@ -336,7 +337,7 @@ struct Capture {
         {
             auto &report = capture.result;
             ++report.text_objects;
-            auto const layout = inspect_text(item, matrix, report.policy.output_scale);
+            auto const layout = inspect_text(item, matrix, report.policy.output_scale, &capture.frames);
             check_text_margin = report.policy.text_margin_mm > 0 && !where.effects;
             for (auto issue : layout.issues) text_issue(issue);
             for (auto const &run : layout.runs) {

@@ -322,6 +322,29 @@ def text_margin(run):
     assert sorted(f['object'] for f in findings(largest, 'text-near-trim')) == ['across', 'near', 'opposite', 'safe']
 
 
+def overset(run):
+    # A retained story can have hidden text when SVG laid out all visible lines.
+    hidden = document('''
+      <text id="whole" proof:text-frame="M5 5H185V28H5Z" proof:text-overflow="unprinted story&#10;"/>
+      <text id="part" proof:text-frame="M5 35H185V65H5Z" proof:text-overflow="unprinted tail&#10;">
+        <tspan x="10" y="55">Heading</tspan></text>
+      <text id="empty" proof:text-frame="M5 70H185V96H5Z" proof:text-overflow="&#10;&#10;">
+        <tspan x="10" y="88">End</tspan></text>''')
+    orphan = document('<text id="orphan" x="10" y="40" proof:text-overflow="unprinted tail">Caption</text>')
+    ordinary, = run('overset', [hidden])
+    strict, after = run('overset-strict', [hidden, orphan], '--preflight-strict', fails=True)
+    for report in (ordinary, strict):
+        rows = findings(report, 'overset')
+        assert sorted((f['object'], f['page']) for f in rows) == [('part', 1), ('whole', 0)], rows
+        assert all(f['object'] == f['source'] and f['severity'] == 'problem' for f in rows), rows
+        assert 'unprinted' not in json.dumps(report)
+    unchecked, = run('overset-unchecked', [orphan], '--preflight-strict')
+    for report in (after, unchecked):
+        assert not findings(report, 'overset')
+        rows = findings(report, 'text-layout')
+        assert [(f['object'], f['severity']) for f in rows] == [('orphan', 'not-checked')], rows
+
+
 def limits(run):
     src = document('''<path id="line" fill="none" stroke="#bc2" stroke-width="1" d="M10 10H60"/>
         <text id="word" x="10" y="60" font-family="sans-serif" font-size="12">Print</text>''')
@@ -334,7 +357,8 @@ def limits(run):
 
 
 GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'edge-bleed': edge_bleed, 'links': links,
-          'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted, 'text-margin': text_margin}
+          'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted, 'text-margin': text_margin,
+          'overset': overset}
 
 
 def main():

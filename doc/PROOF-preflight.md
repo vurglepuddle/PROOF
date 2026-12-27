@@ -79,6 +79,12 @@ receive ink. Inspect a finished PDF before approving its separations.
 - **Problems** include missing pictures, stale or unreadable retained
   samples, broken clones, confirmed missing fonts, missing glyphs,
   overset text and invalid page sizes.
+  An imported text frame can have hidden text after its visible lines.
+  The check looks for that text even in a completely empty frame.
+  A frame with no visible bounds can still be found by object.
+  A suffix containing only paragraph returns is ignored. If PROOF
+  cannot check the stored frame, it flags the layout as unchecked.
+  The report does not include the hidden text.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

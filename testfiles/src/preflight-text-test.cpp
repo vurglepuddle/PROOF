@@ -128,6 +128,76 @@ TEST_F(PreflightTextTest, IgnoresWhitespaceAndAReplacedStandIn)
     EXPECT_NEAR(result.runs.front().em->min_pt, 12., 1e-5);
 }
 
+TEST_F(PreflightTextTest, RetainedOversetIsFindableEvenWithoutAVisibleLine)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<text id='text' proof:text-frame='M0 0 H190 V22 H0 Z' proof:text-overflow='whole story&#10;'/>"
+        "<text id='tail' proof:text-frame='M0 25 H190 V47 H0 Z' proof:text-overflow='one&#10;two&#10;'>"
+        "<tspan x='8' y='43' proof:line-end='break'>A</tspan></text>"
+        "<text id='space' proof:text-frame='M0 50 H190 V72 H0 Z' proof:text-overflow=' &#10;'>"
+        "<tspan x='8' y='68' proof:line-end='wrap'>B</tspan></text>"
+        "<text id='returns' proof:text-frame='M0 75 H190 V97 H0 Z' proof:text-overflow='&#10;&#10;'>"
+        "<tspan x='8' y='93' proof:line-end='break'>C</tspan></text>"
+        "<text id='hidden' display='none' proof:text-frame='M0 0 H190 V22 H0 Z' proof:text-overflow='hidden'/>"));
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const report = inspect(*doc);
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_EQ(report.count(Severity::Problem), 3u);
+    for (auto const *id : {"text", "tail", "space"}) {
+        SCOPED_TRACE(id);
+        EXPECT_EQ(std::ranges::count_if(report.findings, [&](Finding const &f) {
+            return f.rule == Rule::Overset && f.severity == Severity::Problem && f.object == id &&
+                   f.source == id && f.page == (f.object == "text" ? 0u : 1u);
+        }), 1);
+    }
+}
+
+TEST_F(PreflightTextTest, OversetNamesEachCloneAndRechecksItsSource)
+{
+    ASSERT_NO_FATAL_FAILURE(open(R"svg(
+      <defs><text id="text" proof:text-frame="M0 0 H155 V58 H0 Z" proof:text-overflow="tail">
+        <tspan x="8" y="25">First</tspan></text></defs>
+      <g xmlns:xlink="http://www.w3.org/1999/xlink">
+        <use id="left" xlink:href="#text" x="15"/>
+        <use id="right" xlink:href="#text" x="200"/>
+      </g>)svg"));
+    auto const report = inspect(*doc);
+    for (auto const *id : {"left", "right"}) {
+        SCOPED_TRACE(id);
+        EXPECT_EQ(std::ranges::count_if(report.findings, [&](Finding const &f) {
+            return f.rule == Rule::Overset && f.object == id && f.source == "text" && f.page == 1u;
+        }), 1);
+    }
+    item->getRepr()->setAttribute("proof:text-overflow", nullptr);
+    doc->ensureUpToDate();
+    EXPECT_EQ(std::ranges::count(inspect(*doc).findings, Rule::Overset, &Finding::rule), 0);
+}
+
+TEST_F(PreflightTextTest, UnusableFrameMetadataIsUnchecked)
+{
+    for (auto const *attrs : {"proof:text-overflow='orphan'", "proof:text-frame='M0 0 V20 Z'",
+                              "proof:text-frame='M0 0 H40 V20 H0 Z bad' proof:text-overflow='tail'"}) {
+        SCOPED_TRACE(attrs);
+        ASSERT_NO_FATAL_FAILURE(open(std::string("<text id='text' x='8' y='30' ") + attrs + ">A</text>"));
+        auto const report = inspect(*doc);
+        EXPECT_EQ(report.count(Severity::Problem), 0u);
+        EXPECT_EQ(std::ranges::count_if(report.findings, [](Finding const &f) {
+            return f.rule == Rule::TextLayout && f.severity == Severity::NotChecked && f.object == "text";
+        }), 1);
+    }
+}
+
+TEST_F(PreflightTextTest, LiveTruncationAndRetainedOversetCountOnce)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<defs><rect id='small' x='5' y='5' width='12' height='15'/></defs>"
+        "<text id='text' style='shape-inside:url(#small)' proof:text-frame='M5 5 H17 V20 H5 Z' "
+        "proof:text-overflow='tail'>Some words that cannot fit</text>"));
+    ASSERT_TRUE(item->layout.inputTruncated());
+    auto const report = inspect(*doc);
+    EXPECT_EQ(std::ranges::count(report.findings, Rule::Overset, &Finding::rule), 1);
+}
+
 std::vector<Finding> trim_findings(Report const &report)
 {
     std::vector<Finding> rows;

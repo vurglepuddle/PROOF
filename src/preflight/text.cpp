@@ -6,9 +6,11 @@
 #include <cmath>
 #include <string_view>
 #include <2geom/affine.h>
+#include <2geom/svg-path-parser.h>
 #include <glibmm/ustring.h>
 
 #include "extension/internal/ai/ai-native-fonts.h"
+#include "extension/internal/ai/ai-native-import.h"
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/font-factory.h"
 #include "libnrtype/font-instance.h"
@@ -27,6 +29,23 @@ namespace AI = Extension::Internal::AiNative;
 void add(std::vector<TextIssue> &issues, TextIssue issue)
 {
     if (std::ranges::find(issues, issue) == issues.end()) issues.push_back(issue);
+}
+
+// A retained frame is path data, separate from the positioned SVG lines.
+// Bound the extra parsing per source and reject partial parses quietly.
+bool usable_frame(char const *path)
+{
+    if (std::string_view(path).size() > 1024 * 1024) return false;
+    try {
+        auto const outline = Geom::parse_svg_path(path);
+        auto const box = outline.boundsFast();
+        return box && std::isfinite(box->width()) && std::isfinite(box->height()) &&
+               box->width() > 0 && box->height() > 0;
+    } catch (Geom::SVGPathParseError const &) {
+        return false;
+    } catch (Geom::Exception const &) {
+        return false;
+    }
 }
 
 // The native importer records the original PostScript name on the text
@@ -106,9 +125,28 @@ std::optional<EmRange> extent(Geom::Affine const &m, double scale)
 
 } // namespace
 
-TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_document_px, double output_scale)
+TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_document_px, double output_scale,
+                            TextFrameCache *frames)
 {
     TextInspection result;
+    // The live layout never sees an imported frame's hidden suffix. As in
+    // the native reader, paragraph returns alone don't count as overset.
+    auto const *frame = text.getAttribute(AI::TEXT_FRAME_ATTRIBUTE);
+    auto const *suffix = text.getAttribute(AI::TEXT_OVERFLOW_ATTRIBUTE);
+    if (frame || suffix) {
+        auto const issue = [&]() -> std::optional<TextIssue> {
+            if (frames) {
+                if (auto const found = frames->find(&text); found != frames->end()) return found->second;
+            }
+            bool const hidden = suffix && std::string_view(suffix).find_first_not_of('\n') != std::string_view::npos;
+            std::optional<TextIssue> value;
+            if (frame ? !usable_frame(frame) : hidden) value = TextIssue::LayoutUnavailable;
+            else if (hidden) value = TextIssue::Overset;
+            if (frames) frames->emplace(&text, value);
+            return value;
+        }();
+        if (issue) add(result.issues, *issue);
+    }
     auto const layout = te_get_layout(&text);
     if (!layout) {
         add(result.issues, TextIssue::LayoutUnavailable);
