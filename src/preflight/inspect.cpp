@@ -543,9 +543,16 @@ struct Capture {
         if (item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return;
         auto bounds = item.visualBounds(matrix);
         if (bounds && !finite(*bounds)) bounds = {};
+        bool clip_excludes_fill = false;
         if (bounds && where.clip) {
+            bool const had_area = bounds->width() > 0 && bounds->height() > 0;
             bounds.intersectWith(where.clip);
             if (!bounds) return;
+            // Closed bounds can touch along an edge or at a point. This
+            // rules out an ordinary shape fill, but keep checking strokes
+            // (including hairlines), effects and unresolved placements.
+            clip_excludes_fill = had_area && !where.effects && finite(*where.clip) &&
+                                 (bounds->width() == 0 || bounds->height() == 0);
         }
         std::vector<unsigned> pages;
         if (bounds) {
@@ -595,7 +602,7 @@ struct Capture {
             bool const can_fill = std::any_of(paths.begin(), paths.end(), [](auto const &p) {
                 return p.size_open() > 1 || (p.size_open() && !p.front().isLineSegment());
             });
-            target.paint(item, *item.style, matrix, nullptr, can_fill);
+            target.paint(item, *item.style, matrix, nullptr, can_fill && !clip_excludes_fill);
             if (shape->hasMarkers()) target.add(Rule::Marker);
         } else if (is<SPUse>(&item)) {
             target.add(Rule::MissingSource, Severity::Problem);

@@ -169,6 +169,54 @@ TEST_F(PreflightReportTest, SpotInventoryFollowsPlacedPaintAndPageBleed)
     EXPECT_EQ(second.spot_inks.front().name, "Foil");
 }
 
+TEST_F(PreflightReportTest, SpotGradientCopyNeedsAreaInsideItsClip)
+{
+    load(R"svg(<defs>
+        <view id="front" viewBox="0 0 192 96"/>
+        <view id="back" viewBox="224 0 100 96"/>
+        <linearGradient id="ramp">
+            <stop proof:ink="Foil" proof:ink-alternate="#ff0000" stop-color="red"/>
+            <stop offset="1" stop-color="blue"/>
+        </linearGradient>
+        <rect id="original" width="40" height="20" fill="url(#ramp)"/>
+        <clipPath id="clip"><rect x="20" width="40" height="60"/></clipPath>
+      </defs>
+      <use id="right" xlink:href="#original" x="60" y="8" clip-path="url(#clip)"/>
+      <use id="bottom" xlink:href="#original" x="24" y="60" clip-path="url(#clip)"/>
+      <use id="hidden" xlink:href="#original" x="24" y="8" visibility="hidden"/>
+      <use id="clear" xlink:href="#original" x="24" y="8" opacity="0"/>
+      <use id="sliver" xlink:href="#original" transform="translate(224 0)"
+           x="59.99" y="8" clip-path="url(#clip)"/>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_EQ(report.placements, 1u);
+    EXPECT_EQ(report.spot_paints, 1u);
+    ASSERT_EQ(report.spot_inks.size(), 1u);
+    EXPECT_EQ(report.spot_inks.front().name, "Foil");
+    EXPECT_EQ(report.spot_inks.front().pages, std::vector<unsigned>{2});
+    EXPECT_EQ(count(report, Rule::RgbFill, "sliver"), 1u);
+    EXPECT_EQ(count(report, Rule::RgbFill), 1u);
+}
+
+TEST_F(PreflightReportTest, ClipEdgeKeepsEffectsAndUnresolvedCopies)
+{
+    load(R"svg(<defs>
+        <clipPath id="clip"><rect width="60" height="90"/></clipPath>
+        <mask id="mask"><rect width="140" height="90" fill="white"/></mask>
+        <rect id="source" width="40" height="20" fill="red"/>
+        <rect id="broken" width="40" height="20" fill="red" stroke="url(#absent)"/>
+      </defs>
+      <g clip-path="url(#clip)">
+        <use id="masked" xlink:href="#source" x="60" y="8" mask="url(#mask)"/>
+        <use id="line" xlink:href="#broken" x="60" y="40"/>
+        <use id="missing" xlink:href="#absent"/>
+      </g>)svg");
+    auto const report = inspect(*doc);
+    EXPECT_EQ(count(report, Rule::Effects, "masked"), 1u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "masked"), 1u);
+    EXPECT_EQ(count(report, Rule::PaintUnknown, "line"), 1u);
+    EXPECT_EQ(count(report, Rule::MissingSource, "missing"), 1u);
+}
+
 TEST_F(PreflightReportTest, SpotInventoryKeepsUnplacedSourcesSeparateFromPages)
 {
     // A disjoint mask gives the placement no usable bounds. Its source
