@@ -158,7 +158,7 @@ if [[ $scope == plates ]]; then
     done
     for name in placements shaded form-blend; do
         expected_checks=6
-        if [[ $name == form-blend ]]; then expected_checks=4; fi
+        if [[ $name == form-blend ]]; then expected_checks=8; fi
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-overprint-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --gs "$prefix/bin/gswin64c.exe" --only "$name" --output "$(cygpath -am "$run/$name")" \

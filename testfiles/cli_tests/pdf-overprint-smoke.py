@@ -109,12 +109,24 @@ def nested(reverse):
 
 
 def form_blend_control(out, inkscape, run, check):
+    from base64 import b64encode
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, NameObject,
+                               NumberObject)
+
+    pixels = Image.new('RGB', (32, 16), 'red')
+    pixels.paste('blue', (16, 0, 32, 16))
+    png = BytesIO()
+    pixels.save(png, 'PNG')
     # The exporter puts the blend on the call to an isolated Form. In the
     # middle panel two overlapping paints and a letter must composite once.
     source, pdf = out / 'forms.svg', out / 'forms.pdf'
     source.write_text(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="252" height="40">'
-        '<rect width="252" height="40" fill="#fc0"/>'
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK" width="436" height="40">'
+        '<defs><clipPath id="half"><rect x="280" width="12" height="40"/></clipPath></defs>'
+        '<rect width="436" height="40" fill="#fc0"/>'
         '<rect x="4" width="24" height="32" fill="#06c" style="mix-blend-mode:screen"/>'
         '<g opacity=".5" style="mix-blend-mode:multiply">'
         '<rect x="32" width="28" height="32" fill="#0ff"/>'
@@ -124,18 +136,62 @@ def form_blend_control(out, inkscape, run, check):
         '<rect x="104" width="24" height="32" fill="#06c" style="mix-blend-mode:darken"/></g>'
         '<rect x="136" width="24" height="32" fill="#06c" opacity=".25" style="mix-blend-mode:lighten"/>'
         '<rect x="168" width="32" height="32" fill="#06c" opacity=".5"/>'
-        '<rect x="210" width="32" height="32" fill="#06c"/></svg>', encoding='utf-8')
+        # Only this flat process fill overprints. It must remain outside
+        # the isolated and blended groups when the page is reopened.
+        '<rect x="210" width="32" height="32" fill="device-cmyk(0 0 1 0)" proof:overprint="fill"/>'
+        # A single Multiply must see transparency in the first group, orange
+        # through the ordinary clip, and only its sibling in the third group.
+        '<g style="isolation:isolate">'
+        '<rect x="248" width="24" height="32" fill="#0ff" style="mix-blend-mode:multiply"/></g>'
+        '<g clip-path="url(#half)">'
+        '<rect x="280" width="24" height="32" fill="#0ff" style="mix-blend-mode:multiply"/></g>'
+        '<g style="isolation:isolate"><rect x="314" width="24" height="32" fill="#f0f"/>'
+        '<rect x="326" width="24" height="32" fill="#0ff" style="mix-blend-mode:multiply"/></g>'
+        '<g style="isolation:isolate"><image x="364" y="8" width="32" height="16" '
+        f'xlink:href="data:image/png;base64,{b64encode(png.getvalue()).decode()}"/></g>'
+        '<rect x="408" width="24" height="32" fill="#0ff"/></svg>', encoding='utf-8')
     run('forms', inkscape, source, f'--export-filename={pdf}')
+    original = states(pdf)
+    off = (False, 1)
+    # states() visits path paints only. The second Form adds one ordinary fill.
+    first_form = [off] * 7 + [(True, 1)] + [off] * 5
+
+    # The first isolated Form wraps the whole page. The next one has a
+    # cyan backdrop, so its magenta Multiply would turn blue without isolation.
+    def obj(**pairs):
+        return DictionaryObject({NameObject('/' + k): v for k, v in pairs.items()})
+
+    writer = PdfWriter()
+    page = writer.add_page(PdfReader(pdf, strict=True).pages[0])
+    overlay = DecodedStreamObject()
+    overlay.update(obj(Type=NameObject('/XObject'), Subtype=NameObject('/Form'),
+                       BBox=ArrayObject(NumberObject(x) for x in (312, 12, 321, 24)),
+                       Group=obj(S=NameObject('/Transparency'), I=BooleanObject(True)),
+                       Resources=obj(ExtGState=obj(M=obj(BM=NameObject('/Multiply'))))))
+    overlay.set_data(b'/M gs 1 0 1 rg 312 12 9 12 re f')
+    page['/Resources']['/XObject'][NameObject('/Overlay')] = writer._add_object(overlay)
+    content = DecodedStreamObject()
+    content.set_data(page.get_contents().get_data() + b'\nq /Overlay Do Q\n')
+    page[NameObject('/Contents')] = writer._add_object(content)
+    pdf = out / 'sequential.pdf'
+    writer.write(pdf)
+
     svg = '{http://www.w3.org/2000/svg}'
+    proof = '{urn:x-proof:document:1}'
     multiply = (('multiply', .5),)
+    isolated = (('isolate', 1),)
+    child = (('multiply', 1),)
     expected = [('path', (), 1), ('path', (('screen', 1),), 1),
                 ('path', multiply, 1), ('path', multiply, 1), ('A', multiply, .5),
                 ('path', (('overlay', 1), ('darken', 1)), 1),
-                ('path', (('lighten', .25),), 1), ('path', (('normal', .5),), 1), ('path', (), 1)]
+                ('path', (('lighten', .25),), 1), ('path', (('normal', .5),), 1), ('path', (), 1),
+                ('path', isolated + child, 1), ('path', child, 1), ('path', isolated, 1),
+                ('path', isolated + child, 1), ('image', isolated, 1), ('path', (), 1),
+                ('path', isolated + child, 1)]
     for mode in ('xobject', 'layer'):
         saved = out / f'{mode}.svg'
         run(mode, inkscape, pdf, '--pdf-font-strategy=keep', f'--pdf-group-by={mode}', f'--export-filename={saved}')
-        paints, panels = [], []
+        paints, panels, flags = [], [], []
 
         def visit(node, groups=()):
             if node.tag == svg + 'defs':
@@ -143,10 +199,17 @@ def form_blend_control(out, inkscape, run, check):
             css = dict(part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
             blend = css.get('mix-blend-mode', 'normal')
             alpha = round(float(css.get('opacity', node.get('opacity', 1))), 4)
+            if css.get('isolation', node.get('isolation')) == 'isolate':
+                assert node.tag == svg + 'g', (mode, node.attrib)
+                groups += isolated
             if blend != 'normal' or alpha != 1:
                 groups += ((blend, alpha),)
-            if blend == 'multiply':
+            if blend == 'multiply' and alpha == .5:
                 panels.append(node.tag)
+            if proof + 'overprint' in node.attrib:
+                flags.append((len(paints), node.get(proof + 'overprint'), node.get(proof + 'overprint-mode')))
+            if node.tag == svg + 'image':
+                paints.append(('image', groups, 1))
             if node.tag in (svg + 'path', svg + 'tspan'):
                 fill = float(css.get('fill-opacity', node.get('fill-opacity', 1)))
                 paints.append(('path' if node.tag == svg + 'path' else node.text, groups, round(fill, 4)))
@@ -156,6 +219,30 @@ def form_blend_control(out, inkscape, run, check):
         visit(ET.parse(saved).getroot())
         check(mode + ' blend, opacity, nested Form and plain siblings', paints == expected, paints)
         check(mode + ' one shared compositing group for paths and type', panels == [svg + 'g'], panels)
+        preview = out / f'{mode}.png'
+        log = run(mode + '-preview', inkscape, saved, '--export-dpi=96', '--export-type=png,pdf')
+        reprinted = states(saved.with_suffix('.pdf'))
+        # The SVG list also includes the letter before the overprinting path.
+        check(mode + ' flat CMYK fill still overprints after reopening and reprinting',
+              original == first_form and flags == [(8, 'fill', '1')] and reprinted == first_form + [off]
+              and b'left off' not in log, (original, flags, reprinted))
+        with Image.open(preview) as image:
+            rgb = image.convert('RGB')
+        # A CMYK document previews these RGB paints through its press profile.
+        # The unblended patches define the expected colours in that preview.
+        assert rgb.size == (436, 40)
+        orange, cyan, magenta = (rgb.getpixel((x, 16)) for x in (361, 410, 320))
+        assert orange[0] > orange[2] + 100 and cyan[2] > cyan[0] + 60 and magenta[0] > magenta[1] + 50
+
+        def multiply(a, b):
+            return tuple(round(x * y / 255) for x, y in zip(a, b))
+
+        samples = {260: cyan, 286: multiply(orange, cyan), 298: orange, 332: multiply(magenta, cyan),
+                   344: cyan, 372: (255, 0, 0), 388: (0, 0, 255), 399: orange, 420: magenta}
+        observed = {x: rgb.getpixel((x, 16)) for x in samples}
+        check(mode + ' isolated and clipped backdrops and picture placement',
+              all(abs(a - b) <= 1 for x, target in samples.items()
+                  for a, b in zip(observed[x], target)), observed)
 
 
 def placement_control(filename):

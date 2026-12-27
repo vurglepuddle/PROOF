@@ -164,6 +164,7 @@ void SvgBuilder::_init() {
 void SvgBuilder::pushPage(const std::string &label)
 {
     _graphics = {};
+    _page_has_paint = false;
     _clip_history->clear(); // A user-selected box clips only its own page.
     _last_path.reset();
     // Move page over by the last page width
@@ -295,12 +296,16 @@ void SvgBuilder::setAsLayer(const char *layer_name, bool visible)
 /**
  * \brief Apply the caller's group state and report whether layer import pushed a wrapper.
  */
-bool SvgBuilder::setGroupCompositing(GfxState *state, bool simple_group)
+bool SvgBuilder::setGroupCompositing(GfxState *state, bool simple_group, bool page_form)
 {
     auto const opacity = state->getFillOpacity();
     bool const isolated = simple_group && _mask_groups.empty() && _group_alpha == 1;
     bool const blend = isolated && state->getBlendMode() != gfxBlendNormal;
-    if (opacity == 1 && !blend) return false;
+    // The first page Form can wrap the entire drawing. With no prior
+    // paint to blend with, isolating it again would block overprint on
+    // re-export and prevent reuse of the page's optional content groups.
+    bool const first_page_paint = page_form && !_page_has_paint;
+    if (opacity == 1 && !blend && (!isolated || first_page_paint)) return false;
 
     bool const layer_group = _group_by == GroupBy::BY_OCGS;
     if (layer_group) {
@@ -314,6 +319,9 @@ bool SvgBuilder::setGroupCompositing(GfxState *state, bool simple_group)
     }
     if (opacity != 1) _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
     if (blend) _setBlendMode(_container, state);
+    // Opacity and a non-Normal blend already isolate the SVG group. With
+    // neither, /I still keeps a child's blend away from the page backdrop.
+    else if (isolated && opacity == 1) _container->setAttribute("style", "isolation:isolate");
     return layer_group;
 }
 
@@ -398,6 +406,11 @@ Inkscape::XML::Node *SvgBuilder::_addToContainer(const char *name)
 void SvgBuilder::_addToContainer(Inkscape::XML::Node *node, bool release)
 {
     _last_path.reset();
+    // Paths, pictures and text (including outlines) attach here, also in
+    // layers. Empty groups and clip or mask definitions do not paint.
+    if (!_page_has_paint && !_clip_text_group && !_insideSoftMask() && g_strcmp0(node->name(), "svg:g") != 0) {
+        _page_has_paint = true;
+    }
     if (!node->parent()) {
         _container->appendChild(node);
     }
@@ -4107,8 +4120,8 @@ void SvgBuilder::popGroup(GfxState *state)
     // Restore node stack
     auto parent = _popContainer();
 
-    // A Form's blend belongs to the wrapper even if its only child
-    // has another blend mode of its own. The merge below drops styles.
+    // Keep a Form's blend or isolation even for just one blending child.
+    // The merge below drops styles.
     if (parent->childCount() == 1 && !parent->attribute("style")) {
         // Merge this opacity and remove unnecessary group
         auto child = parent->firstChild();

@@ -125,7 +125,7 @@ public:
     void cropPage(const Geom::Rect &bbox);
     void setMetadata(char const * name, const std::string &content);
     void setAsLayer(const char *layer_name = nullptr, bool visible = true);
-    bool setGroupCompositing(GfxState *state, bool simple_group);
+    bool setGroupCompositing(GfxState *state, bool simple_group, bool page_form);
     void pushPage(const std::string &label);
     void setPageMode(bool as_pages) { _as_pages = as_pages; }
 
@@ -345,6 +345,7 @@ private:
     std::vector<Inkscape::XML::Node *> _alpha_objs;
 
     Inkscape::XML::Node *_page = nullptr; // XML Page definition
+    bool _page_has_paint = false;
     int _page_num = 0; // Are we on a page
     double _page_left = 0 ; // Move to the left for more pages
     double _page_top = 0 ; // Move to the top (maybe)

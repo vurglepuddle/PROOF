@@ -2487,6 +2487,10 @@ void PdfParser::opXObject(Object args[], int /*numArgs*/)
         return;
     }
 
+    // Flush pending glyphs in the caller's layer. They may form the
+    // backdrop for a blend inside this XObject.
+    builder->beforeStateChange(state);
+
     // The XObject's own OCG is scoped to this invocation.
     _POPPLER_CALL_ARGS(obj2, obj1.getStream()->getDict()->lookup, "OC");
     if(obj2.isDict()){
@@ -3031,7 +3035,8 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     if (softMask || transpGroup) {
         // Composite the result of a transparency Form with its backdrop.
         // Its children begin with Normal blend and both alphas reset.
-        layer_group = builder->setGroupCompositing(state, !softMask && isolated && !knockout);
+        bool const page_form = !subPage && formDepth == 1;
+        layer_group = builder->setGroupCompositing(state, !softMask && isolated && !knockout, page_form);
         if (state->getBlendMode() != gfxBlendNormal) {
             state->setBlendMode(gfxBlendNormal);
         }
