@@ -370,9 +370,20 @@ object_mask_release(InkscapeApplication *app)
         return;
     }
 
-    // Object Mask Release
-    Inkscape::LivePathEffect::sp_remove_powermask(app->get_active_selection());
-    selection->unsetMask(false, true, should_remove_original());
+    // Preserve the effect's original release behaviour for inverse masks.
+    bool inverse = false;
+    for (auto item : selection->objects_of_type<SPLPEItem>()) {
+        if (item->hasPathEffectOfType(Inkscape::LivePathEffect::POWERMASK)) {
+            inverse = true;
+            break;
+        }
+    }
+    Inkscape::LivePathEffect::sp_remove_powermask(selection);
+    if (inverse) {
+        selection->unsetMask(false, true, should_remove_original());
+    } else {
+        Inkscape::ClipActions::release_mask(*selection, should_remove_original());
+    }
     Inkscape::DocumentUndo::done(app->get_active_document(), RC_("Undo", "Release mask"), "");
 }
 

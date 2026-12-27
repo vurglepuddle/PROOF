@@ -10,6 +10,7 @@ class ObjectSet;
 namespace ClipActions {
 void set(ObjectSet &selection, bool remove_original);
 void release(ObjectSet &selection, bool remove_original);
+void release_mask(ObjectSet &selection, bool remove_original);
 } // namespace ClipActions
 } // namespace Inkscape
 

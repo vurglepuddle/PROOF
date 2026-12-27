@@ -19,6 +19,7 @@
 #include <src/object/clip-actions.h>
 #include <src/object/sp-factory.h>
 #include <src/object/sp-marker.h>
+#include <src/object/sp-mask.h>
 #include <src/object/sp-rect.h>
 #include <src/object/sp-path.h>
 #include <src/object/sp-use.h>
@@ -968,7 +969,7 @@ TEST_F(ObjectSetTest, ReleasedClipOfAnItemWithoutAnAreaKeepsItsShape)
     }
 }
 
-// Releasing an opacity mask places its shapes by the item's transform only, and leaves the clip.
+// Releasing a user-space opacity mask leaves the clip alone.
 TEST_F(ObjectSetTest, ReleasedMaskIgnoresTheClip)
 {
     auto doc = SPDocument::createNewDocFromMem(
@@ -994,6 +995,96 @@ TEST_F(ObjectSetTest, ReleasedMaskIgnoresTheClip)
     ASSERT_FALSE(now.empty());
     EXPECT_NEAR(now[0].x(), 78, 1e-3);
     EXPECT_NEAR(now[0].y(), 33, 1e-3);
+}
+
+TEST_F(ObjectSetTest, ReleasedMaskUsesEachOwnersContentUnits)
+{
+    for (bool relative : {true, false}) {
+        SCOPED_TRACE(relative);
+        // The default region is box-relative but the default content isn't.
+        auto doc = SPDocument::createNewDocFromMem(
+            svg_start + "<defs><mask id='shade' " +
+            (relative ? "maskUnits='userSpaceOnUse' maskContentUnits='objectBoundingBox' " : "") +
+            "><path fill='#abc' stroke='none' transform='translate(.125 .25)' d='M0 0H.5V.5H0Z'/></mask></defs>" +
+            in_group + "<rect id='a' transform='translate(20 10)' x='4' y='6' width='80' height='40' mask='url(#shade)'/></g>"
+            "<rect id='b' transform='translate(180 100) rotate(90)' x='6' y='8' width='32' height='60' mask='url(#shade)'/>"
+            "<rect id='other' width='24' height='24' mask='url(#shade)'/></svg>");
+        ASSERT_TRUE(doc);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Prepare mask"), "");
+        doc->ensureUpToDate();
+        auto a = cast<SPItem>(doc->getObjectById("a"));
+        auto b = cast<SPItem>(doc->getObjectById("b"));
+        auto other = cast<SPItem>(doc->getObjectById("other"));
+        ASSERT_TRUE(a && b && other);
+        auto mask = other->getMaskObject();
+        ASSERT_TRUE(mask && mask->firstChild() && mask->firstChild()->style->fill.isColor());
+        auto const paint = mask->firstChild()->style->fill.getColor().toString();
+        ObjectSet chosen(doc.get());
+        chosen.add(a);
+        chosen.add(b);
+        ClipActions::release_mask(chosen, true);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Release mask"), "");
+        doc->ensureUpToDate();
+        EXPECT_EQ(chosen.size(), 4u);
+        auto const check = [&](SPItem *owner, double x, double y, double width, double height) {
+            EXPECT_FALSE(owner->getMaskObject());
+            auto copy = cast<SPPath>(owner->getNext());
+            ASSERT_TRUE(copy && chosen.includes(copy));
+            ASSERT_TRUE(copy->style->fill.isColor());
+            EXPECT_EQ(copy->style->fill.getColor().toString(), paint);
+            auto const bounds = copy->documentGeometricBounds();
+            ASSERT_TRUE(bounds);
+            EXPECT_NEAR(bounds->min().x(), x, 1e-3);
+            EXPECT_NEAR(bounds->min().y(), y, 1e-3);
+            EXPECT_NEAR(bounds->width(), width, 1e-3);
+            EXPECT_NEAR(bounds->height(), height, 1e-3);
+        };
+        if (relative) {
+            check(a, 98, 46, 80, 20);
+            check(b, 127, 110, 30, 16);
+        } else {
+            check(a, 70.25, 30.25, 1, .5);
+            check(b, 179.25, 100.125, .5, .5);
+        }
+        EXPECT_EQ(other->getMaskObject(), mask);
+        EXPECT_EQ(mask->firstChild()->style->fill.getColor().toString(), paint);
+        chosen.clear();
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(a->getMaskObject(), mask);
+        EXPECT_EQ(b->getMaskObject(), mask);
+        EXPECT_EQ(b->getNext(), other);
+    }
+}
+
+TEST_F(ObjectSetTest, ReleasedMaskLeavesInternalOrStrokedTemplatesAlone)
+{
+    for (bool internal : {true, false}) {
+        SCOPED_TRACE(internal);
+        auto doc = SPDocument::createNewDocFromMem(
+            svg_start + "<defs><mask id='shade' maskContentUnits='objectBoundingBox'>"
+            "<path fill='white' stroke='" + (internal ? "none" : "black") + "' d='M0 0H1V1Z'/></mask></defs>"
+            "<rect id='a' width='25' height='30' mask='url(#shade)'/>"
+            "<rect id='b' width='35' height='45' mask='url(#shade)'/></svg>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        ObjectSet chosen(doc.get());
+        chosen.add(doc->getObjectById("a"));
+        chosen.add(doc->getObjectById("b"));
+        if (internal) {
+            chosen.unsetMask(false, true, true);
+        } else {
+            ClipActions::release_mask(chosen, true);
+        }
+        doc->ensureUpToDate();
+        ASSERT_EQ(chosen.size(), 3u);
+        auto paths = chosen.objects_of_type<SPPath>();
+        ASSERT_EQ(std::ranges::distance(paths), 1);
+        auto const box = (*paths.begin())->documentGeometricBounds();
+        ASSERT_TRUE(box);
+        EXPECT_NEAR(box->width(), 1, 1e-3);
+    }
 }
 
 TEST_F(ObjectSetTest, ClipCommandsClearOnlyTheGeometricCopy)

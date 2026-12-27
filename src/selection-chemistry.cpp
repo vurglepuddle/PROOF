@@ -3966,25 +3966,19 @@ void set_mask(ObjectSet &selection, bool apply_clip_path, bool apply_to_layer, b
     selection.addList(items_to_select);
 }
 
-/**
- * From the coordinates a clip's shapes are placed in to those of the item it clips, as
- * SPClipPath::update_view draws them: the clip's own transform, then the item's box if the clip
- * is measured in it.
- */
-static Geom::Affine clip_to_item(SPClipPath const &clip, SPItem const &item)
+// Use the owner's geometric box. An absent or zero-area box must not
+// flatten the released shapes for good, so keep their own coordinates.
+Geom::Affine box_to_item(SPItem const &item)
 {
-    auto tr = Inkscape::clip_transform(clip);
-    if (clip.clippath_units()) {
-        // As drawn, an item without a box leaves the clip in its own units. A box without an area
-        // lets nothing show, and would flatten the released shapes for good: they keep theirs too.
-        if (auto const box = item.geometricBounds(); box && !box->hasZeroArea()) {
-            tr *= Geom::Scale(box->dimensions()) * Geom::Translate(box->min());
-        }
+    if (auto const box = item.geometricBounds(); box && !box->hasZeroArea()) {
+        return Geom::Scale(box->dimensions()) * Geom::Translate(box->min());
     }
-    return tr;
+    return Geom::identity();
 }
 
-void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_group, bool remove_original, ClipPaint paint)
+enum class ReleaseMode { Internal, Command };
+
+void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_group, bool remove_original, ReleaseMode mode)
 {
     SPDocument *doc = selection.document();
     Inkscape::XML::Document *xml_doc = doc->getReprDoc();
@@ -4024,10 +4018,14 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
                 if (auto clip = item->getClipObject()) {
                     obj_ref = clip;
                     // Now, while the clip still exists: it is deleted below if nothing else uses it.
-                    to_item = clip_to_item(*clip, *item);
+                    to_item = Inkscape::clip_transform(*clip);
+                    if (clip->clippath_units()) to_item *= box_to_item(*item);
                 }
-            } else {
-                obj_ref = item->getMaskObject();
+            } else if (auto mask = item->getMaskObject()) {
+                obj_ref = mask;
+                // maskUnits describes the region. Only maskContentUnits
+                // changes coordinates of the artwork, as in SPMask::update_view.
+                if (mode == ReleaseMode::Command && mask->mask_content_units()) to_item = box_to_item(*item);
             }
 
             // One shared definition may be placed in several different frames.
@@ -4052,11 +4050,11 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
 
     // restore mask objects into a document
     for (auto const &[obj, placements] : referenced_objects) {
-        // Match releasing each ordinary clip separately, even when two
+        // Match releasing each ordinary definition separately, even when two
         // owners in different layers happen to coincide. Internal operations
         // and clips containing references or effects retain a single copy.
         auto const clip = cast<SPClipPath>(obj);
-        bool per_owner = clip && paint == ClipPaint::Clear && !clip->getClipObject();
+        bool per_owner = mode == ReleaseMode::Command && (!clip || !clip->getClipObject());
         std::vector<std::pair<Inkscape::XML::Node *, bool>> items_to_move;
         for (auto& child: obj->children) {
             // Collect all clipped paths and masks within a single group
@@ -4070,9 +4068,16 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
                 copy->removeAttribute("d");
                 copy->removeAttribute("inkscape:original-d");
             }
-            bool const clear_paint = paint == ClipPaint::Clear && plain_clip_shape(child);
-            if (is<SPItem>(&child) && !clear_paint) per_owner = false;
-            items_to_move.emplace_back(copy, clear_paint);
+            bool const plain = mode == ReleaseMode::Command && plain_clip_shape(child);
+            if (is<SPItem>(&child)) {
+                // Box-relative strokes and paint servers need their own
+                // compensation. Keep the old behaviour for those masks.
+                auto const style = child.style;
+                if (!plain || (!clip && (!style->fill.isColor() || style->fill.isDerived() ||
+                                        style->fill.style_src == SPStyleSrc::STYLE_SHEET ||
+                                        !style->stroke.isNone()))) per_owner = false;
+            }
+            items_to_move.emplace_back(copy, clip && plain);
         }
 
         if (!obj->isReferenced()) {
@@ -4094,7 +4099,8 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
                 if (!mask_item) continue;
                 items_to_select.push_back(mask_item);
                 if (clear_paint) clear_clip_paint(*mask_item);
-                mask_item->doWriteTransform(mask_item->transform * to_item * item->transform);
+                auto const frame = !apply_clip_path && !per_owner ? Geom::identity() : to_item;
+                mask_item->doWriteTransform(mask_item->transform * frame * item->transform);
             }
         }
     }
@@ -4124,7 +4130,7 @@ void ObjectSet::setMask(bool apply_clip_path, bool apply_to_layer, bool remove_o
 
 void ObjectSet::unsetMask(bool apply_clip_path, bool delete_helper_group, bool remove_original)
 {
-    unset_mask(*this, apply_clip_path, delete_helper_group, remove_original, ClipPaint::Preserve);
+    unset_mask(*this, apply_clip_path, delete_helper_group, remove_original, ReleaseMode::Internal);
 }
 
 void Inkscape::ClipActions::set(ObjectSet &selection, bool remove_original)
@@ -4134,7 +4140,12 @@ void Inkscape::ClipActions::set(ObjectSet &selection, bool remove_original)
 
 void Inkscape::ClipActions::release(ObjectSet &selection, bool remove_original)
 {
-    unset_mask(selection, true, true, remove_original, ClipPaint::Clear);
+    unset_mask(selection, true, true, remove_original, ReleaseMode::Command);
+}
+
+void Inkscape::ClipActions::release_mask(ObjectSet &selection, bool remove_original)
+{
+    unset_mask(selection, false, true, remove_original, ReleaseMode::Command);
 }
 
 /**

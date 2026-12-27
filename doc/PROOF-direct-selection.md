@@ -126,6 +126,13 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     objects overlap. Other objects can keep using the shared definition.
     For a group, live effect or nested clipping path, release one
     placement at a time to recover each copy.
+  - **Object > Mask > Release Mask** keeps the opacity mask's paint.
+    For a shared mask made of ordinary unstroked shapes with local
+    solid fills, each selected owner gets its own artwork. The scale
+    comes from the owner's bounds when the mask content uses relative
+    coordinates. The region setting alone does not scale the shapes.
+    Inverse masks, painted strokes, effects and paint servers keep
+    the previous handling.
 - **No box around selected anchors:** Inkscape's transformation handles for
   selected nodes (scale, then rotate and skew) are not part of Direct Selection.
   While they showed, a click on a selected anchor switched their mode where it
