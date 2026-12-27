@@ -13,6 +13,8 @@ SVG = '<svg xmlns="http://www.w3.org/2000/svg"'
 NATIVE = '--export-extension=org.inkscape.output.ai.native'
 OWNER = '<rect x="8" y="8" width="96" height="48" clip-path="url(#{})"/>'
 RECT = '<rect x="8" y="8" width="72" height="48"/>'
+NEAR = '<rect x="8" y="8" width="64" height="40"/>'
+HIDDEN = '<rect x="104" y="8" width="64" height="40" display="none"/>'
 DEFS = """
 <clipPath id="right"><rect x="40" y="16" width="48" height="24"/></clipPath>
 <clipPath id="lower" clip-path="url(#right)"><rect y="24" width="100" height="32"/></clipPath>
@@ -30,13 +32,25 @@ CASES = (
     ('lower', '', RECT, [(40, 24, 80, 40)]),
     ('right', '', '<rect x="8" y="8" width="48" height="48"/>'
                   '<rect x="64" y="8" width="40" height="48"/>', [(40, 16, 56, 40), (64, 16, 88, 40)]),
-    ('mid', 'transform="translate(4 0)"', '<rect x="8" y="8" width="64" height="40"/>', [(28, 8, 60, 48)]),
+    ('mid', 'transform="translate(4 0)"', NEAR, [(28, 8, 60, 48)]),
     ('fraction', 'clipPathUnits="objectBoundingBox"', '<rect x=".125" width=".75" height="1"/>', [(32, 20, 80, 44)]),
     ('empty', '', RECT, []),
     ('missing', '', RECT, [(8, 8, 80, 56)]),
     ('self', '', RECT, [(8, 8, 80, 56)]),
     ('css', '', RECT, [(40, 16, 80, 40)]),
     ('cycle', '', RECT, [(8, 8, 80, 56)]),
+    # The middle half of [8,72] must be independent of grouping. Including
+    # the disabled sibling at [104,168] would move the left edge from 24 to 48.
+    ('mid', '', NEAR + HIDDEN, [(24, 8, 56, 48)]),
+    ('mid', '', f'<g>{NEAR}{HIDDEN}</g>', [(24, 8, 56, 48)]),
+    ('mid', '', NEAR + '<g display="none"><rect x="104" y="8" width="64" height="40" display="inline"/></g>',
+     [(24, 8, 56, 48)]),
+    # Transparent geometry contributes to both the box and the silhouette.
+    ('mid', '', NEAR + '<rect x="76" y="8" width="28" height="40" opacity="0"/>',
+     [(32, 8, 72, 48), (76, 8, 80, 48)]),
+    # Visibility preserves the geometric box. Only the visible child reaches the artwork.
+    ('mid', '', '<g visibility="hidden"><rect x="8" y="8" width="64" height="40" visibility="visible"/></g>'
+                '<rect x="104" y="8" width="64" height="40" visibility="hidden"/>', [(48, 8, 72, 48)]),
 )
 
 

@@ -283,7 +283,9 @@ Geom::OptRect SPClipPath::content_bounds(Geom::Affine const &transform) const
 {
     Geom::OptRect bbox;
     for (auto &child : children) {
-        if (auto item = cast<SPItem>(&child)) {
+        // Match SPGroup::bbox. A display:none sibling must not move a
+        // box-relative clip. Transparent geometry still contributes.
+        if (auto item = cast<SPItem>(&child); item && !item->isHidden()) {
             bbox.unionWith(item->geometricBounds(item->transform * transform));
         }
     }
