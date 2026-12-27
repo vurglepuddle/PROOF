@@ -121,6 +121,7 @@ private:
     Gtk::Box _spot_box;
     Gtk::CheckButton _spot_toggle;
     Gtk::Label _spot_info;
+    Gtk::Label _plate_note;
     Gtk::Label _name_note;
     Gtk::Button _join;
     std::string _noted_ink; ///< The ink's name when the note was shown; empty for a swatch in no ink.

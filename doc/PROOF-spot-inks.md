@@ -100,6 +100,9 @@ colour. For example, setting a 50% tint to 50% cyan makes the full ink
 100% cyan. Its finishing role, laydown and density stay the same.
 One Undo restores both colours. Duplicate or conflicting plate records
 block the change before any swatches or linked stops are altered.
+The Swatches panel explains the conflict beside the picker. Check
+the plate settings in XML Editor and select the swatch again after
+fixing the record. Only the colour picker is locked by this warning.
 
 Only exact names count. `black`, `Black ` with a space and `BLACK` are names
 like any other. **Spot ink** checks a swatch's name in the same way before it

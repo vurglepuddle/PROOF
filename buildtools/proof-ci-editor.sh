@@ -554,6 +554,7 @@ case "$scope" in
             SpotInkTest.TypingThroughAnotherInksNameLeavesThatInkAlone \
             SpotInkTest.RenamingRefusesOnlyExactReservedAndBlankNames \
             SpotInkTest.SwatchEditorExplainsANameItRefuses \
+            SpotInkTest.SwatchEditorExplainsALockedPlateColour \
             SpotInkTest.SwitchingOnAgainTakesOnlyThisSwatchAndKeepsItsOpacity \
             SpotInkTest.TintDialogSyncsSliderAndNumber \
             SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity

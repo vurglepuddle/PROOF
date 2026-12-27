@@ -203,6 +203,14 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     _spot_info.add_css_class("dim-label");
     _spot_box.append(_spot_toggle);
     _spot_box.append(_spot_info);
+    _plate_note.set_name("SwatchPlateNote");
+    _plate_note.set_xalign(0);
+    _plate_note.set_wrap();
+    _plate_note.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    _plate_note.set_max_width_chars(32);
+    _plate_note.set_visible(false);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_spot_toggle.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   _plate_note.gobj(), nullptr, -1);
     // Tint… goes under the switch, not beside it. The switch is for the ink everywhere in the document,
     // and a narrow panel has no room for both and the description.
     _tint = make_tint_button({});
@@ -225,6 +233,7 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     rows->append(_name_note);
     rows->append(_join);
     rows->append(_spot_box);
+    rows->append(_plate_note);
     rows->append(*_tint);
     if (auto grid = dynamic_cast<Gtk::Grid *>(_label.get_parent())) {
         grid->attach(*rows, 1, 2);
@@ -235,6 +244,7 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     _separator.set_orientation(ResizingSeparator::Orientation::Vertical);
 
     _colors->signal_changed.connect([this]() {
+        if (_update.pending() || _plate_note.get_visible()) return;
         auto swatch = get_selected_vector();
         if (!swatch) return;
 
@@ -416,7 +426,10 @@ void SwatchEditor::set_desktop(SPDesktop* desktop) {
     _desktop = desktop;
     // A dialog may have supplied the selection before the desktop. The active swatch belongs to the
     // document, and changing that forgets it.
-    if (!desktop) _cur_swatch_id.clear();
+    if (!desktop) {
+        _cur_swatch_id.clear();
+        update_spot_ui(nullptr);
+    }
 }
 
 void SwatchEditor::set_document(SPDocument* document) {
@@ -426,6 +439,7 @@ void SwatchEditor::set_document(SPDocument* document) {
     _document = document;
     _cur_swatch_id.clear();
     clear_name_note();
+    update_spot_ui(nullptr);
     _rsrc_changed.disconnect();
     _defs_changed.disconnect();
     _label_undo.disconnect();
@@ -436,9 +450,12 @@ void SwatchEditor::set_document(SPDocument* document) {
         // Combining inks returns focus to the entry. Even then, undo or
         // redo of its label must be visible. Leave unrelated typing alone.
         auto swatch = get_selected_vector();
-        if (swatch && _document->isSeeking() && _model_label != swatch->defaultLabel()) {
-            clear_name_note();
-            show_label(swatch);
+        if (swatch && _document->isSeeking()) {
+            if (_model_label != swatch->defaultLabel()) {
+                clear_name_note();
+                show_label(swatch);
+            }
+            update_spot_ui(swatch);
         }
     });
 
@@ -467,7 +484,10 @@ void SwatchEditor::select_vector(SPGradient* vector) {
     if (vector && vector->hasStops()) {
         color = vector->getFirstStop()->getColor();
     }
-    _color_picker->set_color(color);
+    {
+        auto scoped(_update.block());
+        _color_picker->set_color(color);
+    }
 
     if (vector) {
         // update if we are not editing the name
@@ -500,6 +520,20 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
     // Undo can have given the ink another name than the note says it has.
     if (_name_note.get_visible() && (ink ? ink->name : std::string()) != _noted_ink) clear_name_note();
     _spot_toggle.set_active(ink.has_value());
+    // Keep the name, Spot ink and Tint controls independent of the colour picker.
+    bool const blocked = ink && _document && SpotInk::plate_blocks_recolour(_document, *ink);
+    if (blocked != _plate_note.get_visible()) {
+        _color_picker->set_sensitive(!blocked);
+        _plate_note.set_text(blocked ? _("This ink has conflicting plate settings. In XML Editor, check that it "
+                                         "has one plate record and one full-strength colour. Then reselect it.") : "");
+        _plate_note.set_visible(blocked);
+#if GTK_CHECK_VERSION(4, 14, 0)
+        if (blocked && _spot_toggle.get_mapped()) {
+            gtk_accessible_announce(GTK_ACCESSIBLE(_spot_toggle.gobj()), _plate_note.get_text().c_str(),
+                                    GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+        }
+#endif
+    }
     if (!ink) {
         _spot_info.set_text({});
         _spot_info.set_tooltip_text({});

@@ -640,6 +640,14 @@ int put_name(SPDocument *doc, Ink const &ink, std::string const &new_name, NameU
 
 } // namespace
 
+bool plate_blocks_recolour(SPDocument *doc, Ink const &ink)
+{
+    // XML element names are interned. Until a plate table has been opened
+    // there is no reason to search the drawing every time the picker updates.
+    if (!g_quark_try_string("proof:inks")) return false;
+    return PlateEdit{}.collect(doc, &ink, nullptr, nullptr, false) == NameUse::PlateRecord;
+}
+
 int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)
 {
     PlateEdit edit;

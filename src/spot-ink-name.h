@@ -24,6 +24,9 @@ NameUse name_use(SPDocument *doc, Ink const &ink, std::string const &new_name);
 /// The same for a swatch that is to become a spot ink.
 NameUse name_use(SPDocument *doc, XML::Node const *swatch, std::string const &name);
 
+/// A separate record under this name would be left inconsistent by recolouring.
+bool plate_blocks_recolour(SPDocument *doc, Ink const &ink);
+
 /// Explicitly combine compatible inks. An ordinary rename never does this.
 /// Returns the number of changed nodes, or zero if the names cannot be combined.
 int join(SPDocument *doc, Ink const &ink, std::string const &name);

@@ -2156,6 +2156,69 @@ T *part(Gtk::Widget &dialog, char const *name)
 
 } // namespace
 
+TEST_F(SpotInkTest, SwatchEditorExplainsALockedPlateColour)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Mismatch" alternate="#0000ff" role="Cut"/>
+          <proof:ink name="Duplicate" alternate="#ff0000" role="White"/>
+          <proof:ink name="Duplicate" alternate="#ff0000" role="White"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    Color const red(Type::RGB, {1, 0, 0});
+    auto mismatch = ink_swatch({"Mismatch", red, .5});
+    auto duplicate = ink_swatch({"Duplicate", red});
+    auto plain = ink_swatch({"Plain", red});
+    auto record = sp_repr_lookup_descendant(doc->getReprRoot(), "name", "Mismatch");
+    ASSERT_TRUE(mismatch && duplicate && plain && record);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+
+    SwatchEditor editor(Type::HSL, "/swatch-editor");
+    unsigned changed = 0;
+    editor.signal_color_changed().connect([&](SPGradient *, Color const &) { ++changed; });
+    editor.set_document(doc.get());
+    auto note = part<Gtk::Label>(editor, "SwatchPlateNote");
+    auto name = part<Gtk::Label>(editor, "SwatchNameNote");
+    auto spot = part<Gtk::CheckButton>(editor, "SwatchSpotInk");
+    ASSERT_TRUE(note && name && spot);
+    auto check = [&](bool locked) {
+        EXPECT_EQ(note->get_visible(), locked);
+        EXPECT_EQ(note->get_text().empty(), !locked);
+        EXPECT_EQ(editor.get_picker().get_sensitive(), !locked);
+        EXPECT_FALSE(name->get_visible());
+        EXPECT_TRUE(spot->get_active());
+        EXPECT_TRUE(spot->is_sensitive());
+    };
+    editor.select_vector(duplicate);
+    check(true);
+    editor.select_vector(plain);
+    check(false);
+    editor.select_vector(mismatch);
+    check(true);
+
+    // Only the separate record changes. The swatch keeps the same name and colour.
+    record->setAttribute("alternate", "#ff0000");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Correct plate colour"), "");
+    editor.select_vector(mismatch);
+    check(false);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(true);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(false);
+    EXPECT_EQ(changed, 0u);
+    editor.get_picker().set_color(Color(Type::RGB, {0, 1, 0}));
+    EXPECT_EQ(changed, 1u);
+    editor.select_vector(duplicate);
+    editor.set_document(nullptr);
+    EXPECT_FALSE(note->get_visible());
+    EXPECT_TRUE(editor.get_picker().get_sensitive());
+}
+
 TEST_F(SpotInkTest, SwatchEditorExplainsANameItRefuses)
 {
     using namespace Inkscape::UI::Widget;
