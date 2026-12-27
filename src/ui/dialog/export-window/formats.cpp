@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "formats.h"
 
+#include <initializer_list>
+#include <utility>
 #include <gtkmm/cellrenderertext.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
@@ -8,6 +10,7 @@
 #include <gtkmm/stack.h>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
+#include <gtk/gtk.h>
 
 #include "extension/db.h"
 #ifdef WITH_CAPYPDF
@@ -52,8 +55,15 @@ public:
     {
         add_css_class("format-row");
         append(_top);
-        append(_info);
-        _info.add_css_class("note");
+        append(_notes);
+        _notes.add_css_class("note");
+        _notes.append(_info);
+        _info.set_hexpand(true);
+        // The row already has this line, so showing or hiding the cue doesn't move the list.
+        _notes.append(_lossy);
+        _lossy.set_name("ExportLossyPdf");
+        _lossy.add_css_class("alert");
+        _lossy.set_visible(false);
         _top.append(_sizes);
         _sizes.add(_raster);
         _sizes.add(_original);
@@ -93,6 +103,7 @@ public:
             _format.append(ext->get_id(), label);
         }
         _top.append(_settings);
+        _settings.set_name("ExportFormatSettings");
         _settings.set_icon_name("preferences-system-symbolic");
         _settings.set_tooltip_text(_("Format settings"));
         _top.append(_suffix);
@@ -223,6 +234,42 @@ private:
         _sizes.set_visible_child(format.raster ? static_cast<Gtk::Widget &>(_raster) : _original);
         _settings.set_sensitive(ext->widget_visible_count() || id == "org.inkscape.output.pdf.capypdf");
         _format.set_tooltip_text(ext->get_filetypename());
+        show_lossy();
+    }
+
+    /// Say next to the settings which lossy picture choices this row has. This only reads the row, so choices
+    /// it took from the writer are named like the ones made for it.
+    void show_lossy()
+    {
+        Glib::ustring text;
+        auto ext = lookup(_recipe.id);
+        // An export with LaTeX text keeps these choices but doesn't use them.
+        if (ext && _recipe.id == "org.inkscape.output.pdf.capypdf" && !_recipe.planned_row().format.latex) {
+            for (auto [key, choice] : std::initializer_list<std::pair<char const *, char const *>>{
+                     {"downsampleRgb", _("Eligible RGB PNGs: reduce to %1 ppi")},
+                     {"jpegRgb", _("Eligible RGB PNGs: JPEG quality %1")},
+                     {"downsampleGray", _("Eligible grayscale PNGs: reduce to %1 ppi")},
+                     {"jpegGray", _("Eligible grayscale PNGs: JPEG quality %1")}}) {
+                auto it = _recipe.options.find(key);
+                if (it == _recipe.options.end() || it->second == "off") continue;
+                // A row saved by another build can have a choice this writer doesn't offer.
+                if (!ext->get_param_optiongroup(key, nullptr) ||
+                    !ext->get_param_optiongroup_contains(key, it->second.c_str())) continue;
+                if (!text.empty()) text += "\n";
+                text += Glib::ustring::compose(choice, it->second);
+            }
+        }
+        bool const lossy = !text.empty();
+        _lossy.set_visible(lossy);
+        _lossy.set_tooltip_text(text);
+        Glib::ustring const name = _("Format settings");
+        _settings.set_tooltip_text(lossy ? name + "\n" + text : name);
+        auto button = GTK_ACCESSIBLE(_settings.gobj());
+        if (lossy) {
+            gtk_accessible_update_property(button, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, text.c_str(), -1);
+        } else {
+            gtk_accessible_reset_property(button, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
+        }
     }
 
     void sync()
@@ -263,6 +310,7 @@ private:
 #endif
         if (ext->prefs(true)) {
             _recipe.options = read_options(*ext);
+            show_lossy();
             changed();
         }
     }
@@ -280,6 +328,8 @@ private:
     Gtk::Box _combined{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::CheckButton _one{_("All in one PDF")};
     Gtk::Label _count;
+    Gtk::Box _notes{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label _lossy{_("Lossy PDF")};
 };
 
 ExportFormatRows::ExportFormatRows()

@@ -1082,6 +1082,103 @@ public:
         EXPECT_EQ(sp_repr_save_buf(first->getReprDoc()), original);
     }
 
+    // The window isn't shown and the settings dialog isn't opened. Values are checked rather than wording.
+    static void lossy_pdf_rows()
+    {
+        constexpr auto id = "org.inkscape.output.pdf.capypdf";
+        auto ext = lookup(id);
+        if (!ext || !ext->get_param_optiongroup("downsampleRgb", nullptr) ||
+            !ext->get_param_optiongroup("downsampleGray", nullptr)) {
+            GTEST_SKIP() << "This build can't reduce PNGs in a PDF";
+        }
+        auto restore = Preferences::get()->temporaryPreferences();
+        auto const previous = read_options(*ext);
+        auto writer = scope_exit([&] { apply_options(*ext, previous); });
+        apply_options(*ext, {{"textToPath", "embed"}, {"downsampleRgb", "150"}, {"downsampleGray", "off"},
+                             {"jpegRgb", "off"}, {"jpegGray", "off"}});
+        auto const current = read_options(*ext);
+
+        // Without its own options a row takes the writer's.
+        Recipe const inherited{{{".pdf", "", 96, false}, {}}, id, {}};
+        auto lossless = inherited;
+        lossless.options = current;
+        lossless.options["downsampleRgb"] = "off";
+        auto configured = lossless;
+        configured.options["downsampleGray"] = "96";
+        std::vector<std::string> gray{"96"};
+        if (ext->get_param_optiongroup("jpegGray", nullptr)) {
+            configured.options["jpegGray"] = "80";
+            gray.push_back("80");
+        }
+        auto latex = configured;
+        latex.options["textToPath"] = "LaTeX";
+
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64px" height="64px">
+            <rect width="64" height="64"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto win = std::make_shared<ExportWindow>(*doc, nullptr);
+        auto close = scope_exit([&] { win->close_document(); });
+        set_theme(*win, true);
+        win->_formats.reset({inherited, configured, lossless, latex});
+        std::vector<Gtk::Widget *> rows;
+        UI::for_each_descendant(win->_formats, [&](Gtk::Widget &w) {
+            if (w.has_css_class("format-row")) rows.push_back(&w);
+            return UI::ForEachResult::_continue;
+        });
+        ASSERT_EQ(rows.size(), 4u);
+
+        // No values means no cue.
+        auto expect = [&](unsigned i, std::vector<std::string> const &values) {
+            SCOPED_TRACE(i);
+            auto cue = dynamic_cast<Gtk::Label *>(UI::find_widget_by_name(*rows[i], "ExportLossyPdf", false));
+            auto button = dynamic_cast<Gtk::Button *>(UI::find_widget_by_name(*rows[i], "ExportFormatSettings", false));
+            ASSERT_TRUE(cue && button);
+            EXPECT_EQ(cue->get_visible(), !values.empty());
+            EXPECT_FALSE(cue->get_text().empty());
+            if (values.empty()) EXPECT_EQ(button->get_tooltip_text(), _("Format settings"));
+            else EXPECT_TRUE(button->get_sensitive());
+            for (auto const &value : values) {
+                EXPECT_NE(cue->get_tooltip_text().raw().find(value), std::string::npos) << value;
+                EXPECT_NE(button->get_tooltip_text().raw().find(value), std::string::npos) << value;
+            }
+        };
+        expect(0, {"150"});
+        expect(1, gray);
+        expect(2, {});
+        expect(3, {});
+
+        // The cue only describes the rows.
+        auto const recipes = win->_formats.recipes();
+        ASSERT_EQ(recipes.size(), 4u);
+        EXPECT_EQ(recipes[0].options, current);
+        EXPECT_EQ(recipes[1].options, configured.options);
+        EXPECT_EQ(recipes[2].options, lossless.options);
+        EXPECT_EQ(recipes[3].options, latex.options);
+
+        auto height = [&](unsigned i) {
+            int natural = 0;
+            gtk_widget_measure(GTK_WIDGET(rows[i]->gobj()), GTK_ORIENTATION_VERTICAL, -1, nullptr, &natural, nullptr,
+                               nullptr);
+            return natural;
+        };
+        EXPECT_GT(height(0), 0);
+        EXPECT_EQ(height(0), height(2));
+
+        auto format = dynamic_cast<Gtk::ComboBoxText *>(UI::for_each_descendant(*rows[0], [&](Gtk::Widget &w) {
+            auto combo = dynamic_cast<Gtk::ComboBoxText *>(&w);
+            return combo && combo->get_active_id() == id ? UI::ForEachResult::_break : UI::ForEachResult::_continue;
+        }));
+        ASSERT_TRUE(format);
+        ASSERT_TRUE(format->set_active_id(SP_MODULE_KEY_RASTER_PNG));
+        expect(0, {});
+        ASSERT_TRUE(format->set_active_id(id));
+        expect(0, {"150"});
+        EXPECT_EQ(win->_formats.recipes()[0].options, current);
+    }
+
     static void defaults()
     {
         auto prefs = Preferences::get();
@@ -1441,6 +1538,13 @@ TEST(ExportWindowPictures, UseDrawingDefaults)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::use_drawing_defaults();
+}
+
+TEST(ExportWindowPictures, LossyPdfRowsAreLabelled)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::lossy_pdf_rows();
 }
 
 TEST(ExportWindowPictures, DefaultsAndDocumentHints)

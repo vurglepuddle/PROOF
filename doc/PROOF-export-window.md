@@ -27,6 +27,14 @@ if the row predates printer’s marks, reopening it after a different job
 with marks leaves the marks off. A row with no settings of its own uses
 the writer’s current choices.
 
+**Lossy PDF** appears beside a format row when its PDF settings allow
+JPEG compression or reduced resolution. Hover over the label or
+**Format settings** to see the quality and resolution for eligible
+RGB and grayscale pictures. The label describes the settings, even if
+the current drawing has no eligible pictures. To keep all the original
+samples, turn off those choices under **Compression**. The label hides
+while a LaTeX overlay makes the choices inactive.
+
 For raster output, the window uses the first applicable size in this order.
 
 1. A row size the user entered or saved.
