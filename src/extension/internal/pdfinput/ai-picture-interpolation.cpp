@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <set>
 #include <string>
 #include <string_view>
@@ -256,7 +257,12 @@ bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
         if (!decode.isArray() || decode.arrayGetLength() != 2) return false;
         auto low = decode.arrayGet(0), high = decode.arrayGet(1);
         if (!low.isNum() || low.getNum() != 0 || !high.isNum() || !(high.getNum() >= 0 && high.getNum() < 1)) return false;
-        tint = high.getNum();
+        // placed-pages.cpp prints twelve fractional digits. Poppler can
+        // parse that decimal a few ulps away from the editable XC number.
+        // Restore that grid only for round-off, never for a changed tint.
+        auto const parsed = high.getNum();
+        tint = std::round(parsed * 1e12) / 1e12;
+        if (tint >= 1 || std::abs(parsed - tint) > 4 * std::numeric_limits<double>::epsilon() * tint) return false;
     }
     auto space = dict->lookup("ColorSpace");
     if (!same_plate(space, spots)) return false;

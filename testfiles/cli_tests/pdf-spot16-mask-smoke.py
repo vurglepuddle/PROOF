@@ -34,11 +34,11 @@ def numbers(values):
     return A(F(v) for v in values)
 
 
-def generate(path, limits=False):
+def generate(path, limits=False, rows=ROWS):
     writer = PdfWriter()
     writer.pdf_header = '%PDF-1.7'
-    rows = LIMITS if limits else ROWS
-    page = writer.add_blank_page(12 * W, 12 * len(rows))
+    names = LIMITS if limits else rows
+    page = writer.add_blank_page(12 * W, 12 * len(names))
     function = D({N('/FunctionType'): I(2), N('/N'): I(1), N('/Domain'): numbers((0, 1)),
                   N('/C0'): numbers((0, 0, 0, 0)), N('/C1'): numbers((0, .75, .5, 0))})
     ink = writer._add_object(A([N('/Separation'), N('/' + INK), N('/DeviceCMYK'), function]))
@@ -52,8 +52,8 @@ def generate(path, limits=False):
         return obj
 
     pictures, commands = D(), []
-    for i, name in enumerate(rows):
-        tint, alpha = ROWS.get(name, (1, ALPHA))
+    for i, name in enumerate(names):
+        tint, alpha = rows.get(name, (1, ALPHA))
         obj = image(ink, WORDS)
         mask = image(N('/DeviceGray'), alpha[:-1] if name == 'grid' else alpha, name == 'short')
         obj[N('/Decode')] = numbers((0, tint))
@@ -76,7 +76,7 @@ def generate(path, limits=False):
         flate = name.endswith('-flate')
         obj[N('/SMask')] = writer._add_object(mask.flate_encode() if flate else mask)
         pictures[N(f'/P{i}')] = writer._add_object(obj.flate_encode() if flate else obj)
-        commands.append(f'q {12 * W} 0 0 12 0 {12 * (len(rows) - i - 1)} cm /P{i} Do Q')
+        commands.append(f'q {12 * W} 0 0 12 0 {12 * (len(names) - i - 1)} cm /P{i} Do Q')
     content = DecodedStreamObject()
     content.set_data(('\n'.join(commands) + '\n').encode('ascii'))
     page[N('/Contents')] = writer._add_object(content)
@@ -88,12 +88,12 @@ def rounded(words):
     return bytes((v + 128) // 257 for v in words)
 
 
-def check_svg(path, editable=False):
+def check_svg(path, editable=False, rows=ROWS):
     tree = ET.parse(path)
     images = tree.findall('.//' + SVG + 'image')
-    assert len(images) == len(ROWS) and not tree.findall('.//' + SVG + 'mask'), (path, len(images))
+    assert len(images) == len(rows) and not tree.findall('.//' + SVG + 'mask'), (path, len(images))
     greens = []
-    for (name, (tint, alpha)), node in zip(ROWS.items(), images):
+    for (name, (tint, alpha)), node in zip(rows.items(), images):
         assert 'mask' not in node.attrib and node.get(PROOF + 'ink') == INK, (path, name)
         assert float(node.get(PROOF + 'ink-tint', 1)) == tint, (path, name, node.get(PROOF + 'ink-tint'))
         href = node.get('href') or node.attrib['{http://www.w3.org/1999/xlink}href']
@@ -123,17 +123,21 @@ def check_svg(path, editable=False):
         assert raw == wanted, (path, name, raw.hex(), wanted.hex())
     # The opaque end of the half-tint row should be visibly lighter than
     # full ink and still distinctly coloured, independent of the RGB profile.
-    assert greens[0] + 15 < greens[1] < 235, (path, 'preview tints', greens)
+    assert greens[0] + 15 < greens[1], (path, 'preview tints', greens)
+    if rows is ROWS:
+        assert greens[1] < 235, (path, 'half ink', greens)
+    else:
+        assert greens[1] >= 240, (path, 'almost paper', greens)
     return sorted(node.attrib['id'] for node in images)
 
 
-def check_pdf(path, editable=False):
+def check_pdf(path, editable=False, rows=ROWS):
     pdf_images = runpy.run_path(str(Path(__file__).with_name('pdf-calibrated-grey-smoke.py')))['pdf_images']
     reader = PdfReader(path)
     page, = reader.pages
     images = list(pdf_images(reader, page['/Contents'], page['/Resources']))
-    assert len(images) == len(ROWS), (path, len(images))
-    for (name, (tint, alpha)), obj in zip(ROWS.items(), images):
+    assert len(images) == len(rows), (path, len(images))
+    for (name, (tint, alpha)), obj in zip(rows.items(), images):
         space = obj['/ColorSpace']
         assert space[:3] == ['/Separation', '/' + INK, '/DeviceCMYK'], (path, name, space[:3])
         assert space[3].get_object()['/FunctionType'] == 4
@@ -277,7 +281,7 @@ def check_luminosity(out, export, cairo, gs, env):
     print('PASS spot luminosity and coverage with the named plate confined to visible artwork', flush=True)
 
 
-def check_records(path, dll):
+def check_records(path, dll, rows=ROWS):
     private = PdfReader(path).pages[0]['/PieceInfo']['/Illustrator']['/Private']
     packed = b''.join(private[f'/AIPrivateData{i}'].get_data() for i in range(1, private['/NumBlock'] + 1))
     marker = b'%AI24_ZStandard_Data'
@@ -287,8 +291,8 @@ def check_records(path, dll):
                           check=True, timeout=30).stdout
     xc = re.findall(rb'\n([^ \n]+) \[[^\n]+ /DeviceCMYK \(([^)]+)\) /Separation\] XC\n', data)
     xi = list(re.finditer(rb' 8 1 1 16 1 2 4 4 0 0\n%%BeginData: (\d+)\nXI\n', data))
-    assert len(xc) == len(xi) == len(ROWS), (len(xc), len(xi))
-    for (name, (tint, alpha)), (strength, ink), record in zip(ROWS.items(), xc, xi):
+    assert len(xc) == len(xi) == len(rows), (len(xc), len(xi))
+    for (name, (tint, alpha)), (strength, ink), record in zip(rows.items(), xc, xi):
         assert float(strength) == tint and ink == INK.encode(), (name, strength, ink)
         # XI's data count includes its operator and colour. Coverage follows separately.
         assert int(record[1]) == W + 3
@@ -385,6 +389,43 @@ def interpolation_controls(out, export, cases, source='native'):
         print('PASS', case, 'PDF comparison fallback' if compared else 'native', flush=True)
 
 
+def precise_resave(out, dll, export):
+    rows = {'near-full': (.999999, ALPHA), 'near-paper-flate': (.000001, ROWS['half-flate'][1])}
+    generate(out / 'source.pdf', rows=rows)
+    export('source.pdf', 'working.svg')
+    for src, label in (('working.svg', 'first'), ('first.svg', 'second')):
+        log = export(src, label + '.ai', NATIVE)
+        assert (WARNING in log) == (label == 'first'), log[-1000:]
+        check_pdf(out / (label + '.ai'), editable=label == 'second', rows=rows)
+        check_records(out / (label + '.ai'), dll, rows)
+        log = export(label + '.ai', label + '.svg')
+        assert 'opens from its PDF page' not in log, log[-1000:]
+        check_svg(out / (label + '.svg'), editable=True, rows=rows)
+        assert all(nearest(out / (label + '.svg'))), (label, 'lost nearest sampling on a fine tint')
+    print('PASS fine spot tints and nearest sampling through 16-bit and predicted 8-bit saves', flush=True)
+
+    # A change too small to see on screen must still break the exact match.
+    # Removing both nearest hints also rules out recovery from native records.
+    for case in ('unchanged', 'other-tint', 'no-hints'):
+        writer = PdfWriter(clone_from=out / 'second.ai')
+        group, = writer.pages[0]['/Resources']['/XObject'].values()
+        pictures = group.get_object()['/Resources']['/XObject']
+        image, = [p.get_object() for p in pictures.values() if p.get_object()['/Decode'][1] > .5]
+        if case == 'other-tint':
+            image[N('/Decode')] = numbers((0, .999998))
+        elif case == 'no-hints':
+            del image['/Interpolate']
+            del image['/SMask']['/Interpolate']
+        writer.write(out / (case + '.ai'))
+        log = export(case + '.ai', case + '.svg')
+        if case != 'unchanged' and 'opens from its PDF page: its own art draws differently' in log:
+            continue
+        assert 'opens from its PDF page' not in log, log[-1000:]
+        check_svg(out / (case + '.svg'), editable=True, rows=rows)
+        assert nearest(out / (case + '.svg')) == [case == 'unchanged'] * len(rows), case
+    print('PASS native picture matching rejects a changed fine tint and missing hints', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
@@ -392,7 +433,7 @@ def main():
     parser.add_argument('--gs', type=Path, help='also check the masked spot and process plates with Ghostscript')
     parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for --only luminosity')
     parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'resave', 'tinted-reprint',
-                                           'limits', 'luminosity'))
+                                           'limits', 'luminosity', 'precise-resave'))
     parser.add_argument('--interpolation-controls', nargs='?', const='all', action='append',
                         choices=('all', *INTERPOLATION), help='run all or a named native interpolation control, repeatable')
     args = parser.parse_args()
@@ -422,6 +463,9 @@ def main():
 
     if args.only == 'limits':
         check_limits(out, export)
+        return
+    if args.only == 'precise-resave':
+        precise_resave(out, args.dll_dir.resolve(), export)
         return
     generate(out / 'source.pdf')
     export('source.pdf', 'working.svg')
