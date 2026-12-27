@@ -34,6 +34,10 @@ bool has_curved_text_path(SPObject const &text);
 /// Pass the existing decoration when checking the lines being painted.
 bool missing_path_decoration(Layout const &layout, unsigned index, Layout::Decoration const *drawn = nullptr);
 
+/// Two independently decorated runs meet at a bend but leave a gap between
+/// their painted lines. Only the incoming run reports the gap.
+bool path_decoration_gap(Layout const &layout, unsigned index);
+
 /// Outlining keeps clipping geometry even if the source is transparent.
 bool span_outlines(Layout::InputStreamTextSource const &source);
 

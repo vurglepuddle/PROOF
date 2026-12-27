@@ -20,6 +20,7 @@
 #include "document.h"
 #include "inkscape.h"
 #include "libnrtype/Layout-TNG.h"
+#include "libnrtype/text-paint.h"
 #include "object/sp-item.h"
 #include "object/sp-text.h"
 #include "style.h"
@@ -265,6 +266,12 @@ TEST_F(SPItemTest, InheritedLinesMeetAcrossAColourChangeAtABend)
         <text id="separate"><textPath xlink:href="#bend" startOffset="50%"><tspan
             style="text-decoration:line-through #c00">HHH</tspan><tspan
             style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        <text id="overlap"><textPath xlink:href="#bend" startOffset="50%"><tspan
+            style="text-decoration:underline #c00">HHH</tspan><tspan
+            style="text-decoration:underline #06c">HHH</tspan></textPath></text>
+        <text id="reverse-gap"><textPath xlink:href="#reverse" startOffset="50%"><tspan
+            style="text-decoration:underline #c00">HHH</tspan><tspan
+            style="text-decoration:underline #06c">HHH</tspan></textPath></text>
         <text id="hidden" text-decoration="line-through"><textPath xlink:href="#bend"
             startOffset="50%">HHH<tspan visibility="hidden">HHH</tspan></textPath></text>
         </svg>)"""));
@@ -304,6 +311,63 @@ TEST_F(SPItemTest, InheritedLinesMeetAcrossAColourChangeAtABend)
         auto const end = layout(id).decoration(0).over.boundsExact();
         ASSERT_TRUE(end);
         EXPECT_LT(end->right(), 160);
+    }
+    auto const start = layout("separate").decoration(1).over.boundsExact();
+    ASSERT_TRUE(start);
+    EXPECT_GT(start->left(), 160);
+    for (auto id : {"separate", "reverse-gap"}) {
+        SCOPED_TRACE(id);
+        EXPECT_TRUE(Text::path_decoration_gap(layout(id), 0));
+        EXPECT_FALSE(Text::path_decoration_gap(layout(id), 1));
+    }
+    auto const inside = layout("overlap").decoration(0).under.boundsExact();
+    ASSERT_TRUE(inside);
+    EXPECT_GT(inside->right(), 160);
+    for (auto id : {"overlap", "hidden", "split", "back", "whole"}) {
+        SCOPED_TRACE(id);
+        EXPECT_FALSE(Text::path_decoration_gap(layout(id), 0));
+    }
+}
+
+TEST_F(SPItemTest, IndependentLineGapsRequireTwoVisibleRuns)
+{
+    // The same two independent strikethroughs, with just the second run or
+    // both of them suppressed. A clip silhouette never prints its own ink.
+    std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="320" height="100" font-size="24" text-anchor="middle">
+        <defs><path id="bend" d="M20 76 L160 25 L300 76"/>
+            <filter id="soft"><feGaussianBlur stdDeviation="1"/></filter>
+        </defs>)";
+    auto const add = [&](std::string id, std::string extra = "") {
+        svg += "<text id=\"" + id + R"("><textPath xlink:href="#bend" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan )" + extra +
+            R"( style="text-decoration:line-through #06c">HHH</tspan></textPath></text>)";
+    };
+    add("painted");
+    add("hidden", R"(visibility="hidden")");
+    add("transparent", R"(opacity="0")");
+    add("translucent", R"(opacity=".5")");
+    add("shifted", R"(baseline-shift="2")");
+    svg += R"svg(<g filter="url(#soft)">)svg";
+    add("effect");
+    svg += R"(</g><g opacity="0">)";
+    add("ancestor");
+    svg += "</g><defs><clipPath>";
+    add("clip");
+    svg += "</clipPath><mask>";
+    add("mask");
+    svg += "</mask><marker>";
+    add("marker");
+    svg += "</marker></defs></svg>";
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    for (auto id : {"painted", "hidden", "transparent", "translucent", "shifted",
+                    "effect", "ancestor", "clip", "mask", "marker"}) {
+        SCOPED_TRACE(id);
+        auto const *text = cast<SPText>(doc->getObjectById(id));
+        ASSERT_TRUE(text);
+        EXPECT_EQ(Text::path_decoration_gap(text->layout, 0), id == "painted"sv);
     }
 }
 

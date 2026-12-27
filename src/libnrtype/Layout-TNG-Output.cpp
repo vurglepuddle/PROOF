@@ -185,6 +185,104 @@ bool missing_path_decoration(Layout const &layout, unsigned index, Layout::Decor
     return drawn || missing(layout.decoration(index));
 }
 
+bool path_decoration_gap(Layout const &layout, unsigned index)
+{
+    auto const &spans = layout.spans();
+    if (index >= spans.size() || index + 1 >= spans.size()) return false;
+    auto const &first = spans[index];
+    auto const &last = spans[index + 1];
+    if (!first.font || first.font != last.font || first.font_size != last.font_size ||
+        first.in_chunk != last.in_chunk || first.line(&layout).hidden ||
+        first.line_height.getTypoAscent() != last.line_height.getTypoAscent() ||
+        first.line_height.getTypoDescent() != last.line_height.getTypoDescent()) return false;
+
+    auto const source = [&](Layout::Span const &s) {
+        return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[s.in_input_stream_item]);
+    };
+    auto const a = source(first), b = source(last);
+    if (!a || !b || !a->style || !b->style ||
+        !a->style->text_decoration.style_td || !b->style->text_decoration.style_td ||
+        a->style->text_decoration.style_td == b->style->text_decoration.style_td ||
+        a->style->font_size.computed != b->style->font_size.computed) return false;
+    auto const &request = a->style->text_decoration_line;
+    auto const &next = b->style->text_decoration_line;
+    if (!(request.underline || request.line_through) || request.underline != next.underline ||
+        request.line_through != next.line_through) return false;
+
+    // Restrict this check to a plain, visible pair on the same open path.
+    auto const owner = [](SPStyle const &style) -> SPTextPath const * {
+        SPTextPath const *path = nullptr;
+        for (auto node = style.object; node; node = node->parent) {
+            if (is<SPClipPath>(node) || is<SPMask>(node) || is<SPMarker>(node)) return nullptr;
+            if (node->style && (node->style->opacity.value != SP_SCALE24_MAX ||
+                                node->style->display.computed == SP_CSS_DISPLAY_NONE)) return nullptr;
+            if (auto item = cast<SPItem>(node)) {
+                if (item->getClipObject() || item->getMaskObject() || item->isFiltered()) return nullptr;
+            }
+            if (auto tp = cast<SPTextPath>(node)) path = tp;
+        }
+        return path;
+    };
+    auto const path = owner(*a->style);
+    if (!path || !path->originalPath || path != owner(*b->style)) return false;
+    auto const &commands = path->originalPath->descr_cmd;
+    if (commands.size() != 3) return false;
+    auto const start = dynamic_cast<PathDescrMoveTo const *>(commands[0]);
+    auto const joint = dynamic_cast<PathDescrLineTo const *>(commands[1]);
+    auto const end = dynamic_cast<PathDescrLineTo const *>(commands[2]);
+    if (!start || !joint || !end) return false;
+    auto const length = Geom::distance(start->p, joint->p);
+    auto const remaining = Geom::distance(joint->p, end->p);
+    double const tolerance = std::min(1e-4, first.font_size * 1e-5);
+    if (!(first.x_start >= 0 && first.x_start < length && last.x_end > length &&
+          last.x_end <= length + remaining && std::isfinite(length + remaining)) ||
+        !Geom::are_near(first.x_end, length, tolerance) || !Geom::are_near(last.x_start, length, tolerance)) return false;
+    auto const u = (joint->p - start->p) / length;
+    auto const v = (end->p - joint->p) / remaining;
+    if (!(Geom::dot(u, v) >= 0) || Geom::are_near(u, v, 1e-7)) return false;
+
+    auto const eligible = [&](Layout::Span const &s, Layout::InputStreamTextSource const &src, Geom::Point axis) {
+        auto const &line = src.style->text_decoration_line;
+        auto const &pattern = src.style->text_decoration_style;
+        if (s.direction != Layout::LEFT_TO_RIGHT || s.block_progression != Layout::TOP_TO_BOTTOM ||
+            s.y_offset || s.baseline_shift || src.position_shift || src.style->baseline_shift.computed ||
+            span_paint(src) != SpanPaint::Visible || pattern.isdouble || pattern.dotted || pattern.dashed ||
+            pattern.wavy || line.overline || line.blink) return false;
+        auto const glyphs = glyphs_of_span(layout, s);
+        if (glyphs.empty() || glyphs.size() > 4096) return false;
+        double x = s.x_start;
+        for (auto const &g : glyphs) {
+            if (g.hidden || g.glyph == PANGO_GLYPH_EMPTY || !(g.advance > 0) || g.vertical_scale != 1 ||
+                !Geom::are_near(Geom::Point(std::cos(g.rotation), std::sin(g.rotation)), axis, 1e-6) ||
+                !Geom::are_near(g.transform(layout).translation(), joint->p + axis * (x - length), tolerance)) {
+                return false;
+            }
+            x += g.advance;
+        }
+        if (!Geom::are_near(x, s.x_end, tolerance)) return false;
+        auto const paint = Layout::decorationStyle(*src.style);
+        return paint->stroke.isNone() && paint->fill.isColor() && paint->fill.getColor().getOpacity() == 1 &&
+               paint->fill_opacity.value == SP_SCALE24_MAX;
+    };
+    if (!eligible(first, *a, u) || !eligible(last, *b, v)) return false;
+
+    // Project both filled outlines onto the average tangent. They must lie
+    // strictly on opposite sides of the bend. Inside a turn the caps can overlap.
+    auto const apart = [&](Geom::PathVector const &lines, Geom::Point direction) {
+        if (lines.size() != 1 || lines.front().empty() || !lines.front().closed()) return false;
+        for (auto const &edge : lines.front()) {
+            if (!edge.isLineSegment() || !(Geom::dot(edge.initialPoint() - joint->p, direction) > tolerance) ||
+                !(Geom::dot(edge.finalPoint() - joint->p, direction) > tolerance)) return false;
+        }
+        return true;
+    };
+    auto const left = layout.decoration(index);
+    auto const right = layout.decoration(index + 1);
+    auto const axis = (u + v) / (u + v).length();
+    return (request.underline && apart(left.under, -axis) && apart(right.under, axis)) ||
+           (request.line_through && apart(left.over, -axis) && apart(right.over, axis));
+}
+
 bool simple_span_opacity(Layout const &layout)
 {
     auto const source_of = [&](auto const &span) {

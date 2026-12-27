@@ -157,8 +157,11 @@ path of two straight segments, an unshifted run can cross the bend
 if the turn is at most 90° and there is room for both edges to meet.
 A change of letter colour exactly at the bend can keep a single
 inherited, opaque line continuous. Both sides must have matching
-metrics and plain upright lettering. Check separately styled lines,
-offsets and hidden letters at the join. Their ends remain separate.
+metrics and plain upright lettering. Separately styled lines keep
+their own ends. On the outside of a bend they can leave a gap while
+both sides print. To keep a line continuous, set the decoration once
+on the parent and change only the colour of the letters on each side.
+Inspect offsets and hidden letters at the join.
 
 Disconnected paths, tighter bends, automatic spacing and individual
 character offsets or rotations remain outside these cases. [Print
