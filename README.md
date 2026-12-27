@@ -32,18 +32,21 @@ may offer fewer controls.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim
-   edges. Expand the spot ink list to see which pages use each ink.
+   edges. Filter findings by page or severity. Expand the spot ink list
+   to see which pages use each ink.
    Set an optional **text margin** to flag live text near a trim edge
    at the final print size. Press **Enter** on an object finding to
    locate it. Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,
    choose artboards, layers or selected objects. Set raster sizes and
    filename suffixes by format. Review the filenames and replacements.
-   For PDF, combine artboards or make a file for each one.
+   For PDF, combine artboards or make a file for each one. Check rows
+   marked **Lossy PDF** for picture settings inherited from earlier jobs.
 5. **Review the [PDF settings](doc/PROOF-export-pdf.md).** Use the document
    bleed or set each side separately. Add trim, bleed and registration marks,
    a CMYK color bar or page information as needed. **Output** and
    **Summary** show whether the PDF will identify the intended press.
+   Summary opens at any warnings. You can copy both warnings and settings.
    Choose [Copy from File…](doc/PROOF-export-pdf.md#copy-settings-from-a-joboptions-file)
    to review supported settings from a local `.joboptions` file. Check
    the picture settings and any skipped press, profile or font

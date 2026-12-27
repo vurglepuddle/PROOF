@@ -135,9 +135,10 @@ including an older rounded suffix already in use.
 
 Editable native Illustrator records for solid spot paints and named
 Classic stops keep four decimal places in the percentage. This includes
-strengths very close to paper or full ink. Reopening a PDF instead can
-round fine differences in its solid colours and gradient stops. Keep
-the working SVG when those exact strengths matter.
+strengths very close to paper or full ink. When reopening a PDF, PROOF
+keeps the original tint values on supported solid paints and gradient
+stops. Derived colours can still be rounded. Keep the working SVG for
+editing, particularly when the PDF flattens a complex paint.
 
 Other users keep their own tints. A solid fill or stroke links to a
 matching tint swatch. A shared gradient can split so only the chosen
@@ -188,7 +189,7 @@ is a future UI step.
 
 | Source | Code | Behaviour |
 |---|---|---|
-| PDF / PDF-based `.ai` | `extension/internal/pdfinput/svg-builder.cpp`, `_convertSeparation` and `_addGradientStops` | PROOF takes the name and full colour from the PDF and rounds the tint to four decimals. It reads Lab, RGB, CMYK and grey alternates, including those in ICC profiles. `/None` paints nothing. Fills and strokes link to the swatch. Supported gradient stops keep the ink, tint and display colour. The import option "convert colours" converts them to process colours. |
+| PDF / PDF-based `.ai` | `extension/internal/pdfinput/svg-builder.cpp`, `_convertSeparation` and `_addGradientStops` | PROOF reads the name and full colour from the PDF. When the original tint operand is available, a solid fill or stroke keeps it. Derived solids use a tint rounded to four decimals. Lab, RGB, CMYK and grey alternates can include ICC profiles. `/None` paints nothing, including images in this separation. Fills and strokes link to the swatch. Supported gradient stops keep the ink, tint and display colour. The import option "convert colours" converts them to process colours. |
 | `.ase` | `ui/dialog/global-palettes.cpp` | Type 1 (spot) becomes `PaletteFileData::SpotColor`. Types 0 (global) and 2 (normal) stay plain colours. Lab entries store L as 0–1 but a/b as real values. Inkscape passed a/b through unscaled, which scrambled every Lab `.ase` (ORACAL white showed as cyan). Fixed 2026-10-02. |
 | `.acb` | same | A trailing `spflspot` marks the whole book as spot. |
 | `.ai` swatch library | `extension/internal/pdfinput/ai-private-data.cpp`, `ui/dialog/ai-palette.cpp` | Poppler finds page 1's `PieceInfo/Illustrator/Private` streams, which are decompressed (AI24 Zstandard or AI12 zlib, bounded) only as far as `%AI5_EndPalette`. Illustrator 8 PostScript files are read directly. The palette section is tokenised, never executed: `k`/`g`/`Xa` process colours, `Xk` global colours, `Xx` spot inks (type 0 CMYK, 1 RGB, 2 Lab; the tint operand is inverted), `Pg` groups. For `%AI17` versioned blocks only the current branch is used. Names may be UTF-16, UTF-8 or Windows-1252. |
