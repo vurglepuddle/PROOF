@@ -1,5 +1,12 @@
 # PROOF type controls
 
+## Font size units
+
+Switching between points, millimetres and other length units changes
+the numbers in the size controls without applying an edit to selected
+text. If you then type a different size, the toolbar compares sizes in
+the same unit when scaling absolute line spacing.
+
 ## Stretching letters with a stroke
 
 Stretch the letters and the stroke stays even around them. This also works

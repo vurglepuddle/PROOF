@@ -473,13 +473,15 @@ void TextToolbar::fontsize_value_changed(double size)
     CSSOStringStream osfs;
     Inkscape::Preferences *prefs = Inkscape::Preferences::get();
     int unit = prefs->getInt("/options/font/unitType", SP_CSS_UNIT_PT);
+    auto const size_px = sp_style_css_size_units_to_px(size, unit);
     if (prefs->getBool("/options/font/textOutputPx", true)) {
-        osfs << sp_style_css_size_units_to_px(size, unit) << sp_style_get_css_unit_string(SP_CSS_UNIT_PX);
+        osfs << size_px << sp_style_get_css_unit_string(SP_CSS_UNIT_PX);
     } else {
         osfs << size << sp_style_get_css_unit_string(unit);
     }
     sp_repr_css_set_property (css, "font-size", osfs.str().c_str());
-    double factor = size / selection_fontsize;
+    // A display-unit change between selection and editing must not scale line height.
+    double const factor = selection_fontsize_px > 0 ? size_px / selection_fontsize_px : 1;
 
     // Apply font size to selected objects.
     text_outer_set_style(css);
@@ -1710,8 +1712,9 @@ void TextToolbar::_selectionChanged(Selection *selection) // don't bother to upd
         }
 
         // Avoid conversion oddities by rounding
-        selection_fontsize = sp_style_css_size_round_for_user_display(size);
-        _font_size_item.setSize(selection_fontsize);
+        size = sp_style_css_size_round_for_user_display(size);
+        selection_fontsize_px = size > 0 ? sp_style_css_size_units_to_px(size, unit) : 0;
+        _font_size_item.setSize(size);
 
         // Superscript
         bool superscriptSet =

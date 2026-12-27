@@ -77,11 +77,17 @@ void FontSizeSelector::setPopupPosition(Gtk::PositionType pos)
 
 void FontSizeSelector::_sizeChanged(double size)
 {
-    _signal_size_changed.emit(size, _unit);
+    // The spin button also emits while _updateUnit converts its display.
+    // Forward only edits made in the current unit to the document.
+    if (_previous_unit && *_previous_unit == _unit) {
+        _signal_size_changed.emit(size, _unit);
+    }
 }
 
 void FontSizeSelector::_unitChanged()
 {
+    // Another selector or Preferences may have changed the shared unit.
+    if (!_previous_unit || *_previous_unit != _unit) return;
     auto menu_unit = _tracker->getActiveUnit();
 
     // This nonsense is to get SP_CSS_UNIT_xx value corresponding to unit.

@@ -113,7 +113,7 @@ private:
     bool _updating = false;
     int _cursor_numbers = 0;
     SPStyle _query_cursor;
-    double selection_fontsize;
+    double selection_fontsize_px = 0;
     int _previous_unit;
 
     sigc::scoped_connection fc_changed_selection;

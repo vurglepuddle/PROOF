@@ -15,6 +15,7 @@
 #include "object/sp-item.h"
 #include "preferences.h"
 #include "selcue.h"
+#include "style.h"
 #include "selection-chemistry.h"
 #include "selection.h"
 #include "ui/knot/knot.h"
@@ -24,7 +25,9 @@
 #include "ui/tool/control-point-selection.h"
 #include "ui/tools/node-tool.h"
 #include "ui/widget/events/canvas-event.h"
+#include "ui/widget/font-size-selector.h"
 #include "ui/widget/gtk-registry.h"
+#include "ui/widget/unit-menu.h"
 #include "util/scope_exit.h"
 
 namespace Inkscape {
@@ -385,6 +388,50 @@ TEST_F(TypeSelectionCues, InlineKnotMatchesCornerAndKeepsShaperHitArea)
         }
         desktop->getSelection()->clear();
     }
+}
+
+TEST(TypeUnits, ConvertingBothSelectorsDoesNotEditTheText)
+{
+    if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP();
+    if (!Application::exists()) Application::create(false);
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    constexpr auto path = "/options/font/unitType";
+    prefs->setInt(path, SP_CSS_UNIT_PT);
+    UI::Widget::FontSizeSelector toolbar, panel;
+    toolbar.setSize(72);
+    panel.setSize(36);
+    int edits = 0;
+    auto edited = [&](double, int) { ++edits; };
+    toolbar.signal_size_changed().connect(edited);
+    panel.signal_size_changed().connect(edited);
+
+    // The toolbar and font panel share the same preference. A change in
+    // Preferences or either selector must not be sent back as a size edit.
+    prefs->setInt(path, SP_CSS_UNIT_MM);
+    EXPECT_EQ(edits, 0);
+    EXPECT_NEAR(toolbar.getSize(), 25.4, 1e-5);
+    EXPECT_NEAR(panel.getSize(), 12.7, 1e-5);
+    auto menu = dynamic_cast<UI::Widget::UnitMenu *>(toolbar.get_last_child());
+    ASSERT_TRUE(menu);
+    auto model = menu->get_model();
+    for (guint i = 0; i < model->get_n_items(); ++i) {
+        auto unit = std::dynamic_pointer_cast<Util::UnitObject>(model->get_object(i));
+        if (unit && unit->unit.abbr == "in") {
+            menu->set_selected(i);
+            break;
+        }
+    }
+    ASSERT_EQ(prefs->getInt(path), SP_CSS_UNIT_IN);
+    EXPECT_EQ(panel.getUnit(), SP_CSS_UNIT_IN);
+    EXPECT_NEAR(toolbar.getSize(), 1, 1e-5);
+    EXPECT_NEAR(panel.getSize(), .5, 1e-5);
+    EXPECT_EQ(edits, 0);
+    toolbar.setSize(2);
+    EXPECT_EQ(edits, 1);
+    EXPECT_DOUBLE_EQ(toolbar.getSize(), 2);
 }
 
 } // namespace
