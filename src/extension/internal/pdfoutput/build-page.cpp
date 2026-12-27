@@ -141,7 +141,7 @@ void PageContext::paint_drawing(CapyPDF_TransparencyGroupId drawing_id, Geom::Af
 }
 
 /**
- * The page label, trim marks and registration targets print on every
+ * The page label, trim and bleed marks and registration targets print on every
  * plate. The colour bar uses individual process inks. Drawing directly
  * on the sheet in points keeps the marks independent of document scale.
  */
@@ -164,8 +164,9 @@ void PageContext::paint_printer_marks(SPPage const &page, unsigned number)
         }
         _ctx.cmd_Q();
     }
-    // The bar alone needs no Registration plate.
-    if (!settings.trim && !settings.registration && !settings.info_pages) return;
+    // The bar alone needs no Registration plate, nor do bleed marks on a page without bleed.
+    auto const bleed_marks = TrimMarks::bleed_lines(trim, bleed, settings);
+    if (!settings.trim && !settings.registration && !settings.info_pages && bleed_marks.empty()) return;
 
     using Colors::Space::Type;
     // The two definitions Document::ink_plate takes for Registration.
@@ -185,9 +186,14 @@ void PageContext::paint_printer_marks(SPPage const &page, unsigned number)
     _ctx.cmd_q();
     _ctx.set_stroke(color);
     _ctx.cmd_J(CAPY_LC_BUTT);
-    if (settings.trim) {
+    if (settings.trim || !bleed_marks.empty()) {
         _ctx.cmd_w(settings.line_width);
-        for (auto const &line : TrimMarks::lines(trim, bleed, settings.gap)) {
+        if (settings.trim) {
+            for (auto const &line : TrimMarks::lines(trim, bleed, settings)) {
+                draw_line(line[0] * page_tr, line[1] * page_tr);
+            }
+        }
+        for (auto const &line : bleed_marks) {
             draw_line(line[0] * page_tr, line[1] * page_tr);
         }
         _ctx.cmd_S();

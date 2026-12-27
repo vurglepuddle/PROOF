@@ -408,20 +408,21 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     pm.enablePages();
 
     bool const trim = standalone && mod->get_param_bool("trimMarks", false);
+    bool const bleed_marks = standalone && mod->get_param_bool("bleedMarks", false);
     bool const registration = standalone && mod->get_param_bool("registrationMarks", false);
     bool const colour_bar = standalone && mod->get_param_bool("colourBars", false);
     bool const info = standalone && mod->get_param_bool("pageInformation", false);
-    bool const requested_marks = trim || registration || colour_bar || info;
+    bool const requested_marks = trim || bleed_marks || registration || colour_bar || info;
     if (requested_marks && _area_export) {
         pdf.report.add("(document)",
-                       registration || colour_bar || info
+                       bleed_marks || registration || colour_bar || info
                            ? _("Printer's marks were left out. Choose an artboard to include them.")
                            : _("Trim marks were left out. Choose an artboard to include them."),
                        Severity::Warning);
     }
     bool const printer_marks = requested_marks && !_area_export;
     if (printer_marks) {
-        pdf.set_printer_marks(trim, registration, colour_bar, info ? pm.getPageCount() : 0,
+        pdf.set_printer_marks(trim, bleed_marks, registration, colour_bar, info ? pm.getPageCount() : 0,
                               mod->get_param_float("trimMarkOffset", PdfBuilder::TrimMarks::OFFSET),
                               mod->get_param_float("trimMarkWeight", PdfBuilder::TrimMarks::WEIGHT));
     }
@@ -544,8 +545,9 @@ void PdfOutput::init()
             "<param name='bleedBottom' gui-text='" N_("Bottom bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
             "<param name='bleedLeft' gui-text='" N_("Left bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"
             "<param name='trimMarks' gui-text='" N_("Trim marks") "' type='bool'>false</param>\n"
+            "<param name='bleedMarks' gui-text='" N_("Bleed marks") "' type='bool'>false</param>\n"
             "<param name='trimMarkOffset' gui-text='" N_("Trim mark offset (pt)") "' type='float' min='0' max='144' precision='2'>6</param>\n"
-            "<param name='trimMarkWeight' gui-text='" N_("Trim mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
+            "<param name='trimMarkWeight' gui-text='" N_("Trim and bleed mark weight (pt)") "' type='float' min='0.1' max='2' precision='2'>0.25</param>\n"
             "<param name='registrationMarks' gui-text='" N_("Registration marks") "' type='bool'>false</param>\n"
             "<param name='colourBars' gui-text='" N_("CMYK colour bar") "' type='bool'>false</param>\n"
             "<param name='pageInformation' gui-text='" N_("Page information") "' type='bool'>false</param>\n"

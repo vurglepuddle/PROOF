@@ -194,10 +194,11 @@ public:
         _target_ppi = target_ppi;
         _jpeg_quality = jpeg_quality;
     }
-    void set_printer_marks(bool trim, bool registration, bool colour_bar, unsigned info_pages, double gap, double width)
+    void set_printer_marks(bool trim, bool bleed, bool registration, bool colour_bar,
+                           unsigned info_pages, double gap, double width)
     {
         _printer_marks = TrimMarks::Settings{TrimMarks::offset(gap), TrimMarks::weight(width), trim, registration,
-                                             colour_bar, info_pages};
+                                             colour_bar, info_pages, bleed};
     }
     /// Visible artwork, with the page's own bleed or the export override.
     Geom::Rect page_bleed(SPPage const &page) const;
