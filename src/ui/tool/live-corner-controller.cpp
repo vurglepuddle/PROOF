@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "live-corner-controller.h"
 
+#include <algorithm>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/stringlist.h>
@@ -10,6 +11,8 @@
 #include "desktop.h"
 #include "document-undo.h"
 #include "display/control/canvas-item-bpath.h"
+#include "display/control/canvas-item-ctrl.h"
+#include "live-corner-preview.h"
 #include "object/sp-item.h"
 #include "object/sp-rect.h"
 #include "object/sp-namedview.h"
@@ -40,7 +43,9 @@ class LiveCornerWidget final : public ControlPoint {
 public:
     LiveCornerWidget(LiveCornerController &owner, std::size_t corner)
         : ControlPoint(owner._pm._desktop, Geom::Point(), SP_ANCHOR_CENTER,
-                       CANVAS_ITEM_CTRL_TYPE_BOX_RADIUS), _owner(owner), _corner(corner)
+                       // Keep anchors and their handles above the enlarged corner target.
+                       CANVAS_ITEM_CTRL_TYPE_BOX_RADIUS, owner._pm.mpm()._path_data.dragpoint_group)
+        , _owner(owner), _corner(corner)
     {
         _canvas_item_ctrl->set_name("CanvasItemCtrl:LiveCorner");
     }
@@ -60,13 +65,24 @@ protected:
     bool clicked(ButtonReleaseEvent const &event) override
     {
         if (event.button != 1) return false;
-        if (event.modifiers & GDK_ALT_MASK) _owner.cycle(_corner);
-        else _owner.choose(_corner, event.modifiers & GDK_SHIFT_MASK);
+        _restore_on_double_click = false;
+        if (event.modifiers & GDK_ALT_MASK) {
+            _owner.cycle(_corner);
+        } else {
+            _restore_on_double_click = _owner._selected.contains(_corner);
+            _owner.choose(_corner, event.modifiers & GDK_SHIFT_MASK);
+        }
         return true;
     }
     bool doubleclicked(ButtonReleaseEvent const &event) override
     {
         if (event.button != 1) return false;
+        // The first release of a double-click is an ordinary click. Restore
+        // just that member so the popup can still edit the original group.
+        if (_restore_on_double_click && !_owner._selected.contains(_corner)) {
+            _owner.choose(_corner, true);
+        }
+        _restore_on_double_click = false;
         _owner.open(_corner, position());
         return true;
     }
@@ -84,6 +100,7 @@ protected:
 private:
     LiveCornerController &_owner;
     std::size_t _corner;
+    bool _restore_on_double_click = false;
 };
 
 bool isLiveCorner(ControlPoint const *point) { return dynamic_cast<LiveCornerWidget const *>(point); }
@@ -170,9 +187,14 @@ void LiveCornerController::geometryChanged()
 void LiveCornerController::refresh()
 {
     if (_dragging) return;
-    if (!_pm._path) { _widgets.clear(); return; }
-    auto shape = cast<SPShape>(_pm._path);
-    if (!shape || shape->hasPathEffectRecursive() || shape->hasMarkers()) { _widgets.clear(); return; }
+    auto shape = _pm._path ? cast<SPShape>(_pm._path) : nullptr;
+    if (!shape || shape->hasPathEffectRecursive() || shape->hasMarkers()) {
+        _selected.clear();
+        _shown.clear();
+        _widgets.clear();
+        return;
+    }
+    auto previous = std::move(_model.corners);
     auto text = _pm._path->getRepr()->attribute(attribute);
     auto parsed = Model::read(text);
     if (parsed && parsed->reconcile(_pm._spcurve)) _model = std::move(*parsed);
@@ -203,10 +225,16 @@ void LiveCornerController::refresh()
     }
     _points = _model.nodePoints();
     if (!_display->visible) {
+        _selected.clear();
         _shown.clear();
         _widgets.clear();
         return;
     }
+    // A different path can occupy the same manipulator after an external
+    // edit or Undo. An old widget index might now identify another corner.
+    bool const same = std::equal(previous.begin(), previous.end(), _model.corners.begin(), _model.corners.end(),
+        [](auto const &a, auto const &b) { return a.node == b.node && a.path == b.path; });
+    if (!same) _selected.clear();
     bool any = !_pm._selection.empty();
     std::vector<std::size_t> shown;
     for (std::size_t c = 0; c < _model.corners.size(); ++c) {
@@ -214,7 +242,9 @@ void LiveCornerController::refresh()
             auto angle = _model.displayAngle(_model.corners[c], _model.frame * _pm._getTransform());
             if (!angle || *angle > _display->maximum_angle * M_PI / 180 + 1e-8) continue;
         }
-        bool show = !any;
+        // A split can leave some original anchors selected alongside
+        // corners now selected by their widgets.
+        bool show = !any || _selected.contains(c);
         for (auto point : _points[c]) {
             point *= _pm._getTransform();
             for (auto selected : _pm._selection) {
@@ -225,8 +255,9 @@ void LiveCornerController::refresh()
     }
     // Keep thousands of on-canvas widgets out of large drawings, as Illustrator
     // does. Geometry and saved live parameters are unaffected by this display cap.
-    if (shown.size() > 100) shown.clear();
-    if (shown != _shown || _widgets.size() != shown.size()) {
+    if (shown.size() > widget_limit) shown.clear();
+    std::erase_if(_selected, [&](auto c) { return !std::binary_search(shown.begin(), shown.end(), c); });
+    if (!same || shown != _shown || _widgets.size() != shown.size()) {
         _widgets.clear();
         _shown = std::move(shown);
         for (auto c : _shown) _widgets.push_back(std::make_unique<LiveCornerWidget>(*this, c));
@@ -258,11 +289,9 @@ double LiveCornerController::displayScale() const
 
 void LiveCornerController::choose(std::size_t c, bool add)
 {
-    if (add) {
+    if (add || _selected.contains(c)) {
         if (!_selected.erase(c)) _selected.insert(c);
     } else {
-        // Keep a selected group when its member is double-clicked for Corners.
-        if (_selected.contains(c)) return;
         for (auto const &entry : _pm._multi_path_manipulator._mmap) {
             auto peer = entry.second->_corners.get();
             if (!peer || peer == this) continue;
@@ -343,6 +372,26 @@ double LiveCornerController::updateGroupRadius(double displayed_amount)
     return applied;
 }
 
+void LiveCornerController::previewSplitAnchors()
+{
+    auto const count = previewAnchors(_points, _editing, _pm._getTransform(), [&](std::size_t i, Geom::Point at) {
+        if (i < _anchor_preview.size()) {
+            _anchor_preview[i]->set_position(at);
+            return;
+        }
+        // Cyan squares distinguish the proposed endpoints from the original
+        // anchors. Leave their selection, handles and the widget's grab alone.
+        auto mark = make_canvasitem<CanvasItemCtrl>(_pm._desktop->getCanvasControls(), CANVAS_ITEM_CTRL_TYPE_NODE_SMOOTH, at);
+        mark->set_name("CanvasItemCtrl:LiveCornerAnchor");
+        mark->set_pickable(false);
+        mark->set_shape(CANVAS_ITEM_CTRL_SHAPE_SQUARE);
+        mark->set_fill(0x00ffffff);
+        mark->set_stroke(0x000000ff);
+        _anchor_preview.push_back(std::move(mark));
+    });
+    _anchor_preview.resize(count);
+}
+
 Geom::Point LiveCornerController::drag(std::size_t c, Geom::Point const &delta, bool cancelled)
 {
     if (cancelled) {
@@ -351,6 +400,7 @@ Geom::Point LiveCornerController::drag(std::size_t c, Geom::Point const &delta, 
             peer->_model = peer->_before;
             peer->_points = peer->_model.nodePoints();
             peer->_limit_preview.reset();
+            peer->_anchor_preview.clear();
             peer->_pm.previewCorners(peer->_pm._spcurve);
         }
     }
@@ -361,8 +411,10 @@ Geom::Point LiveCornerController::drag(std::size_t c, Geom::Point const &delta, 
         double amount = _start_radius + Geom::dot(local_delta, info->direction) *
             (_model.corners[c].rounding == Rounding::Relative ? 1 : std::tan(info->angle / 2)) /
             std::cos(info->angle / 2);
-        for (auto peer : groupControllers()) peer->_model = peer->_before;
+        auto const peers = groupControllers();
+        for (auto peer : peers) peer->_model = peer->_before;
         updateGroupRadius(amount * displayScale());
+        for (auto peer : peers) peer->previewSplitAnchors();
     }
     return widgetPosition(c);
 }
@@ -371,9 +423,29 @@ void LiveCornerController::finish(bool cancelled)
 {
     if (!_dragging) return;
     auto peers = groupControllers();
+    // Capture the active group before any participant rebuilds its anchors.
+    // If a chosen corner splits, transfer the whole group to its widgets,
+    // including already rounded peers. Keep a pre-existing widget group intact.
+    bool transfer = false;
+    if (!cancelled && !_cancelled && !_pm._selection.empty()) {
+        bool const widgets = std::any_of(_pm._multi_path_manipulator._mmap.begin(),
+                                         _pm._multi_path_manipulator._mmap.end(), [](auto const &entry) {
+            auto peer = entry.second->_corners.get();
+            return peer && !peer->_selected.empty();
+        });
+        if (!widgets && std::any_of(_pm._selection.begin(), _pm._selection.end(), [&](auto point) {
+                auto node = dynamic_cast<Node *>(point);
+                return node && !node->implicitSelection() && _pm._selection.individuallySelected(point);
+            })) {
+            for (auto peer : peers) for (auto i : peer->_editing) {
+                if (peer->_before.corners[i].radius == 0 && peer->_model.corners[i].radius > 0) transfer = true;
+            }
+        }
+    }
     bool changed = false;
     for (auto peer : peers) {
         peer->_limit_preview.reset();
+        peer->_anchor_preview.clear();
         if (cancelled || _cancelled) {
             peer->_model = peer->_before;
             if (peer->_pm._path) peer->_pm.previewCorners(peer->_pm._spcurve);
@@ -384,6 +456,7 @@ void LiveCornerController::finish(bool cancelled)
     }
     if (changed) DocumentUndo::done(_pm._desktop->getDocument(), RC_("Undo", "Edit live corners"), INKSCAPE_ICON("tool-node-editor"));
     for (auto peer : peers) {
+        if (changed && transfer) peer->_selected.insert(peer->_editing.begin(), peer->_editing.end());
         peer->_dragging = false;
         peer->_leader = nullptr;
         peer->_editing.clear();
@@ -397,7 +470,9 @@ void LiveCornerController::commit()
     std::vector<Geom::Point> selected;
     for (auto &subpath : _pm._subpaths) {
         for (auto node = subpath->begin(); node != subpath->end(); ++node) {
-            if (node->selected()) selected.push_back(node->position());
+            // A fill press includes every anchor for movement. These
+            // points were never chosen for individual editing.
+            if (node->selected() && !node->implicitSelection()) selected.push_back(node->position());
         }
     }
     auto restored = selected;
@@ -408,6 +483,8 @@ void LiveCornerController::commit()
             if (!std::any_of(selected.begin(), selected.end(), [&](auto const &point) {
                 return Geom::are_near(before[c][i] * transform, point, 1e-5);
             })) continue;
+            // A sharp point became two new endpoints. Keep them unselected.
+            if (before[c].size() == 1 && after[c].size() == 2) continue;
             if (before[c].size() == after[c].size()) restored.push_back(after[c][i] * transform);
             else for (auto point : after[c]) restored.push_back(point * transform);
         }
@@ -491,6 +568,7 @@ void LiveCornerController::pathReleased()
 {
     if (_leader) _leader->finish(true);
     _limit_preview.reset();
+    _anchor_preview.clear();
     _dragging = false;
     _editing.clear();
     _updating = true;

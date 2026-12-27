@@ -348,7 +348,8 @@ void SPDesktop::setTool(std::string const &toolName)
  * Sets the coordinate status to a given point
  */
 void SPDesktop::set_coordinate_status(Geom::Point const &p) {
-    _widget->setCoordinateStatus(p);
+    // Control points can move before the desktop has a status bar.
+    if (_widget) _widget->setCoordinateStatus(p);
 }
 
 Inkscape::UI::Dialog::DialogContainer *SPDesktop::getContainer()

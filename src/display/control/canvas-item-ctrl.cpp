@@ -22,6 +22,7 @@
 #include <iostream>
 
 #include "ctrl-handle-rendering.h"
+#include "live-corner-ctrl.h"
 #include "preferences.h" // Default size.
 #include "ui/widget/canvas.h"
 
@@ -639,6 +640,21 @@ void CanvasItemCtrl::_render(CanvasItemBuffer &buf) const
 
     cairo_set_source_surface(buf.cr->cobj(), const_cast<cairo_surface_t *>(_cache->cobj()), x, y); // C API is const-incorrect.
     buf.cr->paint();
+
+    if (_handle.selected && _handle.type == CANVAS_ITEM_CTRL_TYPE_BOX_RADIUS && dynamic_cast<LiveCornerCtrl const *>(this)) {
+        // Keep the dot legible against both the resting and hovered fills. Draw inside
+        // the pixel-aligned circle, without modifying the shared handle bitmap.
+        auto const radius = std::min(1.5, center_offset.x() * .42);
+        buf.cr->save();
+        buf.cr->begin_new_path();
+        buf.cr->arc(x + center_offset.x(), y + center_offset.y(), radius * 1.5, 0, 2 * M_PI);
+        buf.cr->set_source_rgb(1, 1, 1);
+        buf.cr->fill();
+        buf.cr->arc(x + center_offset.x(), y + center_offset.y(), radius, 0, 2 * M_PI);
+        buf.cr->set_source_rgb(0, 0, 0);
+        buf.cr->fill();
+        buf.cr->restore();
+    }
 }
 
 void CanvasItemCtrl::_invalidate_ctrl_handles()

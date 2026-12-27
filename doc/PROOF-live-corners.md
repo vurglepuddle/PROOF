@@ -1,13 +1,19 @@
 # Live Corners in Direct Selection
 
 The A tool shows a circular corner widget just inside a corner anchor. Selecting
-an entire supported path shows all its widgets; selecting anchors shows their
-own widgets. Smooth joins and open endpoints have none. Click a widget to choose
-that corner, Shift-click to add or remove corners, then drag one of the chosen
-widgets to give them a common radius. With no individual widget selection,
-dragging a visible widget edits all the visible corners on that object.
-Selected anchors map to the new split endpoints on commit, so another drag
-continues to edit the same corner subset.
+an entire supported path shows all its widgets. Selecting anchors shows
+their own widgets. Smooth joins and open endpoints have none. Click a
+widget to choose a corner. A dot appears inside the circle. Click it
+again to remove it. Shift-click adds or removes individual corners.
+The hit area reaches two screen pixels beyond the circle. A nearby
+anchor still takes priority where the two targets overlap.
+
+Drag a chosen widget to give the group a common radius. Without a
+widget selection the drag edits the visible corners together.
+Cyan squares with a dark edge track the proposed endpoints as you drag.
+They accept no clicks. Escape cancels the edit. Releasing the button
+creates the new anchors without selecting them or exposing their
+handles. A second drag keeps the chosen corners together.
 
 The starting widget is 21 screen pixels from its anchor along the inward
 bisector (about 15 pixels inside each edge at a right angle), following the

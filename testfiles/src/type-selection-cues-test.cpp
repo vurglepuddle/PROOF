@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Render actual Direct Selection controls to memory. No window or pointer input.
+// Render Direct Selection controls to memory without physical input.
+// Only GroupedCornersPopup requires a window. It needs PROOF_SHOW_WINDOWS=1.
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <gtest/gtest.h>
+#include <glibmm/main.h>
 #include <gtkmm/init.h>
+#include <gtkmm/popover.h>
+#include <gtkmm/spinbutton.h>
+#include <gtkmm/window.h>
 
 #include "box-frame.h"
 #include "desktop.h"
@@ -33,6 +39,7 @@
 #include "ui/knot/knot-holder-entity.h"
 #include "ui/shape-editor.h"
 #include "ui/tool/control-point-selection.h"
+#include "ui/tool/live-corners.h"
 #include "ui/tool/node.h"
 #include "ui/tool/path-manipulator.h"
 #include "ui/tools/node-tool.h"
@@ -42,6 +49,7 @@
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/unit-menu.h"
 #include "util/scope_exit.h"
+#include "xml/repr.h"
 
 namespace Inkscape {
 namespace {
@@ -125,6 +133,31 @@ protected:
     }
 
     void dragTransformedClip(bool grouped);
+    void groupedCorners(bool use_popup);
+
+    void dragCorner(Geom::Point from, Geom::Point delta)
+    {
+        // Start outside the painted circle, within its additional two pixels.
+        from -= Geom::Point(5, 0);
+        auto widget = controls->pick_item(desktop->doc2dt(from));
+        ASSERT_TRUE(widget);
+        ASSERT_EQ(widget->get_name(), "CanvasItemCtrl:LiveCorner");
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(desktop->doc2dt(from));
+        ASSERT_TRUE(widget->handle_event(press));
+        MotionEvent drag;
+        drag.pos = desktop->d2w(desktop->doc2dt(from + delta));
+        drag.modifiers = GDK_BUTTON1_MASK;
+        EXPECT_TRUE(widget->handle_event(drag));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.pos = drag.pos;
+        release.modifiers = drag.modifiers;
+        EXPECT_TRUE(widget->handle_event(release));
+        doc->ensureUpToDate();
+    }
+
 
     /// Press, move and release the first button between document points. Equal points only click.
     void dragPointer(Geom::Point from, Geom::Point to, unsigned modifiers = 0)
@@ -293,6 +326,100 @@ TEST_F(TypeSelectionCues, PureCyanOneDevicePixelAndDeselect)
     selection->clear();
     auto const cleared = render(*controls, 2);
     EXPECT_EQ(pixel(*cleared, x, row) | pixel(*cleared, x, row - 1), 0u);
+}
+
+TEST_F(TypeSelectionCues, LiveCornerDragPreviewsBothEndsAndEscapeRestoresThePath)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<path id='shape' d='M40 40H240V160H40Z'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto path = doc->getObjectById("shape");
+    ASSERT_TRUE(path);
+    desktop->getSelection()->set(path);
+    auto flush = [] {
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    };
+    flush();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto original = sp_repr_save_buf(doc->getReprDoc());
+    auto const centre = desktop->doc2dt({40, 40}) +
+                        21. * Geom::unit_vector(desktop->doc2dt({41, 41}) - desktop->doc2dt({40, 40})) /
+                        desktop->current_zoom();
+    auto at = [&](Cairo::ImageSurface &image, Geom::Point point) {
+        auto p = desktop->doc2dt(point);
+        return pixel(image, int(std::round(p.x())), int(std::round(p.y())));
+    };
+    for (bool cancel : {true, false}) {
+        flush();
+        auto initial = render(*controls);
+        auto widget = controls->pick_item(centre);
+        ASSERT_TRUE(widget);
+        ASSERT_EQ(widget->get_name(), "CanvasItemCtrl:LiveCorner");
+        ButtonPressEvent press;
+        press.button = 1;
+        press.num_press = 1;
+        press.pos = desktop->d2w(centre);
+        ASSERT_TRUE(widget->handle_event(press));
+        MotionEvent drag;
+        drag.modifiers = GDK_BUTTON1_MASK;
+        for (double radius : {16., 40.}) {
+            drag.pos = desktop->d2w(centre + desktop->doc2dt({radius / 2, radius / 2}) - desktop->doc2dt({0, 0}));
+            EXPECT_TRUE(widget->handle_event(drag));
+            auto image = render(*controls);
+            for (auto point : {Geom::Point(40 + radius, 40), Geom::Point(40, 40 + radius)}) {
+                EXPECT_NE(at(*initial, point), cyan);
+                EXPECT_EQ(at(*image, point), cyan);
+                auto hit = controls->pick_item(desktop->doc2dt(point));
+                if (hit) EXPECT_NE(hit->get_name(), "CanvasItemCtrl:LiveCornerAnchor");
+            }
+            if (radius == 40.) EXPECT_NE(at(*image, {56, 40}), cyan);
+            EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        }
+        if (cancel) {
+            GdkKeymapKey *keys = nullptr;
+            int count = 0;
+            ASSERT_TRUE(gdk_display_map_keyval(gdk_display_get_default(), GDK_KEY_Escape, &keys, &count));
+            auto free_keys = scope_exit([&] { g_free(keys); });
+            ASSERT_GT(count, 0);
+            KeyPressEvent escape;
+            escape.keyval = GDK_KEY_Escape;
+            escape.keycode = keys[0].keycode;
+            escape.group = keys[0].group;
+            EXPECT_TRUE(widget->handle_event(escape));
+            flush();
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+            EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        } else {
+            ButtonReleaseEvent release;
+            release.button = 1;
+            release.modifiers = drag.modifiers;
+            release.pos = drag.pos;
+            EXPECT_TRUE(widget->handle_event(release));
+            doc->ensureUpToDate();
+            flush();
+            ASSERT_TRUE(path->getAttribute("inkscape:live-corners"));
+            EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 8u);
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+            doc->ensureUpToDate();
+            flush();
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+            EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        }
+        auto cleared = render(*controls);
+        EXPECT_NE(at(*cleared, {80, 40}), cyan);
+        EXPECT_NE(at(*cleared, {40, 80}), cyan);
+    }
 }
 
 TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)
@@ -1167,6 +1294,331 @@ TEST_F(TypeSelectionCues, PointKnotIncludesRelativeBaselineOffsets)
     check("nested-dy", {35, 80}, Geom::Y);
     check("turned-dy", {140, 45}, Geom::X);
     check("vertical-dx", {180, 35}, Geom::X);
+}
+
+TEST_F(TypeSelectionCues, LiveCornerDotAndHitAreaKeepNearbyAnchorClickable)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool(UI::LiveCorners::show_widgets_preference, true);
+    Preferences::get()->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    activate();
+    auto path = cast<SPPath>(doc->getObjectById("path"));
+    ASSERT_TRUE(path);
+    desktop->getSelection()->set(path);
+    // Changing the selected path refreshes its actual widgets synchronously. The
+    // second subpath puts an anchor's hit area across the enlarged corner target.
+    path->setAttribute("d", "M40 40H220V160H40Z M64 55H180");
+    doc->ensureUpToDate();
+    controls->update(true);
+    auto const c = 40. + 21. / std::sqrt(2.);
+    auto const center = desktop->doc2dt({c, c});
+    auto widget = dynamic_cast<CanvasItemCtrl *>(controls->pick_item(center));
+    ASSERT_TRUE(widget);
+    ASSERT_EQ(widget->get_name(), "CanvasItemCtrl:LiveCorner");
+    // The 6.5 px styled circle gains 2 px radially, without square corners.
+    EXPECT_EQ(controls->pick_item(center - Geom::Point(5, 0)), widget);
+    EXPECT_FALSE(widget->contains(center - Geom::Point(5.5, 0)));
+    EXPECT_FALSE(widget->contains(center - Geom::Point(4, 4)));
+    auto const overlap = center + Geom::Point(4.8, 0);
+    EXPECT_TRUE(widget->contains(overlap));
+    auto winner = controls->pick_item(overlap);
+    ASSERT_TRUE(winner);
+    EXPECT_EQ(winner->get_name(), "CanvasItemCtrl:Node");
+
+    auto ordinary = make_canvasitem<CanvasItemCtrl>(controls, CANVAS_ITEM_CTRL_TYPE_BOX_RADIUS, center);
+    for (int scale : {1, 2}) {
+        for (bool hover : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << "scale " << scale << " hover " << hover);
+            auto x = int(center.x() * scale), y = int(center.y() * scale);
+            widget->set_normal(false);
+            ordinary->set_normal(false);
+            widget->set_hover(hover);
+            ordinary->set_hover(hover);
+            auto const plain = render(*widget, scale);
+            auto const box = render(*ordinary, scale);
+            auto const bytes = box->get_stride() * box->get_height();
+            EXPECT_EQ(std::memcmp(plain->get_data(), box->get_data(), bytes), 0);
+            EXPECT_FALSE(ordinary->contains(center - Geom::Point(5, 0)));
+            widget->set_selected();
+            ordinary->set_selected();
+            auto const selected = render(*widget, scale);
+            auto const other = render(*ordinary, scale);
+            // Dark central dot on both the white and the blue fill, no ink in the extra hit area.
+            auto const dot = pixel(*selected, x, y);
+            EXPECT_EQ(dot >> 24, 255u);
+            EXPECT_LT(dot & 255u, 80u);
+            EXPECT_GT(pixel(*other, x, y) & 255u, 160u);
+            EXPECT_EQ(pixel(*selected, x - 5 * scale, y), 0u);
+            widget->set_selected(false);
+            auto const cleared = render(*widget, scale);
+            EXPECT_EQ(std::memcmp(plain->get_data(), cleared->get_data(), bytes), 0);
+        }
+    }
+}
+
+TEST_F(TypeSelectionCues, LiveCornerClickTogglesOneMemberAcrossObjects)
+{
+    groupedCorners(false);
+}
+
+TEST_F(TypeSelectionCues, GroupedCornersPopupChangesBothObjectsInOneUndo)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(true);
+}
+
+void TypeSelectionCues::groupedCorners(bool use_popup)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<path id='left' d='M30 30H130V130H30Z'/><path id='right' d='M180 30H280V130H180Z'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto left = doc->getObjectById("left"), right = doc->getObjectById("right");
+    ASSERT_TRUE(left && right);
+    desktop->getSelection()->setList(std::vector{left, right});
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    auto click = [&](double x, unsigned modifiers = 0, bool twice = false) {
+        controls->update(true);
+        auto const offset = 21. / std::sqrt(2.) / desktop->current_zoom();
+        auto const pos = desktop->doc2dt({x + offset, 30. + offset});
+        auto widget = controls->pick_item(pos * desktop->getCanvas()->get_geom_affine());
+        ASSERT_TRUE(widget);
+        ASSERT_EQ(widget->get_name(), "CanvasItemCtrl:LiveCorner");
+        ButtonPressEvent press;
+        press.button = 1;
+        press.modifiers = modifiers;
+        press.pos = desktop->d2w(pos);
+        ASSERT_TRUE(widget->handle_event(press));
+        if (twice) {
+            press.num_press = 2;
+            ASSERT_TRUE(widget->handle_event(press));
+        }
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.modifiers = modifiers | GDK_BUTTON1_MASK;
+        release.pos = press.pos;
+        ASSERT_TRUE(widget->handle_event(release));
+    };
+    auto check = [&](bool first, bool second) {
+        auto image = render(*controls);
+        auto dot = [&](double x) {
+            auto const pos = desktop->doc2dt({x + 21. / std::sqrt(2.), 30. + 21. / std::sqrt(2.)});
+            auto color = pixel(*image, int(pos.x()), int(pos.y()));
+            return (color >> 24) == 255 && (color & 255) < 80;
+        };
+        EXPECT_EQ(dot(30), first);
+        EXPECT_EQ(dot(180), second);
+    };
+    ASSERT_NO_FATAL_FAILURE(click(30));
+    check(true, false);
+    ASSERT_NO_FATAL_FAILURE(click(180, GDK_SHIFT_MASK));
+    check(true, true);
+    ASSERT_NO_FATAL_FAILURE(click(30));
+    check(false, true);
+    ASSERT_NO_FATAL_FAILURE(click(30, GDK_SHIFT_MASK));
+    check(true, true);
+    ASSERT_NO_FATAL_FAILURE(click(180, GDK_SHIFT_MASK));
+    check(true, false);
+    ASSERT_NO_FATAL_FAILURE(click(30));
+    check(false, false);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    if (!use_popup) {
+        // A peer can lose its corners without losing its object selection.
+        // Its stale widget must not constrain or join the next edit.
+        ASSERT_NO_FATAL_FAILURE(click(30));
+        ASSERT_NO_FATAL_FAILURE(click(180, GDK_SHIFT_MASK));
+        right->setAttribute("d", "M180 30H280");
+        doc->ensureUpToDate();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+        controls->update(true);
+        auto const c = 30. + 21. / std::sqrt(2.);
+        ASSERT_NO_FATAL_FAILURE(dragCorner({c, c}, {8, 8}));
+        EXPECT_TRUE(left->getAttribute(UI::LiveCorners::attribute));
+        EXPECT_FALSE(right->getAttribute(UI::LiveCorners::attribute));
+        EXPECT_STREQ(right->getAttribute("d"), "M180 30H280");
+        return;
+    }
+
+    // The second press goes through the same pair of events sent by Canvas.
+    // The first release removes one member. Opening Corners must restore it.
+    Gtk::Window host;
+    host.set_default_size(320, 200);
+    host.set_child(*desktop->getCanvas());
+    auto detach = scope_exit([&] { host.unset_child(); });
+    host.present();
+    auto flush = [&] {
+        for (int i = 0; i < 200 && context->pending(); ++i) context->iteration(false);
+    };
+    flush();
+    ASSERT_NO_FATAL_FAILURE(click(30));
+    ASSERT_NO_FATAL_FAILURE(click(180, GDK_SHIFT_MASK));
+    ASSERT_NO_FATAL_FAILURE(click(30));
+    ASSERT_NO_FATAL_FAILURE(click(30, 0, true));
+    flush();
+    Gtk::Popover *popup = nullptr;
+    for (auto child = desktop->getCanvas()->get_first_child(); child; child = child->get_next_sibling()) {
+        if (auto candidate = dynamic_cast<Gtk::Popover *>(child); candidate && candidate->get_visible()) {
+            popup = candidate;
+            break;
+        }
+    }
+    ASSERT_TRUE(popup && popup->get_child());
+    Gtk::SpinButton *radius = nullptr;
+    for (auto child = popup->get_child()->get_first_child(); child; child = child->get_next_sibling()) {
+        if (auto spin = dynamic_cast<Gtk::SpinButton *>(child)) radius = spin;
+    }
+    ASSERT_TRUE(radius);
+    radius->set_text("12");
+    radius->update();
+    popup->popdown();
+    flush();
+    doc->ensureUpToDate();
+    double common = 0;
+    for (auto path : {left, right}) {
+        auto model = UI::LiveCorners::Model::read(path->getAttribute(UI::LiveCorners::attribute));
+        ASSERT_TRUE(model);
+        unsigned positive = 0;
+        for (auto const &corner : model->corners) {
+            if (corner.radius <= 0) continue;
+            ++positive;
+            if (!common) common = corner.radius;
+            EXPECT_DOUBLE_EQ(corner.radius, common);
+        }
+        EXPECT_EQ(positive, 1u);
+    }
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(TypeSelectionCues, LiveCornerSecondDragKeepsTheSubsetWithoutSelectingSplitEnds)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setBool("/tools/nodes/show_handles", true);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<path id='shape' stroke='black' stroke-width='4' d='M40 40H240V160H40Z'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto path = doc->getObjectById("shape");
+    ASSERT_TRUE(path);
+    auto &points = *nodes->_selected_nodes;
+    auto flush = [&] {
+        doc->ensureUpToDate();
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+        controls->update(true);
+    };
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    for (unsigned chosen : {1u, 3u}) {
+        SCOPED_TRACE(chosen);
+        desktop->getSelection()->clear();
+        ASSERT_NO_FATAL_FAILURE(dragPointer({40, 40}, {40, 40}));
+        if (chosen == 3) {
+            ASSERT_NO_FATAL_FAILURE(dragPointer({240, 40}, {240, 40}, GDK_SHIFT_MASK));
+            ASSERT_NO_FATAL_FAILURE(dragPointer({240, 160}, {240, 160}, GDK_SHIFT_MASK));
+        }
+        flush();
+        ASSERT_EQ(points.size(), chosen);
+        for (double step : {0., 8.}) {
+            auto c = 40. + 21. / std::sqrt(2.) + step;
+            ASSERT_NO_FATAL_FAILURE(dragCorner({c, c}, {8, 8}));
+            flush();
+            auto model = UI::LiveCorners::Model::read(path->getAttribute(UI::LiveCorners::attribute));
+            ASSERT_TRUE(model);
+            unsigned positive = 0;
+            for (auto const &corner : model->corners) {
+                if (corner.radius <= 0) continue;
+                ++positive;
+                EXPECT_NEAR(corner.radius, 16 + 2 * step, .001);
+            }
+            EXPECT_EQ(positive, chosen);
+            EXPECT_TRUE(points.empty());
+            EXPECT_EQ(points.allPoints().size(), 4u + chosen);
+            for (auto point : points.allPoints()) {
+                auto node = dynamic_cast<UI::Node *>(point);
+                ASSERT_TRUE(node);
+                EXPECT_FALSE(node->front()->visible());
+                EXPECT_FALSE(node->back()->visible());
+            }
+        }
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        flush();
+        EXPECT_FALSE(path->getAttribute(UI::LiveCorners::attribute));
+        EXPECT_EQ(points.allPoints().size(), 4u);
+    }
+}
+
+TEST_F(TypeSelectionCues, LiveCornerMixedPeersKeepTheirChosenCornersOnASecondDrag)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+        "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'>"
+        "<path id='left' d='M30 30H118 C124.627417 30 130 35.372583 130 42 V130 H30Z' "
+        "inkscape:live-corners='1|M30 30H130V130H30Z|0,1,12,0,0;'/><path id='right' d='M180 30H280V130H180Z'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto &points = *tool->_selected_nodes;
+    auto left = doc->getObjectById("left"), right = doc->getObjectById("right");
+    ASSERT_TRUE(left && right);
+    desktop->getSelection()->setList(std::vector{left, right});
+    for (auto point : points.allPoints()) {
+        if (Geom::are_near(point->position(), desktop->doc2dt({118, 30})) ||
+            Geom::are_near(point->position(), desktop->doc2dt({180, 30}))) points.insert(point);
+    }
+    ASSERT_EQ(points.size(), 2u);
+    for (double step : {0., 8.}) {
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+        controls->update(true);
+        auto offset = 21. / std::sqrt(2.) + step;
+        ASSERT_NO_FATAL_FAILURE(dragCorner({180. + offset, 30. + offset}, {8, 8}));
+        // Keep the deliberately chosen left endpoint. Neither new point on
+        // the right was chosen, but both shapes still share the adjustment.
+        EXPECT_EQ(points.size(), 1u);
+        for (auto item : {left, right}) {
+            auto model = UI::LiveCorners::Model::read(item->getAttribute(UI::LiveCorners::attribute));
+            ASSERT_TRUE(model);
+            unsigned positive = 0;
+            for (auto const &corner : model->corners) {
+                if (corner.radius <= 0) continue;
+                ++positive;
+                EXPECT_NEAR(corner.radius, 16 + 2 * step, .001);
+            }
+            EXPECT_EQ(positive, 1u);
+        }
+    }
 }
 
 TEST_F(TypeSelectionCues, InlineKnotMatchesCornerAndKeepsShaperHitArea)

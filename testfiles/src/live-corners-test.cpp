@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include "svg/svg.h"
+#include "ui/tool/live-corner-preview.h"
 #include "ui/tool/live-corners.h"
 
 using namespace Inkscape::UI::LiveCorners;
@@ -112,6 +113,57 @@ TEST(LiveCorners, OneAndThreeCornerSelectionsKeepTheOtherCornersSharp)
         unsigned curved = 0;
         for (auto const &curve : path[0]) curved += dynamic_cast<Geom::CubicBezier const *>(&curve) != nullptr;
         EXPECT_EQ(curved, selected.size());
+    }
+}
+
+TEST(LiveCorners, DragPreviewTracksTheEditedSplitThroughBothTransforms)
+{
+    auto model = rectangle();
+    model.frame = Geom::Scale(2, .5) * Geom::Translate(13, -7);
+    auto const desktop = Geom::Rotate(.4) * Geom::Translate(-80, 18);
+    model.setRadius({3}, 12); // A different live corner is outside the drag.
+    auto const original = model.write();
+    auto const to_desktop = model.frame * desktop;
+    std::vector<Geom::Point> anchors;
+    for (auto radius : {5., 31., 0., 12.}) {
+        auto draft = model;
+        draft.setRadius({1}, radius);
+        auto const count = previewAnchors(draft.nodePoints(), {1}, desktop, [&](std::size_t i, Geom::Point at) {
+            if (i == anchors.size()) anchors.push_back(at);
+            else anchors.at(i) = at;
+        });
+        anchors.resize(count);
+        ASSERT_EQ(count, radius ? 2u : 1u);
+        EXPECT_TRUE(Geom::are_near(anchors[0], Geom::Point(160 - radius, 0) * to_desktop, 1e-5));
+        if (radius) EXPECT_TRUE(Geom::are_near(anchors[1], Geom::Point(160, radius) * to_desktop, 1e-5));
+    }
+    EXPECT_EQ(model.write(), original);
+}
+
+TEST(LiveCorners, DragPreviewUsesLimitedPeerEndpointsAndClearsUnusedMarkers)
+{
+    auto first = rectangle();
+    auto second = Model::fromPath(sp_svg_read_pathv("M0,0 H110 V50 H0 Z"));
+    std::vector<RadiusGroup> groups{{&first, {0, 1}, 1}, {&second, {1, 2}, 2}};
+    auto const applied = setSharedRadius(groups, 100);
+    EXPECT_NEAR(applied, 50, .001);
+    for (auto const &group : groups) {
+        auto const points = group.model->nodePoints();
+        auto const curves = group.model->roundedCurves(group.corners);
+        std::vector<Geom::Point> marks;
+        auto place = [&](std::size_t, Geom::Point at) { marks.push_back(at); };
+        EXPECT_EQ(previewAnchors(points, group.corners, Geom::identity(), place), 4u);
+        ASSERT_EQ(marks.size(), 4u);
+        ASSERT_EQ(curves.size(), 2u);
+        for (auto const &path : curves) {
+            for (auto end : {path.initialPoint(), path.finalPoint()}) {
+                EXPECT_NE(std::find(marks.begin(), marks.end(), end), marks.end());
+            }
+        }
+        EXPECT_EQ(previewAnchors(points, {}, Geom::identity(), place), 0u);
+        EXPECT_EQ(previewAnchors(points, {points.size()}, Geom::identity(), place), 0u);
+        EXPECT_EQ(previewAnchors(points, std::vector<std::size_t>(widget_limit + 1), Geom::identity(), place), 0u);
+        EXPECT_EQ(marks.size(), 4u);
     }
 }
 

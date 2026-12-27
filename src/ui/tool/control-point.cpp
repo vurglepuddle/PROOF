@@ -11,6 +11,7 @@
 
 #include "commit-events.h"
 #include "desktop.h"
+#include "display/control/live-corner-ctrl.h"
 #include "display/control/snap-indicator.h"
 #include "message-context.h"
 #include "object/sp-namedview.h"
@@ -50,7 +51,12 @@ ControlPoint::ControlPoint(SPDesktop *d, Geom::Point const &initial_pos, SPAncho
     : _desktop(d)
     , _position(initial_pos)
 {
-    _canvas_item_ctrl = make_canvasitem<Inkscape::CanvasItemCtrl>(group ? group : _desktop->getCanvasControls(), type);
+    if (!group) group = _desktop->getCanvasControls();
+    if (type == CANVAS_ITEM_CTRL_TYPE_BOX_RADIUS) {
+        _canvas_item_ctrl = make_canvasitem<LiveCornerCtrl>(group);
+    } else {
+        _canvas_item_ctrl = make_canvasitem<CanvasItemCtrl>(group, type);
+    }
     _canvas_item_ctrl->set_name("CanvasItemCtrl:ControlPoint");
     _canvas_item_ctrl->set_anchor(anchor);
 

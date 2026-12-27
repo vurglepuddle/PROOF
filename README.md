@@ -86,6 +86,8 @@ its separations against the printer’s requirements before production.
 
 - **Workspace.** Edit anchors with [Direct Selection](doc/PROOF-direct-selection.md)
   and adjust [Live Corners](doc/PROOF-live-corners.md) on the canvas.
+  A dot marks each chosen corner. Drag to see the two new anchors
+  move, or double-click to enter a radius for the group.
   With a clipped object selected, use **Object > Clip > Edit Mask**
   to adjust its outline or **Edit Contents** to work on the artwork.
   Properties follows the selection. Stroke and Layers can dock alongside it.

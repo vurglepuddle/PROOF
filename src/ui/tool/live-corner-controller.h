@@ -13,7 +13,7 @@
 #include <memory>
 #include <set>
 
-namespace Inkscape { class CanvasItemBpath; }
+namespace Inkscape { class CanvasItemBpath; class CanvasItemCtrl; }
 namespace Inkscape::UI {
 class PathManipulator;
 class LiveCornerWidget;
@@ -45,6 +45,7 @@ private:
     void commit();
     std::vector<LiveCornerController *> groupControllers();
     double updateGroupRadius(double displayed_amount);
+    void previewSplitAnchors();
     Geom::Point widgetPosition(std::size_t corner) const;
     double displayScale() const;
 
@@ -62,6 +63,7 @@ private:
     std::vector<std::shared_ptr<PathManipulator>> _peers;
     sigc::scoped_connection _refresh_idle;
     CanvasItemPtr<Inkscape::CanvasItemBpath> _limit_preview;
+    std::vector<CanvasItemPtr<Inkscape::CanvasItemCtrl>> _anchor_preview;
 
     Gtk::Popover _popup;
     Gtk::Box _fields{Gtk::Orientation::VERTICAL, 5};
