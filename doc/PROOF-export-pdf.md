@@ -45,9 +45,8 @@ The command line never opens it.
   Security and Summary. General describes compatibility and offers choices
   for hyperlinks, visible layers, page thumbnails and optional Fast Web
   View. Compression controls how the writer packs drawing commands and
-  eligible RGB pictures. A separate option can lower the resolution of
-  eligible RGB PNGs. An independent JPEG quality choice can make a
-  smaller preview copy.
+  pictures. Choose resolution and JPEG quality separately for eligible
+  RGB and grayscale PNGs when making a smaller preview copy.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
 - **Output** and **Summary** describe the current document’s PDF output
@@ -287,7 +286,7 @@ It leaves a picture alone if eligibility is uncertain. Limits include
 16,777,216 pixels per source, 65,536 pixels on either
 axis, 64 MiB of encoded PNG and a 12 MiB working row buffer. A single
 export processes up to 67,108,864 source pixels across reductions.
-The separate RGB compression and JPEG choices apply only to RGB pictures.
+Lossless RGB optimization applies only to RGB pictures.
 
 A preset or an Export format row remembers both choices. Older rows
 keep any saved RGB setting and leave grayscale reduction off.
@@ -322,6 +321,27 @@ Illustrator saves and LaTeX overlays ignore it.
 
 `pdf-rgb-jpeg-smoke.py` checks the actual compression and dimensions
 in the PDF, including repeated placements and retained CMYK samples.
+
+## JPEG quality for grayscale PNGs
+
+Use **Compression > JPEG quality for grayscale PNGs** to make a smaller
+copy of a grayscale photograph. It starts at **Off**. Choose **High
+(95)**, **Medium (80)** or **Low (60)** separately from the RGB choice.
+Grayscale JPEGs keep one channel. Use **Off** for scanned type and
+fine lines where sharp edges matter.
+
+Only opaque, untagged 8-bit grayscale PNGs qualify. A profile on the
+placement, retained print samples and even partial print metadata
+protect both RGB and grayscale pictures from resizing and JPEG encoding.
+The writer applies any selected grayscale reduction first. The same
+limits, preset rules and exclusions as for RGB apply. The review of a
+local Adobe settings file lists any JPEG qualities it leaves active.
+It does not infer a quality from the file's compression method.
+
+The `gray-choices`, `gray-placements`, `gray-exclusions` and
+`gray-bypass` groups in `pdf-rgb-jpeg-smoke.py` check the single
+channel in both the PDF and the compressed stream, quality, dimensions,
+protected pictures and unchanged Illustrator and LaTeX output.
 
 ## Fast Web View
 

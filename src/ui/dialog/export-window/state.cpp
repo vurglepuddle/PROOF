@@ -259,6 +259,7 @@ std::vector<Recipe> decode_rows(std::string const &data)
             recipe.options.emplace("downsampleRgb", "off");
             recipe.options.emplace("downsampleGray", "off");
             recipe.options.emplace("jpegRgb", "off");
+            recipe.options.emplace("jpegGray", "off");
             recipe.options.emplace("embedThumbnails", "false");
             recipe.options.emplace("fastWebView", "false");
             recipe.options.emplace("colourBars", "false");

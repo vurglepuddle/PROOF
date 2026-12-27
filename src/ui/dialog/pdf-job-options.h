@@ -18,6 +18,7 @@ struct Capabilities {
     bool jpeg_rgb = false;
     bool bleed_marks = false;
     bool downsample_gray = false;
+    bool jpeg_gray = false;
 };
 
 struct Preview {

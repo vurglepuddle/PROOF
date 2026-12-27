@@ -55,8 +55,10 @@ may offer fewer controls.
    requires the optional Windows x64 helper. To discard excess pixels in
    eligible PNGs, [reduce picture resolution](doc/PROOF-export-pdf.md#reduce-picture-resolution)
    separately for RGB and grayscale in the exported copy. For a smaller preview, choose a
-   [JPEG quality](doc/PROOF-export-pdf.md#jpeg-quality-for-rgb-pngs)
-   for eligible opaque RGB PNGs. Both options start off and leave the
+   JPEG quality for eligible opaque
+   [RGB](doc/PROOF-export-pdf.md#jpeg-quality-for-rgb-pngs) or
+   [grayscale](doc/PROOF-export-pdf.md#jpeg-quality-for-grayscale-pngs)
+   PNGs. These choices start off and leave the
    original pictures alone.
 
 Print Preflight checks the source drawing. Inspect the finished PDF and

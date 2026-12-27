@@ -287,8 +287,10 @@ case "$scope" in
             PdfRgbDownsample.AntialiasesAnOddFactorCheckerboard \
             PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes \
             PdfGrayDownsample.OnlyPlainOpaqueGray8WithMatchingDimensions \
-            PdfGrayDownsample.IndependentPlacementSizesAndRgbOnlyJpeg \
+            PdfGrayDownsample.IndependentPlacementSizesAndJpeg \
             PdfGrayDownsample.OneChannelMatchesBicubicRgbAndRejectsWrongLayouts \
+            PdfGrayJpeg.RefusesExtraChannelsInvalidSizesAndUnknownQuality \
+            PdfGrayJpeg.AllQualitiesKeepOneChannelAndOddDimensions \
             PdfRgbJpeg.RejectsUnsupportedQualityDimensionsAndByteCounts \
             PdfRgbJpeg.AllQualitiesKeepOddDimensionsAndFullChromaResolution
         run_suite test_pdf-job-options \
@@ -318,6 +320,7 @@ case "$scope" in
             PdfJobOptions.UnsupportedSamplingLeavesTheDraftAlone \
             PdfJobOptions.InvalidSamplingRejectsTheEntireDraft \
             PdfJobOptions.MissingOrPartialSamplingWarnsWithTheActiveSizeAndThreshold \
+            PdfJobOptions.EachActiveJpegQualityIsNamedOnceBeforeApply \
             PdfJobOptions.WarnsAboutActiveJpegWithoutCopyingQuality \
             PdfJobOptions.BleedMarksAreCopiedWhereTheWriterHasThem \
             PdfJobOptions.PressRequestsWarnOncePerGroup \
@@ -351,6 +354,7 @@ case "$scope" in
             PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
             PdfExportSettingsTest.RgbDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.GrayDownsamplingIsOptInForRowsPresetsAndWriters \
+            PdfExportSettingsTest.GrayJpegIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.JobOptionsKeepColorAndGrayReductionsIndependent \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
@@ -493,7 +497,7 @@ case "$scope" in
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-prediction 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-downsample 8
-        run_pdf_check rgb-jpeg 4
+        run_pdf_check rgb-jpeg 8
         run_pdf_check tiling-pattern 1 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"

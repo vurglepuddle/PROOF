@@ -763,6 +763,64 @@ TEST(PdfJobOptions, WarnsAboutActiveJpegWithoutCopyingQuality)
     }
 }
 
+TEST(PdfJobOptions, EachActiveJpegQualityIsNamedOnceBeforeApply)
+{
+    auto available = with_gray;
+    available.jpeg_rgb = true;
+    available.jpeg_gray = true;
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    // Whatever the file says about compressing pictures, or nothing at all, isn't a quality for PROOF.
+    for (auto const &[fields, skipped] : {
+             std::pair<std::string, std::size_t>{"", 0},
+             {"/EncodeGrayImages true /GrayImageFilter /DCTEncode ", 2},
+             {"/AutoFilterGrayImages true /GrayImageAutoFilterStrategy /JPEG ", 2},
+             {"/AutoFilterGrayImages false /GrayImageFilter /FlateEncode ", 2},
+             {"/GrayImageDict << /QFactor 0.15 >> /GrayACSImageDict << /QFactor 2.4 >> ", 2},
+             {"/EncodeColorImages false /AutoFilterColorImages true /ColorImageFilter /DCTEncode ", 3}}) {
+        for (auto const &[rgb, gray] : {std::pair{"off", "off"}, {"80", "off"}, {"off", "95"}, {"80", "95"},
+                                        {"60", "60"}}) {
+            SCOPED_TRACE(fields + "RGB " + rgb + ", gray " + gray);
+            current.jpeg_rgb = rgb;
+            current.jpeg_gray = gray;
+            auto const draft = JO::preview("<< /DoThumbnails true " + fields + ">> setdistillerparams", current,
+                                           available);
+            ASSERT_TRUE(draft.can_apply()) << draft.error;
+            EXPECT_EQ(draft.settings.jpeg_rgb, rgb);
+            EXPECT_EQ(draft.settings.jpeg_gray, gray);
+            EXPECT_EQ(draft.choices.size(), 1u);
+            EXPECT_EQ(draft.skipped, skipped);
+            bool const rgb_on = current.jpeg_rgb != "off", gray_on = current.jpeg_gray != "off";
+            EXPECT_EQ(draft.warnings.size(), std::size_t(rgb_on) + std::size_t(gray_on));
+            EXPECT_EQ(warns_of(draft, std::string("quality ") + rgb + " for eligible RGB PNGs"), rgb_on);
+            EXPECT_EQ(warns_of(draft, std::string("quality ") + gray + " for eligible grayscale PNGs"), gray_on);
+        }
+    }
+
+    // A resolution that PROOF can't copy is still reported next to them.
+    auto const average = sampling_fields("Gray", "Average", "300", "1.5");
+    auto const both = JO::preview("<< /DoThumbnails true " + average + ">> setdistillerparams", current, available);
+    EXPECT_EQ(both.warnings.size(), 3u);
+    EXPECT_TRUE(warns_of(both, "cannot copy this combination of grayscale image settings"));
+    // So are they for a file with nothing to copy. A rejected file reports only its error.
+    auto const nothing = JO::preview("<< /GrayImageFilter /DCTEncode >> setdistillerparams", current, available);
+    EXPECT_TRUE(nothing.error.empty() && !nothing.can_apply());
+    EXPECT_EQ(nothing.warnings.size(), 2u);
+    EXPECT_TRUE(JO::preview("<< /DoThumbnails 1 >> setdistillerparams", current, available).warnings.empty());
+    // A saved quality must not warn about a change the writer cannot make.
+    auto rgb_only = available;
+    rgb_only.jpeg_gray = false;
+    auto const supported = JO::preview("<< /DoThumbnails true >> setdistillerparams", current, rgb_only);
+    ASSERT_EQ(supported.warnings.size(), 1u);
+    EXPECT_TRUE(warns_of(supported, "quality 60 for eligible RGB PNGs"));
+    EXPECT_EQ(supported.settings.jpeg_gray, "60");
+    // A LaTeX overlay uses neither, and keeps both for later.
+    current.text = "LaTeX";
+    auto const overlay = JO::preview("<< /DoThumbnails true >> setdistillerparams", current, available);
+    EXPECT_FALSE(warns_of(overlay, "JPEG"));
+    EXPECT_EQ(overlay.settings.jpeg_rgb, "60");
+    EXPECT_EQ(overlay.settings.jpeg_gray, "60");
+}
+
 TEST(PdfJobOptions, PressRequestsWarnOncePerGroup)
 {
     auto const disabled = direct("/DoThumbnails true /PDFX1aCheck true /PDFX3Check true /CheckCompliance [/None]");

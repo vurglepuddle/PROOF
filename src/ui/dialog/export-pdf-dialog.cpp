@@ -127,19 +127,45 @@ bool offers_sizes(Extension::Output const &output, char const *option)
            });
 }
 
+// RGB and grayscale pictures each have an option of their own with these values.
+constexpr char const *JPEG_QUALITIES[] = {"off", "95", "80", "60"};
+
 bool known_jpeg_quality(std::string_view value)
 {
-    return value == "off" || value == "95" || value == "80" || value == "60";
+    return std::ranges::any_of(JPEG_QUALITIES, [=](auto quality) { return quality == value; });
+}
+
+bool offers_jpeg(Extension::Output const &output, char const *option)
+{
+    if (!output.get_param_optiongroup(option, nullptr)) return false;
+    return std::ranges::all_of(JPEG_QUALITIES, [&](auto quality) {
+        return output.get_param_optiongroup_contains(option, quality);
+    });
+}
+
+std::string read_jpeg_quality(Extension::Output const &output, char const *option)
+{
+    if (!offers_jpeg(output, option)) return "off";
+    std::string const quality = output.get_param_optiongroup(option);
+    return known_jpeg_quality(quality) ? quality : "off";
+}
+
+void write_jpeg_quality(Extension::Output &output, char const *option, std::string const &quality)
+{
+    if (offers_jpeg(output, option)) {
+        output.set_param_optiongroup(option, known_jpeg_quality(quality) ? quality.c_str() : "off");
+    }
 }
 } // namespace
 
 bool PdfExportSettings::can_encode_jpeg(Extension::Output const &output)
 {
-    if (!output.get_param_optiongroup("jpegRgb", nullptr)) return false;
-    for (auto option : {"off", "95", "80", "60"}) {
-        if (!output.get_param_optiongroup_contains("jpegRgb", option)) return false;
-    }
-    return true;
+    return offers_jpeg(output, "jpegRgb");
+}
+
+bool PdfExportSettings::can_encode_gray_jpeg(Extension::Output const &output)
+{
+    return offers_jpeg(output, "jpegGray");
 }
 
 bool PdfExportSettings::can_downsample_rgb(Extension::Output const &output)
@@ -186,10 +212,8 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.fast_web_view = output.get_param_bool("fastWebView", false);
     settings.compress_content = output.get_param_bool("compressContent", true);
     settings.rgb_prediction = output.get_param_bool("predictRgbImages", false);
-    if (can_encode_jpeg(output)) {
-        auto const quality = output.get_param_optiongroup("jpegRgb");
-        if (known_jpeg_quality(quality)) settings.jpeg_rgb = quality;
-    }
+    settings.jpeg_rgb = read_jpeg_quality(output, "jpegRgb");
+    settings.jpeg_gray = read_jpeg_quality(output, "jpegGray");
     if (can_downsample_rgb(output)) {
         auto const size = output.get_param_optiongroup("downsampleRgb");
         if (known_rgb_size(size)) settings.downsample_rgb = size;
@@ -225,9 +249,8 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (offers_fast_web_view(output)) output.set_param_bool("fastWebView", fast_web_view);
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
     if (can_predict_rgb(output)) output.set_param_bool("predictRgbImages", rgb_prediction);
-    if (can_encode_jpeg(output)) {
-        output.set_param_optiongroup("jpegRgb", known_jpeg_quality(jpeg_rgb) ? jpeg_rgb.c_str() : "off");
-    }
+    write_jpeg_quality(output, "jpegRgb", jpeg_rgb);
+    write_jpeg_quality(output, "jpegGray", jpeg_gray);
     if (can_downsample_rgb(output)) {
         output.set_param_optiongroup("downsampleRgb", known_rgb_size(downsample_rgb) ? downsample_rgb.c_str() : "off");
     }
@@ -260,7 +283,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
            rgb_prediction != preset.rgb_prediction || downsample_rgb != preset.downsample_rgb ||
            downsample_gray != preset.downsample_gray || jpeg_rgb != preset.jpeg_rgb ||
-           trim_marks != preset.trim_marks || bleed_marks != preset.bleed_marks ||
+           jpeg_gray != preset.jpeg_gray || trim_marks != preset.trim_marks || bleed_marks != preset.bleed_marks ||
            registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || bleed_marks || registration_marks || colour_bar || page_information) &&
@@ -279,7 +302,7 @@ constexpr char const *PRESET_KEYS[] = {
     "name", "PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "bleedMarks", "trimMarkOffset",
     "trimMarkWeight", "registrationMarks", "colourBars", "pageInformation", "preserveHyperlinks", "preserveLayers",
     "embedThumbnails", "fastWebView", "compressContent", "predictRgbImages", "downsampleRgb", "downsampleGray",
-    "jpegRgb", "blurToBitmap", "resolution"};
+    "jpegRgb", "jpegGray", "blurToBitmap", "resolution"};
 
 /// A group of the preferences as it is now, with its id. Values of the groups in it have a path as their key,
 /// such as "name/id".
@@ -407,10 +430,12 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     if (record.contains("fastWebView")) flag("fastWebView", settings.fast_web_view);
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
     if (record.contains("predictRgbImages")) flag("predictRgbImages", settings.rgb_prediction);
-    if (record.contains("jpegRgb")) {
-        settings.jpeg_rgb = raw("jpegRgb");
-        if (!known_jpeg_quality(settings.jpeg_rgb)) return {};
-    }
+    auto jpeg = [&](char const *option, std::string &quality) {
+        if (record.contains(option)) quality = raw(option);
+        if (!known_jpeg_quality(quality)) valid = false;
+    };
+    jpeg("jpegRgb", settings.jpeg_rgb);
+    jpeg("jpegGray", settings.jpeg_gray);
     if (record.contains("downsampleRgb")) {
         settings.downsample_rgb = raw("downsampleRgb");
         if (!known_rgb_size(settings.downsample_rgb)) return {};
@@ -454,6 +479,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::can_downsample_rgb(output)) settings->downsample_rgb = "off";
         if (!PdfExportSettings::can_downsample_gray(output)) settings->downsample_gray = "off";
         if (!PdfExportSettings::can_encode_jpeg(output)) settings->jpeg_rgb = "off";
+        if (!PdfExportSettings::can_encode_gray_jpeg(output)) settings->jpeg_gray = "off";
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
         if (!PdfExportSettings::can_add_bleed_marks(output)) settings->bleed_marks = false;
@@ -620,6 +646,7 @@ bool PdfPresets::commit()
         prefs->setString(key("downsampleRgb"), settings.downsample_rgb);
         prefs->setString(key("downsampleGray"), settings.downsample_gray);
         prefs->setString(key("jpegRgb"), settings.jpeg_rgb);
+        prefs->setString(key("jpegGray"), settings.jpeg_gray);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
         preset.staged = false;
@@ -1030,6 +1057,7 @@ public:
         , _can_downsample_rgb(PdfExportSettings::can_downsample_rgb(output))
         , _can_downsample_gray(PdfExportSettings::can_downsample_gray(output))
         , _can_encode_jpeg(PdfExportSettings::can_encode_jpeg(output))
+        , _can_encode_gray_jpeg(PdfExportSettings::can_encode_gray_jpeg(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
         , _can_add_bleed_marks(PdfExportSettings::can_add_bleed_marks(output))
@@ -1279,27 +1307,38 @@ public:
         pages[1]->append(_gray_detail);
         gtk_accessible_update_relation(GTK_ACCESSIBLE(_downsample_gray.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                        _gray_detail.gobj(), nullptr, -1);
-        auto jpeg_label = label(_("_JPEG quality for RGB PNGs:"));
-        jpeg_label->set_use_underline();
-        jpeg_label->set_mnemonic_widget(_jpeg_rgb);
-        _jpeg_row.append(*jpeg_label);
+        // RGB and grayscale pictures get the same list, each with an explanation below it.
+        auto jpeg = [&](Gtk::Box &row, Gtk::ComboBoxText &quality, Gtk::Label &detail, char const *title,
+                        char const *explanation) {
+            auto title_label = label(title);
+            title_label->set_use_underline();
+            title_label->set_mnemonic_widget(quality);
+            row.append(*title_label);
+            quality.append("off", _("Off"));
+            quality.append("95", _("High (95)"));
+            quality.append("80", _("Medium (80)"));
+            quality.append("60", _("Low (60)"));
+            guard_scroll(quality);
+            row.append(quality);
+            pages[1]->append(row);
+            detail.set_xalign(0);
+            detail.set_wrap();
+            detail.set_text(explanation);
+            quality.set_tooltip_text(explanation);
+            pages[1]->append(detail);
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(quality.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                           detail.gobj(), nullptr, -1);
+        };
         _jpeg_rgb.set_name("PdfJpegRgb");
-        _jpeg_rgb.append("off", _("Off"));
-        _jpeg_rgb.append("95", _("High (95)"));
-        _jpeg_rgb.append("80", _("Medium (80)"));
-        _jpeg_rgb.append("60", _("Low (60)"));
-        guard_scroll(_jpeg_rgb);
-        _jpeg_row.append(_jpeg_rgb);
-        pages[1]->append(_jpeg_row);
         _jpeg_detail.set_name("PdfJpegDetail");
-        _jpeg_detail.set_xalign(0);
-        _jpeg_detail.set_wrap();
-        _jpeg_detail.set_text(_("JPEG is lossy even at high quality. It can blur type and sharp edges. "
-                                "It applies after any resizing to opaque 8-bit RGB PNGs without a color profile."));
-        _jpeg_rgb.set_tooltip_text(_jpeg_detail.get_text());
-        pages[1]->append(_jpeg_detail);
-        gtk_accessible_update_relation(GTK_ACCESSIBLE(_jpeg_rgb.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
-                                       _jpeg_detail.gobj(), nullptr, -1);
+        jpeg(_jpeg_row, _jpeg_rgb, _jpeg_detail, _("_JPEG quality for RGB PNGs:"),
+             _("JPEG is lossy even at high quality. It can blur type and sharp edges. "
+               "It applies after any resizing to opaque 8-bit RGB PNGs without a color profile."));
+        _jpeg_gray.set_name("PdfJpegGray");
+        _jpeg_gray_detail.set_name("PdfJpegGrayDetail");
+        jpeg(_jpeg_gray_row, _jpeg_gray, _jpeg_gray_detail, _("JPEG _quality for grayscale PNGs:"),
+             _("JPEG is lossy even at high quality. It can blur type and sharp edges. It applies after any resizing "
+               "to opaque 8-bit grayscale PNGs without a color profile. They stay grayscale."));
         auto &bleed = group(*pages[2], _("Bleed"));
         _bleed.set_name("PdfUsePageBleed");
         _bleed.set_label(_("Use _document bleed"));
@@ -1485,6 +1524,7 @@ public:
         _downsample_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_gray.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _jpeg_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _jpeg_gray.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         for (auto &amount : _bleed_amounts) {
             amount.signal_value_changed().connect([this, &amount] {
@@ -1595,6 +1635,7 @@ private:
         _downsample_rgb.set_active_id(settings.downsample_rgb);
         _downsample_gray.set_active_id(settings.downsample_gray);
         _jpeg_rgb.set_active_id(settings.jpeg_rgb);
+        _jpeg_gray.set_active_id(settings.jpeg_gray);
         _bleed.set_active(settings.page_bleed);
         _link_bleed.set_active(false);
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
@@ -1706,6 +1747,7 @@ private:
             .jpeg_rgb = _can_encode_jpeg,
             .bleed_marks = _can_add_bleed_marks,
             .downsample_gray = _can_downsample_gray,
+            .jpeg_gray = _can_encode_gray_jpeg,
         });
         if (!draft) return;
 
@@ -1814,6 +1856,7 @@ private:
         _settings.downsample_rgb = _downsample_rgb.get_active_id();
         _settings.downsample_gray = _downsample_gray.get_active_id();
         _settings.jpeg_rgb = _jpeg_rgb.get_active_id();
+        _settings.jpeg_gray = _jpeg_gray.get_active_id();
         _settings.page_bleed = _bleed.get_active();
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
             _settings.custom_bleed[i] = _bleed_amounts[i].get_value();
@@ -1842,6 +1885,8 @@ private:
         _gray_detail.set_visible(_can_downsample_gray && !latex);
         _jpeg_row.set_visible(_can_encode_jpeg && !latex);
         _jpeg_detail.set_visible(_can_encode_jpeg && !latex);
+        _jpeg_gray_row.set_visible(_can_encode_gray_jpeg && !latex);
+        _jpeg_gray_detail.set_visible(_can_encode_gray_jpeg && !latex);
         _compression_detail.set_visible(_can_choose_compression);
         _compression_detail.set_text(latex
             ? _("A PDF with a LaTeX text overlay always uses lossless compression for drawing commands.")
@@ -1957,11 +2002,14 @@ private:
         } else if (_can_downsample_gray && !latex) {
             text += _("Grayscale PNG downsampling is off.\n");
         }
-        if (_can_encode_jpeg && !latex) {
-            text += _settings.jpeg_rgb == "off" ? _("JPEG compression of RGB PNGs is off.\n")
-                : Glib::ustring::compose(_("Lossy JPEG compression at quality %1 for eligible RGB PNGs. "
-                                           "Fine details can blur.\n"), _settings.jpeg_rgb);
-        }
+        auto describe_jpeg = [&](bool offered, std::string const &quality, char const *off, char const *lossy) {
+            if (!offered || latex) return;
+            text += quality == "off" ? Glib::ustring(off) : Glib::ustring::compose(lossy, quality);
+        };
+        describe_jpeg(_can_encode_jpeg, _settings.jpeg_rgb, _("JPEG compression of RGB PNGs is off.\n"),
+                      _("Lossy JPEG compression at quality %1 for eligible RGB PNGs. Fine details can blur.\n"));
+        describe_jpeg(_can_encode_gray_jpeg, _settings.jpeg_gray, _("JPEG compression of grayscale PNGs is off.\n"),
+                      _("Lossy JPEG compression at quality %1 for eligible grayscale PNGs. Fine details can blur.\n"));
         text += _settings.rasterize
             ? Glib::ustring::compose(_("Rasterize filter effects at %1 ppi"), _settings.resolution)
             : _("Filter effects are not rasterized.");
@@ -2019,6 +2067,7 @@ private:
     bool const _can_downsample_rgb;
     bool const _can_downsample_gray;
     bool const _can_encode_jpeg;
+    bool const _can_encode_gray_jpeg;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
     bool const _can_add_bleed_marks;
@@ -2052,6 +2101,9 @@ private:
     Gtk::Box _jpeg_row{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _jpeg_rgb;
     Gtk::Label _jpeg_detail;
+    Gtk::Box _jpeg_gray_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::ComboBoxText _jpeg_gray;
+    Gtk::Label _jpeg_gray_detail;
     Gtk::CheckButton _bleed;
     Gtk::CheckButton _link_bleed;
     Gtk::Grid _bleed_sizes;

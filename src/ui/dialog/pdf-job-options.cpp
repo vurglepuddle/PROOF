@@ -86,9 +86,17 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     auto &settings = draft.settings;
     draft.skipped = common.size() + suite.size();
     warn_press_requests(common, draft.warnings);
-    if (available.jpeg_rgb && settings.jpeg_rgb != "off" && settings.text != "LaTeX") {
-        draft.warnings.emplace_back(Glib::ustring::compose(
-            _("Lossy JPEG compression will stay on at quality %1 for eligible RGB PNGs."), settings.jpeg_rgb));
+    // Adobe's image filters and their quality are never copied. A JPEG quality that is already on stays on
+    // whatever the file says about pictures, so name each one here, before Apply.
+    auto const keeps_jpeg = [&](std::string const &quality, char const *warning) {
+        if (quality == "off" || settings.text == "LaTeX") return;
+        draft.warnings.emplace_back(Glib::ustring::compose(warning, quality));
+    };
+    if (available.jpeg_rgb) {
+        keeps_jpeg(settings.jpeg_rgb, _("Lossy JPEG compression will stay on at quality %1 for eligible RGB PNGs."));
+    }
+    if (available.jpeg_gray) {
+        keeps_jpeg(settings.jpeg_gray, _("Lossy JPEG compression will stay on at quality %1 for eligible grayscale PNGs."));
     }
     if (file->page_device || file->other_namespaces) {
         draft.warnings.emplace_back(_("Page device instructions and other application settings are omitted."));

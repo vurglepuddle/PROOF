@@ -49,6 +49,7 @@ struct PdfExportSettings
     std::string downsample_rgb = "off"; ///< Optional lossy reduction of eligible RGB PNGs, in ppi.
     std::string downsample_gray = "off"; ///< The same for grayscale PNGs, chosen on its own.
     std::string jpeg_rgb = "off"; ///< Optional JPEG compression, independent of picture size.
+    std::string jpeg_gray = "off"; ///< The same for grayscale PNGs, which stay grayscale. Chosen on its own.
 
     /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
     static bool can_embed_thumbnails(Extension::Output const &output);
@@ -61,6 +62,7 @@ struct PdfExportSettings
     static bool can_downsample_rgb(Extension::Output const &output);
     static bool can_downsample_gray(Extension::Output const &output);
     static bool can_encode_jpeg(Extension::Output const &output);
+    static bool can_encode_gray_jpeg(Extension::Output const &output);
     /// The factory settings behind [PROOF Default], in PDF 2.0 for a writer without PDF 1.7.
     static PdfExportSettings defaults(Extension::Output const &output);
     static PdfExportSettings load(Extension::Output const &output);
@@ -72,7 +74,7 @@ struct PdfExportSettings
     bool has_warnings() const
     {
         return version == "PDF-2.0" || text != "embed" || strokes || trim_only() ||
-               downsample_rgb != "off" || downsample_gray != "off" || jpeg_rgb != "off";
+               downsample_rgb != "off" || downsample_gray != "off" || jpeg_rgb != "off" || jpeg_gray != "off";
     }
 };
 
