@@ -114,7 +114,7 @@ PY
 fi
 
 case "$scope" in
-    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues
+    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues test_live-corners
                         test_object-set test_box-frame test_text-baselines
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
@@ -715,6 +715,9 @@ case "$scope" in
             ObjectSetTest.ReleasedMaskIgnoresTheClip \
             ObjectSetTest.ReleasedMaskUsesEachOwnersContentUnits \
             ObjectSetTest.ReleasedMaskLeavesInternalOrStrokedTemplatesAlone
+        run_suite test_live-corners \
+            LiveCorners.DragPreviewTracksTheEditedSplitThroughBothTransforms \
+            LiveCorners.DragPreviewUsesLimitedPeerEndpointsAndClearsUnusedMarkers
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
             TypeSelectionCues.InlineKnotTracksFirstPositionedSpan \
@@ -732,6 +735,14 @@ case "$scope" in
             TypeSelectionCues.ClipContentsFollowLocksAndUndo \
             TypeSelectionCues.ClipCentreMovesASharedPathOnce \
             TypeSelectionCues.ClipCentreLeavesALockedOrHiddenOwnerAlone \
+            TypeSelectionCues.LiveCornerDragPreviewsBothEndsAndEscapeRestoresThePath \
+            TypeSelectionCues.LiveCornerDotAndHitAreaKeepNearbyAnchorClickable \
+            TypeSelectionCues.LiveCornerClickTogglesOneMemberAcrossObjects \
+            TypeSelectionCues.LiveCornerSecondDragKeepsTheSubsetWithoutSelectingSplitEnds \
+            TypeSelectionCues.LiveCornerMixedPeersKeepTheirChosenCornersOnASecondDrag \
+            TypeSelectionCues.FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles \
+            TypeSelectionCues.LiveRoundHandleDragCancelsOrCommitsItsLastSample \
+            TypeSelectionCues.HandleMoveLeavesTheTangentOnlyForAnIntactLiveRound \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints \
