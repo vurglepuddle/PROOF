@@ -73,6 +73,29 @@ TEST_F(PreflightTextTest, MeasuresRenderedSpansAtFinalSizeWithoutChangingTheSour
     EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 }
 
+TEST_F(PreflightTextTest, HiddenTextRunsDoNotReportFontsOrBorrowTrimSpace)
+{
+    ASSERT_NO_FATAL_FAILURE(open(
+        "<text id='text' y='50'>"
+        "<tspan x='1' opacity='0' proof:font-missing='Hidden-Font' font-size='4'>HHH</tspan>"
+        "<tspan visibility='hidden'><tspan x='8' font-size='3'>H</tspan>"
+        "<tspan id='visible' x='80' visibility='visible'>H</tspan></tspan>"
+        "<tspan opacity='0'><tspan x='1' opacity='1'>HHH</tspan></tspan>"
+        "<tspan id='after' x='100'>H</tspan></text>"));
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    auto const result = inspect_text(*item, Geom::identity(), 1.);
+    ASSERT_EQ(result.runs.size(), 2u);
+    EXPECT_EQ(result.runs.front().carrier, doc->getObjectById("visible"));
+    EXPECT_EQ(result.runs.back().carrier, doc->getObjectById("after"));
+    Policy policy;
+    policy.text_margin_mm = 5;
+    auto const report = inspect(*doc, policy);
+    for (auto rule : {Rule::SmallType, Rule::MissingFont, Rule::TextNearTrim}) {
+        EXPECT_EQ(std::ranges::count(report.findings, rule, &Finding::rule), 0);
+    }
+    EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+}
+
 TEST_F(PreflightTextTest, MeasuresShapedEmIncludingLengthAdjustment)
 {
     ASSERT_NO_FATAL_FAILURE(open(

@@ -21,7 +21,8 @@ enum class TextIssue {
     MissingGlyph,
     Overset,
     LayoutUnavailable,
-    InvalidPlacement
+    InvalidPlacement,
+    SpanOpacity
 };
 
 /// Extremes of the transformed em in physical points over one rendered span.
@@ -44,6 +45,7 @@ struct TextRun {
 struct TextInspection {
     std::vector<TextRun> runs;
     std::vector<TextIssue> issues;
+    bool hidden_runs = false; ///< Laid-out characters suppressed by visibility or opacity.
 };
 
 /// The retained frame and hidden text are identical for each clone of

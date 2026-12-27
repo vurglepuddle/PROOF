@@ -224,6 +224,73 @@ TEST_F(PreflightReportTest, SourceCmykIsOptionalAndFlagsOnlyStrongerMixes)
     EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 }
 
+TEST_F(PreflightReportTest, SourceCmykChecksOnlyPaintedTextSpans)
+{
+    load(R"svg(<g fill="device-cmyk(1 1 1 1)" font-family="sans-serif" font-size="12">
+      <text id="story" x="10" y="25"><tspan id="first">H</tspan>
+        <tspan opacity="0">HH</tspan>
+        <tspan visibility="hidden">H</tspan>
+        <tspan display="none">H</tspan>
+        <tspan fill-opacity="0">H</tspan>
+        <tspan opacity="0"><tspan visibility="visible" stroke="device-cmyk(1 1 1 1)">HH</tspan></tspan>
+        <tspan visibility="hidden"><tspan id="override" visibility="visible">H</tspan></tspan>
+        <tspan id="last">H</tspan></text>
+      <text id="root" x="10" y="48" visibility="hidden">HH<tspan id="shown" visibility="visible">H</tspan></text>
+      <text id="silent" x="10" y="68"><tspan opacity="0">HH</tspan></text>
+      <text id="hidden" x="10" y="85" visibility="hidden">HH</text>
+    </g>)svg");
+    Policy policy;
+    policy.maximum_cmyk_percent = 300;
+    auto const report = inspect(*doc, policy);
+    EXPECT_EQ(report.text_objects, 2u);
+    EXPECT_EQ(report.placements, 2u);
+    EXPECT_EQ(count(report, Rule::HighCmykFill), 4u);
+    EXPECT_EQ(count(report, Rule::HighCmykStroke), 0u);
+    auto check = [&](char const *object, char const *source) {
+        auto const row = std::ranges::find_if(report.findings, [&](auto const &f) {
+            return f.rule == Rule::HighCmykFill && f.object == object && f.source == source;
+        });
+        ASSERT_NE(row, report.findings.end()) << source;
+        ASSERT_TRUE(row->value);
+        EXPECT_EQ(row->value->high, 400);
+        EXPECT_EQ(row->page, 1u);
+    };
+    check("story", "first");
+    check("story", "override");
+    check("story", "last");
+    check("root", "shown");
+}
+
+TEST_F(PreflightReportTest, TextSpanOpacityNamesEachPaintedSourceAndItsClone)
+{
+    load(R"svg(<g font-family="sans-serif" font-size="12" fill="device-cmyk(0 0 0 1)">
+      <text id="story" x="10" y="20" opacity=".6">A<tspan id="partial" x="25 40" opacity=".5">HH</tspan>
+        <tspan opacity=".25"><tspan id="nested" opacity="1">B</tspan></tspan>
+        <tspan opacity=".5" visibility="hidden">C</tspan>
+        <tspan opacity="0"><tspan opacity=".5">D</tspan></tspan>
+        <tspan opacity=".5" fill="none">E</tspan></text>
+      <use id="copy" y="30" xlink:href="#story"/>
+      <text id="controls" x="10" y="80" opacity=".4">F<tspan fill-opacity=".5">G</tspan>
+        <tspan fill="none" stroke="device-cmyk(0 0 0 1)" stroke-opacity=".5">H</tspan></text>
+    </g>)svg");
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::TextSpanOpacity), 4u) << json(report);
+    for (auto object : {"story", "copy"}) {
+        for (auto source : {"partial", "nested"}) {
+            auto const row = std::ranges::find_if(report.findings, [&](auto const &f) {
+                return f.rule == Rule::TextSpanOpacity && f.object == object && f.source == source;
+            });
+            ASSERT_NE(row, report.findings.end()) << object << " / " << source;
+            EXPECT_EQ(row->severity, Severity::NotChecked);
+            EXPECT_EQ(row->page, 1u);
+            EXPECT_FALSE(row->value);
+            EXPECT_FALSE(describe(*row).empty());
+        }
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
 TEST_F(PreflightReportTest, SourceCmykLimitIsAWholePercentage)
 {
     Policy policy;

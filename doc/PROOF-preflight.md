@@ -110,6 +110,12 @@ receive ink. Inspect a finished PDF before approving its separations.
   A suffix containing only paragraph returns is ignored. If PROOF
   cannot check the stored frame, it flags the layout as unchecked.
   The report does not include the hidden text.
+- **Hidden letters** keep their place in the story. Runs hidden by
+  visibility or zero opacity are excluded from font, source colour
+  and live text margin checks. Preflight reports partial opacity on
+  an individual run as **Not checked** (`text-span-opacity`). The
+  PDF writer can print it too dark. Whole-text opacity and separate
+  fill and stroke opacity do not produce this notice.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

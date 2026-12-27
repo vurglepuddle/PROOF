@@ -42,7 +42,7 @@ enum class Rule {
     MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout, TextNearTrim,
     ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
     BleedOmitted, SolidCrossingOmitted, UnbledEdge, SolidCrossingUnbledEdge, InkConflict, SimilarInkNames, InkDefinition,
-    UnknownItem, MissingSource, Limits, PageSize
+    UnknownItem, MissingSource, Limits, PageSize, TextSpanOpacity
 };
 
 struct Measurement {

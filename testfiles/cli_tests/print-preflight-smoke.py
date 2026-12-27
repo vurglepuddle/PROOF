@@ -97,11 +97,16 @@ def paint(run):
         <rect id="process" x="40" y="10" width="20" height="20" fill="device-cmyk(1 .1 0 0)"/>
         <rect id="ink" x="70" y="10" width="20" height="20" fill="url(#plate)"/>
         <rect id="edge" x="100" y="10" width="20" height="20" fill="none" stroke="#1158af" stroke-width="2"/>
+        <text id="label" x="10" y="70" font-family="sans-serif" font-size="14"
+              fill="device-cmyk(0 0 0 1)" opacity=".8">A<tspan id="part" opacity=".5">B</tspan>
+          <tspan fill-opacity=".5">C</tspan><tspan opacity="0">D</tspan></text>
     ''')
     report, = run('colours', [src])
     assert [item['object'] for item in findings(report, 'rgb-fill')] == ['été-цвет'], report
     assert [item['object'] for item in findings(report, 'rgb-stroke')] == ['edge'], report
     assert report['counts']['spot_paints'] == 1 and not findings(report, 'paint-unknown'), report
+    assert [(f['object'], f['source'], f['page'], f['severity']) for f in findings(report, 'text-span-opacity')] == [
+        ('label', 'part', 1, 'not-checked')], report
     assert report['spot_inks'] == [{'name': 'Bleu été', 'pages': [1], 'unplaced': False}], report
     assert not report['spot_inks_truncated'], report
 

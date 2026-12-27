@@ -15,6 +15,7 @@
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/font-factory.h"
 #include "libnrtype/font-instance.h"
+#include "libnrtype/text-paint.h"
 #include "object/sp-defs.h"
 #include "object/sp-item.h"
 #include "object/sp-string.h"
@@ -207,6 +208,8 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
     auto const &spans = layout->spans();
     auto const &input = layout->input_stream();
     std::vector<std::optional<std::size_t>> index(spans.size());
+    // One input can be split into many spans by positioning or font fallback.
+    std::vector<std::optional<Text::SpanPaint>> paints(input.size());
     for (auto const &glyph : layout->glyphs()) {
         if (glyph.hidden || glyph.line(layout).hidden || glyph.glyph == PANGO_GLYPH_EMPTY) continue;
         auto const &span = glyph.span(layout);
@@ -221,6 +224,12 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
                 add(result.issues, TextIssue::LayoutUnavailable);
                 continue;
             }
+            auto &paint = paints[span.in_input_stream_item];
+            if (!paint) paint = Text::span_paint(*source);
+            if (*paint == Text::SpanPaint::Hidden) {
+                result.hidden_runs = true;
+                continue;
+            }
             auto carrier = is<SPString>(source->source) ? source->source->parent : source->source;
             if (!carrier) {
                 add(result.issues, TextIssue::LayoutUnavailable);
@@ -229,6 +238,7 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
             index[i] = result.runs.size();
             auto &run = result.runs.emplace_back(
                 TextRun{carrier, source->style, i, span.in_input_stream_item, {}, {}, {}, {}});
+            if (*paint == Text::SpanPaint::PartialOpacity) add(run.issues, TextIssue::SpanOpacity);
             inspect_font(run, span, text);
         }
         auto &run = result.runs[*index[i]];

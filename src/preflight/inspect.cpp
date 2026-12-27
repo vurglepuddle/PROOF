@@ -338,15 +338,19 @@ struct Capture {
                 case TextIssue::MissingGlyph: add(Rule::MissingGlyph, Severity::Problem, {}, run); break;
                 case TextIssue::Overset: add(Rule::Overset, Severity::Problem); break;
                 case TextIssue::LayoutUnavailable: add(Rule::TextLayout); break;
+                case TextIssue::SpanOpacity: add(Rule::TextSpanOpacity, Severity::NotChecked, {}, run); break;
                 case TextIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
             }
         }
 
-        void text(Geom::Affine const &matrix)
+        bool text(Geom::Affine const &matrix)
         {
             auto &report = capture.result;
-            ++report.text_objects;
             auto const layout = inspect_text(item, matrix, report.policy.output_scale, &capture.frames);
+            // A visible frame with no painted line can still report overset.
+            if (layout.runs.empty() && (item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE ||
+                                        (layout.hidden_runs && layout.issues.empty()))) return false;
+            ++report.text_objects;
             check_text_margin = report.policy.text_margin_mm > 0 && !where.effects;
             for (auto issue : layout.issues) text_issue(issue);
             for (auto const &run : layout.runs) {
@@ -373,6 +377,7 @@ struct Capture {
                     add(Rule::SmallType, Severity::Warning, Measurement{e->min_pt, e->max_pt, limit}, &run);
                 }
             }
+            return true;
         }
         void stroke(Geom::Affine const &matrix)
         {
@@ -548,7 +553,9 @@ struct Capture {
 
     void leaf(SPItem const &item, Location const &where, Geom::Affine const &matrix)
     {
-        if (item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return;
+        // A descendant span can explicitly override inherited visibility.
+        bool const text = is<SPText>(&item) || is<SPFlowtext>(&item);
+        if (!text && item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return;
         auto bounds = item.visualBounds(matrix);
         if (bounds && !finite(*bounds)) bounds = {};
         bool clip_excludes_fill = false;
@@ -599,8 +606,8 @@ struct Capture {
                 }
             }
             target.picture(info);
-        } else if (is<SPText>(&item) || is<SPFlowtext>(&item)) {
-            target.text(matrix);
+        } else if (text) {
+            if (!target.text(matrix)) return;
         } else if (auto shape = cast<SPShape>(&item)) {
             if (!shape->curve() || shape->curve()->empty()) return;
             // SVG implicitly closes each subpath for the fill. A single
