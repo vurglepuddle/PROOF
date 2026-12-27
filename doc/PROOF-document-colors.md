@@ -379,7 +379,9 @@ On an opaque, unprofiled Classic linear CMYK gradient with Pad, two
 colours at the start or end can share their original position. The
 writer extends the PDF axis to put the constant part outside the
 ramp. It keeps the earlier layout if the longer axis could move an
-endpoint at PDF precision or collapse distinct stops on reopening.
+printed endpoint, lose a coordinate at the editor's SVG precision,
+or move a stop by more than a third of either neighbouring interval
+when the reader stores normalized positions as floats.
 The check reads the PDF back into SVG and verifies positions, inks
 and midpoints. Repeat and Reflect still reserve a short constant
 interval inside the ramp. On this 60 pt example that uses 0.00060 pt

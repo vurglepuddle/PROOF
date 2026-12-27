@@ -20,7 +20,7 @@ from pypdf.generic import ContentStream
 
 
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
-  xmlns:xlink="http://www.w3.org/1999/xlink" width="200pt" height="250pt" viewBox="0 0 200 250"
+  xmlns:xlink="http://www.w3.org/1999/xlink" width="200pt" height="310pt" viewBox="0 0 200 310"
   proof:color-mode="CMYK">
   <defs>
     <linearGradient id="pad" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="20" y2="20">
@@ -58,6 +58,14 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:docume
       <stop offset="0" style="stop-color:device-cmyk(1 0 0 0);stop-opacity:.5"/>
       <stop offset="1" style="stop-color:device-cmyk(0 1 0 0)"/>
     </linearGradient>
+    <linearGradient id="narrow" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="260" y2="260">
+      <stop offset="0" style="stop-color:device-cmyk(0 0 0 1)"/>
+      <stop offset="0" style="stop-color:device-cmyk(1 0 0 0)" proof:gradient-midpoint=".35"/>
+      <stop offset=".00000006" style="stop-color:device-cmyk(0 1 0 0)"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 0 1 0)"/>
+    </linearGradient>
+    <linearGradient id="short" xlink:href="#right" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(-9900 0)" x1="9999.999999" x2="10000" y1="290" y2="290"/>
   </defs>
   <rect x="20" y="10" width="160" height="20" fill="url(#pad)"/>
   <rect x="20" y="40" width="160" height="20" fill="url(#repeat)"/>
@@ -67,6 +75,8 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:docume
   <rect x="20" y="160" width="160" height="20" fill="url(#close)"/>
   <rect x="20" y="190" width="160" height="20" fill="url(#tie)"/>
   <rect x="20" y="220" width="160" height="20" fill="url(#alpha)"/>
+  <rect x="20" y="250" width="160" height="20" fill="url(#narrow)"/>
+  <rect x="20" y="280" width="160" height="20" fill="url(#short)"/>
 </svg>"""
 EDGE, HALF = D('.00001'), D('.5')
 
@@ -230,11 +240,38 @@ def unchanged(close, tie, alpha):
     print('PASS distinct knots close to zero, coordinate rounding and stop opacity')
 
 
+def precision_limits(narrow, short):
+    # The two floats remain distinct after extension, but the first interval
+    # would grow from 6e-8 to almost twice its width on reopening.
+    geometry(narrow, 260, 0, 1)
+    fn = narrow['/Function']
+    data = numbers(fn)
+    assert data['Domain'] == [0, 1] and data['Encode'] == [0, 1, 1, 0, 0, 1], data
+    a, b = map(float, data['Bounds'])
+    assert b == c_float(6e-8).value and a == b / 3, data
+    sample = exponential(fn['/Functions'][1].get_object(), HALF.ln() / D('.65').ln())
+    cyan, magenta, yellow, black = sample(D('.65'))  # Reversed at the .35 midpoint.
+    assert abs(cyan - HALF) < D('2e-7') and cyan + magenta == 1 and yellow == black == 0
+
+    # Extending x2 to 10000.000001 survives the PDF's six places, but
+    # the default ten significant digits on SVG import would drop the 1.
+    vals = numbers(short)
+    assert vals['Domain'] == [0, 1] and vals['Coords'] == [D('9999.999999'), 290, 10000, 290], vals
+    data = numbers(short['/Function'])
+    assert data['Domain'] == [0, 1] and data['Bounds'] == [1 - EDGE], data
+    print('PASS close but distinct stops and a short translated axis')
+
+
 def reopened(path):
     # The imported SVG normalizes the longer line back to [0,1]. Check where
     # each stop lands in the original axis, including the editor's float offsets.
-    ramp, = [g for g in ElementTree.parse(path).findall('.//{*}linearGradient')
-             if float(g.get('y1', 0)) == 20 and len(g)]
+    gradients = ElementTree.parse(path).findall('.//{*}linearGradient')
+
+    def row(y):
+        gradient, = [g for g in gradients if float(g.get('y1', 0)) == y and len(g)]
+        return gradient
+
+    ramp = row(20)
     start, end = float(ramp.get('x1')), float(ramp.get('x2'))
     stops = ramp.findall('{*}stop')
     positions = [start + (end - start) * c_float(float(s.get('offset', 0))).value for s in stops]
@@ -254,6 +291,16 @@ def reopened(path):
         midpoint = float(stops[i].attrib['{urn:x-proof:document:1}gradient-midpoint'])
         assert abs(midpoint - expected) < 1e-6, (i, midpoint)
     print('PASS reopened pad positions, inks and midpoints')
+
+    def knot(y, index):
+        g = row(y)
+        a, b = float(g.get('x1')), float(g.get('x2'))
+        t = c_float(float(g.findall('{*}stop')[index].get('offset', 0))).value
+        return a + (b - a) * t
+
+    assert abs(knot(260, 3) - (70 + 60 * 6e-8)) < 1e-10, knot(260, 3)
+    assert abs(knot(290, 1) - 10000) < 1e-10, knot(290, 1)
+    print('PASS reopened narrow interval and short axis')
 
 
 def main():
@@ -284,7 +331,7 @@ def main():
     reader = PdfReader(BytesIO(pdf.read_bytes()), strict=True)
     page, = reader.pages
     rows = shadings(reader, page['/Contents'], page['/Resources'])
-    pad, repeat, reflect, left, right, close, tie, alpha = rows
+    pad, repeat, reflect, left, right, close, tie, alpha, narrow, short = rows
     with localcontext() as ctx:
         ctx.prec = 50
         check(pad, 'pad', 20)
@@ -293,6 +340,7 @@ def main():
         one_end(left, 0, 110)
         one_end(right, 1, 140)
         unchanged(close, tie, alpha)
+        precision_limits(narrow, short)
     if args.reopen:
         opened = out / 'opened.svg'
         export('reopen', pdf, opened)

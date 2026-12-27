@@ -229,6 +229,8 @@ if [[ $scope == plates ]]; then
     done
     for check in 'pad with hard stop only at 0' 'pad with hard stop only at 1' \
                  'distinct knots close to zero, coordinate rounding and stop opacity' \
+                 'close but distinct stops and a short translated axis' \
+                 'reopened narrow interval and short axis' \
                  'reopened pad positions, inks and midpoints'; do
         grep -Fxq "PASS $check" "$run/classic.log" || { echo "Missing Classic result for $check" >&2; exit 1; }
     done

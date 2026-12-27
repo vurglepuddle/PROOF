@@ -44,6 +44,7 @@
 #include "object/sp-stop.h"
 #include "spot-ink.h"
 #include "style.h"
+#include "svg/stringstream.h"
 #include "xml/node.h"
 #include "object/sp-radial-gradient.h"
 
@@ -723,24 +724,39 @@ static std::array<double, 2> linear_pad_domain(SPLinearGradient const *linear, G
         if (!(std::abs(scaled) < 0x1p52) || std::abs(scaled - std::round(scaled)) == .5) return {};
         return std::round(scaled);
     };
+    auto const preserves = [&](double extended, double expected) {
+        if (coordinate(extended) != expected) return false;
+        // PDF import writes the printed coordinate through setAttributeSvgDouble.
+        // Its significant digits can run out when the extension crosses a power of ten.
+        auto const printed = expected / 1e6;
+        if (std::abs(printed) > std::numeric_limits<int>::max()) return false;
+        if (printed == std::trunc(printed)) return true;
+        SVGOStringStream svg;
+        svg << printed;
+        return g_ascii_strtod(svg.str().c_str(), nullptr) == printed;
+    };
     for (auto const axis : {X, Y}) {
         double const a = from[axis], d = along[axis];
         if (d == 0 && std::isfinite(a)) continue;
         auto const u = coordinate(a), v = coordinate(a + d);
-        if (!u || !v || (left && coordinate(a - d) != *u - (*v - *u)) ||
-            (right && coordinate(a + 2 * d) != *v + (*v - *u))) return unit;
+        if (!u || !v || (left && !preserves(a - d, *u - (*v - *u))) ||
+            (right && !preserves(a + 2 * d, *v + (*v - *u)))) return unit;
     }
 
     // Reopening stretches the whole shading back onto SVG offsets in [0,1].
-    // Keep the previous layout when two distinct knots would become one float.
+    // Distinct floats alone aren't enough. Don't displace either knot by
+    // more than the third of a narrow interval allowed by get_ramp_function.
     double const lo = left ? -1 : 0, hi = right ? 2 : 1;
-    double last = -1;
-    float previous = -1;
+    double last = -1, previous = -1;
     for (auto const &stop : stops) {
         if (!stop.color || stop.color->getOpacity() != 1 ||
             stop.color->getSpace()->getType() != Colors::Space::Type::CMYK) return unit;
-        auto const position = static_cast<float>((stop.offset - lo) / (hi - lo));
-        if (!std::isfinite(position) || (stop.offset > last && position <= previous)) return unit;
+        double const position = lo + (hi - lo) * static_cast<float>((stop.offset - lo) / (hi - lo));
+        if (!std::isfinite(position)) return unit;
+        if (last >= 0 && stop.offset > last) {
+            auto const limit = (stop.offset - last) / 3;
+            if (std::abs(position - stop.offset) > limit || std::abs(previous - last) > limit) return unit;
+        }
         previous = position;
         last = stop.offset;
     }
