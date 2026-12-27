@@ -111,6 +111,27 @@ def main():
     run('drawing-hint', '--export-area-drawing', '--export-use-hints', input_file=hints, error='input file')
     run('object-hint', '--export-id=right', '--export-use-hints', input_file=self_hint, error='input file')
     check('Hints leave the drawing untouched', hints.read_bytes() == hinted and self_hint.read_bytes() == self_named)
+    # Check actual file identity too. Only these two synthetic files are
+    # involved, on systems with hard link support.
+    original = folder / 'record.svg'
+    linked = folder / 'linked.png'
+    aliases = drawing.replace(b'id="right"', b'id="right" inkscape:export-filename="linked.png"')
+    original.write_bytes(aliases)
+    try:
+        os.link(original, linked)
+    except (AttributeError, NotImplementedError, OSError):
+        print('SKIP Hard links unavailable on this filesystem', flush=True)
+    else:
+        run('linked-hint', '--export-id=right', '--export-use-hints', input_file=original, error='input file')
+        check('Linked hint preserves its source', original.read_bytes() == aliases and linked.read_bytes() == aliases)
+        twins = folder / 'twins.svg'
+        twins.write_bytes(drawing.replace(b'id="left"', b'id="left" inkscape:export-filename="first.png"')
+                          .replace(b'id="right"', b'id="right" inkscape:export-filename="second.png"'))
+        first = folder / 'first.png'
+        first.write_bytes(b'existing output')
+        os.link(first, folder / 'second.png')
+        run('linked-outputs', pair, '--export-use-hints', input_file=twins, error='same file')
+        check('Linked outputs are left untouched', first.read_bytes() == b'existing output')
     run('bare-page', '--export-type=svg', '--export-page=1', input_file=bare, error='cannot determine input')
     run('distinct', pair, '--export-type=png,svg', input_file=ids)
     check('Distinct IDs keep both formats', all(output('ids_' + name + '.' + extension)

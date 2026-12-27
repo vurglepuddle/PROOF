@@ -159,8 +159,10 @@ For PNG, `--export-use-hints` takes saved destinations from the drawing.
 Use it only with drawings you trust. Relative names start in the
 drawing’s folder. PROOF checks for duplicate names and names pointing
 back to the SVG input, including ordinary `.` and `..` components.
-These name checks cannot detect every alias such as a hard link.
-An existing file at another saved destination can still be replaced.
+On filesystems that supply file IDs, this check also catches hard
+links to the drawing and two outputs linked to each other. It checks
+the paths before the first write. An existing file at another saved
+destination can still be replaced.
 
 If a page cannot be written, PROOF continues with the remaining PNG
 pages and returns a failure status. Each object's saved resolution

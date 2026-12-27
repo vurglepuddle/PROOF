@@ -450,6 +450,24 @@ static std::string export_path_key(std::string const &name)
     return key;
 }
 
+// A saved name can also be a hard link to the original drawing or to
+// another destination. Check the file identity when the filesystem offers
+// it. New files have no ID yet and still need the separate path check.
+static std::string export_file_id(std::string const &name)
+{
+    if (name.empty() || name == "-") return {};
+    try {
+        auto file = Gio::File::create_for_path(name);
+        auto info = file->query_info(G_FILE_ATTRIBUTE_ID_FILE);
+        if (info && info->has_attribute(G_FILE_ATTRIBUTE_ID_FILE)) {
+            return info->get_attribute_string(G_FILE_ATTRIBUTE_ID_FILE);
+        }
+    } catch (Glib::Error const &) {
+        // The usual case is a new destination. Write errors are reported by the exporter.
+    }
+    return {};
+}
+
 // Check the actual destinations before writing the first object. A single
 // explicit filename, stdout or --export-overwrite can give every ID the same
 // destination. Leave missing items to the exporters' existing error handling.
@@ -457,9 +475,12 @@ static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> 
                                     auto const &filename_for, bool hints = false)
 {
     if (ids.size() < 2 && !hints) return true;
-    std::string input;
-    if (hints && doc->getDocumentFilename()) input = export_path_key(doc->getDocumentFilename());
-    std::set<std::string> used;
+    std::string input, input_id;
+    if (hints && doc->getDocumentFilename()) {
+        input = export_path_key(doc->getDocumentFilename());
+        input_id = export_file_id(doc->getDocumentFilename());
+    }
+    std::set<std::string> used, used_ids;
     for (auto const &id : ids) {
         if (!id.empty() && !is<SPItem>(doc->getObjectById(id))) continue;
         auto const name = filename_for(id);
@@ -468,12 +489,13 @@ static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> 
             return false;
         }
         auto const key = export_path_key(name);
-        if (key == input) {
+        auto const file_id = export_file_id(name);
+        if (key == input || (!input_id.empty() && file_id == input_id)) {
             std::cerr << "A saved PNG export hint points at the input file. "
                          "Choose a different destination with --export-filename instead." << std::endl;
             return false;
         }
-        if (!used.insert(key).second) {
+        if (!used.insert(key).second || (!file_id.empty() && !used_ids.insert(file_id).second)) {
             std::cerr << "Several --export-id objects would write to the same file. "
                          "Export them separately or give each one a distinct destination." << std::endl;
             return false;
