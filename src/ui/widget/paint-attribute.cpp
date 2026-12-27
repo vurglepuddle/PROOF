@@ -759,32 +759,26 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         update_stroke(_current_item);
         DocumentUndo::maybeDone(_current_item->document, "set-stroke-width", RC_("Undo", "Set stroke width"), "dialog-fill-and-stroke", _modified_tag);
     };
-    auto set_stroke_unit = [=,this] {
+    auto set_stroke_unit = [this] {
         if (!can_update()) return;
+        auto const hairline = _unit_selector.get_selected() == _hairline_item;
+        auto const was_hairline = _current_item->style->stroke_extensions.hairline;
+        if (!hairline) _current_unit = _unit_selector.getUnit();
 
-        auto new_unit = _unit_selector.getUnit();
-        if (new_unit == _current_unit) return;
-
-        auto hairline = _unit_selector.get_selected() == _hairline_item;
-        auto width = _stroke_width.get_value();
-        if (hairline) {
+        // A change of length unit only affects the readout. Re-read the
+        // original width rather than writing a converted value back to XML.
+        if (hairline != was_hairline) {
             auto scoped(_update.block());
-            _current_unit = new_unit;
-            set_stroke_width(_current_item, 1, hairline, new_unit);
-            DocumentUndo::maybeDone(_current_item->document, "set-stroke-unit", RC_("Undo", "Set stroke unit"), "dialog-fill-and-stroke", _modified_tag);
-        }
-        else {
-            // if the current unit is empty, then it's a hairline, b/c it's not in a unit table
-            if (_current_unit->abbr.empty()) {
-                _current_unit = UnitTable::get().getUnit("px");
+            if (hairline) {
+                set_stroke_width(_current_item, 1, true, UnitTable::get().getUnit("px"));
+            } else {
+                auto css = new_css_attr();
+                sp_repr_css_unset_property(css.get(), "vector-effect");
+                sp_repr_css_unset_property(css.get(), "-inkscape-stroke");
+                set_item_style(_current_item, css.get());
             }
-            width = Quantity::convert(width, _current_unit, new_unit);
-            _current_unit = new_unit;
-            {
-                auto scoped(_update.block());
-                _stroke_width.set_value(width);
-            }
-            set_stroke(width);
+            DocumentUndo::maybeDone(_current_item->document, "set-stroke-unit", RC_("Undo", "Set stroke unit"),
+                                    "dialog-fill-and-stroke", _modified_tag);
         }
         update_stroke(_current_item);
     };
@@ -976,10 +970,12 @@ void PaintAttribute::update_stroke(SPItem* item) {
     }
     else {
         if (_unit_selector.get_selected() == _hairline_item) {
-            auto unit = _desktop->getNamedView()->display_units;
-            _unit_selector.setUnit(unit->abbr);
+            // The attributes grid can also be used without a desktop.
+            auto const previous = _current_unit ? _current_unit : UnitTable::get().getUnit("px");
+            _unit_selector.setUnit(previous->abbr);
         }
         auto unit = _unit_selector.getUnit();
+        _current_unit = unit;
         auto i2dt = item->i2dt_affine();
         double width = style->stroke_width.computed * i2dt.descrim();
         if (is<SPUse>(item)) width = shown_stroke_width(*item).value_or(width);

@@ -323,6 +323,73 @@ TEST_F(StrokeStyleTest, StrokeOptionsRefreshIsSilentAndDoesNotMultiplyHandlers)
     EXPECT_EQ(orders, 1u);
 }
 
+TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"
+           xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+           xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+        <sodipodi:namedview inkscape:document-units="mm"/>
+        <path id="dashed" d="M0 10H80"
+          style="stroke:#123;stroke-width:8.1234567;stroke-dasharray:3,7;stroke-dashoffset:0.321987;vector-effect:non-scaling-stroke"/>
+        <path id="hair" d="M0 40H80"
+          style="stroke:#123;stroke-width:1;vector-effect:non-scaling-stroke;-inkscape-stroke:hairline"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(doc.get());
+    paint.set_desktop(&desktop);
+    auto detach = scope_exit([&] { paint.set_desktop(nullptr); });
+    auto dashed = doc->getObjectById("dashed");
+    auto hair = doc->getObjectById("hair");
+    ASSERT_TRUE(dashed && dashed->style->vector_effect.stroke && hair && hair->style->stroke_extensions.hairline);
+    paint.update_from_object(dashed);
+    pump();
+    auto units = collect<UnitMenu>(grid);
+    ASSERT_EQ(units.size(), 1u);
+    auto unit = units.front();
+    ASSERT_EQ(unit->getUnitAbbr(), "mm");
+    auto spins = collect<InkSpinButton>(*unit->get_parent());
+    ASSERT_FALSE(spins.empty());
+    auto width = spins.front();
+    ASSERT_NEAR(width->get_value(), 8.1234567 * 25.4 / 96, 1e-5);
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    unit->setUnit("pt");
+    pump();
+    EXPECT_NEAR(width->get_value(), 8.1234567 * 0.75, 1e-5);
+    EXPECT_TRUE(dashed->style->vector_effect.stroke);
+    paint.update_from_object(hair);
+    EXPECT_FALSE(width->get_sensitive());
+    paint.update_from_object(dashed);
+    EXPECT_EQ(unit->getUnitAbbr(), "pt");
+    EXPECT_NEAR(width->get_value(), 8.1234567 * 0.75, 1e-5);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    // An explicit choice to leave Hairline is an edit, even for the same previous unit.
+    paint.update_from_object(hair);
+    unit->setUnit("pt");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(hair->style->stroke_extensions.hairline);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(hair->style->stroke_extensions.hairline);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
 TEST_F(StrokeStyleTest, PaintAttributeRefreshAndUntouchedEntriesPreserveDocumentAndUndo)
 {
     // Marker controls create a shared ColorNotebook that expects an active desktop.

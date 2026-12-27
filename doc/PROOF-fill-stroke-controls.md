@@ -45,7 +45,8 @@ Choose a unit next to **Width** to read the same stroke in points,
 millimetres or another length. Changing this display leaves the document,
 dash pattern, non-scaling strokes and Undo history alone. A selection of
 different widths temporarily shows **%**. Going back to an ordinary stroke
-restores your chosen unit.
+restores your chosen unit. The compact paint controls also keep the
+chosen length unit across a visit to a hairline stroke.
 
 **Hairline** changes the stroke itself. Leaving that mode for a length
 unit removes the hairline setting and can be undone.
