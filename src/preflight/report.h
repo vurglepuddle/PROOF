@@ -21,6 +21,8 @@ struct Policy {
     bool include_page_bleed = true;
     /// When document bleed is off, top, right, bottom and left in PDF points. All zero means trim only.
     std::array<double, 4> custom_bleed_pt{};
+    /// Distance inside the trim for a live text bounds warning at final size. Zero disables it.
+    double text_margin_mm = 0;
 
     bool uses_custom_bleed() const;
     bool valid() const;
@@ -35,7 +37,7 @@ enum class Rule {
     RgbFill, RgbStroke, RgbImage, WhiteOverprint, PaintUnknown, Effects, Marker,
     MissingLink, BlockedLink, ChangedLink, UnreadablePicture, StaleSamples, UnreadableSamples,
     PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
-    MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout,
+    MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout, TextNearTrim,
     ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
     BleedOmitted, SolidCrossingOmitted, UnbledEdge, SolidCrossingUnbledEdge, InkConflict, SimilarInkNames, InkDefinition,
     UnknownItem, MissingSource, Limits, PageSize
@@ -62,7 +64,7 @@ struct Finding {
     // entries. Their labels need not be selectable canvas object IDs.
     std::vector<std::string> inks;
     std::vector<std::string> definitions;
-    std::optional<TrimEdge> edge; ///< A side without bleed on a page that has bleed elsewhere.
+    std::optional<TrimEdge> edge; ///< A side without bleed or the nearest trim edge for live text.
 };
 
 struct Page {

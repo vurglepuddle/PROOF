@@ -43,6 +43,43 @@ struct PreflightBleedTest : DocPerCaseTest {
     }
 };
 
+TEST_F(PreflightBleedTest, TextMarginUsesFinalSizeAndAllowsEquality)
+{
+    Geom::Rect const bounds(10, 10, 90, 90);
+    double const distance = 10 * 25.4 / 96;
+    EXPECT_FALSE(text_near_trim(bounds, trim, 1, distance));
+    EXPECT_FALSE(text_near_trim(bounds, trim, 2, 3));
+    auto const gap = text_near_trim(bounds, trim, 1, 3);
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->edge, TrimEdge::Top); // Four equal gaps.
+    EXPECT_DOUBLE_EQ(gap->gap_mm, distance);
+
+    // Even a page smaller than twice the threshold has a nearest side.
+    auto const small = text_near_trim(Geom::Rect(21, -9, 25, -6), Geom::Rect(20, -12, 27, -4), .5, 3);
+    ASSERT_TRUE(small);
+    EXPECT_EQ(small->edge, TrimEdge::Left);
+    EXPECT_DOUBLE_EQ(small->gap_mm, .5 * 25.4 / 96);
+}
+
+TEST_F(PreflightBleedTest, TextMarginMeasuresCrossingsAndSkipsBleedOnlyBounds)
+{
+    auto const right = text_near_trim(Geom::Rect(85, 40, 105, 103), trim, 2, 3);
+    ASSERT_TRUE(right);
+    EXPECT_EQ(right->edge, TrimEdge::Right);
+    EXPECT_DOUBLE_EQ(right->gap_mm, -10 * 25.4 / 96);
+    auto const bottom = text_near_trim(Geom::Rect(50, 90, 70, 100), trim, 1, .01);
+    ASSERT_TRUE(bottom);
+    EXPECT_EQ(bottom->edge, TrimEdge::Bottom);
+    EXPECT_EQ(bottom->gap_mm, 0);
+
+    EXPECT_FALSE(text_near_trim(Geom::Rect(-4, 20, 0, 30), trim, 1, 3));
+    EXPECT_FALSE(text_near_trim(Geom::Rect(10, 101, 20, 105), trim, 1, 3));
+    EXPECT_FALSE(text_near_trim(Geom::Rect(2, 10, 2, 20), trim, 1, 3));
+    EXPECT_FALSE(text_near_trim(trim, trim, 1, 0));
+    EXPECT_FALSE(text_near_trim(trim, trim, 0, 3));
+    EXPECT_FALSE(text_near_trim(trim, trim, std::numeric_limits<double>::infinity(), 3));
+}
+
 TEST_F(PreflightBleedTest, OpenEdgesAfterRotationReflectionAndShear)
 {
     auto left = witness(crossing());

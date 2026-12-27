@@ -453,6 +453,36 @@ TEST_F(PreflightReportTest, SuppressedPaintDoesNotNeedAServer)
     EXPECT_EQ(report.paints, 0u);
 }
 
+TEST_F(PreflightReportTest, TextMarginUsesSignedFinalDistanceAndNamesTheEdge)
+{
+    Report report;
+    auto &policy = report.policy;
+    EXPECT_EQ(policy.text_margin_mm, 0);
+    for (auto limit : {-1., 0.001, 100000.01, std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        policy.text_margin_mm = limit;
+        EXPECT_FALSE(policy.valid());
+    }
+    for (auto limit : {0., 0.01, 100000., 3.5}) {
+        policy.text_margin_mm = limit;
+        EXPECT_TRUE(policy.valid());
+    }
+    auto &row = report.findings.emplace_back(Finding{Rule::TextNearTrim, Severity::Warning, "label", "label", 1});
+    row.edge = TrimEdge::Right;
+    row.value = Measurement{1.25, 1.25, policy.text_margin_mm};
+    auto const inside = describe(row);
+    EXPECT_NE(inside.find("1.25"), std::string::npos);
+    EXPECT_NE(inside.find("3.5"), std::string::npos);
+    row.value = Measurement{-.75, -.75, policy.text_margin_mm};
+    auto const outside = describe(row);
+    EXPECT_NE(outside.find("0.75"), std::string::npos);
+    EXPECT_EQ(outside.find("-0.75"), std::string::npos);
+    auto const result = json(report);
+    for (auto part : {R"("text_margin_mm":3.5)", R"("text-near-trim")", R"("edge":"right")", R"("low":-0.75)"}) {
+        EXPECT_NE(result.find(part), std::string::npos) << result;
+    }
+}
+
 TEST_F(PreflightReportTest, BadPolicyAndDepthLimit)
 {
     std::string body;

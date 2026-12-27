@@ -20,6 +20,7 @@ bool Policy::uses_custom_bleed() const
 
 bool Policy::valid() const
 {
+    if (text_margin_mm != 0 && !(text_margin_mm >= 0.01 && text_margin_mm <= 100000)) return false;
     for (auto value : {output_scale, minimum_ppi, minimum_em_pt, minimum_line_pt}) {
         if (!(value > 0 && std::isfinite(value))) return false;
     }
@@ -63,6 +64,7 @@ Description description(Rule rule)
         case Rule::LowResolution: return {"low-resolution", N_("This picture reaches %1 ppi in its weakest direction at final size. The advisory minimum is %2 ppi.")};
         case Rule::InvalidPlacement: return {"invalid-placement", N_("The final size of this placement could not be measured.")};
         case Rule::SmallType: return {"small-type", N_("This text measures %1 pt in its smallest direction at final size. The advisory minimum is %2 pt.")};
+        case Rule::TextNearTrim: return {"text-near-trim", N_("Check the text near the trim edge.")};
         case Rule::MissingFont: return {"missing-font", N_("A substitute is being used for the missing font “%1”.")};
         case Rule::FontSubstituted: return {"font-substituted", N_("Text requesting “%1” uses “%2”. Check the font and character coverage.")};
         case Rule::MissingGlyph: return {"missing-glyph", N_("A character has no glyph in the rendered text.")};
@@ -155,6 +157,16 @@ char const *identifier(Rule rule)
 std::string describe(Finding const &f)
 {
     auto message = _(description(f.rule).message);
+    if (f.rule == Rule::TextNearTrim && f.edge && f.value) {
+        auto const edge = _(edge_name(*f.edge));
+        auto const gap = f.value->low;
+        if (gap < 0) {
+            return Glib::ustring::compose(_("Text bounds extend %1 mm past the %2 trim edge. Check for cut-off letters."),
+                                          number(-gap), edge).raw();
+        }
+        return Glib::ustring::compose(_("Text bounds are %1 mm from the %2 trim edge. Check the %3 mm text margin."),
+                                      number(gap), edge, number(f.value->limit)).raw();
+    }
     if (f.edge) return Glib::ustring::compose(message, _(edge_name(*f.edge))).raw();
     if (f.rule == Rule::InkConflict) {
         return Glib::ustring::compose(message, short_list(f.inks), short_list(f.definitions)).raw();
@@ -189,6 +201,7 @@ std::string json(Report const &report)
     }
     out << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
         << R"(,"minimum_em_pt":)" << p.minimum_em_pt << R"(,"minimum_line_pt":)" << p.minimum_line_pt
+        << R"(,"text_margin_mm":)" << p.text_margin_mm
         << R"(},"counts":{"problems":)" << report.count(Severity::Problem)
         << R"(,"warnings":)" << report.count(Severity::Warning)
         << R"(,"not_checked":)" << report.count(Severity::NotChecked)

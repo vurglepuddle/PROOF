@@ -197,6 +197,7 @@ struct Capture {
         std::vector<Finding> rows;
         bool painted = false;
         std::optional<PaintInspection> shape_fill;
+        bool check_text_margin = false;
 
         void add(Rule rule, Severity severity = Severity::NotChecked,
                  std::optional<Measurement> value = {}, TextRun const *run = nullptr)
@@ -259,14 +260,23 @@ struct Capture {
             auto &report = capture.result;
             ++report.text_objects;
             auto const layout = inspect_text(item, matrix, report.policy.output_scale);
+            check_text_margin = report.policy.text_margin_mm > 0 && !where.effects;
             for (auto issue : layout.issues) text_issue(issue);
             for (auto const &run : layout.runs) {
                 if (report.truncated) break;
                 if (!run.carrier || !run.style) {
+                    check_text_margin = false;
                     add(Rule::TextLayout);
                     continue;
                 }
                 if (!paint(*run.carrier, *run.style, matrix, &run)) continue;
+                if (check_text_margin) {
+                    // The whole placement shares a box. Avoid attributing
+                    // hidden or filtered spans to a neighbouring visible run.
+                    auto const part = cast<SPItem>(run.carrier);
+                    if (!run.em || !run.style->opacity.value || run.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE ||
+                        run.style->getFilter() || (part && part->getMaskObject())) check_text_margin = false;
+                }
                 for (auto issue : run.issues) text_issue(issue, &run);
                 // Layout stores span sizes in float pixels. Allow for that one
                 // rounding step at the threshold (e.g. 7 pt is 28/3 px).
@@ -375,6 +385,18 @@ struct Capture {
             if (page && bounds && painted) {
                 auto &sheet = capture.sheets[page - 1];
                 auto const &info = report.pages[page - 1];
+                // The trim, even on a sheet with full bleed. These are the
+                // clipped layout bounds, not a witness of visible glyph ink.
+                if (check_text_margin && info.width_mm > 0 && info.height_mm > 0) {
+                    auto const &policy = report.policy;
+                    if (auto const gap = text_near_trim(*bounds, sheet.trim, policy.output_scale, policy.text_margin_mm)) {
+                        if (report.findings.size() >= max_findings) return capture.stop();
+                        Finding finding{Rule::TextNearTrim, Severity::Warning, name_of(where.instance ? *where.instance : item),
+                                        name_of(item), page, Measurement{gap->gap_mm, gap->gap_mm, policy.text_margin_mm}};
+                        finding.edge = gap->edge;
+                        report.findings.push_back(std::move(finding));
+                    }
+                }
                 if (sheet.trim.contains(*bounds)) return;
                 // A later, topmost fill may establish a crossing when an
                 // earlier object supplied only a bounding-box question.

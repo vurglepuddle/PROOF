@@ -236,6 +236,61 @@ def invalid(run):
     for flag in ('--preflight-ppi=nan', '--preflight-type=0', '--preflight-line=-1',
                  '--query-all', '--export-filename=unwanted.pdf'):
         run('invalid-' + flag[2:].split('=')[0], [document('')], flag, fails=True, rejected=True)
+    for label, value in [('negative', '-1'), ('small', '.009'), ('large', '100001'), ('suffix', '2mm'), ('nan', 'nan')]:
+        run('invalid-margin-' + label, [document('')], '--preflight-text-margin=' + value, fails=True, rejected=True)
+    run('invalid-margin-mode', [document('')], '--preflight-text-margin=2', '--query-all',
+        preflight=False, fails=True, rejected=True)
+
+
+def text_margin(run):
+    # The same word moves exactly 14 CSS pixels across the left trim edge.
+    # Its actual ink bearing depends on which sans-serif font is available.
+    src = document('''
+        <defs><view id="board" viewBox="0 0 200 100" inkscape:bleed="18 18 18 18"/></defs>
+        <g font-family="sans-serif" font-size="12" fill="device-cmyk(0 0 0 1)">
+          <text id="near" x="6" y="25">Home</text>
+          <text id="across" x="-8" y="75">Home</text>
+          <text id="opposite" x="194" y="50" text-anchor="end">Home</text>
+          <text id="safe" x="75" y="50">Home</text>
+          <text id="bleed-only" x="-2" y="50" text-anchor="end">H</text>
+          <text id="hidden" x="1" y="36" display="none">H</text>
+          <path id="outlined" d="M1 85h2v4h4v-4h2v12h-2v-6H3v6H1z"/>
+        </g>''')
+    default, = run('margin-default', [src])
+    off, = run('margin-off', [src], '--preflight-text-margin=0')
+    assert default == off and default['advisory']['text_margin_mm'] == 0, default
+    assert not findings(default, 'text-near-trim')
+
+    def distances(report, limit, edges):
+        assert report['advisory']['text_margin_mm'] == limit, report
+        rows = findings(report, 'text-near-trim')
+        assert sorted((f['object'], f.get('edge')) for f in rows) == sorted(edges.items()), rows
+        gaps = {}
+        for item in rows:
+            assert item['severity'] == 'warning' and item['page'] == 1 and item['object'] == item['source'], item
+            assert item['edge'] in item['message'].lower() and 'mm' in item['message'], item
+            measured = item['measurement']
+            assert measured['low'] == measured['high'] < limit and measured['limit'] == limit, item
+            gaps[item['object']] = measured['low']
+        return gaps
+
+    edges = {'near': 'left', 'across': 'left', 'opposite': 'right'}
+    flag = '--preflight-text-margin=2.5'
+    normal, = run('margin-on', [src], flag, '--preflight-strict')
+    actual = distances(normal, 2.5, edges)
+    assert actual['across'] < 0 < min(actual['near'], actual['opposite']), actual
+    assert math.isclose(actual['near'] - actual['across'], 14 * 25.4 / 96, abs_tol=.01), actual
+    trimmed, = run('margin-trimmed', [src], flag, '--preflight-trim-only')
+    assert normal['pages'][0]['bleed_included'] and not trimmed['pages'][0]['bleed_included']
+    assert distances(trimmed, 2.5, edges) == actual
+    twice, = run('margin-twice', [src], flag, '--preflight-scale=2')
+    scaled = distances(twice, 2.5, {'across': 'left'})
+    assert math.isclose(scaled['across'], actual['across'] * 2, abs_tol=.001), scaled
+    smallest, = run('margin-minimum', [src], '--preflight-text-margin=.01')
+    assert distances(smallest, .01, {'across': 'left'})['across'] == actual['across']
+    largest, = run('margin-maximum', [src], '--preflight-text-margin=100000')
+    assert largest['advisory']['text_margin_mm'] == 100000
+    assert sorted(f['object'] for f in findings(largest, 'text-near-trim')) == ['across', 'near', 'opposite', 'safe']
 
 
 def limits(run):
@@ -250,7 +305,7 @@ def limits(run):
 
 
 GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'edge-bleed': edge_bleed, 'links': links,
-          'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted}
+          'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted, 'text-margin': text_margin}
 
 
 def main():
@@ -269,7 +324,7 @@ def main():
         path.mkdir(exist_ok=True)
         env[key] = str(path)
 
-    def run(name, documents, *options, fails=False, rejected=False):
+    def run(name, documents, *options, fails=False, rejected=False, preflight=True):
         work = out / name
         work.mkdir()
         files = []
@@ -278,7 +333,7 @@ def main():
             src.write_text(text, encoding='utf-8')
             files.append(src)
         before = [(p.stat().st_mtime_ns, p.read_bytes()) for p in files]
-        command = [exe, '--preflight=print', *options, *files]
+        command = [exe, *(['--preflight=print'] if preflight else []), *options, *files]
         result = subprocess.run(command, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         (out / (name + '.stdout')).write_bytes(result.stdout)
         (out / (name + '.stderr')).write_bytes(result.stderr)

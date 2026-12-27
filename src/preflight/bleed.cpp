@@ -2,7 +2,9 @@
 #include "bleed.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string_view>
@@ -155,6 +157,24 @@ std::optional<Geom::Point> candidate(Geom::Point a, Geom::Point b, Geom::Affine 
 }
 
 } // namespace
+
+std::optional<TextTrimGap> text_near_trim(Geom::Rect const &bounds, Geom::Rect const &trim,
+                                          double output_scale, double margin_mm)
+{
+    if (!(margin_mm > 0 && std::isfinite(margin_mm) && output_scale > 0 && std::isfinite(output_scale)) ||
+        !valid(trim) || !valid(bounds) || bounds.left() >= trim.right() || bounds.right() <= trim.left() ||
+        bounds.top() >= trim.bottom() || bounds.bottom() <= trim.top()) return {};
+
+    // TrimEdge order. Compare distances directly so a small page can have
+    // a margin wider than half its width without inverting an inset box.
+    std::array const gaps = {bounds.top() - trim.top(), trim.right() - bounds.right(),
+                             trim.bottom() - bounds.bottom(), bounds.left() - trim.left()};
+    auto const nearest = std::min_element(gaps.begin(), gaps.end());
+    double const gap = *nearest * (output_scale * (25.4 / 96));
+    // Equality is allowed. Account for rounding the unit conversion.
+    if (!std::isfinite(gap) || margin_mm - gap <= 8 * std::numeric_limits<double>::epsilon() * margin_mm) return {};
+    return TextTrimGap{static_cast<TrimEdge>(nearest - gaps.begin()), gap};
+}
 
 std::optional<Geom::Point> bleed_witness(SPItem const &item, Geom::Affine const &m,
                                          Geom::Rect const &trim, PaintInspection const &fill,

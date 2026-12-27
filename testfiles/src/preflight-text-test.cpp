@@ -4,12 +4,16 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <2geom/affine.h>
+#include <2geom/rect.h>
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-text.h"
+#include "preflight/report.h"
 #include "preflight/text.h"
 #include "style.h"
 #include "xml/repr.h"
@@ -122,6 +126,124 @@ TEST_F(PreflightTextTest, IgnoresWhitespaceAndAReplacedStandIn)
     EXPECT_TRUE(result.runs.front().issues.empty());
     ASSERT_TRUE(result.runs.front().em);
     EXPECT_NEAR(result.runs.front().em->min_pt, 12., 1e-5);
+}
+
+std::vector<Finding> trim_findings(Report const &report)
+{
+    std::vector<Finding> rows;
+    for (auto const &row : report.findings) {
+        if (row.rule == Rule::TextNearTrim) rows.push_back(row);
+    }
+    return rows;
+}
+
+TEST_F(PreflightTextTest, TextMarginFollowsLiveLayoutAndReportsOncePerPlacement)
+{
+    ASSERT_NO_FATAL_FAILURE(open("<text id='text' x='7' y='48'>H<tspan fill='blue'>H</tspan></text>"));
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const bounds = item->visualBounds(item->i2doc_affine());
+    ASSERT_TRUE(bounds);
+    double const gap = bounds->left() * 25.4 / 96;
+    ASSERT_GT(gap, 0);
+    EXPECT_TRUE(trim_findings(inspect(*doc)).empty());
+    Policy policy;
+    policy.text_margin_mm = gap;
+    EXPECT_TRUE(trim_findings(inspect(*doc, policy)).empty());
+    policy.text_margin_mm += .01;
+    auto const rows = trim_findings(inspect(*doc, policy));
+    ASSERT_EQ(rows.size(), 1u);
+    auto const &row = rows.front();
+    EXPECT_EQ(row.severity, Severity::Warning);
+    EXPECT_EQ(row.object, "text");
+    EXPECT_EQ(row.source, "text");
+    EXPECT_EQ(row.page, 1u);
+    EXPECT_EQ(row.edge, TrimEdge::Left);
+    ASSERT_TRUE(row.value);
+    EXPECT_DOUBLE_EQ(row.value->low, gap);
+    EXPECT_EQ(row.value->high, row.value->low);
+    EXPECT_EQ(row.value->limit, policy.text_margin_mm);
+    policy.output_scale = 2;
+    EXPECT_TRUE(trim_findings(inspect(*doc, policy)).empty());
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    policy.output_scale = 1;
+    item->setAttribute("transform", "translate(100 0)");
+    EXPECT_TRUE(trim_findings(inspect(*doc, policy)).empty());
+}
+
+TEST_F(PreflightTextTest, TextMarginFollowsReflectedCloneAndNamesItsSource)
+{
+    ASSERT_NO_FATAL_FAILURE(open(R"svg(
+      <defs><text id="text" y="45">H</text></defs>
+      <g xmlns:xlink="http://www.w3.org/1999/xlink">
+        <use id="middle" xlink:href="#text" x="150"/>
+        <use id="right" xlink:href="#text" transform="translate(396 0) scale(-1 1)"/>
+      </g>)svg"));
+    Policy policy;
+    policy.text_margin_mm = 3;
+    auto const rows = trim_findings(inspect(*doc, policy));
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows[0].object, "right");
+    EXPECT_EQ(rows[0].source, "text");
+    EXPECT_EQ(rows[0].edge, TrimEdge::Right);
+}
+
+TEST_F(PreflightTextTest, TextMarginUsesClipsAndSkipsEffectsAndUnpaintedType)
+{
+    ASSERT_NO_FATAL_FAILURE(open(R"svg(
+      <defs>
+        <clipPath id="clip"><rect x="30" width="200" height="100"/></clipPath>
+        <mask id="fade"><rect width="100" height="100" fill="white"/></mask>
+        <filter id="blur"><feGaussianBlur stdDeviation="1"/></filter>
+      </defs>
+      <g clip-path="url(#clip)"><text id="text" x="1" y="25">HHHHHH</text></g>
+      <text id="hidden" x="1" y="45" visibility="hidden">H</text>
+      <text id="none" x="1" y="45" fill="none">H</text>
+      <text id="empty" x="1" y="45" xml:space="preserve">   </text>
+      <g mask="url(#fade)"><text id="masked" x="1" y="45">H</text></g>
+      <text id="blurred" filter="url(#blur)" x="1" y="65">H</text>
+      <text id="stroke" x="1" y="85" fill="none" stroke="red">H</text>
+      <path d="M1,40h8v8z" fill="blue"/>)svg"));
+    Policy policy;
+    policy.text_margin_mm = 3;
+    auto const rows = trim_findings(inspect(*doc, policy));
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows.front().object, "stroke");
+    EXPECT_EQ(rows.front().edge, TrimEdge::Left);
+}
+
+TEST_F(PreflightTextTest, TextMarginChecksEachShiftedTrimEvenWithBleed)
+{
+    if (!Application::exists()) Application::create(false);
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+           width="400" height="200" viewBox="-24 64 200 100">
+        <defs>
+          <view id="first" viewBox="-24 64 100 100" inkscape:bleed="40"/>
+          <view id="second" viewBox="76 64 100 100" inkscape:bleed="40"/>
+        </defs>
+        <g font-family="sans-serif" font-size="16">
+          <text id="cross" x="70" y="114">HHH</text>
+          <text id="bleed-only" x="-54" y="114">H</text>
+        </g>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    Policy policy;
+    policy.text_margin_mm = 3;
+    for (bool bleed : {true, false}) {
+        policy.include_page_bleed = bleed;
+        auto const report = inspect(*doc, policy);
+        ASSERT_EQ(report.pages.size(), 2u);
+        EXPECT_EQ(report.pages[0].bleed_included, bleed);
+        auto const rows = trim_findings(report);
+        ASSERT_EQ(rows.size(), 2u) << json(report);
+        for (unsigned i = 0; i < 2; ++i) {
+            EXPECT_EQ(rows[i].object, "cross");
+            EXPECT_EQ(rows[i].page, i + 1);
+            EXPECT_EQ(rows[i].edge, i ? TrimEdge::Left : TrimEdge::Right);
+            ASSERT_TRUE(rows[i].value);
+            EXPECT_LT(rows[i].value->low, 0);
+        }
+    }
 }
 
 } // namespace
