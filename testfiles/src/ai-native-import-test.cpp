@@ -37,6 +37,7 @@
 #include <2geom/bezier-curve.h>
 #include <2geom/pathvector.h>
 
+#include "box-frame.h"
 #include "colors/cms/profile.h"
 #include "colors/color.h"
 #include "display/drawing-item.h"
@@ -7783,6 +7784,49 @@ TEST_F(AiNativeImportTest, WrittenBoxRotationFollowsFlattenedPathsAndSurvivesRes
             expect_writer_geometry(doc.get(), originals[i], b->document.get(), paths[i]);
         }
         if (!pass) written = AN::write_records(b->document.get());
+    }
+}
+
+TEST_F(AiNativeImportTest, WrittenBoxRotationKeepsNearMatchingGroupsOnBothSidesOfTolerance)
+{
+    // A shared box requires the difference to be below 1e-5 radians.
+    // Rounding both tags to eight decimal places can flip either decision.
+    auto doc = svg_document(
+        R"x(<g transform="translate(80 10) scale(-1 1)"><g transform="scale(2)">)x"
+        R"(<path proof:box-angle="-35" d="M4 2 H12 V16 Z"/>)"
+        R"(<path proof:box-angle="-35.0005728" d="M14 2 H24 V16 Z"/></g></g>)"
+        R"(<g><path proof:box-angle="10" d="M92 10 H114 V36 Z"/>)"
+        R"(<path proof:box-angle="10.0005732" d="M116 10 H134 V36 Z"/></g>)");
+    ASSERT_TRUE(doc);
+    auto const check = [](SPDocument &document) {
+        document.ensureUpToDate();
+        auto const paths = elements(document.getReprRoot(), "svg:path");
+        ASSERT_EQ(paths.size(), 4u);
+        auto group = [&](unsigned i) {
+            auto object = document.getObjectByRepr(paths[i]);
+            return object ? cast<SPItem>(object->parent) : nullptr;
+        };
+        auto shared = group(0);
+        auto mixed = group(2);
+        ASSERT_TRUE(shared && mixed && shared != mixed);
+        ASSERT_EQ(shared, group(1));
+        ASSERT_EQ(mixed, group(3));
+        EXPECT_NEAR(std::abs(box_angle({shared})), 35 * M_PI / 180, 1e-11);
+        EXPECT_TRUE(box_rotation({shared}));
+        EXPECT_EQ(box_angle({mixed}), 0);
+        EXPECT_FALSE(box_rotation({mixed}));
+    };
+    check(*doc);
+    for (int precision : {10, 1}) {
+        SCOPED_TRACE(precision);
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto restore = Preferences::get()->temporaryPreferences();
+        Preferences::get()->setInt("/options/svgoutput/numericprecision", precision);
+        auto reopened = make(written.records);
+        ASSERT_TRUE(reopened);
+        doc = std::move(reopened->document);
+        check(*doc);
     }
 }
 

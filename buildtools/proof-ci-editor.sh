@@ -694,6 +694,7 @@ case "$scope" in
         ;;
     pictures)
         run_suite test_ai-native-import \
+            AiNativeImportTest.WrittenBoxRotationKeepsNearMatchingGroupsOnBothSidesOfTolerance \
             AiNativeImportTest.WrittenTypeKeepsGapsInInheritedCharacterLines \
             AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
             AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \

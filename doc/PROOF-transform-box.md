@@ -128,8 +128,23 @@ In PROOF:
   box back.
 - **Files.** PROOF SVG keeps `proof:box-angle`, and changing it (also by undo
   or redo) redraws the box (`SPObject::notifyAttributeChanged`). Plain SVG
-  drops it with the other editor data. The native `.ai` writer should map it
-  to `BBAccumRotation` (radians) later.
+  drops it with the other editor data.
+
+### Native Illustrator files
+
+For supported paths, compound paths and shapes saved as paths, PROOF writes
+the full turn to `BBAccumRotation` in modern `.ai` records. It accounts for
+parent transforms and reflections before converting to counterclockwise
+radians. Reopening in PROOF restores the angle in `proof:box-angle`. Groups
+still derive their box from the visible children. The angle keeps enough
+precision for closely aligned paths to share a box, independently of the SVG
+numeric precision setting.
+
+The angle stays with the artwork inside a clipping group. PROOF omits the
+tag for zero rotation, sheared boxes, pattern and mask definitions, and
+Illustrator 7 records. Explicitly resetting the box on rotated text or a picture
+can still be lost on a native round trip. Keep the PROOF SVG to preserve
+that override. Reopening the new records in Illustrator is unverified.
 
 ## Rotate in Properties (2026-10-04)
 

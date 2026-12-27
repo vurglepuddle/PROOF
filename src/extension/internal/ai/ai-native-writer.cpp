@@ -1391,8 +1391,9 @@ std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_o
         for (std::size_t n = 1; !_ids.insert(id).second; ++n) id = base + std::format("_{:050}_", n);
         out += "%_/XMLUID : " + ps_string(id) + " ; (AI10_ArtUID) ,\n";
     }
-    // BBAccumRotation is counterclockwise in radians. Document y points down.
-    if (box_turn != 0) out += "%_(" + precise(-box_turn) + ") /String (BBAccumRotation) ,\n";
+    // BBAccumRotation is counterclockwise in radians. Document y points
+    // down. Rounding to eight places can change a group's shared box.
+    if (box_turn != 0) out += std::format("%_({:.17f}) /String (BBAccumRotation) ,\n", -box_turn);
     if (mask_owner) out += opacity_mask(mask_owner);
     return out.empty() ? out : "%_/ArtDictionary :\n" + out + "%_;\n%_\n";
 }

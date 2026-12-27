@@ -105,6 +105,13 @@ std::string num(double v)
     return os.str();
 }
 
+// The box turn is editing metadata. SVG output precision must not
+// decide whether two objects still share a box. Art-space y points up.
+std::string box_degrees(double radians)
+{
+    return std::format("{}", -std::remainder(radians, 2 * M_PI) * 180.0 / M_PI);
+}
+
 /// The unit of %AI5_RulerUnits.
 char const *unit_of(std::optional<int> ruler)
 {
@@ -1058,9 +1065,9 @@ XML::Node *Builder::group(Node const &n)
     children(e, n.children, n.clipped);
     // The turned box of an object read as its drawn look: its paths share it.
     if (n.drawn_look && n.box_rotation) {
-        auto const deg = std::remainder(-*n.box_rotation * 180.0 / M_PI, 360.0);
+        auto const deg = box_degrees(*n.box_rotation);
         sp_repr_visit_descendants(e, [&](XML::Node *d) {
-            if (d->name() && std::string_view(d->name()) == "svg:path") d->setAttribute(BOX_ANGLE_ATTRIBUTE, num(deg));
+            if (d->name() && std::string_view(d->name()) == "svg:path") d->setAttribute(BOX_ANGLE_ATTRIBUTE, deg);
             return true;
         });
     }
@@ -1214,8 +1221,7 @@ XML::Node *Builder::shape(Node const &n, Geom::PathVector const &pv, std::string
                                                                                   : "stroke");
     }
     if (n.box_rotation) {
-        // BBAccumRotation turns counterclockwise in art space (y up); the document's y points down.
-        e->setAttribute(BOX_ANGLE_ATTRIBUTE, num(std::remainder(-*n.box_rotation * 180.0 / M_PI, 360.0)));
+        e->setAttribute(BOX_ANGLE_ATTRIBUTE, box_degrees(*n.box_rotation));
     }
     return e;
 }
