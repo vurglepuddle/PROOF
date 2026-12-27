@@ -522,9 +522,10 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         // and fill opacity on the path. Keep these two alphas separate.
         auto const clip = shape.getClipObject();
         if (clip && (opacity != 1 || clips.size() != 1 || !single_user_clip(*clip))) return false;
-        // PDF can paint an ordinary outline after restoring the inner Form's
-        // alpha. Native writing still refuses separate fill and stroke opacity.
-        if (outline && (clip || !clips.empty() || !style.stroke_dasharray.values.empty() ||
+        // The direct clip stays on the item Form for both paints. Restore
+        // the inner fill Form's alpha before drawing the ordinary outline.
+        // Native writing still refuses separate fill and stroke opacity.
+        if (outline && ((!clip && !clips.empty()) || !style.stroke_dasharray.values.empty() ||
                         has_print_flags(shape) || shape.getAttribute("proof:overprint-mode") ||
                         style.isolation.value == SP_CSS_ISOLATION_ISOLATE)) return false;
     }

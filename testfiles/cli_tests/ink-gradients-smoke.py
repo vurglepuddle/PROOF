@@ -155,12 +155,22 @@ OPACITY_CASES = {
                                         dict(mode='RGB', paired=True, opacity=.75, fill_opacity=.5)),
     'rgb-document-opacity-fill-outline': ([(0, (RED, 1)), (1, '#3366cc')],
                                           dict(mode='RGB', paired=True, fill_opacity=.5, outline='#46bfe4')),
+    'rgb-document-opacity-fill-outline-group': ([(0, (RED, 1)), (1, '#3366cc')],
+                                                dict(mode='RGB', paired=True, fill_opacity=.5,
+                                                     outline='#3366cc', grouped=True)),
     'rgb-document-opacity-fill-outline-joint': ([(0, '#996633'), (1, (LEAF, .65))],
                                                 dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                                      aspect=.25, backdrop=.25, opacity=.75, fill_opacity=.5,
                                                      outline='#f5b756')),
     'rgb-document-opacity-fill-clip': ([(0, (RED, 1)), (1, '#3366cc')],
                                        dict(mode='RGB', paired=True, fill_opacity=.5, clip=(60, 180))),
+    'rgb-document-opacity-fill-clip-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                               dict(mode='RGB', paired=True, fill_opacity=.5,
+                                                    clip=(60, 180), outline='#46bfe4')),
+    'rgb-document-opacity-fill-clip-outline-radial': ([(0, '#996633'), (1, (LEAF, .65))],
+                                                      dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                           aspect=.25, backdrop=.25, fill_opacity=.5,
+                                                           clip=(60, 180), outline='#f5b756')),
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
 }
 
@@ -277,14 +287,17 @@ def svg(stops, options):
     clip = ''
     if limits := options.get('clip'):
         left, right = limits
-        gradient += f'<clipPath id="cut"><rect x="{left}" y="20" width="{right - left}" height="70"/></clipPath>'
+        # The user-space clip follows the linear outline's local transform too.
+        adjust_clip = ' transform="scale(1.3333333333333333)"' if page_path else ''
+        gradient += f'<clipPath id="cut"><rect x="{left}" y="20" width="{right - left}" height="70"{adjust_clip}/></clipPath>'
         clip = ' clip-path="url(#cut)"'
     if options.get('stroke'):
         art = f'<path d="M {X0} 60 h {LENGTH}" fill="none" stroke="url(#g)" stroke-width="40"/>'
     elif outline := options.get('outline'):
         # The ends of the ramp still fall inside the outline. Compare the
         # stroke to a solid patch below, independent of colour management.
-        box = ('x="16" y="52" width="288" height="56" transform="scale(.75)" stroke-width="10.666666666666666"'
+        top = 0 if options.get('grouped') else 52
+        box = (f'x="16" y="{top}" width="288" height="56" transform="scale(.75)" stroke-width="10.666666666666666"'
                if page_path else f'x="{X0 - 8}" y="40" width="{LENGTH + 16}" height="40" stroke-width="8"')
         if options.get('scaled'):
             # Split the first point of the 12 pt dash into a .5004 pt mark
@@ -300,8 +313,11 @@ def svg(stops, options):
         stroke = options.get('outline_css', outline)
         # The solid reference gets the object opacity only. The fill's
         # separate opacity must never reach either half of the outline.
-        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{fill}{clip}/>'
-               f'<rect y="100" width="12" height="20" fill="{outline}"{alpha}/>')
+        art = f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{fill}{clip}/>'
+        if options.get('grouped'):
+            # A translated group alone must not trigger the composited group refusal.
+            art = f'<g transform="translate(0 39)">{art}</g>'
+        art += f'<rect y="100" width="12" height="20" fill="{outline}"{alpha}/>'
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
     elif inherit := options.get('inherit_paint'):
@@ -363,7 +379,8 @@ def boundaries(cases=None):
         'clip-nested-mask': ('clip-path="url(#nested)" mask="url(#partial)"', ''),
         'clip-text': ('clip-path="url(#letters)"', ''),
         'clip-faded': ('clip-path="url(#clip)" fill-opacity=".5" opacity=".5"', ''),
-        'fade': ('fill-opacity=".5" stroke="#3366cc"', ''),
+        'clip-nested-fill-outline': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#nested)"', ''),
+        'clip-masked-outline': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#clip)" mask="url(#partial)"', ''),
         'group': ('', 'opacity=".5"'),
         'isolate': ('', 'style="isolation:isolate"'),
     }
@@ -394,7 +411,10 @@ def opacity_limits():
         'stroke-dash-dot': ('opacity=".5" stroke="#3366cc" stroke-linecap="round" stroke-dasharray="0 3"', 1, 1),
         'clip-fade': ('opacity=".5" clip-path="url(#cut)" fill-opacity=".5"', 1, 1),
         'clip-type': ('opacity=".5" clip-path="url(#type)"', 1, 1),
-        'fill-stroke-clip': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#cut)"', 1, 1),
+        'clip-outline-joint': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#cut)" opacity=".75"', 1, 1),
+        'clip-outline-dash': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#cut)" stroke-dasharray="2 1"', 1, 1),
+        'clip-outline-fade': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#cut)" stroke-opacity=".6"', 1, 1),
+        'clip-outline-box': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#box)"', 1, 1),
         'fill-stroke-dash': ('fill-opacity=".5" stroke="#3366cc" stroke-dasharray="2 1"', 1, 1),
         'fill-stroke-fade': ('fill-opacity=".5" stroke="#3366cc" stroke-opacity=".6"', 1, 1),
         'fill-fade': ('fill-opacity=".5"', 1, .4),
@@ -790,6 +810,8 @@ def main():
                 with Image.open(home / 'fallback.png') as page:
                     for case, x, y, shown in [('clip-nested-fade', 2, 6, False), ('clip-nested-fade', 7, 6, True),
                                               ('clip-nested-fade', 12, 6, False), ('clip-nested-fade', 7, 12, False),
+                                              ('clip-nested-fill-outline', 0, 6, False), ('clip-nested-fill-outline', 7, 6, True),
+                                              ('clip-nested-fill-outline', 14, 6, False),
                                               ('clip-nested-mask', 6, 6, True), ('clip-nested-mask', 9, 6, False),
                                               ('clip-faded', 4, 6, True), ('clip-faded', 12, 6, False)]:
                         pixel = page.getpixel(((20 * list(cases).index(case) + x) * 4, y * 4))

@@ -410,6 +410,10 @@ result. The underlying artwork shows through on process and spot plates.
 For PDF export, an unclipped shape with an opaque, undashed RGB outline
 can also have a uniform fill opacity. At 50% fill opacity and 75% object
 opacity, the gradient prints at 37.5% coverage and the outline at 75%.
+With a single geometric clip in user space, keep object opacity at
+100% to use separate fill opacity. The clip cuts the fill and the
+outline together. A dashed or translucent stroke still falls outside
+this combination.
 The editable `.ai` writer still refuses separate fill and stroke transparency.
 
 A fill without a stroke can also use a uniform fill opacity, including
