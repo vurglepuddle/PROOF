@@ -49,6 +49,8 @@ class Unit;
 namespace UI::Widget {
 
 void set_scaled_dash(SPCSSAttr* css, int ndash, const double *dash, double offset, double scale);
+/// CSS scale for the item and, optionally, the desktop style without a clone's private compensation.
+double dash_edit_scale(SPItem const &item, double *current_scale = nullptr);
 std::vector<double> parse_dash_pattern(const Glib::ustring& input);
 double calc_scale_line_width(double width_typed, const SPItem* item, const Util::Unit* unit);
 

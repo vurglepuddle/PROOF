@@ -663,6 +663,7 @@ case "$scope" in
             CmykPickerTest.ProfileChoicesKeepExactFilesAndMissingPreferences
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_stroke-style \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
+            StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
             StrokeStyleTest.CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone
         run_suite test_tool-order \
             ToolOrderModel.ACompleteOrderRoundTripsAndResetNotifies \

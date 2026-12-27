@@ -33,8 +33,11 @@
 #include "document.h"
 #include "fill-or-stroke.h"
 #include "inkscape.h"
+#include "object/even-stroke.h"
 #include "object/sp-namedview.h"
+#include "object/sp-shape.h"
 #include "object/sp-text.h"
+#include "object/sp-use.h"
 #include "selection.h"
 #include "object/stroke-measure.h"
 #include "object/stroke-plan.h"
@@ -91,6 +94,19 @@ SPObject* getMarkerObj(gchar const *n, SPDocument *doc)
     return marker;
 }
 
+// A clone can store a shorter pattern on the use to cancel a wider pen.
+// Only expose that factor where the shape inherits the instance's pattern.
+static double fixed_clone_dash_scale(SPStyle const &style)
+{
+    using namespace Inkscape;
+    auto use = cast<SPUse>(style.object);
+    if (!use || use->cloned || use->style != &style || !is<SPShape>(use->child)) return 1;
+    auto const &shown = *use->child->style;
+    if (shown.stroke_extensions.hairline || shown.vector_effect.stroke ||
+        (shown.stroke_dasharray.set && !shown.stroke_dasharray.inherit)) return 1;
+    return clone_stroke_scale(*use);
+}
+
 /**
  * Get a dash array and offset from the style.
  *
@@ -102,14 +118,16 @@ std::pair<std::vector<double>, double> getDashFromStyle(SPStyle *style) {
     std::vector<double> ret;
     size_t len = style->stroke_dasharray.values.size();
 
-    double scaledash = 1.0;
-    if (prefs->getBool("/options/dash/scale", true) && style->stroke_width.computed) {
-        scaledash = style->stroke_width.computed;
-    }
+    bool const relative = prefs->getBool("/options/dash/scale", true);
+    auto const width = relative && style->stroke_width.computed ? style->stroke_width.computed : 1.;
+    auto const factor = relative ? 1. : fixed_clone_dash_scale(*style);
+    auto const read = [&](SPILength const &length) {
+        return factor == 1 ? length.value / width : length.computed * factor;
+    };
 
-    double offset = style->stroke_dashoffset.value / scaledash;
+    double offset = read(style->stroke_dashoffset);
     for (unsigned i = 0; i < len; i++) {
-        ret.push_back(style->stroke_dasharray.values[i].value / scaledash);
+        ret.push_back(read(style->stroke_dasharray.values[i]));
     }
 
     return {std::move(ret), offset};
@@ -1050,6 +1068,16 @@ void StrokeStyle::setStrokeWidth()
     update = false;
 }
 
+double dash_edit_scale(SPItem const &item, double *current_scale)
+{
+    // Both style writers divide by the item's geometric scale on the way to SVG.
+    bool const relative = Preferences::get()->getBool("/options/dash/scale", true);
+    auto const frame = item.i2doc_affine().descrim();
+    auto const scale = relative ? frame * item.style->stroke_width.computed : frame;
+    if (current_scale) *current_scale = scale;
+    return relative ? scale : scale / fixed_clone_dash_scale(*item.style);
+}
+
 /**
  * Apply the stroke dash pattern to objects, scale to the existing width if needed.
  */
@@ -1061,20 +1089,19 @@ void StrokeStyle::setStrokeDash()
     update = true;
 
     auto document = desktop->getDocument();
-    auto prefs = Inkscape::Preferences::get();
 
     const auto& dash = dashSelector->get_dash_pattern();
     double offset    = dashSelector->get_offset();
 
     SPCSSAttr *css = sp_repr_css_attr_new();
+    double scale = 1, current_scale = 1;
     for (auto item : desktop->getSelection()->items()) {
-        double scale = item->i2doc_affine().descrim();
-        if(prefs->getBool("/options/dash/scale", true)) {
-            scale = item->style->stroke_width.computed * scale;
-        }
-
+        scale = dash_edit_scale(*item, &current_scale);
         set_scaled_dash(css, dash.size(), dash.data(), offset, scale);
         sp_desktop_apply_css_recursive (item, css, true);
+    }
+    if (scale != current_scale) {
+        set_scaled_dash(css, dash.size(), dash.data(), offset, current_scale);
     }
     sp_desktop_set_style (desktop, css, false);
 

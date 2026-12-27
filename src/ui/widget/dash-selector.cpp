@@ -149,6 +149,8 @@ void DashSelector::construct(bool compact) {
     else {
         adjustment = Gtk::Adjustment::create(0.0, 0.0, 1000.0, 0.1, 1.0, 0.0);
     }
+    // SVG dash offsets are signed. A clamp during refresh would lose the phase on the next edit.
+    adjustment->set_lower(-adjustment->get_upper());
     adjustment->signal_value_changed().connect([this] {
         auto value = adjustment->get_value();
         if (offset == value) return;

@@ -76,6 +76,12 @@ the width and the dashes explicitly. The clone's pen can still scale
 the whole pattern. Groups, nested instances, protected styles and
 non-scaling strokes also keep their earlier behaviour.
 
+For fixed patterns supplied by a simple clone, the Stroke panel and
+compact controls include the pen scale in the displayed lengths.
+A negative dash offset stays negative. Editing the pattern again
+keeps the clone's compensation separate from the default style used
+for new shapes. As on ordinary shapes, the fields use local units.
+
 ## A text shows its characters' paint (2026-10-26)
 
 A `<text>` element can say fill and stroke none while its spans hold the paint:

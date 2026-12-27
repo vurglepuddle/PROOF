@@ -402,6 +402,81 @@ TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
+TEST_F(StrokeStyleTest, FixedCloneDashesRoundTripInBothEditors)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/options/dash/scale", false);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+        "xmlns:proof='urn:x-proof:document:1' width='240' height='100'>"
+        "<defs><path id='source' d='M10 10H80' stroke-width='4'/></defs>"
+        "<use id='copy' xlink:href='#source' transform='scale(2)' proof:even-stroke='true' proof:stroke-scale='2' "
+        "style='stroke:#123;stroke-dasharray:6,2.5;stroke-dashoffset:-1.5'/>"
+        "<path id='plain' d='M10 30H80' style='stroke:#123;stroke-width:2;stroke-dasharray:8,4;stroke-dashoffset:2'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto plain = doc->getObjectById("plain");
+    auto copy = doc->getObjectById("copy");
+    auto source = doc->getObjectById("source");
+    ASSERT_TRUE(plain && copy && source);
+    desktop.getSelection()->set(plain);
+    StrokeStyle panel;
+    panel.setDesktop(&desktop);
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(doc.get());
+    paint.set_desktop(&desktop);
+    auto detach = scope_exit([&] { paint.set_desktop(nullptr); panel.setDesktop(nullptr); });
+    auto full = collect<DashSelector>(panel);
+    auto compact = collect<DashSelector>(grid);
+    ASSERT_EQ(full.size(), 1u);
+    ASSERT_EQ(compact.size(), 1u);
+    auto check = [&](SPObject *object, std::vector<double> const &pattern, double phase) {
+        doc->ensureUpToDate();
+        desktop.getSelection()->set(object);
+        panel.selectionChangedCB();
+        paint.update_from_object(object);
+        pump();
+        for (auto editor : {full.front(), compact.front()}) {
+            EXPECT_EQ(editor->get_dash_pattern(), pattern);
+            EXPECT_EQ(editor->get_offset(), phase);
+        }
+    };
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    check(plain, {8, 4}, 2);
+    // Keep local units across the geometric transform, with the pen factor included.
+    check(copy, {12, 5}, -3);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    full.front()->set_dash_pattern({14, 8}, -4);
+    full.front()->changed_signal.emit(DashSelector::Dash);
+    // New artwork gets the geometric scale without the instance's private compensation.
+    SPStyle current;
+    current.mergeCSS(desktop.current);
+    EXPECT_EQ(current.stroke_dashoffset.computed, -8);
+    check(copy, {14, 8}, -4);
+    compact.front()->set_dash_pattern({16, 6}, -2);
+    compact.front()->changed_signal.emit(DashSelector::Dash);
+    check(copy, {16, 6}, -2);
+    ASSERT_EQ(copy->style->stroke_dasharray.values.size(), 2u);
+    EXPECT_EQ(copy->style->stroke_dasharray.values[0].computed, 8);
+    EXPECT_EQ(copy->style->stroke_dasharray.values[1].computed, 3);
+    EXPECT_EQ(copy->style->stroke_dashoffset.computed, -1);
+    EXPECT_TRUE(source->style->stroke_dasharray.values.empty());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(copy, {14, 8}, -4);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(copy, {12, 5}, -3);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
 TEST_F(StrokeStyleTest, CompactAndStatusUnitsFollowRulersAndReplacementWithoutLosingLocalChoices)
 {
     auto prefs = Preferences::get();

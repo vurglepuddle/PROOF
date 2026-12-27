@@ -842,12 +842,8 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         auto item = _current_item;
         auto& dash = pattern_edit ? _dash_selector.get_custom_dash_pattern() : _dash_selector.get_dash_pattern();
         auto offset = _dash_selector.get_offset();
-        double scale = item->i2doc_affine().descrim();
-        if (Preferences::get()->getBool("/options/dash/scale", true)) {
-            scale = item->style->stroke_width.computed * scale;
-        }
         auto css = new_css_attr();
-        set_scaled_dash(css.get(), dash.size(), dash.data(), offset, scale);
+        set_scaled_dash(css.get(), dash.size(), dash.data(), offset, dash_edit_scale(*item));
         set_item_style(item, css.get());
         _stroke.request_update(false);
         // update menu selection if the user edits a dash pattern
