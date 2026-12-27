@@ -90,17 +90,21 @@ InkFileExportCmd::do_export(SPDocument* doc, std::string filename_in)
     std::string export_type_filename;
     std::vector<Glib::ustring> export_type_list;
 
+    // Repeated export-do actions share export_filename. Pass the resolved
+    // stem to each exporter without shortening the original option.
+    auto filename_out = export_filename.empty() ? filename_in : export_filename;
+
     // Get export type from filename supplied with --export-filename
     if (!export_filename.empty() && export_filename != "-") {
 
         // Attempt to result variable and home path use in export filenames.
         Glib::RefPtr<Gio::File> gfile = Gio::File::create_for_parse_name(export_filename);
-        export_filename = gfile->get_parse_name();
+        filename_out = gfile->get_parse_name();
 
 #ifdef G_OS_WIN32
-        auto fn = filesystem::u8path(export_filename);
+        auto fn = filesystem::u8path(filename_out);
 #else
-        auto fn = filesystem::path(export_filename);
+        auto fn = filesystem::path(filename_out);
 #endif
         if (!fn.has_extension()) {
             if (export_type.empty() && export_extension.empty()) {
@@ -114,9 +118,12 @@ InkFileExportCmd::do_export(SPDocument* doc, std::string filename_in)
                 // explicitly stated extensions are handled later
             }
         } else {
-            export_type_filename = fn.extension().string().substr(1);
+            // Keep the UTF-8 path intact on Windows. has_extension() has
+            // already excluded dots in directory names and bare dotfiles.
+            auto const dot = filename_out.rfind('.');
+            export_type_filename = filename_out.substr(dot + 1);
             boost::algorithm::to_lower(export_type_filename);
-            export_filename = (fn.parent_path() / fn.stem()).string();
+            filename_out.resize(dot);
         }
     }
 
@@ -173,9 +180,6 @@ InkFileExportCmd::do_export(SPDocument* doc, std::string filename_in)
     }
     Inkscape::Extension::DB::OutputList extension_list;
     Inkscape::Extension::db.get_output_list(extension_list);
-
-    // Export filename should be used when specified as the output file
-    auto const filename_out = !export_filename.empty() ? export_filename : filename_in;
 
     auto path_out = Glib::path_get_dirname(filename_out);
     if (make_paths && !Inkscape::IO::file_test(path_out.c_str(), (GFileTest)(G_FILE_TEST_EXISTS | G_FILE_TEST_IS_DIR))) {
@@ -382,11 +386,11 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
 
     auto const export_type_current_native = Glib::filename_from_utf8(export_type_current);
 
-    // Use filename provided with --export-filename if given
+    // The explicit path passed in is already a stem. Keep both suffixes
+    // in e.g. proof.pdf.pdf, and preserve an explicitly named .pdf dotfile.
     if (!export_filename.empty()) {
-        auto ext = Inkscape::IO::get_file_extension(export_filename);
-        auto cmp = "." + export_type_current_native;
-        return export_filename + (ext == cmp ? "" : cmp);
+        auto const suffix = "." + export_type_current_native;
+        return Glib::path_get_basename(export_filename) == suffix ? filename_in : filename_in + suffix;
     }
 
     // Check for pipe
@@ -404,12 +408,18 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
         return (std::string());
     }
 
-    std::string extension = filename_in.substr(extension_pos+1);
-    if (export_overwrite && export_type_current_native == extension) {
+    auto const extension = filename_in.substr(extension_pos+1);
+#ifdef G_OS_WIN32
+    // On Windows a different extension case can still name the input file.
+    bool const same_type = g_ascii_strcasecmp(export_type_current_native.c_str(), extension.c_str()) == 0;
+#else
+    bool const same_type = export_type_current_native == extension;
+#endif
+    if (export_overwrite && same_type) {
         return filename_in;
     } else {
         std::string tag;
-        if (export_type_current_native == extension) {
+        if (same_type) {
             tag = "_out";
         }
         if (!object_id.empty()) {
@@ -667,8 +677,8 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         // do_export already removed the suffix from an explicit filename.
         // Stripping twice turns folder.v2/pages.png into folder_p1.png
         // outside the requested folder and drops revisions like cover.v2.
-        std::string base = export_filename;
-        if (base.empty()) {
+        std::string base = filename_in;
+        if (export_filename.empty()) {
             auto const output = get_filename_out(filename_in);
             if (output.empty()) return 1;
             base = output.substr(0, output.rfind('.'));

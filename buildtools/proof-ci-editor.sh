@@ -175,6 +175,11 @@ if [[ $scope == plates ]]; then
         --output "$(cygpath -am "$run/raster")" | tr -d '\r' | tee "$run/raster.log"
     grep -Fxq 'PASS Dotted parent does not redirect writes' "$run/raster.log"
     grep -Fxq 'PASS revision.2/proofs/single.v2.png: correct page pixels' "$run/raster.log"
+    python -sPB testfiles/cli_tests/export-names-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/names")" | tr -d '\r' | tee "$run/names.log"
+    grep -Fxq 'PASS Source untouched' "$run/names.log"
+    grep -Fxq 'PASS Both actions keep the revision' "$run/names.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi

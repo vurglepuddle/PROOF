@@ -53,8 +53,9 @@ def main():
     expected += [('revision.2/proofs/' + name.replace('single.png', 'single.v2.png'), size, color)
                  for name, size, color in expected]
     check('Dotted parent does not redirect writes', guard.read_bytes() == b'unrelated file')
+    files = {os.path.relpath(p, out).replace('\\', '/') for p in out.rglob('*.png')}
     check('CLI filenames retain numeric page convention and single exact name',
-          {p.relative_to(out).as_posix() for p in out.rglob('*.png') if p != guard} == {name for name, _, _ in expected})
+          files == {name for name, _, _ in expected} | {guard.name})
     for name, size, color in expected:
         path = out / name
         check(name + ': exists', path.exists())
