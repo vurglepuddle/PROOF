@@ -1471,6 +1471,7 @@ public:
         text_row->append(_text);
         auto &outlines = group(*pages[4], _("Outlines"));
         outlines.append(*text_row);
+        _strokes.set_name("PdfOutlineStrokes");
         _strokes.set_label(_("Convert strokes to outlines"));
         outlines.append(_strokes);
         outlines.append(*label(_("Layers and inks named for cutting (Cut, CutContour, Die line, Thru-cut, ...) are never converted.")));
@@ -1497,15 +1498,35 @@ public:
         effects->append(_custom_resolution);
         effects_group.append(*effects);
         pages[5]->append(*label(_("Passwords and permissions aren't offered.")));
-        _summary.set_name("PdfSummary");
-        _summary.set_xalign(0);
-        _summary.set_yalign(0);
-        _summary.set_wrap();
-        _summary.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
-        pages[6]->append(_summary);
+        auto part = [&](Glib::ustring const &title, char const *name, Gtk::Label &text) {
+            auto &box = group(*pages[6], title);
+            text.set_name(name);
+            text.set_xalign(0);
+            text.set_yalign(0);
+            text.set_wrap();
+            text.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+            // Tab reaches the text, and the usual keys select and copy it.
+            text.set_selectable();
+            box.append(text);
+            auto frame = dynamic_cast<Gtk::Frame *>(box.get_parent());
+            // The title names the group for screen readers. The text keeps its own words.
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(frame->gobj()), GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                           frame->get_label_widget()->gobj(), nullptr, -1);
+            return frame;
+        };
+        // The warnings come first, so that a long list of settings can't push them out of view.
+        _warnings_group = part(_("Warnings"), "PdfSummaryWarnings", _warnings);
+        _warnings_group->get_label_widget()->add_css_class("heading");
+        part(_("Settings"), "PdfSummary", _summary);
 
         _sections.signal_row_selected().connect([this](Gtk::ListBoxRow *row) {
-            if (row) _pages.set_visible_child(std::to_string(row->get_index()));
+            if (!row) return;
+            _pages.set_visible_child(std::to_string(row->get_index()));
+            // Summary always opens at its warnings, also after it was scrolled down.
+            if (row->get_index() != 6) return;
+            if (auto view = dynamic_cast<Gtk::ScrolledWindow *>(_pages.get_visible_child())) {
+                view->get_vadjustment()->set_value(0);
+            }
         });
         _sections.select_row(*_sections.get_row_at_index(0));
         set_controls(_settings);
@@ -1907,10 +1928,9 @@ private:
                                      "for this PDF. Bleed does not extend the artwork."));
         } else {
             auto const &[top, right, bottom, left] = _settings.custom_bleed;
-            bleed_description = _settings.trim_only()
-                ? Glib::ustring(_("This PDF will stop at the trim edge. Did you mean to leave out the bleed?"))
-                : Glib::ustring::compose(_("Bleed on every page is %1 pt at the top, %2 pt at the right, "
-                                           "%3 pt at the bottom and %4 pt at the left."), top, right, bottom, left);
+            bleed_description = Glib::ustring::compose(_("Bleed on every page is %1 pt at the top, %2 pt at the right, "
+                                                         "%3 pt at the bottom and %4 pt at the left."),
+                                                       top, right, bottom, left);
             _bleed_detail.set_text(_("These amounts apply to every exported artboard. Use zero on all sides to stop "
                                      "at trim. Bleed does not extend the artwork."));
         }
@@ -2040,15 +2060,33 @@ private:
                                                                         : _("Do not embed page thumbnails"));
         }
         if (_offers_fast_web_view && !latex) {
-            text += "\n" + (fast_web_blocked() ? _fast_web_detail.get_text()
-                         : Glib::ustring(_settings.fast_web_view ? _("Optimize for Fast Web View")
-                                                               : _("Do not optimize for Fast Web View")));
+            text += "\n" + Glib::ustring(_settings.fast_web_view ? _("Optimize for Fast Web View")
+                                                                 : _("Do not optimize for Fast Web View"));
         }
-        if (!pdf17) text += "\n\n" + Glib::ustring(_("PDF 2.0 cannot be opened in Illustrator 29."));
-        if (_settings.text == "paths") text += "\n\n" + Glib::ustring(_("Text will be converted to outlines."));
-        if (_settings.text == "LaTeX") text += "\n\n" + Glib::ustring(_("Text will be omitted from the PDF and written to a LaTeX file."));
-        if (_settings.strokes) text += "\n\n" + Glib::ustring(_("Strokes will be converted to outlines."));
         _summary.set_text(text);
+
+        // Each thing to watch out for, once. Saved choices that do nothing in this PDF stay out. Without any
+        // warnings the group is hidden, as that doesn't mean that the drawing has been checked.
+        Glib::ustring warnings;
+        auto warn = [&](bool active, Glib::ustring const &warning) {
+            if (!active) return;
+            if (!warnings.empty()) warnings += "\n\n";
+            warnings += warning;
+        };
+        warn(fast_web_blocked(), _fast_web_detail.get_text()); // First, as the PDF can't be saved like this.
+        warn(!pdf17, _("PDF 2.0 cannot be opened in Illustrator 29."));
+        warn(latex, _("Text will be omitted from the PDF and written to a LaTeX file."));
+        warn(_settings.text == "paths", _("Text will be converted to outlines."));
+        warn(_settings.strokes, _("Strokes will be converted to outlines."));
+        warn(_settings.trim_only(), _("This PDF will stop at the trim edge. Did you mean to leave out the bleed?"));
+        // The list below has the sizes, the qualities and which pictures are eligible.
+        warn(!latex && (_settings.downsample_rgb != "off" || _settings.jpeg_rgb != "off"),
+             _("Eligible RGB PNGs can lose detail. To avoid this, turn off their lossy options in Compression."));
+        warn(!latex && (_settings.downsample_gray != "off" || _settings.jpeg_gray != "off"),
+             _("Eligible grayscale PNGs can lose detail. To avoid this, turn off their lossy options in Compression."));
+        warn(_intent.warning, _intent.summary + " " + _intent.detail);
+        _warnings.set_text(warnings);
+        _warnings_group->set_visible(!warnings.empty());
         _summary_title->set_text(_settings.has_warnings() || _intent.warning || fast_web_blocked()
                                      ? _("Summary!") : _("Summary"));
         show_preset();
@@ -2129,6 +2167,8 @@ private:
     Gtk::ListBox _sections;
     Gtk::Stack _pages;
     Gtk::TextView _description;
+    Gtk::Label _warnings;
+    Gtk::Frame *_warnings_group = nullptr;
     Gtk::Label _summary;
     Gtk::Label *_summary_title = nullptr;
 };

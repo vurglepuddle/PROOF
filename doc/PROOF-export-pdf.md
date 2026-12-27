@@ -48,7 +48,8 @@ The command line never opens it.
   pictures. Choose resolution and JPEG quality separately for eligible
   RGB and grayscale PNGs when making a smaller preview copy.
   Security explains the absence of passwords and permissions. Summary
-  flags warnings.
+  opens at the top, with any warnings above the settings. Tab to either
+  block to select and copy its text.
 - **Output** and **Summary** describe the current document’s PDF output
   intent. A CMYK document with an assigned, usable CMYK print profile
   includes that profile so the recipient knows the intended press

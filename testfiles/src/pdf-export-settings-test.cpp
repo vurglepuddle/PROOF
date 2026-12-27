@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <locale>
@@ -20,6 +21,7 @@
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/dialog.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/frame.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
@@ -2330,15 +2332,18 @@ TEST_F(PdfExportSettingsTest, FastWebViewKeepsTheRequestWhenTheHelperIsMissing)
         auto web = control<Gtk::CheckButton>(dialog, "PdfFastWebView");
         auto detail = control<Gtk::Label>(dialog, "PdfFastWebDetail");
         auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
-        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
         auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
-        ASSERT_TRUE(web && detail && preset && summary && sections);
+        ASSERT_TRUE(web && detail && preset && warnings && sections);
         EXPECT_TRUE(web->get_mapped() && detail->get_mapped());
         EXPECT_FALSE(web->get_active() || web->is_sensitive());
         preset->set_active(1);
         ASSERT_TRUE(web->get_active() && web->is_sensitive());
-        EXPECT_FALSE(detail->get_text().empty());
-        EXPECT_TRUE(summary->get_text().find(detail->get_text()) != Glib::ustring::npos);
+        auto const blocked = detail->get_text();
+        EXPECT_FALSE(blocked.empty());
+        // It comes before any other warning, because the PDF can't be saved.
+        EXPECT_TRUE(warnings->is_visible());
+        EXPECT_EQ(warnings->get_text().raw().find(blocked.raw()), 0u);
         sections->select_row(*sections->get_row_at_index(6));
         bool responded = false;
         auto connection = dialog.signal_response().connect([&](int) { responded = true; });
@@ -2348,6 +2353,7 @@ TEST_F(PdfExportSettingsTest, FastWebViewKeepsTheRequestWhenTheHelperIsMissing)
         EXPECT_TRUE(UI::contains_focus(*web));
         EXPECT_TRUE(gtk_widget_activate(GTK_WIDGET(web->gobj())));
         EXPECT_FALSE(web->get_active() || web->is_sensitive());
+        EXPECT_EQ(warnings->get_text().raw().find(blocked.raw()), std::string::npos);
     }, false);
     EXPECT_TRUE(accepted);
     EXPECT_FALSE(out->get_param_bool("fastWebView"));
@@ -3101,15 +3107,24 @@ TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
     auto profile = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
     ASSERT_TRUE(profile);
     doc->getDocumentCMS().addProfile(profile, "Press", Colors::RenderingIntent::RELATIVE_COLORIMETRIC);
-    auto show = [&](bool settings, Glib::ustring const &expected) {
+    auto show = [&](bool settings, Glib::ustring const &expected, bool warns = false) {
         auto const xml = sp_repr_save_buf(doc->getReprDoc());
         auto const accepted = run_dialog("PdfCancel", [&](Gtk::Dialog &dialog) {
             auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
             auto intent = control<Gtk::Label>(dialog, "PdfOutputIntent");
             auto detail = control<Gtk::Label>(dialog, "PdfOutputIntentDetail");
             auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+            auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
             auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
-            ASSERT_TRUE(sections && intent && detail && summary && mode);
+            ASSERT_TRUE(sections && intent && detail && summary && warnings && mode);
+            // Only a known problem is a warning, and it says what to do. An unknown intent isn't one.
+            auto expect_warning = [&] {
+                auto const text = warnings->is_visible() ? warnings->get_text().raw() : std::string();
+                for (auto const &part : {expected.raw(), detail->get_text().raw()}) {
+                    EXPECT_EQ(text.find(part) != std::string::npos, warns) << part;
+                }
+            };
+            expect_warning();
             sections->select_row(*sections->get_row_at_index(3));
             EXPECT_TRUE(intent->get_mapped() && intent->get_selectable() && intent->get_wrap());
             EXPECT_EQ(intent->get_text(), expected);
@@ -3119,6 +3134,7 @@ TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
             // The PDF under the overlay gets the same press.
             mode->set_active_id("LaTeX");
             EXPECT_NE(summary->get_text().raw().find(expected.raw()), std::string::npos);
+            expect_warning();
         }, [&] { return writer->output_prefs(out, settings).value_or(false); });
         EXPECT_FALSE(accepted);
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
@@ -3127,7 +3143,7 @@ TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
     {
         // A profile available to individual colors is not the assigned press.
         PdfOutput::DialogDocument scope(out, doc.get());
-        show(true, _("CMYK document. No output intent."));
+        show(true, _("CMYK document. No output intent."), true);
     }
     doc->getReprRoot()->setAttribute("proof:color-profile", "Press");
     {
@@ -3135,7 +3151,7 @@ TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
         if (PdfOutput::supports_pdf17()) {
             show(false, Glib::ustring::compose(_("CMYK output intent with %1"), profile->getName()));
         } else {
-            show(false, _("This PDF writer cannot embed the assigned CMYK print profile."));
+            show(false, _("This PDF writer cannot embed the assigned CMYK print profile."), true);
         }
         // A second dialog cannot borrow the first caller's document.
         show(true, _("Output intent depends on the document."));
@@ -3143,6 +3159,182 @@ TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
     doc->getReprRoot()->setAttribute("proof:color-mode", "RGB");
     PdfOutput::DialogDocument scope(out, doc.get());
     show(true, _("RGB document. No CMYK output intent."));
+}
+
+/// The warnings that Summary shows, which have an empty line between them.
+std::vector<std::string> summary_warnings(Gtk::Dialog &dialog)
+{
+    std::vector<std::string> result;
+    auto label = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
+    EXPECT_TRUE(label);
+    if (!label || !label->is_visible()) return result;
+    std::string const text = label->get_text().raw();
+    for (std::size_t start = 0, end; start < text.size(); start = end + 2) {
+        end = std::min(text.find("\n\n", start), text.size());
+        result.push_back(text.substr(start, end - start));
+    }
+    return result;
+}
+
+TEST_F(PdfExportSettingsTest, SummaryWarnsOnceOfEachActiveChoice)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const defaults = PdfExportSettings::defaults(*out);
+    defaults.apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        auto bleed = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+        auto strokes = control<Gtk::CheckButton>(dialog, "PdfOutlineStrokes");
+        ASSERT_TRUE(sections && summary && bleed && strokes);
+        auto title = dynamic_cast<Gtk::Label *>(sections->get_row_at_index(6)->get_child());
+        ASSERT_TRUE(title);
+        // A safe start shows no warnings, and doesn't claim that anything was checked either.
+        EXPECT_TRUE(summary_warnings(dialog).empty());
+        auto const plain = title->get_text();
+        auto const settings = summary->get_text();
+
+        struct Choice { char const *name, *safe, *risky; };
+        std::set<std::string> seen;
+        auto expect_warning = [&](std::function<void(bool)> const &choose) {
+            choose(true);
+            auto const shown = summary_warnings(dialog);
+            ASSERT_EQ(shown.size(), 1u);
+            EXPECT_NE(title->get_text(), plain);
+            // The list of settings shows the choice as well, but doesn't repeat the warning.
+            EXPECT_NE(summary->get_text(), settings);
+            EXPECT_EQ(summary->get_text().raw().find(shown[0]), std::string::npos);
+            seen.insert(shown[0]);
+            choose(false);
+            EXPECT_TRUE(summary_warnings(dialog).empty());
+            EXPECT_EQ(title->get_text(), plain);
+            EXPECT_EQ(summary->get_text().raw(), settings.raw());
+        };
+        for (auto const &choice : {Choice{"PdfCompatibility", "PDF-1.7", "PDF-2.0"},
+                                   Choice{"PdfTextMode", "embed", "paths"}, Choice{"PdfTextMode", "embed", "LaTeX"},
+                                   Choice{"PdfDownsampleRgb", "off", "96"}, Choice{"PdfJpegRgb", "off", "80"},
+                                   Choice{"PdfDownsampleGray", "off", "150"}, Choice{"PdfJpegGray", "off", "95"}}) {
+            SCOPED_TRACE(std::string(choice.name) + " " + choice.risky);
+            auto list = control<Gtk::ComboBoxText>(dialog, choice.name);
+            ASSERT_TRUE(list);
+            expect_warning([&](bool on) { list->set_active_id(on ? choice.risky : choice.safe); });
+        }
+        expect_warning([&](bool on) { strokes->set_active(on); });
+        expect_warning([&](bool on) { bleed->set_active(!on); });
+        // Size and quality share a warning for each kind of picture. All the others differ.
+        EXPECT_EQ(seen.size(), 7u);
+    }));
+    expect_settings(PdfExportSettings::load(*out), defaults);
+
+    // With a LaTeX overlay these saved choices do nothing, until the text goes into the PDF again.
+    auto saved = defaults;
+    saved.text = "LaTeX";
+    saved.page_bleed = false;
+    saved.fast_web_view = true;
+    saved.downsample_rgb = "96";
+    saved.jpeg_rgb = "80";
+    saved.jpeg_gray = "60";
+    saved.apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        ASSERT_TRUE(mode);
+        auto const overlay = summary_warnings(dialog);
+        EXPECT_EQ(overlay.size(), 1u);
+        // Trim only, RGB and grayscale. The two choices for RGB are still one warning.
+        mode->set_active_id("embed");
+        EXPECT_EQ(summary_warnings(dialog).size(), 3u);
+        mode->set_active_id("LaTeX");
+        EXPECT_EQ(summary_warnings(dialog), overlay);
+    }));
+    expect_settings(PdfExportSettings::load(*out), saved);
+}
+
+TEST_F(PdfExportSettingsTest, SummaryOpensAtItsWarningsAndCanBeCopied)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto risky = changed_settings(); // Has a long list of settings too.
+    risky.custom_bleed = {};
+    risky.apply(*out);
+    // Let GTK lay out the window while it stays open.
+    auto settle = [] {
+        auto loop = Glib::MainLoop::create();
+        Glib::signal_timeout().connect_once([&] { loop->quit(); }, 200);
+        loop->run();
+    };
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && warnings && summary);
+        // PDF 2.0, text, strokes, trim only, RGB and grayscale.
+        EXPECT_EQ(summary_warnings(dialog).size(), 6u);
+        auto const view = gtk_widget_get_ancestor(GTK_WIDGET(warnings->gobj()), GTK_TYPE_SCROLLED_WINDOW);
+        ASSERT_TRUE(view);
+        EXPECT_EQ(gtk_widget_get_ancestor(GTK_WIDGET(summary->gobj()), GTK_TYPE_SCROLLED_WINDOW), view);
+        auto const adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(view));
+        auto bounds = [view](Gtk::Widget &widget) {
+            graphene_rect_t box{};
+            EXPECT_TRUE(gtk_widget_compute_bounds(GTK_WIDGET(widget.gobj()), view, &box));
+            return box;
+        };
+
+        int narrow, natural;
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &narrow, &natural, nullptr,
+                           nullptr);
+        EXPECT_LE(narrow, 665);
+        for (int width : {665, narrow}) {
+            SCOPED_TRACE(width);
+            sections->select_row(*sections->get_row_at_index(6));
+            dialog.set_default_size(width, 563);
+            settle();
+            // If everything fitted, the order would prove nothing.
+            ASSERT_GT(gtk_adjustment_get_upper(adjustment), gtk_adjustment_get_page_size(adjustment));
+            EXPECT_DOUBLE_EQ(gtk_adjustment_get_value(adjustment), 0);
+            auto const first = bounds(*warnings), second = bounds(*summary);
+            EXPECT_GE(first.origin.y, 0);
+            EXPECT_LT(first.origin.y, gtk_widget_get_height(view) / 2);
+            EXPECT_LE(first.origin.y + first.size.height, second.origin.y);
+
+            // Don't focus these here. GTK selects the text of a focused label, which can reach the clipboard
+            // for the middle mouse button.
+            for (auto text : {warnings, summary}) {
+                SCOPED_TRACE(text->get_name().raw());
+                EXPECT_TRUE(text->get_mapped() && text->get_selectable() && text->get_focusable());
+                EXPECT_TRUE(text->get_wrap() && !text->get_use_markup() && !text->get_layout()->is_ellipsized());
+                auto group = dynamic_cast<Gtk::Frame *>(text->get_parent()->get_parent());
+                ASSERT_TRUE(group);
+                EXPECT_FALSE(group->get_label().empty());
+                auto const box = bounds(*text);
+                EXPECT_GE(box.origin.x, 0);
+                EXPECT_LE(box.origin.x + box.size.width, gtk_widget_get_width(view));
+                // Even a long word can break, so the text never needs a wider window.
+                int minimum;
+                gtk_widget_measure(GTK_WIDGET(text->gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural,
+                                   nullptr, nullptr);
+                EXPECT_LT(minimum, gtk_widget_get_width(view) / 2);
+            }
+
+            // Scrolled down and left, it starts at the warnings again.
+            gtk_adjustment_set_value(adjustment, gtk_adjustment_get_upper(adjustment));
+            EXPECT_GT(gtk_adjustment_get_value(adjustment), 0);
+            sections->select_row(*sections->get_row_at_index(1));
+            sections->select_row(*sections->get_row_at_index(6));
+            EXPECT_DOUBLE_EQ(gtk_adjustment_get_value(adjustment), 0);
+        }
+    }));
+    expect_settings(PdfExportSettings::load(*out), risky);
 }
 
 TEST_F(PdfExportSettingsTest, ViewPdfOnlyForThisAcceptedSave)
