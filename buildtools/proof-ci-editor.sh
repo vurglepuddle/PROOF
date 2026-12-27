@@ -265,7 +265,9 @@ case "$scope" in
             PdfRgbDownsample.ConstantChannelsAndRoundHalfUp \
             PdfRgbDownsample.RenormalizesOuterTapsAndClampsOvershoot \
             PdfRgbDownsample.AntialiasesAnOddFactorCheckerboard \
-            PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes
+            PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes \
+            PdfRgbJpeg.RejectsUnsupportedQualityDimensionsAndByteCounts \
+            PdfRgbJpeg.AllQualitiesKeepOddDimensionsAndFullChromaResolution
         run_suite test_pdf-job-options \
             PdfJobOptions.ReadsCommonFieldsAndKeepsPageDeviceSeparate \
             PdfJobOptions.ReadsBothCommonVersionsAndPreservesSuiteBleedOrder \
@@ -286,6 +288,10 @@ case "$scope" in
             PdfJobOptions.UnsupportedSamplingLeavesTheDraftAlone \
             PdfJobOptions.InvalidSamplingRejectsTheEntireDraft \
             PdfJobOptions.MissingOrPartialSamplingWarnsWithTheActiveSizeAndThreshold \
+            PdfJobOptions.WarnsAboutActiveJpegWithoutCopyingQuality \
+            PdfJobOptions.PressRequestsWarnOncePerGroup \
+            PdfJobOptions.UnusedAndLookalikePressSettingsAskForNothing \
+            PdfJobOptions.PressRequestsKeepTheReadersLimits \
             PdfJobOptions.BadValueDiscardsTheWholeDraft
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
@@ -430,6 +436,7 @@ case "$scope" in
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-prediction 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-downsample 5
+        run_pdf_check rgb-jpeg 4
         run_pdf_check tiling-pattern 1 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 2 --only selected --pdftocairo "$prefix/bin/pdftocairo.exe"
