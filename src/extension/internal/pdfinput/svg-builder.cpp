@@ -3351,13 +3351,9 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
     Inkscape::XML::Node *image_node = _xml_doc->createElement("svg:image");
     image_node->setAttributeSvgDouble("width", 1);
     image_node->setAttributeSvgDouble("height", 1);
-    if( !interpolate ) {
-        SPCSSAttr *css = sp_repr_css_attr_new();
-        // This should be changed after CSS4 Images widely supported.
-        sp_repr_css_set_property(css, "image-rendering", "optimizeSpeed");
-        sp_repr_css_change(image_node, css, "style");
-        sp_repr_css_attr_unref(css);
-    }
+    // SVG auto smooths on the canvas, but only optimizeQuality restores
+    // /Interpolate true when this picture or coverage mask is printed again.
+    image_node->setAttribute("style", interpolate ? "image-rendering:optimizeQuality" : "image-rendering:optimizeSpeed");
 
     // PS/PDF images are placed via a transformation matrix, no preserveAspectRatio used
     image_node->setAttribute("preserveAspectRatio", "none");

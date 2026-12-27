@@ -860,6 +860,21 @@ direct shadings retain the nonstroking opacity and the overprint flag
 on press colours. A transparency group applies its opacity once.
 Exporting a gradient with explicit overprint still gives a warning.
 
+Inside an isolated PDF transparency group, a blending object sees
+its siblings within the group. It should not pick up colour from
+the page behind it. The importer preserves this boundary for simple
+isolated groups in both grouping modes. A first opaque Normal group
+with no earlier page paint needs no extra boundary. That keeps
+ordinary overprint on the page available when printing again.
+Knockout groups, mask contents and overprinting inside an isolated
+group remain outside this support.
+
+An image and its coverage mask can request different smoothing.
+The importer writes `image-rendering:optimizeQuality` for explicit
+PDF interpolation and `optimizeSpeed` for nearest sampling. A second
+PDF can then carry the same choice for each supported image and
+mask. The setting leaves the source pixels and bit depth intact.
+
 Supported spot fills and Classic stops retain fine tints through
 PDF reopen. Two Forms using the same local resource name may refer
 to different inks. A stencil uses the current fill, and a coloured

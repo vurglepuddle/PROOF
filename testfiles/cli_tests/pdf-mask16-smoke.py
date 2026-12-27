@@ -265,7 +265,7 @@ def centres(dll, path, rows):
         return [result.getpixel((4 * x + 2, 4 * y + 2)) for y in range(H * len(rows)) for x in range(W)]
 
 
-def check_separate_pdf(path, rows):
+def placed_picture_pairs(path):
     reader = PdfReader(path)
     page = reader.pages[0]
     images = GRAY_HELPERS['pdf_images']
@@ -293,7 +293,11 @@ def check_separate_pdf(path, rows):
                 else:
                     yield from placed(obj, obj['/Resources'], mask)
 
-    found = list(placed(page['/Contents'], page['/Resources']))
+    return list(placed(page['/Contents'], page['/Resources']))
+
+
+def check_separate_pdf(path, rows):
+    found = placed_picture_pairs(path)
     assert len(found) == len(rows)
     for name, (obj, mask) in zip(rows, found):
         n, colour, alpha = planes(name)
@@ -367,6 +371,76 @@ def check_mixed(out, dll, export, wide_mask, *, icc=False, gray_profile=None):
     label = ' ICCBased CMYK' if icc else ' calibrated gray' if gray_profile else ''
     print('PASS' + label, 'separate 16-bit', 'coverage' if wide_mask else 'inks',
           'with exact printed sample centres and native refusal', flush=True)
+
+
+def interpolation(out, export):
+    # Picture and coverage each have their own /Interpolate. Keep smooth
+    # masks separate and let the exact nearest pair fold into straight alpha.
+    cases = (('gray-cal', True, None), ('gray', False, None), ('gray-8bit', False, False),
+             ('gray-cal-8bit', True, False), ('process-8bit', False, True), ('gray-8bit', True, True))
+    generate(out / 'planes.pdf', [name for name, _, _ in cases])
+    writer = PdfWriter(clone_from=out / 'planes.pdf')
+    objects = writer.pages[0]['/Resources']['/XObject']
+    for i, (_, smooth, coverage) in enumerate(cases):
+        image = objects[f'/P{i}']
+        image[N('/Interpolate')] = B(smooth)
+        if coverage is None:
+            del image['/SMask']
+        else:
+            image['/SMask'][N('/Interpolate')] = B(coverage)
+    writer.write(out / 'hints.pdf')
+
+    export('hints.pdf', 'working.svg')
+    tree = ET.parse(out / 'working.svg')
+    ns = '{http://www.w3.org/2000/svg}'
+    masks = {mask.attrib['id']: mask.find('.//' + ns + 'image') for mask in tree.iter(ns + 'mask')}
+    artwork = [node for node in tree.iter(ns + 'image') if node not in masks.values()]
+    assert len(artwork) == len(cases), len(artwork)
+    mismatches = []
+
+    def check_svg(node, smooth, label):
+        want = 'optimizeQuality' if smooth else 'optimizeSpeed'
+        if 'image-rendering:' + want not in node.get('style', ''):
+            mismatches.append((label, 'SVG', want, node.get('style')))
+
+    for node, (name, smooth, coverage) in zip(artwork, cases):
+        check_svg(node, smooth, name)
+        if coverage is not None and (smooth or coverage):
+            ref = re.fullmatch(r'url\(#([^)]+)\)', node.attrib['mask'])[1]
+            check_svg(masks[ref], coverage, name + ' mask')
+        else:
+            assert 'mask' not in node.attrib, name
+
+    log = export('working.svg', 'printed.pdf')
+    GRAY_HELPERS['check_warning'](log, {node.attrib['id'] for node, (name, _, _) in zip(artwork, cases)
+                                       if '-cal' in name})
+    found = placed_picture_pairs(out / 'printed.pdf')
+    assert len(found) == len(cases), len(found)
+
+    def check_pdf_hint(obj, smooth, label):
+        flag = obj.get('/Interpolate')
+        if not isinstance(flag, B) or flag.value != smooth:
+            mismatches.append((label, 'PDF', smooth, flag))
+
+    for (picture, mask), (name, smooth, coverage) in zip(found, cases):
+        n, colour, alpha = planes(name)
+        depth = 8 if '-8bit' in name else 16
+        assert picture['/ColorSpace'] == ('/DeviceGray' if n == 1 else '/DeviceCMYK'), name
+        assert picture['/BitsPerComponent'] == depth and picture.get_data() == (colour[::2] if depth == 8 else colour)
+        check_pdf_hint(picture, smooth, name)
+        if coverage is not None and not smooth and not coverage:
+            assert mask is None
+            mask = picture['/SMask']
+        else:
+            assert '/SMask' not in picture, name
+        if coverage is None:
+            assert mask is None
+        else:
+            assert mask['/ColorSpace'] == '/DeviceGray' and mask['/BitsPerComponent'] == 8, name
+            assert mask.get_data() == alpha[::2], name
+            check_pdf_hint(mask, coverage, name + ' mask')
+    assert not mismatches, mismatches
+    print('PASS explicit nearest and smooth hints on six pictures and four coverage planes through SVG and PDF')
 
 
 def mask_reprint(out, dll, export):
@@ -665,7 +739,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'mask-reprint', 'mask-guards', 'icc', 'icc-mixed',
+    parser.add_argument('--only', choices=('matched', 'mixed', 'coverage', 'interpolation', 'mask-reprint', 'mask-guards', 'icc', 'icc-mixed',
                                            'calibrated', 'calibrated-mixed', 'calibrated-comparison',
                                            'calibrated-luminosity', 'cmyk-luminosity'))
     parser.add_argument('--pdftocairo', type=Path, help='PDF renderer for the luminosity checks')
@@ -694,6 +768,9 @@ def main():
 
     gray_profile = None
     dll = args.dll_dir.resolve()
+    if args.only == 'interpolation':
+        interpolation(out, export)
+        return
     if args.only == 'mask-reprint':
         mask_reprint(out, dll, export)
         return
