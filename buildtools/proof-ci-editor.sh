@@ -677,6 +677,11 @@ case "$scope" in
             TypeSelectionCues.PointKnotIncludesRelativeBaselineOffsets \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
+            GradientRenderingTest.ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints \
+            GradientRenderingTest.ReferenceFieldUsesTheCurrentMixedProcessConversion \
+            GradientRenderingTest.ReferenceFieldKeepsTheClassicPowerAndAlphaTogether \
+            GradientRenderingTest.ReferenceFieldUsesEffectiveRadialStopsAndBothSidesOfAJump \
+            GradientRenderingTest.ReferenceFieldReportsUnsupportedOrInvalidInputsWithoutAColour \
             GradientRenderingTest.PaintOpacityScalesEachRadialAndLinearStopOnce \
             GradientRenderingTest.AssignStopInkIsolatesSharedPaintAndUndoesInOneStep \
             GradientRenderingTest.AssignStopInkMergesRadialHandlesAndSplitsSharedVector \

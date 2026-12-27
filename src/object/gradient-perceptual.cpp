@@ -80,14 +80,20 @@ bool enabled(SPGradient const *gradient)
     return method && !std::strcmp(method, "oklab");
 }
 
-double midpoint(SPStop const &stop)
+std::optional<double> checked_midpoint(SPStop const &stop)
 {
     if (auto const *text = stop.getRepr()->attribute("proof:gradient-midpoint")) {
         char *end = nullptr;
         double const m = g_ascii_strtod(text, &end);
         if (!*end && m >= MIDPOINT_MIN && m <= MIDPOINT_MAX) return m;
+        return {};
     }
     return .5;
+}
+
+double midpoint(SPStop const &stop)
+{
+    return checked_midpoint(stop).value_or(.5);
 }
 
 std::vector<double> midpoints(SPGradient const *gradient)
@@ -142,6 +148,20 @@ std::optional<Colors::Color> interpolate(Colors::Color const &a, Colors::Color c
     return interpolate(*from, *to, t, a);
 }
 
+static std::optional<Colors::Color> reseparate(Triple const &lab, Colors::Color const &original)
+{
+    auto color = from_oklab(lab, original);
+    if (color) color->setOpacity(original.getOpacity());
+    return color;
+}
+
+std::optional<Colors::Color> rendering_endpoint(Colors::Color const &color)
+{
+    if (color.getSpace()->getComponentType() != Type::CMYK) return color;
+    auto const lab = to_oklab(color);
+    return lab ? reseparate(*lab, color) : std::nullopt;
+}
+
 SPGradientVector rendering_vector(SPGradient const *gradient)
 {
     auto result = *gradient->getGradientVector();
@@ -154,8 +174,7 @@ SPGradientVector rendering_vector(SPGradient const *gradient)
         auto endpoint = a;
         auto ca = a.color ? to_oklab(*a.color) : std::nullopt;
         if (ca && a.color->getSpace()->getComponentType() == Type::CMYK) {
-            if (auto color = from_oklab(*ca, *a.color)) {
-                color->setOpacity(a.color->getOpacity());
+            if (auto color = reseparate(*ca, *a.color)) {
                 endpoint.color = std::move(color);
             }
         }

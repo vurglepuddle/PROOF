@@ -351,6 +351,21 @@ acceptance are not part of this round. The qualified CMYK comparison uses
 the supplied SWOP v2 controls; other RGB working-space setups need separate
 qualification rather than a claim of exact Illustrator agreement.
 
+### A reference for comparing process gradients (2026-12-27)
+
+`GradientRendering::ReferenceField` records how the current editor
+interpolates process stops on a linear or radial gradient. Query it
+between 0 and 1 after applying the spread. At coincident stops,
+choose the incoming or outgoing side. The result includes stop opacity
+before compositing. It follows the current colour transforms, midpoint
+curve and Perceptual endpoint handling.
+
+The reference reports why a sample is unavailable, including named
+inks, missing stops, invalid midpoints and conversion failure. It
+accepts at most 32,768 stops counting implicit end caps. This limit
+applies only to the comparison. The canvas and export continue to
+use their existing renderers.
+
 ### Reading back a Classic process ramp (2026-12-27)
 
 `pdf-classic-gradient-smoke.py` exports one drawing with Pad, Repeat

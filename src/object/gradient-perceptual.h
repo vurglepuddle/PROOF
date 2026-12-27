@@ -11,7 +11,11 @@ class SPStop;
 
 namespace Inkscape::PerceptualGradient {
 bool enabled(SPGradient const *gradient);
+/// Absent means .5. An invalid declaration gives no value.
+std::optional<double> checked_midpoint(SPStop const &stop);
 double midpoint(SPStop const &stop);
+/// CMYK Perceptual endpoints are re-separated like the interior samples.
+std::optional<Colors::Color> rendering_endpoint(Colors::Color const &color);
 std::optional<Colors::Color> interpolate(Colors::Color const &a, Colors::Color const &b, double t);
 
 /// Where between each stop and the next the two are half and half (proof:gradient-midpoint on the

@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -1408,6 +1409,190 @@ TEST_F(GradientRenderingTest, OneInksTintsAreDrawnAsSwatchesOfThemAre)
             }
         }
     }
+}
+
+TEST_F(GradientRenderingTest, ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints)
+{
+    using Field = GradientRendering::ReferenceField;
+    for (auto mode : {"RGB", "CMYK"}) {
+        for (auto method : {"classic", "oklab"}) {
+            SCOPED_TRACE(std::string(mode) + " " + method);
+            auto const cmyk = std::string_view(mode) == "CMYK";
+            auto const stops = cmyk
+                ? R"s(<stop offset="0" stop-color="device-cmyk(1 0 0 0.4)" proof:gradient-midpoint="0.35"/>
+                      <stop offset="1" stop-color="device-cmyk(0 0.5 1 0)" stop-opacity="0"/>)s"
+                : R"s(<stop offset="0" stop-color="#863fdb" proof:gradient-midpoint=".35"/>
+                      <stop offset="1" stop-color="#75c610" stop-opacity="0"/>)s";
+            auto const attr = std::string("proof:gradient-method=\"") + method + "\"";
+            auto doc = blend_document(mode, stops, attr.c_str());
+            ASSERT_TRUE(doc);
+            auto gradient = blend_gradient(*doc);
+            ASSERT_TRUE(gradient);
+            auto const field = Field::build(*gradient);
+            ASSERT_EQ(field.status(), Field::Status::Ok) << Field::reason(field.status());
+            auto const vector = GradientRendering::canvas_vector(gradient);
+            ASSERT_GT(vector.stops.size(), 2u);
+            for (auto const &stop : vector.stops) {
+                SCOPED_TRACE(stop.offset);
+                auto const sample = field.eval(stop.offset);
+                ASSERT_EQ(sample.status, Field::Status::Ok) << Field::reason(sample.status);
+                ASSERT_TRUE(sample.color && stop.color);
+                EXPECT_EQ(sample.color->getSpace(), stop.color->getSpace());
+                for (unsigned k = 0; k < stop.color->getSpace()->getComponentCount(); ++k) {
+                    EXPECT_NEAR((*sample.color)[k], (*stop.color)[k], 1e-12);
+                }
+                EXPECT_NEAR(sample.color->getOpacity(), stop.color->getOpacity(), 1e-12);
+            }
+            EXPECT_EQ(gradient->getGradientVector()->stops.size(), 2u);
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, ReferenceFieldUsesTheCurrentMixedProcessConversion)
+{
+    using Field = GradientRendering::ReferenceField;
+    for (auto mode : {"RGB", "CMYK"}) {
+        SCOPED_TRACE(mode);
+        auto doc = blend_document(mode,
+            R"s(<stop offset="0" stop-color="device-cmyk(1 0 0 0)" proof:gradient-midpoint="0.35"/>
+                <stop offset="1" stop-color="#cc3300" stop-opacity="0.2"/>)s");
+        ASSERT_TRUE(doc);
+        auto const gradient = blend_gradient(*doc);
+        ASSERT_TRUE(gradient);
+        auto const field = Field::build(*gradient);
+        ASSERT_EQ(field.status(), Field::Status::Ok);
+        auto const vector = GradientRendering::canvas_vector(gradient);
+        ASSERT_GT(vector.stops.size(), 2u);
+        for (auto const &stop : vector.stops) {
+            auto const sample = field.eval(stop.offset);
+            ASSERT_TRUE(sample.color && stop.color) << Field::reason(sample.status);
+            EXPECT_EQ(sample.color->getSpace(), stop.color->getSpace());
+            EXPECT_TRUE(sample.color->isClose(*stop.color, 1e-10)) << stop.offset;
+            EXPECT_NEAR(sample.color->getOpacity(), stop.color->getOpacity(), 1e-12);
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, ReferenceFieldKeepsTheClassicPowerAndAlphaTogether)
+{
+    using Field = GradientRendering::ReferenceField;
+    for (auto m : {.13, .35, .5, .87}) {
+        SCOPED_TRACE(m);
+        auto const stops = std::string(R"s(<stop offset="0" stop-color="device-cmyk(0 0 0 0)" proof:gradient-midpoint=")s")
+                         + std::to_string(m) + R"s("/><stop offset="1" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>)s";
+        auto doc = blend_document("CMYK", stops.c_str());
+        ASSERT_TRUE(doc);
+        auto const field = Field::build(*blend_gradient(*doc));
+        ASSERT_EQ(field.status(), Field::Status::Ok);
+        // Today's Classic and Perceptual curves both mirror below .5.
+        auto const exponent = std::log(.5) / std::log(m < .5 ? 1 - m : m);
+        for (auto v : {0., .2, m, .73, 1.}) {
+            auto const sample = field.eval(v);
+            ASSERT_TRUE(sample.color) << Field::reason(sample.status);
+            auto const t = m < .5 ? 1 - std::pow(1 - v, exponent) : std::pow(v, exponent);
+            EXPECT_NEAR((*sample.color)[3], t, 1e-12);
+            EXPECT_NEAR(sample.color->getOpacity(), 1 - t, 1e-12);
+            if (v == m) EXPECT_NEAR((*sample.color)[3], .5, 1e-12);
+        }
+    }
+}
+
+TEST_F(GradientRenderingTest, ReferenceFieldUsesEffectiveRadialStopsAndBothSidesOfAJump)
+{
+    using Field = GradientRendering::ReferenceField;
+    auto doc = SPDocument::createNewDocFromMem(std::string(R"s(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+           xmlns:proof="urn:x-proof:document:1" width="20" height="20" proof:color-mode="RGB">
+        <defs><linearGradient id="source">
+          <stop offset=".1" stop-color="#ff0000"/>
+          <stop offset=".4" stop-color="#00ff00" stop-opacity=".5"/>
+          <stop offset=".3" stop-color="#0000ff" proof:gradient-midpoint=".35"/>
+          <stop offset=".5" stop-color="#000000"/>
+          <stop offset=".50000012" stop-color="#ffffff"/>
+        </linearGradient><radialGradient id="g" xlink:href="#source"/></defs>
+        <rect width="20" height="20" fill="url(#g)"/>
+      </svg>)s"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const g = blend_gradient(*doc);
+    ASSERT_TRUE(g);
+    auto const field = Field::build(*g);
+    ASSERT_EQ(field.status(), Field::Status::Ok);
+    auto const &breaks = field.breaks();
+    ASSERT_EQ(breaks.size(), 6u); // Two end caps, one stack, two very close neighbours.
+    EXPECT_DOUBLE_EQ(breaks.front().offset, 0);
+    EXPECT_DOUBLE_EQ(breaks.back().offset, 1);
+    EXPECT_LT(breaks[3].offset, breaks[4].offset);
+    auto const &edge = breaks[2];
+    EXPECT_DOUBLE_EQ(edge.offset, double(.4f)); // The effective SPStop position is a float.
+    EXPECT_EQ(edge.first, 2u);
+    EXPECT_EQ(edge.last, 3u);
+    EXPECT_DOUBLE_EQ(edge.midpoint, .35);
+    auto const incoming = field.eval(edge.offset, Field::Side::Left);
+    auto const before = field.eval(std::nextafter(edge.offset, 0.));
+    auto const exact = field.eval(edge.offset);
+    auto const middle = field.eval(edge.offset + (.5 - edge.offset) * .35);
+    ASSERT_TRUE(incoming.color && before.color && exact.color && middle.color);
+    EXPECT_DOUBLE_EQ((*incoming.color)[1], 1);
+    EXPECT_NEAR(incoming.color->getOpacity(), .5, 1e-6);
+    EXPECT_NEAR((*before.color)[1], 1, 1e-12);
+    EXPECT_DOUBLE_EQ((*exact.color)[2], 1);
+    EXPECT_DOUBLE_EQ(exact.color->getOpacity(), 1);
+    EXPECT_NEAR((*middle.color)[2], .5, 1e-12);
+}
+
+TEST_F(GradientRenderingTest, ReferenceFieldReportsUnsupportedOrInvalidInputsWithoutAColour)
+{
+    using Field = GradientRendering::ReferenceField;
+    using Status = Field::Status;
+    auto check = [](SPGradient const &gradient, Status status) {
+        auto const field = Field::build(gradient);
+        EXPECT_EQ(field.status(), status);
+        EXPECT_TRUE(field.breaks().empty());
+        auto const sample = field.eval(.5);
+        EXPECT_EQ(sample.status, status);
+        EXPECT_FALSE(sample.color);
+        EXPECT_STRNE(Field::reason(status), "");
+    };
+    auto empty = blend_document("RGB", "");
+    ASSERT_TRUE(empty);
+    check(*blend_gradient(*empty), Status::MissingStops);
+    auto unknown = blend_document("RGB", PROCESS_STOPS, R"(proof:gradient-method="other")");
+    ASSERT_TRUE(unknown);
+    check(*blend_gradient(*unknown), Status::UnsupportedGradient);
+    auto invalid = blend_document("RGB", R"(<stop offset="0" proof:gradient-midpoint="nan"/><stop offset="1"/>)");
+    ASSERT_TRUE(invalid);
+    check(*blend_gradient(*invalid), Status::InvalidMidpoint);
+    auto const named = ink_stop("0", "Leaf", "#00ff00") + R"(<stop offset="1" stop-color="white"/>)";
+    auto classic = blend_document("RGB", named.c_str());
+    auto perceptual = blend_document("RGB", named.c_str(), R"(proof:gradient-method="oklab")");
+    ASSERT_TRUE(classic && perceptual);
+    check(*blend_gradient(*classic), Status::NamedInk);
+    check(*blend_gradient(*perceptual), Status::PerceptualInk);
+    EXPECT_STREQ(Field::reason(Status::PerceptualInk), "Perceptual gradients cannot preserve named inks. Switch to Classic.");
+
+    auto doc = blend_document("CMYK", PROCESS_STOPS);
+    ASSERT_TRUE(doc);
+    auto const gradient = blend_gradient(*doc);
+    auto const field = Field::build(*gradient);
+    ASSERT_EQ(field.status(), Status::Ok);
+    auto const nan = std::numeric_limits<double>::quiet_NaN();
+    auto const inf = std::numeric_limits<double>::infinity();
+    for (auto v : {nan, inf, -inf, -.01, 1.01}) {
+        auto const sample = field.eval(v);
+        EXPECT_EQ(sample.status, std::isfinite(v) ? Status::OutsideDomain : Status::NonFinite);
+        EXPECT_FALSE(sample.color);
+    }
+    // Exercise corrupt effective data without constructing thousands of XML stops.
+    auto &stops = gradient->vector.stops;
+    ASSERT_TRUE(stops.front().color);
+    stops.front().color->setOpacity(nan);
+    check(*gradient, Status::NonFinite);
+    stops.front().color.reset();
+    check(*gradient, Status::InvalidStop);
+    stops.resize(Field::MAX_STOPS + 1);
+    check(*gradient, Status::StopLimit);
+    EXPECT_TRUE(field.eval(.5).color); // An earlier snapshot holds no live stop pointers.
 }
 
 TEST_F(GradientRenderingTest, AMidpointBendsTheBlend)

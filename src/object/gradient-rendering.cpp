@@ -361,6 +361,18 @@ std::optional<InkRamp> ink_ramp(SPGradient const *gradient)
     return read_ramp(gradient->document, vector, paints, PerceptualGradient::midpoints(gradient));
 }
 
+static Colors::Color mixed_components(Colors::Color const &a, Colors::Color const &b, double t)
+{
+    auto values = a.getValues();
+    auto const &other = b.getValues();
+    auto const channels = std::min({std::size_t(a.getSpace()->getComponentCount()), values.size(), other.size()});
+    for (std::size_t k = 0; k < channels; ++k) values[k] += (other[k] - values[k]) * t;
+    values.resize(channels);
+    auto color = Colors::Color(a.getSpace(), std::move(values));
+    color.setOpacity(a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t);
+    return color;
+}
+
 /// What stands between two colours of a gradient, `t` of the second: in the document's CMYK, or in
 /// the space two colours of an RGB document share, else in RGB.
 static Colors::Color mixed(SPDocument *document, Colors::Color const &a, Colors::Color const &b, double t)
@@ -378,14 +390,142 @@ static Colors::Color mixed(SPDocument *document, Colors::Color const &a, Colors:
         auto const from = a.converted(Type::RGB), to = b.converted(Type::RGB);
         if (from && to) return mixed(document, *from, *to, t);
     }
-    auto values = a.getValues();
-    auto const &other = b.getValues();
-    auto const channels = std::min({std::size_t(a.getSpace()->getComponentCount()), values.size(), other.size()});
-    for (std::size_t k = 0; k < channels; ++k) values[k] += (other[k] - values[k]) * t;
-    values.resize(channels);
-    auto color = Colors::Color(a.getSpace(), std::move(values));
-    color.setOpacity(a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t);
-    return color;
+    return mixed_components(a, b, t);
+}
+
+char const *ReferenceField::reason(Status status)
+{
+    switch (status) {
+        case Status::Ok: return "";
+        case Status::UnsupportedGradient: return "Unsupported gradient type or interpolation method.";
+        case Status::MissingStops: return "Gradient has no resolved stops.";
+        case Status::StopLimit: return "Gradient exceeds the reference stop limit.";
+        case Status::InvalidStop: return "Invalid gradient stop or opacity.";
+        case Status::InvalidMidpoint: return "Invalid gradient midpoint.";
+        case Status::NamedInk: return "Classic named inks require an ink ramp.";
+        case Status::PerceptualInk: return "Perceptual gradients cannot preserve named inks. Switch to Classic.";
+        case Status::NonFinite: return "Non-finite gradient value.";
+        case Status::OutsideDomain: return "Gradient parameter must be between 0 and 1 after spread.";
+        case Status::ConversionFailed: return "Gradient colour conversion failed.";
+    }
+    return "Unknown gradient error.";
+}
+
+static ReferenceField::Status check_color(Colors::Color const &color)
+{
+    using Status = ReferenceField::Status;
+    auto const &space = color.getSpace();
+    auto const &values = color.getValues();
+    auto const channels = space ? space->getComponentCount() : 0;
+    if (!channels || (values.size() != channels && values.size() != channels + 1)) return Status::InvalidStop;
+    if (!std::ranges::all_of(values, [](double c) { return std::isfinite(c); })) return Status::NonFinite;
+    if (color.getOpacity() < 0 || color.getOpacity() > 1) return Status::InvalidStop;
+    return Status::Ok;
+}
+
+ReferenceField ReferenceField::build(SPGradient const &gradient)
+try {
+    auto const kind = gradient.getPaintType();
+    if (!gradient.document || (kind != PaintServerType::LINEAR_GRADIENT && kind != PaintServerType::RADIAL_GRADIENT)) {
+        return ReferenceField(Status::UnsupportedGradient);
+    }
+    auto const source = gradient.getVector();
+    if (!source || !source->hasStops()) return ReferenceField(Status::MissingStops);
+    auto const perceptual = PerceptualGradient::enabled(source);
+    auto const method = source->getAttribute("proof:gradient-method");
+    if (method && !perceptual && std::strcmp(method, "classic")) return ReferenceField(Status::UnsupportedGradient);
+    // Don't evaluate named inks as their display alternates, even if the
+    // metadata is incomplete. InkRamp remains the Classic ink route.
+    auto const named = [](SPObject const &object) {
+        return object.getAttribute("proof:ink") || object.getAttribute("proof:ink-alternate") ||
+               object.getAttribute("proof:ink-tint");
+    };
+    auto const ink_status = perceptual ? Status::PerceptualInk : Status::NamedInk;
+    if (named(gradient) || named(*source)) return ReferenceField(ink_status);
+    std::size_t count = 0;
+    for (auto const &child : source->children) {
+        auto const stop = cast<SPStop>(&child);
+        if (!stop) continue;
+        if (++count > MAX_STOPS) return ReferenceField(Status::StopLimit);
+        if (named(*stop)) return ReferenceField(ink_status);
+        if (!std::isfinite(stop->offset)) return ReferenceField(Status::NonFinite);
+        if (!PerceptualGradient::checked_midpoint(*stop)) return ReferenceField(Status::InvalidMidpoint);
+    }
+
+    // Take the same SVG-normalised vector and implicit caps as the renderer.
+    // In particular do not sort authored offsets or coalesce near neighbours.
+    auto const &stops = source->getGradientVector()->stops;
+    if (stops.size() > MAX_STOPS) return ReferenceField(Status::StopLimit);
+    if (!count || stops.size() < count || stops.size() > count + 2 ||
+        stops.front().offset != 0 || stops.back().offset != 1) return ReferenceField(Status::InvalidStop);
+    auto const midpoints = PerceptualGradient::midpoints(source);
+    auto const target = perceptual ? nullptr : document_cmyk(gradient.document);
+    if (!perceptual && !target && Colors::DocumentColors::mode(gradient.document) == Type::CMYK) {
+        return ReferenceField(Status::ConversionFailed);
+    }
+    ReferenceField field(Status::Ok);
+    field._perceptual = perceptual;
+    field._colors.reserve(stops.size());
+    field._breaks.reserve(stops.size());
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        auto const &[color, offset] = stops[i];
+        if (!std::isfinite(offset)) return ReferenceField(Status::NonFinite);
+        if (!color || (i && offset < stops[i - 1].offset)) return ReferenceField(Status::InvalidStop);
+        if (auto status = check_color(*color); status != Status::Ok) return ReferenceField(status);
+        if (target) {
+            auto const converted = inks(gradient.document, target, *color);
+            if (!converted) return ReferenceField(Status::ConversionFailed);
+            field._colors.push_back(ink_color(target, *converted, color->getOpacity()));
+            if (auto status = check_color(field._colors.back()); status != Status::Ok) return ReferenceField(status);
+        } else {
+            field._colors.push_back(*color);
+        }
+        if (i && offset == stops[i - 1].offset) {
+            field._breaks.back().last = i;
+            field._breaks.back().midpoint = midpoints[i];
+        } else {
+            field._breaks.push_back({offset, i, i, midpoints[i]});
+        }
+    }
+    return field;
+} catch (Colors::ColorError const &) {
+    return ReferenceField(Status::ConversionFailed);
+}
+
+ReferenceField::Sample ReferenceField::eval(double v, Side side) const
+try {
+    if (_status != Status::Ok) return {_status, {}};
+    if (!std::isfinite(v)) return {Status::NonFinite, {}};
+    if (v < 0 || v > 1) return {Status::OutsideDomain, {}};
+    auto const next = std::ranges::lower_bound(_breaks, v, {}, &Break::offset);
+    if (next == _breaks.end()) return {Status::MissingStops, {}};
+    std::optional<Colors::Color> color;
+    if (next->offset == v) {
+        auto const &endpoint = _colors[side == Side::Left ? next->first : next->last];
+        if (_perceptual) color = PerceptualGradient::rendering_endpoint(endpoint);
+        else color = endpoint;
+    } else {
+        auto const &left = *(next - 1);
+        auto const &a = _colors[left.last];
+        auto const &b = _colors[next->first];
+        double const u = (v - left.offset) / (next->offset - left.offset);
+        // Both production methods mirror the power curve for midpoints below .5.
+        double const t = PerceptualGradient::blend_at(left.midpoint, u);
+        if (_perceptual) {
+            color = PerceptualGradient::interpolate(a, b, t);
+            if (color) color->setOpacity(a.getOpacity() + (b.getOpacity() - a.getOpacity()) * t);
+        } else if (a.getSpace() == b.getSpace()) {
+            color = mixed_components(a, b, t);
+        } else {
+            auto const from = a.converted(Type::RGB), to = b.converted(Type::RGB);
+            if (from && to) color = mixed_components(*from, *to, t);
+        }
+    }
+    if (!color) return {Status::ConversionFailed, {}};
+    if (auto status = check_color(*color); status != Status::Ok) return {status, {}};
+    return {Status::Ok, std::move(color)};
+} catch (Colors::ColorError const &) {
+    return {Status::ConversionFailed, {}};
 }
 
 /// The stops of an RGB document's Classic gradient with samples where a midpoint bends the blend.

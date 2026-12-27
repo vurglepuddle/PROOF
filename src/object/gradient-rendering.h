@@ -17,6 +17,7 @@
 #define PROOF_GRADIENT_RENDERING_H
 
 #include <array>
+#include <cstddef>
 #include <optional>
 #include <vector>
 
@@ -28,6 +29,43 @@ class SPGradient;
 class SPStop;
 
 namespace Inkscape::GradientRendering {
+
+/// A snapshot of today's process-colour interpolation, with the current colour
+/// transforms. The parameter is after spread, in [0,1]. This is a paint
+/// (straight colour and stop alpha), not composited plates or an error bound.
+class ReferenceField
+{
+public:
+    enum class Status {
+        Ok, UnsupportedGradient, MissingStops, StopLimit, InvalidStop, InvalidMidpoint,
+        NamedInk, PerceptualInk, NonFinite, OutsideDomain, ConversionFailed
+    };
+    enum class Side { Left, Right };
+    struct Sample {
+        Status status;
+        std::optional<Colors::Color> color;
+    };
+    struct Break {
+        double offset;
+        std::size_t first, last; ///< Inclusive indices in the effective SVG vector, including end caps.
+        double midpoint; ///< Outgoing interval, from the last coincident stop.
+    };
+
+    static constexpr std::size_t MAX_STOPS = 32768; ///< Including implicit caps.
+    static ReferenceField build(SPGradient const &gradient);
+    static char const *reason(Status status);
+    Status status() const { return _status; }
+    std::vector<Break> const &breaks() const { return _breaks; }
+    /// At a stack, Right gives the later colour and Left the incoming endpoint.
+    Sample eval(double v, Side side = Side::Right) const;
+
+private:
+    explicit ReferenceField(Status status) : _status(status) {}
+    Status _status;
+    bool _perceptual = false;
+    std::vector<Break> _breaks;
+    std::vector<Colors::Color> _colors;
+};
 
 /// The gradient's stops as the screen and the gradient previews draw them. An ink beside process
 /// colour overprints it, as Illustrator draws it (gradient-rendering.cpp, `ink_blend`).
