@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -1744,7 +1745,9 @@ Colors::Color Builder::shown(StopPaint const &s) const
 void Builder::add_stop(XML::Node *vector, double offset, StopPaint const &paint, double opacity)
 {
     auto stop = create("svg:stop");
-    stop->setAttribute("offset", num(std::clamp(offset, 0.0, 1.0)));
+    // An SVG number can carry the exact position. Fixed CSS precision would merge
+    // adjacent stops near zero before SPStop even reads them.
+    stop->setAttribute("offset", std::format("{}", std::clamp(offset, 0.0, 1.0)));
     stop->setAttribute("style", "stop-color:" + shown(paint).toString(false) + ";stop-opacity:" + num(std::clamp(opacity, 0.0, 1.0)));
     if (paint.ink >= 0 && paint.ink < static_cast<int>(_ai.inks.size())) {
         auto const &ink = _ai.inks[paint.ink];

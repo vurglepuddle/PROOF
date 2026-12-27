@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <map>
@@ -598,7 +599,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
     // drawn the same. At its start, and inside, both draw as SVG does.
     for (std::size_t index = 1; index < effective->stops.size(); ++index) {
         auto const &a = effective->stops[index - 1], &b = effective->stops[index];
-        if (a.offset < 1.0 - 1e-6 || !a.color || !b.color) continue;
+        if (a.offset < (legacy ? 1.0 - 1e-6 : 1.0) || !a.color || !b.color) continue;
         bool const same_ink = inks[index - 1] && inks[index]
             ? inks[index - 1]->name == inks[index]->name && inks[index - 1]->tint == inks[index]->tint
             : !inks[index - 1] && !inks[index];
@@ -628,6 +629,26 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
         auto const &ink = inks[index];
         if (!stop.color || !std::isfinite(stop.offset)) return refused("invalid gradient stops");
         auto const &color = *stop.color;
+        // Keep the usual four-place percentage when it recovers SPStop's float. Otherwise
+        // a narrow transition can become a hard edge, or lose its last stop on reopening.
+        // Illustrator 7 keeps its qualified precision and refusals.
+        auto const rounded = std::round(stop.offset * 1e6) / 1e6;
+        auto const offset = legacy ? rounded : stop.offset;
+        if (offset < previous) return refused("gradient stops out of order");
+        bool const hard_stop = offset == previous;
+        previous = offset;
+        auto ramp = num(rounded * 100);
+        if (!legacy && static_cast<float>(rounded) != offset) {
+            char buffer[64]; // Fixed decimal, including subnormal float positions.
+            auto const [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), offset * 100,
+                                                    std::chars_format::fixed);
+            if (error != std::errc{}) return refused("invalid gradient stops");
+            ramp.assign(buffer, end);
+        }
+        // After the colour and its style: [opacity 6] midpoint ramp.
+        auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
+                           " " + num(midpoints[index] * 100) + " " + ramp;
+        auto const tail = after + " %_Bs\n";
         if (coverage) {
             // A mask's grey, whatever space it was given in: Gray, `grey 0`, as Illustrator
             // writes the stops of its own masks' gradients.
@@ -637,14 +658,9 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
             if (interpolation && interpolation->getType() != Type::RGB) {
                 return refused("gradient interpolation other than RGB in opacity masks");
             }
-            auto const offset = std::round(stop.offset * 1000000.0) / 1000000.0;
-            if (offset < previous) return refused("gradient stops out of order");
-            previous = offset;
-            auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
-                               " " + num(midpoints[index] * 100) + " " + num(offset * 100) + " %_Bs\n";
             if (Colors::DocumentColors::mode(shape->document) == Type::CMYK) {
                 // Illustrator makes a Gray stop a tint of black there, one less the grey: the same.
-                stops.push_back(num(*grey) + " 0" + after);
+                stops.push_back(num(*grey) + " 0" + tail);
                 continue;
             }
             // In an RGB document Illustrator draws a Gray stop through its Gray working space, where
@@ -653,7 +669,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
             if (!alternate) return refused("RGB gradient colours without a CMYK alternate");
             stops.push_back(std::format("{} {} {} {} {} {} {} 2", num((*alternate)[0]), num((*alternate)[1]),
                                         num((*alternate)[2]), num((*alternate)[3]), num(*grey), num(*grey), num(*grey)) +
-                            after);
+                            tail);
             continue;
         }
         auto const space = color.getSpace();
@@ -685,17 +701,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
         if (interpolation && interpolation->getType() != stop_model) {
             return refused("gradient interpolation different from its stop colour space");
         }
-        auto const offset = std::round(stop.offset * 1000000.0) / 1000000.0;
-        // Two stops at one place, a hard edge or two at an end, are written as they come: Illustrator
-        // keeps both in the order listed (the owner's files: six gradients with two at 100, one with
-        // two at 0). Illustrator 7's reading of them is unqualified.
-        if (offset < previous) return refused("gradient stops out of order");
-        if (offset == previous && legacy) return refused("gradient hard stops (Illustrator 7)");
-        previous = offset;
-        // After the colour and its style: [opacity 6] midpoint ramp.
-        auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
-                           " " + num(midpoints[index] * 100) + " " + num(offset * 100);
-        auto const tail = after + " %_Bs\n";
+        if (legacy && hard_stop) return refused("gradient hard stops (Illustrator 7)");
         if (ink) {
             // A tint of a spot ink: its full-strength CMYK, its name, the tint taken from 1 as
             // x writes it, colour style 3 (Adobe's 1998 specification, Bs; Illustrator writes

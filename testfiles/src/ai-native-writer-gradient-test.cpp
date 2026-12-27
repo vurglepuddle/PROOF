@@ -20,6 +20,7 @@
 #include "doc-per-case-test.h"
 #include "document.h"
 #include "extension/export-report.h"
+#include "extension/internal/ai/ai-native-import.h"
 #include "extension/internal/ai/ai-native-reader.h"
 #include "extension/internal/ai/ai-native-writer.h"
 #include "extension/internal/ai/ai-native-writer-gradient.h"
@@ -393,9 +394,8 @@ TEST_F(AiNativeWriterGradientTest, StopsKeepTheirOpacityInTheNewerFormOnly)
 
 TEST_F(AiNativeWriterGradientTest, CoincidentDecreasingAndRoundedOffsetsAreHardStops)
 {
-    // A decreasing offset is the one before it, as SVG says, and one within a millionth is the
-    // same place: all three are a hard stop at 50, green then blue, in the order Illustrator takes
-    // a linear gradient's (listed last first).
+    // SVG clamps the decreasing offset, and .50000001 rounds to .5 in SPStop's float.
+    // All three are hard stops, green then blue (listed last first for a linear gradient).
     for (auto const offset : {".5", ".4", ".50000001"}) {
         SCOPED_TRACE(offset);
         auto doc = document(geometry, std::string(R"(<stop offset="0" stop-color="red"/><stop offset=".5" stop-color="green"/><stop offset=")") +
@@ -410,6 +410,56 @@ TEST_F(AiNativeWriterGradientTest, CoincidentDecreasingAndRoundedOffsetsAreHardS
         EXPECT_LT(blue, green);
         expect_refusal(AN::write_gradient(shape(doc.get()), Geom::identity(), "Hard", true),
                        "gradient hard stops (Illustrator 7)");
+    }
+}
+
+TEST_F(AiNativeWriterGradientTest, NarrowTransitionsKeepEveryEditableStop)
+{
+    std::string const stops =
+        R"(<stop offset="0" stop-color="#000"/><stop offset=".0000002" stop-color="#fff"/>)"
+        R"(<stop offset=".00000020000002" stop-color="#000"/><stop offset=".49999994" stop-color="#fff"/>)"
+        R"(<stop offset=".50000006" stop-color="#000"/><stop offset=".99999994" stop-color="#fff"/>)";
+    std::array const expected{0.f, .0000002f, .00000020000002f, .49999994f, .50000006f, .99999994f, 1.f};
+    for (bool radial : {false, true}) {
+        SCOPED_TRACE(radial ? "radial" : "linear");
+        // A contrasting last colour used to be refused, an identical one silently dropped.
+        auto const last = radial ? R"(<stop offset="1" stop-color="#fff"/>)" : R"(<stop offset="1" stop-color="#000"/>)";
+        auto doc = document(radial ? R"(gradientUnits="userSpaceOnUse" cx="100" cy="100" r="60")" : geometry,
+                            stops + last, {}, {}, radial ? "radialGradient" : "linearGradient");
+        ASSERT_TRUE(doc);
+        expect_refusal(AN::write_gradient(shape(doc.get()), Geom::identity(), "Narrow", true),
+                       radial ? "gradient hard stops (Illustrator 7)" : "gradient stops of different colours at its end");
+        for (bool coverage : {false, true}) {
+            SCOPED_TRACE(coverage ? "mask" : "fill");
+            auto const written = AN::write_gradient(shape(doc.get()), Geom::identity(), "Narrow",
+                                                    false, {}, false, false, coverage);
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            std::string error;
+            auto ai = read(written, error);
+            ASSERT_TRUE(ai) << error;
+            ASSERT_EQ(ai->gradients.size(), 1u);
+            auto const &records = ai->gradients.front().stops;
+            ASSERT_EQ(records.size(), expected.size());
+
+            // Also rebuild the editable vector. Its SVG offsets used to merge near zero
+            // even if the native records were distinct.
+            auto reopened = AN::build(*ai, error);
+            ASSERT_TRUE(reopened) << error;
+            reopened->document->ensureUpToDate();
+            auto const &gradients = reopened->document->getResourceList("gradient");
+            ASSERT_FALSE(gradients.empty());
+            auto const *gradient = dynamic_cast<SPGradient *>(gradients.front());
+            ASSERT_TRUE(gradient);
+            auto const &effective = gradient->getGradientVector()->stops;
+            ASSERT_EQ(effective.size(), expected.size());
+            for (std::size_t i = 0; i < expected.size(); ++i) {
+                EXPECT_EQ(static_cast<float>(records[i].offset), expected[i]) << i;
+                EXPECT_EQ(effective[i].offset, expected[i]) << i;
+                if (i) {
+                    EXPECT_LT(records[i - 1].offset, records[i].offset) << i;
+                }
+            }
+        }
     }
 }
 
