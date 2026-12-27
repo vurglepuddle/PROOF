@@ -220,7 +220,7 @@ void PathManipulator::previewCorners(Geom::PathVector const &geometry)
 }
 
 void PathManipulator::commitCorners(Geom::PathVector const &geometry, std::string const &metadata,
-                                    std::vector<Geom::Point> const &selected_points)
+                                    std::vector<std::vector<CornerAnchor>> const &anchors)
 {
     if (!_path) return;
     _spcurve = geometry;
@@ -230,16 +230,26 @@ void PathManipulator::commitCorners(Geom::PathVector const &geometry, std::strin
     auto repr = _path->getRepr();
     _path->updateRepr();
     repr->setAttribute(LiveCorners::attribute, metadata.empty() ? nullptr : metadata.c_str());
+    // Regenerate types for new or replaced corners. An untouched node
+    // can carry a deliberate cusp even when its handles line up.
+    bool const typed = repr->attribute(_nodetypesKey().c_str());
     repr->setAttribute(_nodetypesKey(), nullptr);
-    _observer->unblock();
     _createControlPointsFromGeometry();
+    std::size_t p = 0;
     for (auto &subpath : _subpaths) {
+        if (p >= anchors.size()) break;
+        auto const &state = anchors[p++];
+        if (subpath->size() != state.size()) continue;
+        std::size_t i = 0;
         for (auto node = subpath->begin(); node != subpath->end(); ++node) {
-            if (std::any_of(selected_points.begin(), selected_points.end(), [&](auto const &point) {
-                return Geom::are_near(node->position(), point, 1e-5);
-            })) _selection.insert(node.ptr());
+            auto const &anchor = state[i++];
+            if (typed && anchor.type != NODE_PICK_BEST) node->setType(anchor.type, false);
+            if (anchor.selected) _selection.insert(node.ptr());
+            if (anchor.segment && node.next()) _selection.selectSegment(node.ptr(), node.next().ptr(), true);
         }
     }
+    if (typed) repr->setAttribute(_nodetypesKey(), _createTypeString().c_str());
+    _observer->unblock();
     _updateOutline();
 }
 

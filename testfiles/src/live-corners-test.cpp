@@ -116,6 +116,68 @@ TEST(LiveCorners, OneAndThreeCornerSelectionsKeepTheOtherCornersSharp)
     }
 }
 
+TEST(LiveCorners, DragPreviewMapsClosedSeamAndOpenEndsToTheSource)
+{
+    auto model = Model::fromPath(sp_svg_read_pathv("M40 40H180V140H40Z M40 40H20V10"));
+    ASSERT_EQ(model.corners.size(), 5u);
+    model.setRadius({0, 2, 4}, 6.);
+    Model::NodeMap indices;
+    auto const geometry = model.render(&indices);
+    ASSERT_EQ(indices.size(), 2u);
+    ASSERT_EQ(indices[0].anchors.size(), 4u);
+    ASSERT_EQ(indices[1].anchors.size(), 3u);
+    EXPECT_EQ(indices[0].count, 6u);
+    EXPECT_EQ(indices[1].count, 4u);
+    EXPECT_EQ(indices[0].anchors.front().incoming, 5u);
+    EXPECT_EQ(indices[0].anchors.front().outgoing, 0u);
+    EXPECT_FALSE(indices[0].anchors[1].split());
+    EXPECT_FALSE(indices[1].anchors.front().split());
+    EXPECT_FALSE(indices[1].anchors.back().split());
+    EXPECT_EQ(indices[1].anchors.front().incoming, 0u);
+    EXPECT_EQ(indices[1].anchors.back().outgoing, 3u);
+
+    auto const points = model.nodePoints(&indices);
+    for (std::size_t c = 0; c < model.corners.size(); ++c) {
+        auto const &corner = model.corners[c];
+        auto const &path = geometry[corner.path];
+        auto const &ends = indices[corner.path].anchors[corner.node];
+        ASSERT_EQ(points[c].size(), ends.split() ? 2u : 1u);
+        EXPECT_TRUE(Geom::are_near(path[ends.incoming].initialPoint(), points[c].front(), 1e-6));
+        EXPECT_TRUE(Geom::are_near(path[ends.outgoing].initialPoint(), points[c].back(), 1e-6));
+    }
+}
+
+TEST(LiveCorners, DragPreviewKeepsTheFinalCubicLoopAtACoincidentSeam)
+{
+    auto model = Model::fromPath(sp_svg_read_pathv("M40 40 H180 V140 H40 V40 C10 10 10 70 40 40 Z"));
+    Model::NodeMap indices;
+    model.nodePoints(&indices);
+    ASSERT_EQ(indices.size(), 1u);
+    ASSERT_EQ(indices[0].count, 5u);
+    ASSERT_EQ(indices[0].anchors.size(), 5u);
+    // Two distinct anchors at (40, 40) bound a real curve.
+    EXPECT_EQ(indices[0].anchors.back().outgoing, 4u);
+    EXPECT_EQ(indices[0].anchors.front().incoming, 0u);
+
+    ASSERT_GT(model.corners.size(), 1u);
+    ASSERT_EQ(model.corners[1].node, 1u);
+    ASSERT_DOUBLE_EQ(model.setRadius({1}, 12.), 12.);
+    auto const geometry = model.render(&indices);
+    ASSERT_EQ(geometry.size(), 1u);
+    ASSERT_TRUE(geometry[0].closed());
+    ASSERT_EQ(geometry[0].size_default(), 6u);
+    ASSERT_EQ(indices[0].count, 6u);
+    EXPECT_EQ(indices[0].anchors.back().outgoing, 5u);
+    EXPECT_EQ(indices[0].anchors.front().incoming, 0u);
+    auto const loop = dynamic_cast<Geom::BezierCurve const *>(&geometry[0][5]);
+    ASSERT_TRUE(loop);
+    ASSERT_EQ(loop->order(), 3u);
+    EXPECT_EQ((*loop)[0], Geom::Point(40, 40));
+    EXPECT_EQ((*loop)[1], Geom::Point(10, 10));
+    EXPECT_EQ((*loop)[2], Geom::Point(10, 70));
+    EXPECT_EQ((*loop)[3], Geom::Point(40, 40));
+}
+
 TEST(LiveCorners, DragPreviewTracksTheEditedSplitThroughBothTransforms)
 {
     auto model = rectangle();

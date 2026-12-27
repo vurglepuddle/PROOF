@@ -134,8 +134,13 @@ public:
     static bool is_item_type(void *item);
     static bool canEditShape(SPObject const *item);
     void previewCorners(Geom::PathVector const &geometry);
+    struct CornerAnchor {
+        bool selected = false;
+        bool segment = false; // forward edge to the next node
+        NodeType type = NODE_PICK_BEST;
+    };
     void commitCorners(Geom::PathVector const &geometry, std::string const &metadata,
-                       std::vector<Geom::Point> const &selected_points);
+                       std::vector<std::vector<CornerAnchor>> const &anchors);
     void refreshEllipseGeometry(bool write);
 
 private:

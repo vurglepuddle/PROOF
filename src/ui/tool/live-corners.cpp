@@ -21,7 +21,9 @@ constexpr double epsilon = 1e-7;
 std::size_t count(Geom::Path const &path)
 {
     auto n = path.size_default();
-    if (path.closed() && n && Geom::are_near(path[n - 1].initialPoint(), path[n - 1].finalPoint(), epsilon)) --n;
+    // Only the implicit closing line can be rounding noise. A drawn
+    // cubic can end exactly where it starts and still enclose an area.
+    if (n > path.size_open() && Geom::are_near(path[n - 1].initialPoint(), path[n - 1].finalPoint(), epsilon)) --n;
     return n;
 }
 
@@ -130,9 +132,10 @@ std::optional<double> Model::displayAngle(Corner const &corner, Geom::Affine con
     return std::acos(std::clamp(Geom::dot(a / length_a, b / length_b), -1., 1.));
 }
 
-Model::Rendered Model::build() const
+Model::Rendered Model::build(NodeMap *nodes) const
 {
     Rendered result;
+    if (nodes) nodes->assign(source.size(), {});
     for (std::size_t p = 0; p < source.size(); ++p) {
         auto const &path = source[p];
         auto n = count(path);
@@ -213,6 +216,20 @@ Model::Rendered Model::build() const
             pieces.push_back(Piece{i, index[next]});
         }
         output.close(path.closed());
+        if (nodes) {
+            // The surviving part of each original segment runs from the
+            // outgoing side of one anchor to the incoming side of the next.
+            auto &map = (*nodes)[p];
+            map.count = pieces.size() + !path.closed();
+            map.anchors.resize(n + !path.closed());
+            for (std::size_t i = 0; i < pieces.size(); ++i) {
+                if (pieces[i].corner) continue;
+                auto a = pieces[i].source_curve;
+                map.anchors[a].outgoing = i;
+                map.anchors[(a + 1) % map.anchors.size()].incoming = (i + 1) % map.count;
+            }
+            if (!path.closed()) map.anchors.back().outgoing = pieces.size();
+        }
         result.path.push_back(std::move(output));
         result.pieces.push_back(std::move(pieces));
     }
@@ -220,7 +237,7 @@ Model::Rendered Model::build() const
     return result;
 }
 
-Geom::PathVector Model::render() const { return build().path; }
+Geom::PathVector Model::render(NodeMap *nodes) const { return build(nodes).path; }
 
 bool Model::isRoundSegment(Geom::PathVector const &outline, std::size_t path, std::size_t segment,
                            Geom::Curve const &current) const
@@ -251,13 +268,13 @@ Geom::PathVector Model::roundedCurves(std::vector<std::size_t> const &selected) 
     return result;
 }
 
-std::vector<std::vector<Geom::Point>> Model::nodePoints() const
+std::vector<std::vector<Geom::Point>> Model::nodePoints(NodeMap *nodes) const
 {
     std::vector<std::vector<Geom::Point>> points(corners.size());
     for (std::size_t c = 0; c < corners.size(); ++c) {
         if (auto info = geometry(corners[c])) points[c].push_back(info->anchor * frame);
     }
-    auto rendered = build();
+    auto rendered = build(nodes);
     for (std::size_t p = 0; p < rendered.pieces.size(); ++p) {
         for (std::size_t i = 0; i < rendered.pieces[p].size(); ++i) {
             if (auto c = rendered.pieces[p][i].corner) {

@@ -7,7 +7,10 @@ clicking the fill selects the whole path and clears the segment subset.
 Selections can span objects. Anchors keep their existing click/Shift behavior.
 
 Selected segment endpoints participate in ordinary keyboard and anchor movement.
-Shared endpoints move once. Removing one adjacent segment leaves their common
+Shared endpoints move once. After a Live Corner edit a selected edge
+stays selected if its original ends survive together. Splitting one
+end drops that edge from the selection. Neither the other end nor the
+new anchors become individually selected. Removing one adjacent segment leaves their common
 endpoint selected for the remaining segment, and independently selected anchors
 survive segment toggles. Dragging a selected straight edge moves the chosen
 endpoint union, including other objects, with one Undo step. Shift constrains its

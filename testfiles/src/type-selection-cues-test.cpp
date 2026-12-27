@@ -1756,6 +1756,198 @@ TEST_F(TypeSelectionCues, LiveCornerSecondDragKeepsTheSubsetWithoutSelectingSpli
     }
 }
 
+TEST_F(TypeSelectionCues, LiveCornerSelectionBelongsToOnePathAtASharedPoint)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<path id='shape' transform='translate(20 20)' d='M40 40H240V160H40Z M40 40H0V0H40Z M40 40L20 95'/>"
+        "<path id='other' d='M60 60V10H170V60Z'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto &points = *tool->_selected_nodes;
+    auto shape = doc->getObjectById("shape"), other = doc->getObjectById("other");
+    ASSERT_TRUE(shape && other);
+    desktop->getSelection()->setList(std::vector{shape, other});
+    // Three subpaths and another object meet here. Choose only the first
+    // rectangle's top left corner and the open path's far endpoint.
+    for (auto point : points.allPoints()) {
+        auto node = dynamic_cast<UI::Node *>(point);
+        ASSERT_TRUE(node);
+        if (Geom::are_near(node->position(), desktop->doc2dt({40, 115})) ||
+            (Geom::are_near(node->position(), desktop->doc2dt({60, 60})) &&
+             node->nodeToward(node->front()) &&
+             Geom::are_near(node->nodeToward(node->front())->position(), desktop->doc2dt({260, 60})))) {
+            points.insert(node);
+        }
+    }
+    ASSERT_EQ(points.size(), 2u);
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    controls->update(true);
+    auto w = 60 + 21. / std::sqrt(2.);
+    ASSERT_NO_FATAL_FAILURE(dragCorner({w, w}, {8, 8}));
+    auto model = UI::LiveCorners::Model::read(shape->getAttribute(UI::LiveCorners::attribute));
+    ASSERT_TRUE(model);
+    ASSERT_EQ(model->corners.size(), 8u);
+    for (auto const &c : model->corners) {
+        EXPECT_NEAR(c.radius, c.path == 0 && c.node == 0 ? 16. : 0., .001);
+    }
+    EXPECT_FALSE(other->getAttribute(UI::LiveCorners::attribute));
+    ASSERT_EQ(points.size(), 1u);
+    EXPECT_TRUE(Geom::are_near((*points.begin())->position(), desktop->doc2dt({40, 115})));
+}
+
+TEST_F(TypeSelectionCues, LiveCornerSplitPreservesAnUnrelatedCusp)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    // A tangent-looking handle has deliberately been freed on the right.
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+        "xmlns:sodipodi='http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd'>"
+        "<path id='shape' d='M40 40H220C231 40 240 49 240 60V160H40Z' sodipodi:nodetypes='cccccc'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto path = doc->getObjectById("shape");
+    ASSERT_TRUE(path);
+    desktop->getSelection()->set(path);
+    auto &points = *tool->_selected_nodes;
+    for (auto point : points.allPoints()) {
+        if (Geom::are_near(point->position(), desktop->doc2dt({40, 40})) ||
+            Geom::are_near(point->position(), desktop->doc2dt({240, 60}))) points.insert(point);
+    }
+    ASSERT_EQ(points.size(), 2u);
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    controls->update(true);
+    auto w = 40 + 21. / std::sqrt(2.);
+    ASSERT_NO_FATAL_FAILURE(dragCorner({w, w}, {8, 8}));
+    ASSERT_EQ(points.size(), 1u);
+    auto remaining = dynamic_cast<UI::Node *>(*points.begin());
+    ASSERT_TRUE(remaining);
+    EXPECT_TRUE(Geom::are_near(remaining->position(), desktop->doc2dt({240, 60})));
+    EXPECT_EQ(remaining->type(), UI::NODE_CUSP);
+    // The first and last letters are the two copies of the seam node.
+    EXPECT_STREQ(path->getAttribute("sodipodi:nodetypes"), "sccccss");
+}
+
+TEST_F(TypeSelectionCues, LiveCornerNativeRectangleWithSharedSideEndpoints)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<rect id='pill' x='40' y='40' width='200' height='120' rx='20' ry='60'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto &points = *tool->_selected_nodes;
+    desktop->getSelection()->set(doc->getObjectById("pill"));
+    ASSERT_EQ(points.allPoints().size(), 6u);
+    for (auto point : points.allPoints()) {
+        if (Geom::are_near(point->position(), desktop->doc2dt({60, 40}))) points.insert(point);
+    }
+    ASSERT_EQ(points.size(), 1u);
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    controls->update(true);
+    auto d = 21. / std::sqrt(10.);
+    ASSERT_NO_FATAL_FAILURE(dragCorner({50 + d, 70 + 3 * d}, {-4, -12}));
+    auto path = doc->getObjectById("pill");
+    ASSERT_TRUE(path);
+    auto model = UI::LiveCorners::Model::read(path->getAttribute(UI::LiveCorners::attribute));
+    ASSERT_TRUE(model);
+    ASSERT_EQ(model->corners.size(), 4u);
+    for (auto const &c : model->corners) EXPECT_NEAR(c.radius, c.node == 0 ? 12. : 20., .001);
+    ASSERT_EQ(points.size(), 1u);
+    EXPECT_TRUE(Geom::are_near((*points.begin())->position(), desktop->doc2dt({52, 40}), .001));
+}
+
+TEST_F(TypeSelectionCues, LiveCornerSplitDoesNotPromoteSegmentEndsToAnchors)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool(UI::LiveCorners::show_widgets_preference, true);
+    prefs->setDouble(UI::LiveCorners::maximum_angle_preference, 180.);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<path id='shape' d='M40 40H240V140H40 M40 180H240'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto path = doc->getObjectById("shape");
+    ASSERT_TRUE(path);
+    desktop->getSelection()->set(path);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto &points = *tool->_selected_nodes;
+    auto at = [&](double x, double y) -> UI::Node * {
+        for (auto point : points.allPoints()) {
+            if (Geom::are_near(point->position(), desktop->doc2dt({x, y}))) return dynamic_cast<UI::Node *>(point);
+        }
+        return nullptr;
+    };
+    points.selectSegment(at(40, 40), at(240, 40), false);
+    points.selectSegment(at(40, 180), at(240, 180), true);
+    ASSERT_EQ(points.size(), 4u);
+    for (double step : {0., 8.}) {
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+        controls->update(true);
+        auto w = 21. / std::sqrt(2.) + step;
+        ASSERT_NO_FATAL_FAILURE(dragCorner({240 - w, 40 + w}, {-8, 8}));
+        // The first segment lost its old end. The separate segment remains
+        // an edge, so neither end becomes an individually selected anchor.
+        ASSERT_TRUE(at(40, 40) && at(40, 180) && at(240, 180));
+        EXPECT_FALSE(at(40, 40)->selected());
+        EXPECT_TRUE(points.segmentSelected(at(40, 180), at(240, 180)));
+        for (auto point : points) EXPECT_FALSE(points.individuallySelected(point));
+        ASSERT_EQ(points.size(), 2u);
+        auto model = UI::LiveCorners::Model::read(path->getAttribute(UI::LiveCorners::attribute));
+        ASSERT_TRUE(model);
+        ASSERT_EQ(model->corners.size(), 2u);
+        EXPECT_NEAR(model->corners[0].radius, 16. + 2 * step, .001);
+        EXPECT_EQ(model->corners[1].radius, 0.);
+    }
+    auto shape = cast<SPPath>(path);
+    ASSERT_TRUE(shape && shape->curveForEdit());
+    ASSERT_EQ(shape->curveForEdit()->size(), 2u);
+    auto const rounded = (*shape->curveForEdit())[0];
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    tool->deleteSelected();
+    doc->ensureUpToDate();
+    ASSERT_TRUE(shape->curveForEdit());
+    ASSERT_EQ(shape->curveForEdit()->size(), 1u);
+    EXPECT_TRUE(Geom::are_near((*shape->curveForEdit())[0], rounded, 1e-6));
+    auto model = UI::LiveCorners::Model::read(shape->getAttribute(UI::LiveCorners::attribute));
+    EXPECT_TRUE(model && model->hasRounding());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+}
+
 TEST_F(TypeSelectionCues, LiveCornerMixedPeersKeepTheirChosenCornersOnASecondDrag)
 {
     auto prefs = Preferences::get();

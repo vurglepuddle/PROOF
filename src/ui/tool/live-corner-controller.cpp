@@ -189,6 +189,38 @@ void LiveCornerController::geometryChanged()
     refresh();
 }
 
+// A position alone cannot identify an anchor. Subpaths, or two selected
+// objects, may touch or even share their entire outline.
+static std::vector<std::vector<Node *>> indexNodes(SubpathList &subpaths, Model::NodeMap &map,
+                                                   Geom::PathVector const *native_rect)
+{
+    std::vector<std::vector<Node *>> nodes(map.size());
+    if (subpaths.size() != map.size()) return nodes;
+    std::size_t p = 0;
+    for (auto const &subpath : subpaths) {
+        auto &indices = map[p];
+        auto &row = nodes[p++];
+        if (subpath->size() != indices.count) {
+            // SPRect omits a straight side when its two radii fill the
+            // side. The adjoining rounds then share a single anchor.
+            if (!native_rect || native_rect->size() != 1 || indices.anchors.size() != 4 ||
+                indices.count != 8 || subpath->size() < 4 || subpath->size() > 6) continue;
+            auto const &path = native_rect->front();
+            if (path.size_default() < subpath->size()) continue;
+            std::size_t arcs = 0;
+            for (std::size_t i = 0; i < subpath->size(); ++i) {
+                if (!path[i].isLineSegment()) {
+                    indices.anchors[++arcs % 4] = {i, (i + 1) % subpath->size()};
+                }
+            }
+            if (arcs != 4) continue;
+        }
+        row.reserve(subpath->size());
+        for (auto &node : *subpath) row.push_back(&node);
+    }
+    return nodes;
+}
+
 void LiveCornerController::refresh()
 {
     if (_dragging) return;
@@ -228,7 +260,8 @@ void LiveCornerController::refresh()
             }
         }
     }
-    _points = _model.nodePoints();
+    Model::NodeMap map;
+    _points = _model.nodePoints(_pm._selection.empty() ? nullptr : &map);
     if (!_display->visible) {
         _selected.clear();
         _shown.clear();
@@ -241,6 +274,7 @@ void LiveCornerController::refresh()
         [](auto const &a, auto const &b) { return a.node == b.node && a.path == b.path; });
     if (!same) _selected.clear();
     bool any = !_pm._selection.empty();
+    auto nodes = indexNodes(_pm._subpaths, map, is<SPRect>(_pm._path) ? &_pm._spcurve : nullptr);
     std::vector<std::size_t> shown;
     for (std::size_t c = 0; c < _model.corners.size(); ++c) {
         if (_display->maximum_angle < 180) {
@@ -250,11 +284,12 @@ void LiveCornerController::refresh()
         // A split can leave some original anchors selected alongside
         // corners now selected by their widgets.
         bool show = !any || _selected.contains(c);
-        for (auto point : _points[c]) {
-            point *= _pm._getTransform();
-            for (auto selected : _pm._selection) {
-                if (Geom::are_near(selected->position(), point, 1e-5)) { show = true; break; }
-            }
+        auto const &corner = _model.corners[c];
+        if (!show && corner.path < nodes.size() && !nodes[corner.path].empty() &&
+            corner.node < map[corner.path].anchors.size()) {
+            auto const ends = map[corner.path].anchors[corner.node];
+            auto const &row = nodes[corner.path];
+            show = row[ends.incoming]->selected() || row[ends.outgoing]->selected();
         }
         if (show) shown.push_back(c);
     }
@@ -440,7 +475,8 @@ void LiveCornerController::finish(bool cancelled)
         });
         if (!widgets && std::any_of(_pm._selection.begin(), _pm._selection.end(), [&](auto point) {
                 auto node = dynamic_cast<Node *>(point);
-                return node && !node->implicitSelection() && _pm._selection.individuallySelected(point);
+                // A segment can be the only reason a corner was visible.
+                return node && !node->implicitSelection();
             })) {
             for (auto peer : peers) for (auto i : peer->_editing) {
                 if (peer->_before.corners[i].radius == 0 && peer->_model.corners[i].radius > 0) transfer = true;
@@ -484,29 +520,45 @@ void LiveCornerController::finish(bool cancelled)
 
 void LiveCornerController::commit()
 {
-    std::vector<Geom::Point> selected;
-    for (auto &subpath : _pm._subpaths) {
-        for (auto node = subpath->begin(); node != subpath->end(); ++node) {
-            // A fill press includes every anchor for movement. These
-            // points were never chosen for individual editing.
-            if (node->selected() && !node->implicitSelection()) selected.push_back(node->position());
+    Model::NodeMap before, after;
+    _before.render(&before);
+    auto geometry = _model.render(&after);
+    auto nodes = indexNodes(_pm._subpaths, before, is<SPRect>(_pm._path) ? &_pm._spcurve : nullptr);
+    std::vector<std::vector<PathManipulator::CornerAnchor>> restored(after.size());
+    for (std::size_t p = 0; p < after.size(); ++p) {
+        if (p >= nodes.size() || nodes[p].empty() || before[p].anchors.size() != after[p].anchors.size()) continue;
+        restored[p].resize(after[p].count);
+        // Only carry across an explicit edge when both of its original
+        // endpoints survive unambiguously and are still neighbours.
+        std::vector<std::size_t> destination;
+        if (_pm._selection.hasSegments() && before[p].count == nodes[p].size()) {
+            destination.assign(nodes[p].size(), after[p].count);
+        }
+        for (std::size_t i = 0; i < before[p].anchors.size(); ++i) {
+            auto const from = before[p].anchors[i], to = after[p].anchors[i];
+            // Never select the two new endpoints of a previously sharp
+            // corner. A collapsed round keeps either endpoint's selection.
+            if (!from.split() && to.split()) continue;
+            auto copy = [&](std::size_t a, std::size_t b) {
+                auto node = nodes[p][a];
+                auto &result = restored[p][b];
+                result.selected |= _pm._selection.individuallySelected(node) && !node->implicitSelection();
+                if (!destination.empty() && from.split() == to.split()) destination[a] = b;
+                if (!from.split() && !to.split()) result.type = node->type();
+            };
+            copy(from.incoming, to.incoming);
+            if (from.split()) copy(from.outgoing, to.outgoing);
+        }
+        for (std::size_t i = 0; i < destination.size(); ++i) {
+            auto const next = (i + 1) % destination.size();
+            auto const first = destination[i];
+            if (first < after[p].count && destination[next] == (first + 1) % after[p].count &&
+                _pm._selection.segmentSelected(nodes[p][i], nodes[p][next])) {
+                restored[p][first].segment = true;
+            }
         }
     }
-    auto restored = selected;
-    auto before = _before.nodePoints(), after = _model.nodePoints();
-    auto transform = _pm._getTransform();
-    for (std::size_t c = 0; c < before.size(); ++c) {
-        for (std::size_t i = 0; i < before[c].size(); ++i) {
-            if (!std::any_of(selected.begin(), selected.end(), [&](auto const &point) {
-                return Geom::are_near(before[c][i] * transform, point, 1e-5);
-            })) continue;
-            // A sharp point became two new endpoints. Keep them unselected.
-            if (before[c].size() == 1 && after[c].size() == 2) continue;
-            if (before[c].size() == after[c].size()) restored.push_back(after[c][i] * transform);
-            else for (auto point : after[c]) restored.push_back(point * transform);
-        }
-    }
-    _pm.commitCorners(_model.render(), _model.write(), restored);
+    _pm.commitCorners(geometry, _model.write(), restored);
 }
 
 void LiveCornerController::cycle(std::size_t c)

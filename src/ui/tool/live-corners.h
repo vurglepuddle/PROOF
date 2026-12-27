@@ -41,7 +41,19 @@ public:
     std::string write() const;
     std::optional<Geometry> geometry(Corner const &corner) const;
     std::optional<double> displayAngle(Corner const &corner, Geom::Affine const &transform) const;
-    Geom::PathVector render() const;
+    // Endpoints of each source anchor in the editable outline. A sharp
+    // corner has one index, a trimmed corner has an incoming and an
+    // outgoing index. The first corner of a closed path can wrap around.
+    struct Endpoints {
+        std::size_t incoming = 0, outgoing = 0;
+        bool split() const { return incoming != outgoing; }
+    };
+    struct SubpathNodes {
+        std::vector<Endpoints> anchors;
+        std::size_t count = 0;
+    };
+    using NodeMap = std::vector<SubpathNodes>;
+    Geom::PathVector render(NodeMap *nodes = nullptr) const;
     bool isRoundSegment(Geom::PathVector const &outline, std::size_t path, std::size_t segment,
                         Geom::Curve const &current) const;
     Geom::PathVector roundedCurves(std::vector<std::size_t> const &selected) const;
@@ -51,7 +63,7 @@ public:
     bool hasRounding() const;
     // Apply one common amount without overlapping a neighbouring corner.
     double setRadius(std::vector<std::size_t> const &selected, double requested);
-    std::vector<std::vector<Geom::Point>> nodePoints() const;
+    std::vector<std::vector<Geom::Point>> nodePoints(NodeMap *nodes = nullptr) const;
 
 private:
     bool reconcileTopology(Geom::PathVector const &edited);
@@ -64,7 +76,7 @@ private:
         Geom::PathVector path;
         std::vector<std::vector<Piece>> pieces;
     };
-    Rendered build() const;
+    Rendered build(NodeMap *nodes = nullptr) const;
 };
 
 struct RadiusGroup {

@@ -15,6 +15,14 @@ They accept no clicks. Escape cancels the edit. Releasing the button
 creates the new anchors without selecting them or exposing their
 handles. A second drag keeps the chosen corners together.
 
+A selected anchor belongs to one outline. If two shapes or two parts
+of a compound path meet at that point, only the chosen corner rounds.
+An independently editable handle elsewhere on the path stays free.
+A loop that closes back on itself keeps its curve when you round
+another corner.
+On a rectangle whose ends meet along a side, the curves can share
+one anchor. Select one of the two widgets to adjust just that corner.
+
 The starting widget is 21 screen pixels from its anchor along the inward
 bisector (about 15 pixels inside each edge at a right angle), following the
 owner's Illustrator references. Geometry edits refresh its position and
