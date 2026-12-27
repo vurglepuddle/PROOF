@@ -419,6 +419,86 @@ public:
         }
     }
 
+    // The 1x file is written and the 2x file only on Retry. The drawing has to remember the same as if
+    // both had been written at once, or the next export would aim the 2x size at the 1x file.
+    static void retry_keeps_drawing_hint()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto uuid = g_uuid_string_random();
+        auto folder = Glib::build_filename(profile, std::string("retry-hint-") + uuid);
+        g_free(uuid);
+        ASSERT_EQ(g_mkdir(folder.c_str(), 0700), 0);
+        auto once = Glib::build_filename(folder, "panel.png");
+        auto twice = Glib::build_filename(folder, "panel@2x.png");
+        auto cleanup = scope_exit([&] {
+            g_unlink(once.c_str());
+            if (g_file_test(twice.c_str(), G_FILE_TEST_IS_DIR)) g_rmdir(twice.c_str());
+            else g_unlink(twice.c_str());
+            g_rmdir(folder.c_str());
+        });
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        constexpr auto key = "/dialogs/export-window/rows";
+        Recipe png{{{".png", ""}, {}}, SP_MODULE_KEY_RASTER_PNG, {}};
+        auto large = png;
+        large.row.size.value = 2;
+        large.row.format.suffix = "@2x";
+        prefs->setString(key, encode_rows({png, large}));
+        prefs->setBool("/dialogs/export-window/open", false);
+        prefs->remove("/dialogs/export/defaultxdpi/value");
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="48px" height="32px">
+            <rect width="48" height="32" fill="red"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->setDocumentFilename(Glib::build_filename(profile, "drawing.svg").c_str());
+        doc->ensureUpToDate();
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        {
+            auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+            auto close = scope_exit([&] { win->close_document(); });
+            win->_name.set_text("panel");
+            win->_folder.set_text(Glib::filename_to_utf8(folder));
+            win->present();
+            wait_for_paint();
+            ASSERT_EQ(win->_plan.outputs.size(), 2u);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_plan.outputs[0].file.filename), once);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_plan.outputs[1].file.filename), twice);
+            win->start(false);
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            // The second destination is unavailable, as when another program keeps the file open.
+            ASSERT_EQ(g_mkdir(twice.c_str(), 0700), 0);
+            ASSERT_TRUE(win->advance());
+            EXPECT_FALSE(win->advance());
+            ASSERT_EQ(win->_run->results[0].outcome, Outcome::Written) << win->_run->results[0].reason;
+            ASSERT_EQ(win->_run->results[1].outcome, Outcome::Failed);
+            ASSERT_EQ(g_rmdir(twice.c_str()), 0);
+            ASSERT_TRUE(win->_retry.get_visible());
+            g_signal_emit_by_name(win->_retry.gobj(), "clicked");
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            EXPECT_FALSE(win->advance());
+            ASSERT_EQ(win->_run->results[1].outcome, Outcome::Written) << win->_run->results[1].reason;
+        }
+        auto root = doc->getRoot();
+        EXPECT_EQ(Glib::path_get_basename(root->getExportFilename().raw()), "panel.png");
+        EXPECT_DOUBLE_EQ(root->getExportDpi().x(), 96);
+
+        // Without the saved rows, as on another computer, the size comes from the drawing.
+        prefs->remove(key);
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        ASSERT_EQ(win->_plan.outputs.size(), 1u);
+        auto const &out = win->_plan.outputs[0];
+        EXPECT_EQ(Glib::filename_from_utf8(out.file.filename), once);
+        ASSERT_TRUE(out.pixels);
+        EXPECT_EQ(out.pixels->width, 48);
+    }
+
     static void stable_tile_geometry()
     {
         auto prefs = Preferences::get();
@@ -1800,6 +1880,13 @@ TEST(ExportWindowPictures, RetryAfterEdit)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::retry_after_edit();
+}
+
+TEST(ExportWindowPictures, RetryKeepsDrawingHint)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::retry_keeps_drawing_hint();
 }
 
 TEST(ExportWindowPictures, BothThemesAndWidths)

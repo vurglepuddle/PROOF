@@ -119,6 +119,9 @@ If you edit the artwork during a batch, the files in that batch stay
 consistent with one another. Use **Export** again to include the edit.
 Retry is withdrawn when the drawing changes. A change of selection
 during the write alone leaves failed files eligible for retry.
+The drawing remembers the first successful file in the original order,
+including successes from before a retry. For example, if 1× succeeds
+and 2× needs a retry, reopening Export still offers 1× for the base name.
 
 Selected-only previews follow the current selection. A page with none of
 those objects appears blank. In Selection mode each tile identifies a

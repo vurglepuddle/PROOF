@@ -12,6 +12,7 @@
 #include "ui/dialog/link-missing.h"
 #include "util/scope_exit.h"
 
+#include <algorithm>
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
 #include <gtkmm/recentmanager.h>
@@ -222,7 +223,7 @@ void ExportWindow::cancel()
 
 void ExportWindow::commit_hints()
 {
-    PlannedFile const *first = nullptr;
+    bool written = false;
     auto record = [](SPObject *target, PlannedFile const &out) {
         if (!target) return;
         target->setExportFilename(out.file.filename);
@@ -231,7 +232,7 @@ void ExportWindow::commit_hints()
     for (auto i : _run->pending) {
         if (_run->results[i].outcome != Outcome::Written) continue;
         auto const &out = _run->plan.outputs[i];
-        if (!first) first = &out;
+        written = true;
         auto const &id = out.file.item.hint_id;
         if (!id.empty()) record(_doc->getObjectById(id), out);
         // Detached desktops do not own a user-facing recent-files list.
@@ -241,9 +242,13 @@ void ExportWindow::commit_hints()
             }
         }
     }
-    if (!first) return;
+    if (!written) return;
     auto root = _doc->getRoot();
-    record(root, *first);
+    // After Retry only the files that had failed are pending. The drawing still keeps the first
+    // file of the whole run, as its size goes with the batch name below. Taking the size of a
+    // retried "panel@2x.png" would offer "panel.png" at 2x next time, over the 1x file.
+    auto const first = std::ranges::find(_run->results, Outcome::Written, &Result::outcome);
+    record(root, _run->plan.outputs[first - _run->results.begin()]);
     if (_background_edited) {
         if (auto view = _doc->getNamedView()) {
             view->setAttribute("inkscape:export-bgcolor", Colors::Color(_back).toString());
