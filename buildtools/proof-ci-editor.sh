@@ -180,6 +180,9 @@ if [[ $scope == plates ]]; then
         --output "$(cygpath -am "$run/names")" | tr -d '\r' | tee "$run/names.log"
     grep -Fxq 'PASS Source untouched' "$run/names.log"
     grep -Fxq 'PASS Both actions keep the revision' "$run/names.log"
+    grep -Fxq 'PASS shared-png reports failure' "$run/names.log"
+    grep -Fxq 'PASS case reports failure' "$run/names.log"
+    grep -Fxq 'PASS Distinct IDs keep both formats' "$run/names.log"
     python -sPB testfiles/cli_tests/png-result-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/results")" | tr -d '\r' | tee "$run/results.log"

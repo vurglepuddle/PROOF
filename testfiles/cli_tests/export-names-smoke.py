@@ -35,7 +35,18 @@ def main():
       <rect id="left" width="24" height="18" fill="red"/>
       <rect id="right" x="30" width="12" height="12" fill="blue"/></svg>'''
     source.write_bytes(drawing)
-    guards = [folder / name for name in ('proof.png', 'object.png', 'pages_p1.svg', 'pages_p2.svg')]
+    ids = folder / 'ids.svg'
+    id_drawing = drawing.replace(b'</svg>', b'''<rect id="safe" width="8" height="8"/>
+      <rect id="SAFE" width="7" height="7"/><rect id="nest/bad" width="6" height="6"/></svg>''')
+    ids.write_bytes(id_drawing)
+    overwrite = folder / 'overwrite.svg'
+    overwrite.write_bytes(drawing)
+    bare = folder / 'bare'
+    bare.write_bytes(drawing)
+    (folder / 'ids_nest').mkdir()
+    guards = [folder / name for name in ('proof.png', 'object.png', 'pages_p1.svg', 'pages_p2.svg',
+                                          'shared.png', 'shared.svg', 'bare.svg', 'ids_safe.svg',
+                                          'ids_safe.png', 'ids_nest/bad.svg', 'ids_nest/bad.png')]
     guards.append(root / 'revision.png')
     for path in guards:
         path.write_bytes(b'unrelated file')
@@ -46,11 +57,15 @@ def main():
         checks.append(dict(name=name, passed=bool(passed)))
         print(('PASS ' if passed else 'FAIL ') + name, flush=True)
 
-    def run(case, *options):
-        process = subprocess.run([str(args.inkscape.resolve()), str(source), *options], cwd=folder,
+    def run(case, *options, input_file=source, error=None):
+        process = subprocess.run([str(args.inkscape.resolve()), str(input_file), *options], cwd=folder,
                                  env=env, capture_output=True, timeout=90)
-        (root / (case + '.log')).write_bytes(process.stdout + process.stderr)
-        check(case + ' succeeds', process.returncode == 0)
+        log = process.stdout + process.stderr
+        (root / (case + '.log')).write_bytes(log)
+        if error is None:
+            check(case + ' succeeds', process.returncode == 0)
+        else:
+            check(case + ' reports failure', process.returncode != 0 and error.encode() in log)
 
     def output(name):
         path = folder / name
@@ -72,6 +87,22 @@ def main():
     check('Vector pages keep a stem ending in .svg', output('pages.svg_p1.svg') and output('pages.svg_p2.svg'))
     run('implicit', '--export-type=svg')
     check('Implicit same-format export gets a new name', output('drawing.v1_out.svg'))
+    # A list of objects must have distinct destinations before the first write.
+    pair = '--export-id=left;right'
+    for extension in ('png', 'svg'):
+        run('shared-' + extension, pair, '--export-filename=' + str(folder / ('shared.' + extension)),
+            input_file=ids, error='same file')
+        run('separator-' + extension, '--export-id=safe;nest/bad', '--export-type=' + extension,
+            input_file=ids, error='nest/bad')
+    if os.name == 'nt':
+        run('case', '--export-id=safe;SAFE', '--export-type=svg', input_file=ids, error='same file')
+    run('overwrite', pair, '--export-type=svg', '--export-overwrite', input_file=overwrite, error='same file')
+    run('bare-page', '--export-type=svg', '--export-page=1', input_file=bare, error='cannot determine input')
+    run('distinct', pair, '--export-type=png,svg', input_file=ids)
+    check('Distinct IDs keep both formats', all(output('ids_' + name + '.' + extension)
+                                              for name in ('left', 'right') for extension in ('png', 'svg')))
+    check('Object sources untouched', ids.read_bytes() == id_drawing and overwrite.read_bytes() == drawing)
+    check('Extensionless source untouched', bare.read_bytes() == drawing)
     check('Source untouched', source.read_bytes() == drawing)
     for guard in guards:
         check('Unrelated ' + guard.name + ' untouched', guard.is_file() and guard.read_bytes() == b'unrelated file')

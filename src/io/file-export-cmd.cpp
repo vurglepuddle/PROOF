@@ -27,6 +27,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <boost/algorithm/string.hpp>
@@ -423,10 +424,45 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
             tag = "_out";
         }
         if (!object_id.empty()) {
+#ifdef G_OS_WIN32
+            constexpr char separators[] = "/\\:"; // Includes alternate data streams.
+#else
+            constexpr char separators[] = "/";
+#endif
+            if (!export_use_hints && object_id.find_first_of(separators) != std::string::npos) {
+                std::cerr << "Cannot use --export-id as part of a filename: " << object_id
+                          << ". Specify --export-filename for this object." << std::endl;
+                return {};
+            }
             tag = "_" + object_id;
         }
         return filename_in.substr(0, extension_pos) + tag + "." + export_type_current_native;
     }
+}
+
+// Check the actual destinations before writing the first object. A single
+// explicit filename, stdout or --export-overwrite can give every ID the same
+// destination. Leave missing items to the exporters' existing error handling.
+static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> const &ids,
+                                    auto const &filename_for)
+{
+    if (ids.size() < 2) return true;
+    std::set<std::string> used;
+    for (auto const &id : ids) {
+        auto const *object = doc->getObjectById(id);
+        if (!object || !is<SPItem>(object)) continue;
+        auto name = filename_for(id);
+        if (name.empty()) return false;
+#ifdef G_OS_WIN32
+        name = Glib::ustring(name).casefold().raw();
+#endif
+        if (!used.insert(name).second) {
+            std::cerr << "Several --export-id objects would write to the same file. Export separately or "
+                         "use distinct IDs without --export-filename or --export-overwrite." << std::endl;
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -492,6 +528,7 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
         std::string ext = "svg";
         // Strip any possible extension
         std::string tmp_out = get_filename_out(export_filename, "");
+        if (tmp_out.empty()) return 1;
         auto extension_pos = tmp_out.find_last_of('.');
         if (extension_pos != std::string::npos) {
             base = tmp_out.substr(0, extension_pos);
@@ -527,14 +564,26 @@ int InkFileExportCmd::do_export_vector(SPDocument *doc, std::string const &expor
 
     // Export each object in list (or root if empty).  Use ';' so in future it could be possible to selected multiple objects to export together.
     std::vector<Glib::ustring> objects = Glib::Regex::split_simple("\\s*;\\s*", export_id);
-    if (objects.empty()) {
+    auto const filename_for = [&](Glib::ustring const &id) {
+        return get_filename_out(export_filename, Glib::filename_from_utf8(id));
+    };
+    if (export_id.empty()) {
         objects.emplace_back(); // So we do loop at least once for root.
+    } else {
+        // An empty token from a trailing semicolon is not a request to
+        // overwrite the last object's file with the entire drawing.
+        std::erase(objects, Glib::ustring{});
+        if (objects.empty()) {
+            std::cerr << "No object specified for --export-id." << std::endl;
+            return 1;
+        }
+        if (!distinct_object_outputs(doc, objects, filename_for)) return 1;
     }
 
     for (auto const &object : objects) {
         auto copy_doc = doc->copy();
 
-        std::string filename_out = get_filename_out(export_filename, Glib::filename_from_utf8(object));
+        std::string filename_out = filename_for(object);
         if (filename_out.empty()) {
             return 1;
         }
@@ -713,6 +762,10 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         return status;
     }
 
+    auto const filename_for = [&](Glib::ustring const &id) {
+        return get_filename_out(filename_in, Glib::filename_from_utf8(id));
+    };
+    if (!export_use_hints && !distinct_object_outputs(doc, objects_found, filename_for)) return 1;
     if (objects.empty()) {
         objects_found.emplace_back(); // So we do loop at least once for root.
     } else if (objects_found.empty()) {
@@ -727,7 +780,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
             object = copy_doc->getObjectById(object_id);
         }
 
-        std::string filename_out = get_filename_out(filename_in, Glib::filename_from_utf8(object_id));
+        std::string filename_out = filename_for(object_id);
 
         // A hint belongs to one object, even when its neighbour has none.
         double dpi = 0.0;
