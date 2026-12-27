@@ -115,6 +115,39 @@ TEST_F(TextBaselines, LegacyFlowedTypeWraps)
     EXPECT_NEAR(lines[1].initialPoint().y() - lines[0].initialPoint().y(), 30, EPSILON);
 }
 
+TEST_F(TextBaselines, LegacyFlowedTypeCloneFrameAndReflow)
+{
+    load("<flowRoot id='text'><flowRegion><rect x='20' y='20' width='70' height='140'/></flowRegion>"
+         "<flowPara>Alpha Beta Gamma</flowPara></flowRoot>");
+    auto const direct = baselines();
+    ASSERT_EQ(direct.size(), 3);
+
+    // The source transform, use offset and use transform together produce the same frame.
+    load("<rect id='frame' width='140' height='70' transform='matrix(.5 0 0 1 8 6)'/>"
+         "<flowRoot id='text'><flowRegion><use xlink:href='#frame' x='2' y='4' "
+         "transform='matrix(1 0 0 2 10 0)'/></flowRegion><flowPara>Alpha Beta Gamma</flowPara></flowRoot>");
+    same(baselines(), direct);
+
+    document->getObjectById("frame")->getRepr()->setAttribute("transform", "matrix(2 0 0 1 8 6)");
+    document->ensureUpToDate();
+    auto const wide = baselines();
+    ASSERT_EQ(wide.size(), 1);
+    point(wide.front().initialPoint(), direct.front().initialPoint());
+    EXPECT_GT(wide.front().length(EPSILON), direct.front().length(EPSILON));
+}
+
+TEST_F(TextBaselines, LegacyFlowedTypeCloneExclusion)
+{
+    // Exclude x=10..90 at the left edge of the frame.
+    load("<defs><rect id='hole' width='40' height='160' transform='translate(4 3)'/></defs>"
+         "<flowRoot id='text'><flowRegion><rect x='20' y='20' width='250' height='140'/></flowRegion>"
+         "<flowRegionExclude><use xlink:href='#hole' x='1' y='7' transform='scale(2 1)'/></flowRegionExclude>"
+         "<flowPara>ABC</flowPara></flowRoot>");
+    auto const lines = baselines();
+    ASSERT_EQ(lines.size(), 1);
+    EXPECT_NEAR(lines.front().initialPoint().x(), 90, EPSILON);
+}
+
 TEST_F(TextBaselines, TypeInAShapeAndReflow)
 {
     load("<defs><rect id='frame' x='20' y='20' width='70' height='160'/></defs>"

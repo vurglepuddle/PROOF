@@ -87,6 +87,15 @@ opacity that could be lost in conversion, SVG export keeps the original
 flowing text. An older reader without SVG 2 text layout may wrap this
 story differently. Use PDF to share the printed layout.
 
+## Frames in older SVG drawings
+
+Flowed text in a `flowRoot` can use a clone of a shape as its frame
+or to exclude an area. PROOF applies the source shape's transform
+and the clone's position and transform together. Resizing the source
+can change the line breaks. This covers a single reference to a
+shape or text. Nested references and editable Illustrator export
+have their existing limits.
+
 ## Fonts and character settings
 
 Fonts that aren't installed, and Illustrator's four Character options: all

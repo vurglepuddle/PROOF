@@ -319,14 +319,8 @@ static std::unique_ptr<Shape> shape_union(std::unique_ptr<Shape> base_shape, std
 
 static std::unique_ptr<Shape> extract_shape(SPItem *item)
 {
-    Geom::Affine tr_mat;
-    auto *shape_source = item;
-    if (auto use = cast<SPUse>(item)) {
-        shape_source = use->child;
-        tr_mat = use->getRelativeTransform(item->parent);
-    } else {
-        tr_mat = item->transform;
-    }
+    auto const use = cast<SPUse>(item);
+    auto *shape_source = use ? use->child : item;
 
     std::optional<Geom::PathVector> curve;
     if (auto shape = cast<SPShape>(shape_source)) {
@@ -340,6 +334,11 @@ static std::unique_ptr<Shape> extract_shape(SPItem *item)
 
     if (!curve) {
         return {};
+    }
+    // The curve is local to the source. A cloned frame also has the use's x/y and transform.
+    auto tr_mat = shape_source->transform;
+    if (use) {
+        tr_mat *= use->get_parent_transform();
     }
     Path temp;
     temp.LoadPathVector(*curve, tr_mat, true);
