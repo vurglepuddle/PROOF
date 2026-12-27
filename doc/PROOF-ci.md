@@ -28,12 +28,15 @@ checks the corresponding picture settings and distinguishes ordinary
 partial text opacity from an unsupported combination.
 
 **Inks** checks fitted mesh copies, whole-mesh previews, Eyedropper
-gestures and the line-length handle on positioned text. The widget
+gestures, protected styles, changes through linked meshes and the
+line-length handle on positioned text. The widget
 cases dispatch events directly, with no pointer or keyboard input.
 **Pictures** checks independent smoothing on pictures and masks.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes
 with isolated blends and a separate overprinting fill on a second print.
+It also compares both pixels of spot stencils and picture masks with
+integer and decimal inversion values.
 
 ## Starting a check
 

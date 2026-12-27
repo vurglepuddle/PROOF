@@ -2642,7 +2642,7 @@ void PdfParser::doImage(Object * /*ref*/, Stream *str, GBool inlineImg)
         }
         if (obj1.isArray()) {
             _POPPLER_CALL_ARGS(obj2, obj1.getArray()->get, 0);
-            if (obj2.isInt() && obj2.getInt() == 1) {
+            if (obj2.isNum() && obj2.getNum() == 1) {
                 invert = gTrue;
             }
             _POPPLER_FREE(obj2);
@@ -2861,7 +2861,7 @@ void PdfParser::doImage(Object * /*ref*/, Stream *str, GBool inlineImg)
             }
             if (obj1.isArray()) {
                 _POPPLER_CALL_ARGS(obj2, obj1.getArray()->get, 0);
-                if (obj2.isInt() && obj2.getInt() == 1) {
+                if (obj2.isNum() && obj2.getNum() == 1) {
                     maskInvert = gTrue;
                 }
                 _POPPLER_FREE(obj2);

@@ -46,6 +46,41 @@ def original(path, case):
                      N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
         return writer._add_object(tile)
 
+    if case == 'stencil':
+        # Force real endpoints on just this array. Some PDF serializers
+        # otherwise write 1.0 as the integer 1, hiding a decode regression.
+        class RealDecode(ArrayObject):
+            def write_to_stream(self, stream, *args, **kwargs):
+                stream.write(b'[1.0 0.0]')
+
+        objects = Dict()
+        commands = ['/P cs .999999 scn']
+        image = {N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'),
+                 N('/Width'): NumberObject(2), N('/Height'): NumberObject(1)}
+        for i, decode in enumerate((None, numbers(0, 1), numbers(1, 0), RealDecode(numbers(1, 0)))):
+            # Use each two-pixel mask both as a spot stencil and as the
+            # explicit mask of a solid blue picture. The high bit is left.
+            stencil = DecodedStreamObject()
+            stencil.update(image)
+            stencil[N('/ImageMask')] = BooleanObject(True)
+            stencil.set_data(b'\x80')
+            if decode is not None:
+                stencil[N('/Decode')] = decode
+            mask = writer._add_object(stencil)
+            picture = DecodedStreamObject()
+            picture.update(image)
+            picture.update({N('/ColorSpace'): N('/DeviceRGB'), N('/BitsPerComponent'): NumberObject(8),
+                            N('/Mask'): mask})
+            picture.set_data(b'\x00\x00\xff' * 2)
+            objects[N(f'/S{i}')] = mask
+            objects[N(f'/B{i}')] = writer._add_object(picture)
+            commands.append(f'q 32 0 0 16 {80*i + 4} 4 cm /S{i} Do Q q 32 0 0 16 {80*i + 44} 4 cm /B{i} Do Q')
+        page[N('/Resources')] = Dict({N('/XObject'): objects, N('/ColorSpace'): Dict({N('/P'): spot('Tint')})})
+        page[N('/Contents')] = writer._add_object(stream('\n'.join(commands)))
+        writer.write(path)
+        assert path.read_bytes().count(b'[1.0 0.0]') == 1
+        return
+
     if case == 'nonmarking':
         writer.pdf_header = '%PDF-1.7'
 
@@ -419,6 +454,25 @@ def verify(path, expected):
     root = ET.parse(path).getroot()
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
+    if path.parent.name == 'stencil':
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+
+        masks = {mask.get('id'): mask for mask in root.iter(svg + 'mask')}
+        paints = [node for group in root if group.tag != svg + 'defs' for node in group.iter()
+                  if node.tag in (svg + 'rect', svg + 'image')]
+        assert [node.tag for node in paints] == [svg + 'rect', svg + 'image'] * 4, path
+        for i, node in enumerate(paints):
+            if node.tag == svg + 'rect':
+                name, tint = swatches[link(style(node)['fill'])]
+                assert name == 'Tint' and abs(tint - .999999) < 1e-12, (path, i, name, tint)
+            image, = masks[link(node.attrib['mask'])].iter(svg + 'image')
+            href = image.get('href') or image.attrib['{http://www.w3.org/1999/xlink}href']
+            with Image.open(BytesIO(b64decode(href.split(',', 1)[1]))) as png:
+                want = bytes([0, 255] if i < 4 else [255, 0])
+                assert png.size == (2, 1) and png.convert('L').tobytes() == want, (path, i, png.tobytes())
+        return
     if path.parent.name == 'nonmarking':
         from base64 import b64decode
         from io import BytesIO
@@ -472,7 +526,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers', 'nonmarking')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers', 'nonmarking', 'stencil')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
