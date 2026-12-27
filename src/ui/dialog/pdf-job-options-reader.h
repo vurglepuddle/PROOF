@@ -15,9 +15,15 @@ namespace Inkscape::UI::Dialog::JobOptions {
 /// Other denotes an unrecognized name. Strings remain unmapped.
 enum class DownsampleType { Bicubic, None, Subsample, Average, Other };
 
+/// Marks a direct Common color, font list or compliance setting that names
+/// something. The name itself isn't kept. An unused setting stays unmapped.
+struct Request {
+    bool operator==(Request const &) const = default;
+};
+
 /// Direct keys omit the slash. Unmapped literal types still have an entry
 /// so the caller can account for settings it didn't import.
-using Value = std::variant<std::monostate, bool, double, std::vector<double>, DownsampleType>;
+using Value = std::variant<std::monostate, bool, double, std::vector<double>, DownsampleType, Request>;
 using Fields = std::map<std::string, Value>;
 
 struct File {

@@ -36,6 +36,21 @@ DownsampleType downsample_type(std::string_view name)
     return DownsampleType::Other;
 }
 
+bool is_name_list(std::string_view key)
+{
+    return key == "CheckCompliance" || key == "AlwaysEmbed" || key == "NeverEmbed";
+}
+
+bool is_profile(std::string_view key)
+{
+    return key == "ColorSettingsFile" || key == "PDFXOutputIntentProfile" || key == "PDFXOutputConditionIdentifier";
+}
+
+Value request(bool made)
+{
+    return made ? Value(Request{}) : Value{};
+}
+
 // Only two fixed trailers are accepted. Nested dictionaries and mixed
 // arrays are checked for syntax without building a tree of their contents.
 class Reader {
@@ -147,6 +162,28 @@ private:
         }
     }
 
+    // The opening bracket has been consumed. Report whether the list holds a
+    // literal name other than /None. Other elements are checked for syntax.
+    bool names(unsigned depth)
+    {
+        bool found = false;
+        while (!take("]")) {
+            if (take("/")) found |= word() != "None";
+            else value(depth, false);
+        }
+        return found;
+    }
+
+    // The opening parenthesis has been consumed. An unused profile or color
+    // settings file is written as () or (None).
+    bool names_profile(unsigned depth)
+    {
+        auto text = input;
+        literal(depth);
+        text.remove_suffix(input.size());
+        return text != ")" && text != "None)";
+    }
+
     Namespace identifier(unsigned depth)
     {
         require(depth < max_depth && take("["));
@@ -177,6 +214,13 @@ private:
                 while (!take("]")) dictionary(depth + 2, Scope::Other);
             } else if (scope == Scope::Common && key == "ColorImageDownsampleType" && take("/")) {
                 fields.emplace(key, downsample_type(word()));
+            } else if (scope == Scope::Common && key == "ColorConversionStrategy" && take("/")) {
+                auto const name = word();
+                fields.emplace(key, request(name != "LeaveColorUnchanged" && name != "None"));
+            } else if (scope == Scope::Common && is_name_list(key) && take("[")) {
+                fields.emplace(key, request(names(depth + 2)));
+            } else if (scope == Scope::Common && is_profile(key) && take("(")) {
+                fields.emplace(key, request(names_profile(depth + 1)));
             } else {
                 auto field = value(depth + 1, scope != Scope::Nested);
                 if (scope != Scope::Nested) fields.emplace(key, std::move(field));

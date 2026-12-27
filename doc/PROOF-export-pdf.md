@@ -91,6 +91,20 @@ PDF/X or PDF/A creation setting cannot make this a conforming file.
 An unavailable compatibility version leaves the selected version in
 place. Check the review before using the result for press work.
 
+The review warns once per group about these direct Adobe Common settings.
+They are left out, and the warning does not repeat what the file says.
+
+| Left out with a warning | When |
+| --- | --- |
+| `PDFX1aCheck`, `PDFX3Check` | `true` when `CheckCompliance` is absent |
+| `CheckCompliance` | The list has a name other than `/None` |
+| `ColorConversionStrategy` | A name other than `/LeaveColorUnchanged` or `/None` |
+| `ColorSettingsFile`, `PDFXOutputIntentProfile`, `PDFXOutputConditionIdentifier` | Literal text other than `()` or `(None)` |
+| `EmbedAllFonts`, `SubsetFonts`, `MaxSubsetPct` | `true` or `false`, or a number for the percentage |
+| `AlwaysEmbed`, `NeverEmbed` | The list names a font |
+
+The same keys in a description or another namespace do not count.
+
 | Settings in the file | Choices in PROOF |
 | --- | --- |
 | `CompatibilityLevel` | PDF 1.7 when available or PDF 2.0 |

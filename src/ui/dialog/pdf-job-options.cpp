@@ -19,6 +19,40 @@ Value const *find(Fields const &fields, char const *key)
     return it != fields.end() ? &it->second : nullptr;
 }
 
+template <typename T>
+bool holds(Fields const &fields, char const *key)
+{
+    auto const *value = find(fields, key);
+    return value && std::holds_alternative<T>(*value);
+}
+
+// Press requests PROOF has no choice for, one warning per group. Only these direct Common keys
+// count, with a value of the documented type. The warnings never repeat what the file says.
+void warn_press_requests(Fields const &common, std::vector<Glib::ustring> &warnings)
+{
+    auto const on = [&](char const *key) {
+        auto const *value = find(common, key);
+        return value && *value == Value(true);
+    };
+    // The Common setting takes precedence over the older individual flags,
+    // including when the selected standard is explicitly /None.
+    if (common.contains("CheckCompliance") ? holds<Request>(common, "CheckCompliance")
+                                           : on("PDFX1aCheck") || on("PDFX3Check")) {
+        warnings.emplace_back(_("This file asks for a PDF standard, such as PDF/X or PDF/A. "
+                                "That request will be left out."));
+    }
+    if (holds<Request>(common, "ColorConversionStrategy") || holds<Request>(common, "ColorSettingsFile") ||
+        holds<Request>(common, "PDFXOutputIntentProfile") || holds<Request>(common, "PDFXOutputConditionIdentifier")) {
+        warnings.emplace_back(_("Color management or output profile settings in this file will be left out."));
+    }
+    // PROOF has no matching choice for either value of these two flags.
+    if (holds<bool>(common, "EmbedAllFonts") || holds<bool>(common, "SubsetFonts") ||
+        holds<double>(common, "MaxSubsetPct") || holds<Request>(common, "AlwaysEmbed") ||
+        holds<Request>(common, "NeverEmbed")) {
+        warnings.emplace_back(_("Font embedding or subsetting settings in this file will be left out."));
+    }
+}
+
 // The PDF options window displays and saves these distances to two decimals.
 // Tell the user about rounding, including 1/8 pt printer's marks.
 double points(double n, bool &rounded)
@@ -43,6 +77,7 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     auto const &suite = file->suite;
     auto &settings = draft.settings;
     draft.skipped = common.size() + suite.size();
+    warn_press_requests(common, draft.warnings);
     if (file->page_device || file->other_namespaces) {
         draft.warnings.emplace_back(_("Page device instructions and other application settings are omitted."));
     }

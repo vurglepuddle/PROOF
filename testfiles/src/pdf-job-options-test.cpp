@@ -470,6 +470,115 @@ TEST(PdfJobOptions, RequestedBleedMarksAreReportedAsLeftOut)
     EXPECT_FALSE(suite("/AddBleedMarks true").can_apply());
 }
 
+namespace {
+JO::Preview direct(std::string const &entries)
+{
+    return JO::preview("<< " + entries + " >> setdistillerparams", {}, complete);
+}
+} // namespace
+
+TEST(PdfJobOptions, PressRequestsWarnOncePerGroup)
+{
+    auto const disabled = direct("/DoThumbnails true /PDFX1aCheck true /PDFX3Check true /CheckCompliance [/None]");
+    ASSERT_TRUE(disabled.can_apply());
+    EXPECT_EQ(disabled.skipped, 3u);
+    EXPECT_TRUE(disabled.warnings.empty());
+    struct Group { char const *term; std::vector<char const *> entries; };
+    for (auto const &[term, entries] : {
+             Group{"PDF/X", {"/PDFX1aCheck true", "/PDFX3Check true", "/CheckCompliance [/PDFX1a:2001]",
+                             "/CheckCompliance [ /None % list\n /PDFA1B:2005 ]"}},
+             Group{"output profile", {"/ColorConversionStrategy /CMYK", "/ColorSettingsFile (Synthetic)",
+                                      "/PDFXOutputIntentProfile (Synthetic \\050v2\\051)",
+                                      "/PDFXOutputConditionIdentifier (Synthetic)"}},
+             Group{"subsetting", {"/EmbedAllFonts true", "/EmbedAllFonts false", "/SubsetFonts true",
+                                  "/SubsetFonts false", "/MaxSubsetPct 35", "/AlwaysEmbed [true /Synthetic]",
+                                  "/NeverEmbed [true /Synthetic]"}}}) {
+        for (auto entry : entries) {
+            SCOPED_TRACE(entry);
+            auto const draft = direct(std::string("/DoThumbnails true ") + entry);
+            ASSERT_TRUE(draft.can_apply()) << draft.error;
+            EXPECT_EQ(draft.choices.size(), 1u);
+            EXPECT_EQ(draft.skipped, 1u);
+            ASSERT_EQ(draft.warnings.size(), 1u);
+            EXPECT_NE(draft.warnings.front().raw().find(term), std::string::npos);
+
+            // A file with nothing else to copy still says what it asked for.
+            auto const alone = direct(entry);
+            EXPECT_TRUE(alone.error.empty() && !alone.can_apply());
+            EXPECT_TRUE(alone.warnings == draft.warnings);
+        }
+    }
+
+    auto const all = direct("/Namespace [(Adobe)(Common)(1.0)] /DoThumbnails true /PDFX1aCheck true "
+                            "/CheckCompliance [/PDFX1a:2001] /ColorConversionStrategy /CMYK "
+                            "/PDFXOutputIntentProfile (Synthetic <b>press</b>) /EmbedAllFonts true /SubsetFonts false "
+                            "/NeverEmbed [true /Synthetic]");
+    ASSERT_TRUE(all.can_apply()) << all.error;
+    EXPECT_EQ(all.choices.size(), 1u);
+    EXPECT_EQ(all.skipped, 7u);
+    EXPECT_EQ(all.warnings.size(), 3u);
+    for (auto const &warning : all.warnings) {
+        for (auto detail : {"Synthetic", "2001", "CMYK"}) {
+            EXPECT_EQ(warning.raw().find(detail), std::string::npos) << warning;
+        }
+    }
+    EXPECT_EQ(all.settings.version, "PDF-1.7");
+    EXPECT_EQ(all.settings.text, "embed");
+    // A rejected file reports only its error.
+    EXPECT_TRUE(direct("/PDFX1aCheck true /EmbedAllFonts true /DoThumbnails 1").warnings.empty());
+}
+
+TEST(PdfJobOptions, UnusedAndLookalikePressSettingsAskForNothing)
+{
+    for (auto entry : {
+             "/PDFX1aCheck false", "/PDFX3Check false", "/CheckCompliance [/None]", "/CheckCompliance []",
+             "/ColorConversionStrategy /LeaveColorUnchanged", "/ColorConversionStrategy /None",
+             "/ColorSettingsFile ()", "/ColorSettingsFile (None)", "/PDFXOutputIntentProfile ()",
+             "/PDFXOutputIntentProfile (None)", "/PDFXOutputConditionIdentifier ()",
+             "/AlwaysEmbed [true]", "/NeverEmbed [true]",
+             // Other types
+             "/PDFX1aCheck (true)", "/PDFX3Check 1", "/CheckCompliance (PDFX1a:2001)",
+             "/CheckCompliance [(PDFX1a:2001) [/PDFX1a:2001]]", "/ColorConversionStrategy (CMYK)",
+             "/PDFXOutputIntentProfile /Synthetic", "/EmbedAllFonts (true)", "/NeverEmbed [true (Synthetic)]",
+             // Other keys and places
+             "/PDFX1ACheck true", "/PDFXCompliantPDFOnly true", "/CalCMYKProfile (Synthetic)",
+             "/Description (/PDFX1aCheck true /CheckCompliance [/PDFX1a:2001])",
+             "/Description << /PDFX1aCheck true /ColorConversionStrategy /CMYK /EmbedAllFonts true >>",
+             "/Description null % /PDFX1aCheck true"}) {
+        SCOPED_TRACE(entry);
+        auto const draft = direct(std::string("/DoThumbnails true ") + entry + "\n");
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_EQ(draft.skipped, 1u);
+        EXPECT_TRUE(draft.warnings.empty());
+    }
+
+    std::string const requests = "/PDFX1aCheck true /CheckCompliance [/PDFX1a:2001] /ColorConversionStrategy /CMYK "
+                                 "/PDFXOutputIntentProfile (Synthetic) /EmbedAllFonts true ";
+    EXPECT_TRUE(suite(requests).warnings.empty());
+    // Only the existing note about page device and other application settings.
+    EXPECT_EQ(direct("/OtherNamespaces [<< /Namespace [(Adobe)(Other)(1.0)] " + requests + ">>]").warnings.size(), 1u);
+    EXPECT_EQ(JO::preview("<< >> setdistillerparams << " + requests + ">> setpagedevice", {}, complete).warnings.size(),
+              1u);
+}
+
+TEST(PdfJobOptions, PressRequestsKeepTheReadersLimits)
+{
+    auto const file = JO::parse(R"ps(<< /CheckCompliance [/PDFX3:2002] /ColorConversionStrategy /LeaveColorUnchanged
+        /PDFXOutputIntentProfile (A (nested\) \101) name) /AlwaysEmbed [true [1 << /Key /Name >>]]
+        >> setdistillerparams)ps");
+    ASSERT_TRUE(file);
+    JO::Fields const expected{{"CheckCompliance", JO::Request{}}, {"ColorConversionStrategy", std::monostate{}},
+                              {"PDFXOutputIntentProfile", JO::Request{}}, {"AlwaysEmbed", std::monostate{}}};
+    EXPECT_EQ(file->common, expected);
+    for (auto bad : {"/CheckCompliance [/PDFX1a:2001", "/CheckCompliance [{ /None }]", "/CheckCompliance [/ None]",
+                     "/CheckCompliance [/None] /CheckCompliance [/None]", "/ColorConversionStrategy CMYK",
+                     "/PDFXOutputIntentProfile (open", "/ColorSettingsFile (None) pop"}) {
+        EXPECT_FALSE(JO::parse(std::string("<< ") + bad + " >> setdistillerparams")) << bad;
+    }
+    auto const nested = std::string(64, '[') + "1" + std::string(64, ']');
+    EXPECT_FALSE(JO::parse("<< /NeverEmbed " + nested + " >> setdistillerparams"));
+}
+
 TEST(PdfJobOptions, BadValueDiscardsTheWholeDraft)
 {
     for (auto bad : {"/MarksOffset -2", "/MarksWeight 8", "/AddRegMarks (true)",
