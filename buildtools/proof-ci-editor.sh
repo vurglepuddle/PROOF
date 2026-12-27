@@ -216,6 +216,12 @@ if [[ $scope == plates ]]; then
     for name in tints forms text tiles tile-masks layer-opacity nested-layers nonmarking stencil stencil1; do
         grep -Fxq "PASS PDF solid ink $name" "$run/tints.log" || { echo "Missing ink result for $name" >&2; exit 1; }
     done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-classic-gradient-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/classic")" | tr -d '\r' | tee "$run/classic.log"
+    for name in pad repeat reflect; do
+        grep -Fq "PASS $name: domain " "$run/classic.log" || { echo "Missing Classic result for $name" >&2; exit 1; }
+    done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \

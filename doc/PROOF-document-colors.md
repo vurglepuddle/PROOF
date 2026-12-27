@@ -351,6 +351,21 @@ acceptance are not part of this round. The qualified CMYK comparison uses
 the supplied SWOP v2 controls; other RGB working-space setups need separate
 qualification rather than a claim of exact Illustrator agreement.
 
+### Reading back a Classic process ramp (2026-12-27)
+
+`pdf-classic-gradient-smoke.py` exports one drawing with Pad, Repeat
+and Reflect. It reads the decimal values from the PDF's DeviceCMYK
+functions, including the exponents, reversed intervals and the values
+on either side of a hard stop. It compares them with the expected
+Classic ramp at selected positions. It also checks how the outermost
+colours fill the areas beyond the first and last stops.
+
+For two different colours at the same endpoint, the current writer
+reserves a short constant interval for the outside colour. On this
+60 pt ramp each end occupies 0.00060 pt. The comparison includes
+these intervals. It does not establish an error bound over the whole
+gradient or predict what will be visible in print.
+
 ### Comparing RGB-to-CMYK gradient conversion (Q1, 2026-12-27)
 
 **Canvas and export keep the current LittleCMS conversion.** The largest
