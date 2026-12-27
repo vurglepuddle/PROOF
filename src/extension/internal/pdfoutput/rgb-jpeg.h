@@ -15,6 +15,10 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 std::optional<std::vector<std::uint8_t>> encode_rgb_jpeg(std::span<std::uint8_t const> source,
                                                        int width, int height, int quality);
 
+/// Same limits for a single 8-bit grayscale channel, with no color conversion.
+std::optional<std::vector<std::uint8_t>> encode_gray_jpeg(std::span<std::uint8_t const> source,
+                                                        int width, int height, int quality);
+
 } // namespace Inkscape::Extension::Internal::PdfBuilder
 
 #endif

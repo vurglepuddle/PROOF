@@ -101,7 +101,7 @@ TEST(PdfGrayDownsample, OnlyPlainOpaqueGray8WithMatchingDimensions)
     }
 }
 
-TEST(PdfGrayDownsample, IndependentPlacementSizesAndRgbOnlyJpeg)
+TEST(PdfGrayDownsample, IndependentPlacementSizesAndJpeg)
 {
     PngPlans plans{plan_rgb_downsample(300, 150, 600, 150), plan_rgb_downsample(300, 150, 600, 300)};
     EXPECT_EQ(plans.select(gray_png_header(gray_png)), (RgbDownsample{300, 150, 150, 75}));
@@ -114,6 +114,9 @@ TEST(PdfGrayDownsample, IndependentPlacementSizesAndRgbOnlyJpeg)
     plans.gray = plan_rgb_downsample(300, 150, 450, 96);
     EXPECT_FALSE(plans.select(gray_png_header(png)));
     EXPECT_TRUE(plans.select(gray_png_header(gray_png)));
+    plans.gray = RgbDownsample{300, 150, 300, 150}; // Full-size grayscale JPEG.
+    EXPECT_FALSE(plans.select(gray_png_header(png)));
+    EXPECT_EQ(plans.select(gray_png_header(gray_png)), plans.gray);
 }
 
 TEST(PdfGrayDownsample, OneChannelMatchesBicubicRgbAndRejectsWrongLayouts)
@@ -262,7 +265,46 @@ TEST(PdfRgbJpeg, RejectsUnsupportedQualityDimensionsAndByteCounts)
     EXPECT_FALSE(encode_rgb_jpeg(wide, 1, 65536, 80));
 }
 
+TEST(PdfGrayJpeg, RefusesExtraChannelsInvalidSizesAndUnknownQuality)
+{
+    EXPECT_FALSE(encode_gray_jpeg(Bytes(12, 128), 2, 2, 80));
+    EXPECT_FALSE(encode_gray_jpeg(Bytes(3, 128), 2, 2, 80));
+    EXPECT_FALSE(encode_gray_jpeg(Bytes(4, 128), 2, 2, 90));
+    EXPECT_FALSE(encode_gray_jpeg({}, 0, 0, 80));
+    EXPECT_FALSE(encode_gray_jpeg(Bytes(4, 128), -2, -2, 80));
+    EXPECT_FALSE(encode_gray_jpeg(Bytes(65536, 128), 65536, 1, 80));
+}
+
 #ifdef HAVE_JPEG
+TEST(PdfGrayJpeg, AllQualitiesKeepOneChannelAndOddDimensions)
+{
+    Bytes source(129 * 97);
+    for (unsigned i = 0; i < source.size(); ++i) source[i] = (i * 31) % 256;
+    auto const original = source;
+    int previous_dc = 256;
+    for (int quality : {60, 80, 95}) {
+        SCOPED_TRACE(quality);
+        auto jpeg = encode_gray_jpeg(source, 129, 97, quality);
+        ASSERT_TRUE(jpeg);
+        std::string_view const bytes(reinterpret_cast<char const *>(jpeg->data()), jpeg->size());
+        EXPECT_TRUE(bytes.starts_with("\xff\xd8"));
+        EXPECT_TRUE(bytes.ends_with("\xff\xd9"));
+        auto const frame = bytes.find("\xff\xc0");
+        ASSERT_NE(frame, bytes.npos);
+        // 8-bit samples, 97 rows by 129 columns and exactly one component.
+        EXPECT_EQ(bytes.substr(frame + 2, 8), "\x00\x0b\x08\x00\x61\x00\x81\x01"s);
+        auto const table = bytes.find("\xff\xdb");
+        ASSERT_NE(table, bytes.npos);
+        ASSERT_GE(bytes.size() - table, 6u);
+        int const dc = (*jpeg)[table + 5];
+        EXPECT_GT(dc, 0);
+        EXPECT_LT(dc, previous_dc);
+        previous_dc = dc;
+        EXPECT_EQ(source, original);
+    }
+    EXPECT_TRUE(encode_gray_jpeg(Bytes{128}, 1, 1, 95));
+}
+
 TEST(PdfRgbJpeg, AllQualitiesKeepOddDimensionsAndFullChromaResolution)
 {
     // Noise exercises multiple destination buffer expansions. Check the
@@ -304,6 +346,7 @@ TEST(PdfRgbJpeg, AllQualitiesKeepOddDimensionsAndFullChromaResolution)
 TEST(PdfRgbJpeg, MissingEncoderKeepsTheOriginal)
 {
     EXPECT_FALSE(encode_rgb_jpeg(Bytes{255, 0, 32}, 1, 1, 80));
+    EXPECT_FALSE(encode_gray_jpeg(Bytes{128}, 1, 1, 80));
 }
 #endif
 

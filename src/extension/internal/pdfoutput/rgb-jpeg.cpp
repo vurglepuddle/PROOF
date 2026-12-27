@@ -15,13 +15,14 @@
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
 
-std::optional<std::vector<std::uint8_t>> encode_rgb_jpeg(std::span<std::uint8_t const> source,
-                                                       int width, int height, int quality)
+static std::optional<std::vector<std::uint8_t>> encode_jpeg(std::span<std::uint8_t const> source,
+                                                            int width, int height, int quality, bool gray)
 try {
 #ifdef HAVE_JPEG
+    int const channels = gray ? 1 : 3;
     if ((quality != 60 && quality != 80 && quality != 95) ||
         width <= 0 || height <= 0 || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
-        width > 16 * 1024 * 1024 / height || source.size() != std::size_t(width * height * 3)) return {};
+        width > 16 * 1024 * 1024 / height || source.size() != std::size_t(width * height * channels)) return {};
 
     // libjpeg's default error handler exits the application. Keep mutable
     // state on the heap and no owners between setjmp and a possible jump.
@@ -68,8 +69,8 @@ try {
 
     jpeg.image_width = width;
     jpeg.image_height = height;
-    jpeg.input_components = 3;
-    jpeg.in_color_space = JCS_RGB;
+    jpeg.input_components = channels;
+    jpeg.in_color_space = gray ? JCS_GRAYSCALE : JCS_RGB;
     jpeg_set_defaults(&jpeg);
     jpeg_set_quality(&jpeg, quality, TRUE);
     for (int i = 0; i < jpeg.num_components; ++i) {
@@ -78,7 +79,7 @@ try {
     jpeg_start_compress(&jpeg, TRUE);
     while (jpeg.next_scanline < jpeg.image_height) {
         // The scanline API predates const. It only reads the caller's row.
-        auto row = const_cast<JSAMPLE *>(source.data() + jpeg.next_scanline * width * 3);
+        auto row = const_cast<JSAMPLE *>(source.data() + jpeg.next_scanline * width * channels);
         if (jpeg_write_scanlines(&jpeg, &row, 1) != 1) return {};
     }
     jpeg_finish_compress(&jpeg);
@@ -89,6 +90,18 @@ try {
 #endif
 } catch (std::bad_alloc const &) {
     return {};
+}
+
+std::optional<std::vector<std::uint8_t>> encode_rgb_jpeg(std::span<std::uint8_t const> source,
+                                                       int width, int height, int quality)
+{
+    return encode_jpeg(source, width, height, quality, false);
+}
+
+std::optional<std::vector<std::uint8_t>> encode_gray_jpeg(std::span<std::uint8_t const> source,
+                                                        int width, int height, int quality)
+{
+    return encode_jpeg(source, width, height, quality, true);
 }
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

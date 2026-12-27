@@ -342,14 +342,16 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         auto const target = [](std::string_view choice) {
             return choice == "300" ? 300 : choice == "150" ? 150 : choice == "96" ? 96 : 0;
         };
-        int const rgb = target(mod->get_param_optiongroup("downsampleRgb"));
-        int const gray = target(mod->get_param_optiongroup("downsampleGray", "off"));
-        int quality = 0;
+        PdfBuilder::Document::PngSettings rgb{target(mod->get_param_optiongroup("downsampleRgb"))};
+        PdfBuilder::Document::PngSettings gray{target(mod->get_param_optiongroup("downsampleGray", "off"))};
 #ifdef HAVE_JPEG
-        std::string_view const jpeg = mod->get_param_optiongroup("jpegRgb");
-        quality = jpeg == "95" ? 95 : jpeg == "80" ? 80 : jpeg == "60" ? 60 : 0;
+        auto const quality = [](std::string_view choice) {
+            return choice == "95" ? 95 : choice == "80" ? 80 : choice == "60" ? 60 : 0;
+        };
+        rgb.jpeg_quality = quality(mod->get_param_optiongroup("jpegRgb", "off"));
+        gray.jpeg_quality = quality(mod->get_param_optiongroup("jpegGray", "off"));
 #endif
-        if (rgb || gray || quality) pdf.set_png_picture_options(*doc, rgb, gray, quality);
+        pdf.set_png_picture_options(*doc, rgb, gray);
     }
 #endif
     if (pdf_export) {
@@ -541,6 +543,12 @@ void PdfOutput::init()
             "</param>\n"
 #ifdef HAVE_JPEG
             "<param name='jpegRgb' gui-text='" N_("JPEG quality for RGB PNG pictures") "' type='optiongroup' appearance='combo'>\n"
+                "<option value='off'>" N_("Off") "</option>\n"
+                "<option value='95'>" N_("High (95)") "</option>\n"
+                "<option value='80'>" N_("Medium (80)") "</option>\n"
+                "<option value='60'>" N_("Low (60)") "</option>\n"
+            "</param>\n"
+            "<param name='jpegGray' gui-text='" N_("JPEG quality for grayscale PNG pictures") "' type='optiongroup' appearance='combo'>\n"
                 "<option value='off'>" N_("Off") "</option>\n"
                 "<option value='95'>" N_("High (95)") "</option>\n"
                 "<option value='80'>" N_("Medium (80)") "</option>\n"

@@ -620,8 +620,9 @@ std::optional<CapyPDF_ImageId> Document::try_process_png(std::string_view data, 
             if (!reduced) return {};
             samples = *reduced;
         }
-        if (!gray && _jpeg_quality) {
-            auto jpeg = encode_rgb_jpeg(samples, plan.width, plan.height, _jpeg_quality);
+        if (auto quality = (gray ? _gray : _rgb).jpeg_quality) {
+            auto jpeg = gray ? encode_gray_jpeg(samples, plan.width, plan.height, quality)
+                             : encode_rgb_jpeg(samples, plan.width, plan.height, quality);
             if (jpeg) {
                 auto photo = _gen.load_image_from_memory(reinterpret_cast<char const *>(jpeg->data()), jpeg->size());
                 return _gen.add_image(photo, props);

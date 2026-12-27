@@ -188,12 +188,15 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
-    void set_png_picture_options(SPDocument const &source, int rgb_ppi, int gray_ppi, int jpeg_quality)
+    struct PngSettings {
+        int ppi = 0;
+        int jpeg_quality = 0;
+    };
+    void set_png_picture_options(SPDocument const &source, PngSettings rgb, PngSettings gray)
     {
-        _png_source = &source;
-        _rgb_ppi = rgb_ppi;
-        _gray_ppi = gray_ppi;
-        _jpeg_quality = jpeg_quality;
+        _png_source = (rgb.ppi || gray.ppi || rgb.jpeg_quality || gray.jpeg_quality) ? &source : nullptr;
+        _rgb = rgb;
+        _gray = gray;
     }
     void set_printer_marks(bool trim, bool bleed, bool registration, bool colour_bar,
                            unsigned info_pages, double gap, double width)
@@ -350,9 +353,8 @@ private:
     std::optional<CapyPDF_ImageId> try_process_png(std::string_view data, capypdf::ImagePdfProperties &props,
                                                   RgbDownsample const &plan, bool gray);
     SPDocument const *_png_source = nullptr;
-    int _rgb_ppi = 0;
-    int _gray_ppi = 0;
-    int _jpeg_quality = 0;
+    PngSettings _rgb;
+    PngSettings _gray;
     // Limit extra work even for a link placed at many different output sizes.
     std::size_t _remaining_source_pixels = 64 * 1024 * 1024;
     // A full-size JPEG has a plan. Keep the original separate for excluded

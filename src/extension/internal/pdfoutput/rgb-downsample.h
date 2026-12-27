@@ -18,7 +18,7 @@ struct RgbDownsample {
 };
 
 /// A placement can be measured before the linked or embedded PNG has been read.
-/// The file's colour type selects its size. Only RGB can request full-size JPEG.
+/// The file's colour type selects its size. A full-size plan requests JPEG only.
 struct PngPlans {
     std::optional<RgbDownsample> rgb, gray;
     auto const &select(bool is_gray) const { return is_gray ? gray : rgb; }

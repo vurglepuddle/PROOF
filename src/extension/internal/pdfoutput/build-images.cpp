@@ -169,13 +169,14 @@ void DrawContext::paint_raster(SPImage const *image)
             if (node != image->document->getRoot()) continue;
             auto const measured = Preflight::measure_picture(*image, image->i2doc_affine());
             if (!measured) return {};
-            PngPlans result;
-            result.rgb = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._rgb_ppi);
-            if (!result.rgb && _doc._jpeg_quality) {
-                result.rgb = RgbDownsample{img_width, img_height, img_width, img_height};
-            }
-            result.gray = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._gray_ppi);
-            return result;
+            auto const plan = [&](Document::PngSettings settings) {
+                auto size = plan_rgb_downsample(img_width, img_height, measured->ppi_min, settings.ppi);
+                if (!size && settings.jpeg_quality) {
+                    size = RgbDownsample{img_width, img_height, img_width, img_height};
+                }
+                return size;
+            };
+            return PngPlans{.rgb = plan(_doc._rgb), .gray = plan(_doc._gray)};
         }
         return {};
     }();
