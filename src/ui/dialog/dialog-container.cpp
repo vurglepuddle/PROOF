@@ -19,6 +19,7 @@
 #include "ui/dialog/debug.h"
 #include "ui/dialog/dialog-data.h"
 #include "ui/dialog/dialog-multipaned.h"
+#include "ui/dialog/dialog-placement.h"
 #include "ui/dialog/dialog-window.h"
 #include "ui/dialog/document-properties.h"
 #include "ui/dialog/document-resources.h"
@@ -315,13 +316,12 @@ bool DialogContainer::recreate_dialogs_from_state(InkscapeWindow* inkscape_windo
 
         // Step 3.1: read the window parameters
         bool has_position = keyfile->has_key(group_name, "Position") && keyfile->get_boolean(group_name, "Position");
-        window_position_t pos;
+        window_position_t pos{};
         if (has_position) { // floating window position recorded?
-            pos.x = keyfile->get_integer(group_name, "x");
-            pos.y = keyfile->get_integer(group_name, "y");
             pos.width = keyfile->get_integer(group_name, "width");
             pos.height = keyfile->get_integer(group_name, "height");
             dm_restore_window_position(*dialog_window, pos);
+            DialogPlacement::restore(*dialog_window, *keyfile, group_name);
         }
         int column_count = 0;
         try {
@@ -595,14 +595,12 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
         // Step 3.0: read the window parameters
         int column_count = 0;
         bool floating = window_idx != 0;
-        window_position_t pos;
+        window_position_t pos{};
         bool has_position = false;
         try {
             column_count = keyfile->get_integer(group_name, "ColumnCount");
             floating = keyfile->get_boolean(group_name, "Floating");
             if (keyfile->has_key(group_name, "Position") && keyfile->get_boolean(group_name, "Position")) {
-                pos.x = keyfile->get_integer(group_name, "x");
-                pos.y = keyfile->get_integer(group_name, "y");
                 pos.width = keyfile->get_integer(group_name, "width");
                 pos.height = keyfile->get_integer(group_name, "height");
                 has_position = true;
@@ -627,6 +625,7 @@ void DialogContainer::load_container_state(Glib::KeyFile *keyfile, bool include_
                     // the next save recorded that, shrinking them for good.
                     if (has_position) {
                         dm_restore_window_position(*dialog_window, pos);
+                        DialogPlacement::restore(*dialog_window, *keyfile, group_name);
                     }
                     active_container = dialog_window->get_container();
                     active_columns = dialog_window->get_container()->get_columns();
@@ -949,6 +948,7 @@ Glib::RefPtr<Glib::KeyFile> DialogContainer::save_container_state()
                 // store window position
                 auto pos = dm_get_window_position(*wnd);
                 save_wnd_position(keyfile.get(), group_name, pos ? &*pos : nullptr);
+                if (pos) DialogPlacement::save(*wnd, *keyfile, group_name);
             }
         }
     }

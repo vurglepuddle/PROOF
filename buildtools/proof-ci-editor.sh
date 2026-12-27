@@ -115,7 +115,7 @@ fi
 
 case "$scope" in
     inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues
-                        test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker) ;;
+                        test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
@@ -600,6 +600,10 @@ case "$scope" in
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
+        run_suite test_preferences \
+            SavedDialogs.FloatingPlacementDistinguishesLegacySizeFromRealOrigin \
+            SavedDialogs.FloatingPlacementScalesOnlyMonitorRelativeOffsets \
+            SavedDialogs.FloatingPlacementKeepsTitleBarInsideWorkArea
         run_suite test_colors_cms-system \
             ColorCmsSystem.ScreenProofRequiresTheChosenProfiles \
             ColorCmsSystem.ScreenProofStatusWarnsOncePerFailedChoice \

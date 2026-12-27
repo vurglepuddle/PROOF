@@ -395,6 +395,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/dialog-data.h
 	dialog/saved-dialogs.h
 	dialog/dialog-manager.h
+	dialog/dialog-placement.h
 	dialog/dialog-multipaned.h
 	dialog/dialog-notebook.h
 	dialog/dialog-window.h

@@ -10,11 +10,80 @@ namespace filesystem = std::filesystem;
 
 #include "io/resource.h"
 #include "dialog-container.h"
+#include "dialog-placement.h"
 #include "dialog-window.h"
 #include "enums.h"
 #include "preferences.h"
 
+#ifdef _WIN32
+#include <gdk/win32/gdkwin32.h>
+#endif
+
 namespace Inkscape::UI::Dialog {
+
+#ifdef _WIN32
+namespace {
+
+HWND visible_dialog(Gtk::Window &window)
+{
+    if (!window.get_mapped() || !window.is_visible() || window.is_maximized() || window.is_fullscreen()) return nullptr;
+    auto surface = window.get_surface();
+    if (!surface || !GDK_IS_WIN32_SURFACE(surface->gobj())) return nullptr;
+    auto handle = gdk_win32_surface_get_handle(surface->gobj());
+    return handle && IsWindowVisible(handle) && !IsIconic(handle) && !IsZoomed(handle) ? handle : nullptr;
+}
+
+DialogPlacement::Rect native_rect(RECT const &rect)
+{
+    return {rect.left, rect.top, rect.right, rect.bottom};
+}
+
+} // namespace
+
+void DialogPlacement::save(Gtk::Window &window, Glib::KeyFile &file, Glib::ustring const &group)
+{
+    auto handle = visible_dialog(window);
+    if (!handle) return;
+    auto monitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONULL);
+    MONITORINFO info{sizeof(MONITORINFO)};
+    RECT frame;
+    if (!monitor || !GetMonitorInfoW(monitor, &info) || !GetWindowRect(handle, &frame)) return;
+    if (auto placement = capture(native_rect(frame), native_rect(info.rcWork), GetDpiForWindow(handle))) {
+        placement->write(file, group);
+    }
+}
+
+void DialogPlacement::restore(Gtk::Window &window, Glib::KeyFile const &file, Glib::ustring const &group)
+{
+    auto placement = read(file, group);
+    if (!placement) return;
+
+    // The first mapped frame has the actual native size, including the
+    // title bar. Run once only, so an F12 hide/show cannot undo a later drag.
+    window.add_tick_callback([&window, saved = *placement](Glib::RefPtr<Gdk::FrameClock> const &) {
+        auto handle = visible_dialog(window);
+        if (!handle) return false;
+        auto monitor = MonitorFromPoint({saved.work_origin.x, saved.work_origin.y}, MONITOR_DEFAULTTONULL);
+        MONITORINFO info{sizeof(MONITORINFO)};
+        if (!monitor || !GetMonitorInfoW(monitor, &info)) return false; // Display gone. Keep Windows' placement.
+
+        // Moving between monitors can change the DPI and frame size.
+        // Re-read both after the move, without resizing or stealing focus.
+        for (int pass = 0; pass < 2; ++pass) {
+            RECT frame;
+            if (!GetWindowRect(handle, &frame)) break;
+            bool const on_target = MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) == monitor;
+            if (pass && !on_target) break;
+            int const dpi = on_target ? static_cast<int>(GetDpiForWindow(handle)) : saved.dpi;
+            auto point = saved.fit(native_rect(frame), native_rect(info.rcWork), dpi);
+            if (!point || (point->x == frame.left && point->y == frame.top)) break;
+            if (!SetWindowPos(handle, nullptr, point->x, point->y, 0, 0,
+                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE) || on_target) break;
+        }
+        return false;
+    });
+}
+#endif
 
 std::optional<window_position_t> dm_get_window_position(Gtk::Window &window)
 {
@@ -24,6 +93,7 @@ std::optional<window_position_t> dm_get_window_position(Gtk::Window &window)
     window.get_default_size(width, height);
 
     if (width > 0 && height > 0) {
+        // DialogPlacement records native coordinates separately when available.
         position = window_position_t{0, 0, width, height};
     }
 
@@ -50,6 +120,7 @@ void DialogManager::store_state(DialogWindow &wnd)
     if (auto pos = dm_get_window_position(wnd)) {
         if (auto container = wnd.get_container()) {
             auto state = container->get_container_state(&*pos);
+            DialogPlacement::save(wnd, *state, "Window0");
             for (auto const &[name, dialog] : container->get_dialogs()) {
                 _floating_dialogs[name] = state;
             }

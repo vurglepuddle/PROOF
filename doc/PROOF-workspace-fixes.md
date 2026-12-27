@@ -84,9 +84,15 @@ saved size first.
 - A new floating window stays within three quarters of the main window, so
   Preferences no longer opens taller than the screen.
 
-Floating windows restored at startup are still placed by Windows. GTK 4 has no
-window positioning, so they appear near the top-left instead of where they
-were.
+On Windows, floating panels now remember their position at close and on
+restart. PROOF saves the visible normal window’s offset from the monitor
+work area and its DPI. It restores the position once, adjusts for a change
+of scale and keeps the title bar in reach. Hiding the panel with F12 and
+showing it again leaves a later drag alone.
+
+Older settings contain a placeholder position. Those windows keep their
+size and use the position supplied by Windows until a real position is
+saved. If a saved monitor is absent, Windows chooses the position.
 
 ## Panel dividers ignored straight drags
 

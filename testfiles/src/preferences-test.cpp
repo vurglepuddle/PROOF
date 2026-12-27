@@ -11,10 +11,90 @@
 
 #include "preferences.h"
 
+#include <climits>
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
+#include "ui/dialog/dialog-placement.h"
 #include "ui/dialog/saved-dialogs.h"
+
+TEST(SavedDialogs, FloatingPlacementDistinguishesLegacySizeFromRealOrigin)
+{
+    using Inkscape::UI::Dialog::DialogPlacement;
+    auto file = Glib::KeyFile::create();
+    file->load_from_data("[Window0]\nPosition=true\nx=0\ny=0\nwidth=420\nheight=600\n"
+                         "[Window1]\nPosition=true\nx=0\ny=0\nwidth=300\nheight=500\n");
+    EXPECT_FALSE(DialogPlacement::read(*file, "Window0"));
+    // Window0 in the transient file and a floating window in the startup file.
+    DialogPlacement{{0, 0}, {0, 0}, 96}.write(*file, "Window0");
+    DialogPlacement{{-1570, -40}, {-1920, -120}, 144}.write(*file, "Window1");
+    auto restored = Glib::KeyFile::create();
+    restored->load_from_data(file->to_data());
+    auto const origin = DialogPlacement::read(*restored, "Window0");
+    auto const left = DialogPlacement::read(*restored, "Window1");
+    ASSERT_TRUE(origin && left);
+    EXPECT_EQ(origin->top_left.x, 0);
+    EXPECT_EQ(origin->top_left.y, 0);
+    EXPECT_EQ(left->top_left.x, -1570);
+    EXPECT_EQ(left->top_left.y, -40);
+    EXPECT_EQ(left->work_origin.x, -1920);
+    EXPECT_EQ(left->work_origin.y, -120);
+    EXPECT_EQ(left->dpi, 144);
+    EXPECT_EQ(restored->get_integer("Window1", "width"), 300);
+    EXPECT_EQ(restored->get_integer("Window1", "height"), 500);
+
+    restored->set_boolean("Window0", "Position", false);
+    EXPECT_FALSE(DialogPlacement::read(*restored, "Window0"));
+    restored->set_integer("Window1", "Win32Dpi", 0);
+    EXPECT_FALSE(DialogPlacement::read(*restored, "Window1"));
+    restored->set_integer("Window1", "Win32Dpi", 96);
+    restored->set_string("Window1", "x", "invalid");
+    EXPECT_FALSE(DialogPlacement::read(*restored, "Window1"));
+    EXPECT_EQ(restored->get_integer("Window1", "width"), 300);
+}
+
+TEST(SavedDialogs, FloatingPlacementScalesOnlyMonitorRelativeOffsets)
+{
+    using Inkscape::UI::Dialog::DialogPlacement;
+    DialogPlacement::Rect work{-1920, -360, 0, 680};
+    DialogPlacement::Rect frame{-1720, -210, -1430, 240};
+    auto const saved = DialogPlacement::capture(frame, work, 96);
+    ASSERT_TRUE(saved);
+    auto const same = saved->fit(frame, work, 96);
+    ASSERT_TRUE(same);
+    EXPECT_EQ(same->x, frame.left);
+    EXPECT_EQ(same->y, frame.top);
+    auto const scaled = saved->fit({12, 40, 447, 715}, {-2560, -500, 0, 880}, 144);
+    ASSERT_TRUE(scaled);
+    EXPECT_EQ(scaled->x, -2260);
+    EXPECT_EQ(scaled->y, -275);
+    EXPECT_FALSE(saved->fit(frame, work, 0));
+    EXPECT_FALSE(DialogPlacement::capture({0, 0, 100, 200}, work, 96)); // No intersection.
+    EXPECT_FALSE(DialogPlacement::capture(frame, work, 0));
+}
+
+TEST(SavedDialogs, FloatingPlacementKeepsTitleBarInsideWorkArea)
+{
+    using Inkscape::UI::Dialog::DialogPlacement;
+    DialogPlacement::Rect work{-1920, 40, 0, 1040};
+    auto const saved = DialogPlacement::capture({-50, 1000, 100, 1550}, work, 96);
+    ASSERT_TRUE(saved);
+    auto const clipped = saved->fit({0, 0, 450, 650}, work, 96);
+    ASSERT_TRUE(clipped);
+    EXPECT_EQ(clipped->x, -450);
+    EXPECT_EQ(clipped->y, 390);
+    auto const oversized = saved->fit({0, 0, 2100, 1500}, work, 96);
+    ASSERT_TRUE(oversized);
+    EXPECT_EQ(oversized->x, work.left);
+    EXPECT_EQ(oversized->y, work.top);
+    EXPECT_FALSE(saved->fit({0, 0, 0, 1}, work, 96));
+    EXPECT_FALSE(saved->fit(work, {0, 0, 1, 0}, 96));
+    DialogPlacement extreme{{INT_MAX, INT_MIN}, {INT_MIN, INT_MAX}, 48};
+    auto const bounded = extreme.fit({0, 0, 450, 650}, work, 960);
+    ASSERT_TRUE(bounded);
+    EXPECT_EQ(bounded->x, -450);
+    EXPECT_EQ(bounded->y, work.top);
+}
 
 TEST(SavedDialogs, RetiredExportDoesNotCreateEmptyContainers)
 {
