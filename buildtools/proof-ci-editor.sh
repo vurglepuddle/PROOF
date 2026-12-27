@@ -760,6 +760,7 @@ case "$scope" in
             AiNativeImportTest.WrittenBoxRotationOmitsResetForStretchedOrCroppedPicturesAndLegacyRecords \
             AiNativeImportTest.MiterLimitsDistinguishStrokedTextAppearances \
             AiNativeImportTest.WrittenTypeKeepsMiterLimitsAcrossRepeatedLettersAndSpaces \
+            AiNativeImportTest.WrittenNestedBaselineShiftsAreCountedOnce \
             AiNativeImportTest.WrittenTypeKeepsGapsInInheritedCharacterLines \
             AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
             AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \

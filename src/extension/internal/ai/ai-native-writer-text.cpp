@@ -1152,15 +1152,15 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 own.insert("word spacing on type");
             }
         }
-        // A shift is from the baseline of what holds the span, and adds to that one's.
-        double shift = 0;
+        // A shift is from the baseline of what holds the span. The cascade has already added that
+        // one's to the computed value, which is what the layout draws: adding up the parents'
+        // here would count them twice. Their declarations are still checked for unsupported ones.
+        double const shift = st->baseline_shift.computed;
         bool underline = false, strikethrough = false;
         for (auto const *o = owner; o; o = o->parent) {
             auto const &b = o->style->baseline_shift;
             if (b.set && b.type == SP_BASELINE_SHIFT_LITERAL && b.literal != SP_CSS_BASELINE_SHIFT_BASELINE) {
                 own.insert("superscript or subscript made by a baseline shift");
-            } else if (b.set) {
-                shift += b.computed;
             }
             auto const &d = o->style->text_decoration_line;
             if (d.set) {

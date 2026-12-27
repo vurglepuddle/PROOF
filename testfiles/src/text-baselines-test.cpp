@@ -200,6 +200,33 @@ TEST_F(TextBaselines, StyledSpansShareTheLineBaseline)
     point(lines[0].finalPoint(), te_get_layout(item())->characterAnchorPoint(te_get_layout(item())->end()));
 }
 
+TEST_F(TextBaselines, NestedShiftMovesGlyphsOnce)
+{
+    for (bool on_path : {false, true}) {
+        SCOPED_TRACE(on_path);
+        std::string const body = "H<tspan>H<tspan id='lower' baseline-shift='-3px'>H</tspan></tspan>";
+        if (on_path) {
+            load("<defs><path id='p' d='M20 40 H380'/></defs>"
+                 "<text id='text' style='baseline-shift:2px'><textPath xlink:href='#p'>" +
+                 body + "</textPath></text>");
+        } else {
+            load("<text id='text' x='20' y='40' style='baseline-shift:2px'>" + body + "</text>");
+        }
+        auto const layout = te_get_layout(item());
+        ASSERT_TRUE(layout);
+        auto const &glyphs = layout->glyphs();
+        ASSERT_EQ(glyphs.size(), 3u);
+        EXPECT_NEAR(glyphs[0].transform(*layout)[5], 38, EPSILON);
+        EXPECT_NEAR(glyphs[1].transform(*layout)[5], 38, EPSILON);
+        EXPECT_NEAR(glyphs[2].transform(*layout)[5], 41, EPSILON);
+
+        auto lower = document->getObjectById("lower");
+        ASSERT_TRUE(lower);
+        lower->updateRepr();
+        EXPECT_STREQ(lower->getRepr()->attribute("baseline-shift"), "-3px");
+    }
+}
+
 TEST_F(TextBaselines, ExplicitTspanPositionsKeepTheirBaselines)
 {
     load("<text id='text'><tspan x='20' y='40'>Alpha</tspan><tspan x='50' y='90'>Hi</tspan></text>");

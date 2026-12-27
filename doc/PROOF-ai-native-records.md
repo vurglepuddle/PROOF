@@ -628,6 +628,12 @@ glyph runs of a shifted story are offset by it downwards
 that holds the characters and never on the text object: a shift is taken from
 the baseline of what holds the span and added to that one's own.
 
+A span without its own shift stays on that baseline. With a parent
+raised 2 px and a child lowered 3 px, the child sits 1 px below the
+original line. SVG keeps the local −3 px adjustment. The native writer
+uses the final −1 px once, converted to points. Raised or lowered type
+on a path remains outside editable native output.
+
 **Kerning and substitutions.** Character feature 11 is how pairs are kerned:
 0 not at all, 1 by the font's own kerning (the default), 2 optically, 3 by
 the font's for Roman only. A headline with kerning off came in 2.6% narrower,

@@ -2816,6 +2816,12 @@ SPIBaselineShift::read( gchar const *str ) {
             type = SP_BASELINE_SHIFT_PERCENTAGE;
         } else {
             type = SP_BASELINE_SHIFT_LENGTH;
+            if (unit != SP_CSS_UNIT_EM && unit != SP_CSS_UNIT_EX) {
+                // Fixed shifts are written in px. Keep the local length separate
+                // from the accumulated baseline used to place glyphs.
+                unit = SP_CSS_UNIT_PX;
+                value = length.computed;
+            }
         }
         return;
     }
@@ -2840,7 +2846,7 @@ const Glib::ustring SPIBaselineShift::get_value() const
                 ret += (this->unit == SP_CSS_UNIT_EM ? "em" : "ex");
             } else {
                 // must specify px, see inkscape bug 1221626, mozilla bug 234789
-                ret += Inkscape::ustring::format_classic(this->computed) + "px";
+                ret += Inkscape::ustring::format_classic(this->value) + "px";
             }
             break;
         case SP_BASELINE_SHIFT_PERCENTAGE:
@@ -2855,8 +2861,10 @@ SPIBaselineShift::cascade( const SPIBase* const parent ) {
         SPIFontSize *pfont_size = &(p->style->font_size);
         g_assert( pfont_size != nullptr );
 
-        if( !set || inherit ) {
-            computed = p->computed;  // Shift relative to parent shift, corrected below
+        if (!set) {
+            computed = 0; // The parent baseline is added once below.
+        } else if (inherit) {
+            computed = p->computed;
         } else if (type == SP_BASELINE_SHIFT_LITERAL) {
             if( literal == SP_CSS_BASELINE_SHIFT_BASELINE ) {
                 computed = 0; // No change
@@ -2884,7 +2892,7 @@ SPIBaselineShift::cascade( const SPIBase* const parent ) {
                     computed = value * 0.5 * pfont_size->computed;
                     break;
                 default:
-                    /* No change */
+                    computed = value;
                     break;
             }
         }

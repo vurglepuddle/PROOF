@@ -556,6 +556,38 @@ std::vector<StyleCascade> getStyleCascadeData()
 
 }
 
+TEST(StyleTest, BaselineShiftAccumulatesOnce)
+{
+    SPStyle parent, child, nested;
+    parent.mergeString("font-size:20px;baseline-shift:2px");
+    child.cascade(&parent);
+    EXPECT_FALSE(child.baseline_shift.set);
+    EXPECT_DOUBLE_EQ(child.baseline_shift.computed, 2);
+    nested.cascade(&child);
+    EXPECT_DOUBLE_EQ(nested.baseline_shift.computed, 2);
+
+    auto check = [&](char const *input, double total, char const *saved) {
+        SCOPED_TRACE(input);
+        SPStyle span;
+        span.mergeString(input);
+        span.cascade(&child);
+        EXPECT_DOUBLE_EQ(span.baseline_shift.computed, total);
+        span.cascade(&child); // A parent style refresh must not add the shift again.
+        EXPECT_DOUBLE_EQ(span.baseline_shift.computed, total);
+        auto const css = span.write(SP_STYLE_FLAG_IFSET);
+        EXPECT_STREQ(css.c_str(), saved);
+        SPStyle reopened;
+        reopened.mergeString(css.c_str());
+        reopened.cascade(&child);
+        EXPECT_DOUBLE_EQ(reopened.baseline_shift.computed, total);
+    };
+    check("baseline-shift:-3px", -1, "baseline-shift:-3px");
+    check("baseline-shift:3pt", 6, "baseline-shift:4px");
+    check("baseline-shift:baseline", 2, "baseline-shift:baseline");
+    check("baseline-shift:0.5em", 12, "baseline-shift:0.5em");
+    check("baseline-shift:-20%", -2, "baseline-shift:-20%");
+}
+
 TEST(StyleTest, Cascade) {
    std::vector<StyleCascade> all_style = getStyleCascadeData();
   EXPECT_GT(all_style.size(), 0);

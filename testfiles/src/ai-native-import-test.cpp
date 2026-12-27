@@ -10637,6 +10637,78 @@ TEST_F(AiNativeImportTest, StretchedTypeWithoutPaintedPensAndManualShifts)
     }
 }
 
+TEST_F(AiNativeImportTest, WrittenNestedBaselineShiftsAreCountedOnce)
+{
+    // Each letter's own distance above the line, in px. These are exact in a float.
+    struct Case
+    {
+        std::string name, body;
+        std::vector<double> shifts;
+    };
+    for (auto const &c : std::vector<Case>{
+             {"lowered in raised", "style='baseline-shift:2px'>H<tspan style='baseline-shift:-3px'>O</tspan>N", {2, -1, 2}},
+             {"raised in lowered", "style='baseline-shift:-2.25px'>H<tspan style='baseline-shift:3.625px'>O</tspan>N",
+              {-2.25, 1.375, -2.25}},
+             // Spans without a shift of their own are on the line of what holds them.
+             {"unset descendants", "style='baseline-shift:2px'>H<tspan style='fill:#ff0000'>O</tspan>"
+                                   "<tspan style='baseline-shift:-3px'>N<tspan style='fill:#ff0000'>E</tspan></tspan>",
+              {2, 2, -1, -1}}}) {
+        SCOPED_TRACE(c.name);
+        auto doc = svg_document("<text id='t' x='10' y='40' font-family='Arial' font-size='20' " + c.body + "</text>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto *original = cast<SPText>(doc->getObjectById("t"));
+        ASSERT_TRUE(original);
+        std::vector<double> cascaded;
+        auto const &layout = original->layout;
+        for (auto it = layout.begin(); it != layout.end(); it.nextCharacter()) {
+            SPObject *source = nullptr;
+            Glib::ustring::iterator at;
+            layout.getSourceOfCharacter(it, &source, &at);
+            if (is<SPString>(source)) cascaded.push_back(source->parent->style->baseline_shift.computed);
+        }
+        EXPECT_EQ(cascaded, c.shifts) << "wrong in the style cascade, before the writer";
+
+        auto a = AN::write_records(doc.get());
+        ASSERT_TRUE(a.refused.empty()) << a.refused.front();
+        auto b = make(a.records);
+        ASSERT_TRUE(b);
+        auto const texts = elements(b->document->getReprRoot(), "svg:text");
+        ASSERT_EQ(texts.size(), 1u);
+        expect_drawn_alike(doc.get(), original->getRepr(), b->document.get(), texts[0], .02);
+        auto again = AN::write_records(b->document.get());
+        ASSERT_TRUE(again.refused.empty()) << again.refused.front();
+        for (auto const *data : {&a, &again}) {
+            auto read = AN::read_text_document(data->records, {});
+            ASSERT_EQ(read->stories.size(), 1u) << read->error;
+            ASSERT_TRUE(read->stories[0]) << read->errors[0];
+            std::vector<double> written;
+            for (auto const &run : read->stories[0]->lines.at(0).runs) {
+                written.insert(written.end(), run.text.size(), run.style.baseline_shift);
+            }
+            ASSERT_EQ(written.size(), c.shifts.size());
+            // The story is in points.
+            for (std::size_t i = 0; i < written.size(); ++i) EXPECT_NEAR(written[i], c.shifts[i] * .75, .0001) << i;
+        }
+    }
+    // What can't be written is still refused, whatever is nested in it. The type on the path
+    // is 2 px under it: 2 px up, then 4 px down.
+    for (auto const &[body, reason] : std::vector<std::pair<std::string, std::string>>{
+             {"<defs><path id='p' d='M10 50H190'/></defs><text font-family='Arial' font-size='20'><textPath href='#p'>"
+              "<tspan style='baseline-shift:2px'><tspan style='baseline-shift:-4px'>HO</tspan></tspan></textPath></text>",
+              "type on a path raised, lowered or shifted"},
+             {"<text x='10' y='40' font-family='Arial' font-size='20'><tspan style='baseline-shift:super'>H"
+              "<tspan style='baseline-shift:-3px'>O</tspan></tspan></text>",
+              "superscript or subscript made by a baseline shift"}}) {
+        SCOPED_TRACE(reason);
+        auto doc = svg_document(body);
+        ASSERT_TRUE(doc);
+        auto const w = AN::write_records(doc.get());
+        EXPECT_TRUE(w.records.empty());
+        EXPECT_NE(std::find(w.refused.begin(), w.refused.end(), reason), w.refused.end());
+    }
+}
+
 TEST_F(AiNativeImportTest, SkewedStretchedTypeKeepsItsNameOrderAndPagePenAsPaths)
 {
     auto prefs = Preferences::get();
