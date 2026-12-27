@@ -242,6 +242,18 @@ Application::~Application()
     Inkscape::Preferences::unload();
 }
 
+void Application::allow_logging_in_crash()
+{
+    // g_error() raises the signal from inside g_log(), and GLib takes any further message from
+    // that thread as fatal, by default for every domain. One line about a resource file then
+    // ended PROOF before its crash window could open.
+    g_log_set_always_fatal(G_LOG_LEVEL_ERROR);
+    for (auto domain : {"", "Inkscape", "GLib", "GLib-GObject", "GLib-GIO", "Gtk", "Gdk", "Gsk", "Pango",
+                        "GdkPixbuf", "glibmm", "gtkmm"}) {
+        g_log_set_fatal_mask(domain, G_LOG_LEVEL_ERROR);
+    }
+}
+
 void
 Application::crash_handler (int /*signum*/)
 {
@@ -268,6 +280,7 @@ Application::crash_handler (int /*signum*/)
         abort ();
     }
     recursion = true;
+    allow_logging_in_crash();
 
     EventTracker<SimpleEvent<Inkscape::Debug::Event::CORE> > tracker("crash");
     tracker.set<SimpleEvent<> >("emergency-save");

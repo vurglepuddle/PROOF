@@ -30,6 +30,16 @@ namespace Inkscape {
 namespace UI {
 namespace Dialog {
 
+// GTK 4 aborts when the Windows print dialog is given a tab of its own: its page procedure
+// creates a plain GtkWidget, which is an abstract type (gtkprintoperation-win32.c, pageDlgProc,
+// still so in 4.24). Without the tab nobody could see or change its choice of a bitmap, so
+// Windows always prints vectors, whatever an older profile holds.
+#ifdef _WIN32
+constexpr bool has_rendering_tab = false;
+#else
+constexpr bool has_rendering_tab = true;
+#endif
+
 Glib::RefPtr<Gtk::PrintSettings> &get_printer_settings()
 {
     static Glib::RefPtr<Gtk::PrintSettings> printer_settings;
@@ -74,12 +84,12 @@ Print::Print(SPDocument *doc, SPItem *base) :
     _workaround._doc = _doc;
     _workaround._base = _base;
     _workaround._tab = &_tab;
-    _printop->signal_create_custom_widget().connect(sigc::mem_fun(*this, &Print::create_custom_widget), true);
+    if (has_rendering_tab) {
+        _printop->signal_create_custom_widget().connect(sigc::mem_fun(*this, &Print::create_custom_widget), true);
+        _printop->set_custom_tab_label(_("Rendering"));
+    }
     _printop->signal_begin_print().connect(sigc::mem_fun(*this, &Print::begin_print));
     _printop->signal_draw_page().connect(sigc::mem_fun(*this, &Print::draw_page));
-
-    // build custom preferences tab
-    _printop->set_custom_tab_label(_("Rendering"));
 }
 
 /**
@@ -152,7 +162,7 @@ void Print::draw_page(const Glib::RefPtr<Gtk::PrintContext>& context, int page_n
     auto &pm = _workaround._doc->getPageManager();
     auto page = pm.getPage(page_nr); // nullptr when no pages.
 
-    if (_workaround._tab->as_bitmap()) {
+    if (has_rendering_tab && _workaround._tab->as_bitmap()) {
         // Render as exported PNG
         prefs->setBool("/dialogs/printing/asbitmap", true);
         gdouble dpi = _workaround._tab->bitmap_dpi();

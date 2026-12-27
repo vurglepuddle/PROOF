@@ -318,3 +318,19 @@ as in Illustrator: horizontal, vertical and the two diagonals. The direction
 depends only on where the pointer is. Snapping stays on: on a diagonal, a
 corner snaps where its own diagonal meets the guide, grid line or path.
 Alt+Shift+drag copies along the same directions. `test_select-duplicate`.
+
+## Print closed the program on Windows (owner, 2026-12-28)
+
+File > Print ended PROOF before the system dialog appeared. Inkscape adds a
+"Rendering" tab to that dialog (vectors or a bitmap), and on Windows GTK 4
+builds the page for such a tab from an abstract type, which GLib treats as a
+fatal error. It is still so in GTK 4.24. On Windows PROOF no longer adds the
+tab and always prints vectors, whatever an older profile holds. Effects are
+still placed as pictures at 300 ppi.
+
+The crash window didn't open either. An error raised by GLib leaves its log
+call unfinished, and the next line logged from there, here about the window's
+own resource file, was fatal too. The crash handler allows such lines now.
+
+`test_print-dialog` opens and cancels the real dialog and shows the crash
+window. Both need `PROOF_SHOW_WINDOWS=1` and an isolated desktop.

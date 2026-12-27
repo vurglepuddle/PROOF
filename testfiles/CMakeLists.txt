@@ -67,6 +67,7 @@ set(TEST_SOURCES
     async_funclog-test
     async_progress-test
     boolop-attr-test
+    print-dialog-test
     path-unite-test
     path-print-settings-test
     flat-ink-tint-test

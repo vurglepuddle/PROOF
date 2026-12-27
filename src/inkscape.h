@@ -64,6 +64,8 @@ public:
     void remove_document(SPDocument *document);
     
     static void crash_handler(int signum);
+    /// Keep messages logged after g_error() from ending the program before the crash window opens.
+    static void allow_logging_in_crash();
 
     void set_pdf_poppler(bool p) {
         _pdf_poppler = p;
