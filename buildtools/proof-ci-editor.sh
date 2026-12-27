@@ -678,6 +678,8 @@ case "$scope" in
             MeshObjectTest.BatchFillsAreFittedIndependentlyAcrossUndoAndReload \
             MeshObjectTest.InvalidBatchDoesNotAddDefinitionsOrChangeAnyFill \
             MeshObjectTest.MeshStopRulesSurviveNewIdsAndReload \
+            MeshObjectTest.CopiedRowsKeepInheritedCurrentColorAfterReload \
+            MeshObjectTest.MeshCurrentColorTracksLiveOverrides \
             MeshObjectTest.MeshImportantTargetsKeepTheirOriginalPaintOnRefusal \
             MeshObjectTest.MeshImportantCornerRuleSurvivesNewIdsOrCopyIsRefused \
             MeshObjectTest.MeshChainFollowsEditsThroughAnUnusedIntermediate \

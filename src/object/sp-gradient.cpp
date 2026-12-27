@@ -602,12 +602,14 @@ void SPGradient::modified(guint flags)
 #ifdef OBJECT_TRACE
     objectTrace( "SPGradient::modified" );
 #endif
-    if (flags & SP_OBJECT_CHILD_MODIFIED_FLAG) {
-        if (is<SPMeshGradient>(this)) {
-            this->invalidateArray();
-        } else {
-            this->invalidateVector();
+    if (is<SPMeshGradient>(this)) {
+        // A stop using currentColor also changes when the gradient's own
+        // colour changes, without a separate notification from the stop.
+        if (flags & (SP_OBJECT_CHILD_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG | SP_OBJECT_STYLESHEET_MODIFIED_FLAG)) {
+            invalidateArray();
         }
+    } else if (flags & SP_OBJECT_CHILD_MODIFIED_FLAG) {
+        invalidateVector();
     }
 
     if (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) {

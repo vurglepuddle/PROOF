@@ -80,14 +80,21 @@ SPMeshrow::SPMeshrow() : SPObject() {
 SPMeshrow::~SPMeshrow() = default;
 
 void SPMeshrow::build(SPDocument* doc, Inkscape::XML::Node* repr) {
-	SPObject::build(doc, repr);
+    // Resolve inherited colour before constructing the patches that use currentColor.
+    readAttr(SPAttr::STYLE);
+    SPObject::build(doc, repr);
 }
 
 
 /**
  * Virtual build: set meshrow attributes from its associated XML node.
  */
-void SPMeshrow::set(SPAttr /*key*/, const gchar* /*value*/) {
+void SPMeshrow::set(SPAttr key, const gchar* value) {
+    if (key == SPAttr::COLOR) {
+        readAttr(SPAttr::STYLE);
+    } else {
+        SPObject::set(key, value);
+    }
 }
 
 /**
@@ -95,7 +102,9 @@ void SPMeshrow::set(SPAttr /*key*/, const gchar* /*value*/) {
  */
 void SPMeshrow::modified(unsigned int flags) {
 
-    flags &= SP_OBJECT_MODIFIED_CASCADE;
+    // A parent colour change already covers the stops. Mark it as
+    // inherited so a stop does not queue another update on its parent.
+    flags = cascade_flags(flags);
     std::vector<SPObject *> l;
     for (auto& child: children) {
         sp_object_ref(&child);

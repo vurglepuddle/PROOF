@@ -531,6 +531,109 @@ TEST_F(MeshObjectTest, MeshStopRulesSurviveNewIdsAndReload)
     check(*reopened);
 }
 
+TEST_F(MeshObjectTest, MeshCurrentColorTracksLiveOverrides)
+{
+    mesh->ensureArray();
+    ASSERT_FALSE(mesh->array.corners.empty());
+    auto stop = mesh->array.corners.front()->stop;
+    auto linked = cast<SPMeshGradient>(doc->getObjectById("inherited"));
+    ASSERT_TRUE(stop && stop->parent && stop->parent->parent && linked);
+    auto patch = stop->parent;
+    auto row = patch->parent;
+    stop->setAttribute("style", "stop-color:currentColor;stop-opacity:0.5");
+    auto expect_color = [&](unsigned rgb) {
+        doc->ensureUpToDate();
+        EXPECT_EQ(stop->getColor().toRGBA() >> 8, rgb);
+        for (auto paint : {mesh, linked}) {
+            auto drawn = paint->getGradientMesh();
+            ASSERT_TRUE(drawn && !drawn->patches.empty() && !drawn->patches.front().empty());
+            auto const &color = drawn->patches.front().front().color[0];
+            ASSERT_TRUE(color);
+            EXPECT_EQ(color->toRGBA() >> 8, rgb);
+            EXPECT_NEAR(color->getOpacity(), .5, 1e-5);
+        }
+    };
+    mesh->setAttribute("style", "color:#cc2200");
+    expect_color(0xcc2200);
+    row->setAttribute("color", "#0088dd");
+    expect_color(0x0088dd);
+    patch->setAttribute("style", "color:#22aa66");
+    expect_color(0x22aa66);
+    stop->setAttribute("color", "#bb7711");
+    expect_color(0xbb7711);
+    mesh->setAttribute("style", "color:#8811dd");
+    expect_color(0xbb7711);
+    stop->removeAttribute("color");
+    expect_color(0x22aa66);
+    patch->removeAttribute("style");
+    expect_color(0x0088dd);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Set mesh colours"), "");
+    row->removeAttribute("color");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Use the gradient colour"), "");
+    expect_color(0x8811dd);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    expect_color(0x0088dd);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    expect_color(0x8811dd);
+}
+
+TEST_F(MeshObjectTest, CopiedRowsKeepInheritedCurrentColorAfterReload)
+{
+    // A referenced mesh may have a different colour from the owner of
+    // the rows. Each copy must use the stop's actual inherited paint.
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <defs>
+            <meshgradient id="rows" color="#00aaff" gradientUnits="userSpaceOnUse">
+              <meshrow><meshpatch>
+                <stop id="point" path="l 40,0" style="stop-color:currentColor;stop-opacity:0.375"/>
+                <stop path="l 0,30"/><stop path="l -40,0"/><stop path="l 0,-30"/>
+              </meshpatch></meshrow>
+            </meshgradient>
+            <meshgradient id="view" color="#aa0000" xlink:href="#rows" gradientUnits="userSpaceOnUse"/>
+          </defs>
+          <rect id="small" width="40" height="30"/>
+          <rect id="wide" x="50" width="120" height="20"/>
+        </svg>)svg";
+    auto d = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(d);
+    d->ensureUpToDate();
+    auto view = cast<SPMeshGradient>(d->getObjectById("view"));
+    auto point = cast<SPStop>(d->getObjectById("point"));
+    auto small = cast<SPItem>(d->getObjectById("small"));
+    auto wide = cast<SPItem>(d->getObjectById("wide"));
+    ASSERT_TRUE(view && point && small && wide);
+    ASSERT_EQ(point->getColor().toRGBA() >> 8, 0x00aaffu);
+    ASSERT_TRUE(sp_items_copy_mesh_fill({small, wide}, view));
+
+    auto check = [](SPDocument &doc) {
+        doc.ensureUpToDate();
+        auto previous = cast<SPStop>(doc.getObjectById("point"));
+        ASSERT_TRUE(previous);
+        for (auto id : {"small", "wide"}) {
+            SCOPED_TRACE(id);
+            auto target = cast<SPItem>(doc.getObjectById(id));
+            ASSERT_TRUE(target);
+            auto applied = cast<SPMeshGradient>(target->style->getFillPaintServer());
+            ASSERT_TRUE(applied);
+            EXPECT_EQ(applied->getArray(), applied);
+            applied->ensureArray();
+            ASSERT_FALSE(applied->array.corners.empty());
+            auto copied = applied->array.corners.front()->stop;
+            ASSERT_TRUE(copied);
+            EXPECT_NE(copied, previous);
+            EXPECT_EQ(copied->getColor().toRGBA() >> 8, 0x00aaffu);
+            EXPECT_NEAR(copied->getColor().getOpacity(), .375, 1e-5);
+            previous = copied;
+        }
+    };
+    check(*d);
+    point->setAttribute("style", "stop-color:#ff9900;stop-opacity:1");
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(d->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
 TEST_F(MeshObjectTest, MeshImportantTargetsKeepTheirOriginalPaintOnRefusal)
 {
     constexpr std::string_view svg = R"svg(

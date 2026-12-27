@@ -19,6 +19,12 @@ outlines tied to their mesh points cannot receive this Eyedropper copy.
 Transparent areas, outlines alone, masked or filtered sources and
 outline display are unsuitable for picking a mesh.
 
+Some SVG meshes use `currentColor` at a corner. The corner inherits
+the nearest `color` value from the stop, patch, row or gradient that
+owns the rows. Changing that value updates the original and its linked
+uses. A copy keeps the colour and opacity it had when you picked it,
+even if the source rows belong to a different gradient.
+
 **Copy mesh fills** starts off. Turn it off to pick a single colour.
 Dragging to average colours and using modifiers to sample the stroke,
 invert a colour or apply colour in reverse still work in either mode.

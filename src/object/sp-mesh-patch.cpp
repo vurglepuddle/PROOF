@@ -86,7 +86,9 @@ SPMeshpatch::~SPMeshpatch()
 }
 
 void SPMeshpatch::build(SPDocument* doc, Inkscape::XML::Node* repr) {
-	SPObject::build(doc, repr);
+    // Resolve inherited colour before constructing the stops that use currentColor.
+    readAttr(SPAttr::STYLE);
+    SPObject::build(doc, repr);
 
 	this->readAttr(SPAttr::TENSOR);
 }
@@ -105,9 +107,12 @@ void SPMeshpatch::set(SPAttr key, const gchar* value) {
             }
             break;
         }
-        default: {
-            // Do nothing
-        }
+        case SPAttr::COLOR:
+            readAttr(SPAttr::STYLE);
+            break;
+        default:
+            SPObject::set(key, value);
+            break;
     }
 }
 
@@ -116,7 +121,9 @@ void SPMeshpatch::set(SPAttr key, const gchar* value) {
  */
 void SPMeshpatch::modified(unsigned int flags) {
 
-    flags &= SP_OBJECT_MODIFIED_CASCADE;
+    // A parent colour change already covers the stops. Mark it as
+    // inherited so a stop does not queue another update on its parent.
+    flags = cascade_flags(flags);
     std::vector<SPObject *> l;
     for (auto& child: children) {
         sp_object_ref(&child);

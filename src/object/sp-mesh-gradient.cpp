@@ -14,6 +14,8 @@
 #include "display/drawing-paintserver.h"
 
 #include "sp-mesh-gradient.h"
+#include "sp-mesh-patch.h"
+#include "sp-mesh-row.h"
 
 /*
  * Mesh Gradient
@@ -61,6 +63,35 @@ void SPMeshGradient::build(SPDocument *document, Inkscape::XML::Node *repr) {
 }
 
 
+// A mesh has two intermediate containers between the gradient and
+// its stops. Forward inherited colour through both, even when only a
+// descendant changed, before the modified pass rebuilds the patches.
+static void update_mesh_children(SPObject &parent, SPCtx *ctx, unsigned flags)
+{
+    auto const inherited = cascade_flags(flags);
+    for (auto child : parent.childList(true)) {
+        if (inherited || (child->uflags & (SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_CHILD_MODIFIED_FLAG))) {
+            child->updateDisplay(ctx, inherited);
+        }
+        sp_object_unref(child);
+    }
+}
+
+void SPMeshGradient::update(SPCtx *ctx, unsigned flags)
+{
+    update_mesh_children(*this, ctx, flags);
+}
+
+void SPMeshrow::update(SPCtx *ctx, unsigned flags)
+{
+    update_mesh_children(*this, ctx, flags);
+}
+
+void SPMeshpatch::update(SPCtx *ctx, unsigned flags)
+{
+    update_mesh_children(*this, ctx, flags);
+}
+
 void SPMeshGradient::set(SPAttr key, gchar const *value) {
 #ifdef OBJECT_TRACE
   objectTrace( "SPMeshGradient::set" );
@@ -102,6 +133,9 @@ void SPMeshGradient::set(SPAttr key, gchar const *value) {
             this->requestModified(SP_OBJECT_MODIFIED_FLAG);
             break;
 
+        case SPAttr::COLOR:
+            readAttr(SPAttr::STYLE);
+            break;
         default:
             SPGradient::set(key, value);
             break;
