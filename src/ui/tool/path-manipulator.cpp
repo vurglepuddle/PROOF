@@ -104,6 +104,8 @@ public:
     {
         // do nothing if blocked
         if (_blocked) return;
+        // Finishing a group can drop the last reference to this observer's owner.
+        auto hold = _pm->weak_from_this().lock();
 
         GQuark path_d = g_quark_from_static_string("d");
         GQuark path_transform = g_quark_from_static_string("transform");
@@ -116,7 +118,10 @@ public:
             _pm->_externalChange(PATH_CHANGE_TRANSFORM);
             if (_pm->_corners) _pm->_corners->queueRefresh();
         } else if (attr == g_quark_from_static_string(LiveCorners::attribute)) {
-            if (_pm->_corners) _pm->_corners->queueRefresh();
+            if (_pm->_corners) {
+                _pm->_corners->cancelPreview();
+                _pm->_corners->queueRefresh();
+            }
         } else if (_pm->_shape_geometry &&
                    (attr == g_quark_from_static_string("x") || attr == g_quark_from_static_string("y") ||
                     attr == g_quark_from_static_string("width") || attr == g_quark_from_static_string("height") ||
@@ -291,6 +296,9 @@ void PathManipulator::_restoreShapePreview()
 void PathManipulator::_watchPath()
 {
     _path_released = _path->connectRelease([this] (SPObject *) {
+        // Cancelling a grouped corner preview can release this path's last
+        // owner. Keep the controllers alive until both have seen the release.
+        auto hold = shared_from_this();
         _path = nullptr;
         _shape_geometry.reset();
         if (_corners && !_multi_path_manipulator.isReplacingItem()) _corners->pathReleased();
@@ -1593,11 +1601,15 @@ void PathManipulator::updatePath()
 /** Called by the XML observer when something else than us modifies the path. */
 void PathManipulator::_externalChange(unsigned type)
 {
+    // Cancelling a shared preview can release the other participants.
+    // Never let its stale draft replace a newer edit or Undo.
+    auto hold = weak_from_this().lock();
     hideDragPoint();
 
     switch (type) {
     case PATH_CHANGE_D: {
         _getGeometry();
+        if (_corners) _corners->cancelPreview();
 
         struct SelectionState {
             std::vector<bool> anchors;
@@ -1637,6 +1649,7 @@ void PathManipulator::_externalChange(unsigned type)
         _updateOutline();
         } break;
     case PATH_CHANGE_TRANSFORM: {
+        if (_corners) _corners->cancelPreview();
         auto path = cast<SPItem>(_path);
         if (path) {
             Geom::Affine i2d_change = _d2i_transform;

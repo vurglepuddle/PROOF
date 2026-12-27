@@ -13,6 +13,10 @@ Use Shift-click to add or remove a member while keeping the others.
 Double-clicking a selected widget opens Corners for the whole group.
 If a sharp corner splits, a second drag keeps the same group, including
 corners on another object that were already rounded.
+
+If you delete either object or replace its outline while Corners is
+open, the popup closes and discards the group preview. Undo then
+applies to the deletion or the change of outline.
 Numeric radius, type and Absolute/Relative settings use the same group scope.
 Widget selection is temporary UI state; document Undo can clear it, so select
 widgets again before a later grouped popup edit.

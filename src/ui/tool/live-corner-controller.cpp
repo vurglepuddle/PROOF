@@ -59,6 +59,11 @@ protected:
     bool grabbed(MotionEvent const &) override { _owner.begin(_corner); return false; }
     void dragged(Geom::Point &at, MotionEvent const &event) override
     {
+        // An external edit can end the group before the button is released.
+        if (!_owner._dragging) {
+            at = position();
+            return;
+        }
         at = _owner.drag(_corner, at - _last_drag_origin(), _is_drag_cancelled(event));
     }
     void ungrabbed(ButtonReleaseEvent const *event) override { _owner.finish(event == nullptr); }
@@ -462,6 +467,18 @@ void LiveCornerController::finish(bool cancelled)
         peer->_editing.clear();
         peer->queueRefresh();
     }
+    // Losing a peer cancels the whole edit. Close the leader's popup
+    // only after its closed handler can no longer commit the preview.
+    if ((cancelled || _cancelled) && _popup.get_visible()) {
+        // The owning path may be about to disappear. End text input
+        // while the spin button still has a native window on Windows.
+        auto root = gtk_widget_get_root(GTK_WIDGET(_popup.gobj()));
+        if (auto focus = root ? gtk_root_get_focus(root) : nullptr;
+            focus && gtk_widget_is_ancestor(focus, GTK_WIDGET(_popup.gobj()))) {
+            gtk_root_set_focus(root, nullptr);
+        }
+        _popup.popdown();
+    }
     _peers.clear();
 }
 
@@ -564,9 +581,14 @@ void LiveCornerController::captureNativeCorners()
     _pm._path->getRepr()->setAttribute(attribute, value.empty() ? nullptr : value.c_str());
 }
 
-void LiveCornerController::pathReleased()
+void LiveCornerController::cancelPreview()
 {
     if (_leader) _leader->finish(true);
+}
+
+void LiveCornerController::pathReleased()
+{
+    cancelPreview();
     _limit_preview.reset();
     _anchor_preview.clear();
     _dragging = false;

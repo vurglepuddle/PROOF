@@ -133,7 +133,8 @@ protected:
     }
 
     void dragTransformedClip(bool grouped);
-    void groupedCorners(bool use_popup);
+    enum class CornerAction { Click, AcceptPopup, ReleasePeer, ReleaseLeader, ReplacePeer };
+    void groupedCorners(CornerAction action);
 
     void dragCorner(Geom::Point from, Geom::Point delta)
     {
@@ -1474,16 +1475,34 @@ TEST_F(TypeSelectionCues, LiveCornerDotAndHitAreaKeepNearbyAnchorClickable)
 
 TEST_F(TypeSelectionCues, LiveCornerClickTogglesOneMemberAcrossObjects)
 {
-    groupedCorners(false);
+    groupedCorners(CornerAction::Click);
 }
 
 TEST_F(TypeSelectionCues, GroupedCornersPopupChangesBothObjectsInOneUndo)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
-    groupedCorners(true);
+    groupedCorners(CornerAction::AcceptPopup);
 }
 
-void TypeSelectionCues::groupedCorners(bool use_popup)
+TEST_F(TypeSelectionCues, GroupedCornersPopupCancelsWhenPeerIsReleased)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::ReleasePeer);
+}
+
+TEST_F(TypeSelectionCues, GroupedCornersPopupCancelsWhenItsOwnerIsReleased)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::ReleaseLeader);
+}
+
+TEST_F(TypeSelectionCues, GroupedCornersPopupCannotOverwriteAnotherEdit)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::ReplacePeer);
+}
+
+void TypeSelectionCues::groupedCorners(CornerAction action)
 {
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
@@ -1550,7 +1569,7 @@ void TypeSelectionCues::groupedCorners(bool use_popup)
     check(false, false);
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
-    if (!use_popup) {
+    if (action == CornerAction::Click) {
         // A peer can lose its corners without losing its object selection.
         // Its stale widget must not constrain or join the next edit.
         ASSERT_NO_FATAL_FAILURE(click(30));
@@ -1572,11 +1591,18 @@ void TypeSelectionCues::groupedCorners(bool use_popup)
     Gtk::Window host;
     host.set_default_size(320, 200);
     host.set_child(*desktop->getCanvas());
-    auto detach = scope_exit([&] { host.unset_child(); });
-    host.present();
     auto flush = [&] {
         for (int i = 0; i < 200 && context->pending(); ++i) context->iteration(false);
     };
+    auto detach = scope_exit([&] {
+        // End text input while the popup and its host still belong to
+        // the same window, before the next fixture creates a canvas.
+        gtk_window_set_focus(host.gobj(), nullptr);
+        host.set_visible(false);
+        flush();
+        host.unset_child();
+    });
+    host.present();
     flush();
     ASSERT_NO_FATAL_FAILURE(click(30));
     ASSERT_NO_FATAL_FAILURE(click(180, GDK_SHIFT_MASK));
@@ -1598,6 +1624,49 @@ void TypeSelectionCues::groupedCorners(bool use_popup)
     ASSERT_TRUE(radius);
     radius->set_text("12");
     radius->update();
+    if (action != CornerAction::AcceptPopup) {
+        // The popup belongs to the left path. Losing or replacing either
+        // outline must cancel both previews and dismiss the popup.
+        ASSERT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        bool const leader = action == CornerAction::ReleaseLeader;
+        auto survivor = leader ? right : left;
+        if (action == CornerAction::ReplacePeer) {
+            right->setAttribute("d", "M180 30H280");
+            DocumentUndo::done(doc.get(), RC_("Undo", "Replace path"), "");
+        } else {
+            (leader ? left : right)->deleteObject();
+            DocumentUndo::done(doc.get(), RC_("Undo", "Delete path"), "");
+        }
+        doc->ensureUpToDate();
+        flush();
+        if (action == CornerAction::ReplacePeer) {
+            ASSERT_TRUE(doc->getObjectById("right"));
+            EXPECT_STREQ(right->getAttribute("d"), "M180 30H280");
+        } else {
+            EXPECT_FALSE(doc->getObjectById(leader ? "left" : "right"));
+            ASSERT_EQ(desktop->getSelection()->single(), survivor);
+        }
+        EXPECT_FALSE(survivor->getAttribute(UI::LiveCorners::attribute));
+        EXPECT_STREQ(survivor->getAttribute("d"), leader ? "M180 30H280V130H180Z" : "M30 30H130V130H30Z");
+        // The popup may have been destroyed along with a controller.
+        for (auto child = desktop->getCanvas()->get_first_child(); child; child = child->get_next_sibling()) {
+            if (auto candidate = dynamic_cast<Gtk::Popover *>(child)) {
+                EXPECT_FALSE(candidate->get_visible());
+                if (candidate->get_visible()) candidate->popdown();
+            }
+        }
+        flush();
+        if (action == CornerAction::ReplacePeer) {
+            EXPECT_STREQ(right->getAttribute("d"), "M180 30H280");
+            EXPECT_FALSE(right->getAttribute(UI::LiveCorners::attribute));
+        }
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        flush();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        return;
+    }
     popup->popdown();
     flush();
     doc->ensureUpToDate();

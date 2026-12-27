@@ -30,6 +30,7 @@ public:
     void geometryChanged();
     void updateMetadata();
     void captureNativeCorners();
+    void cancelPreview();
     void pathReleased();
 
 private:
