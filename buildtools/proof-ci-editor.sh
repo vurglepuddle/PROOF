@@ -382,6 +382,8 @@ case "$scope" in
             PdfJobOptions.EachActiveJpegQualityIsNamedOnceBeforeApply \
             PdfJobOptions.WarnsAboutActiveJpegWithoutCopyingQuality \
             PdfJobOptions.BleedMarksAreCopiedWhereTheWriterHasThem \
+            PdfJobOptions.BleedMarksWithoutBleedAreReported \
+            PdfJobOptions.FastWebViewIsReportedAsUnusedWithLatex \
             PdfJobOptions.PressRequestsWarnOncePerGroup \
             PdfJobOptions.UnusedAndLookalikePressSettingsAskForNothing \
             PdfJobOptions.PressRequestsKeepTheReadersLimits \

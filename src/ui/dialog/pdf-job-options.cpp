@@ -291,10 +291,18 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     } else if (document) {
         draft.warnings.emplace_back(_("No custom bleed amounts were supplied. Bleed will stay unchanged."));
     }
+    // The writer draws bleed marks only where there is some bleed, so four zeroes leave them out on every page.
+    // The file can ask for the marks, or take the bleed away from marks that are already on. The choice itself
+    // is kept for when there is a bleed again. With document bleed it depends on each page, not on this file.
+    if ((offset || find(suite, "AddBleedMarks")) && available.bleed_marks && settings.bleed_marks &&
+        settings.trim_only()) {
+        draft.warnings.emplace_back(_("No bleed marks will be drawn, because the bleed is 0 pt on every side."));
+    }
 
     if (rounded) draft.warnings.emplace_back(_("The amounts shown have been rounded to the nearest 0.01 pt."));
     if (settings.text == "LaTeX") {
-        draft.warnings.emplace_back(_("LaTeX keeps its own rules for bleed, marks, compression and page previews."));
+        draft.warnings.emplace_back(_("LaTeX keeps its own rules for bleed, marks, compression and page previews, "
+                                      "and never uses Fast Web View."));
     }
     if (!draft.error.empty()) {
         draft.settings = current;

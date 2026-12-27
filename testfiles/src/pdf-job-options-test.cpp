@@ -16,6 +16,8 @@
 #include <giomm/init.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
+#include "extension/internal/pdfoutput/page-bleed.h"
+#include "extension/internal/pdfoutput/trim-marks.h"
 #include "util/scope_exit.h"
 #include "ui/dialog/pdf-job-options-dialog.h"
 
@@ -734,6 +736,85 @@ TEST(PdfJobOptions, BleedMarksAreCopiedWhereTheWriterHasThem)
         EXPECT_EQ(common.settings.bleed_marks, !wanted);
         EXPECT_EQ(common.skipped, 1u);
     }
+}
+
+// "Bleed marks on" next to a bleed of zero is a choice that leaves no trace in the PDF.
+TEST(PdfJobOptions, BleedMarksWithoutBleedAreReported)
+{
+    using Inkscape::UI::Dialog::PdfExportSettings;
+    namespace Builder = Inkscape::Extension::Internal::PdfBuilder;
+    auto available = complete;
+    available.bleed_marks = true;
+    // What the writer does with these settings on a page. Only custom amounts are known without a drawing.
+    auto const drawn = [](PdfExportSettings const &s) {
+        Geom::Rect const page(0, 0, 96, 96);
+        return Builder::TrimMarks::has_bleed_marks(page, Builder::PageBleed::expand(page, s.custom_bleed),
+                                                   {.trim = s.trim_marks, .bleed = s.bleed_marks});
+    };
+    constexpr auto warning = "No bleed marks will be drawn";
+
+    PdfExportSettings const document;
+    auto trim = document;
+    trim.page_bleed = false;
+    auto trim_marked = trim;
+    trim_marked.bleed_marks = true;
+    auto marked = trim_marked;
+    marked.custom_bleed = {9, 9, 9, 9};
+
+    struct Case { char const *entries; PdfExportSettings current; };
+    for (auto const &[entries, current] : {
+             Case{"/AddBleedMarks true /UseDocumentBleed false /BleedOffset [0 0 0 0]", document},
+             Case{"/BleedOffset [0 0 0 0] /AddCropMarks true /AddBleedMarks true", document},
+             Case{"/AddBleedMarks true /BleedOffset [0 0 0 0.004]", document}, // Rounded to zero.
+             Case{"/AddBleedMarks true", trim},
+             // Marks that are already on lose their bleed.
+             Case{"/BleedOffset [0 0 0 0]", marked}}) {
+        SCOPED_TRACE(entries);
+        auto const draft = suite(entries, current, available);
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_TRUE(warns_of(draft, warning));
+        EXPECT_FALSE(drawn(draft.settings));
+        // The choice is copied or kept all the same, for when there is a bleed again.
+        EXPECT_TRUE(draft.settings.bleed_marks);
+        EXPECT_EQ(draft.skipped, 0u);
+    }
+
+    for (auto const &[entries, current] : {
+             Case{"/AddBleedMarks true /BleedOffset [0 0 0.01 0]", document}, // Any one side is enough.
+             Case{"/AddBleedMarks true", marked},
+             Case{"/AddBleedMarks true", document}, // It depends on the page.
+             Case{"/AddBleedMarks true /UseDocumentBleed true /BleedOffset [0 0 0 0]", trim},
+             Case{"/AddBleedMarks false /BleedOffset [0 0 0 0]", marked},
+             Case{"/AddCropMarks true", trim_marked}}) { // This file has no part in it.
+        SCOPED_TRACE(entries);
+        auto const draft = suite(entries, current, available);
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_FALSE(warns_of(draft, warning));
+    }
+    EXPECT_TRUE(drawn(suite("/AddBleedMarks true /BleedOffset [0 0 0.01 0]", document, available).settings));
+
+    // Without the option, or with a LaTeX overlay, the review already says that there are none.
+    EXPECT_FALSE(warns_of(suite("/AddBleedMarks true /BleedOffset [0 0 0 0]"), warning));
+    trim.text = "LaTeX";
+    auto const overlay = suite("/AddBleedMarks true", trim, available);
+    ASSERT_EQ(overlay.warnings.size(), 1u);
+    EXPECT_TRUE(warns_of(overlay, "LaTeX") && !warns_of(overlay, warning));
+    // A rejected file reports only its error.
+    EXPECT_TRUE(suite("/AddBleedMarks true /BleedOffset [0 0 0 0] /MarksWeight 8", {}, available).warnings.empty());
+}
+
+TEST(PdfJobOptions, FastWebViewIsReportedAsUnusedWithLatex)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    constexpr auto data = "<< /Optimize true >> setdistillerparams";
+    EXPECT_TRUE(JO::preview(data, current, complete).warnings.empty());
+    current.text = "LaTeX";
+    auto const overlay = JO::preview(data, current, complete);
+    ASSERT_TRUE(overlay.can_apply()) << overlay.error;
+    // Kept for a standalone PDF, like the other choices an overlay ignores.
+    EXPECT_TRUE(overlay.settings.fast_web_view);
+    ASSERT_EQ(overlay.warnings.size(), 1u);
+    EXPECT_TRUE(warns_of(overlay, "never uses Fast Web View"));
 }
 
 namespace {

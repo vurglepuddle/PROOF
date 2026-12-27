@@ -128,6 +128,9 @@ They are left out, and the warning does not repeat what the file says.
 | `AlwaysEmbed`, `NeverEmbed` | The list names a font |
 
 The same keys in a description or another namespace do not count.
+The review warns if the requested bleed marks would disappear because
+custom bleed is zero on all sides. It also reminds you that Fast Web View
+does not apply to a LaTeX overlay.
 
 | Settings in the file | Choices in PROOF |
 | --- | --- |
