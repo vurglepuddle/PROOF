@@ -476,8 +476,9 @@ thumbnails, including the marks and the exported layer list.
 In Marks and Bleeds, turn off **Use document bleed** to set the top,
 right, bottom and left independently in points, from 0 to 1440 pt per
 side. These physical amounts apply to every exported artboard. **Link
-sides** applies your next edit to all four sides. Turning the link on
-leaves the current values alone. Loading a preset unlinks the fields.
+sides** applies your next valid edit to all four sides. Turning the link
+on or typing a value that is rejected leaves the other amounts alone.
+Loading a preset unlinks the fields.
 
 Each named preset and Export row keeps its own amounts. Older settings
 with document bleed off keep zero on every side. An export that drops any

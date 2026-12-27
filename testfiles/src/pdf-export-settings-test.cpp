@@ -4950,6 +4950,63 @@ TEST_F(PdfExportSettingsTest, CustomBleedLinksOnlyEditsAndValidatesActiveSides)
     expect_settings(PdfExportSettings::load(*out), expected);
 }
 
+TEST_F(PdfExportSettingsTest, RejectedLinkedBleedKeepsTheOtherSides)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto expected = PdfExportSettings::defaults(*out);
+    expected.page_bleed = false;
+    expected.custom_bleed = {3, 6, 9, 12};
+    expected.apply(*out);
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto link = control<Gtk::CheckButton>(dialog, "PdfLinkBleedSides");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && link && summary);
+        std::array fields{control<Gtk::SpinButton>(dialog, "PdfBleedTop"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedRight"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedBottom"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedLeft")};
+        for (auto field : fields) ASSERT_TRUE(field);
+        auto top = fields[0];
+        auto const line = Glib::ustring::compose(_("Bleed on every page is %1 pt at the top, %2 pt at the right, "
+                                                   "%3 pt at the bottom and %4 pt at the left."), 3, 6, 9, 12);
+        auto expect_unchanged = [&](char const *text) {
+            EXPECT_EQ(top->get_text(), text); // Still there to correct.
+            for (unsigned i = 0; i < fields.size(); ++i) {
+                EXPECT_DOUBLE_EQ(fields[i]->get_value(), expected.custom_bleed[i]);
+            }
+            EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
+        };
+        link->set_active(true);
+        for (auto text : {"1441", ""}) {
+            SCOPED_TRACE(text);
+            sections->select_row(*sections->get_row_at_index(2));
+            ASSERT_TRUE(top->grab_focus());
+            top->set_text(text);
+            // Enter goes to the text inside the field.
+            g_signal_emit_by_name(gtk_editable_get_delegate(GTK_EDITABLE(top->gobj())), "activate");
+            expect_unchanged(text);
+            // Then on to Summary, which takes the focus out of the field.
+            auto const row = sections->get_row_at_index(6);
+            sections->select_row(*row);
+            EXPECT_TRUE(row->grab_focus());
+            EXPECT_FALSE(UI::contains_focus(*top));
+            expect_unchanged(text);
+        }
+        // Correct only this side. Saving takes it up along with the other three as they were.
+        sections->select_row(*sections->get_row_at_index(2));
+        link->set_active(false);
+        top->set_text("4");
+    }, false);
+    EXPECT_TRUE(accepted);
+    expected.custom_bleed[0] = 4;
+    expect_settings(PdfExportSettings::load(*out), expected);
+}
+
 TEST_F(PdfExportSettingsTest, IncludeDocumentBleedByDefaultAndWarnAtTrim)
 {
     auto out = output();

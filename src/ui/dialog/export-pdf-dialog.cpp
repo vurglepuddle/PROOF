@@ -1736,7 +1736,10 @@ public:
                 if (_restoring) return;
                 // Linking affects edits only. Choosing a preset or enabling the link must never
                 // replace four different amounts with whichever side happened to be set last.
-                if (_bleed_sizes.get_visible() && _link_bleed.get_active()) {
+                // GTK also signals after Enter or a focus change if it rejects what was typed. The field
+                // keeps that text and its old value, which is no edit to pass on to the other sides.
+                double typed;
+                if (_bleed_sizes.get_visible() && _link_bleed.get_active() && amount.read(typed)) {
                     _restoring = true;
                     for (auto &other : _bleed_amounts) {
                         if (&other != &amount) other.set_value(amount.get_value());
