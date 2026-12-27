@@ -46,7 +46,8 @@ def original(path, case):
                      N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
         return writer._add_object(tile)
 
-    if case == 'stencil':
+    if case in ('stencil', 'stencil1'):
+        single = case == 'stencil1'
         # Force real endpoints on just this array. Some PDF serializers
         # otherwise write 1.0 as the integer 1, hiding a decode regression.
         class RealDecode(ArrayObject):
@@ -58,15 +59,18 @@ def original(path, case):
         image = {N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'),
                  N('/Width'): NumberObject(2), N('/Height'): NumberObject(1)}
         for i, decode in enumerate((None, numbers(0, 1), numbers(1, 0), RealDecode(numbers(1, 0)))):
-            # Use each two-pixel mask both as a spot stencil and as the
-            # explicit mask of a solid blue picture. The high bit is left.
+            # Use each mask both as a spot stencil and as the explicit
+            # mask of a solid blue picture. The high bit is left.
             stencil = DecodedStreamObject()
             stencil.update(image)
             stencil[N('/ImageMask')] = BooleanObject(True)
-            stencil.set_data(b'\x80')
+            if single:
+                stencil[N('/Width')] = NumberObject(1)
+            # Set all seven padding bits opposite to the single sample.
+            stencil.set_data(b'\x7f' if single and i % 2 == 0 else b'\x80')
             if decode is not None:
                 stencil[N('/Decode')] = decode
-            mask = writer._add_object(stencil)
+            mask = writer._add_object(stencil.flate_encode() if single and i >= 2 else stencil)
             picture = DecodedStreamObject()
             picture.update(image)
             picture.update({N('/ColorSpace'): N('/DeviceRGB'), N('/BitsPerComponent'): NumberObject(8),
@@ -75,6 +79,11 @@ def original(path, case):
             objects[N(f'/S{i}')] = mask
             objects[N(f'/B{i}')] = writer._add_object(picture)
             commands.append(f'q 32 0 0 16 {80*i + 4} 4 cm /S{i} Do Q q 32 0 0 16 {80*i + 44} 4 cm /B{i} Do Q')
+        if single:
+            # The same zero bit (ASCII A) disappears with inverted Decode
+            # and paints normally in the next inline image.
+            commands += ['q .5 scn 8 0 0 4 4 0 cm BI /W 1 /H 1 /IM true /D [1 0] ID A EI Q',
+                         'q .25 scn 8 0 0 4 16 0 cm BI /W 1 /H 1 /IM true ID A EI Q']
         page[N('/Resources')] = Dict({N('/XObject'): objects, N('/ColorSpace'): Dict({N('/P'): spot('Tint')})})
         page[N('/Contents')] = writer._add_object(stream('\n'.join(commands)))
         writer.write(path)
@@ -454,7 +463,7 @@ def verify(path, expected):
     root = ET.parse(path).getroot()
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
-    if path.parent.name == 'stencil':
+    if path.parent.name in ('stencil', 'stencil1'):
         from base64 import b64decode
         from io import BytesIO
         from PIL import Image
@@ -462,16 +471,29 @@ def verify(path, expected):
         masks = {mask.get('id'): mask for mask in root.iter(svg + 'mask')}
         paints = [node for group in root if group.tag != svg + 'defs' for node in group.iter()
                   if node.tag in (svg + 'rect', svg + 'image')]
-        assert [node.tag for node in paints] == [svg + 'rect', svg + 'image'] * 4, path
+        single = path.parent.name == 'stencil1'
+        if single:
+            # Only the first and fourth stencils paint. Hard masks stay
+            # attached to all four pictures, even at zero coverage.
+            tags = ['rect', 'image', 'image', 'image', 'rect', 'image', 'rect']
+            coverage = iter(([255], [0], [0], [255]))
+        else:
+            tags = ['rect', 'image'] * 4
+            coverage = iter([[0, 255]] * 4 + [[255, 0]] * 4)
+        assert [node.tag for node in paints] == [svg + tag for tag in tags], (path, [n.tag for n in paints])
         for i, node in enumerate(paints):
             if node.tag == svg + 'rect':
                 name, tint = swatches[link(style(node)['fill'])]
-                assert name == 'Tint' and abs(tint - .999999) < 1e-12, (path, i, name, tint)
+                want = .25 if single and i == len(paints) - 1 else .999999
+                assert name == 'Tint' and abs(tint - want) < 1e-12, (path, i, name, tint)
+                if single:
+                    assert 'mask' not in node.attrib, (path, i)
+                    continue
             image, = masks[link(node.attrib['mask'])].iter(svg + 'image')
             href = image.get('href') or image.attrib['{http://www.w3.org/1999/xlink}href']
             with Image.open(BytesIO(b64decode(href.split(',', 1)[1]))) as png:
-                want = bytes([0, 255] if i < 4 else [255, 0])
-                assert png.size == (2, 1) and png.convert('L').tobytes() == want, (path, i, png.tobytes())
+                want = bytes(next(coverage))
+                assert png.size == (len(want), 1) and png.convert('L').tobytes() == want, (path, i, png.tobytes())
         return
     if path.parent.name == 'nonmarking':
         from base64 import b64decode
@@ -526,7 +548,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers', 'nonmarking', 'stencil')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers', 'nonmarking',
+             'stencil', 'stencil1')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()

@@ -36,7 +36,8 @@ cases dispatch events directly, with no pointer or keyboard input.
 retained picture samples. **Plates** checks both PDF grouping modes
 with isolated blends and a separate overprinting fill on a second print.
 It also compares both pixels of spot stencils and picture masks with
-integer and decimal inversion values.
+integer and decimal inversion values. One-pixel controls include compressed
+and inline stencils with both possible coverage values.
 
 ## Starting a check
 

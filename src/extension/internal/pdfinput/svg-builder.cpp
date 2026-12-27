@@ -3499,6 +3499,19 @@ void SvgBuilder::addImage(GfxState *state, Stream *str, int width, int height, G
 
 void SvgBuilder::addImageMask(GfxState *state, Stream *str, int width, int height,
                               bool invert, bool interpolate) {
+    if (width == 1 && height == 1) {
+        // The high bit alone decides whether the whole rectangle paints.
+        // Read just one decoded byte. An inline image shares its stream
+        // with the following drawing commands.
+#if POPPLER_CHECK_VERSION(26, 0, 0)
+        if (!str->rewind()) return;
+#else
+        str->reset();
+#endif
+        int const sample = str->getChar();
+        str->close();
+        if (sample == EOF || (sample >= 0x80) != invert) return;
+    }
 
     // Create a rectangle
     Inkscape::XML::Node *rect = _addToContainer("svg:rect");
@@ -3516,7 +3529,7 @@ void SvgBuilder::addImageMask(GfxState *state, Stream *str, int width, int heigh
     _setTransform(rect, state, Geom::Affine(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
     _setClipPath(rect);
 
-    // Scaling 1x1 surfaces might not work so skip setting a mask with this size
+    // A painted single pixel already covers the rectangle.
     if ( width > 1 || height > 1 ) {
         Inkscape::XML::Node *mask_image_node =
             _createImage(str, width, height, nullptr, interpolate, nullptr, true, invert);
