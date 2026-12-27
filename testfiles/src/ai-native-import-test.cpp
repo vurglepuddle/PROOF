@@ -9458,6 +9458,35 @@ TEST_F(AiNativeImportTest, HiddenAreaParagraphsKeepTheLastLinesIndents)
     }
 }
 
+TEST_F(AiNativeImportTest, OversetAreaTypeNeedsALaidOutLine)
+{
+    std::string const frame = "<text proof:text-frame='M10 5 H190 V40 H10 Z' proof:text-overflow='retained&#10;' "
+                              "style='font-family:Arial;font-size:12px' xml:space='preserve'>";
+    // Deleting the last laid-out line can leave an imported frame with just
+    // its hidden suffix. An unreadable story would force a PDF fallback.
+    auto empty = svg_document(frame + "</text>");
+    ASSERT_TRUE(empty);
+    auto const blocked = AN::write_records(empty.get());
+    EXPECT_TRUE(blocked.records.empty());
+    EXPECT_TRUE(std::any_of(blocked.refused.begin(), blocked.refused.end(), [](auto const &reason) {
+        return reason.find("only overset text") != std::string::npos;
+    }));
+
+    // An explicit empty baseline is a real line, even with no visible glyphs.
+    for (auto line : {"<tspan x='12' y='22'/>", "<tspan x='12' y='22'>Visible</tspan>"}) {
+        SCOPED_TRACE(line);
+        auto doc = svg_document(frame + line + "</text>");
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto returned = make(written.records);
+        ASSERT_TRUE(returned);
+        auto const texts = elements(returned->document->getReprRoot(), "svg:text");
+        ASSERT_EQ(texts.size(), 1u);
+        EXPECT_EQ(attr(texts.front(), AN::TEXT_OVERFLOW_ATTRIBUTE), "retained\n");
+    }
+}
+
 TEST_F(AiNativeImportTest, MalformedParagraphIndentsAreRefused)
 {
     for (auto const *value : {"1 2", "1 2 3 4", "nan 0 0", "0 0 inf", "1x 2 3", "1000001 0 0"}) {

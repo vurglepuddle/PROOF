@@ -998,6 +998,12 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     // The story ends its last paragraph, unless an import's last line ends where its frame
     // stopped showing the rest, which comes after it.
     bool const hidden = overflow.find_first_not_of('\n') != std::string::npos;
+    if (hidden && rows.empty()) {
+        // The reader needs a laid-out line for an area story. A positioned
+        // empty span counts, but inventing a line would change the story.
+        why.insert("a frame with only overset text (restore a line in the frame or save as SVG to keep that text)");
+        return finish();
+    }
     if (!rows.empty()) {
         auto &last = rows.back();
         auto const *owner = last.line ? last.line->chars.back().owner : nullptr;
@@ -1349,12 +1355,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     }
     // Hidden paragraphs inherit the last visible character's features and
     // line's margins. Re-emit those margins after each paragraph reset.
-    Row const none{nullptr, 0};
     if (hidden) {
         if (!last_features) last_features = features_of(text);
         if (!last_features) return finish();
         auto const features = dict(*last_features);
-        auto const *after = rows.empty() ? &none : &rows.back();
+        auto const *after = &rows.back();
         if (!paragraph_start) paragraph_start = after;
         indents = last_indents;
         if (overflow.back() != '\n') overflow += '\n';

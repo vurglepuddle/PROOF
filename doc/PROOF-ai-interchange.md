@@ -308,7 +308,11 @@ lays it out again in the frame. Two sources:
   hyphenation (`proof:hyphenate`) and the frame's first-baseline rule
   (`proof:first-baseline`). The writer joins wrapped lines back into their
   paragraphs and writes what the frame was too small to show
-  (`proof:text-overflow`) after them.
+  (`proof:text-overflow`) after them. If a frame contains only hidden
+  text and has no laid-out line, editable save stops. Restore a line
+  in the frame or save as SVG to keep the text. A positioned line
+  can be empty. A missing line would make the whole document reopen
+  from its PDF preview, losing the hidden text in other frames too.
   Paragraph indents are retained as `proof:paragraph-indents` on the positioned
   lines (first-line, start and end, in local text units), then written back to
   paragraph features 1–3. They scale with the text. Each hidden paragraph
