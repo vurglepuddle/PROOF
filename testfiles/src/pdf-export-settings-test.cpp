@@ -3746,6 +3746,154 @@ TEST_F(PdfExportSettingsTest, SummaryWarnsOnceOfEachActiveChoice)
     expect_settings(PdfExportSettings::load(*out), saved);
 }
 
+/// The lines that Summary shows under Changes from Preset, if it shows any.
+std::vector<std::string> summary_changes(Gtk::Dialog &dialog)
+{
+    std::vector<std::string> result;
+    auto label = control<Gtk::Label>(dialog, "PdfSummaryChanges");
+    EXPECT_TRUE(label);
+    if (!label || !label->is_visible()) return result;
+    std::string const text = label->get_text().raw();
+    for (std::size_t start = 0, end; start < text.size(); start = end + 1) {
+        end = std::min(text.find('\n', start), text.size());
+        result.push_back(text.substr(start, end - start));
+    }
+    return result;
+}
+
+TEST_F(PdfExportSettingsTest, SummaryListsWhatDiffersFromThePreset)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    // PDF 2.0 only, and without any of the optional features.
+    auto bare = output(false, false, false, false, false, false, false, false, false, false, false, false, false, false);
+    ASSERT_TRUE(out && bare);
+    auto line = [](Glib::ustring const &name, Glib::ustring const &now, Glib::ustring const &before) {
+        return Glib::ustring::compose(_("%1: %2. Preset: %3."), name, now, before).raw();
+    };
+
+    // Each option has a line of its own.
+    changed_settings().apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto const lines = summary_changes(dialog);
+        EXPECT_EQ(lines.size(), 24u);
+        EXPECT_EQ(std::set<std::string>(lines.begin(), lines.end()).size(), lines.size());
+    }));
+
+    auto press = PdfExportSettings::defaults(*out);
+    press.page_bleed = false;
+    press.custom_bleed = {9, 9, 9, 9};
+    press.trim_marks = true;
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press", press));
+    ASSERT_TRUE(presets.stage("Everything", changed_settings()));
+    ASSERT_TRUE(presets.commit());
+    auto const stored = stored_values(PRESETS);
+    press.apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto rgb = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+        auto jpeg = control<Gtk::ComboBoxText>(dialog, "PdfJpegRgb");
+        auto bleed = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+        auto top = control<Gtk::SpinButton>(dialog, "PdfBleedTop");
+        auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+        auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+        auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
+        auto changes = control<Gtk::Label>(dialog, "PdfSummaryChanges");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(preset && mode && rgb && jpeg && bleed && top && marks && offset && warnings && changes && summary);
+        // The list is there exactly when the preset is called modified.
+        auto expect = [&](Glib::ustring const &name, std::vector<std::string> const &lines) {
+            EXPECT_EQ(summary_changes(dialog), lines);
+            EXPECT_EQ(preset->get_active_text(), lines.empty() ? name : PdfPresets::modified_label(name));
+        };
+        expect("Press", {});
+
+        // Warnings, changes and then all of the settings.
+        auto group = [](Gtk::Widget *text) { return text->get_parent()->get_parent(); };
+        EXPECT_EQ(group(warnings)->get_next_sibling(), group(changes));
+        EXPECT_EQ(group(changes)->get_next_sibling(), group(summary));
+
+        // Text, bleed and picture detail come first, whatever was changed last.
+        jpeg->set_active_id("80");
+        rgb->set_active_id("150");
+        top->set_value(3);
+        mode->set_active_id("paths");
+        auto const all_sides = Glib::ustring::compose(_("%1 pt on all sides"), 9);
+        std::vector<std::string> const pictures{
+            line(_("Downsample RGB PNGs"), Glib::ustring::compose(_("%1 ppi (above %2 ppi)"), 150, 225), _("Off")),
+            line(_("JPEG quality for RGB PNGs"), _("Medium (80)"), _("Off"))};
+        std::vector<std::string> const edited{
+            line(_("Text"), _("Convert to outlines"), _("Embed fonts")),
+            line(_("Bleed"), Glib::ustring::compose(_("Top %1 pt, right %2 pt, bottom %3 pt, left %4 pt"), 3, 9, 9, 9),
+                 all_sides),
+            pictures[0], pictures[1]};
+        expect("Press", edited);
+        EXPECT_FALSE(summary_warnings(dialog).empty());
+        EXPECT_NE(summary->get_text().raw().find(_("Preserve hyperlinks")), std::string::npos);
+
+        // Choices that do nothing with a LaTeX overlay stay out, and come back with the text.
+        mode->set_active_id("LaTeX");
+        auto const overlay = summary_changes(dialog);
+        ASSERT_EQ(overlay.size(), 2u);
+        EXPECT_EQ(overlay[0], line(_("Text"), _("Omit text, write a LaTeX file"), _("Embed fonts")));
+        EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Press"));
+        mode->set_active_id("paths");
+        expect("Press", edited);
+
+        // The sides are kept but have no effect with the document bleed.
+        mode->set_active_id("embed");
+        bleed->set_active(true);
+        expect("Press", {line(_("Bleed"), _("Document bleed"), all_sides), pictures[0], pictures[1]});
+        preset->set_active(1);
+        expect("Press", {});
+
+        // The offset counts only while there is a mark to use it.
+        offset->set_value(12.5);
+        expect("Press", {line(_("Mark offset"), Glib::ustring::compose(_("%1 pt"), 12.5),
+                              Glib::ustring::compose(_("%1 pt"), 6))});
+        marks->set_active(false);
+        expect("Press", {line(_("Trim marks"), _("Off"), _("On"))});
+        offset->set_value(20);
+        expect("Press", {line(_("Trim marks"), _("Off"), _("On"))});
+
+        // Saved as a preset of their own, the same settings have no changes.
+        ask_name(dialog, [](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            ASSERT_TRUE(entry);
+            entry->set_text("Mine");
+            click(ask, "PdfPresetAccept");
+        });
+        expect("Mine", {});
+        expect_settings(PdfExportSettings::load(*out), press);
+    }));
+    expect_settings(PdfExportSettings::load(*out), press);
+    EXPECT_EQ(stored_values(PRESETS), stored);
+
+    // What this writer can't do is no change, although the presets ask for it.
+    PdfExportSettings::defaults(*bare).apply(*bare);
+    EXPECT_FALSE(run_options(*bare, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto layers = control<Gtk::CheckButton>(dialog, "PdfPreserveLayers");
+        ASSERT_TRUE(preset && layers);
+        for (int row : {1, 2}) {
+            SCOPED_TRACE(row);
+            preset->set_active(row);
+            EXPECT_TRUE(summary_changes(dialog).empty());
+            bool const keep = layers->get_active();
+            layers->set_active(!keep);
+            EXPECT_EQ(summary_changes(dialog), std::vector<std::string>{line(
+                _("Preserve visible layers"), keep ? _("Off") : _("On"), keep ? _("On") : _("Off"))});
+        }
+    }));
+    EXPECT_EQ(stored_values(PRESETS), stored);
+}
+
 TEST_F(PdfExportSettingsTest, SummaryOpensAtItsWarningsAndCanBeCopied)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -3767,8 +3915,9 @@ TEST_F(PdfExportSettingsTest, SummaryOpensAtItsWarningsAndCanBeCopied)
     EXPECT_FALSE(run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
         auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
         auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
+        auto changes = control<Gtk::Label>(dialog, "PdfSummaryChanges");
         auto summary = control<Gtk::Label>(dialog, "PdfSummary");
-        ASSERT_TRUE(sections && warnings && summary);
+        ASSERT_TRUE(sections && warnings && changes && summary);
         // PDF 2.0, text, strokes, trim only, RGB, grayscale compression and retained gray profiles.
         EXPECT_EQ(summary_warnings(dialog).size(), 7u);
         auto const view = gtk_widget_get_ancestor(GTK_WIDGET(warnings->gobj()), GTK_TYPE_SCROLLED_WINDOW);
@@ -3800,7 +3949,7 @@ TEST_F(PdfExportSettingsTest, SummaryOpensAtItsWarningsAndCanBeCopied)
 
             // Don't focus these here. GTK selects the text of a focused label, which can reach the clipboard
             // for the middle mouse button.
-            for (auto text : {warnings, summary}) {
+            for (auto text : {warnings, changes, summary}) {
                 SCOPED_TRACE(text->get_name().raw());
                 EXPECT_TRUE(text->get_mapped() && text->get_selectable() && text->get_focusable());
                 EXPECT_TRUE(text->get_wrap() && !text->get_use_markup() && !text->get_layout()->is_ellipsized());

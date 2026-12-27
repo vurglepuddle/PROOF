@@ -59,8 +59,12 @@ The command line never opens it.
   pictures. Choose resolution and JPEG quality separately for eligible
   RGB and grayscale PNGs when making a smaller preview copy.
   Security explains the absence of passwords and permissions. Summary
-  opens at the top, with any warnings above the settings. Tab to either
-  block to select and copy its text.
+  opens at the top, with warnings first. **Changes from Preset** shows
+  each effective change with the current value and the preset’s value.
+  It disappears when the settings match. Use Tab to reach the warnings,
+  changes or settings, then select and copy any of the text.
+  Comparing a LaTeX overlay with a standalone PDF leaves out the options
+  the overlay cannot use.
 - **Output** and **Summary** describe the current document’s PDF output
   intent. A CMYK document with an assigned, usable CMYK print profile
   includes that profile so the recipient knows the intended press

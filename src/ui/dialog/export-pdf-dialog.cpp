@@ -277,34 +277,80 @@ void PdfExportSettings::apply(Extension::Output &output) const
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
 
-bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
+namespace {
+
+/// What can differ from a preset. The bleed with its four sides is one choice, and so are the filter effects
+/// with their resolution.
+enum class PdfChange
 {
-    if (version != preset.version || text != preset.text || strokes != preset.strokes ||
-        rasterize != preset.rasterize || (rasterize && resolution != preset.resolution) ||
-        hyperlinks != preset.hyperlinks || layers != preset.layers) return true;
+    Text, Bleed, DownsampleRgb, JpegRgb, DownsampleGray, JpegGray, PredictRgb, MonoPng, GrayIcc, Effects, Strokes,
+    TrimMarks, BleedMarks, Registration, ColourBar, PageInformation, MarkOffset, MarkWeight,
+    Version, Hyperlinks, Layers, Thumbnails, FastWebView, CompressContent
+};
 
-    // Keep the standalone PDF choices for later. None of them affects a LaTeX overlay.
-    if (text == "LaTeX") return false;
-
+/// Everything that gives another PDF than the preset, in the order Summary lists it. The Modified label and
+/// that list both come from here, so they can't disagree.
+std::vector<PdfChange> pdf_changes(PdfExportSettings const &current, PdfExportSettings const &preset)
+{
+    using enum PdfChange;
+    std::vector<PdfChange> changes;
+    auto compare = [&](PdfChange change, bool differs) {
+        if (differs) changes.push_back(change);
+    };
     // Two sizes are the same if the window shows them with the same two decimals. Stepping one up and
     // down again may not give back exactly the number it had.
     auto differ = [](double a, double b) { return std::abs(a - b) >= 0.005; };
-    if (!page_bleed) {
-        for (unsigned i = 0; i < custom_bleed.size(); ++i) {
-            if (differ(custom_bleed[i], preset.custom_bleed[i])) return true;
+
+    // Keep the standalone PDF choices for later. None of them affects a LaTeX overlay, so those stored with one
+    // don't tell what its PDF is like either. If only one of the two is an overlay, the text differs anyway.
+    bool const standalone = current.text != "LaTeX" && preset.text != "LaTeX";
+
+    compare(Text, current.text != preset.text);
+    if (standalone) {
+        bool sides = false;
+        for (unsigned i = 0; i < current.custom_bleed.size(); ++i) {
+            sides |= differ(current.custom_bleed[i], preset.custom_bleed[i]);
         }
+        compare(Bleed, current.page_bleed != preset.page_bleed || (!current.page_bleed && sides));
+        compare(DownsampleRgb, current.downsample_rgb != preset.downsample_rgb);
+        compare(JpegRgb, current.jpeg_rgb != preset.jpeg_rgb);
+        compare(DownsampleGray, current.downsample_gray != preset.downsample_gray);
+        compare(JpegGray, current.jpeg_gray != preset.jpeg_gray);
+        compare(PredictRgb, current.rgb_prediction != preset.rgb_prediction);
+        compare(MonoPng, current.mono_png_1bit != preset.mono_png_1bit);
+        compare(GrayIcc, current.keep_retained_gray_icc != preset.keep_retained_gray_icc);
     }
-    return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
-           fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
-           rgb_prediction != preset.rgb_prediction || mono_png_1bit != preset.mono_png_1bit ||
-           keep_retained_gray_icc != preset.keep_retained_gray_icc ||
-           downsample_rgb != preset.downsample_rgb || downsample_gray != preset.downsample_gray ||
-           jpeg_rgb != preset.jpeg_rgb || jpeg_gray != preset.jpeg_gray || trim_marks != preset.trim_marks ||
-           bleed_marks != preset.bleed_marks || registration_marks != preset.registration_marks ||
-           colour_bar != preset.colour_bar || page_information != preset.page_information ||
-           ((trim_marks || bleed_marks || registration_marks || colour_bar || page_information) &&
-            differ(trim_mark_offset, preset.trim_mark_offset)) ||
-           ((trim_marks || bleed_marks) && differ(trim_mark_weight, preset.trim_mark_weight));
+    compare(Effects, current.rasterize != preset.rasterize ||
+                     (current.rasterize && current.resolution != preset.resolution));
+    compare(Strokes, current.strokes != preset.strokes);
+    if (standalone) {
+        compare(TrimMarks, current.trim_marks != preset.trim_marks);
+        compare(BleedMarks, current.bleed_marks != preset.bleed_marks);
+        compare(Registration, current.registration_marks != preset.registration_marks);
+        compare(ColourBar, current.colour_bar != preset.colour_bar);
+        compare(PageInformation, current.page_information != preset.page_information);
+        // The sizes do nothing until there is a mark that uses them.
+        bool const lines = current.trim_marks || current.bleed_marks;
+        bool const any = lines || current.registration_marks || current.colour_bar || current.page_information;
+        compare(MarkOffset, any && differ(current.trim_mark_offset, preset.trim_mark_offset));
+        compare(MarkWeight, lines && differ(current.trim_mark_weight, preset.trim_mark_weight));
+    }
+    compare(Version, current.version != preset.version);
+    compare(Hyperlinks, current.hyperlinks != preset.hyperlinks);
+    compare(Layers, current.layers != preset.layers);
+    if (standalone) {
+        compare(Thumbnails, current.thumbnails != preset.thumbnails);
+        compare(FastWebView, current.fast_web_view != preset.fast_web_view);
+        compare(CompressContent, current.compress_content != preset.compress_content);
+    }
+    return changes;
+}
+
+} // namespace
+
+bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
+{
+    return !pdf_changes(*this, preset).empty();
 }
 
 namespace {
@@ -994,6 +1040,97 @@ private:
     bool _unfinished = false;
 };
 
+/// The name of an option and what these settings choose for it, in the words of the window.
+std::pair<Glib::ustring, Glib::ustring> describe_option(PdfChange option, PdfExportSettings const &settings)
+{
+    using enum PdfChange;
+    using Description = std::pair<Glib::ustring, Glib::ustring>;
+    auto flag = [](char const *name, bool on) { return Description(name, on ? _("On") : _("Off")); };
+    auto points = [](char const *name, double size) {
+        return Description(name, Glib::ustring::compose(_("%1 pt"), size));
+    };
+    auto reduction = [](char const *name, std::string const &ppi) {
+        Glib::ustring value = _("Off");
+        for (auto const &size : RGB_SIZES) {
+            if (ppi == size.ppi) value = Glib::ustring::compose(_("%1 ppi (above %2 ppi)"), size.ppi, size.above);
+        }
+        return Description(name, value);
+    };
+    auto jpeg = [](char const *name, std::string const &quality) {
+        return Description(name, quality == "95" ? _("High (95)") : quality == "80" ? _("Medium (80)")
+                                 : quality == "60" ? _("Low (60)") : _("Off"));
+    };
+    switch (option) {
+        case Text:
+            return Description(_("Text"), settings.text == "LaTeX" ? _("Omit text, write a LaTeX file")
+                                          : settings.text == "paths" ? _("Convert to outlines") : _("Embed fonts"));
+        case Bleed: {
+            auto const &[top, right, bottom, left] = settings.custom_bleed;
+            Glib::ustring value;
+            if (settings.page_bleed) {
+                value = _("Document bleed");
+            } else if (settings.trim_only()) {
+                value = _("None, stops at the trim edge");
+            } else if (top == right && right == bottom && bottom == left) {
+                value = Glib::ustring::compose(_("%1 pt on all sides"), top);
+            } else {
+                value = Glib::ustring::compose(_("Top %1 pt, right %2 pt, bottom %3 pt, left %4 pt"),
+                                               top, right, bottom, left);
+            }
+            return Description(_("Bleed"), value);
+        }
+        case DownsampleRgb: return reduction(_("Downsample RGB PNGs"), settings.downsample_rgb);
+        case JpegRgb: return jpeg(_("JPEG quality for RGB PNGs"), settings.jpeg_rgb);
+        case DownsampleGray: return reduction(_("Downsample grayscale PNGs"), settings.downsample_gray);
+        case JpegGray: return jpeg(_("JPEG quality for grayscale PNGs"), settings.jpeg_gray);
+        case PredictRgb: return flag(_("Optimize RGB pictures without losing detail"), settings.rgb_prediction);
+        case MonoPng: return flag(_("Keep monochrome PNGs at 1 bit"), settings.mono_png_1bit);
+        case GrayIcc:
+            return flag(_("Keep grayscale ICC profiles from PDF pictures"), settings.keep_retained_gray_icc);
+        case Effects:
+            return Description(_("Filter effects"), settings.rasterize
+                ? Glib::ustring::compose(_("Rasterize at %1 ppi"), settings.resolution)
+                : Glib::ustring(_("Not rasterized")));
+        case Strokes: return flag(_("Convert strokes to outlines"), settings.strokes);
+        case TrimMarks: return flag(_("Trim marks"), settings.trim_marks);
+        case BleedMarks: return flag(_("Bleed marks"), settings.bleed_marks);
+        case Registration: return flag(_("Registration marks"), settings.registration_marks);
+        case ColourBar: return flag(_("CMYK colour bar"), settings.colour_bar);
+        case PageInformation: return flag(_("Page information"), settings.page_information);
+        case MarkOffset: return points(_("Mark offset"), settings.trim_mark_offset);
+        case MarkWeight: return points(_("Mark weight"), settings.trim_mark_weight);
+        case Version:
+            return Description(_("Compatibility"),
+                               settings.version == "PDF-1.7" ? _("Acrobat 8 (PDF 1.7)") : _("PDF 2.0"));
+        case Hyperlinks: return flag(_("Preserve hyperlinks"), settings.hyperlinks);
+        case Layers: return flag(_("Preserve visible layers"), settings.layers);
+        case Thumbnails: return flag(_("Embed page thumbnails"), settings.thumbnails);
+        case FastWebView: return flag(_("Optimize for Fast Web View"), settings.fast_web_view);
+        case CompressContent: return flag(_("Compress text and line art"), settings.compress_content);
+    }
+    return {};
+}
+
+/// A line for each change, with the current choice and the one in the preset.
+Glib::ustring describe_changes(std::vector<PdfChange> const &changes, PdfExportSettings const &current,
+                               PdfExportSettings const &preset)
+{
+    Glib::ustring text;
+    for (auto change : changes) {
+        auto const now = describe_option(change, current);
+        if (!text.empty()) text += "\n";
+        text += Glib::ustring::compose(_("%1: %2. Preset: %3."), now.first, now.second,
+                                       describe_option(change, preset).second);
+    }
+    if ((current.text == "LaTeX") != (preset.text == "LaTeX")) {
+        // Don't let a short list pass for the same bleed and marks.
+        text += "\n";
+        text += _("With LaTeX text, the PDF uses the document bleed and has no printer’s marks. "
+                  "Options that LaTeX text leaves out are not compared.");
+    }
+    return text;
+}
+
 struct IntentGuidance {
     Glib::ustring summary;
     Glib::ustring detail;
@@ -1561,6 +1698,7 @@ public:
         // The warnings come first, so that a long list of settings can't push them out of view.
         _warnings_group = part(_("Warnings"), "PdfSummaryWarnings", _warnings);
         _warnings_group->get_label_widget()->add_css_class("heading");
+        _changes_group = part(_("Changes from Preset"), "PdfSummaryChanges", _changes);
         part(_("Settings"), "PdfSummary", _summary);
 
         _sections.signal_row_selected().connect([this](Gtk::ListBoxRow *row) {
@@ -1905,8 +2043,8 @@ private:
         show_preset();
     }
 
-    /// Show the preset the settings come from and whether they are still the same. The list is left alone
-    /// until that changes.
+    /// Show the preset the settings come from and whether they are still the same, with any changes in
+    /// Summary. The list of presets is left alone until that changes.
     void show_preset()
     {
         bool const any = !_presets.list().empty();
@@ -1914,7 +2052,10 @@ private:
         _manage.set_tooltip_text(any ? Glib::ustring::compose(
             _("Rename or remove a saved preset. Changes are kept when you choose %1."), _accept)
             : Glib::ustring(_("There are no saved presets to rename or remove.")));
-        bool const modified = _settings.is_modified(base_settings());
+        auto const changes = pdf_changes(_settings, base_settings());
+        bool const modified = !changes.empty();
+        _changes.set_text(describe_changes(changes, _settings, base_settings()));
+        _changes_group->set_visible(modified);
         Glib::ustring description;
         if (!modified && _base >= first_builtin()) {
             description = _builtins[_base - first_builtin()].description + "\n";
@@ -2272,6 +2413,8 @@ private:
     Gtk::TextView _description;
     Gtk::Label _warnings;
     Gtk::Frame *_warnings_group = nullptr;
+    Gtk::Label _changes; ///< What differs from the preset. Its group is hidden if nothing does.
+    Gtk::Frame *_changes_group = nullptr;
     Gtk::Label _summary;
     Gtk::Label *_summary_title = nullptr;
 };
