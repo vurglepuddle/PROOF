@@ -272,15 +272,18 @@ private:
                                                             std::vector<double> const &midpoints,
                                                             std::optional<double> opacity,
                                                             CapyPDF_Device_Colorspace *space, SPDocument *document,
-                                                            std::optional<CapyPDF_IccColorSpaceId> &icc);
+                                                            std::optional<CapyPDF_IccColorSpaceId> &icc,
+                                                            std::array<double, 2> domain = {0, 1});
     std::optional<CapyPDF_FunctionId> get_repeat_function(CapyPDF_FunctionId gradient, bool reflected, int from,
                                                           int to);
     std::optional<CapyPDF_FunctionId> get_ramp_function(std::vector<double> const &offsets,
                                                         std::vector<double> const &midpoints,
-                                                        std::function<capypdf::Color(std::size_t)> const &color);
+                                                        std::function<capypdf::Color(std::size_t)> const &color,
+                                                        std::array<double, 2> domain = {0, 1});
     std::optional<CapyPDF_FunctionId> gradient_function(SPGradient const *gradient, std::optional<double> opacity,
                                                         CapyPDF_Device_Colorspace &color_space,
-                                                        std::optional<CapyPDF_IccColorSpaceId> &icc);
+                                                        std::optional<CapyPDF_IccColorSpaceId> &icc,
+                                                        std::array<double, 2> domain = {0, 1});
     /// PROOF: a gradient on its inks' plates: the colour space of its shading, and what each stop has of
     /// every colorant in it.
     struct InkShading

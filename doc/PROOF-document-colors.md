@@ -375,11 +375,16 @@ on either side of a hard stop. It compares them with the expected
 Classic ramp at selected positions. It also checks how the outermost
 colours fill the areas beyond the first and last stops.
 
-For two different colours at the same endpoint, the current writer
-reserves a short constant interval for the outside colour. On this
-60 pt ramp each end occupies 0.00060 pt. The comparison includes
-these intervals. It does not establish an error bound over the whole
-gradient or predict what will be visible in print.
+On an opaque, unprofiled Classic linear CMYK gradient with Pad, two
+colours at the start or end can share their original position. The
+writer extends the PDF axis to put the constant part outside the
+ramp. It keeps the earlier layout if the longer axis could move an
+endpoint at PDF precision or collapse distinct stops on reopening.
+The check reads the PDF back into SVG and verifies positions, inks
+and midpoints. Repeat and Reflect still reserve a short constant
+interval inside the ramp. On this 60 pt example that uses 0.00060 pt
+per end. The comparisons are samples. A whole-ramp error bound and
+a press proof remain separate work.
 
 ### Comparing RGB-to-CMYK gradient conversion (Q1, 2026-12-27)
 

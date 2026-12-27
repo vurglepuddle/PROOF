@@ -223,9 +223,14 @@ if [[ $scope == plates ]]; then
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-classic-gradient-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
-        --output "$(cygpath -am "$run/classic")" | tr -d '\r' | tee "$run/classic.log"
+        --reopen --output "$(cygpath -am "$run/classic")" | tr -d '\r' | tee "$run/classic.log"
     for name in pad repeat reflect; do
         grep -Fq "PASS $name: domain " "$run/classic.log" || { echo "Missing Classic result for $name" >&2; exit 1; }
+    done
+    for check in 'pad with hard stop only at 0' 'pad with hard stop only at 1' \
+                 'distinct knots close to zero, coordinate rounding and stop opacity' \
+                 'reopened pad positions, inks and midpoints'; do
+        grep -Fxq "PASS $check" "$run/classic.log" || { echo "Missing Classic result for $check" >&2; exit 1; }
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \

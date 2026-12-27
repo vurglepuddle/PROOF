@@ -697,6 +697,56 @@ static std::array<Geom::Point, 2> before(Geom::Rect const &area, Geom::Affine co
     return {Geom::Point(x - 2, 0), Geom::Point(x - 1, 0)};
 }
 
+// A repeated stop at 0 or 1 supplies the pad colour. Put that constant piece
+// beyond the original line so the full interval is available to the curve.
+// Limit this to opaque, unprofiled Classic process CMYK with no ink or mask.
+static std::array<double, 2> linear_pad_domain(SPLinearGradient const *linear, Geom::Point const &from,
+                                               Geom::Point const &along)
+{
+    constexpr std::array<double, 2> unit{0, 1};
+    auto const &stops = linear->getGradientVector()->stops;
+    if (stops.size() < 3 || stops.front().offset != 0 || stops.back().offset != 1) return unit;
+    bool const left = stops[1].offset == 0;
+    bool const right = stops[stops.size() - 2].offset == 1;
+    if ((!left && !right) || PerceptualGradient::enabled(linear) ||
+        Colors::DocumentColors::mode(linear->document) != Colors::Space::Type::CMYK ||
+        Colors::DocumentColors::assignedSpace(linear->document)) return unit;
+    for (auto const &child : linear->getVector()->children) {
+        if (is<SPStop>(&child) && child.getAttribute("proof:ink")) return unit;
+    }
+
+    // PDF coordinates are written to six places. Keep both original endpoints
+    // in exactly the same places after that rounding, including on oblique axes.
+    auto const coordinate = [](double v) -> std::optional<double> {
+        auto const scaled = v * 1e6;
+        // Don't depend on the formatter's tie rule or lose half-unit resolution.
+        if (!(std::abs(scaled) < 0x1p52) || std::abs(scaled - std::round(scaled)) == .5) return {};
+        return std::round(scaled);
+    };
+    for (auto const axis : {X, Y}) {
+        double const a = from[axis], d = along[axis];
+        if (d == 0 && std::isfinite(a)) continue;
+        auto const u = coordinate(a), v = coordinate(a + d);
+        if (!u || !v || (left && coordinate(a - d) != *u - (*v - *u)) ||
+            (right && coordinate(a + 2 * d) != *v + (*v - *u))) return unit;
+    }
+
+    // Reopening stretches the whole shading back onto SVG offsets in [0,1].
+    // Keep the previous layout when two distinct knots would become one float.
+    double const lo = left ? -1 : 0, hi = right ? 2 : 1;
+    double last = -1;
+    float previous = -1;
+    for (auto const &stop : stops) {
+        if (!stop.color || stop.color->getOpacity() != 1 ||
+            stop.color->getSpace()->getType() != Colors::Space::Type::CMYK) return unit;
+        auto const position = static_cast<float>((stop.offset - lo) / (hi - lo));
+        if (!std::isfinite(position) || (stop.offset > last && position <= previous)) return unit;
+        previous = position;
+        last = stop.offset;
+    }
+    return {lo, hi};
+}
+
 /**
  * Generate a linear gradient or linear gradient mask
  *
@@ -723,10 +773,13 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
     auto const cm = to_object * frame.to_stream;
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
-    if (auto func = gradient_function(linear, opacity, color_space, icc)) {
-        auto d1 = 0.0;
-        auto d2 = 1.0;
-        auto p1 = from, p2 = from + along;
+    std::array<double, 2> domain{0, 1};
+    if (!opacity && linear->fetchSpread() == SP_GRADIENT_SPREAD_PAD && along != Geom::Point() && !cm.isSingular()) {
+        domain = linear_pad_domain(linear, from, along);
+    }
+    if (auto func = gradient_function(linear, opacity, color_space, icc, domain)) {
+        auto [d1, d2] = domain;
+        auto p1 = d1 == 0 ? from : from - along, p2 = from + along * d2;
 
         if (along == Geom::Point()) {
             auto const ends = before(cover, to_object);
@@ -1052,7 +1105,8 @@ std::optional<CapyPDF_PatternId> Document::get_hatch_pattern(SPHatch const *hatc
 /// they have plates, otherwise the one its colours blend in.
 std::optional<CapyPDF_FunctionId> Document::gradient_function(SPGradient const *gradient, std::optional<double> opacity,
                                                               CapyPDF_Device_Colorspace &color_space,
-                                                              std::optional<CapyPDF_IccColorSpaceId> &icc)
+                                                              std::optional<CapyPDF_IccColorSpaceId> &icc,
+                                                              std::array<double, 2> domain)
 {
     if (auto const inks = opacity ? std::nullopt : ink_shading(gradient)) {
         icc = inks->space;
@@ -1075,7 +1129,7 @@ std::optional<CapyPDF_FunctionId> Document::gradient_function(SPGradient const *
     }
     std::vector<double> midpoints;
     auto const vector = GradientRendering::pdf_vector(gradient, &midpoints);
-    return get_gradient_function(vector, midpoints, opacity, &color_space, gradient->document, icc);
+    return get_gradient_function(vector, midpoints, opacity, &color_space, gradient->document, icc, domain);
 }
 
 /**
@@ -1088,7 +1142,8 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
                                                                   std::optional<double> opacity,
                                                                   CapyPDF_Device_Colorspace *pdf_space,
                                                                   SPDocument *document,
-                                                                  std::optional<CapyPDF_IccColorSpaceId> &icc)
+                                                                  std::optional<CapyPDF_IccColorSpaceId> &icc,
+                                                                  std::array<double, 2> domain)
 {
     if (vector.stops.empty()) {
         return {};
@@ -1104,7 +1159,7 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     for (auto const &stop : vector.stops) offsets.push_back(stop.offset);
     return get_ramp_function(offsets, midpoints, [&](std::size_t stop) {
         return get_shading_color(*vector.stops[stop].color->converted(color_space), opacity);
-    });
+    }, domain);
 }
 
 /**
@@ -1113,17 +1168,18 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
  */
 std::optional<CapyPDF_FunctionId> Document::get_ramp_function(std::vector<double> const &offsets,
                                                               std::vector<double> const &midpoints,
-                                                              std::function<capypdf::Color(std::size_t)> const &color)
+                                                              std::function<capypdf::Color(std::size_t)> const &color,
+                                                              std::array<double, 2> domain)
 {
-    static auto domain = std::to_array({0.0, 1.0});
+    static auto unit = std::to_array({0.0, 1.0});
     auto const stops = offsets.size();
 
     // PROOF: the pieces of the gradient, each up to its end and from one colour to another. Two
     // stops at one place (a hard stop) have nothing between them, and PDF's Bounds must increase:
     // Poppler, which PROOF's check of an .ai against its page and its PDF import draw with, draws
     // equal ones wrongly. Inside the gradient such a pair is left out, which changes nothing. At an
-    // end it decides the colour the gradient extends with, the first stop before the start and the
-    // last after the end as SVG has it, so it becomes a sliver of that colour too narrow to see.
+    // end it decides the colour the gradient extends with. Use an outer constant piece
+    // on an extended domain, retaining the narrow inside piece on the other paths.
     struct Piece
     {
         double to;
@@ -1143,13 +1199,13 @@ std::optional<CapyPDF_FunctionId> Document::get_ramp_function(std::vector<double
         double const first_width = pieces.front().to - front;
         double const last_width = back - (pieces.size() > 1 ? pieces[pieces.size() - 2].to : front);
         if (offsets[1] <= front) {
-            double const sliver = std::min(1e-5, first_width / 3);
+            double const sliver = domain[0] < 0 ? 0 : std::min(1e-5, first_width / 3);
             pieces.insert(pieces.begin(), {front + sliver, 0, 0});
         }
         if (offsets[stops - 2] >= back) {
-            double const sliver = std::min(1e-5, last_width / 3);
+            double const sliver = domain[1] > 1 ? 0 : std::min(1e-5, last_width / 3);
             pieces.back().to = back - sliver;
-            pieces.push_back({back, stops - 1, stops - 1});
+            pieces.push_back({domain[1] > 1 ? domain[1] : back, stops - 1, stops - 1});
         }
     }
 
@@ -1165,7 +1221,7 @@ std::optional<CapyPDF_FunctionId> Document::get_ramp_function(std::vector<double
         bool const reverse = midpoint < .5;
         auto c1 = color(reverse ? piece.to_stop : piece.from_stop);
         auto c2 = color(reverse ? piece.from_stop : piece.to_stop);
-        auto func = capypdf::Type2Function(domain.data(), domain.size(), c1, c2,
+        auto func = capypdf::Type2Function(unit.data(), unit.size(), c1, c2,
                                            PerceptualGradient::midpoint_exponent(midpoint));
         functs.push_back(_gen.add_function(func));
         encode.emplace_back(reverse ? 1.0 : 0.0);

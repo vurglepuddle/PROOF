@@ -1,10 +1,11 @@
-"""Decode one Classic DeviceCMYK ramp in the actual PDF. Synthetic, headless.
+"""Decode Classic DeviceCMYK ramps in the actual PDF. Synthetic, headless.
 
-The two end slivers are today's compromise for hard stops with pad. Measure
-them explicitly. This compares samples, with no claim about intermediate errors.
+Check the full pad ramp, both one-sided ends and unchanged repeat/reflect
+seams. This compares samples, with no claim about intermediate errors.
 """
 import argparse
 from bisect import bisect_right
+from ctypes import c_float
 from decimal import Decimal as D, localcontext
 from io import BytesIO
 import math
@@ -12,13 +13,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from xml.etree import ElementTree
 
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
 
 
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
-  xmlns:xlink="http://www.w3.org/1999/xlink" width="200pt" height="100pt" viewBox="0 0 200 100"
+  xmlns:xlink="http://www.w3.org/1999/xlink" width="200pt" height="250pt" viewBox="0 0 200 250"
   proof:color-mode="CMYK">
   <defs>
     <linearGradient id="pad" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="20" y2="20">
@@ -33,13 +35,40 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:docume
       gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="50" y2="50"/>
     <linearGradient id="reflect" xlink:href="#pad" spreadMethod="reflect"
       gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="80" y2="80"/>
+    <linearGradient id="left" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="110" y2="110">
+      <stop offset="0" style="stop-color:device-cmyk(0 0 0 1)"/>
+      <stop offset="0" style="stop-color:device-cmyk(1 0 0 0)"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 1 0 0)"/>
+    </linearGradient>
+    <linearGradient id="right" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="140" y2="140">
+      <stop offset="0" style="stop-color:device-cmyk(1 0 0 0)"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 1 0 0)"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 0 0 1)"/>
+    </linearGradient>
+    <linearGradient id="close" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="170" y2="170">
+      <stop offset="0" style="stop-color:device-cmyk(0 0 0 1)"/>
+      <stop offset="0" style="stop-color:device-cmyk(1 0 0 0)"/>
+      <stop offset=".000000000001" style="stop-color:device-cmyk(0 1 0 0)"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 0 1 0)"/>
+    </linearGradient>
+    <linearGradient id="tie" xlink:href="#left" gradientUnits="userSpaceOnUse"
+      x1="70" x2="130" y1="200.0234375" y2="200.0390625"/>
+    <linearGradient id="alpha" gradientUnits="userSpaceOnUse" x1="70" x2="130" y1="230" y2="230">
+      <stop offset="0" style="stop-color:device-cmyk(0 0 0 1)"/>
+      <stop offset="0" style="stop-color:device-cmyk(1 0 0 0);stop-opacity:.5"/>
+      <stop offset="1" style="stop-color:device-cmyk(0 1 0 0)"/>
+    </linearGradient>
   </defs>
   <rect x="20" y="10" width="160" height="20" fill="url(#pad)"/>
   <rect x="20" y="40" width="160" height="20" fill="url(#repeat)"/>
   <rect x="20" y="70" width="160" height="20" fill="url(#reflect)"/>
+  <rect x="20" y="100" width="160" height="20" fill="url(#left)"/>
+  <rect x="20" y="130" width="160" height="20" fill="url(#right)"/>
+  <rect x="20" y="160" width="160" height="20" fill="url(#close)"/>
+  <rect x="20" y="190" width="160" height="20" fill="url(#tie)"/>
+  <rect x="20" y="220" width="160" height="20" fill="url(#alpha)"/>
 </svg>"""
 EDGE, HALF = D('.00001'), D('.5')
-WIDTH = HALF - EDGE
 
 
 def shadings(reader, contents, resources):
@@ -97,14 +126,17 @@ def stitch(fn, spread, powers):
     bounds, encode = vals['Bounds'], vals['Encode']
     children = [f.get_object() for f in fn['/Functions']]
     assert len(children) == len(bounds) + 1, vals
-    if spread == 'pad':
-        assert (low, high) == (0, 1) and bounds == [EDGE, HALF, 1 - EDGE], vals
+    if spread in ('pad', 'period'):
+        if spread == 'pad':
+            assert (low, high) == (-1, 2) and bounds == [0, HALF, 1], vals
+        else:
+            assert (low, high) == (0, 1) and bounds == [EDGE, HALF, 1 - EDGE], vals
         assert encode == [0, 1, 1, 0, 0, 1, 0, 1], vals
         pieces = [exponential(f, n) for f, n in zip(children, [D(1), *powers, D(1)])]
     else:
         assert (low, high) == (-1, 2) and bounds == [0, 1], vals
         assert encode == ([0, 1] * 3 if spread == 'repeat' else [1, 0, 0, 1, 1, 0]), vals
-        pieces = [stitch(f, 'pad', powers) for f in children]
+        pieces = [stitch(f, 'period', powers) for f in children]
     knots = [low, *bounds, high]
 
     def sample(s):
@@ -116,30 +148,35 @@ def stitch(fn, spread, powers):
     return sample
 
 
-def reference(t, powers):
-    if t < EDGE:
+def reference(t, powers, edge):
+    if t < edge:
         return 0, 0, 0, 1
     if t < HALF:
-        cyan = ((HALF - t) / WIDTH) ** powers[0]
+        cyan = ((HALF - t) / (HALF - edge)) ** powers[0]
         return cyan, 1 - cyan, 0, 0
-    if t < 1 - EDGE:
-        black = ((t - HALF) / WIDTH) ** powers[1]
+    if t < 1 - edge:
+        black = ((t - HALF) / (HALF - edge)) ** powers[1]
         return 0, 0, 1 - black, black
     return 0, 0, 0, 0
 
 
-def check(shading, spread, y):
+def geometry(shading, y, lo, hi):
     assert shading['/ShadingType'] == 2 and shading['/ColorSpace'] == '/DeviceCMYK', shading
     assert [flag.value for flag in shading['/Extend']] == [True, True]
     vals = numbers(shading)
-    lo, hi = (0, 1) if spread == 'pad' else (-1, 2)
     assert vals['Domain'] == [lo, hi] and vals['Coords'] == [70 + 60 * lo, y, 70 + 60 * hi, y], vals
+
+
+def check(shading, spread, y):
+    lo, hi = -1, 2
+    geometry(shading, y, lo, hi)
     powers = [HALF.ln() / m.ln() for m in (D('.65'), D('.87'))]
     sample = stitch(shading['/Function'], spread, powers)
     # Both midpoints, the hard edges, additional interior samples and
     # the adjacent binary64 numbers on both sides of every boundary.
-    probes = [D(0), EDGE, EDGE + WIDTH * D('.35'), D('.3'), HALF,
-              D('.7'), HALF + WIDTH * D('.87'), 1 - EDGE, D(1)]
+    edge = D(0) if spread == 'pad' else EDGE
+    probes = [D(0), EDGE / 2, EDGE, edge + (HALF - edge) * D('.35'), D('.3'), HALF,
+              D('.7'), HALF + (HALF - edge) * D('.87'), 1 - EDGE, 1 - EDGE / 2, D(1)]
     points = set()
     for i in range(lo, hi):
         for t in probes:
@@ -149,11 +186,11 @@ def check(shading, spread, y):
     worst = D(0)
     for s in sorted(points):
         x = min(D(hi), max(D(lo), s))  # Both ends extend.
-        period = min(hi - 1, math.floor(x))
+        period = 0 if spread == 'pad' else min(hi - 1, math.floor(x))
         t = x - period
         if spread == 'reflect' and period % 2:
             t = 1 - t
-        actual, expected = sample(x), reference(t, powers)
+        actual, expected = sample(x), reference(t, powers, edge)
         error = max(abs(a - b) for a, b in zip(actual, expected))
         # With N >= 1, rounding N to six places moves u**N by at most 0.5e-6 / e.
         assert error <= D('2e-7'), (spread, s, actual, expected)
@@ -161,10 +198,69 @@ def check(shading, spread, y):
     print(f'PASS {spread}: domain [{lo}, {hi}], {len(points)} samples, largest CMYK difference {worst:.3g}')
 
 
+def one_end(shading, end, y):
+    geometry(shading, y, end - 1, end + 1)
+    fn = shading['/Function']
+    data = numbers(fn)
+    assert fn['/FunctionType'] == 3 and data['Domain'] == [end - 1, end + 1], data
+    assert data['Bounds'] == [end] and data['Encode'] == [0, 1, 0, 1], data
+    pieces = [exponential(f.get_object(), D(1)) for f in fn['/Functions']]
+    assert len(pieces) == 2
+    for u in (D(0), HALF, D(1)):
+        assert pieces[end](u) == (0, 0, 0, 1)
+        assert pieces[1 - end](u) == (1 - u, u, 0, 0)
+    print(f'PASS pad with hard stop only at {end}')
+
+
+def unchanged(close, tie, alpha):
+    # Stretching [0,1] onto half the line would collapse the first two
+    # distinct knots into .5 when reopened as float SVG stop offsets.
+    geometry(close, 170, 0, 1)
+    data = numbers(close['/Function'])
+    assert data['Domain'] == [0, 1], data
+    a, b = map(float, data['Bounds'])
+    assert b == c_float(1e-12).value and a == b / 3, data
+    # At a six-place tie an extended axis could move an oblique line.
+    # A half-opaque stop must keep the colour registered to its mask.
+    assert numbers(tie)['Coords'] == [70, D('200.023438'), 130, D('200.039062')]
+    geometry(alpha, 230, 0, 1)
+    for shading in (tie, alpha):
+        data = numbers(shading['/Function'])
+        assert data['Domain'] == [0, 1] and data['Bounds'] == [EDGE], data
+    print('PASS distinct knots close to zero, coordinate rounding and stop opacity')
+
+
+def reopened(path):
+    # The imported SVG normalizes the longer line back to [0,1]. Check where
+    # each stop lands in the original axis, including the editor's float offsets.
+    ramp, = [g for g in ElementTree.parse(path).findall('.//{*}linearGradient')
+             if float(g.get('y1', 0)) == 20 and len(g)]
+    start, end = float(ramp.get('x1')), float(ramp.get('x2'))
+    stops = ramp.findall('{*}stop')
+    positions = [start + (end - start) * c_float(float(s.get('offset', 0))).value for s in stops]
+    assert len(stops) == 8 and all(abs(a - b) < .00001 for a, b in
+                                   zip(positions, [10, 70, 70, 100, 100, 130, 130, 190])), positions
+
+    def channels(stop):
+        css = stop.get('style', '')
+        match = re.search(r'(?:device-cmyk|icc-color)\(([^)]*)\)', css)
+        assert match, css
+        return tuple(float(v) for v in match[1].replace(',', ' ').split()[-4:])
+
+    k, c, m, y, paper = (0, 0, 0, 1), (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 0)
+    colors = [channels(stop) for stop in stops]
+    assert colors == [k, k, c, m, y, k, paper, paper], colors
+    for i, expected in ((2, .35), (4, .87)):
+        midpoint = float(stops[i].attrib['{urn:x-proof:document:1}gradient-midpoint'])
+        assert abs(midpoint - expected) < 1e-6, (i, midpoint)
+    print('PASS reopened pad positions, inks and midpoints')
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--reopen', action='store_true', help='also read the PDF back into SVG')
     args = parser.parse_args()
     if not (args.data_dir / 'inkscape' / 'ui' / 'units.xml').is_file():
         parser.error('--data-dir must be the installed share directory')
@@ -178,19 +274,29 @@ def main():
                XDG_CONFIG_HOME=str(out / 'config'), XDG_CACHE_HOME=str(out / 'cache'), XDG_DATA_HOME=str(out / 'data'),
                INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
-    result = subprocess.run([str(args.inkscape), str(svg), f'--export-filename={pdf}'], env=env,
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
-    (out / 'print.log').write_bytes(result.stdout + result.stderr)
-    result.check_returncode()
+    def export(label, source, target):
+        result = subprocess.run([str(args.inkscape), str(source), f'--export-filename={target}'], env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        (out / f'{label}.log').write_bytes(result.stdout + result.stderr)
+        result.check_returncode()
+
+    export('print', svg, pdf)
     reader = PdfReader(BytesIO(pdf.read_bytes()), strict=True)
     page, = reader.pages
-    pad, repeat, reflect = shadings(reader, page['/Contents'], page['/Resources'])
+    rows = shadings(reader, page['/Contents'], page['/Resources'])
+    pad, repeat, reflect, left, right, close, tie, alpha = rows
     with localcontext() as ctx:
         ctx.prec = 50
         check(pad, 'pad', 20)
         check(repeat, 'repeat', 50)
         check(reflect, 'reflect', 80)
-    print(f'Hard stops at the ends use constant intervals {EDGE} wide ({60 * EDGE} pt on this ramp).')
+        one_end(left, 0, 110)
+        one_end(right, 1, 140)
+        unchanged(close, tie, alpha)
+    if args.reopen:
+        opened = out / 'opened.svg'
+        export('reopen', pdf, opened)
+        reopened(opened)
 
 
 if __name__ == '__main__':
