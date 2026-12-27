@@ -1928,13 +1928,13 @@ TEST_F(TransformStrokeTest, CloneKeepsDashesWhenItSuppliesWidthOrPattern)
         ASSERT_TRUE(use && use->get_original());
         DocumentUndo::setUndoSensitive(doc.get(), true);
         if (percent) {
-            scale_stroke_widths({use}, 2, false);
+            EXPECT_FALSE(scale_stroke_widths({use}, 2, false));
         } else {
             auto css = sp_repr_css_attr_new();
             sp_repr_css_set_property_double(css, "stroke-width", 16);
             sp_desktop_apply_css_recursive(use, css, true);
             sp_repr_css_attr_unref(css);
-            match_clone_widths({use}, 16);
+            EXPECT_FALSE(match_clone_widths({use}, 16));
         }
         DocumentUndo::done(doc.get(), Util::Internal::ContextString("Set stroke width"), "");
         doc->ensureUpToDate();
@@ -1986,12 +1986,43 @@ TEST_F(TransformStrokeTest, CloneKeepsProtectedAndSourceOwnedDashDeclarations)
         ASSERT_TRUE(use && use->get_original());
         std::string const source = use->get_original()->getAttribute("style");
         std::string const local = use->getAttribute("style");
-        scale_stroke_widths({use}, 2, c.scale);
+        EXPECT_EQ(scale_stroke_widths({use}, 2, c.scale), !c.scale);
         doc->ensureUpToDate();
         EXPECT_EQ(use->get_original()->getAttribute("style"), source);
         EXPECT_EQ(use->getAttribute("style"), local);
         EXPECT_NEAR(shown_stroke_width(*use).value_or(0), 8, 1e-5);
     }
+}
+
+TEST_F(TransformStrokeTest, CloneDashNoticeOnlyForChangedPatterns)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/options/dash/scale", false);
+    auto doc = load("<defs><path id='line' d='M20 30H240' stroke-width='4' stroke-dasharray='12,5'/>"
+                    "<path id='solid' d='M20 40H240' stroke-width='4'/>"
+                    "<g id='pair'><use xlink:href='#solid'/><use xlink:href='#line'/></g></defs>"
+                    "<use id='u' xlink:href='#line'/>"
+                    "<use id='s' xlink:href='#solid'/>"
+                    "<use id='p' xlink:href='#pair'/>"
+                    "<use id='off' xlink:href='#line' opacity='0'/>"
+                    "<path id='plain' d='M20 50H240' stroke-width='4' stroke-dasharray='12,5'/>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    auto use = cast<SPUse>(item("u"));
+    ASSERT_TRUE(use && use->child && item("s") && item("p") && item("off") && item("plain"));
+    EXPECT_FALSE(match_clone_widths({use}, 4));
+    EXPECT_TRUE(match_clone_widths({use}, 8));
+    doc->ensureUpToDate();
+    EXPECT_DOUBLE_EQ(shown_stroke_width(*use).value_or(0), 8);
+    ASSERT_EQ(use->child->style->stroke_dasharray.values.size(), 2u);
+    EXPECT_DOUBLE_EQ(use->child->style->stroke_dasharray.values[0].computed * stroke_scale(use->child), 24);
+    EXPECT_FALSE(match_clone_widths({use}, 8));
+    EXPECT_FALSE(scale_stroke_widths({item("plain"), item("s"), item("off")}, 2, false));
+    EXPECT_TRUE(scale_stroke_widths({item("s"), item("p")}, 2, false));
+    prefs->setBool("/options/dash/scale", true);
+    EXPECT_FALSE(match_clone_widths({use}, 4));
 }
 
 TEST_F(TransformStrokeTest, CloneInReferencedGroupKeepsEachInheritedWidth)

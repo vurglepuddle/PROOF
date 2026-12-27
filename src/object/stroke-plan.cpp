@@ -1016,18 +1016,20 @@ bool fit_fixed_dashes(SPUse &use, double by)
     return true;
 }
 
-void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several, bool dashes)
+bool fit_clone_widths(std::vector<CloneWidth> const &clones, bool several, bool dashes)
 {
+    bool scaled_dashes = false;
     // One clone can show another, so go round until nothing changes any more.
     for (size_t turn = 0; turn < clones.size() + 2; ++turn) {
         bool changed = false;
         for (auto [use, wanted] : clones) {
             use->document->ensureUpToDate();
             std::optional<double> first;
-            bool uneven = false, mixed = false;
+            bool uneven = false, mixed = false, dashed = false;
             measure_strokes(*use, [&](SPItem &, PrintedStroke const &pen) {
                 if (pen.resource) return;
                 if (!first) first = pen.major;
+                dashed |= pen.clone_dashes;
                 uneven |= pen.uneven();
                 mixed |= std::abs(pen.major - *first) > 1e-6 * *first;
             });
@@ -1038,20 +1040,23 @@ void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several, bool 
                 continue;
             } else {
                 if (dashes || !fit_fixed_dashes(*use, wanted / *first)) {
-                    write_clone_pen(*use, clone_stroke_scale(*use) * wanted / *first, false);
+                    auto const before = clone_stroke_scale(*use);
+                    write_clone_pen(*use, before * wanted / *first, false);
+                    if (!dashes && dashed && !same_scale(before, clone_stroke_scale(*use))) scaled_dashes = true;
                 }
             }
             changed = true;
         }
-        if (!changed) return;
+        if (!changed) break;
     }
+    return scaled_dashes;
 }
 
 } // namespace
 
-void match_clone_widths(std::vector<SPItem *> const &items, double width)
+bool match_clone_widths(std::vector<SPItem *> const &items, double width)
 {
-    if (!std::isfinite(width) || width <= 0) return;
+    if (!std::isfinite(width) || width <= 0) return false;
     std::vector<CloneWidth> clones;
     std::unordered_set<SPItem *> done;
     for (auto root : items) {
@@ -1060,12 +1065,12 @@ void match_clone_widths(std::vector<SPItem *> const &items, double width)
             if (use && !use->cloned && !shape_only(*use) && done.insert(use).second) clones.push_back({use, width});
         });
     }
-    fit_clone_widths(clones, false, Preferences::get()->getBool("/options/dash/scale", true));
+    return fit_clone_widths(clones, false, Preferences::get()->getBool("/options/dash/scale", true));
 }
 
-void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes)
+bool scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes)
 {
-    if (!std::isfinite(by) || by <= 0) return;
+    if (!std::isfinite(by) || by <= 0) return false;
     struct Pen {
         SPItem *item;
         double width, offset;
@@ -1092,7 +1097,7 @@ void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool das
     };
     for (auto item : items) read(read, *item);
     for (auto const &pen : pens) write_pen(*pen.item, pen.width, pen.offset, pen.dashes);
-    fit_clone_widths(clones, true, dashes);
+    return fit_clone_widths(clones, true, dashes);
 }
 
 // Give every object the mask planned for it, if others show the same one.

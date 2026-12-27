@@ -20,6 +20,7 @@ struct PrintedStroke {
     double major; // document px along the two principal axes of the pen
     double minor;
     bool resource;
+    bool clone_dashes = false; // This occurrence's pen factor also changes its dash pattern.
     bool uneven() const;
     std::string description() const;
 };

@@ -39,6 +39,7 @@
 #include "object/stroke-plan.h"
 #include "svg/css-ostringstream.h"
 #include "ui/builder-utils.h"
+#include "ui/clone-dash-notice.h"
 #include "ui/util.h"
 #include "ui/dialog/dialog-container.h"
 #include "ui/tools/marker-tool.h"
@@ -213,7 +214,7 @@ void set_item_style_dbl(SPItem* item, const char* attr, double value) {
     set_item_style_str(item, attr, os.str().c_str());
 }
 
-void set_stroke_width(SPItem* item, double width_typed, bool hairline, const Unit* unit) {
+bool set_stroke_width(SPItem* item, double width_typed, bool hairline, const Unit* unit) {
     auto css = new_css_attr();
     if (hairline) {
         // For renderers that don't understand -inkscape-stroke:hairline, fall back to 1px non-scaling
@@ -236,7 +237,7 @@ void set_stroke_width(SPItem* item, double width_typed, bool hairline, const Uni
     }
     // item->style->stroke_dasharray.values = ;
     set_item_style(item, css.get());
-    if (!hairline) match_clone_widths({item}, width);
+    return !hairline && match_clone_widths({item}, width);
 }
 
 void set_item_marker(SPItem* item, int location, const char* attr, const std::string& uri) {
@@ -756,9 +757,10 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         auto scoped(_update.block());
         auto hairline = _unit_selector.get_selected() == _hairline_item;
         auto unit = _unit_selector.getUnit();
-        set_stroke_width(_current_item, width, hairline, unit);
+        bool const scaled_dashes = set_stroke_width(_current_item, width, hairline, unit);
         update_stroke(_current_item);
         DocumentUndo::maybeDone(_current_item->document, "set-stroke-width", RC_("Undo", "Set stroke width"), "dialog-fill-and-stroke", _modified_tag);
+        if (scaled_dashes) warn_scaled_clone_dashes(_desktop, _current_item->document);
     };
     auto set_stroke_unit = [this] {
         if (!can_update()) return;

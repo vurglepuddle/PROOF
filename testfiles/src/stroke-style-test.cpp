@@ -20,6 +20,8 @@
 #include <gtkmm/singleselection.h>
 
 #include "desktop.h"
+#include "desktop-style.h"
+#include "message-stack.h"
 #include "document.h"
 #include "document-undo.h"
 #include "extension/init.h"
@@ -400,6 +402,55 @@ TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
     doc->ensureUpToDate();
     EXPECT_TRUE(hair->style->stroke_extensions.hairline);
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(StrokeStyleTest, WidthEditReportsChangedCloneSpacingOnItsOwnDesktop)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='260' height='100'>"
+        "<defs><path id='source' d='M10 10H180' stroke='black' stroke-width='4' stroke-dasharray='12,5'/></defs>"
+        "<use id='copy' xlink:href='#source'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    SPDesktop other(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    INKSCAPE.add_desktop(&other);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&other); INKSCAPE.remove_desktop(&desktop); });
+    auto copy = doc->getObjectById("copy");
+    ASSERT_TRUE(copy);
+    desktop.getSelection()->set(copy);
+    int messages = 0, elsewhere = 0;
+    auto first = desktop.messageStack()->connectChanged([&](MessageType type, char const *) {
+        if (type == WARNING_MESSAGE) ++messages;
+    });
+    auto second = other.messageStack()->connectChanged([&](MessageType type, char const *) {
+        if (type == WARNING_MESSAGE) ++elsewhere;
+    });
+    auto disconnect = scope_exit([&] { first.disconnect(); second.disconnect(); });
+    auto set_width = [&](char const *width) {
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, "stroke-width", width);
+        sp_desktop_set_style(&desktop, css);
+        sp_repr_css_attr_unref(css);
+        doc->ensureUpToDate();
+    };
+
+    Preferences::get()->setBool("/options/dash/scale", true);
+    set_width("8");
+    EXPECT_EQ(messages, 0);
+    Preferences::get()->setBool("/options/dash/scale", false);
+    set_width("8");
+    EXPECT_EQ(messages, 0);
+    set_width("12");
+    EXPECT_EQ(messages, 1);
+    EXPECT_EQ(desktop.messageStack()->currentMessageType(), WARNING_MESSAGE);
+    EXPECT_STREQ(desktop.messageStack()->currentMessage(),
+                 _("A clone’s dashes scaled with its stroke. Undo the width change to restore the spacing."));
+    set_width("16");
+    EXPECT_EQ(messages, 1);
+    EXPECT_EQ(elsewhere, 0);
 }
 
 TEST_F(StrokeStyleTest, FixedCloneDashesRoundTripInBothEditors)

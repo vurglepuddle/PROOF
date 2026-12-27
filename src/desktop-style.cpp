@@ -19,6 +19,7 @@
 #include <unordered_set>
 
 #include <glibmm.h>
+#include <glibmm/i18n.h>
 
 #include "desktop-style.h"
 
@@ -56,6 +57,7 @@
 #include "svg/css-ostringstream.h"
 #include "svg/svg.h"
 
+#include "ui/clone-dash-notice.h"
 #include "ui/tools/tool-base.h"
 
 
@@ -213,8 +215,8 @@ void sp_desktop_set_style(SPDesktop *desktop, SPCSSAttr *css, bool change, bool 
     return sp_desktop_set_style(desktop->getSelection(), desktop, css, change, write_current, switch_style);
 }
 
-void
-sp_desktop_set_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *css, bool change, bool write_current, bool switch_style)
+static bool apply_desktop_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *css,
+                                bool change, bool write_current, bool switch_style)
 {
     if (write_current) {
         Inkscape::Preferences *prefs = Inkscape::Preferences::get();
@@ -268,7 +270,7 @@ sp_desktop_set_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *cs
     }
 
     if (!change)
-        return;
+        return false;
 
 // 2. Emit signal... See desktop->connectSetStyle in text-tool, tweak-tool, and gradient-drag.
     bool intercepted = desktop->_set_style_signal.emit(css, switch_style);
@@ -307,9 +309,33 @@ sp_desktop_set_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *cs
             !sp_repr_css_property(css, "stroke", nullptr)) {
             SPStyle typed(set->document());
             typed.mergeString((std::string("stroke-width:") + width).c_str());
-            Inkscape::match_clone_widths(set->items_vector(), typed.stroke_width.computed);
+            bool const scaled = Inkscape::match_clone_widths(set->items_vector(), typed.stroke_width.computed);
+            return scaled && !sp_repr_css_property(css, "stroke-dasharray", nullptr) &&
+                   !sp_repr_css_property(css, "stroke-dashoffset", nullptr);
         }
     }
+    return false;
+}
+
+void sp_desktop_set_style(Inkscape::ObjectSet *set, SPDesktop *desktop, SPCSSAttr *css,
+                          bool change, bool write_current, bool switch_style)
+{
+    if (apply_desktop_style(set, desktop, css, change, write_current, switch_style)) {
+        Inkscape::UI::warn_scaled_clone_dashes(desktop, set->document());
+    }
+}
+
+bool Inkscape::UI::adjust_stroke_width(SPDesktop *desktop, SPCSSAttr *css)
+{
+    return apply_desktop_style(desktop->getSelection(), desktop, css, true, true, false);
+}
+
+void Inkscape::UI::warn_scaled_clone_dashes(SPDesktop *desktop, SPDocument const *document)
+{
+    if (!desktop || !document || desktop->getDocument() != document) return;
+    auto stack = desktop->messageStack();
+    auto message = _("A clone’s dashes scaled with its stroke. Undo the width change to restore the spacing.");
+    if (stack && g_strcmp0(stack->currentMessage(), message)) stack->flash(WARNING_MESSAGE, message);
 }
 
 /**

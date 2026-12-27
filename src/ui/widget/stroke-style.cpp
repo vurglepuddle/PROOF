@@ -43,6 +43,7 @@
 #include "object/stroke-plan.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
+#include "ui/clone-dash-notice.h"
 #include "ui/dialog-events.h"
 #include "ui/dialog/dialog-base.h"
 #include "ui/icon-loader.h"
@@ -1032,9 +1033,10 @@ void StrokeStyle::setStrokeWidth()
 
     auto const items = desktop->getSelection()->items_vector();
     bool const percent = unit->abbr == "%" && !isHairlineSelected();
+    bool scaled_dashes = false;
     if (percent) {
         // Of its own width, for each stroke there is: a group's style says nothing about it.
-        scale_stroke_widths(items, width_typed / 100, prefs->getBool("/options/dash/scale", true));
+        scaled_dashes = scale_stroke_widths(items, width_typed / 100, prefs->getBool("/options/dash/scale", true));
         for (auto item : items) {
             if (auto width = shown_stroke_width(*item)) sp_repr_css_set_property_double(css, "stroke-width", *width);
         }
@@ -1050,13 +1052,14 @@ void StrokeStyle::setStrokeWidth()
         sp_desktop_apply_css_recursive (item, css, true);
     }
     if (!percent && !isHairlineSelected() && !items.empty()) {
-        match_clone_widths(items, calc_scale_line_width(width_typed, items.front(), unit));
+        scaled_dashes = match_clone_widths(items, calc_scale_line_width(width_typed, items.front(), unit));
     }
     sp_desktop_set_style (desktop, css, false);
 
     sp_repr_css_attr_unref(css);
     DocumentUndo::done(desktop->getDocument(), RC_("Undo", "Set stroke width"),
                        INKSCAPE_ICON("dialog-fill-and-stroke"));
+    if (scaled_dashes) warn_scaled_clone_dashes(desktop, desktop->getDocument());
 
     if (unit->abbr == "%") {
         // reset to 100 percent

@@ -135,12 +135,14 @@ void scale_strokes(SPItem &root, double expansion);
 void scale_clone_pens(SPItem &root, double expansion);
 // Even out the pens of every clone that shows "root", or something in or around it.
 void settle_clones(SPItem &root);
+// Both width edits return true only to report that a clone's dashes had to scale
+// despite the fixed-dashes setting. This is an advisory, not a success indicator.
 // "width", in pixels on the page, was just written into the styles of "items". The clones in
 // there show their originals' strokes: make those as wide too. A clone that shows several
 // widths stays as it is, since only its original can make them the same.
-void match_clone_widths(std::vector<SPItem *> const &items, double width);
+bool match_clone_widths(std::vector<SPItem *> const &items, double width);
 // Make every stroke in "items" this many times as wide, those that clones show too.
-void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes);
+bool scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes);
 // An original is being dragged. Show its clone with the transform "final".
 void preview_clone_of(SPItem &original, SPUse &use, Geom::Affine const &final, unsigned key);
 // Clones of the groups around an object show it too. Let them follow its drag, and stop that.

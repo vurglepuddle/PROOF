@@ -665,6 +665,7 @@ case "$scope" in
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_stroke-style \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
             StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
+            StrokeStyleTest.WidthEditReportsChangedCloneSpacingOnItsOwnDesktop \
             StrokeStyleTest.CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone
         run_suite test_tool-order \
             ToolOrderModel.ACompleteOrderRoundTripsAndResetNotifies \
@@ -790,6 +791,7 @@ case "$scope" in
             TransformStrokeTest.SharedClipForkAndRetainedSibling \
             TransformStrokeTest.CloneKeepsDashesWhenItSuppliesWidthOrPattern \
             TransformStrokeTest.CloneKeepsProtectedAndSourceOwnedDashDeclarations \
+            TransformStrokeTest.CloneDashNoticeOnlyForChangedPatterns \
             TransformStrokeTest.CloneInReferencedGroupKeepsEachInheritedWidth \
             TransformStrokeTest.WidthsAskedForReachClones \
             TransformStrokeTest.TiledCloneRowsFollowScaleStrokeWidth \

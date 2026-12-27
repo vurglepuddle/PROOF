@@ -237,6 +237,26 @@ std::string PrintedStroke::description() const
 }
 
 namespace {
+// Look at the painted shadow, not the style of the use. A group can
+// contain both a solid stroke and a dashed one of the same width.
+bool clone_dashes(SPItem const &item)
+{
+    auto const &style = *item.style;
+    auto const &array = style.stroke_dasharray;
+    if (!item.cloned || array.values.empty() || !style.stroke_opacity.value ||
+        style.visibility.computed != SP_CSS_VISIBILITY_VISIBLE || style.vector_effect.stroke ||
+        !array.is_valid() || clone_hairline_width(&item)) return false;
+    for (SPObject const *p = &item; p; p = p->parent) {
+        if (p->style && (!p->style->opacity.value || p->style->display.computed == SP_CSS_DISPLAY_NONE)) return false;
+    }
+    // An odd list repeats with marks and gaps exchanged.
+    if (array.values.size() % 2) return true;
+    for (size_t i = 1; i < array.values.size(); i += 2) {
+        if (array.values[i].computed > 0) return true;
+    }
+    return false;
+}
+
 struct Walker {
     StrokeVisitor const &visit;
     std::set<SPObject *> stack;
@@ -264,12 +284,13 @@ struct Walker {
         if (paint && !style->stroke.isNone() && !style->stroke_extensions.hairline &&
             style->stroke_width.computed > 0) {
             auto width = style->stroke_width.computed;
+            bool const dashed = !resource && clone_dashes(item);
             // The singular values are half the sum and difference of the
             // lengths of the conformal and anti-conformal parts.
             auto stretched = [&](Geom::Affine const &m, double width) {
                 auto a = std::hypot(m[0] + m[3], m[1] - m[2]);
                 auto b = std::hypot(m[0] - m[3], m[1] + m[2]);
-                visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource});
+                visit(named, {width * (a + b) / 2, width * std::abs(a - b) / 2, resource, dashed});
             };
             if (style->vector_effect.stroke) {
                 visit(named, {width, width, resource});
@@ -277,7 +298,7 @@ struct Walker {
                 auto page_width = width * world.descrim() * stroke_scale(&item);
                 // It is even in its tile, and stretches with it.
                 if (tile && tile->descrim() > 0) stretched(*tile, page_width / tile->descrim());
-                else visit(named, {page_width, page_width, resource});
+                else visit(named, {page_width, page_width, resource, dashed});
             } else {
                 stretched(world, width);
             }

@@ -88,6 +88,13 @@ the width and the dashes explicitly. The clone's pen can still scale
 the whole pattern. Groups, nested instances, protected styles and
 non-scaling strokes also keep their earlier behaviour.
 
+If a width change scales a clone's dashes while the setting is off,
+look for a message in the status bar. Use **Undo** to get the old
+spacing back. During a drag of the status bar width, the message waits
+for you to release the button. The check looks at the strokes in the
+clone, including groups. It does not test coverage through a clip or
+a mask.
+
 For fixed patterns supplied by a simple clone, the Stroke panel and
 compact controls include the pen scale in the displayed lengths.
 A negative dash offset stays negative. Editing the pattern again

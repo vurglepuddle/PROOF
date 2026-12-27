@@ -32,6 +32,7 @@
 #include "selection.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
+#include "ui/clone-dash-notice.h"
 #include "ui/controller.h"
 #include "ui/cursor-utils.h"
 #include "ui/dialog/dialog-container.h"
@@ -1174,7 +1175,9 @@ RotateableStrokeWidth::value_adjust(double current, double by, guint /*modifier*
     newval = current * (std::exp(std::log(max_f-1) * (by+1)) - 1) / (max_f-2);
 
     SPCSSAttr *css = sp_repr_css_attr_new ();
-    if (final && newval < 1e-6) {
+    bool const remove = final && newval < 1e-6;
+    bool const changed = !remove && std::abs(newval - current) > 1e-9 * current;
+    if (remove) {
         // if dragged into zero and this is the final adjust on mouse release, delete stroke;
         // if it's not final, leave it a chance to increase again (which is not possible with "none")
         sp_repr_css_set_property (css, "stroke", "none");
@@ -1183,7 +1186,9 @@ RotateableStrokeWidth::value_adjust(double current, double by, guint /*modifier*
         sp_repr_css_set_property_double (css, "stroke-width", newval);
     }
 
-    sp_desktop_set_style (parent->getDesktop(), css);
+    // A drag can issue many edits. The final one often repeats the last motion.
+    bool const scaled = adjust_stroke_width(parent->getDesktop(), css);
+    scaled_dashes = changed && (scaled_dashes || scaled);
     sp_repr_css_attr_unref (css);
     return newval - current;
 }
@@ -1194,6 +1199,7 @@ void RotateableStrokeWidth::do_motion(double by, guint modifier)
 
     // if this is the first motion after a mouse grab, remember the current width
     if (!startvalue_set) {
+        scaled_dashes = false;
         startvalue = parent->current_stroke_width;
         // if it's 0, adjusting (which uses multiplication) will not be able to change it, so we
         // cheat and provide a non-zero value
@@ -1225,6 +1231,7 @@ void RotateableStrokeWidth::do_release(double by, guint modifier)
         undokey = "swrot1";
     }
     parent->getDesktop()->getTool()->message_context->clear();
+    if (scaled_dashes) warn_scaled_clone_dashes(parent->getDesktop(), parent->getDesktop()->getDocument());
 }
 
 void RotateableStrokeWidth::do_scroll(double by, guint modifier)

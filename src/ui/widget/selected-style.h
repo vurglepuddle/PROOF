@@ -108,6 +108,7 @@ private:
     double startvalue;
     bool startvalue_set;
     bool adjustable = false;
+    bool scaled_dashes = false;
 
     gchar const *undokey;
 };
