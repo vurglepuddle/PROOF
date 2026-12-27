@@ -16,6 +16,8 @@
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
+#include <gtkmm/menubutton.h>
+#include <gtkmm/popover.h>
 #include <gtkmm/spinbutton.h>
 #include <gtkmm/textbuffer.h>
 #include <gtkmm/textview.h>
@@ -589,6 +591,117 @@ std::vector<std::string> page_of(std::vector<std::string> const &ids, std::size_
     return {ids.begin() + std::min(start, ids.size()), ids.begin() + std::min(start + 50, ids.size())};
 }
 
+TEST(PreflightWindowTest, FindingDetailsKeepFullCloneAndSourceAndClearOnChange)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true);
+    auto const instance = "copy" + std::string(90, 'x');
+    auto const source = "curve" + std::string(90, 'y');
+    // The first page follows the viewport at the origin. Keep it clear
+    // of the clone on the second page, including the scaled pen.
+    auto const svg = Glib::ustring::compose(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             width="100" height="100" viewBox="0 0 100 100">
+          <defs>
+            <view id="one" viewBox="0 0 100 100"/>
+            <view id="two" viewBox="120 0 100 100"/>
+            <path id="%1" inkscape:label="Edge &amp; seam" d="M0 0 Q5 12 0 24"
+                  fill="none" stroke="device-cmyk(0 0 0 1)" stroke-width=".1"/>
+          </defs>
+          <use id="%2" inkscape:label="Front &lt;A&gt;" xlink:href="#%1" transform="translate(140 10) scale(2 1)"/>
+        </svg>)svg", source, instance).raw();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const report = Preflight::inspect(*doc);
+    ASSERT_EQ(report.pages.size(), 2u) << Preflight::json(report);
+    auto const found = std::ranges::find_if(report.findings, [](auto const &f) {
+        return f.rule == Preflight::Rule::ThinStroke;
+    });
+    ASSERT_NE(found, report.findings.end()) << Preflight::json(report);
+    ASSERT_EQ(found->object, instance);
+    ASSERT_EQ(found->source, source);
+    ASSERT_EQ(found->page, 2u) << Preflight::json(report);
+    ASSERT_TRUE(found->value && found->value->low < found->value->high) << Preflight::json(report);
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    show_preflight(desktop);
+    settle();
+    auto window = visible_preflight();
+    ASSERT_TRUE(window);
+    window->set_default_size(600, 360);
+    settle();
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+    auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+    auto details = dynamic_cast<Gtk::MenuButton *>(widget("PreflightDetails"));
+    auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
+    auto page = dynamic_cast<Gtk::DropDown *>(widget("PreflightPageFilter"));
+    ASSERT_TRUE(list && details && go && page && details->get_popover());
+    auto popup = details->get_popover();
+    auto text = dynamic_cast<Gtk::TextView *>(UI::find_widget_by_name(*popup, "PreflightFindingText", false));
+    ASSERT_TRUE(text);
+    EXPECT_TRUE(details->get_mapped() && details->get_use_underline());
+    EXPECT_FALSE(details->get_sensitive() || go->get_sensitive());
+    EXPECT_TRUE(text->get_buffer()->get_text().empty());
+    auto row = list->get_row_at_index(int(found - report.findings.begin()));
+    ASSERT_TRUE(row);
+    list->select_row(*row);
+    ASSERT_TRUE(details->get_sensitive() && go->get_sensitive());
+    details->popup();
+    settle();
+    expect_in_view(*text, 220, 80);
+    EXPECT_FALSE(text->get_editable() || text->get_accepts_tab());
+    EXPECT_TRUE(text->get_focusable() && text->get_wrap_mode() == Gtk::WrapMode::WORD_CHAR);
+    // Check the plain text available for copying without selecting it or using the clipboard.
+    auto const detail = text->get_buffer()->get_text().raw();
+    for (auto const &part : std::vector<std::string>{
+             _("Warning"), Glib::ustring::compose(_("Page %1"), 2).raw(), "#" + instance, "#" + source,
+             "Front <A>", "Edge & seam", Preflight::describe(*found), Glib::ustring::format(found->value->low).raw(),
+             Glib::ustring::format(found->value->high).raw()}) {
+        EXPECT_NE(detail.find(part), std::string::npos) << part;
+    }
+    // Escape in the details leaves the selected row and the Preflight window in place.
+    auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(window->gobj()));
+    auto release = scope_exit([&] { g_object_unref(controllers); });
+    gboolean handled = FALSE;
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto item = g_list_model_get_item(controllers, i);
+        auto unref = scope_exit([&] { g_object_unref(item); });
+        if (g_strcmp0(gtk_event_controller_get_name(GTK_EVENT_CONTROLLER(item)), "PreflightEscape")) continue;
+        g_signal_emit_by_name(item, "key-pressed", GDK_KEY_Escape, 0u, GdkModifierType(0), &handled);
+    }
+    settle();
+    ASSERT_TRUE(handled && window->get_visible() && !popup->get_visible());
+    EXPECT_EQ(list->get_selected_row(), row);
+    g_signal_emit_by_name(go->gobj(), "clicked");
+    EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById(instance));
+    ASSERT_TRUE(page->grab_focus());
+    page->set_selected(1);
+    settle();
+    EXPECT_FALSE(list->get_row_at_index(0));
+    EXPECT_FALSE(details->get_sensitive() || go->get_sensitive());
+    EXPECT_TRUE(text->get_buffer()->get_text().empty());
+    page->set_selected(0);
+    row = list->get_row_at_index(int(found - report.findings.begin()));
+    ASSERT_TRUE(row);
+    list->select_row(*row);
+    details->popup();
+    settle();
+    EXPECT_EQ(text->get_buffer()->get_text().raw(), detail);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+    doc->getObjectById(instance)->setAttribute("opacity", "0");
+    doc->ensureUpToDate();
+    settle();
+    EXPECT_FALSE(popup->get_visible() || details->get_sensitive() || go->get_sensitive());
+    EXPECT_TRUE(text->get_buffer()->get_text().empty());
+}
+
 TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -652,6 +765,11 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         auto inks = dynamic_cast<Gtk::Expander *>(widget("PreflightSpotInks"));
         auto next = dynamic_cast<Gtk::Button *>(widget("PreflightNext"));
         auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
+        auto details = dynamic_cast<Gtk::MenuButton *>(widget("PreflightDetails"));
+        ASSERT_TRUE(details && details->get_popover());
+        auto detail = dynamic_cast<Gtk::TextView *>(UI::find_widget_by_name(
+            *details->get_popover(), "PreflightFindingText", false));
+        ASSERT_TRUE(detail);
         auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
         ASSERT_TRUE(filter && list && counts && summary && status && range && inks && next && go && recheck);
         auto has = [](Glib::ustring const &text, std::size_t number) {
@@ -676,6 +794,8 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
                 desktop.getSelection()->clear();
                 list->select_row(*row);
                 EXPECT_TRUE(go->get_sensitive());
+                EXPECT_TRUE(details->get_sensitive());
+                EXPECT_TRUE(detail->get_buffer()->get_text().find("#" + id) != Glib::ustring::npos);
                 if (enter) g_signal_emit_by_name(list->gobj(), "row-activated", row->gobj());
                 else g_signal_emit_by_name(go->gobj(), "clicked");
                 ASSERT_TRUE(doc->getObjectById(id));
@@ -711,7 +831,13 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         // The second page of a category has targets of its own, and another choice starts at its first result.
         filter->set_active_id("warnings");
         locate(0, warnings[0]);
+        ASSERT_TRUE(list->get_row_at_index(0)->grab_focus());
+        g_signal_emit_by_name(list->gobj(), "move-cursor", GTK_MOVEMENT_DISPLAY_LINES, 1, FALSE, FALSE);
+        EXPECT_EQ(list->get_selected_row(), list->get_row_at_index(1));
+        EXPECT_TRUE(detail->get_buffer()->get_text().find("#" + warnings[1]) != Glib::ustring::npos);
         g_signal_emit_by_name(next->gobj(), "clicked");
+        EXPECT_FALSE(details->get_sensitive());
+        EXPECT_TRUE(detail->get_buffer()->get_text().empty());
         EXPECT_EQ(shown(), page_of(warnings, 50));
         locate(0, warnings[50]);
         locate(static_cast<int>(warnings.size()) - 51, warnings.back());
@@ -762,12 +888,15 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         EXPECT_EQ(shown(), unchecked);
         page->set_selected(2);
         EXPECT_TRUE(shown().empty() && has(filter->get_active_text(), 0));
+        EXPECT_FALSE(details->get_sensitive());
+        EXPECT_TRUE(detail->get_buffer()->get_text().empty());
         EXPECT_TRUE(has(status->get_text(), all.size()));
         EXPECT_NE(status->get_text(), _("No findings from these checks."));
         filter->set_active_id("problems");
         page->set_selected(3); // No page number, including the unresolved clone.
         EXPECT_EQ(shown(), std::vector<std::string>{"gone"});
         locate(0, "gone");
+        EXPECT_TRUE(detail->get_buffer()->get_text().find(_("No page")) != Glib::ustring::npos);
         page->set_selected(0);
         EXPECT_EQ(shown(), problems);
         filter->set_active_id("all");
@@ -776,6 +905,8 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         // In a small window the filter and the first result are in view together, also from short to long.
         window->set_default_size(600, 360);
         settle();
+        // Leave the list's keyboard cursor before rebuilding it, just as when operating the filter.
+        ASSERT_TRUE(filter->grab_focus());
         for (auto id : {"unchecked", "warnings", "problems", "all"}) {
             SCOPED_TRACE(id);
             filter->set_active_id(id);
@@ -785,6 +916,15 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
             auto row = list->get_row_at_index(0);
             ASSERT_TRUE(row);
             expect_in_view(*row, 250, 40);
+            EXPECT_TRUE(details->get_mapped());
+            EXPECT_FALSE(list->get_selected_row());
+            EXPECT_FALSE(details->get_sensitive());
+            EXPECT_FALSE(go->get_sensitive());
+            EXPECT_TRUE(detail->get_buffer()->get_text().empty());
+            int minimum;
+            gtk_widget_measure(details->get_parent()->gobj(), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, nullptr,
+                               nullptr, nullptr);
+            EXPECT_LE(minimum, 600 - 2 * 18); // Footer, leaving the window's margins.
         }
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 

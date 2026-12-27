@@ -27,6 +27,8 @@
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
+#include <gtkmm/menubutton.h>
+#include <gtkmm/popover.h>
 #include <gtkmm/scrolledwindow.h>
 #include <gtkmm/spinbutton.h>
 #include <gtkmm/textbuffer.h>
@@ -87,12 +89,12 @@ void readable(Gtk::Label &label)
     label.set_hexpand();
 }
 
-Glib::ustring ink_line(Preflight::SpotUse const &ink)
+Glib::ustring quoted_name(Glib::ustring const &text)
 {
     // Keep significant spaces and distinguish an actual line break from
     // a literal backslash followed by n. The view takes plain text only.
     Glib::ustring name = "\"";
-    for (auto c : Glib::ustring(ink.name)) {
+    for (auto c : text) {
         switch (c) {
             case '"':  name += "\\\""; break;
             case '\\': name += "\\\\"; break;
@@ -106,6 +108,12 @@ Glib::ustring ink_line(Preflight::SpotUse const &ink)
         }
     }
     name += '"';
+    return name;
+}
+
+Glib::ustring ink_line(Preflight::SpotUse const &ink)
+{
+    auto const name = quoted_name(ink.name);
     if (ink.pages.empty()) return Glib::ustring::compose(_("%1    ·    Page unknown"), name);
 
     std::string pages;
@@ -120,6 +128,38 @@ Glib::ustring ink_line(Preflight::SpotUse const &ink)
                                       name, pages);
     if (ink.unplaced) line += _("    ·    Additional use with no page number");
     return line;
+}
+
+Glib::ustring finding_detail(Preflight::Finding const &finding, SPDocument const &doc)
+{
+    auto const page = finding.page ? Glib::ustring::compose(_("Page %1"), finding.page) : Glib::ustring(_("No page"));
+    auto text = Glib::ustring::compose(_("%1    ·    %2"), severity(finding.severity), page);
+    auto identify = [&](char const *format, std::string const &id) {
+        if (id.empty()) return;
+        text += "\n" + Glib::ustring::compose(format, id);
+        if (auto object = doc.getObjectById(id)) {
+            if (auto name = object->label(); name && *name) text += "    " + quoted_name(name);
+        }
+    };
+    if (finding.object == finding.source) {
+        identify(_("Object and source    #%1"), finding.object);
+    } else {
+        identify(_("Object    #%1"), finding.object);
+        identify(_("Source    #%1"), finding.source);
+    }
+    text += "\n\n" + Preflight::describe(finding);
+    // Stroke widths bound the minimum. A rounding interval can give the same displayed value twice.
+    if (auto const &m = finding.value; m && m->low != m->high) {
+        auto const low = Glib::ustring::format(m->low);
+        auto const high = Glib::ustring::format(m->high);
+        if (low != high) {
+            auto const range = finding.rule == Preflight::Rule::LowResolution ? _("Resolution    %1–%2 ppi")
+                             : finding.rule == Preflight::Rule::SmallType ? _("Type size    %1–%2 pt")
+                             : _("Bounds on minimum stroke width    %1–%2 pt");
+            text += "\n" + Glib::ustring::compose(range, low, high);
+        }
+    }
+    return text;
 }
 
 // Focus can leave an entry before Recheck runs. Keep the last valid
@@ -176,6 +216,8 @@ private:
     Glib::ustring report_status() const;
     void check(Preflight::Policy const &policy);
     void show_page(std::size_t offset);
+    Preflight::Finding const *finding(Gtk::ListBoxRow *row) const;
+    void show_finding(Gtk::ListBoxRow *row);
     SPItem *target(Gtk::ListBoxRow *row) const;
     void select(Gtk::ListBoxRow *row);
     void field(char const *label, char const *name, Gtk::SpinButton &spin, int x, int y,
@@ -209,6 +251,8 @@ private:
     Gtk::ComboBoxText _filter;
     Gtk::Label _page_label{_("P_age:"), true};
     UI::Widget::DropDownList _page_filter;
+    Gtk::MenuButton _details;
+    Gtk::TextView _detail_text;
     Gtk::ListBox _list;
     Gtk::Box _footer{Gtk::Orientation::HORIZONTAL, 8};
 
@@ -359,9 +403,34 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _range.set_name("PreflightRange");
     _previous.set_name("PreflightPrevious");
     _next.set_name("PreflightNext");
+    // Keep long IDs and labels selectable without expanding the footer or taking Enter from the list.
+    _details.set_name("PreflightDetails");
+    _details.set_label(_("_Details"));
+    _details.set_use_underline();
+    _details.set_direction(Gtk::ArrowType::UP);
+    _details.set_tooltip_text(_("Read and copy the selected finding, including object and source IDs."));
+    _detail_text.set_name("PreflightFindingText");
+    _detail_text.set_editable(false);
+    _detail_text.set_accepts_tab(false);
+    _detail_text.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+    _detail_text.set_right_margin(8);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(_detail_text.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   _("Selected preflight finding"), -1);
+    auto view = Gtk::make_managed<Gtk::ScrolledWindow>();
+    view->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    view->set_size_request(340, -1);
+    view->set_min_content_height(140);
+    view->set_max_content_height(240);
+    view->set_propagate_natural_height();
+    view->set_child(_detail_text);
+    auto popover = Gtk::make_managed<Gtk::Popover>();
+    popover->set_child(*view);
+    _details.set_popover(*popover);
+    _details.set_sensitive(false);
     _footer.append(_previous);
     _footer.append(_next);
     _footer.append(_range);
+    _footer.append(_details);
     _footer.append(_go);
     _footer.append(_close);
     _root.append(_footer);
@@ -369,14 +438,19 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _go.set_name("PreflightGo");
     _recheck.signal_clicked().connect([this] { recheck(); });
     _close.signal_clicked().connect([this] { close(); });
-    _list.signal_row_selected().connect([this](auto row) { _go.set_sensitive(target(row)); });
+    _list.signal_row_selected().connect(sigc::mem_fun(*this, &PreflightWindow::show_finding));
     _list.signal_row_activated().connect([this](auto row) { select(row); });
     _go.signal_clicked().connect([this] { select(_list.get_selected_row()); });
     _previous.signal_clicked().connect([this] { if (_offset >= page_size) show_page(_offset - page_size); });
     _next.signal_clicked().connect([this] { show_page(_offset + page_size); });
     auto keys = Gtk::EventControllerKey::create();
+    gtk_event_controller_set_name(GTK_EVENT_CONTROLLER(keys->gobj()), "PreflightEscape");
     keys->signal_key_pressed().connect([this](guint key, guint, Gdk::ModifierType) {
         if (key != GDK_KEY_Escape) return false;
+        if (_details.get_popover()->get_visible()) {
+            _details.popdown();
+            return true;
+        }
         close();
         return true;
     }, false);
@@ -683,8 +757,8 @@ Glib::ustring PreflightWindow::report_status() const
 void PreflightWindow::show_page(std::size_t offset)
 {
     _scroll.get_vadjustment()->set_value(0);
+    show_finding(nullptr);
     while (auto row = _list.get_row_at_index(0)) _list.remove(*row);
-    _go.set_sensitive(false);
     // Without a report the filter goes back to all findings, so it can't hide any of the next one.
     if (!_report) show_filter();
     auto const category = filter();
@@ -750,13 +824,34 @@ void PreflightWindow::show_page(std::size_t offset)
     }
 }
 
-SPItem *PreflightWindow::target(Gtk::ListBoxRow *row) const
+Preflight::Finding const *PreflightWindow::finding(Gtk::ListBoxRow *row) const
 {
     if (!_report || !_desktop || !_doc || _desktop->getDocument() != _doc || !row) return nullptr;
     auto const index = row->get_index();
     if (index < 0 || _offset + index >= _shown.size()) return nullptr;
-    auto const &id = _report->findings[_shown[_offset + index]].object;
-    return id.empty() ? nullptr : cast<SPItem>(_doc->getObjectById(id));
+    return &_report->findings[_shown[_offset + index]];
+}
+
+void PreflightWindow::show_finding(Gtk::ListBoxRow *row)
+{
+    auto const *selected = finding(row);
+    if (!selected) {
+        if (_details.get_popover()->get_visible()) _details.popdown();
+        if (auto focus = get_focus(); focus && (focus == &_details || focus->is_ancestor(_details))) {
+            _recheck.grab_focus();
+        }
+    }
+    _details.set_sensitive(selected != nullptr);
+    _go.set_sensitive(target(row));
+    auto buffer = _detail_text.get_buffer();
+    buffer->set_text(selected ? finding_detail(*selected, *_doc) : Glib::ustring{});
+    buffer->place_cursor(buffer->begin());
+}
+
+SPItem *PreflightWindow::target(Gtk::ListBoxRow *row) const
+{
+    auto const *selected = finding(row);
+    return selected && !selected->object.empty() ? cast<SPItem>(_doc->getObjectById(selected->object)) : nullptr;
 }
 
 void PreflightWindow::select(Gtk::ListBoxRow *row)
