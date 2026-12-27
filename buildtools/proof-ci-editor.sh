@@ -522,6 +522,7 @@ case "$scope" in
             PreflightReportTest.InvalidAndRecolouredStopsDoNotMakeAnExtraPlate \
             PreflightReportTest.PageIntersectionsAndClips \
             PreflightReportTest.InnerViewportHidesOverhangs \
+            PreflightReportTest.ObliqueInnerViewportExcludesEmptyPageCorners \
             PreflightReportTest.TopmostFillUpgradesQuestionAndHonoursExportChoice \
             PreflightReportTest.AsymmetricBleedChecksOnlyUncoveredEdges \
             PreflightReportTest.CustomBleedOnBarePageIncludesThePrintedBand \

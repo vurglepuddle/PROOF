@@ -87,6 +87,11 @@ struct PictureBounds {
     bool oblique;
 };
 
+bool oblique_axes(Geom::Affine const &matrix)
+{
+    return (matrix[0] != 0 && matrix[1] != 0) || (matrix[2] != 0 && matrix[3] != 0);
+}
+
 // SPImage's visual bounds include empty margins. The PDF paints only the
 // fitted raster inside its viewport. Clip in local space before transforming
 // the rectangle, leaving the original pixel spacing for the resolution check.
@@ -96,7 +101,7 @@ std::optional<PictureBounds> fitted_picture(SPImage const &image, PictureInspect
     if (!info.resolution || !info.issues.empty() || info.model == PictureModel::Unknown) return {};
     auto const viewport = image.geometricBounds();
     auto fitted = image.get_paintbox(info.resolution->width, info.resolution->height, viewport);
-    bool const oblique = (matrix[0] != 0 && matrix[1] != 0) || (matrix[2] != 0 && matrix[3] != 0);
+    bool const oblique = oblique_axes(matrix);
     if (!viewport || !fitted || !finite(*fitted) || (!oblique && fitted->contains(*viewport))) return {};
     fitted.intersectWith(viewport);
     if (!fitted) return {};
@@ -105,10 +110,16 @@ std::optional<PictureBounds> fitted_picture(SPImage const &image, PictureInspect
     return PictureBounds{*fitted, extent, oblique};
 }
 
+struct ObliqueViewport {
+    Geom::Rect box;
+    Geom::Affine frame;
+};
+
 struct Location {
     SPItem const *instance = nullptr;
     SPStyle const *context = nullptr;
     Geom::OptRect clip;
+    ObliqueViewport const *viewport = nullptr;
     bool effects = false;
 };
 
@@ -637,7 +648,17 @@ struct Capture {
             if (page_tests + sheets.size() > max_page_tests) return stop();
             page_tests += sheets.size();
             for (unsigned i = 0; i < sheets.size(); ++i) {
-                if (intersects(*bounds, sheets[i].media)) pages.push_back(i + 1);
+                auto const &media = sheets[i].media;
+                if (!intersects(*bounds, media)) continue;
+                // The page can lie in an empty corner of a turned viewport's
+                // outer box. Test the viewport axes with the same outward
+                // rounding as a fitted picture. Keep uncertain placements.
+                if (where.viewport && !where.effects) {
+                    auto const part = *bounds & media;
+                    if (part && !part->hasZeroArea(0) &&
+                        misses_picture(where.viewport->box, where.viewport->frame, *part)) continue;
+                }
+                pages.push_back(i + 1);
             }
             if (pages.empty()) return;
         } else {
@@ -711,9 +732,14 @@ struct Capture {
             return;
         }
         if (is<SPGroup>(&item) || is<SPUse>(&item)) {
+            // Keep the nearest oblique viewport for the duration of the
+            // recursive walk. All enclosing boxes still constrain the clip.
+            std::optional<ObliqueViewport> oblique;
             if (auto const viewport = nested_viewport(item)) {
                 if (viewport->hasZeroArea(0)) return;
-                auto const box = *viewport * (to_parent(item).inverse() * matrix);
+                auto const frame = to_parent(item).inverse() * matrix;
+                if (oblique_axes(frame)) where.viewport = &oblique.emplace(ObliqueViewport{*viewport, frame});
+                auto const box = *viewport * frame;
                 if (where.clip) where.clip.intersectWith(box);
                 else where.clip = box;
                 if (!where.clip) return;

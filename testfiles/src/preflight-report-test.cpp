@@ -584,6 +584,40 @@ TEST_F(PreflightReportTest, InnerViewportHidesOverhangs)
     EXPECT_EQ(count(report, Rule::BleedQuestion, "cross"), 1u);
 }
 
+TEST_F(PreflightReportTest, ObliqueInnerViewportExcludesEmptyPageCorners)
+{
+    load(R"svg(<defs>
+        <view id="left" viewBox="0 0 100 96"/>
+        <view id="right" viewBox="100 0 92 96"/>
+        <g id="art">
+          <svg id="frame" x="3" y="7" width="20" height="20" viewBox="0 0 10 10">
+            <rect x="-20" y="-20" width="50" height="50" fill="red"/>
+          </svg>
+        </g>
+      </defs>
+      <use id="outside" xlink:href="#art" transform="matrix(1 1 -1 1 -6 -41)"/>
+      <use id="touch" xlink:href="#art" transform="matrix(1 1 -1 1 -6 -40)"/>
+      <use id="sliver" xlink:href="#art" transform="matrix(1 1 -1 1 -6 -39.875)"/>
+      <use id="split" xlink:href="#art" transform="matrix(1 1 -1 1 94 -41)"/>)svg");
+    // The first viewport's outer box reaches (10,9), but its nearest
+    // edge is x+y=-1. The next two edges are at zero and one eighth.
+    auto report = inspect(*doc);
+    ASSERT_EQ(report.pages.size(), 2u);
+    EXPECT_EQ(report.placements, 2u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "outside"), 0u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "touch"), 0u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "sliver"), 1u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "split"), 1u);
+    for (auto const &row : report.findings) {
+        if (row.rule == Rule::RgbFill) EXPECT_EQ(row.page, 1u);
+    }
+    doc->getObjectById("frame")->setAttribute("overflow", "visible");
+    doc->ensureUpToDate();
+    report = inspect(*doc);
+    EXPECT_EQ(report.placements, 4u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "split"), 2u);
+}
+
 TEST_F(PreflightReportTest, TopmostFillUpgradesQuestionAndHonoursExportChoice)
 {
     auto const layers = R"svg(<rect id="paper" x="-3" width="50" height="40" fill="#fff"/>

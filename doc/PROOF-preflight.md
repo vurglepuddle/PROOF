@@ -183,6 +183,10 @@ receive ink. Inspect a finished PDF before approving its separations.
   the fitted picture. Cropping changes the visible area while the
   original pixel spacing still determines resolution.
   Effects, unknown contents and stale samples keep the wider bounds.
+- The same corner check applies to the nearest rotated or sheared frame
+  of a nested SVG when it clips its contents. It keeps even a narrow
+  overlap with a page. Outer frames still use their bounding boxes.
+  Effects and visible overflow can extend beyond the frame.
 - **Bleed** starts with the saved PDF choice. **Include document
   bleed in this check** uses the amounts set with the Page tool.
   Clear it to compare with trim-only output. When custom PDF bleed is
