@@ -455,6 +455,7 @@ case "$scope" in
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
+            ExportWindow.StoredHintNearAPresetKeepsItsPixels \
             ExportWindow.CloneSelectionChain \
             ExportWindow.CloneSelectionSharedTransformedSource \
             ExportWindow.CloneSelectionChildAndWholeGroupUse \

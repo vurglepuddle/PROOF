@@ -52,7 +52,10 @@ For raster output, the window uses the first applicable size in this order.
 
 Width, height and DPI keep their precision when you reopen the window.
 A value just below a half pixel should produce the same pixel count
-again. A number too large to read leaves that row invalid until corrected.
+again. A resolution stored on the drawing, page or object becomes a scale
+preset only at an exact match. For example, 95.999999 DPI in a pixel
+document stays at that resolution when **1x** would add a pixel.
+A number too large to read leaves that row invalid until corrected.
 Other rows keep their sizes, suffixes and format settings.
 
 Switching between objects without editing the rows picks up the new target’s

@@ -27,8 +27,11 @@ std::string export_directory(std::string const &path, char const *base)
 
 Size hinted_size(double dpi, double base_dpi)
 {
+    // Only offer a preset for exactly its own DPI. A stored 95.999999 may be all that keeps
+    // a side just below half a pixel, where 1x would add a pixel when exporting again.
+    // The presets themselves store whole numbers, so their hints still match.
     for (auto scale : {.5, 1., 1.5, 2., 3., 4.}) {
-        if (std::abs(dpi - scale * base_dpi) < 1.e-6) return {SizeKind::Scale, scale};
+        if (dpi == scale * base_dpi) return {SizeKind::Scale, scale};
     }
     return {SizeKind::Dpi, dpi};
 }

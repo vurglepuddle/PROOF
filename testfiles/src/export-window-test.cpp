@@ -1274,6 +1274,40 @@ TEST_F(ExportWindow, ExactSizeSurvivesReopen)
     EXPECT_EQ(size_text(1.5), "1.5");
 }
 
+TEST_F(ExportWindow, StoredHintNearAPresetKeepsItsPixels)
+{
+    Input in;
+    auto pixels = [&](Size size, double base) {
+        png.size = size;
+        auto const plan = plan_files(in, {png}, base, folder, "hint");
+        return plan.outputs.at(0).pixels.value();
+    };
+    // What a later export gets from the DPI that this one leaves on the drawing.
+    auto reopened = [&](Pixels const &exported, double base) {
+        auto root = doc->getRoot();
+        root->setExportDpi(Geom::Point(exported.dpi, exported.dpi));
+        return pixels(hinted_size(root->getExportDpi().x(), base), base);
+    };
+
+    // A DPI entered just below 1x, for a width of 100.5 px.
+    in.document.area = Geom::Rect::from_xywh(0, 0, 100.5, 40);
+    auto exported = pixels({SizeKind::Dpi, 95.999999}, 96);
+    EXPECT_EQ(exported.width, 100);
+    EXPECT_EQ(pixels({SizeKind::Scale, 1}, 96).width, 101);
+    EXPECT_EQ(reopened(exported, 96).width, 100);
+
+    // An exact width can lead there too. This is 110 x 100.5 pt in mm with eight digits, which makes
+    // both sides slightly longer. A width of 110 px then takes a little less than 72 DPI.
+    in.document.area = Geom::Rect::from_xywh(0, 0, 38.805556 * 96 / 25.4, 35.454167 * 96 / 25.4);
+    exported = pixels({SizeKind::Width, 110}, 72);
+    EXPECT_EQ(exported.width, 110);
+    EXPECT_EQ(exported.height, 100);
+    EXPECT_EQ(pixels({SizeKind::Scale, 1}, 72).height, 101);
+    auto const again = reopened(exported, 72);
+    EXPECT_EQ(again.width, 110);
+    EXPECT_EQ(again.height, 100);
+}
+
 TEST_F(ExportWindow, InvalidExactSizeKeepsOtherRows)
 {
     for (auto entry : {"nan", "-inf", "1e999", "300px", ""}) {
