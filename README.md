@@ -27,6 +27,8 @@ may offer fewer controls.
    Stroke**. Choose [Tint…](doc/PROOF-spot-inks.md#change-one-tint) to
    change one use of a spot ink. Editing the ink definition updates all
    its linked tints. Searching the list keeps the current paint active.
+   To join compatible inks under one name, use **Combine inks**.
+   Typing a name alone keeps the inks separate.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim
@@ -46,12 +48,13 @@ may offer fewer controls.
    to review supported settings from a local `.joboptions` file. Check
    the picture settings and any skipped press, profile or font
    requests before applying it. Save a preset for the next job.
+   Use **Manage…** to rename or remove a saved preset.
    For online copies, try
    [lossless RGB compression](doc/PROOF-export-pdf.md#lossless-rgb-pictures)
    or [Fast Web View](doc/PROOF-export-pdf.md#fast-web-view). Fast Web View
    requires the optional Windows x64 helper. To discard excess pixels in
    eligible PNGs, [reduce picture resolution](doc/PROOF-export-pdf.md#reduce-picture-resolution)
-   in the exported copy. For a smaller preview, choose a
+   separately for RGB and grayscale in the exported copy. For a smaller preview, choose a
    [JPEG quality](doc/PROOF-export-pdf.md#jpeg-quality-for-rgb-pngs)
    for eligible opaque RGB PNGs. Both options start off and leave the
    original pictures alone.

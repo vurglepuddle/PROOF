@@ -285,6 +285,9 @@ case "$scope" in
             PdfRgbDownsample.RenormalizesOuterTapsAndClampsOvershoot \
             PdfRgbDownsample.AntialiasesAnOddFactorCheckerboard \
             PdfRgbDownsample.UnevenReductionIsSymmetricAcrossBothAxes \
+            PdfGrayDownsample.OnlyPlainOpaqueGray8WithMatchingDimensions \
+            PdfGrayDownsample.IndependentPlacementSizesAndRgbOnlyJpeg \
+            PdfGrayDownsample.OneChannelMatchesBicubicRgbAndRejectsWrongLayouts \
             PdfRgbJpeg.RejectsUnsupportedQualityDimensionsAndByteCounts \
             PdfRgbJpeg.AllQualitiesKeepOddDimensionsAndFullChromaResolution
         run_suite test_pdf-job-options \
@@ -301,6 +304,13 @@ case "$scope" in
             PdfJobOptions.UnsupportedValuesDoNotReconfigureTheWriter \
             PdfJobOptions.MissingOptionsHonourWhatTheWriterDoesWithoutThem \
             PdfJobOptions.RequestedBleedMarksAreReportedAsLeftOut \
+            PdfJobOptions.GraySamplingNeedsADirectLiteralName \
+            PdfJobOptions.GraySamplingMatchesOnlyReviewedSizes \
+            PdfJobOptions.GraySamplingOffClearsASavedReduction \
+            PdfJobOptions.ColorAndGraySamplingNeverShareValues \
+            PdfJobOptions.GraySamplingThatStaysIsNamedInTheReview \
+            PdfJobOptions.GraySamplingIgnoresStringsCommentsAndOtherPlaces \
+            PdfJobOptions.InvalidGraySamplingRejectsTheEntireDraft \
             PdfJobOptions.ColorSamplingNeedsADirectLiteralName \
             PdfJobOptions.ColorSamplingMatchesOnlyReviewedRgbSizes \
             PdfJobOptions.ColorSamplingOffClearsASavedReduction \
@@ -339,6 +349,8 @@ case "$scope" in
             PdfExportSettingsTest.FastWebViewDefaultsOffAndFollowsPresetsAndRows \
             PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
             PdfExportSettingsTest.RgbDownsamplingIsOptInForRowsPresetsAndWriters \
+            PdfExportSettingsTest.GrayDownsamplingIsOptInForRowsPresetsAndWriters \
+            PdfExportSettingsTest.JobOptionsKeepColorAndGrayReductionsIndependent \
             PdfExportSettingsTest.SavedPresetsKeepEveryOptionAndTheirNames \
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
             PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
@@ -479,7 +491,7 @@ case "$scope" in
         run_pdf_check latex-page 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check content-compression 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check rgb-prediction 3 --pdftocairo "$prefix/bin/pdftocairo.exe"
-        run_pdf_check rgb-downsample 5
+        run_pdf_check rgb-downsample 8
         run_pdf_check rgb-jpeg 4
         run_pdf_check tiling-pattern 1 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check custom-bleed 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
@@ -550,6 +562,8 @@ case "$scope" in
         ;;
     pictures)
         run_suite test_ai-native-import \
+            AiNativeImportTest.OversetAreaTypeNeedsALaidOutLine \
+            AiNativeImportTest.HiddenAreaParagraphsKeepTheLastLinesIndents \
             AiNativeImportTest.SolidSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.GradientSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.StrokeDashLimitRoundTripsOrRefuses \
