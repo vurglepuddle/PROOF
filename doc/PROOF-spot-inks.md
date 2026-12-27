@@ -95,6 +95,12 @@ the entire ink to an unused name carries its role, laydown and density with
 it. The editor refuses to combine or split that record, or to move duplicate
 or conflicting records.
 
+Changing the colour of a tint also updates its plate's full-strength
+colour. For example, setting a 50% tint to 50% cyan makes the full ink
+100% cyan. Its finishing role, laydown and density stay the same.
+One Undo restores both colours. Duplicate or conflicting plate records
+block the change before any swatches or linked stops are altered.
+
 Only exact names count. `black`, `Black ` with a space and `BLACK` are names
 like any other. **Spot ink** checks a swatch's name in the same way before it
 turns the swatch into an ink, except that a swatch with the name and

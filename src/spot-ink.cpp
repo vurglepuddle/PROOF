@@ -431,15 +431,13 @@ void visit_nodes(SPDocument *doc, Visit visit)
     }
 }
 
-std::vector<Member> family(SPDocument *doc, Ink const &ink, bool include_recoloured = false)
+std::vector<Member> family_including_recoloured(SPDocument *doc, Ink const &ink)
 {
-    // Read tints before editing. Updating a swatch also writes its first stop,
-    // which can temporarily disagree with that stop's old ink definition.
     std::vector<Member> members;
     visit_nodes(doc, [&](XML::Node *node) {
         auto const name = node->attribute(ATTR_INK);
         if (!name || name != ink.name) return;
-        auto const member = include_recoloured ? named(node) : read(node);
+        auto const member = named(node);
         if (member && member->alternate.isClose(ink.alternate, 1e-3)) {
             members.push_back({node, member->tint});
         }
@@ -491,22 +489,6 @@ bool conflicts(SPDocument *doc, Ink const &ink)
     return false;
 }
 
-int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)
-{
-    auto const text = new_alternate.toString(false);
-    int changed = 0;
-    for (auto [member, tint] : family(doc, ink)) {
-        member->setAttribute(ATTR_ALTERNATE, text);
-        if (is_element(member, "svg:image")) {
-            RetainedSamples::redraw(*member, doc);
-        } else {
-            set_stop_color(member, display_color(new_alternate, tint));
-        }
-        ++changed;
-    }
-    return changed;
-}
-
 namespace {
 
 /// Whether a name has nothing to see: it is empty, or all spaces and invisible characters.
@@ -536,17 +518,21 @@ std::optional<Colors::Color> swatch_colour(XML::Node const *swatch)
 }
 
 // An explicit plate record is keyed by name, independently of the swatches.
-// It may follow one complete family to a free name. Never assign its role,
-// laydown or density to another family as a side effect of combining names.
-struct NameEdit {
+// It may follow one complete family to a free name or a new colour. Never
+// assign its role, laydown or density to another family by combining names.
+struct PlateEdit {
     XML::Node *record = nullptr;
     std::vector<Member> moving;
 
     NameUse check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch,
                   bool prepare = false);
+    // Without a target name the existing ink is being recoloured in place.
+    NameUse collect(SPDocument *doc, Ink const *ink, std::string const *target = nullptr,
+                    XML::Node const *swatch = nullptr, bool prepare = true);
 };
 
-NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch, bool prepare)
+NameUse PlateEdit::check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch,
+                         bool prepare)
 {
     namespace Table = Inkscape::Ink;
     if (ink && !name.empty() && ink->name == name) return NameUse::Free;
@@ -559,7 +545,13 @@ NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink
     if (name == "All" || name == shown_name("All")) return NameUse::EveryPlate;
     if (name == "None") return NameUse::NoPlate;
     if (name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black") return NameUse::Process;
+    return collect(doc, ink, &name, swatch, prepare);
+}
 
+NameUse PlateEdit::collect(SPDocument *doc, Ink const *ink, std::string const *target, XML::Node const *swatch,
+                           bool prepare)
+{
+    namespace Table = Inkscape::Ink;
     // A keypress normally proposes a free name. Read only names on that
     // path, without rebuilding every definition or accessing picture data.
     std::vector<XML::Node *> from, to;
@@ -569,7 +561,7 @@ NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink
         bool const entry = is_element(node, "proof:ink") && node->parent() && is_element(node->parent(), "proof:inks");
         auto const current = node->attribute(entry ? "name" : ATTR_INK);
         if (!current) return;
-        if (current == name) {
+        if (target && current == *target) {
             if (entry) ambiguous = true;
             else if (!is_element(node, "svg:stop") || !recoloured(node)) to.push_back(node);
         } else if (ink && current == ink->name) {
@@ -583,6 +575,8 @@ NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink
     });
     if (ambiguous || (record && !to.empty())) return NameUse::PlateRecord;
     if (!prepare && !record && to.empty()) return NameUse::Free;
+    // Read tints before editing. Updating a swatch also writes its first stop,
+    // which can temporarily disagree with that stop's old ink definition.
     for (auto node : from) {
         auto member = read(node);
         if (member && member->alternate.isClose(ink->alternate, 1e-3)) {
@@ -627,7 +621,7 @@ NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink
 /// Validate and collect the complete edit before touching the XML.
 int put_name(SPDocument *doc, Ink const &ink, std::string const &new_name, NameUse required)
 {
-    NameEdit edit;
+    PlateEdit edit;
     if (edit.check(doc, new_name, &ink, nullptr, true) != required || edit.moving.empty()) return 0;
     int changed = 0;
     if (edit.record) {
@@ -646,9 +640,34 @@ int put_name(SPDocument *doc, Ink const &ink, std::string const &new_name, NameU
 
 } // namespace
 
+int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate)
+{
+    PlateEdit edit;
+    if (edit.collect(doc, &ink) != NameUse::Free || edit.moving.empty()) return 0;
+    auto const text = new_alternate.toString(false);
+    int changed = 0;
+    if (edit.record) {
+        namespace Table = Inkscape::Ink;
+        auto const colour = Table::Detail::original(*doc, text);
+        if (!colour || colour->getOpacity() != 1 || !Table::Detail::Sources{}.components(*colour)) return 0;
+        edit.record->setAttribute("alternate", text);
+        ++changed;
+    }
+    for (auto [member, tint] : edit.moving) {
+        member->setAttribute(ATTR_ALTERNATE, text);
+        if (is_element(member, "svg:image")) {
+            RetainedSamples::redraw(*member, doc);
+        } else {
+            set_stop_color(member, display_color(new_alternate, tint));
+        }
+        ++changed;
+    }
+    return changed;
+}
+
 NameUse name_use(SPDocument *doc, Ink const &ink, std::string const &new_name)
 {
-    return NameEdit{}.check(doc, new_name, &ink, nullptr);
+    return PlateEdit{}.check(doc, new_name, &ink, nullptr);
 }
 
 NameUse name_use(SPDocument *doc, XML::Node const *swatch, std::string const &name)
@@ -657,7 +676,7 @@ NameUse name_use(SPDocument *doc, XML::Node const *swatch, std::string const &na
     if (own && own->name == name) {
         return NameUse::Free;
     }
-    return NameEdit{}.check(doc, name, nullptr, swatch);
+    return PlateEdit{}.check(doc, name, nullptr, swatch);
 }
 
 int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
@@ -695,7 +714,7 @@ bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name)
 int make_process(SPDocument *doc, Ink const &ink)
 {
     // Release even obsolete ink labels on recoloured stops without changing their colours.
-    auto const members = family(doc, ink, true);
+    auto const members = family_including_recoloured(doc, ink);
     std::vector<XML::Node *> images;
     for (auto const &member : members) {
         if (is_element(member.node, "svg:image")) images.push_back(member.node);

@@ -316,6 +316,80 @@ TEST_F(SpotInkTest, EditingATintRedefinesTheWholeInk)
     EXPECT_TRUE(untouched->alternate.isClose(other.alternate, 1e-9)) << "other inks are not affected";
 }
 
+TEST_F(SpotInkTest, RecolouringATintUpdatesItsPlateRecordInOneUndoStep)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Die" alternate="device-cmyk(0 1 0 0)" role="Cut" laydown="OpaqueIgnore" density=".375"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    Color const magenta(Type::CMYK, {0, 1, 0, 0}), cyan(Type::CMYK, {1, 0, 0, 0});
+    auto const full = ink_swatch({"Die", magenta});
+    auto const half = ink_swatch({"Die", magenta, .5});
+    ASSERT_TRUE(full && half);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    auto check = [&](Color const &expected) {
+        auto const table = Ink::InkTable::build(*doc);
+        auto const id = table->find("Die");
+        ASSERT_TRUE(id);
+        EXPECT_TRUE(table->conflicts().empty());
+        auto const &plate = table->inks()[*id];
+        EXPECT_EQ(plate.role, Ink::InkRole::Cut);
+        EXPECT_EQ(plate.laydown, Ink::InkLaydown::OpaqueIgnore);
+        EXPECT_EQ(plate.neutral_density, .375);
+        ASSERT_TRUE(plate.canonical && plate.canonical->properties);
+        EXPECT_EQ(plate.canonical->alternate.space, Ink::SourceSpace::DeviceCMYK);
+        for (unsigned i = 0; i < 4; ++i) EXPECT_EQ(plate.canonical->alternate.solid[i], expected.getValues()[i]);
+        for (auto swatch : {full, half}) {
+            auto const ink = SpotInk::read(swatch->getRepr());
+            ASSERT_TRUE(ink);
+            EXPECT_TRUE(ink->alternate.isClose(expected, 1e-6));
+            EXPECT_EQ(ink->tint, swatch == full ? 1. : .5);
+            EXPECT_EQ(SpotInk::name_use(doc.get(), *ink, "Knife"), SpotInk::NameUse::Free);
+        }
+    };
+    check(magenta);
+    sp_change_swatch_color(half, Color(Type::CMYK, {.5, 0, 0, 0}));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Change swatch color"), "");
+    check(cyan);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check(magenta);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(cyan);
+}
+
+TEST_F(SpotInkTest, RecolouringRefusesAmbiguousPlateRecordsBeforeEditing)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Mismatch" alternate="#0000ff" role="Varnish"/>
+          <proof:ink name="Duplicate" alternate="#ff0000" role="Cut"/>
+          <proof:ink name="Duplicate" alternate="#ff0000" role="Cut"/>
+          <proof:ink name="Split" alternate="#ff0000" role="White"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    Color const red(Type::RGB, {1, 0, 0}), blue(Type::RGB, {0, 0, 1}), green(Type::RGB, {0, 1, 0});
+    for (auto name : {"Mismatch", "Duplicate", "Split", "Plain"}) ASSERT_TRUE(ink_swatch({name, red}));
+    ASSERT_TRUE(ink_swatch({"Split", blue}));
+    ASSERT_TRUE(ink_swatch({"Plain", blue}));
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    for (auto name : {"Mismatch", "Duplicate", "Split"}) {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(SpotInk::redefine(doc.get(), {name, red}, green), 0);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    }
+    // Without a separate plate record one imported definition can still be repaired.
+    EXPECT_EQ(SpotInk::redefine(doc.get(), {"Plain", red}, blue), 1);
+    EXPECT_FALSE(SpotInk::conflicts(doc.get(), {"Plain", blue}));
+}
+
 TEST_F(SpotInkTest, EditingKeepsTheDefinitionSpace)
 {
     SpotInk::Ink pantone{"PANTONE 2004 CP", Color(Type::LAB, {0.878431, 128 / 255.0, 187 / 255.0}), 1.0};
