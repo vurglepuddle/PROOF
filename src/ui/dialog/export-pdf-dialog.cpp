@@ -112,9 +112,19 @@ bool PdfExportSettings::can_predict_rgb(Extension::Output const &output)
 }
 
 namespace {
+// Also for grayscale, which has an option of its own with the same sizes.
 bool known_rgb_size(std::string_view value)
 {
     return value == "off" || std::ranges::any_of(RGB_SIZES, [=](auto size) { return size.ppi == value; });
+}
+
+bool offers_sizes(Extension::Output const &output, char const *option)
+{
+    if (!output.get_param_optiongroup(option, nullptr)) return false;
+    return output.get_param_optiongroup_contains(option, "off") &&
+           std::ranges::all_of(RGB_SIZES, [&](auto size) {
+               return output.get_param_optiongroup_contains(option, size.ppi);
+           });
 }
 
 bool known_jpeg_quality(std::string_view value)
@@ -134,11 +144,12 @@ bool PdfExportSettings::can_encode_jpeg(Extension::Output const &output)
 
 bool PdfExportSettings::can_downsample_rgb(Extension::Output const &output)
 {
-    if (!output.get_param_optiongroup("downsampleRgb", nullptr)) return false;
-    return output.get_param_optiongroup_contains("downsampleRgb", "off") &&
-           std::ranges::all_of(RGB_SIZES, [&](auto size) {
-               return output.get_param_optiongroup_contains("downsampleRgb", size.ppi);
-           });
+    return offers_sizes(output, "downsampleRgb");
+}
+
+bool PdfExportSettings::can_downsample_gray(Extension::Output const &output)
+{
+    return offers_sizes(output, "downsampleGray");
 }
 
 PdfExportSettings PdfExportSettings::defaults(Extension::Output const &output)
@@ -183,6 +194,10 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
         auto const size = output.get_param_optiongroup("downsampleRgb");
         if (known_rgb_size(size)) settings.downsample_rgb = size;
     }
+    if (can_downsample_gray(output)) {
+        auto const size = output.get_param_optiongroup("downsampleGray");
+        if (known_rgb_size(size)) settings.downsample_gray = size;
+    }
     settings.rasterize = output.get_param_bool("blurToBitmap");
     settings.resolution = std::clamp(output.get_param_int("resolution"), 1, 10000);
     return settings;
@@ -216,6 +231,10 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (can_downsample_rgb(output)) {
         output.set_param_optiongroup("downsampleRgb", known_rgb_size(downsample_rgb) ? downsample_rgb.c_str() : "off");
     }
+    if (can_downsample_gray(output)) {
+        output.set_param_optiongroup("downsampleGray",
+                                     known_rgb_size(downsample_gray) ? downsample_gray.c_str() : "off");
+    }
     output.set_param_bool("blurToBitmap", rasterize);
     output.set_param_int("resolution", std::clamp(resolution, 1, 10000));
 }
@@ -240,7 +259,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
            rgb_prediction != preset.rgb_prediction || downsample_rgb != preset.downsample_rgb ||
-           jpeg_rgb != preset.jpeg_rgb ||
+           downsample_gray != preset.downsample_gray || jpeg_rgb != preset.jpeg_rgb ||
            trim_marks != preset.trim_marks || bleed_marks != preset.bleed_marks ||
            registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
@@ -259,8 +278,8 @@ constexpr char const *PRESETS = "/dialogs/export/pdf/presets";
 constexpr char const *PRESET_KEYS[] = {
     "name", "PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "bleedMarks", "trimMarkOffset",
     "trimMarkWeight", "registrationMarks", "colourBars", "pageInformation", "preserveHyperlinks", "preserveLayers",
-    "embedThumbnails", "fastWebView", "compressContent", "predictRgbImages", "downsampleRgb", "jpegRgb",
-    "blurToBitmap", "resolution"};
+    "embedThumbnails", "fastWebView", "compressContent", "predictRgbImages", "downsampleRgb", "downsampleGray",
+    "jpegRgb", "blurToBitmap", "resolution"};
 
 /// A group of the preferences as it is now, with its id. Values of the groups in it have a path as their key,
 /// such as "name/id".
@@ -396,6 +415,10 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
         settings.downsample_rgb = raw("downsampleRgb");
         if (!known_rgb_size(settings.downsample_rgb)) return {};
     }
+    if (record.contains("downsampleGray")) {
+        settings.downsample_gray = raw("downsampleGray");
+        if (!known_rgb_size(settings.downsample_gray)) return {};
+    }
     flag("blurToBitmap", settings.rasterize);
     number("resolution", settings.resolution);
     if (!valid || settings.trim_mark_offset != TrimMarks::offset(settings.trim_mark_offset) ||
@@ -429,6 +452,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
         if (!PdfExportSettings::can_predict_rgb(output)) settings->rgb_prediction = false;
         if (!PdfExportSettings::can_downsample_rgb(output)) settings->downsample_rgb = "off";
+        if (!PdfExportSettings::can_downsample_gray(output)) settings->downsample_gray = "off";
         if (!PdfExportSettings::can_encode_jpeg(output)) settings->jpeg_rgb = "off";
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
@@ -594,6 +618,7 @@ bool PdfPresets::commit()
         prefs->setBool(key("compressContent"), settings.compress_content);
         prefs->setBool(key("predictRgbImages"), settings.rgb_prediction);
         prefs->setString(key("downsampleRgb"), settings.downsample_rgb);
+        prefs->setString(key("downsampleGray"), settings.downsample_gray);
         prefs->setString(key("jpegRgb"), settings.jpeg_rgb);
         prefs->setBool(key("blurToBitmap"), settings.rasterize);
         prefs->setInt(key("resolution"), settings.resolution);
@@ -1003,6 +1028,7 @@ public:
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
         , _can_predict_rgb(PdfExportSettings::can_predict_rgb(output))
         , _can_downsample_rgb(PdfExportSettings::can_downsample_rgb(output))
+        , _can_downsample_gray(PdfExportSettings::can_downsample_gray(output))
         , _can_encode_jpeg(PdfExportSettings::can_encode_jpeg(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
@@ -1232,6 +1258,27 @@ public:
         pages[1]->append(_downsample_detail);
         gtk_accessible_update_relation(GTK_ACCESSIBLE(_downsample_rgb.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                        _downsample_detail.gobj(), nullptr, -1);
+        auto gray_label = label(_("Downsample gra_yscale PNGs:"));
+        gray_label->set_use_underline();
+        gray_label->set_mnemonic_widget(_downsample_gray);
+        _gray_row.append(*gray_label);
+        _downsample_gray.set_name("PdfDownsampleGray");
+        _downsample_gray.append("off", _("Off"));
+        for (auto size : RGB_SIZES) {
+            _downsample_gray.append(size.ppi, Glib::ustring::compose(_("%1 ppi (above %2 ppi)"), size.ppi, size.above));
+        }
+        guard_scroll(_downsample_gray);
+        _gray_row.append(_downsample_gray);
+        pages[1]->append(_gray_row);
+        _gray_detail.set_name("PdfDownsampleGrayDetail");
+        _gray_detail.set_xalign(0);
+        _gray_detail.set_wrap();
+        _gray_detail.set_text(_("Bicubic downsampling is lossy. It reduces detail only in opaque 8-bit grayscale PNGs "
+                                "without a color profile. JPEGs, 16-bit pictures, masks and spot plates stay unchanged."));
+        _downsample_gray.set_tooltip_text(_gray_detail.get_text());
+        pages[1]->append(_gray_detail);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_downsample_gray.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _gray_detail.gobj(), nullptr, -1);
         auto jpeg_label = label(_("_JPEG quality for RGB PNGs:"));
         jpeg_label->set_use_underline();
         jpeg_label->set_mnemonic_widget(_jpeg_rgb);
@@ -1436,6 +1483,7 @@ public:
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rgb_prediction.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _downsample_gray.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _jpeg_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _bleed.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         for (auto &amount : _bleed_amounts) {
@@ -1545,6 +1593,7 @@ private:
         _compress_content.set_active(settings.compress_content);
         _rgb_prediction.set_active(settings.rgb_prediction);
         _downsample_rgb.set_active_id(settings.downsample_rgb);
+        _downsample_gray.set_active_id(settings.downsample_gray);
         _jpeg_rgb.set_active_id(settings.jpeg_rgb);
         _bleed.set_active(settings.page_bleed);
         _link_bleed.set_active(false);
@@ -1633,6 +1682,16 @@ private:
         update();
     }
 
+    /// The grayscale reduction that this PDF gets, if any.
+    RgbSize const *gray_reduction() const
+    {
+        if (!_can_downsample_gray || _settings.text == "LaTeX") return nullptr;
+        for (auto const &size : RGB_SIZES) {
+            if (_settings.downsample_gray == size.ppi) return &size;
+        }
+        return nullptr;
+    }
+
     void copy_settings()
     {
         if (!read_typed()) return;
@@ -1646,6 +1705,7 @@ private:
             .downsample_rgb = _can_downsample_rgb,
             .jpeg_rgb = _can_encode_jpeg,
             .bleed_marks = _can_add_bleed_marks,
+            .downsample_gray = _can_downsample_gray,
         });
         if (!draft) return;
 
@@ -1752,6 +1812,7 @@ private:
         _settings.compress_content = _compress_content.get_active();
         _settings.rgb_prediction = _rgb_prediction.get_active();
         _settings.downsample_rgb = _downsample_rgb.get_active_id();
+        _settings.downsample_gray = _downsample_gray.get_active_id();
         _settings.jpeg_rgb = _jpeg_rgb.get_active_id();
         _settings.page_bleed = _bleed.get_active();
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
@@ -1777,6 +1838,8 @@ private:
         _rgb_detail.set_visible(_can_predict_rgb && !latex);
         _downsample_row.set_visible(_can_downsample_rgb && !latex);
         _downsample_detail.set_visible(_can_downsample_rgb && !latex);
+        _gray_row.set_visible(_can_downsample_gray && !latex);
+        _gray_detail.set_visible(_can_downsample_gray && !latex);
         _jpeg_row.set_visible(_can_encode_jpeg && !latex);
         _jpeg_detail.set_visible(_can_encode_jpeg && !latex);
         _compression_detail.set_visible(_can_choose_compression);
@@ -1887,6 +1950,13 @@ private:
                 }
             }
         }
+        if (auto const size = gray_reduction()) {
+            text += Glib::ustring::compose(_("Eligible opaque, untagged 8-bit grayscale PNGs above %1 ppi can be reduced "
+                                             "to %2 ppi using lossy bicubic downsampling.\n"),
+                                           size->above, size->ppi);
+        } else if (_can_downsample_gray && !latex) {
+            text += _("Grayscale PNG downsampling is off.\n");
+        }
         if (_can_encode_jpeg && !latex) {
             text += _settings.jpeg_rgb == "off" ? _("JPEG compression of RGB PNGs is off.\n")
                 : Glib::ustring::compose(_("Lossy JPEG compression at quality %1 for eligible RGB PNGs. "
@@ -1947,6 +2017,7 @@ private:
     bool const _can_choose_compression;
     bool const _can_predict_rgb;
     bool const _can_downsample_rgb;
+    bool const _can_downsample_gray;
     bool const _can_encode_jpeg;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
@@ -1975,6 +2046,9 @@ private:
     Gtk::Box _downsample_row{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _downsample_rgb;
     Gtk::Label _downsample_detail;
+    Gtk::Box _gray_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::ComboBoxText _downsample_gray;
+    Gtk::Label _gray_detail;
     Gtk::Box _jpeg_row{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _jpeg_rgb;
     Gtk::Label _jpeg_detail;

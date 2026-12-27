@@ -11,8 +11,8 @@
 
 namespace Inkscape::UI::Dialog::JobOptions {
 
-/// Literal names for the direct Common ColorImageDownsampleType setting.
-/// Other denotes an unrecognized name. Strings remain unmapped.
+/// Literal names for the direct Common ColorImageDownsampleType and
+/// GrayImageDownsampleType settings. Other denotes an unrecognized name. Strings remain unmapped.
 enum class DownsampleType { Bicubic, None, Subsample, Average, Other };
 
 /// Marks a direct Common color, font list or compliance setting that names

@@ -36,6 +36,11 @@ DownsampleType downsample_type(std::string_view name)
     return DownsampleType::Other;
 }
 
+bool is_downsample_type(std::string_view key)
+{
+    return key == "ColorImageDownsampleType" || key == "GrayImageDownsampleType";
+}
+
 bool is_name_list(std::string_view key)
 {
     return key == "CheckCompliance" || key == "AlwaysEmbed" || key == "NeverEmbed";
@@ -212,7 +217,7 @@ private:
             } else if (scope != Scope::Nested && key == "OtherNamespaces") {
                 require(scope == Scope::Common && take("["));
                 while (!take("]")) dictionary(depth + 2, Scope::Other);
-            } else if (scope == Scope::Common && key == "ColorImageDownsampleType" && take("/")) {
+            } else if (scope == Scope::Common && is_downsample_type(key) && take("/")) {
                 fields.emplace(key, downsample_type(word()));
             } else if (scope == Scope::Common && key == "ColorConversionStrategy" && take("/")) {
                 auto const name = word();

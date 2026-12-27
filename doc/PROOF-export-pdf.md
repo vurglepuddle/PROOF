@@ -118,18 +118,20 @@ The same keys in a description or another namespace do not count.
 | --- | --- |
 | `CompatibilityLevel` | PDF 1.7 when available or PDF 2.0 |
 | `DownsampleColorImages`, `ColorImageDownsampleType`, `ColorImageResolution`, `ColorImageDownsampleThreshold` | Turn off RGB reduction or copy a matching bicubic choice |
+| `DownsampleGrayImages`, `GrayImageDownsampleType`, `GrayImageResolution`, `GrayImageDownsampleThreshold` | Turn off grayscale reduction or copy a matching bicubic choice |
 | `CompressPages`, `DoThumbnails`, `Optimize` | Text and line art compression, thumbnails, Fast Web View |
 | `IncludeHyperlinks`, `IncludeLayers` | Links and visible layers |
 | `AddCropMarks`, `AddBleedMarks`, `AddRegMarks`, `AddColorBars`, `AddPageInfo` | Trim and bleed marks, registration marks, the CMYK bar and page information |
 | `MarksWeight`, `MarksOffset` | Trim and bleed mark weight and the offset shared by the marks |
 | `UseDocumentBleed`, `BleedOffset` | Document bleed or the four amounts in points |
 
-Choosing a lower resolution loses detail in the exported copy. An
+Choosing a lower resolution loses detail in the exported copy. PROOF
+reads the RGB and grayscale choices separately. For each kind, an
 explicit `false` or `/None` turns reduction off. Turning it on requires
-all four settings together, including `true`, `/Bicubic`, one of 96,
+all four settings for that kind together, including `true`, `/Bicubic`, one of 96,
 150 or 300 ppi, and a threshold ratio of 1.5. The review shows the
 resolution above which the choice applies and warns that only
-[eligible RGB PNGs](#reduce-picture-resolution) will change. Other
+[eligible PNGs](#reduce-picture-resolution) will change. Other
 methods, sizes, ratios and incomplete requests keep your current
 choice. If that choice would still reduce pictures, the review
 shows the retained resolution even if the file says nothing about it.
@@ -253,10 +255,13 @@ linked and embedded test pictures.
 
 ## Reduce picture resolution
 
-**Compression > Downsample RGB PNGs** starts at **Off**. This option
-discards detail in the exported PDF. It leaves the source drawing
-and linked files alone. Keep it off when the printer wants the original
-pixels. Choose a target when a smaller copy is useful.
+Under **Compression**, **Downsample RGB PNGs** and **Downsample
+grayscale PNGs** both start at **Off**. Choose a target for each
+kind separately. For example, you can shrink color photographs while
+keeping the original resolution of grayscale scans. Reducing resolution
+discards detail in the exported PDF. It leaves the source drawing and
+linked files alone. Keep both options off when the printer wants the
+original pixels.
 
 | Target | Reduce only above |
 | --- | --- |
@@ -274,17 +279,19 @@ fractional dimensions up. Each reduced size of a linked picture can
 be reused separately.
 
 The bundled writer applies a bicubic filter to ordinary, opaque
-8-bit RGB PNGs without a profile or other colour tags. This first
-option excludes interlaced PNGs, other file types, retained print
+8-bit RGB and grayscale PNGs without a profile or other colour tags.
+Reduced grayscale pictures keep a single gray channel. The options
+exclude interlaced PNGs, other file types, retained print
 samples, pixelated rendering, masks, markers, patterns and clones.
 It leaves a picture alone if eligibility is uncertain. Limits include
 16,777,216 pixels per source, 65,536 pixels on either
 axis, 64 MiB of encoded PNG and a 12 MiB working row buffer. A single
 export processes up to 67,108,864 source pixels across reductions.
-A reduced image can still use the separate lossless compression option.
+The separate RGB compression and JPEG choices apply only to RGB pictures.
 
-A preset or an Export format row remembers the choice. Old saved
-rows start with it off. Native Illustrator output and LaTeX overlays
+A preset or an Export format row remembers both choices. Older rows
+keep any saved RGB setting and leave grayscale reduction off.
+Native Illustrator output and LaTeX overlays
 always skip this step. The choice does not change the resolution of
 rasterized effects. Use `pdf-rgb-downsample-smoke.py` to check sizes,
 image reuse, excluded pictures and the two other writers.

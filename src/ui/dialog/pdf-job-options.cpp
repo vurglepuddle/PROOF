@@ -53,6 +53,14 @@ void warn_press_requests(Fields const &common, std::vector<Glib::ustring> &warni
     }
 }
 
+// Adobe has the same four Common settings for color and for grayscale pictures. Each kind is
+// read from its own keys only, so neither fills in for the other.
+struct Sampling {
+    char const *flag, *type, *resolution, *threshold;
+    // Whole sentences for each kind, as they can't be put together from parts in every language.
+    char const *off, *reduced, *unset, *kept, *unchanged;
+};
+
 // The PDF options window displays and saves these distances to two decimals.
 // Tell the user about rounding, including 1/8 pt printer's marks.
 double points(double n, bool &rounded)
@@ -124,71 +132,101 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     }
     // Image reduction throws away detail. Copy a complete match to the option
     // the user can choose manually. A fragment must never turn it on.
-    auto sampling = [&] {
-        auto const flag = find(common, "DownsampleColorImages");
-        auto const mode = find(common, "ColorImageDownsampleType");
-        auto const resolution = find(common, "ColorImageResolution");
-        auto const threshold = find(common, "ColorImageDownsampleThreshold");
+    // Tells whether the file turns the reduction on.
+    auto sampling = [&](Sampling const &kind, bool offered, std::string &setting) {
+        auto const flag = find(common, kind.flag);
+        auto const mode = find(common, kind.type);
+        auto const resolution = find(common, kind.resolution);
+        auto const threshold = find(common, kind.threshold);
+        auto const reject = [&](char const *key) {
+            invalid(key);
+            return false;
+        };
         // A reduction that is already on stays on unless the file replaces it, so give its actual numbers.
         // Nothing is reduced by a writer without the option, with LaTeX or at a saved size that isn't offered.
         RgbSize const *active = nullptr;
-        if (available.downsample_rgb && settings.text != "LaTeX") {
+        if (offered && settings.text != "LaTeX") {
             for (auto const &size : RGB_SIZES) {
-                if (settings.downsample_rgb == size.ppi) active = &size;
+                if (setting == size.ppi) active = &size;
             }
         }
         if (!flag && !mode && !resolution && !threshold) {
-            if (active) {
-                draft.warnings.emplace_back(Glib::ustring::compose(
-                    _("This file does not set color image downsampling. Eligible RGB PNGs above %1 ppi will still be "
-                      "reduced to %2 ppi."), active->above, active->ppi));
-            }
-            return;
+            if (active) draft.warnings.emplace_back(Glib::ustring::compose(kind.unset, active->above, active->ppi));
+            return false;
         }
 
         auto const on = flag ? std::get_if<bool>(flag) : nullptr;
         auto const method = mode ? std::get_if<DownsampleType>(mode) : nullptr;
-        if (flag && !on) return invalid("DownsampleColorImages");
+        if (flag && !on) return reject(kind.flag);
         if ((on && !*on) || (method && *method == DownsampleType::None)) {
             // The other parameters are inactive. Keep those in the skipped count.
-            settings.downsample_rgb = "off";
-            copied(_("Downsample RGB PNGs off"));
+            setting = "off";
+            copied(kind.off);
             if (on && method && *method == DownsampleType::None) --draft.skipped;
-            return;
+            return false;
         }
-        if (mode && !method) return invalid("ColorImageDownsampleType");
+        if (mode && !method) return reject(kind.type);
         auto const ppi = resolution ? std::get_if<double>(resolution) : nullptr;
         auto const ratio = threshold ? std::get_if<double>(threshold) : nullptr;
         if (resolution && (!ppi || !std::isfinite(*ppi) || *ppi < 9 || *ppi > 2400 || std::trunc(*ppi) != *ppi)) {
-            return invalid("ColorImageResolution");
+            return reject(kind.resolution);
         }
         if (threshold && (!ratio || !std::isfinite(*ratio) || *ratio < 1 || *ratio > 10)) {
-            return invalid("ColorImageDownsampleThreshold");
+            return reject(kind.threshold);
         }
-        if (available.downsample_rgb && settings.text != "LaTeX" && on && method && *method == DownsampleType::Bicubic &&
-            ppi && ratio) {
+        if (offered && settings.text != "LaTeX" && on && method && *method == DownsampleType::Bicubic && ppi && ratio) {
             auto const target = std::to_string(static_cast<int>(*ppi));
             for (auto size : RGB_SIZES) {
                 if (target != size.ppi || *ratio != double(size.above) / *ppi) continue;
-                settings.downsample_rgb = target;
-                copied(Glib::ustring::compose(_("Bicubic downsampling of RGB PNGs to %1 ppi above %2 ppi"),
-                                              target, size.above));
+                setting = target;
+                copied(Glib::ustring::compose(kind.reduced, target, size.above));
                 draft.skipped -= 3; // Four explicit fields describe this one choice.
-                draft.warnings.emplace_back(_("Downsampling removes detail. It applies only to eligible opaque "
-                                              "8-bit RGB PNGs without a color profile."));
-                return;
+                return true;
             }
         }
-        if (active) {
-            draft.warnings.emplace_back(Glib::ustring::compose(
-                _("PROOF cannot copy this combination of color image settings here. Eligible RGB PNGs above %1 ppi "
-                  "will still be reduced to %2 ppi."), active->above, active->ppi));
-        } else {
-            draft.warnings.emplace_back(_("PROOF cannot copy this combination of color image settings here. "
-                                          "RGB PNG downsampling will stay unchanged."));
-        }
+        draft.warnings.emplace_back(active ? Glib::ustring::compose(kind.kept, active->above, active->ppi)
+                                           : Glib::ustring(kind.unchanged));
+        return false;
     };
-    sampling();
+    bool const reduces_rgb = sampling({
+        .flag = "DownsampleColorImages",
+        .type = "ColorImageDownsampleType",
+        .resolution = "ColorImageResolution",
+        .threshold = "ColorImageDownsampleThreshold",
+        .off = _("Downsample RGB PNGs off"),
+        .reduced = _("Bicubic downsampling of RGB PNGs to %1 ppi above %2 ppi"),
+        .unset = _("This file does not set color image downsampling. Eligible RGB PNGs above %1 ppi will still be "
+                   "reduced to %2 ppi."),
+        .kept = _("PROOF cannot copy this combination of color image settings here. Eligible RGB PNGs above %1 ppi "
+                  "will still be reduced to %2 ppi."),
+        .unchanged = _("PROOF cannot copy this combination of color image settings here. "
+                       "RGB PNG downsampling will stay unchanged."),
+    }, available.downsample_rgb, settings.downsample_rgb);
+    bool const reduces_gray = sampling({
+        .flag = "DownsampleGrayImages",
+        .type = "GrayImageDownsampleType",
+        .resolution = "GrayImageResolution",
+        .threshold = "GrayImageDownsampleThreshold",
+        .off = _("Downsample grayscale PNGs off"),
+        .reduced = _("Bicubic downsampling of grayscale PNGs to %1 ppi above %2 ppi"),
+        .unset = _("This file does not set grayscale image downsampling. Eligible grayscale PNGs above %1 ppi will "
+                   "still be reduced to %2 ppi."),
+        .kept = _("PROOF cannot copy this combination of grayscale image settings here. Eligible grayscale PNGs above "
+                  "%1 ppi will still be reduced to %2 ppi."),
+        .unchanged = _("PROOF cannot copy this combination of grayscale image settings here. "
+                       "Grayscale PNG downsampling will stay unchanged."),
+    }, available.downsample_gray, settings.downsample_gray);
+    // Most files set both kinds, so say this once.
+    if (reduces_rgb && reduces_gray) {
+        draft.warnings.emplace_back(_("Downsampling removes detail. It applies only to eligible opaque "
+                                      "8-bit RGB and grayscale PNGs without a color profile."));
+    } else if (reduces_rgb) {
+        draft.warnings.emplace_back(_("Downsampling removes detail. It applies only to eligible opaque "
+                                      "8-bit RGB PNGs without a color profile."));
+    } else if (reduces_gray) {
+        draft.warnings.emplace_back(_("Downsampling removes detail. It applies only to eligible opaque "
+                                      "8-bit grayscale PNGs without a color profile."));
+    }
 
     flag(common, "CompressPages", _("Compress text and line art"), settings.compress_content, available.compression, true);
     flag(common, "DoThumbnails", _("Embed page thumbnails"), settings.thumbnails, available.thumbnails);

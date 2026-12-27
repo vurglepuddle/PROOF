@@ -460,6 +460,243 @@ TEST(PdfJobOptions, InvalidSamplingRejectsTheEntireDraft)
     }
 }
 
+namespace {
+/// A writer that can also reduce grayscale PNGs.
+constexpr auto with_gray = [] {
+    auto all = complete;
+    all.downsample_gray = true;
+    return all;
+}();
+
+/// All four settings for one kind of picture, Color or Gray.
+std::string sampling_fields(std::string const &kind, std::string const &method, std::string const &resolution,
+                            std::string const &ratio)
+{
+    return "/Downsample" + kind + "Images true /" + kind + "ImageDownsampleType /" + method + " /" + kind +
+           "ImageResolution " + resolution + " /" + kind + "ImageDownsampleThreshold " + ratio + " ";
+}
+
+bool warns_of(JO::Preview const &draft, std::string const &text)
+{
+    return std::ranges::any_of(draft.warnings, [&](auto const &warning) {
+        return warning.raw().find(text) != std::string::npos;
+    });
+}
+} // namespace
+
+TEST(PdfJobOptions, GraySamplingNeedsADirectLiteralName)
+{
+    using Mode = JO::DownsampleType;
+    for (auto [token, wanted] : {std::pair{"/Bicubic", Mode::Bicubic}, {"/None", Mode::None},
+                                 {"/Subsample", Mode::Subsample}, {"/Average", Mode::Average},
+                                 {"/BICUBIC", Mode::Other}, {"/Bicubic2", Mode::Other}}) {
+        auto file = JO::parse(std::string("<< /GrayImageDownsampleType ") + token + " >> setdistillerparams");
+        ASSERT_TRUE(file) << token;
+        EXPECT_EQ(file->common.at("GrayImageDownsampleType"), JO::Value(wanted)) << token;
+        EXPECT_FALSE(file->common.contains("ColorImageDownsampleType")) << token;
+    }
+    auto file = JO::parse(R"ps(<< /Description << /GrayImageDownsampleType /Bicubic >>
+        /MonoImageDownsampleType /Bicubic
+        /OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)] /GrayImageDownsampleType /Bicubic >>]
+        >> setdistillerparams)ps");
+    ASSERT_TRUE(file);
+    EXPECT_FALSE(file->common.contains("GrayImageDownsampleType"));
+    EXPECT_EQ(file->common.at("MonoImageDownsampleType"), JO::Value{});
+    EXPECT_EQ(file->suite.at("GrayImageDownsampleType"), JO::Value{});
+    for (auto bad : {"Bicubic", "{ /Bicubic }", "/ Bicubic", "/Bicubic cvn", "(Bicubic) cvn",
+                     "/Bicubic /GrayImageDownsampleType /None"}) {
+        EXPECT_FALSE(JO::parse(std::string("<< /GrayImageDownsampleType ") + bad + " >> setdistillerparams")) << bad;
+    }
+}
+
+TEST(PdfJobOptions, GraySamplingMatchesOnlyReviewedSizes)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.resolution = 175; // Rasterized effects are a different setting.
+    for (auto [size, above] : {std::pair{"96", "144"}, {"150", "225"}, {"300", "450"}}) {
+        for (auto scope : {"", "/Namespace [(Adobe)(Common)(1.0)] ", "/Namespace [(Adobe)(Common)(2.0)] "}) {
+            SCOPED_TRACE(std::string(scope) + size);
+            auto const fields = scope + sampling_fields("Gray", "Bicubic", size, "1.500");
+            auto const result = JO::preview("<< " + fields + ">> setdistillerparams", current, with_gray);
+            ASSERT_TRUE(result.can_apply()) << result.error;
+            EXPECT_EQ(result.settings.downsample_gray, size);
+            EXPECT_EQ(result.settings.downsample_rgb, "off");
+            EXPECT_EQ(result.settings.resolution, 175);
+            ASSERT_EQ(result.choices.size(), 1u);
+            for (auto text : {"grayscale", size, above}) {
+                EXPECT_NE(result.choices.front().raw().find(text), std::string::npos) << text;
+            }
+            // It says once that detail is lost.
+            EXPECT_EQ(result.warnings.size(), 1u);
+            EXPECT_TRUE(warns_of(result, "grayscale"));
+            EXPECT_EQ(result.skipped, 0u);
+        }
+    }
+}
+
+TEST(PdfJobOptions, GraySamplingOffClearsASavedReduction)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_gray = "96";
+    // Off wins over a method, and no method wins over on. What is inactive then isn't checked.
+    for (auto const &[fields, skipped] : {
+             std::pair<std::string, std::size_t>{"/DownsampleGrayImages false", 0},
+             {"/GrayImageDownsampleType /None", 0},
+             {"/DownsampleGrayImages true /GrayImageDownsampleType /None", 0},
+             {"/GrayImageDownsampleType /None /DownsampleGrayImages true", 0},
+             {"/DownsampleGrayImages false /GrayImageDownsampleType /Bicubic /GrayImageResolution 300 "
+              "/GrayImageDownsampleThreshold 1.5", 3},
+             {"/DownsampleGrayImages false /GrayImageResolution 0", 1}}) {
+        // A writer without the option never reduces them, so off is met there too.
+        for (auto const &available : {with_gray, complete, JO::Capabilities{}}) {
+            SCOPED_TRACE(fields);
+            auto const off = JO::preview("<< " + fields + " >> setdistillerparams", current, available);
+            ASSERT_TRUE(off.can_apply()) << off.error;
+            EXPECT_EQ(off.settings.downsample_gray, "off");
+            EXPECT_EQ(off.choices.size(), 1u);
+            EXPECT_EQ(off.skipped, skipped);
+            EXPECT_TRUE(off.warnings.empty());
+        }
+    }
+}
+
+TEST(PdfJobOptions, ColorAndGraySamplingNeverShareValues)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_rgb = current.downsample_gray = "150";
+    auto const full = [](char const *kind, char const *size) { return sampling_fields(kind, "Bicubic", size, "1.5"); };
+    struct Case { std::string color, gray; char const *rgb_size, *gray_size; std::size_t choices, skipped, warnings; };
+    std::vector<Case> const cases = {
+        // Both are set. The loss of detail is mentioned once.
+        {full("Color", "300"), full("Gray", "96"), "300", "96", 2, 0, 1},
+        {"/DownsampleColorImages false ", full("Gray", "96"), "off", "96", 2, 0, 1},
+        {full("Color", "96"), "/DownsampleGrayImages false ", "96", "off", 2, 0, 1},
+        {"/ColorImageDownsampleType /None ", "/DownsampleGrayImages false ", "off", "off", 2, 0, 0},
+        // Only one is set, and the other stays on.
+        {full("Color", "300"), "", "300", "150", 1, 0, 2},
+        {"", full("Gray", "300"), "150", "300", 1, 0, 2},
+        // What one lacks is there for the other.
+        {full("Color", "300"), "/DownsampleGrayImages true /GrayImageDownsampleType /Bicubic ", "300", "150", 1, 2, 2},
+        {"/DownsampleColorImages true /ColorImageDownsampleThreshold 1.5 ", full("Gray", "300"), "150", "300", 1, 2, 2},
+        {"/DownsampleColorImages true /ColorImageDownsampleType /Bicubic ",
+         "/GrayImageResolution 300 /GrayImageDownsampleThreshold 1.5 ", "150", "150", 0, 4, 2},
+        // One has a method that PROOF lacks.
+        {sampling_fields("Color", "Average", "300", "1.5"), full("Gray", "96"), "150", "96", 1, 4, 2},
+        {"/DownsampleColorImages false ", sampling_fields("Gray", "Subsample", "300", "1.5"), "off", "150", 1, 4, 1}};
+    for (auto const &wanted : cases) {
+        for (auto const &fields : {wanted.color + wanted.gray, wanted.gray + wanted.color}) {
+            SCOPED_TRACE(fields);
+            auto const draft = JO::preview("<< " + fields + ">> setdistillerparams", current, with_gray);
+            EXPECT_TRUE(draft.error.empty()) << draft.error;
+            EXPECT_EQ(draft.settings.downsample_rgb, wanted.rgb_size);
+            EXPECT_EQ(draft.settings.downsample_gray, wanted.gray_size);
+            EXPECT_EQ(draft.choices.size(), wanted.choices);
+            EXPECT_EQ(draft.skipped, wanted.skipped);
+            EXPECT_EQ(draft.warnings.size(), wanted.warnings);
+        }
+    }
+}
+
+TEST(PdfJobOptions, GraySamplingThatStaysIsNamedInTheReview)
+{
+    auto const preview = [](std::string const &fields, Inkscape::UI::Dialog::PdfExportSettings const &current,
+                            JO::Capabilities available) {
+        return JO::preview("<< /DoThumbnails true " + fields + ">> setdistillerparams", current, available);
+    };
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    for (auto const &[size, above, wanted] : {std::array{"96", "144", "300"}, std::array{"150", "225", "300"},
+                                              std::array{"300", "450", "96"}}) {
+        current.downsample_gray = size;
+        auto const resolution = std::string("/GrayImageResolution ") + wanted + " ";
+        for (auto const &[fields, skipped] : {
+                 std::pair<std::string, std::size_t>{"", 0},
+                 {"/DownsampleGrayImages true ", 1},
+                 {resolution, 1},
+                 {"/DownsampleGrayImages true /GrayImageDownsampleType /Bicubic " + resolution, 3},
+                 {"/GrayImageDownsampleType /Bicubic /GrayImageDownsampleThreshold 1.5 " + resolution, 3},
+                 {sampling_fields("Gray", "Average", wanted, "1.5"), 4},
+                 {sampling_fields("Gray", "Subsample", wanted, "1.5"), 4},
+                 {sampling_fields("Gray", "BICUBIC", wanted, "1.5"), 4},
+                 {sampling_fields("Gray", "Bicubic", wanted, "1.6"), 4},
+                 {sampling_fields("Gray", "Bicubic", "72", "1.5"), 4}}) {
+            SCOPED_TRACE(std::string(size) + ": " + fields);
+            auto const draft = preview(fields, current, with_gray);
+            ASSERT_TRUE(draft.can_apply()) << draft.error;
+            EXPECT_EQ(draft.settings.downsample_gray, size);
+            EXPECT_EQ(draft.settings.downsample_rgb, "off");
+            EXPECT_EQ(draft.choices.size(), 1u);
+            EXPECT_EQ(draft.skipped, skipped);
+            // The numbers that stay active, not those the file asks for in vain.
+            EXPECT_EQ(draft.warnings.size(), 1u);
+            EXPECT_TRUE(warns_of(draft, "grayscale") && warns_of(draft, size) && warns_of(draft, above));
+            EXPECT_FALSE(warns_of(draft, wanted) || warns_of(draft, "72"));
+        }
+    }
+
+    // Nothing is reduced in these cases, so there are no numbers to give, and the saved choice is kept.
+    struct Inactive { char const *size, *text; JO::Capabilities available; char const *method; std::size_t others; };
+    for (auto const &[size, text, available, method, others] : {
+             Inactive{"off", "embed", with_gray, "Average", 0}, Inactive{"96", "embed", complete, "Bicubic", 0},
+             Inactive{"96", "LaTeX", with_gray, "Bicubic", 1}}) {
+        SCOPED_TRACE(std::string(size) + " " + text);
+        current.downsample_gray = size;
+        current.text = text;
+        EXPECT_EQ(preview("", current, available).warnings.size(), others);
+        auto const draft = preview(sampling_fields("Gray", method, "300", "1.5"), current, available);
+        EXPECT_EQ(draft.settings.downsample_gray, size);
+        EXPECT_EQ(draft.skipped, 4u);
+        EXPECT_EQ(draft.warnings.size(), others + 1);
+        EXPECT_TRUE(warns_of(draft, "grayscale"));
+        for (auto number : {"96", "144", "300"}) EXPECT_FALSE(warns_of(draft, number)) << number;
+    }
+}
+
+TEST(PdfJobOptions, GraySamplingIgnoresStringsCommentsAndOtherPlaces)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_gray = "150";
+    auto const fields = sampling_fields("Gray", "Bicubic", "300", "1.5");
+    for (auto const &hidden : {
+             "/Description (" + fields + ")", "/Description << " + fields + ">>", "/Description [(" + fields + ")]",
+             "/Description null % " + fields + "\n",
+             "/OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)] " + fields + ">>]",
+             "/OtherNamespaces [<< /Namespace [(Adobe)(Other)(1.0)] " + fields + ">>]",
+             ">> setdistillerparams << " + fields + ">> setpagedevice %",
+             // Keys that only look alike
+             std::string("/DownsampleGrayImages2 false /GrayImageDownsampleType.old /None /downsamplegrayimages false"),
+             std::string("/DownsampleMonoImages false /MonoImageDownsampleType /None")}) {
+        SCOPED_TRACE(hidden);
+        // The one for the page device closes the settings itself.
+        auto const end = hidden.starts_with(">>") ? "" : " >> setdistillerparams";
+        auto const draft = JO::preview("<< /DoThumbnails true " + hidden + end, current, with_gray);
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_EQ(draft.choices.size(), 1u);
+        EXPECT_EQ(draft.settings.downsample_gray, "150");
+        EXPECT_TRUE(warns_of(draft, "150") && warns_of(draft, "225"));
+        EXPECT_FALSE(warns_of(draft, "300"));
+    }
+}
+
+TEST(PdfJobOptions, InvalidGraySamplingRejectsTheEntireDraft)
+{
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    current.downsample_gray = "150";
+    for (auto bad : {"/DownsampleGrayImages 1", "/DownsampleGrayImages (false)", "/GrayImageDownsampleType (Bicubic)",
+                     "/GrayImageDownsampleType [/Bicubic]", "/GrayImageResolution 0", "/GrayImageResolution 2401",
+                     "/GrayImageResolution 150.1", "/GrayImageResolution true", "/GrayImageDownsampleThreshold (1.5)",
+                     "/GrayImageDownsampleThreshold 0.9", "/GrayImageDownsampleThreshold 10.1"}) {
+        SCOPED_TRACE(bad);
+        // The color settings are fine, but nothing of the file is used.
+        auto const draft = JO::preview("<< " + sampling_fields("Color", "Bicubic", "300", "1.5") + bad +
+                                       " >> setdistillerparams", current, with_gray);
+        EXPECT_FALSE(draft.can_apply());
+        EXPECT_NE(draft.error.raw().find("Gray"), std::string::npos) << draft.error;
+        EXPECT_TRUE(draft.choices.empty() && draft.warnings.empty());
+        EXPECT_EQ(draft.settings.downsample_rgb, "off");
+        EXPECT_EQ(draft.settings.downsample_gray, "150");
+    }
+}
+
 TEST(PdfJobOptions, RequestedBleedMarksAreReportedAsLeftOut)
 {
     // An older writer has no option for them.

@@ -81,6 +81,7 @@ PdfExportSettings changed_settings()
     settings.compress_content = false;
     settings.rgb_prediction = true;
     settings.downsample_rgb = "150";
+    settings.downsample_gray = "300";
     return settings;
 }
 
@@ -107,6 +108,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.compress_content, expected.compress_content);
     EXPECT_EQ(actual.rgb_prediction, expected.rgb_prediction);
     EXPECT_EQ(actual.downsample_rgb, expected.downsample_rgb);
+    EXPECT_EQ(actual.downsample_gray, expected.downsample_gray);
     EXPECT_EQ(actual.jpeg_rgb, expected.jpeg_rgb);
 }
 
@@ -262,10 +264,11 @@ protected:
     /// @arg downsample_rgb - Whether the writer can reduce eligible RGB PNGs.
     /// @arg jpeg_rgb - Whether the writer offers JPEG compression.
     /// @arg bleed_marks - Whether the writer can add bleed marks.
+    /// @arg downsample_gray - Whether the writer can reduce eligible grayscale PNGs.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
                               bool page_information = true, bool compression = true, bool fast_web_view = true,
                               bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true,
-                              bool bleed_marks = true)
+                              bool bleed_marks = true, bool downsample_gray = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -297,6 +300,9 @@ protected:
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
         if (rgb_prediction) xml += "<param name='predictRgbImages' gui-text='RGB pictures' type='bool'>false</param>";
         if (downsample_rgb) xml += "<param name='downsampleRgb' gui-text='RGB reduction' type='optiongroup'>"
+            "<option value='off'>Off</option><option value='96'>96</option>"
+            "<option value='150'>150</option><option value='300'>300</option></param>";
+        if (downsample_gray) xml += "<param name='downsampleGray' gui-text='Gray reduction' type='optiongroup'>"
             "<option value='off'>Off</option><option value='96'>96</option>"
             "<option value='150'>150</option><option value='300'>300</option></param>";
         if (jpeg_rgb) xml += "<param name='jpegRgb' gui-text='JPEG' type='optiongroup'>"
@@ -1192,6 +1198,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
     EXPECT_TRUE(modified(&PdfExportSettings::rgb_prediction));
     EXPECT_TRUE(modified(&PdfExportSettings::downsample_rgb));
+    EXPECT_TRUE(modified(&PdfExportSettings::downsample_gray));
     // These choices do not change a PDF with a LaTeX overlay.
     PdfExportSettings overlay;
     overlay.text = "LaTeX";
@@ -1202,6 +1209,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     chosen.compress_content = false;
     chosen.rgb_prediction = true;
     chosen.downsample_rgb = "96";
+    chosen.downsample_gray = "150";
     chosen.jpeg_rgb = "80";
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
@@ -1276,7 +1284,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
                       "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
                       "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages", "downsampleRgb",
-                      "bleedMarks"}) {
+                      "bleedMarks", "downsampleGray"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1441,6 +1449,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
         {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"}, {"predictRgbImages", "maybe"}, {"downsampleRgb", "72"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}}, {"bleedMarks", "maybe"},
+        {"downsampleGray", "72"},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Good", changed_settings()));
@@ -1921,6 +1930,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         expected.emplace("compressContent", "true");
         expected.emplace("predictRgbImages", "false");
         expected.emplace("downsampleRgb", "off");
+        expected.emplace("downsampleGray", "off");
         expected.emplace("jpegRgb", "off");
         EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
@@ -2030,6 +2040,16 @@ TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)
         EXPECT_TRUE(prompt(rgb, "PdfJobOptionsApply", true));
         expect_settings(PdfExportSettings::load(*out), original);
         EXPECT_EQ(stored_values(PRESETS), before);
+        // A grayscale reduction that stays on is named here, before Apply, and wraps in a narrow window too.
+        auto with_gray = all;
+        with_gray.downsample_gray = true;
+        auto active = original;
+        active.downsample_gray = "150";
+        auto const kept = JO::preview("<< /DoThumbnails true >> setdistillerparams", active, with_gray);
+        ASSERT_TRUE(kept.can_apply());
+        ASSERT_EQ(kept.warnings.size(), 1u);
+        EXPECT_FALSE(prompt(kept, "PdfJobOptionsCancel", true));
+        expect_settings(PdfExportSettings::load(*out), original);
         EXPECT_FALSE(prompt(JO::preview("<< /Bad (value) >> setdistillerparams", original, all), "PdfJobOptionsClose"));
         EXPECT_FALSE(prompt(JO::preview("incomplete", original, all), "PdfJobOptionsClose"));
     });
@@ -2141,7 +2161,7 @@ TEST_F(PdfExportSettingsTest, WheelLeavesClosedListsAloneAndKeysStillChangeThem)
         ASSERT_TRUE(sections);
         struct Row { char const *name; int section; char const *next; };
         for (auto const &row : {Row{"PdfCompatibility", 0, "PDF-2.0"}, Row{"PdfTextMode", 4, "paths"},
-                                Row{"PdfResolutionPreset", 4, "other"}}) {
+                                Row{"PdfResolutionPreset", 4, "other"}, Row{"PdfDownsampleGray", 1, "96"}}) {
             SCOPED_TRACE(row.name);
             sections->select_row(*sections->get_row_at_index(row.section));
             auto combo = control<Gtk::ComboBoxText>(dialog, row.name);
@@ -2572,6 +2592,215 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsStagedForStandalonePdf)
         ASSERT_TRUE(jpeg);
         EXPECT_FALSE(jpeg->is_visible());
     }));
+}
+
+TEST_F(PdfExportSettingsTest, GrayDownsamplingIsOptInForRowsPresetsAndWriters)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::can_downsample_gray(*out));
+    EXPECT_FALSE(PdfExportSettings::can_downsample_gray(*bare));
+    EXPECT_TRUE(PdfExportSettings::can_downsample_rgb(*bare));
+    EXPECT_EQ(PdfExportSettings::load(*out).downsample_gray, "off");
+    auto const defaults = PdfExportSettings::defaults(*out);
+    EXPECT_EQ(defaults.downsample_gray, "off");
+    EXPECT_FALSE(defaults.has_warnings());
+    auto settings = defaults;
+    for (auto size : {"96", "150", "300"}) {
+        SCOPED_TRACE(size);
+        settings.downsample_gray = size;
+        EXPECT_TRUE(settings.has_warnings());
+        EXPECT_TRUE(settings.is_modified(defaults));
+        settings.apply(*out);
+        EXPECT_STREQ(out->get_param_optiongroup("downsampleGray"), size);
+        // The choice for RGB is another one.
+        EXPECT_STREQ(out->get_param_optiongroup("downsampleRgb"), "off");
+        expect_settings(PdfExportSettings::load(*out), settings);
+    }
+
+    settings.downsample_rgb = "96";
+    settings.apply(*out);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    EXPECT_TRUE(presets.commit());
+    prefs->remove(presets.list()[0].path + "/downsampleGray");
+    auto const stored = stored_values(PRESETS);
+
+    Recipe recent;
+    recent.id = "org.inkscape.output.pdf.capypdf";
+    recent.options = read_options(*out);
+    auto old = recent;
+    ASSERT_EQ(old.options.erase("downsampleGray"), 1u);
+    auto const rows = decode_rows(encode_rows({old, recent}));
+    ASSERT_EQ(rows.size(), 2u);
+    for (auto writer : {bare, out}) {
+        SCOPED_TRACE(writer == bare ? "without the option" : "with the option");
+        // A row or preset from before the option must not pick up what was used last.
+        ASSERT_NO_THROW(settings.apply(*writer));
+        auto const loaded = PdfPresets::load(*writer);
+        ASSERT_EQ(loaded.list().size(), 2u);
+        for (unsigned i : {0u, 1u}) {
+            SCOPED_TRACE(i);
+            auto expected = settings;
+            if (i == 0 || writer == bare) expected.downsample_gray = "off";
+            expect_settings(loaded.list()[i].settings, expected);
+            ASSERT_NO_THROW(apply_options(*writer, rows[i].options));
+            expect_settings(PdfExportSettings::load(*writer), expected);
+        }
+    }
+    // The writer without the option leaves the stored choice for one that has it.
+    EXPECT_EQ(stored_values(PRESETS), stored);
+
+    // A LaTeX overlay doesn't use the choice, but it's there again with the text.
+    for (auto text : {"LaTeX", "embed"}) {
+        settings.text = text;
+        settings.apply(*out);
+        expect_settings(PdfExportSettings::load(*out), settings);
+    }
+    // Only the four known values count.
+    out->set_param_any("downsampleGray", "150ppi");
+    EXPECT_EQ(PdfExportSettings::load(*out).downsample_gray, "off");
+    settings.downsample_gray = "72";
+    settings.apply(*out);
+    EXPECT_STREQ(out->get_param_optiongroup("downsampleGray"), "off");
+}
+
+TEST_F(PdfExportSettingsTest, GrayDownsamplingIsStagedForStandalonePdf)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    Glib::ustring const off = _("Grayscale PNG downsampling is off.\n");
+    auto says = [](Gtk::Label const &summary, Glib::ustring const &text) {
+        return summary.get_text().find(text) != Glib::ustring::npos;
+    };
+    auto check = [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto gray = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleGray");
+        auto detail = control<Gtk::Label>(dialog, "PdfDownsampleGrayDetail");
+        auto rgb = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && gray && detail && rgb && mode && preset && summary);
+        sections->select_row(*sections->get_row_at_index(1));
+        ASSERT_TRUE(gray->get_mapped() && gray->is_sensitive() && !gray->list_mnemonic_labels().empty());
+        EXPECT_TRUE(detail->is_visible() && detail->get_wrap() && !detail->get_text().empty());
+        EXPECT_EQ(gray->get_active_id(), "off");
+        EXPECT_TRUE(says(*summary, off));
+        // The page scrolls, so another row must not make the window need more room.
+        int minimum, natural;
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nullptr, nullptr);
+        EXPECT_LE(minimum, 665);
+        gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_VERTICAL, 665, &minimum, &natural, nullptr, nullptr);
+        EXPECT_LE(minimum, 563);
+
+        rgb->set_active_id("96");
+        EXPECT_EQ(gray->get_active_id(), "off");
+        for (auto [size, above] : {std::pair{"96", 144}, std::pair{"150", 225}, std::pair{"300", 450}}) {
+            gray->set_active_id(size);
+            EXPECT_EQ(gray->get_active_text(), Glib::ustring::compose(_("%1 ppi (above %2 ppi)"), size, above));
+            EXPECT_TRUE(says(*summary, Glib::ustring::compose(
+                _("Eligible opaque, untagged 8-bit grayscale PNGs above %1 ppi can be reduced "
+                  "to %2 ppi using lossy bicubic downsampling.\n"), above, size)));
+            EXPECT_EQ(rgb->get_active_id(), "96");
+        }
+        EXPECT_FALSE(says(*summary, off));
+        EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(gray->is_visible() || detail->is_visible());
+        EXPECT_FALSE(says(*summary, "450") || says(*summary, off));
+        mode->set_active_id("embed");
+        EXPECT_TRUE(gray->is_visible() && detail->is_visible());
+        EXPECT_EQ(gray->get_active_id(), "300");
+        preset->set_active_id("default");
+        EXPECT_EQ(gray->get_active_id(), "off");
+        gray->set_active_id("150");
+        EXPECT_STREQ(out->get_param_optiongroup("downsampleGray"), "off");
+    };
+    EXPECT_FALSE(run_options(*out, "PdfCancel", check));
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_TRUE(run_options(*out, "PdfSave", check));
+    settings.downsample_gray = "150";
+    expect_settings(PdfExportSettings::load(*out), settings);
+
+    // Saving with a LaTeX overlay keeps the choice that is hidden then.
+    EXPECT_TRUE(run_options(*out, "PdfSave", [](Gtk::Dialog &dialog) {
+        auto gray = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleGray");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        ASSERT_TRUE(gray && mode);
+        EXPECT_EQ(gray->get_active_id(), "150");
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(gray->is_visible());
+    }));
+    settings.text = "LaTeX";
+    expect_settings(PdfExportSettings::load(*out), settings);
+
+    EXPECT_FALSE(run_options(*bare, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto gray = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleGray");
+        auto detail = control<Gtk::Label>(dialog, "PdfDownsampleGrayDetail");
+        auto rgb = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && gray && detail && rgb && summary);
+        sections->select_row(*sections->get_row_at_index(1));
+        EXPECT_FALSE(gray->is_visible() || detail->is_visible());
+        EXPECT_TRUE(rgb->is_visible());
+        EXPECT_FALSE(says(*summary, off));
+    }));
+}
+
+TEST_F(PdfExportSettingsTest, JobOptionsKeepColorAndGrayReductionsIndependent)
+{
+    namespace JO = UI::Dialog::JobOptions;
+    JO::Capabilities const all{true, true, true, true, true, true, true};
+    for (auto size : {"off", "96", "150", "300"}) {
+        for (bool offered : {false, true}) {
+            SCOPED_TRACE(std::string(size) + (offered ? "" : " without the option"));
+            auto available = all;
+            available.downsample_gray = offered;
+            PdfExportSettings current;
+            current.downsample_rgb = "300";
+            current.downsample_gray = size;
+            // Settings for color alone don't touch the grayscale choice. The review names one that stays active.
+            auto const color = JO::preview("<< /DownsampleColorImages false >> setdistillerparams", current, available);
+            ASSERT_TRUE(color.can_apply()) << color.error;
+            EXPECT_EQ(color.choices.size(), 1u);
+            EXPECT_EQ(color.skipped, 0u);
+            auto expected = current;
+            expected.downsample_rgb = "off";
+            expect_settings(color.settings, expected);
+            bool const active = offered && size != std::string_view("off");
+            ASSERT_EQ(color.warnings.size(), active ? 1u : 0u);
+            if (active) EXPECT_NE(color.warnings.front().raw().find(size), std::string::npos);
+
+            // Its own settings are copied, but a writer without the option can't turn it on.
+            for (bool on : {false, true}) {
+                std::string const gray = on ? "/DownsampleGrayImages true /GrayImageDownsampleType /Bicubic"
+                                            : "/DownsampleGrayImages false /GrayImageDownsampleType /None";
+                auto const draft = JO::preview("<< /DownsampleColorImages false " + gray + " /GrayImageResolution 96 "
+                                               "/GrayImageDownsampleThreshold 1.5 >> setdistillerparams",
+                                               current, available);
+                ASSERT_TRUE(draft.can_apply()) << draft.error;
+                bool const copied = offered || !on;
+                EXPECT_EQ(draft.choices.size(), copied ? 2u : 1u);
+                EXPECT_EQ(draft.skipped, !on ? 2u : offered ? 0u : 4u);
+                expected.downsample_gray = !copied ? size : on ? "96" : "off";
+                expect_settings(draft.settings, expected);
+            }
+        }
+    }
 }
 
 TEST_F(PdfExportSettingsTest, ContentCompressionIsStagedAndInactiveForLatex)
