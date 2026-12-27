@@ -20,6 +20,24 @@
 
 #include "attributes.h"
 
+void SPMeshpatch::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *ref)
+{
+    SPObject::child_added(child, ref);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
+void SPMeshpatch::remove_child(Inkscape::XML::Node *child)
+{
+    SPObject::remove_child(child);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
+void SPMeshpatch::order_changed(Inkscape::XML::Node *child, Inkscape::XML::Node *prev, Inkscape::XML::Node *next)
+{
+    SPObject::order_changed(child, prev, next);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
 SPMeshpatch* SPMeshpatch::getNextMeshpatch()
 {
     SPMeshpatch *result = nullptr;

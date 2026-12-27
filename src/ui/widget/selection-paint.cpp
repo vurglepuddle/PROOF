@@ -107,10 +107,13 @@ std::vector<sigc::connection> connect_selection_paint(
         if (items.empty()) return;
         FillOrStroke kind = is_fill ? FILL : STROKE;
 
+        bool applied = false;
         for (auto item : items) {
-            sp_item_apply_mesh(item, mesh, doc, kind);
+            if (!sp_item_apply_mesh(item, mesh, doc, kind)) continue;
             remove_opacity(item, is_fill);
+            applied = true;
         }
+        if (!applied) return;
 
         DocumentUndo::done(doc,
             (is_fill) ? RC_("Undo", "Set mesh on fill") : RC_("Undo", "Set mesh on stroke"),

@@ -505,9 +505,10 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
 
         if (auto item = cast<SPItem>(_current_item)) {
             auto kind = fill ? FILL : STROKE;
-            sp_item_apply_mesh(item, mesh, _current_item->document, kind);
-            spans_inherit_paint(item, fill);
-            DocumentUndo::maybeDone(item->document, fill ? "fill-mesh-change" : "stroke-mesh-change", fill ? RC_("Undo", "Set mesh on fill") : RC_("Undo", "Set mesh on stroke"), "dialog-fill-and-stroke", tag);
+            if (sp_item_apply_mesh(item, mesh, _current_item->document, kind)) {
+                spans_inherit_paint(item, fill);
+                DocumentUndo::maybeDone(item->document, fill ? "fill-mesh-change" : "stroke-mesh-change", fill ? RC_("Undo", "Set mesh on fill") : RC_("Undo", "Set mesh on stroke"), "dialog-fill-and-stroke", tag);
+            }
             update_preview_indicators(_current_item);
             set_paint(_current_item);
         }

@@ -28,6 +28,9 @@ protected:
     void build(SPDocument* doc, Inkscape::XML::Node* repr) override;
     void set(SPAttr key, const char* value) override;
     void modified(unsigned int flags) override;
+    void child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *ref) override;
+    void remove_child(Inkscape::XML::Node *child) override;
+    void order_changed(Inkscape::XML::Node *child, Inkscape::XML::Node *prev, Inkscape::XML::Node *next) override;
     Inkscape::XML::Node* write(Inkscape::XML::Document* doc, Inkscape::XML::Node* repr, unsigned int flags) override;
 };
 

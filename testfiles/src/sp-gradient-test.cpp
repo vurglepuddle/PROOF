@@ -530,6 +530,98 @@ TEST_F(MeshObjectTest, MeshStopRulesSurviveNewIdsAndReload)
     check(*reopened);
 }
 
+TEST_F(MeshObjectTest, MeshImportantTargetsKeepTheirOriginalPaintOnRefusal)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>#fixed { fill:green !important; stroke:black !important }</style>
+          <defs><meshgradient id="source" gradientUnits="userSpaceOnUse">
+            <meshrow><meshpatch>
+              <stop path="l 40,0"/><stop path="l 0,30"/>
+              <stop path="l -40,0"/><stop path="l"/>
+            </meshpatch></meshrow>
+          </meshgradient></defs>
+          <rect id="first" width="40" height="30"/>
+          <rect id="fixed" x="50" width="20" height="10"
+                style="fill:red !important;stroke:blue !important;fill-opacity:.5"/>
+        </svg>)svg";
+    auto d = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(d);
+    d->ensureUpToDate();
+    auto source = cast<SPMeshGradient>(d->getObjectById("source"));
+    auto first = cast<SPItem>(d->getObjectById("first"));
+    auto fixed = cast<SPItem>(d->getObjectById("fixed"));
+    ASSERT_TRUE(source && first && fixed);
+    ASSERT_TRUE(fixed->style->fill.important && fixed->style->stroke.important);
+    ASSERT_EQ(fixed->style->fill.style_src, SPStyleSrc::STYLE_PROP);
+    ASSERT_EQ(fixed->style->stroke.style_src, SPStyleSrc::STYLE_PROP);
+    auto const before = sp_repr_save_buf(d->getReprDoc());
+    EXPECT_FALSE(sp_items_copy_mesh_fill({first, fixed}, source));
+    d->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(d->getReprDoc()), before);
+    // The list can replace a mesh deliberately, but must not expose the
+    // competing stylesheet rule on either paint when a copy cannot apply.
+    for (auto kind : {FILL, STROKE}) {
+        EXPECT_FALSE(sp_item_apply_mesh(fixed, source, d.get(), kind));
+        EXPECT_FALSE(sp_item_apply_mesh(fixed, nullptr, d.get(), kind));
+        d->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(d->getReprDoc()), before);
+    }
+}
+
+TEST_F(MeshObjectTest, MeshImportantCornerRuleSurvivesNewIdsOrCopyIsRefused)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>
+            stop { stop-color:#008800 !important; stop-opacity:.75 !important }
+            #point { stop-color:#aa0044 !important; stop-opacity:.25 !important }
+          </style>
+          <defs><meshgradient id="source" gradientUnits="userSpaceOnUse">
+            <meshrow><meshpatch>
+              <stop id="point" path="l 40,0"/><stop path="l 0,30"/>
+              <stop path="l -40,0"/><stop path="l"/>
+            </meshpatch></meshrow>
+          </meshgradient></defs>
+          <rect id="target" width="40" height="30"/>
+        </svg>)svg";
+    for (bool const batch : {true, false}) {
+        SCOPED_TRACE(batch);
+        auto d = SPDocument::createNewDocFromMem(svg);
+        ASSERT_TRUE(d);
+        d->ensureUpToDate();
+        auto source = cast<SPMeshGradient>(d->getObjectById("source"));
+        auto target = cast<SPItem>(d->getObjectById("target"));
+        auto point = cast<SPStop>(d->getObjectById("point"));
+        ASSERT_TRUE(source && target && point);
+        auto const expected = point->getColor();
+        ASSERT_EQ(expected.toRGBA() >> 8, 0xaa0044u);
+        ASSERT_NEAR(expected.getOpacity(), .25, 1e-5);
+        auto const before = sp_repr_save_buf(d->getReprDoc());
+        bool success = false;
+        if (batch) {
+            success = sp_items_copy_mesh_fill({target}, source);
+        } else {
+            sp_item_apply_mesh(target, source, d.get(), FILL);
+        }
+        d->ensureUpToDate();
+        auto copied = cast<SPMeshGradient>(target->style->getFillPaintServer());
+        if (batch) EXPECT_EQ(success, copied != nullptr);
+        if (!copied) {
+            EXPECT_EQ(sp_repr_save_buf(d->getReprDoc()), before);
+            continue;
+        }
+        ASSERT_NE(copied, source);
+        copied->ensureArray();
+        ASSERT_FALSE(copied->array.corners.empty());
+        auto corner = copied->array.corners.front()->stop;
+        ASSERT_TRUE(corner);
+        EXPECT_NE(corner, point);
+        EXPECT_EQ(corner->getColor().toRGBA(), expected.toRGBA());
+        EXPECT_DOUBLE_EQ(corner->getColor().getOpacity(), expected.getOpacity());
+    }
+}
+
 TEST_F(MeshObjectTest, IncompleteRowsAndInvalidSidesCannotPopulateOrCopyAMesh)
 {
     std::string const first = R"(<meshpatch><stop path="l 10,0"/><stop path="l 0,10"/>
@@ -606,6 +698,87 @@ TEST_F(MeshObjectTest, ClearedPathsAndTensorsInvalidateAndRecoverTheMesh)
     gradient->ensureArray();
     EXPECT_EQ(gradient->array.patch_rows(), 2u);
     EXPECT_TRUE(sp_items_copy_mesh_fill({target}, gradient));
+}
+
+TEST_F(MeshObjectTest, MeshChainFollowsEditsThroughAnUnusedIntermediate)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <defs>
+            <meshgradient id="source" gradientUnits="userSpaceOnUse">
+              <meshrow><meshpatch>
+                <stop id="side" path="l 40,0"/><stop path="l 0,30"/>
+                <stop path="L 0,30"/><stop path="l"/>
+              </meshpatch></meshrow>
+            </meshgradient>
+            <meshgradient id="middle" xlink:href="#source"/>
+            <meshgradient id="paint" xlink:href="#middle"/>
+          </defs>
+          <rect width="100" height="30" fill="url(#paint)"/>
+        </svg>)svg";
+    auto d = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(d);
+    d->ensureUpToDate();
+    auto paint = cast<SPMeshGradient>(d->getObjectById("paint"));
+    auto side = cast<SPStop>(d->getObjectById("side"));
+    ASSERT_TRUE(paint && side);
+    auto check = [&](double width) {
+        d->ensureUpToDate();
+        auto const &patches = paint->getGradientMesh()->patches;
+        ASSERT_EQ(patches.size(), 1u);
+        ASSERT_EQ(patches.front().size(), 1u);
+        EXPECT_DOUBLE_EQ(patches.front().front().points[1][0].x(), width);
+    };
+    check(40);
+    // Only the last reference is painted. Never warm the intermediate
+    // cache between edits, even if it was built when loading the file.
+    side->setAttribute("path", "l 50,0");
+    check(50);
+    side->setAttribute("path", "l 60,0");
+    check(60);
+    side->removeAttribute("path");
+    d->ensureUpToDate();
+    EXPECT_TRUE(paint->getGradientMesh()->patches.empty());
+    side->setAttribute("path", "l 70,0");
+    check(70);
+}
+
+TEST_F(MeshObjectTest, MeshRowRemovalRevalidatesCachedPatches)
+{
+    ASSERT_EQ(mesh->getGradientMesh()->patches.size(), 2u);
+    auto const rows = mesh->getRepr();
+    auto const row = rows->firstChild();
+    ASSERT_TRUE(row && row->next());
+    rows->removeChild(row->next());
+    doc->ensureUpToDate();
+    EXPECT_EQ(mesh->getGradientMesh()->patches.size(), 1u);
+    EXPECT_EQ(mesh->array.corners.size(), 6u);
+    rows->removeChild(row);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(mesh->getGradientMesh()->patches.empty());
+    EXPECT_TRUE(mesh->array.corners.empty());
+}
+
+TEST_F(MeshObjectTest, MeshRowRemovalIncludesStopsAndPatches)
+{
+    auto const row = mesh->getRepr()->firstChild();
+    ASSERT_TRUE(row && row->firstChild());
+    for (auto node : {row->firstChild(), row}) {
+        ASSERT_EQ(mesh->getGradientMesh()->patches.size(), 2u);
+        auto child = node->firstChild();
+        ASSERT_TRUE(child);
+        while (child->next()) child = child->next();
+        auto const copy = child->duplicate(doc->getReprDoc());
+        node->removeChild(child);
+        doc->ensureUpToDate();
+        EXPECT_TRUE(mesh->getGradientMesh()->patches.empty());
+        EXPECT_TRUE(mesh->array.corners.empty());
+        node->appendChild(copy);
+        GC::release(copy);
+        doc->ensureUpToDate();
+        ASSERT_EQ(mesh->getGradientMesh()->patches.size(), 2u);
+        EXPECT_EQ(mesh->array.corners.size(), 9u);
+    }
 }
 
 TEST_F(MeshObjectTest, ClosedSidesCanOmitTheirLastPoint)

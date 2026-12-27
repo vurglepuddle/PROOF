@@ -28,6 +28,7 @@
 #include "gradient-rendering.h"
 
 #include <cstring>
+#include <unordered_set>
 #include <cairo.h>
 #include <sigc++/adaptors/bind.h>
 #include <sigc++/functors/ptr_fun.h>
@@ -542,6 +543,7 @@ void SPGradient::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *re
     }
     if ( ochild && is<SPMeshrow>(ochild) ) {
         this->has_patches = TRUE;
+        invalidateArray();
     }
 
     /// \todo Fixme: should we schedule "modified" here?
@@ -554,6 +556,9 @@ void SPGradient::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *re
 void SPGradient::remove_child(Inkscape::XML::Node *child)
 {
     this->invalidateVector();
+    // A mesh writer replaces every row while still using the live nodes.
+    // Mark the cache dirty without disposing of the nodes here.
+    if (is<SPMeshGradient>(this)) invalidateArray();
 
     SPPaintServer::remove_child(child);
 
@@ -1008,10 +1013,27 @@ SPGradient::repr_write_vector()
 
 void SPGradient::gradientRefModified(SPObject */*href*/, guint /*flags*/, SPGradient *gradient)
 {
-    // A mesh reference caches its source's patches, not a linear stop vector.
-    // Only propagate an actual invalidation to break cycles in the href chain.
-    auto const changed = is<SPMeshGradient>(gradient) ? gradient->invalidateArray() : gradient->invalidateVector();
-    if (changed) {
+    if (auto mesh = cast<SPMeshGradient>(gradient)) {
+        // Reading the painted mesh jumps directly to the owner of the
+        // rows. Bridge any intermediate references without a cache. A
+        // rebuilt reference will propagate its own modified signal.
+        std::vector<SPMeshGradient *> pending{mesh};
+        std::unordered_set<SPMeshGradient *> visited;
+        while (!pending.empty()) {
+            auto current = pending.back();
+            pending.pop_back();
+            if (!visited.insert(current).second) continue;
+            if (current->invalidateArray()) {
+                current->requestModified(SP_OBJECT_MODIFIED_FLAG);
+                continue;
+            }
+            for (auto user : current->hrefList) {
+                if (auto next = cast<SPMeshGradient>(user); next && next->ref->getObject() == current) {
+                    pending.push_back(next);
+                }
+            }
+        }
+    } else if (gradient->invalidateVector()) {
         gradient->requestModified(SP_OBJECT_MODIFIED_FLAG);
     }
 }
@@ -1035,7 +1057,7 @@ bool SPGradient::invalidateArray()
 {
     bool ret = false;
 
-    if (array.built) {
+    if (array.built || mesh.built) {
         array.built = false;
         mesh.built = false; // the mesh depends on the array
         // array.clear();

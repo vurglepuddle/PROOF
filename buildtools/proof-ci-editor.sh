@@ -570,6 +570,11 @@ case "$scope" in
             MeshObjectTest.BatchFillsAreFittedIndependentlyAcrossUndoAndReload \
             MeshObjectTest.InvalidBatchDoesNotAddDefinitionsOrChangeAnyFill \
             MeshObjectTest.MeshStopRulesSurviveNewIdsAndReload \
+            MeshObjectTest.MeshImportantTargetsKeepTheirOriginalPaintOnRefusal \
+            MeshObjectTest.MeshImportantCornerRuleSurvivesNewIdsOrCopyIsRefused \
+            MeshObjectTest.MeshChainFollowsEditsThroughAnUnusedIntermediate \
+            MeshObjectTest.MeshRowRemovalRevalidatesCachedPatches \
+            MeshObjectTest.MeshRowRemovalIncludesStopsAndPatches \
             MeshObjectTest.IncompleteRowsAndInvalidSidesCannotPopulateOrCopyAMesh \
             MeshObjectTest.ClearedPathsAndTensorsInvalidateAndRecoverTheMesh \
             MeshObjectTest.ClosedSidesCanOmitTheirLastPoint

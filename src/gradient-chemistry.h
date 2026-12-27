@@ -152,8 +152,8 @@ void sp_item_gradient_invert_vector_color(SPItem *item, Inkscape::PaintTarget fi
 // Apply gradiant (or swatch) to given item; pass nullptr to create a new gradient and apply it
 void sp_item_apply_gradient(SPItem* item, SPGradient* vector, SPDesktop* desktop, SPGradientType gradient_type, bool create_swatch, FillOrStroke kind);
 
-// Apply mesh to given item; create a new mesh is none is passed
-void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, FillOrStroke kind);
+/// Apply a mesh or make a default one. False leaves paint and opacity untouched.
+bool sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, FillOrStroke kind);
 
 // Mark swatch in given "item" for auto collection, then replace it with "replacement", so it can be deleted
 void sp_delete_item_swatch(SPItem* item, FillOrStroke kind, SPGradient* to_delete, SPGradient* replacement);

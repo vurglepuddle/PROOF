@@ -18,6 +18,24 @@
 #include "sp-mesh-row.h"
 #include "style.h"
 
+void SPMeshrow::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *ref)
+{
+    SPObject::child_added(child, ref);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
+void SPMeshrow::remove_child(Inkscape::XML::Node *child)
+{
+    SPObject::remove_child(child);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
+void SPMeshrow::order_changed(Inkscape::XML::Node *child, Inkscape::XML::Node *prev, Inkscape::XML::Node *next)
+{
+    SPObject::order_changed(child, prev, next);
+    requestModified(SP_OBJECT_MODIFIED_FLAG);
+}
+
 SPMeshrow* SPMeshrow::getNextMeshrow()
 {
     SPMeshrow *result = nullptr;

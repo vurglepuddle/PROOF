@@ -2162,11 +2162,27 @@ std::optional<MeshSource> mesh_source(SPMeshGradient const *mesh)
     return MeshSource{mesh, owner, *bounds};
 }
 
+// The normal style rewrite loses inline !important markers, including
+// ones on unrelated properties. Do not silently weaken a protected style.
+bool mesh_style_editable(SPObject const &object, FillOrStroke kind)
+{
+    if (auto style = object.style) {
+        if (kind == FILL ? style->fill.important : style->stroke.important) return false;
+        auto const &properties = style->properties();
+        if (std::any_of(properties.begin(), properties.end(), [](auto const *property) {
+            return property->important && property->style_src == SPStyleSrc::STYLE_PROP;
+        })) return false;
+    }
+    for (auto const &child : object.children) {
+        if (!mesh_style_editable(child, kind)) return false;
+    }
+    return true;
+}
+
 std::optional<Geom::Affine> fitted_mesh(SPItem const *item, MeshSource const &source, FillOrStroke kind)
 {
     if (!item || !item->style || !item->getRepr() || item->document != source.mesh->document) return {};
-    auto const &paint = kind == FILL ? static_cast<SPIPaint const &>(item->style->fill) : item->style->stroke;
-    if (paint.important && paint.style_src == SPStyleSrc::STYLE_SHEET) return {};
+    if (!mesh_style_editable(*item, kind)) return {};
     auto const server = kind == FILL ? item->style->getFillPaintServer() : item->style->getStrokePaintServer();
     if (auto current = cast<SPMeshGradient>(server);
         current && (current == source.mesh || current->getArray() == source.mesh)) return {};
@@ -2241,6 +2257,10 @@ SPMeshGradient *attach_mesh(MeshSource const &source, MeshNode const &copy)
         if (alpha != opacity) sp_repr_css_set_property_double(css, "stop-opacity", alpha);
         sp_repr_css_change(applied[i]->getRepr(), css, "style");
         sp_repr_css_attr_unref(css);
+        // A competing !important stylesheet rule can still win after
+        // the ID changes. Refuse the copy before assigning any URL.
+        auto actual = applied[i]->getColor();
+        if (std::abs(actual.stealOpacity() - alpha) > 1e-6 || !before.isClose(actual, 1e-9)) return nullptr;
     }
     return gradient;
 }
@@ -2283,8 +2303,8 @@ bool sp_items_copy_mesh_fill(std::vector<SPItem *> const &items, SPMeshGradient 
     return true;
 }
 
-void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, FillOrStroke kind) {
-    if (!item || !document || item->document != document || !item->style) return;
+bool sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, FillOrStroke kind) {
+    if (!item || !document || item->document != document || !item->style) return false;
 
     auto style = item->style;
     SPPaintServer* server = kind == FILL ? style->getFillPaintServer() : style->getStrokePaintServer();
@@ -2296,9 +2316,9 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
     // points picked the panels show the point's colour (Solid), and choosing Mesh there made a
     // new default mesh over the object's (owner, 2026-10-27: "it resets the entire mesh to a
     // standard mesh").
-    if (!mesh && has_mesh) return;
+    if (!mesh && has_mesh) return false;
     // The object's own mesh, picked from the list: nothing to change.
-    if (mesh && has_mesh && (server == mesh || cast<SPGradient>(server)->getArray() == mesh)) return;
+    if (mesh && has_mesh && (server == mesh || cast<SPGradient>(server)->getArray() == mesh)) return false;
 
     auto xml_doc = document->getReprDoc();
     SPDefs* defs = document->getDefs();
@@ -2310,6 +2330,8 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
     // the Meshes - it creates a standard mesh ... every time it's a new standard mesh").
     if (!mesh) {
         // No mesh named and the object has none: a new mesh.
+        auto const box = kind == FILL ? item->geometricBounds() : item->visualBounds();
+        if (!valid_mesh_box(box) || !mesh_style_editable(*item, kind)) return false;
 
         // Create mesh element
         auto repr = xml_doc->createElement("svg:meshgradient");
@@ -2323,23 +2345,23 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
 
         // Get corresponding object
         mesh_gradient = static_cast<SPMeshGradient*>(document->getObjectByRepr(repr));
-        mesh_gradient->array.create(mesh_gradient, item, kind == FILL ? item->geometricBounds() : item->visualBounds());
+        mesh_gradient->array.create(mesh_gradient, item, box);
     }
     else {
         auto const source = mesh_source(cast<SPMeshGradient>(mesh));
-        if (!source) return;
-        if (auto const transform = fitted_mesh(item, *source, kind)) {
-            auto copy = duplicate_mesh(*source, *transform);
-            if (auto gradient = attach_mesh(*source, copy)) {
-                sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", gradient, is<SPText>(item));
-            } else {
-                defs->getRepr()->removeChild(copy.get());
-            }
+        if (!source) return false;
+        auto const transform = fitted_mesh(item, *source, kind);
+        if (!transform) return false;
+        auto copy = duplicate_mesh(*source, *transform);
+        mesh_gradient = attach_mesh(*source, copy);
+        if (!mesh_gradient) {
+            defs->getRepr()->removeChild(copy.get());
+            return false;
         }
-        return;
     }
 
     sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", mesh_gradient, is<SPText>(item));
+    return true;
 }
 
 // Pictures and gradient stops name an ink directly. They have no URL to keep the
