@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -1353,11 +1354,20 @@ gchar *SvgBuilder::_createTilingPattern(GfxTilingPattern *tiling_pattern,
     // Set fill/stroke colors if this is an uncolored tiling pattern
     GfxColorSpace *cs = nullptr;
     if ( tiling_pattern->getPaintType() == 2 && ( cs = pat_cs->getUnder() ) ) {
+        // Both paints inside a stencil take the colour supplied to this
+        // pattern. An outlined letter can have an unrelated solid fill.
+        auto const &color = is_stroke ? state->getStrokeColor() : state->getFillColor();
         GfxState *pattern_state = pdf_parser->getState();
         pattern_state->setFillColorSpace(cs->copy());
-        pattern_state->setFillColor(state->getFillColor());
+        pattern_state->setFillColor(color);
         pattern_state->setStrokeColorSpace(cs->copy());
-        pattern_state->setStrokeColor(state->getFillColor());
+        pattern_state->setStrokeColor(color);
+        if (cs->getMode() == csSeparation) {
+            auto const tint = is_stroke ? _graphics.stroke_tint : _graphics.fill_tint;
+            pattern_builder->setConvertColors(_convert_colors);
+            pattern_builder->setFillTint(tint);
+            pattern_builder->setStrokeTint(tint);
+        }
     }
 
     // Generate the SVG pattern
@@ -1736,7 +1746,8 @@ public:
         kept[0] = kept[last] = true;
         keep_bends(colors, kept, 0, last);
         for (int k = 0; k <= last; ++k) {
-            if (kept[k] && !add(o0 + (o1 - o0) * k / last, colors[k], straight && k == 0 ? midpoint : .5)) {
+            // Share the exact endpoint with the next piece, even when o0 + (o1 - o0) differs from o1.
+            if (kept[k] && !add(std::lerp(o0, o1, double(k) / last), colors[k], straight && k == 0 ? midpoint : .5)) {
                 return false;
             }
         }
@@ -1778,7 +1789,8 @@ private:
         // A piece that starts in the colour the one before ended in goes on from its stop.
         // A hard edge between two tints can be finer than Poppler's fixed-point colour.
         auto const same = [this](double a, double b) { return _plates ? a == b : dblToCol(a) == dblToCol(b); };
-        if (!stops.empty() && std::abs(stops.back().offset - offset) < 1e-9 &&
+        // A constant interval next to zero can be very short and still have two distinct ends.
+        if (!stops.empty() && stops.back().offset == offset &&
             std::equal(values.begin(), values.begin() + _comps, stops.back().values.begin(), same)) {
             stops.back().midpoint = midpoint;
             return true;
@@ -1954,6 +1966,13 @@ bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *stat
     bool const coverage = space->getMode() == csDeviceGray && _insideSoftMask();
     for (std::size_t i = 0; i < ramp.stops.size(); ++i) {
         auto &stop = ramp.stops[i];
+        // Fixed CSS precision can merge two PDF knots near zero before the
+        // editor even reads them. Keep the shortest fixed decimal for each.
+        char offset[350]; // Includes space for subnormal doubles and the terminator.
+        auto const [tail, error] = std::to_chars(offset, offset + sizeof(offset) - 1,
+                                                 stop.offset, std::chars_format::fixed);
+        if (error != std::errc{}) return false;
+        *tail = '\0';
         auto *node = _xml_doc->createElement("svg:stop");
         std::string color;
         double opacity = 1.0;
@@ -1982,7 +2001,7 @@ bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *stat
         sp_repr_css_set_property_string(css, "stop-color", color);
         sp_repr_css_change(node, css, "style");
         sp_repr_css_attr_unref(css);
-        node->setAttributeCssDouble("offset", stop.offset);
+        node->setAttribute("offset", offset);
         if (stop.midpoint != .5) {
             node->setAttributeCssDouble("proof:gradient-midpoint", stop.midpoint);
         }
@@ -3304,7 +3323,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                 RetainedSamples::mark_calibrated_gray(*image_node);
             }
             // The ink is in the Swatches panel, as those of the shapes are.
-            if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink);
+            if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink, SpotInk::TintMatch::Precise);
         }
     } else {
         image_node->setAttribute("xlink:href", file_name.get());
@@ -3536,9 +3555,9 @@ static bool printed_spot_plane(Stream *stream, int width, int height, SpotPlane 
         return value.isInt() && value.getInt() == expected;
     };
     auto hint = dict->lookup("Interpolate"), length = dict->lookup("Length"), params = dict->lookup("DecodeParms");
-    // Only a standalone plane is independent of a coverage grid. A pair
-    // still requires explicit nearest sampling on both its members.
-    if ((hint_present && !hint.isBool()) || (plane != SpotPlane::Opaque && (!hint_present || hint.getBool())) ||
+    // A standalone plane is independent of a coverage grid. For a pair,
+    // both planes must use nearest sampling, the PDF default.
+    if ((hint_present && (!hint.isBool() || (plane != SpotPlane::Opaque && hint.getBool()))) ||
         !length.isInt() || length.getInt() <= 0 ||
         !integer(dict, "Width", width) || !integer(dict, "Height", height) || !integer(dict, "BitsPerComponent", 8) ||
         !params.isDict() || params.dictGetLength() != 4 || !integer(params.getDict(), "Predictor", 15) ||
@@ -3601,8 +3620,11 @@ static bool read_opaque_spot_plane(Stream *stream, GfxImageColorMap *map, int wi
 bool read_printed_spot_planes(Stream *picture, Stream *mask, int width, int height,
                               std::string &colour, std::string &alpha, bool decoded_tint)
 {
+    // The writer emits the same sampling hint on both planes, or neither
+    // when the source picture has automatic sampling. Reject a partial pair.
     return printed_spot_plane(picture, width, height, SpotPlane::Masked, decoded_tint) &&
            printed_spot_plane(mask, width, height, SpotPlane::Coverage, false) &&
+           picture->getDict()->hasKey("Interpolate") == mask->getDict()->hasKey("Interpolate") &&
            read_printed_spot_plane(mask, width, height, alpha) &&
            read_printed_spot_plane(picture, width, height, colour);
 }

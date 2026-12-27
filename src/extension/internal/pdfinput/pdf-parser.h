@@ -233,6 +233,7 @@ private:
     void opSetStrokeColor(Object args[], int numArgs);
     void opSetFillColorN(Object args[], int numArgs);
     void opSetStrokeColorN(Object args[], int numArgs);
+    void setPatternColor(Object args[], int numArgs, bool stroke);
 
     // path segment operators
     void opMoveTo(Object args[], int numArgs);

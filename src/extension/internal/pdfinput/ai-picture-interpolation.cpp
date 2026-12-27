@@ -263,8 +263,11 @@ bool match_spot(Object &image, SpotPictures &spots, std::size_t &budget)
     std::string grey, coverage;
     if (predicted) {
         // Saving the editable XI again writes two predicted byte planes.
+        // Require explicit evidence of nearest sampling for native records,
+        // even though a PDF opened directly can use the default on both planes.
         // Keep flate()'s input bound, allowing one filter byte per row.
         for (auto *plane : {dict, alpha}) {
+            if (!plane->hasKey("Interpolate")) return false;
             auto length = plane->lookup("Length");
             if (!length.isInt() || length.getInt() <= 0 ||
                 std::uint64_t(length.getInt()) > pixels + h.getInt() + 65536) return false;

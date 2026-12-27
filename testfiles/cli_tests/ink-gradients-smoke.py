@@ -201,6 +201,10 @@ STOP_CASES = {
     'narrow-positions': ([(0, (RED, 1)), (0, (RED, .5)), (.000001, (RED, .1)), (.5, (RED, .8)),
                           (.50000012, (RED, .2)), (.99999988, (RED, .4)), (1, (RED, .7)), (1, (RED, .3))],
                          dict(precision=True, positions=True)),
+    'narrow-reopen': ([(0, (RED, 1)), (0, (RED, .5)), (1e-12, (RED, .1)), (1.1e-12, (RED, .8)),
+                       (.000001, (RED, .2)), (.5, (RED, .4)), (.5, (RED, .8)), (.50000012, (RED, .2)),
+                       (.99999988, (RED, .4)), (1, (RED, .7)), (1, (RED, .3))],
+                      dict(precision=True, positions=True, linked_stops=True, radial=True)),
 }
 
 
@@ -242,7 +246,11 @@ def svg(stops, options):
     if label := options.get('stop_label'):
         alternate = f' proof:ink-alternate="{INKS[LEAF]}"' if label == 'recoloured' else ''
         colours[-1] = colours[-1].replace('<stop ', f'<stop proof:ink="Former Ink"{alternate} ')
-    gradient = f'<{kind} id="g" {geometry}>' + ''.join(colours) + f'</{kind}>'
+    if options.get('linked_stops'):
+        gradient = (f'<{kind} id="source">{"".join(colours)}</{kind}>'
+                    f'<{kind} id="g" {geometry} xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#source"/>')
+    else:
+        gradient = f'<{kind} id="g" {geometry}>' + ''.join(colours) + f'</{kind}>'
     swatches = squares = ''
     if swatch_control(stops, options):
         # Under the gradient, swatches of the tints it goes through.
@@ -481,7 +489,7 @@ def ink_operands(pdf):
     return shading['/ShadingType'], space[0], names, intervals
 
 
-def check_narrow_bounds(pdf):
+def check_narrow_bounds(pdf, stops):
     """Six decimal places merge the middle stops and erase both end slivers."""
     reader = PdfReader(pdf)
     streams = {stream for stream, index in reader.xref_objStm.values()}
@@ -493,10 +501,11 @@ def check_narrow_bounds(pdf):
     bounds = list(map(float, tokens))
     # SPStop stores offsets as floats. The two endpoint slivers must
     # leave room for the nearest interior stops without moving them.
-    interior = [c_float(x).value for x in (.000001, .5, .50000012, .99999988)]
-    if (len(bounds) != 6 or bounds[1:-1] != interior or
+    interior = sorted({c_float(x).value for x, _ in stops if 0 < x < 1})
+    if (len(bounds) != len(interior) + 2 or bounds[1:-1] != interior or
             not all(a < b for a, b in zip([0, *bounds], [*bounds, 1]))):
         raise AssertionError(f'expected distinct stops around {interior}, got {bounds}')
+    return bounds
 
 
 def profiled_outline(svg, pdf, outline):
@@ -606,8 +615,9 @@ def main():
             original.write_text(svg(stops, options), encoding='utf-8')
             run('print', args.inkscape, original, f'--export-filename={pdf}')
             if options.get('positions'):
-                check_narrow_bounds(pdf)
-                return
+                bounds = check_narrow_bounds(pdf, stops)
+                if not options.get('linked_stops'):
+                    return
             run('open', args.inkscape, pdf, f'--export-filename={opened}')
             run('print-again', args.inkscape, opened, f'--export-filename={again}')
 
@@ -615,6 +625,16 @@ def main():
             tags = ElementTree.parse(opened).findall('.//{*}stop')
             actual = [(float(s.get('offset', 0)), s.get(proof + 'ink'), float(s.get(proof + 'ink-tint', 1)))
                       for s in tags]
+            if options.get('positions'):
+                # The PDF gives the endpoint colours their own narrow constant intervals.
+                # All the distinct knots must survive to the precision SPStop can hold.
+                reprinted = check_narrow_bounds(again, stops)
+                expect(reprinted == [c_float(x).value for x in bounds], 'reprinted bounds', reprinted, 'from', bounds)
+                start, end = bounds[0], bounds[-1]
+                stops = [stops[0], (start, stops[0][1]), (start, stops[1][1]), *stops[2:-2],
+                         (end, stops[-2][1]), (end, stops[-1][1]), stops[-1]]
+                stops = [(c_float(x).value, colour) for x, colour in stops]
+                actual = [(c_float(x).value, ink, tint) for x, ink, tint in actual]
             want = [(offset, *(colour if colour != CYAN else (None, 1))) for offset, colour, *_ in stops]
             expect(actual == want, 'reopened stops', actual, 'expected', want)
 

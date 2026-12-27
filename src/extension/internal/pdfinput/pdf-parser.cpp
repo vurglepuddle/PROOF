@@ -985,7 +985,7 @@ std::unique_ptr<GfxPattern> PdfParser::lookupPattern(Object *obj, GfxState *stat
 }
 
 // Preserve a direct, valid Separation operand before converting to GfxColor.
-// Other colour spaces, pattern inputs and sampled shadings do not supply one.
+// An uncoloured tile can supply the same operand in its base space.
 static std::optional<double> separation_tint(GfxColorSpace *space, Object args[], int numArgs)
 {
     if (space->getMode() == csSeparation && numArgs == 1 && args[0].isNum()) {
@@ -1159,31 +1159,50 @@ void PdfParser::opSetStrokeColor(Object args[], int numArgs) {
   builder->updateStyle(state);
 }
 
+void PdfParser::setPatternColor(Object args[], int numArgs, bool stroke)
+{
+    auto const space = static_cast<GfxPatternColorSpace *>(stroke ? state->getStrokeColorSpace()
+                                                                  : state->getFillColorSpace());
+    auto const base = space->getUnder();
+    int const components = base ? base->getNComps() : 0;
+    if (components < 0 || components > gfxColorMaxComps || numArgs != components + 1 ||
+        !args[components].isName()) {
+        error(errSyntaxError, getPos(), "Invalid pattern colour arguments");
+        return;
+    }
+
+    // An uncoloured tile takes one base colour followed by the tile name.
+    // Keep the previous paint intact until both parts have been validated.
+    GfxColor color{};
+    for (int i = 0; i < components; ++i) {
+        if (!args[i].isNum()) {
+            error(errSyntaxError, getPos(), "Non-numeric pattern colour");
+            return;
+        }
+        color.c[i] = dblToCol(args[i].getNum());
+    }
+    auto pattern = lookupPattern(&args[components], state);
+    if (!pattern) return;
+
+    auto const tint = base ? separation_tint(base, args, components) : std::nullopt;
+    if (stroke) {
+        if (base) state->_POPPLER_SET_STROKE_COLOR(color);
+        builder->setStrokeTint(tint);
+        state->setStrokePattern(_POPPLER_CONSUME_UNIQPTR_ARG(pattern));
+    } else {
+        if (base) state->_POPPLER_SET_FILL_COLOR(color);
+        builder->setFillTint(tint);
+        state->setFillPattern(_POPPLER_CONSUME_UNIQPTR_ARG(pattern));
+    }
+    builder->updateStyle(state);
+}
+
 void PdfParser::opSetFillColorN(Object args[], int numArgs) {
   GfxColor color;
   int i;
   builder->beforeStateChange(state);
   if (state->getFillColorSpace()->getMode() == csPattern) {
-    if (numArgs > 1) {
-      if (!((GfxPatternColorSpace *)state->getFillColorSpace())->getUnder() ||
-	  numArgs - 1 != ((GfxPatternColorSpace *)state->getFillColorSpace())
-	                     ->getUnder()->getNComps()) {
-	error(errSyntaxError, getPos(), "Incorrect number of arguments in 'scn' command");
-	return;
-      }
-      for (i = 0; i < numArgs - 1 && i < gfxColorMaxComps; ++i) {
-	if (args[i].isNum()) {
-	  color.c[i] = dblToCol(args[i].getNum());
-	}
-      }
-      state->_POPPLER_SET_FILL_COLOR(color);
-      builder->updateStyle(state);
-    }
-    if (auto pattern = lookupPattern(&(args[numArgs - 1]), state)) {
-        state->setFillPattern(_POPPLER_CONSUME_UNIQPTR_ARG(pattern));
-        builder->updateStyle(state);
-    }
-
+    setPatternColor(args, numArgs, false);
   } else {
     if (numArgs != state->getFillColorSpace()->getNComps()) {
       error(errSyntaxError, getPos(), "Incorrect number of arguments in 'scn' command");
@@ -1209,27 +1228,7 @@ void PdfParser::opSetStrokeColorN(Object args[], int numArgs) {
   builder->beforeStateChange(state);
 
   if (state->getStrokeColorSpace()->getMode() == csPattern) {
-    if (numArgs > 1) {
-      if (!((GfxPatternColorSpace *)state->getStrokeColorSpace())
-	       ->getUnder() ||
-	  numArgs - 1 != ((GfxPatternColorSpace *)state->getStrokeColorSpace())
-	                     ->getUnder()->getNComps()) {
-	error(errSyntaxError, getPos(), "Incorrect number of arguments in 'SCN' command");
-	return;
-      }
-      for (i = 0; i < numArgs - 1 && i < gfxColorMaxComps; ++i) {
-	if (args[i].isNum()) {
-	  color.c[i] = dblToCol(args[i].getNum());
-	}
-      }
-      state->_POPPLER_SET_STROKE_COLOR(color);
-      builder->updateStyle(state);
-    }
-    if (auto pattern = lookupPattern(&(args[numArgs - 1]), state)) {
-        state->setStrokePattern(_POPPLER_CONSUME_UNIQPTR_ARG(pattern));
-        builder->updateStyle(state);
-    }
-
+    setPatternColor(args, numArgs, true);
   } else {
     if (numArgs != state->getStrokeColorSpace()->getNComps()) {
       error(errSyntaxError, getPos(), "Incorrect number of arguments in 'SCN' command");

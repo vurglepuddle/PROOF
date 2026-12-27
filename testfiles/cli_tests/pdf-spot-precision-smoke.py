@@ -9,7 +9,7 @@ import subprocess
 from xml.etree import ElementTree as ET
 
 from pypdf import PdfWriter
-from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject as Dict,
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject as Dict, FloatObject,
                            NameObject as N, NumberObject)
 
 
@@ -30,12 +30,40 @@ def original(path, case):
         result.set_data(content.encode('ascii'))
         return result
 
-    def form(name, content):
+    def form(name, content, **resources):
         result = stream(content)
+        extra = {N('/' + key): value for key, value in resources.items()}
         result.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Form'), N('/BBox'): numbers(0, 0, 320, 24),
-                       N('/Resources'): Dict({N('/ColorSpace'): Dict({N('/P'): spot(name)})})})
+                       N('/Resources'): Dict({N('/ColorSpace'): Dict({N('/P'): spot(name)}), **extra})})
         return writer._add_object(result)
 
+    if case == 'text':
+        fonts = Dict({N('/F'): writer._add_object(Dict({N('/Type'): N('/Font'), N('/Subtype'): N('/Type1'),
+                                                         N('/BaseFont'): N('/Helvetica')}))})
+        tile = stream('1 1 2 2 re B')
+        tile.update({N('/Type'): N('/Pattern'), N('/PatternType'): NumberObject(1), N('/PaintType'): NumberObject(2),
+                     N('/TilingType'): NumberObject(1), N('/BBox'): numbers(0, 0, 4, 4), N('/XStep'): NumberObject(4),
+                     N('/YStep'): NumberObject(4), N('/Resources'): Dict()})
+        inner = form('Inner', 'BT /F 12 Tf 154 6 Td /P CS .000003 SCN (L) Tj ET', Font=fonts)
+        outer = form('Outer', 'BT /F 12 Tf 120 6 Td (J) Tj /P cs .300001 scn (K) Tj ET /Child Do '
+                     'BT /F 12 Tf 170 6 Td (M) Tj ET', Font=fonts, XObject=Dict({N('/Child'): inner}))
+        alpha = Dict({N('/ca'): FloatObject(.5), N('/CA'): FloatObject(.25)})
+        page[N('/Resources')] = Dict({
+            N('/Font'): fonts, N('/XObject'): Dict({N('/Outer'): outer}),
+            N('/ColorSpace'): Dict({N('/P'): spot('Tint'), N('/Tiles'): ArrayObject([N('/Pattern'), spot('Tint')])}),
+            N('/ExtGState'): Dict({N('/Alpha'): alpha}), N('/Pattern'): Dict({N('/Tile'): writer._add_object(tile)})})
+        page[N('/Contents')] = writer._add_object(stream("""
+            BT /F 12 Tf 2 Tr 2 6 Td
+            /P cs .999999 scn /P CS .999998 SCN (A) Tj
+            .999998 scn (B) Tj .000001 SCN (C) Tj
+            /Alpha gs (D) Tj 0 1 0 rg (E) Tj
+            /P cs .3 scn /Tiles CS .750001 /Tile SCN (F) Tj .300001 /Tile SCN (G) Tj
+            /P CS .999997 SCN /Tiles cs .750002 /Tile scn (H) Tj
+            /P cs .000002 scn (I) Tj ET
+            /Outer Do BT /F 12 Tf 186 6 Td (N) Tj ET
+        """))
+        writer.write(path)
+        return
     if case == 'forms':
         # Two unrelated resource dictionaries at the same nesting depth.
         forms = Dict({N('/A'): form('First', '/P cs .25 scn 2 2 16 16 re f'),
@@ -76,6 +104,55 @@ def original(path, case):
     return expected
 
 
+def verify_text(path, root, svg, swatches):
+    def style(node):
+        return dict(item.split(':', 1) for item in node.get('style', '').split(';') if ':' in item)
+
+    def link(paint):
+        match = re.fullmatch(r'url\(#([^)]+)\)', paint)
+        assert match, (path, paint)
+        return match[1]
+
+    # Each colour or opacity change applies to the following run. J through N
+    # inherit the outer paints through two Forms, shadow /P and unwind.
+    spans = list(root.iter(svg + 'tspan'))
+    assert [node.text for node in spans] == list('ABCDEFGHIJKLMN'), path
+    runs = {node.text: style(node) for node in spans}
+    patterns = {node.get('id'): node for node in root.iter(svg + 'pattern')}
+    for letter, run in runs.items():
+        alpha = float(run['fill-opacity']), float(run['stroke-opacity'])
+        assert alpha == ((1, 1) if letter < 'D' else (.5, .25)), (letter, alpha)
+    for letter, paint in [('F', 'stroke'), ('G', 'stroke'), ('H', 'fill')]:
+        tile = patterns[link(runs[letter][paint])]
+        child, = tile.iter(svg + 'path')
+        props = style(child)
+        assert props['fill'] == props['stroke'], (letter, props)
+        runs[letter][paint] = props['fill']
+    if path.name == 'converted.svg':
+        assert not swatches, swatches
+        assert runs['F']['stroke'] == runs['H']['fill'] != runs['G']['stroke'], runs
+        return
+
+    wanted = [(.999999, .999998), (.999998, .999998), (.999998, .000001), (.999998, .000001),
+              ('#00ff00', .000001), (.3, .750001), (.3, .300001), (.750002, .999997),
+              (.000002, .999997), (.000002, .999997), (.300001, .999997), (.300001, .000003),
+              (.300001, .999997), (.000002, .999997)]
+    assert len(runs) == len(wanted)
+    for (letter, run), pair in zip(runs.items(), wanted):
+        for paint, tint in zip(('fill', 'stroke'), pair):
+            if isinstance(tint, str):
+                assert run[paint] == tint, (letter, paint, run)
+                continue
+            ink = 'Tint'
+            if letter in 'KLM' and paint == 'fill':
+                ink = 'Outer'
+            if letter == 'L' and paint == 'stroke':
+                ink = 'Inner'
+            name, value = swatches[link(run[paint])]
+            assert name == ink and math.isclose(value, tint, rel_tol=0, abs_tol=1e-12), (
+                path, letter, paint, (name, value), (ink, tint))
+
+
 def verify(path, expected):
     svg = '{http://www.w3.org/2000/svg}'
     proof = '{urn:x-proof:document:1}'
@@ -83,6 +160,8 @@ def verify(path, expected):
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
     assert not list(root.iter(svg + 'image')), path
+    if expected is None:
+        return verify_text(path, root, svg, swatches)
     assert len(swatches) == len({paint for row in expected for paint in row if paint}), (path, swatches)
     # A writer may separate the fill and stroke into consecutive drawing operators.
     # Check the ordered named inks on each independently, outside the clip definitions.
@@ -110,7 +189,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    parser.add_argument('--only', choices=('tints', 'forms'))
+    cases = ('tints', 'forms', 'text')
+    parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -121,12 +201,18 @@ def main():
         folder.mkdir()
         env[key] = str(folder)
 
-    for case in ([args.only] if args.only else ('tints', 'forms')):
+    for case in ([args.only] if args.only else cases):
         cwd = out / case
         cwd.mkdir()
         expected = original(cwd / 'source.pdf', case)
-        for source, target in [('source.pdf', 'opened.svg'), ('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')]:
-            result = subprocess.run([args.inkscape.resolve(), source, '--export-filename=' + target], cwd=cwd,
+        steps = [('source.pdf', 'opened.svg'), ('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')]
+        if case == 'text':
+            steps = [('source.pdf', 'opened.svg'), ('source.pdf', 'converted.svg')]
+        for source, target in steps:
+            options = ['--pdf-font-strategy=keep'] if case == 'text' else []
+            if target == 'converted.svg':
+                options.append('--pdf-convert-colors')
+            result = subprocess.run([args.inkscape.resolve(), source, *options, '--export-filename=' + target], cwd=cwd,
                                     env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
             log = result.stdout + result.stderr
             (cwd / (target + '.log')).write_bytes(log)

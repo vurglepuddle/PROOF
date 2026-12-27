@@ -215,6 +215,8 @@ def main():
         cases['spot-mask-reprint'] = ('PROOF Red', dict(data=AMOUNTS, mask=partial, mask_variant='flate', block=25))
     if args.only and re.search(args.only, 'spot-opaque-tint-reprint'):
         cases['spot-opaque-tint-reprint'] = ('PROOF Red', dict(data=AMOUNTS))
+    if args.only and re.search(args.only, 'spot-mask-tint-reprint'):
+        cases['spot-mask-tint-reprint'] = ('PROOF Red', dict(data=AMOUNTS, mask=partial))
     process = ('Cyan', 'Magenta', 'Yellow', 'Black')
 
     def check(name):
@@ -389,51 +391,74 @@ def main():
             expect(failed.returncode != 0 and not target.exists() and b'pictures in opacity masks' in failed.stderr,
                    'separate masks must still prevent native saving')
 
-        def opaque_tints(attrs):
+        def picture_tints(attrs):
             # Reuse exactly the same linked preview and grey samples. The
             # first two tints cannot be distinguished by an 8-bit rendering.
-            tints = (.999998, .999999, .5, 0)
+            tints = (.999998, .999999, .000001, .5, 0) if folded else (.999998, .999999, .5, 0)
             href = attrs.get('xlink:href') or attrs['href']
             shared = ' '.join(f'{key}="{attrs[key]}"' for key in
                               ('proof:samples', 'proof:samples-for', 'proof:ink', 'proof:ink-alternate'))
+            # Automatic image rendering omits both sampling hints. The
+            # default in PDF is nearest, so straight samples can stay paired.
+            style = '' if folded else ' style="image-rendering:optimizeSpeed"'
             pictures = ''.join(f'<image y="{40 * i}" width="64" height="32" xlink:href="{href}" {shared} '
-                               f'proof:ink-tint="{tint}" style="image-rendering:optimizeSpeed"/>'
+                               f'proof:ink-tint="{tint}"{style}/>'
                                for i, tint in enumerate(tints))
             source = home / 'tints.svg'
             source.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-                              'xmlns:proof="urn:x-proof:document:1" width="64" height="160" proof:color-mode="CMYK">'
+                              f'xmlns:proof="urn:x-proof:document:1" width="64" height="{40 * len(tints)}" proof:color-mode="CMYK">'
                               f'{pictures}</svg>', encoding='utf-8')
 
             def printed(path):
                 images = list(walk(PdfReader(path).pages[0]))
                 assert len(images) == len(tints), (path, 'distinct spot pictures', len(images))
-                assert sorted(float(im['/Decode'][1]) for im in images) == sorted(tints), (path, 'printed tints')
+                printed_tints = sorted(float(im.get('/Decode', [0, 1])[1]) for im in images)
+                assert printed_tints == sorted(tints), (path, 'printed tints', printed_tints)
                 for im in images:
-                    assert im['/Decode'][0] == 0 and '/SMask' not in im and '/Mask' not in im
+                    assert im['/Decode'][0] == 0 and ('/SMask' in im) == folded and '/Mask' not in im
                     assert im['/ColorSpace'][:3] == ['/Separation', '/' + ink, '/DeviceCMYK']
                     assert im['/DecodeParms']['/Predictor'] == 15 and im.get_data() == blocks(AMOUNTS)
+                    if folded:
+                        alpha = im['/SMask']
+                        assert alpha['/ColorSpace'] == '/DeviceGray' and alpha.get_data() == blocks(coverage)
+                        if path == first:
+                            assert '/Interpolate' not in im and '/Interpolate' not in alpha
 
             first = home / 'tints.pdf'
-            ai = home / 'tints.ai'
             run('print', args.inkscape, source, f'--export-filename={first}')
-            run('save', args.inkscape, source, NATIVE, f'--export-filename={ai}')
             printed(first)
-            printed(ai)
+            if not folded:
+                ai = home / 'tints.ai'
+                run('save', args.inkscape, source, NATIVE, f'--export-filename={ai}')
+                printed(ai)
             reopened = home / 'reopened.svg'
             run('read-print', args.inkscape, first, f'--export-filename={reopened}')
-            tags = [tag for tag in re.findall(r'<image[^>]*>', reopened.read_text(encoding='utf-8')) if 'proof:ink=' in tag]
+            text = reopened.read_text(encoding='utf-8')
+            tags = [tag for tag in re.findall(r'<image[^>]*>', text) if 'proof:ink=' in tag]
             assert len(tags) == len(tints), ('reopened pictures', len(tags))
+            swatches = [dict(re.findall(r'([\w:-]+)="([^"]*)"', g))
+                        for g in re.findall(r'<linearGradient[^>]*>', text) if 'proof:ink=' in g]
+            expect(len(swatches) == len(tints), 'incorrect number of tint swatches', len(swatches))
             for tag, tint in zip(tags, tints):
                 attr = dict(re.findall(r'([\w:-]+)="([^"]*)"', tag))
-                # Poppler and Python can parse the same decimal one binary step apart.
+                # Poppler and Python can differ in the last bits of the parsed decimal.
                 # The /Decode numbers on both printed pages must still agree exactly.
-                expect(abs(float(attr.get('proof:ink-tint', 1)) - tint) <= ulp(tint),
+                tolerance = ulp(tint) * (2 if tint == .000001 else 1)
+                expect(abs(float(attr.get('proof:ink-tint', 1)) - tint) <= tolerance,
                        'reopened tint', tint, attr.get('proof:ink-tint'))
+                expect(any(s['proof:ink'] == ink and abs(float(s.get('proof:ink-tint', 1)) - tint) <= tolerance
+                           for s in swatches), 'missing matching tint swatch', tint)
                 with Image.open(io.BytesIO(base64.b64decode(attr['proof:samples'].split(',', 1)[1]))) as im:
-                    expect(im.mode == 'L' and im.tobytes() == blocks(flipped), 'reopened straight samples at', tint)
+                    expect(im.mode == ('LA' if folded else 'L') and im.getchannel(0).tobytes() == blocks(flipped),
+                           'reopened straight samples at', tint)
+                    if folded:
+                        expect('mask' not in attr and im.mode == 'LA' and im.getchannel('A').tobytes() == blocks(coverage),
+                               'reopened straight coverage at', tint)
             again = home / 'again.pdf'
             run('reprint', args.inkscape, reopened, f'--export-filename={again}')
             printed(again)
+            if folded:
+                return
 
             # No promotion for a nonzero Decode floor, a colour key or
             # another prediction scheme, even on an otherwise matching page.
@@ -452,10 +477,10 @@ def main():
 
         original = home / 'original.pdf'
         make(original, ink, **spec)
-        if name == 'spot-opaque-tint-reprint':
+        if name in ('spot-opaque-tint-reprint', 'spot-mask-tint-reprint'):
             base = home / 'base.svg'
             run('open', args.inkscape, original, f'--export-filename={base}')
-            opaque_tints(kept(base)[1])
+            picture_tints(kept(base)[1])
             if wrong:
                 raise AssertionError(' | '.join(wrong))
             return
