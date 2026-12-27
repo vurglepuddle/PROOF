@@ -18,6 +18,14 @@
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
+// Always ask the open document. Its snapshot can lack a filename, or keep the
+// old one after a Save As.
+static std::string source_path(SPDocument const &doc)
+{
+    auto const path = doc.getDocumentFilename();
+    return path ? path : "";
+}
+
 uint32_t ExportWindow::background() const
 {
     switch (_colour.get_active_row_number()) {
@@ -41,6 +49,9 @@ std::string ExportWindow::idle_status() const
         case ExportPlanning::State::MissingFolder: return _("Choose an existing folder or create one.");
         case ExportPlanning::State::InvalidName: return _("Remove invalid filename characters from the suffix.");
         case ExportPlanning::State::InvalidSize: return _("Check the exact size. Enter a positive pixel count or DPI.");
+        case ExportPlanning::State::OpenDocument:
+            return Glib::ustring::compose(_("%1 is the open document. Choose another name or folder."),
+                                          Glib::path_get_basename(_plan.open_document)).raw();
         case ExportPlanning::State::Ready: break;
     }
     for (auto const &file : _plan.outputs) {
@@ -63,7 +74,7 @@ void ExportWindow::update_plan()
     std::vector<Row> rows;
     for (auto const &recipe : _formats.recipes()) rows.push_back(recipe.planned_row());
     _sizes.set_text(Glib::ustring::compose(_("Sizes and formats (%1)"), rows.size()));
-    _plan = plan_files(input, rows, one_x_dpi(*_doc), directory(), _name.get_text());
+    _plan = plan_files(input, rows, one_x_dpi(*_doc), directory(), _name.get_text(), source_path(*_doc));
     _count.set_text(Glib::ustring::compose(_("%1 of %2 ticked"), _tiles.count(), _tiles.tiles().size()));
     _formats.describe(_plan, _mode);
     _files.refresh(_plan);
@@ -168,6 +179,7 @@ bool ExportWindow::advance()
     auto const &output = _run->plan.outputs[index];
     auto const &recipe = _frozen[output.file.format];
     std::string text_mode;
+    auto source = source_path(*_doc);
     status(Glib::ustring::compose(_("Writing %1 of %2 · %3"), _run->position + 1, _run->pending.size(),
                                    Glib::path_get_basename(output.file.filename)).raw());
     auto write = [&](PlannedFile const &file, ExportRun::Progress const &poll) -> Result {
@@ -179,7 +191,7 @@ bool ExportWindow::advance()
         if (recipe.id == "org.inkscape.output.pdf.capypdf") {
             if (auto mode = ext->get_param_optiongroup("textToPath", nullptr)) text_mode = mode;
         }
-        return write_file(*_snapshot, file, *ext, Colors::Color(_back), _links, true, poll);
+        return write_file(*_snapshot, file, *ext, Colors::Color(_back), _links, true, poll, source);
     };
     writing = true;
     auto release = scope_exit([] { writing = false; });
@@ -187,7 +199,9 @@ bool ExportWindow::advance()
         _progress.set_fraction((_run->position + double(value)) / _run->pending.size());
         // Pump one event at a time. A close here cancels publication.
         Glib::MainContext::get_default()->iteration(false);
-        return !_closed && _doc;
+        if (_closed || !_doc) return false;
+        source = source_path(*_doc); // That event can have been a Save As.
+        return true;
     });
     if (_closed || !_doc) return false;
     if (_run->active()) return true;

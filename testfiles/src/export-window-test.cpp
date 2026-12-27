@@ -2,7 +2,9 @@
 #include "config.h"
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <limits>
+#include <system_error>
 #include <gtest/gtest.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/convert.h>
@@ -1524,6 +1526,113 @@ TEST_F(ExportWindow, RetryOnlyFailuresAndRecheckDestinations)
     }, {});
     EXPECT_NE(Glib::file_get_contents(path), "arrived after failure");
     EXPECT_EQ(summarize(run.results).written, 3u);
+}
+
+// An export holds a crop of the drawing. Approving "Replace" must not put it in place of the original.
+TEST_F(ExportWindow, OpenDocumentIsNeverReplaced)
+{
+    auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(SP_MODULE_KEY_OUTPUT_SVG));
+    ASSERT_TRUE(ext);
+    auto const dir = Glib::filename_from_utf8(folder);
+    auto beside = [&](char const *leaf) { return Glib::build_filename(dir, leaf); };
+    std::string const artwork = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+    auto const source = beside("art.svg");
+    Glib::file_set_contents(source, artwork);
+    // The window writes from a copy, which need not know where the drawing was saved.
+    auto snapshot = doc->copy();
+    snapshot->setDocumentFilename(nullptr);
+    doc->setDocumentFilename(source.c_str());
+    Input input;
+    input.document = {"drawing", "Drawing", area(0, 0, 100, 60), {}};
+    auto write = [&](PlannedFile const &out, std::string const &open, std::function<bool(float)> const &poll = {}) {
+        return write_file(*snapshot, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, true, poll, open);
+    };
+    auto refused = [&](std::string const &name, std::string const &open) {
+        SCOPED_TRACE(name + " for " + open);
+        auto const plan = plan_files(input, {svg}, 72, folder, name, open);
+        EXPECT_EQ(plan.state, State::OpenDocument);
+        ASSERT_EQ(plan.outputs.size(), 1u);
+        EXPECT_EQ(plan.open_document, plan.outputs[0].file.filename);
+        // The writer refuses as well, even with a replacement approved.
+        EXPECT_TRUE(plan.outputs[0].file.conflict);
+        auto const result = write(plan.outputs[0], open);
+        EXPECT_EQ(result.outcome, Outcome::Failed);
+        EXPECT_NE(result.reason.find(name + ".svg"), std::string::npos) << result.reason;
+        EXPECT_FALSE(result.report.written);
+        EXPECT_EQ(Glib::file_get_contents(source), artwork);
+        EXPECT_EQ(Glib::file_get_contents(beside((name + ".svg").c_str())), artwork);
+    };
+    refused("art", source);
+    refused("art", Glib::build_filename(dir, "..", Glib::path_get_basename(dir), ".", "art.svg"));
+#ifdef G_OS_WIN32
+    refused("ART", source);
+#endif
+    // Not every filesystem or Windows account can create links.
+    auto native = [](std::string const &name) { return std::filesystem::path(std::u8string(name.begin(), name.end())); };
+    std::error_code error;
+    std::filesystem::create_hard_link(native(source), native(beside("linked.svg")), error);
+    if (!error) refused("linked", source);
+    else GTEST_LOG_(INFO) << "Hard link not checked: " << error.message();
+    std::filesystem::create_symlink(native(source), native(beside("pointer.svg")), error);
+    if (!error) refused("pointer", source);
+    else GTEST_LOG_(INFO) << "Symbolic link not checked: " << error.message();
+
+    // A LaTeX companion is a second destination of the same output.
+    auto pair = pdf;
+    pair.format.latex = true;
+    auto plan = plan_files(input, {pair}, 72, folder, "pair", beside("pair.pdf_tex"));
+    EXPECT_EQ(plan.state, State::OpenDocument);
+    EXPECT_TRUE(plan.open_document.ends_with("pair.pdf_tex"));
+    EXPECT_EQ(plan_files(input, {pair}, 72, folder, "pair", source).state, State::Ready);
+
+    // Without a separate path, the document passed to the writer is the one to protect.
+    plan = plan_files(input, {svg}, 72, folder, "art");
+    ASSERT_EQ(plan.state, State::Ready);
+    ASSERT_EQ(plan.replacements, 1u);
+    EXPECT_EQ(write_file(*doc, plan.outputs[0], *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, true).outcome,
+              Outcome::Failed);
+    EXPECT_EQ(Glib::file_get_contents(source), artwork);
+
+    // Any other existing file can still be replaced, unless the drawing is saved there during the write.
+    auto const other = beside("other.svg");
+    Glib::file_set_contents(other, "earlier export");
+    plan = plan_files(input, {svg}, 72, folder, "other", source);
+    ASSERT_EQ(plan.state, State::Ready);
+    EXPECT_EQ(plan.replacements, 1u);
+    auto open = source;
+    auto result = write(plan.outputs[0], open, [&](float value) {
+        if (value == 1) open = other;
+        return true;
+    });
+    EXPECT_EQ(result.outcome, Outcome::Failed);
+    EXPECT_EQ(Glib::file_get_contents(other), "earlier export");
+    result = write(plan.outputs[0], source);
+    EXPECT_EQ(result.outcome, Outcome::Written) << result.reason;
+    EXPECT_NE(Glib::file_get_contents(other), "earlier export");
+    EXPECT_EQ(Glib::file_get_contents(source), artwork);
+
+    // If the drawing takes a planned name later on, only that file fails. It stays
+    // refused on Retry until the drawing is saved somewhere else.
+    auto second = svg;
+    second.format.suffix = "-copy";
+    ExportRun run(plan_files(input, {svg, second}, 72, folder, "art"));
+    ASSERT_EQ(run.plan.outputs.size(), 2u);
+    open = source;
+    auto next = [&](PlannedFile const &out, ExportRun::Progress const &poll) { return write(out, open, poll); };
+    while (run.active()) run.next(next, {});
+    EXPECT_EQ(summarize(run.results).written, 1u);
+    EXPECT_EQ(summarize(run.results).failed, std::vector<std::size_t>{0});
+    run.retry();
+    EXPECT_EQ(run.plan.replacements, 1u);
+    run.next(next, {});
+    EXPECT_EQ(run.results[0].outcome, Outcome::Failed);
+    EXPECT_EQ(Glib::file_get_contents(source), artwork);
+    open = beside("moved.svg");
+    run.retry();
+    run.next(next, {});
+    EXPECT_EQ(run.results[0].outcome, Outcome::Written) << run.results[0].reason;
+    EXPECT_NE(Glib::file_get_contents(source), artwork);
+    for (auto const &name : Glib::Dir(dir)) EXPECT_FALSE(name.starts_with(".proof-"));
 }
 
 TEST_F(ExportWindow, CloseDuringWrite)

@@ -59,6 +59,7 @@
 #include "util/units.h"
 #include "util/parse-int-range.h"
 #include "util/scope_exit.h"
+#include "io/file-identity.h"
 #include "io/sys.h"
 
 namespace filesystem = std::filesystem;
@@ -440,46 +441,17 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
     }
 }
 
-// Compare paths without changing the spelling passed to the writer.
-static std::string export_path_key(std::string const &name)
-{
-    auto key = Glib::canonicalize_filename(name);
-#ifdef G_OS_WIN32
-    key = Glib::ustring(key).casefold().raw();
-#endif
-    return key;
-}
-
-// A saved name can also be a hard link to the original drawing or to
-// another destination. Check the file identity when the filesystem offers
-// it. New files have no ID yet and still need the separate path check.
-static std::string export_file_id(std::string const &name)
-{
-    if (name.empty() || name == "-") return {};
-    try {
-        auto file = Gio::File::create_for_path(name);
-        auto info = file->query_info(G_FILE_ATTRIBUTE_ID_FILE);
-        if (info && info->has_attribute(G_FILE_ATTRIBUTE_ID_FILE)) {
-            return info->get_attribute_string(G_FILE_ATTRIBUTE_ID_FILE);
-        }
-    } catch (Glib::Error const &) {
-        // The usual case is a new destination. Write errors are reported by the exporter.
-    }
-    return {};
-}
-
 // Check the actual destinations before writing the first object. A single
 // explicit filename, stdout or --export-overwrite can give every ID the same
 // destination. Leave missing items to the exporters' existing error handling.
+// A saved name can also be a hard link to the original drawing or to another
+// destination, so compare both the path and the file ID.
 static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> const &ids,
                                     auto const &filename_for, bool hints = false)
 {
     if (ids.size() < 2 && !hints) return true;
-    std::string input, input_id;
-    if (hints && doc->getDocumentFilename()) {
-        input = export_path_key(doc->getDocumentFilename());
-        input_id = export_file_id(doc->getDocumentFilename());
-    }
+    Inkscape::IO::FileIdentity input;
+    if (hints && doc->getDocumentFilename()) input = Inkscape::IO::FileIdentity(doc->getDocumentFilename());
     std::set<std::string> used, used_ids;
     for (auto const &id : ids) {
         if (!id.empty() && !is<SPItem>(doc->getObjectById(id))) continue;
@@ -488,14 +460,13 @@ static bool distinct_object_outputs(SPDocument *doc, std::vector<Glib::ustring> 
             if (hints) continue; // A missing hint is reported per item. Others may still be usable.
             return false;
         }
-        auto const key = export_path_key(name);
-        auto const file_id = export_file_id(name);
-        if (key == input || (!input_id.empty() && file_id == input_id)) {
+        Inkscape::IO::FileIdentity const output(name);
+        if (input.same_file(output)) {
             std::cerr << "A saved PNG export hint points at the input file. "
                          "Choose a different destination with --export-filename instead." << std::endl;
             return false;
         }
-        if (!used.insert(key).second || (!file_id.empty() && !used_ids.insert(file_id).second)) {
+        if (!used.insert(output.path).second || (!output.id.empty() && !used_ids.insert(output.id).second)) {
             std::cerr << "Several --export-id objects would write to the same file. "
                          "Export them separately or give each one a distinct destination." << std::endl;
             return false;

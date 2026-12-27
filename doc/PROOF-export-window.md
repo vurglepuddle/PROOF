@@ -104,6 +104,13 @@ checkerboard where it is transparent. Changing the colour repaints the
 backdrop without rendering the artwork again. If a write failed, changing
 the background clears the old retry so the next write uses the new choice.
 
+The open document is protected even when replacement is allowed. If an
+output or its LaTeX companion names that document, choose another name
+or folder. Export checks the plan before starting and each file before
+publishing, including after **Save As** or **Retry failed**. Existing
+aliases are recognised when the filesystem provides a file ID. Other
+existing outputs can still be replaced after confirmation.
+
 **Retry failed** reuses the copy of the drawing made for that export.
 If you edit the artwork during a batch, the files in that batch stay
 consistent with one another. Use **Export** again to include the edit.

@@ -24,6 +24,7 @@
 #include "extension/internal/pdfoutput/pdf-output.h"
 #endif
 #include "helper/png-write.h"
+#include "io/file-identity.h"
 #include "object/object-set.h"
 #include "object/sp-clippath.h"
 #include "object/sp-defs.h"
@@ -126,8 +127,20 @@ std::size_t PlannedFile::refresh_conflicts()
     return file.conflict + latex_conflict.value_or(false);
 }
 
+// The name in this output, graphic or LaTeX companion, which leads to the open
+// document's file. Empty if the output leaves that file alone.
+static std::string open_document_name(PlannedFile const &output, IO::FileIdentity const &source)
+{
+    auto matches = [&](std::string const &name) {
+        return source.same_file(IO::FileIdentity(Glib::filename_from_utf8(name)));
+    };
+    if (matches(output.file.filename)) return output.file.filename;
+    if (output.latex_conflict && matches(output.latex_name())) return output.latex_name();
+    return {};
+}
+
 Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
-                std::string const &folder, std::string const &name)
+                std::string const &folder, std::string const &name, std::string const &source_path)
 {
     auto chosen = items(input);
     if (chosen.empty()) {
@@ -161,6 +174,16 @@ Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dp
             auto &out = plan.outputs.back();
             out.latex_conflict = destination_exists(out.latex_name());
             plan.replacements += *out.latex_conflict;
+        }
+    }
+    // Stop the whole batch before its first file, as for an invalid name.
+    if (plan.state == State::Ready && !source_path.empty()) {
+        IO::FileIdentity const source(source_path);
+        for (auto const &output : plan.outputs) {
+            plan.open_document = open_document_name(output, source);
+            if (plan.open_document.empty()) continue;
+            plan.state = State::OpenDocument;
+            break;
         }
     }
     return plan;
@@ -511,7 +534,7 @@ void render_raster(SPDocument &source, PlannedFile const &output, Extension::Out
 
 Result write_file(SPDocument &source, PlannedFile const &output, Extension::Output &ext,
                   Colors::Color const &background, Extension::MissingLinkAction links,
-                  bool replace, std::function<bool(float)> const &progress)
+                  bool replace, std::function<bool(float)> const &progress, std::string const &source_path)
 {
     using Output = Extension::Output;
     auto const &file = output.file;
@@ -522,7 +545,18 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
         ext.export_report.written = false;
         return Result{Outcome::Failed, std::move(reason), ext.export_report};
     };
+    // Even an approved replacement must leave the open document's file alone.
+    auto keep_open_document = [&] {
+        std::string path = source_path;
+        if (auto own = source.getDocumentFilename(); path.empty() && own) path = own;
+        if (path.empty()) return;
+        auto const name = open_document_name(output, IO::FileIdentity(path));
+        if (name.empty()) return;
+        throw std::runtime_error(Glib::ustring::compose(
+            _("%1 is the open document. Choose another name or folder."), Glib::path_get_basename(name)).raw());
+    };
     try {
+        keep_open_document();
         bool const latex = ext.get_id() && latex_writer(ext.get_id()) && ext.get_param_optiongroup_is("textToPath", "LaTeX");
         if (!ext.get_extension() || output.extension != ext.get_extension() || ext.is_raster() != bool(output.pixels) ||
             latex != output.latex_conflict.has_value())
@@ -567,6 +601,7 @@ Result write_file(SPDocument &source, PlannedFile const &output, Extension::Outp
                 throw std::runtime_error(_("The output format did not produce a file."));
         }
         if (progress && !progress(1)) throw Output::save_cancelled();
+        keep_open_document(); // The document can be saved under this name meanwhile.
         if (pair) {
             pair->publish(file.filename, ext.export_report);
         } else {

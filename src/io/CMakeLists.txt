@@ -25,6 +25,7 @@ target_sources(inkscape_base PRIVATE
   file.h
   file-export-cmd.h
   file-export-status.h
+  file-identity.h
   link-policy.h
   recent-files.h
   resource.h

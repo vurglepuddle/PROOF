@@ -41,11 +41,12 @@ struct PlannedFile {
     std::string latex_name() const { return file.filename + "_tex"; }
     std::size_t refresh_conflicts();
 };
-enum class State { Ready, NothingTicked, NoSelection, NoFormats, MissingFolder, InvalidName, InvalidSize };
+enum class State { Ready, NothingTicked, NoSelection, NoFormats, MissingFolder, InvalidName, InvalidSize, OpenDocument };
 struct Plan {
     State state;
     std::vector<PlannedFile> outputs;
     std::size_t replacements = 0;
+    std::string open_document = {}; // The destination which gave State::OpenDocument.
     std::size_t file_count() const;
 };
 
@@ -54,8 +55,10 @@ struct Plan {
 bool latex_writer(std::string_view id);
 double one_x_dpi(SPDocument const &doc);
 std::optional<Row> next_size(std::vector<Row> const &rows, Format format);
+// source_path is the open document's own file, in the filesystem encoding. An
+// export holds only part of the drawing, so a plan never replaces that file.
 Plan plan_files(Input const &input, std::vector<Row> const &rows, double base_dpi,
-                std::string const &folder, std::string const &name);
+                std::string const &folder, std::string const &name, std::string const &source_path = {});
 
 enum class Outcome { Written, Failed, Cancelled };
 struct Result {
@@ -71,9 +74,13 @@ Summary summarize(std::vector<Result> const &results);
 
 // The caller resolves missing links once before freezing the plan and prompts
 // for replacements once. A new conflict after that decision is never approved.
+// Neither is replacing the open document. If source is a snapshot, pass the path
+// of the original in source_path, otherwise source's own path is used. It is read
+// again just before publication, so progress can update it after a Save As.
 Result write_file(SPDocument &source, PlannedFile const &output, Extension::Output &extension,
                   Colors::Color const &background, Extension::MissingLinkAction links,
-                  bool replace, std::function<bool(float)> const &progress = {});
+                  bool replace, std::function<bool(float)> const &progress = {},
+                  std::string const &source_path = {});
 
 // Operates on the export copy. Pages must belong to that copy.
 void normalize_page_origin(SPDocument &copy);
