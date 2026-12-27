@@ -191,6 +191,12 @@ INHERITED_CASES = {
 STOP_CASES = {
     'missing-stop-ink': ([(0, (RED, 1)), (1, CYAN)], dict(stop_label='missing')),
     'recoloured-stop-ink': ([(0, (RED, 1)), (1, CYAN)], dict(stop_label='recoloured')),
+    # The differences here are below the resolution of a rendered plate.
+    'fine-tints': ([(0, (RED, .3)), (.5, (RED, .999998)), (.5, (RED, .999999)), (1, (RED, .000001))],
+                   dict(precision=True)),
+    'fine-tints-radial': ([(0, (LEAF, .999999)), (.5, (LEAF, .000001), .25), (1, (LEAF, .999998))],
+                          dict(precision=True, radial=True)),
+    'fine-tints-mixed': ([(0, (LEAF, .000001)), (.5, CYAN), (1, (LEAF, .987654))], dict(precision=True)),
 }
 
 
@@ -451,6 +457,26 @@ def forms(obj):
             yield from forms(form)
 
 
+def ink_operands(pdf):
+    """Read the two endpoints of each printed interval, in paint order even for a reversed midpoint."""
+    page, = PdfReader(pdf).pages
+    shading, = [ref.get_object()['/Shading'] for obj in (page, *forms(page))
+                for ref in obj.get('/Resources', {}).get('/Pattern', {}).values()]
+    space = shading['/ColorSpace']
+    names = [space[1]] if space[0] == '/Separation' else space[1]
+    function = shading['/Function']
+    pieces = function.get('/Functions', [function])
+    encode = function.get('/Encode', [0, 1])
+    intervals = []
+    for i, ref in enumerate(pieces):
+        piece = ref.get_object()
+        if piece['/FunctionType'] != 2 or encode[2*i:2*i+2] not in ([0, 1], [1, 0]):
+            raise AssertionError(f'{pdf.name}: unexpected ink function or encoding')
+        ends = [list(map(float, piece[key])) for key in ('/C0', '/C1')]
+        intervals.append(ends[::-1] if encode[2*i] else ends)
+    return shading['/ShadingType'], space[0], names, intervals
+
+
 def profiled_outline(svg, pdf, outline):
     """A native RGB document reopens tagged. Check the actual stroke's channels and profile."""
     profile = ElementTree.parse(svg).find('.//{*}color-profile')
@@ -552,6 +578,32 @@ def main():
                 '-r72', f"-sOutputFile={home / (label + '.tif')}", pdf)
             found = {p.stem for p in home.glob(label + '(*).tif')}
             expect(found == {f'{label}({plate})' for plate in PROCESS}, 'unexpected plates on fallback page', found)
+
+        if options.get('precision'):
+            original, pdf, opened, again = [home / f for f in ('original.svg', 'first.pdf', 'opened.svg', 'again.pdf')]
+            original.write_text(svg(stops, options), encoding='utf-8')
+            run('print', args.inkscape, original, f'--export-filename={pdf}')
+            run('open', args.inkscape, pdf, f'--export-filename={opened}')
+            run('print-again', args.inkscape, opened, f'--export-filename={again}')
+
+            proof = '{urn:x-proof:document:1}'
+            tags = ElementTree.parse(opened).findall('.//{*}stop')
+            actual = [(float(s.get('offset', 0)), s.get(proof + 'ink'), float(s.get(proof + 'ink-tint', 1)))
+                      for s in tags]
+            want = [(offset, *(colour if colour != CYAN else (None, 1))) for offset, colour, *_ in stops]
+            expect(actual == want, 'reopened stops', actual, 'expected', want)
+
+            mixed = not one_ink(stops)
+            names = ['/' + stops[0][1][0]] + (['/Cyan'] if mixed else [])
+            values = [[0, 1] if c == CYAN else [c[1], 0] if mixed else [c[1]] for _, c, *_ in stops]
+            intervals = [values[i:i+2] for i in range(len(stops) - 1) if stops[i][0] < stops[i+1][0]]
+            expected = (3 if options.get('radial') else 2, '/DeviceN' if mixed else '/Separation', names, intervals)
+            for path in (pdf, again):
+                got = ink_operands(path)
+                expect(got == expected, path.name, 'printed ink operands', got, 'expected', expected)
+            if wrong:
+                raise AssertionError(' | '.join(wrong))
+            return
 
         if mode := options.get('pair_mode'):
             # The second gradient uses the same CMYK-defined ink. Only a second

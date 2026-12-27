@@ -951,8 +951,7 @@ std::unique_ptr<GfxColorSpace> PdfParser::lookupColorSpaceCopy(Object &arg)
     assert(!arg.isNull());
 
     if (char const *name = arg.isName() ? arg.getName() : nullptr) {
-        auto const cache_name = std::to_string(formDepth) + "-" + name;
-        if (auto cached = colorSpacesCache[cache_name].get()) {
+        if (auto cached = colorSpacesCache[name].get()) {
             return std::unique_ptr<GfxColorSpace>(cached->copy());
         }
 
@@ -964,7 +963,7 @@ std::unique_ptr<GfxColorSpace> PdfParser::lookupColorSpaceCopy(Object &arg)
         }
 
         if (colorSpace && colorSpace->getMode() != csPattern) {
-            colorSpacesCache[cache_name] = std::unique_ptr<GfxColorSpace>(colorSpace->copy());
+            colorSpacesCache[name] = std::unique_ptr<GfxColorSpace>(colorSpace->copy());
         }
 
         return colorSpace;
@@ -985,6 +984,17 @@ std::unique_ptr<GfxPattern> PdfParser::lookupPattern(Object *obj, GfxState *stat
     return std::unique_ptr<GfxPattern>(res->lookupPattern(obj->getName(), nullptr, state));
 }
 
+// Preserve a direct, valid Separation operand before converting to GfxColor.
+// Other colour spaces, pattern inputs and sampled shadings do not supply one.
+static std::optional<double> separation_tint(GfxColorSpace *space, Object args[], int numArgs)
+{
+    if (space->getMode() == csSeparation && numArgs == 1 && args[0].isNum()) {
+        auto const value = args[0].getNum();
+        if (value >= 0 && value <= 1) return value;
+    }
+    return {};
+}
+
 // TODO not good that numArgs is ignored but args[] is used:
 void PdfParser::opSetFillGray(Object args[], int /*numArgs*/)
 {
@@ -992,6 +1002,7 @@ void PdfParser::opSetFillGray(Object args[], int /*numArgs*/)
   builder->beforeStateChange(state);
   state->setFillPattern(nullptr);
   state->setFillColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceGrayColorSpace>()));
+  builder->setFillTint({});
   color.c[0] = dblToCol(args[0].getNum());
   state->_POPPLER_SET_FILL_COLOR(color);
   builder->updateStyle(state);
@@ -1004,6 +1015,7 @@ void PdfParser::opSetStrokeGray(Object args[], int /*numArgs*/)
   builder->beforeStateChange(state);
   state->setStrokePattern(nullptr);
   state->setStrokeColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceGrayColorSpace>()));
+  builder->setStrokeTint({});
   color.c[0] = dblToCol(args[0].getNum());
   state->_POPPLER_SET_STROKE_COLOR(color);
   builder->updateStyle(state);
@@ -1017,6 +1029,7 @@ void PdfParser::opSetFillCMYKColor(Object args[], int /*numArgs*/)
   builder->beforeStateChange(state);
   state->setFillPattern(nullptr);
   state->setFillColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceCMYKColorSpace>()));
+  builder->setFillTint({});
   for (i = 0; i < 4; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1031,6 +1044,7 @@ void PdfParser::opSetStrokeCMYKColor(Object args[], int /*numArgs*/)
   builder->beforeStateChange(state);
   state->setStrokePattern(nullptr);
   state->setStrokeColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceCMYKColorSpace>()));
+  builder->setStrokeTint({});
   for (int i = 0; i < 4; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1045,6 +1059,7 @@ void PdfParser::opSetFillRGBColor(Object args[], int /*numArgs*/)
   builder->beforeStateChange(state);
   state->setFillPattern(nullptr);
   state->setFillColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceRGBColorSpace>()));
+  builder->setFillTint({});
   for (int i = 0; i < 3; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1058,6 +1073,7 @@ void PdfParser::opSetStrokeRGBColor(Object args[], int /*numArgs*/) {
   builder->beforeStateChange(state);
   state->setStrokePattern(nullptr);
   state->setStrokeColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(std::make_unique<GfxDeviceRGBColorSpace>()));
+  builder->setStrokeTint({});
   for (int i = 0; i < 3; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1077,6 +1093,7 @@ void PdfParser::opSetFillColorSpace(Object args[], int numArgs)
     GfxColor color;
     colorSpace->getDefaultColor(&color);
     state->setFillColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(colorSpace));
+    builder->setFillTint({});
     state->_POPPLER_SET_FILL_COLOR(color);
     builder->updateStyle(state);
   } else {
@@ -1098,6 +1115,7 @@ void PdfParser::opSetStrokeColorSpace(Object args[], int numArgs)
     GfxColor color;
     colorSpace->getDefaultColor(&color);
     state->setStrokeColorSpace(_POPPLER_CONSUME_UNIQPTR_ARG(colorSpace));
+    builder->setStrokeTint({});
     state->_POPPLER_SET_STROKE_COLOR(color);
     builder->updateStyle(state);
   } else {
@@ -1115,6 +1133,7 @@ void PdfParser::opSetFillColor(Object args[], int numArgs) {
   }
   builder->beforeStateChange(state);
   state->setFillPattern(nullptr);
+  builder->setFillTint(separation_tint(state->getFillColorSpace(), args, numArgs));
   for (i = 0; i < numArgs; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1132,6 +1151,7 @@ void PdfParser::opSetStrokeColor(Object args[], int numArgs) {
   }
   builder->beforeStateChange(state);
   state->setStrokePattern(nullptr);
+  builder->setStrokeTint(separation_tint(state->getStrokeColorSpace(), args, numArgs));
   for (i = 0; i < numArgs; ++i) {
     color.c[i] = dblToCol(args[i].getNum());
   }
@@ -1169,12 +1189,15 @@ void PdfParser::opSetFillColorN(Object args[], int numArgs) {
       error(errSyntaxError, getPos(), "Incorrect number of arguments in 'scn' command");
       return;
     }
-    state->setFillPattern(nullptr);
     for (i = 0; i < numArgs && i < gfxColorMaxComps; ++i) {
-      if (args[i].isNum()) {
-	color.c[i] = dblToCol(args[i].getNum());
+      if (!args[i].isNum()) {
+        error(errSyntaxError, getPos(), "Non-numeric colour in 'scn' command");
+        return;
       }
+      color.c[i] = dblToCol(args[i].getNum());
     }
+    state->setFillPattern(nullptr);
+    builder->setFillTint(separation_tint(state->getFillColorSpace(), args, numArgs));
     state->_POPPLER_SET_FILL_COLOR(color);
     builder->updateStyle(state);
   }
@@ -1212,12 +1235,15 @@ void PdfParser::opSetStrokeColorN(Object args[], int numArgs) {
       error(errSyntaxError, getPos(), "Incorrect number of arguments in 'SCN' command");
       return;
     }
-    state->setStrokePattern(nullptr);
     for (i = 0; i < numArgs && i < gfxColorMaxComps; ++i) {
-      if (args[i].isNum()) {
-	color.c[i] = dblToCol(args[i].getNum());
+      if (!args[i].isNum()) {
+        error(errSyntaxError, getPos(), "Non-numeric colour in 'SCN' command");
+        return;
       }
+      color.c[i] = dblToCol(args[i].getNum());
     }
+    state->setStrokePattern(nullptr);
+    builder->setStrokeTint(separation_tint(state->getStrokeColorSpace(), args, numArgs));
     state->_POPPLER_SET_STROKE_COLOR(color);
     builder->updateStyle(state);
   }
@@ -1538,6 +1564,7 @@ void PdfParser::doShadingPatternFillFallback(GfxShadingPattern *sPat,
 
   // set the color space
   state->setFillColorSpace(shading->getColorSpace()->copy());
+  builder->setFillTint({});
 
   // background color fill
   if (shading->getHasBackground()) {
@@ -1647,8 +1674,10 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
   }*/
 
   // set the color space
-  if (savedState)
+  if (savedState) {
     state->setFillColorSpace(shading->getColorSpace()->copy());
+    builder->setFillTint({});
+  }
   
   
 
@@ -2945,7 +2974,9 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
 
     Parser *oldParser;
 
-    // push new resources on stack
+    // Sibling Forms at the same depth may use the same resource name
+    // for different inks. Keep the cache local to this resource scope.
+    auto outerColorSpaces = std::exchange(colorSpacesCache, {});
     pushResources(resDict);
 
     // set up clipping groups, letting builder handle SVG group creation
@@ -3010,7 +3041,8 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     restoreState();
 
     // pop resource stack
-    popResources();    
+    popResources();
+    colorSpacesCache = std::move(outerColorSpaces);
 
     // complete any masking
     builder->finishGroup(state, softMask);

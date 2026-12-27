@@ -178,6 +178,8 @@ public:
     // State manipulation
     void saveState(GfxState *state);
     void restoreState(GfxState *state);
+    void setFillTint(std::optional<double> tint) { _graphics.fill_tint = tint; }
+    void setStrokeTint(std::optional<double> tint) { _graphics.stroke_tint = tint; }
     void updateStyle(GfxState *state);
     void updateFont(GfxState *state, std::shared_ptr<CairoFont> cairo_font, bool flip);
     void updateTextPosition(double tx, double ty);
@@ -251,7 +253,13 @@ private:
         std::size_t masks;
     };
     std::vector<ClipGroup> _clip_groups;
-    std::size_t _graphics_depth = 0;
+    // The parts of a saved graphics state lost in Poppler's fixed-point colours.
+    struct GraphicsState {
+        std::optional<double> fill_tint;
+        std::optional<double> stroke_tint;
+    };
+    GraphicsState _graphics;
+    std::vector<GraphicsState> _saved_graphics;
 
     Inkscape::XML::Node *_getClip(const Inkscape::XML::Node *node);
     Geom::PathVector _checkClip(const Inkscape::XML::Node *node, const Geom::Affine &node_tr) const;
@@ -267,13 +275,14 @@ private:
     static bool _attrEqual(Inkscape::XML::Node *a, Inkscape::XML::Node *b, char const *attr);
 
     // Colors
-    // as_paint: the result is a fill/stroke value, so a spot ink may be returned as url(#swatch).
+    // Fill and stroke can use separate precise operands and link to spot swatches.
     // Gradient import restores the ink metadata after setting the tinted alternate colour.
+    enum class PaintUse { Alternate, Fill, Stroke };
     std::string convertGfxColor(const GfxColor &color, GfxColorSpace *space, Colors::RenderingIntent intent,
-                                bool as_paint = false);
+                                PaintUse use = PaintUse::Alternate);
     std::string convertGfxColor(const GfxColor *color, GfxColorSpace *space, Colors::RenderingIntent intent,
-                                bool as_paint = false);
-    std::string _convertSeparation(const GfxColor &color, GfxSeparationColorSpace *space, bool as_paint);
+                                PaintUse use = PaintUse::Alternate);
+    std::string _convertSeparation(const GfxColor &color, GfxSeparationColorSpace *space, PaintUse use);
     SpotInk::Ink _separationInk(GfxSeparationColorSpace *space, double tint);
     /// One number of a colour in inks: an amount of a process plate (0 to 3), or of a spot ink.
     struct Colorant
