@@ -121,6 +121,7 @@ target_sources(inkscape_base PRIVATE
 
 	dialog/about.cpp
 	dialog/align-and-distribute.cpp
+	dialog/arrange-tools.cpp
 	dialog/attrdialog.cpp
 	dialog/calligraphic-profile-rename.cpp
 	dialog/clonetiler.cpp
@@ -379,6 +380,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/about.h
 	dialog/align-and-distribute.h
 	dialog/arrange-tab.h
+	dialog/arrange-tools.h
 	dialog/calligraphic-profile-rename.h
 	dialog/choose-file.h
 	dialog/choose-file-utils.h
@@ -504,6 +506,7 @@ target_sources(inkscape_base PRIVATE
 	toolbar/toolbars.h
 	toolbar/command-toolbar.h
 	toolbar/tool-toolbar.h
+	toolbar/tool-order.h
 	toolbar/snap-toolbar.h
 
 	tools/arc-tool.h

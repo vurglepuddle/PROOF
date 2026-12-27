@@ -46,6 +46,9 @@ a dot. The filename keeps its revision number and a file outside that
 folder must stay untouched.
 **Preflight** verifies that named sets contain only the five limits,
 retain unreadable records and reject stale updates from other windows.
+**Inks** checks the order and visibility of the toolbox in two windows
+without presenting either one. The interactive order editor has separate
+local widget checks.
 
 ## Starting a check
 

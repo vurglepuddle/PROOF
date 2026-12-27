@@ -77,6 +77,7 @@
 #include "style.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog-run.h"
+#include "ui/dialog/arrange-tools.h"
 #include "ui/modifiers.h"
 #include "ui/pack.h"
 #include "ui/shortcuts.h"
@@ -2043,6 +2044,10 @@ void InkscapePreferences::initPageUI()
         });
 
         _page_toolbars.add_line(false, "", toolbox, "", _("Select visible tool buttons"), true);
+        auto arrange = Gtk::make_managed<Gtk::Button>(_("_Arrange tools…"), true);
+        arrange->set_name("ArrangeToolsButton");
+        arrange->signal_clicked().connect([this] { show_arrange_tools(get_root()); });
+        _page_toolbars.add_line(false, "", *arrange, "", _("Change the order of tools in the toolbox"));
 
         struct tbar_info {const char* label; const char* prefs;} toolbars[] = {
             {_("Toolbox icon size:"),     Inkscape::UI::Toolbar::tools_icon_size},

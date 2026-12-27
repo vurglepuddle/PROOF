@@ -14,17 +14,24 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <algorithm>
+#include <set>
 #include <glibmm/i18n.h>
 #include <gtkmm/flowbox.h>
+#include <gtkmm/flowboxchild.h>
 #include <gtkmm/gestureclick.h>
+#include <gtkmm/image.h>
 #include <gtkmm/togglebutton.h>
 #include <gtkmm/scrolledwindow.h>
 #include <gtkmm/separator.h>
+#include <gtkmm/viewport.h>
 
+#include "tool-order.h"
 #include "tool-toolbar.h"
 #include "desktop.h"
 #include "inkscape-application.h"
 #include "inkscape-window.h"
+#include "io/resource.h"
 #include "ui/tools/tool-base.h"
 #include "ui/widget/canvas.h"
 #include "actions/actions-tools.h" // Function to open tool preferences.
@@ -36,6 +43,151 @@
 #include "widgets/spw-utilities.h" // Find action target
 
 namespace Inkscape::UI::Toolbar {
+
+namespace {
+
+bool valid_ids(ToolOrder::Order const &ids)
+{
+    std::set<std::string> seen;
+    for (auto const &id : ids) {
+        if (id.empty() || !seen.insert(id).second) return false;
+        for (auto c : id) {
+            if (!g_ascii_isalnum(c) && c != '-' && c != '_' && c != '.') return false;
+        }
+    }
+    return !ids.empty();
+}
+
+struct ButtonSlot {
+    Gtk::FlowBox *box;
+    int index;
+    Gtk::FlowBoxChild *child;
+    ToolOrder::Tool tool;
+};
+
+ToolOrder::Order targets(std::vector<ButtonSlot> const &slots)
+{
+    ToolOrder::Order ids;
+    for (auto const &slot : slots) ids.push_back(slot.tool.id);
+    return ids;
+}
+
+// A custom toolbar can have arbitrary controls. Only rearrange the known
+// structure, and use its own group sizes and original visual order.
+std::vector<ButtonSlot> button_slots(Gtk::ScrolledWindow &toolbar)
+{
+    auto root = toolbar.get_child();
+    if (auto viewport = dynamic_cast<Gtk::Viewport *>(root)) root = viewport->get_child();
+    if (!dynamic_cast<Gtk::Box *>(root)) return {};
+    std::vector<ButtonSlot> slots;
+    for (auto group = root->get_first_child(); group; group = group->get_next_sibling()) {
+        if (dynamic_cast<Gtk::Separator *>(group)) continue;
+        auto box = dynamic_cast<Gtk::FlowBox *>(group);
+        if (!box || !box->get_first_child()) return {};
+        int index = 0;
+        for (auto row = box->get_first_child(); row; row = row->get_next_sibling()) {
+            auto child = dynamic_cast<Gtk::FlowBoxChild *>(row);
+            auto button = child ? dynamic_cast<Gtk::ToggleButton *>(child->get_child()) : nullptr;
+            if (!button || button->get_action_name() != "win.tool-switch") return {};
+            auto image = dynamic_cast<Gtk::Image *>(button->get_child());
+            if (!image || image->get_icon_name().empty()) return {};
+            slots.push_back({box, index++, child, {sp_get_action_target(button).raw(), image->get_icon_name().raw()}});
+        }
+    }
+    if (!valid_ids(targets(slots))) return {};
+    return slots;
+}
+
+void arrange(std::vector<ButtonSlot> const &slots)
+{
+    // The slots are the original positions. Each button, with its radio
+    // group, action and gestures, moves as a unit with its FlowBoxChild.
+    auto const order = ToolOrder::read(targets(slots));
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        auto const &dest = slots[i];
+        auto const source = std::find_if(slots.begin(), slots.end(), [&](auto const &slot) {
+            return slot.tool.id == order[i];
+        });
+        auto child = source->child;
+        if (dest.box->get_child_at_index(dest.index) == child) continue;
+        auto parent = static_cast<Gtk::FlowBox *>(child->get_parent());
+        child->reference();
+        parent->remove(*child);
+        dest.box->insert(*child, dest.index);
+        child->unreference();
+    }
+}
+
+} // namespace
+
+std::vector<ToolOrder::Tool> ToolOrder::catalog()
+{
+    // An optional editor should be unavailable if its UI resource cannot
+    // be loaded. The normal create_builder() treats this as a fatal error.
+    try {
+        auto const path = IO::Resource::get_filename(IO::Resource::UIS, "toolbar-tool.ui");
+        if (path.empty()) return {};
+        auto builder = Gtk::Builder::create_from_file(path);
+        auto root = builder->get_object("tool-toolbar");
+        auto toolbar = dynamic_cast<Gtk::ScrolledWindow *>(root.get());
+        if (!toolbar) return {};
+        std::vector<Tool> tools;
+        for (auto const &slot : button_slots(*toolbar)) tools.push_back(slot.tool);
+        return tools;
+    } catch (Glib::Error const &) {
+        return {};
+    }
+}
+
+ToolOrder::Order ToolOrder::read(Order const &defaults)
+{
+    auto const saved = Preferences::get()->getString(PATH).raw();
+    if (saved.empty() || !valid_ids(defaults)) return defaults;
+    // Require the exact set so a different resource cannot lose buttons or
+    // silently move its own extra tools. Keep the saved value for its owner.
+    Order order;
+    for (std::size_t from = 0; ; ) {
+        auto const comma = saved.find(',', from);
+        order.push_back(saved.substr(from, comma - from));
+        if (comma == std::string::npos) break;
+        if (order.size() >= defaults.size()) return defaults;
+        from = comma + 1;
+    }
+    return std::is_permutation(defaults.begin(), defaults.end(), order.begin(), order.end()) ? order : defaults;
+}
+
+bool ToolOrder::write(Order const &defaults, Order const &next)
+{
+    if (!valid_ids(defaults) || !std::is_permutation(defaults.begin(), defaults.end(), next.begin(), next.end())) {
+        return false;
+    }
+    std::string saved;
+    if (next != defaults) {
+        for (auto const &id : next) {
+            if (!saved.empty()) saved += ',';
+            saved += id;
+        }
+    }
+    auto prefs = Preferences::get();
+    // An empty value restores the resource's order and notifies open windows.
+    if (prefs->getString(PATH).raw() != saved) prefs->setString(PATH, saved);
+    return true;
+}
+
+ToolToolbar::ButtonLayout::ButtonLayout(Gtk::ScrolledWindow &toolbar)
+{
+    auto prefs = Preferences::get();
+    _buttons = prefs->createObserver(tools_button_path, [&toolbar] { set_visible_buttons(toolbar); });
+    auto slots = button_slots(toolbar);
+    if (!slots.empty()) {
+        arrange(slots);
+        _order = prefs->createObserver(ToolOrder::PATH, [&toolbar, slots = std::move(slots)] {
+            arrange(slots);
+            set_visible_buttons(toolbar);
+        });
+    }
+    set_visible_buttons(toolbar);
+}
 
 ToolToolbar::ToolToolbar(InkscapeWindow *window)
     : _context_menu{makeContextMenu(window)}
@@ -77,10 +229,7 @@ ToolToolbar::ToolToolbar(InkscapeWindow *window)
         {"win.paint-none", N_("No paint"), N_("Color"), N_("Remove paint from the active fill or stroke target")}
     });
 
-    // Hide/show buttons based on preferences.
-    Inkscape::Preferences *prefs = Inkscape::Preferences::get();
-    buttons_pref_observer = prefs->createObserver(tools_button_path, [&]{ set_visible_buttons(tool_toolbar); });
-    set_visible_buttons(tool_toolbar); // Must come after pack_start()
+    _button_layout = std::make_unique<ButtonLayout>(tool_toolbar);
 }
 
 ToolToolbar::~ToolToolbar()
@@ -130,6 +279,7 @@ void ToolToolbar::set_visible_buttons(Gtk::ScrolledWindow &tool_toolbar)
             flowbox->set_max_children_per_line(1);
             last_box = flowbox;
         } else if (auto const btn = dynamic_cast<Gtk::Button *>(&widget)) {
+            if (!last_box || !dynamic_cast<Gtk::FlowBoxChild *>(btn->get_parent())) return ForEachResult::_continue;
             auto const name = sp_get_action_target(btn);
             auto show = prefs->getBool(get_tool_visible_button_path(name), true);
             auto const parent = btn->get_parent();

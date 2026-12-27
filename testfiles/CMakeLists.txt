@@ -96,6 +96,8 @@ set(TEST_SOURCES
     stroke-style-test
     transform-stroke-test
     mesh-editor-test
+    tool-order-test
+    arrange-tools-test
     colors/cms-system-test
     colors/document-cms-test
     colors/dragndrop-test

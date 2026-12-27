@@ -114,7 +114,8 @@ PY
 fi
 
 case "$scope" in
-    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues) ;;
+    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues
+                        test_tool-order) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
@@ -575,6 +576,11 @@ case "$scope" in
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
+        run_suite test_tool-order \
+            ToolOrderModel.ACompleteOrderRoundTripsAndResetNotifies \
+            ToolOrderModel.InvalidAndDifferentToolSetsCannotLoseButtonsOrChangeTheProfile
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_tool-order \
+            ToolOrderToolbar.LiveAndNewWindowsKeepButtonsActionsAndHiddenSlots
         run_suite test_sp-gradient \
             MeshObjectTest.FittingAReferencedMeshKeepsTheOriginalRowsAndDropsTheLink \
             MeshObjectTest.BatchFillsAreFittedIndependentlyAcrossUndoAndReload \

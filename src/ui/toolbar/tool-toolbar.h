@@ -45,8 +45,17 @@ public:
     static Glib::ustring get_tool_visible_button_path(const Glib::ustring& button_action_name);
     void setDesktop(SPDesktop *desktop);
 
+    /// Bind the tool buttons of one window. The scrolled window must outlive this binding.
+    class ButtonLayout
+    {
+    public:
+        explicit ButtonLayout(Gtk::ScrolledWindow &toolbar);
+    private:
+        PrefObserver _buttons, _order;
+    };
+
 private:
-    void set_visible_buttons(Gtk::ScrolledWindow &tool_toolbar);
+    static void set_visible_buttons(Gtk::ScrolledWindow &tool_toolbar);
     std::unique_ptr<UI::Widget::PopoverMenu> makeContextMenu(InkscapeWindow *window);
     void showContextMenu(InkscapeWindow *window,
                          Gtk::Button &button, Glib::ustring const &tool_name);
@@ -64,7 +73,7 @@ private:
     std::array<sigc::scoped_connection, 4> _paint_activated;
     sigc::scoped_connection _focus_changed, _tool_changed, _desktop_destroyed;
 
-    Inkscape::PrefObserver buttons_pref_observer;
+    std::unique_ptr<ButtonLayout> _button_layout;
 };
 
 } // namespace Toolbar

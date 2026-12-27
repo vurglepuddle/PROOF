@@ -1,5 +1,24 @@
 # Workspace fixes (2026-10-03)
 
+## Rearrange the toolbox
+
+Open **Preferences → Interface → Toolbars → Arrange tools…**.
+Drag a tool above or below another row. You can also select a tool and
+press **Alt+Up** or **Alt+Down**, or use the move buttons. The position
+label follows the selected tool.
+
+**Apply** updates open windows and remembers the order in your profile.
+**Cancel** keeps the previous order. To get back to the original layout,
+choose **Reset order** and **Apply**. Hidden tools have a label and keep
+their position until shown again. Use the visibility controls in Toolbars
+to show or hide them. The toolbox width and icon size stay the same.
+
+The order uses tool IDs from the current toolbar layout. When a custom
+layout contains a different set of tools, PROOF uses its original order
+and leaves the saved one alone.
+
+## Transform box trial
+
 Fixes from the user's trial of the transform box build. The transform box
 changes (inert corner clicks, geometric bounds) are in
 [transform box](PROOF-transform-box.md).
