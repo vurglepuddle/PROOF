@@ -81,6 +81,12 @@ checkerboard where it is transparent. Changing the colour repaints the
 backdrop without rendering the artwork again. If a write failed, changing
 the background clears the old retry so the next write uses the new choice.
 
+**Retry failed** reuses the copy of the drawing made for that export.
+If you edit the artwork during a batch, the files in that batch stay
+consistent with one another. Use **Export** again to include the edit.
+Retry is withdrawn when the drawing changes. A change of selection
+during the write alone leaves failed files eligible for retry.
+
 Selected-only previews follow the current selection. A page with none of
 those objects appears blank. In Selection mode each tile identifies a
 candidate, even when several ticked objects will share one file. With

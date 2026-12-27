@@ -318,6 +318,106 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
+    // Retry writes the copy of the drawing made for the first try. It has to go once an edit makes that copy
+    // out of date, however late the edit is reported. Selecting an object is no edit.
+    static void retry_after_edit()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto uuid = g_uuid_string_random();
+        auto folder = Glib::build_filename(profile, std::string("retry-check-") + uuid);
+        g_free(uuid);
+        ASSERT_EQ(g_mkdir(folder.c_str(), 0700), 0);
+        auto filename = Glib::build_filename(folder, "retry.png");
+        auto cleanup = scope_exit([&] {
+            if (g_file_test(filename.c_str(), G_FILE_TEST_IS_DIR)) g_rmdir(filename.c_str());
+            else g_unlink(filename.c_str());
+            g_rmdir(folder.c_str());
+        });
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        prefs->remove("/dialogs/export-window/rows");
+        prefs->remove("/dialogs/export/defaultxdpi/value");
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="48px" height="32px">
+            <rect id="art" width="48" height="32" fill="#ff0000"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto art = cast<SPItem>(doc->getObjectById("art"));
+        ASSERT_TRUE(art);
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->mode(Mode::Pages);
+        win->_folder.set_text(Glib::filename_to_utf8(folder));
+        win->_name.set_text("retry");
+        win->_after.set_active(false);
+        win->present();
+        auto exists = [&] { return bool(g_file_test(filename.c_str(), G_FILE_TEST_EXISTS)); };
+        auto edit = [&] { art->getRepr()->setAttribute("fill", "#0000ff"); };
+        auto retry = [&] { g_signal_emit_by_name(win->_retry.gobj(), "clicked"); };
+        auto painted = [&]() -> std::string {
+            auto image = gdk_pixbuf_new_from_file(filename.c_str(), nullptr);
+            if (!image) return "nothing";
+            auto rgb = gdk_pixbuf_get_pixels(image) +
+                       (gdk_pixbuf_get_height(image) / 2) * gdk_pixbuf_get_rowstride(image) +
+                       (gdk_pixbuf_get_width(image) / 2) * gdk_pixbuf_get_n_channels(image);
+            std::string colour = rgb[0] > rgb[2] ? "red" : rgb[2] > rgb[0] ? "blue" : "another colour";
+            g_object_unref(image);
+            return colour;
+        };
+        // Reported and Pending edits come during the export, the latter without the document's signal yet.
+        enum class Change { None, Selection, Reported, Pending, BeforeRetry };
+        for (auto change : {Change::None, Change::Selection, Change::Reported, Change::Pending, Change::BeforeRetry}) {
+            SCOPED_TRACE(static_cast<int>(change));
+            bool const edited = change != Change::None && change != Change::Selection;
+            art->getRepr()->setAttribute("fill", "#ff0000");
+            doc->ensureUpToDate();
+            wait_for_paint();
+            // An existing file would open the prompt.
+            ASSERT_FALSE(exists());
+            win->start(false);
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            ASSERT_EQ(win->_run->plan.outputs.size(), 1u);
+            ASSERT_EQ(Glib::filename_from_utf8(win->_run->plan.outputs[0].file.filename), filename);
+            // The destination is unavailable, as when another program keeps the file open.
+            ASSERT_EQ(g_mkdir(filename.c_str(), 0700), 0);
+            if (change == Change::Selection) desktop.getSelection()->set(art);
+            if (change == Change::Reported || change == Change::Pending) edit();
+            if (change == Change::Reported) doc->ensureUpToDate();
+            EXPECT_FALSE(win->advance());
+            ASSERT_EQ(win->_run->results[0].outcome, Outcome::Failed);
+            ASSERT_EQ(g_rmdir(filename.c_str()), 0);
+            if (change == Change::BeforeRetry) {
+                ASSERT_TRUE(win->_retry.get_visible());
+                // No event is handled in between, as when both wait for a busy window.
+                edit();
+                retry();
+                EXPECT_FALSE(win->_busy);
+                EXPECT_FALSE(win->_message.empty());
+            }
+            EXPECT_EQ(win->_retry.get_visible(), !edited);
+            EXPECT_EQ(bool(win->_snapshot), !edited);
+            EXPECT_FALSE(exists());
+
+            // Export writes what is in the drawing now. Without an edit, Retry still does its work.
+            if (edited) win->start(false);
+            else retry();
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            EXPECT_FALSE(win->advance());
+            ASSERT_EQ(win->_run->results[0].outcome, Outcome::Written) << win->_run->results[0].reason;
+            EXPECT_EQ(painted(), edited ? "blue" : "red");
+            EXPECT_FALSE(win->_retry.get_visible());
+            ASSERT_EQ(g_unlink(filename.c_str()), 0);
+            desktop.getSelection()->clear();
+        }
+    }
+
     static void stable_tile_geometry()
     {
         auto prefs = Preferences::get();
@@ -1355,6 +1455,13 @@ TEST(ExportWindowPictures, BackgroundWriteAndUndo)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::background_write();
+}
+
+TEST(ExportWindowPictures, RetryAfterEdit)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::retry_after_edit();
 }
 
 TEST(ExportWindowPictures, BothThemesAndWidths)

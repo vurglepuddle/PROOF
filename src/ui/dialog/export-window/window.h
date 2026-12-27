@@ -52,7 +52,7 @@ private:
     void mode(Mode mode);
     void refresh_art();
     void refresh_pictures();
-    void schedule_refresh();
+    void schedule_refresh(bool edited = true);
     void observe_art();
     void update_custom();
     bool accept_custom(std::string const &unit);
@@ -106,6 +106,9 @@ private:
     Plan _plan{};
     std::unique_ptr<ExportRun> _run;
     std::unique_ptr<SPDocument> _snapshot;
+    // The document was edited after the snapshot, so a retry would write old
+    // artwork. Unlike _art_changed, a mere change of selection doesn't count.
+    bool _snapshot_stale = false;
     std::vector<Recipe> _frozen;
     Extension::MissingLinkAction _links = Extension::MissingLinkAction::RequirePresent;
     uint32_t _back = 0;

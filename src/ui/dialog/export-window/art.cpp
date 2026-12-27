@@ -210,7 +210,7 @@ void ExportWindow::connect_document()
     if (_desktop) {
         _connections.push_back(_desktop->connectDestroy([this](auto) { close_document(); }));
         _connections.push_back(_desktop->connectDocumentReplaced([this](auto, auto) { close_document(); }));
-        _connections.push_back(_desktop->getSelection()->connectChanged([this](auto) { schedule_refresh(); }));
+        _connections.push_back(_desktop->getSelection()->connectChanged([this](auto) { schedule_refresh(false); }));
     }
     _connections.push_back(_doc->connectDestroy([this] { close_document(); }));
     _connections.push_back(_doc->connectModified([this](unsigned) { schedule_refresh(); }));
@@ -244,9 +244,10 @@ void ExportWindow::close_document()
     release_document();
 }
 
-void ExportWindow::schedule_refresh()
+void ExportWindow::schedule_refresh(bool edited)
 {
     if (_closed || _updating || !_doc) return;
+    if (edited) _snapshot_stale = true;
     set_pdf_action();
     set_title(Glib::ustring::compose(_("Export — %1"), _doc->getDocumentName() ? _doc->getDocumentName() : _("Untitled")));
     if (_busy) {

@@ -86,8 +86,20 @@ void ExportWindow::start(bool retry)
     // Clear the previous result even if the user cancels a prompt.
     set_pdf_action();
     auto keep = shared_from_this();
+    // An edit can still be pending on a busy window when Retry is
+    // clicked or when a nested Replace dialog gives control back.
+    auto current = [this] {
+        _doc->ensureUpToDate();
+        if (!_doc || _closed) return false;
+        if (!_snapshot_stale && _snapshot) return true;
+        _snapshot.reset();
+        _refresh.disconnect();
+        refresh_art();
+        status(_("The document changed. Export again."));
+        return false;
+    };
     if (retry) {
-        if (!_run || !_snapshot) return;
+        if (!_run || !_snapshot || !current()) return;
         _run->retry();
     } else {
         _links = Extension::MissingLinkAction::RequirePresent;
@@ -105,6 +117,7 @@ void ExportWindow::start(bool retry)
         _art_changed = false;
         _run = std::make_unique<ExportRun>(_plan);
         _snapshot = _doc->copy();
+        _snapshot_stale = false;
         _snapshot->ensureUpToDate();
     }
 
@@ -122,6 +135,7 @@ void ExportWindow::start(bool retry)
         if (shown > 8) text += Glib::ustring::compose(_("and %1 more"), shown - 8).raw() + "\n";
         text += _("Cancel exports nothing.");
         if (!confirm(_("Replace existing files?"), text, _("Replace")) || !_doc || _closed) return;
+        if (!current()) return;
     }
 
     _busy = true;
@@ -230,6 +244,10 @@ void ExportWindow::commit_hints()
 void ExportWindow::finish(std::string pdf)
 {
     if (!_doc || _closed) return;
+    // Writing the last file can let one more edit through. Have it reported
+    // while _busy is set. Below, it would pass for a change made by the hints.
+    _doc->ensureUpToDate();
+    if (!_doc || _closed) return;
     if (_preferences && !_art_changed) {
         _updating = true;
         commit_hints();
@@ -262,15 +280,17 @@ void ExportWindow::finish(std::string pdf)
     if (!_details.empty()) message += _(" · See details");
     _show_details.set_visible(!_details.empty());
     if (_preferences && written) Preferences::get()->setString("/dialogs/export-window/last-folder", _destination);
-    _retry.set_visible(failed != 0);
+    // Only Export takes a new snapshot. A retry would bring back old artwork.
+    _retry.set_visible(failed != 0 && !_snapshot_stale);
     _open.set_visible(written > 0);
     if (!_art_changed) set_pdf_action(std::move(pdf));
     _after.set_visible(false);
     _files.refresh(_run->plan, &_run->results);
-    if (_art_changed) message += _(" · Document changed during export");
+    if (failed && _snapshot_stale) message += _(" · Document changed during export. Export again.");
+    else if (_art_changed) message += _(" · Document changed during export");
     status(message.raw());
     if (written == n && _after.get_active() && _preferences) open_folder();
-    if (!failed) _snapshot.reset();
+    if (!failed || _snapshot_stale) _snapshot.reset();
 }
 
 } // namespace Inkscape::UI::Dialog::ExportPlanning
