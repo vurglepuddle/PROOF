@@ -3002,12 +3002,14 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     builder->setClip(state, clipNormal, true);
     state->clearPath();
 
+    bool layer_opacity = false;
     if (softMask || transpGroup) {
+        bool const simple_group = !softMask && isolated && !knockout && state->getBlendMode() == gfxBlendNormal;
         if (state->getBlendMode() != gfxBlendNormal) {
             state->setBlendMode(gfxBlendNormal);
         }
         if (state->getFillOpacity() != 1) {
-            builder->setGroupOpacity(state->getFillOpacity());
+            layer_opacity = builder->setGroupOpacity(state->getFillOpacity(), simple_group);
             state->setFillOpacity(1);
         }
         if (state->getStrokeOpacity() != 1) {
@@ -3043,7 +3045,7 @@ void PdfParser::doForm1(Object *str, Dict *resDict, double *matrix, double *bbox
     colorSpacesCache = std::move(outerColorSpaces);
 
     // complete any masking
-    builder->finishGroup(state, softMask);
+    builder->finishGroup(state, softMask, layer_opacity);
     formDepth--;
 }
 

@@ -169,7 +169,7 @@ if [[ $scope == plates ]]; then
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/tints")" | tr -d '\r' | tee "$run/tints.log"
-    for name in tints forms text tiles tile-masks; do
+    for name in tints forms text tiles tile-masks layer-opacity; do
         grep -Fxq "PASS PDF solid ink $name" "$run/tints.log" || { echo "Missing ink result for $name" >&2; exit 1; }
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
@@ -469,6 +469,10 @@ case "$scope" in
             PreflightStrokeTest.DeviceHairlineVersusAbsentAndDegenerate \
             PreflightStrokeTest.EachCloneHasItsOwnPen
         run_suite test_preflight-text \
+            PreflightTextTest.RetainedOversetIsFindableEvenWithoutAVisibleLine \
+            PreflightTextTest.OversetNamesEachCloneAndRechecksItsSource \
+            PreflightTextTest.UnusableFrameMetadataIsUnchecked \
+            PreflightTextTest.LiveTruncationAndRetainedOversetCountOnce \
             PreflightTextTest.TextMarginFollowsLiveLayoutAndReportsOncePerPlacement \
             PreflightTextTest.TextMarginFollowsReflectedCloneAndNamesItsSource \
             PreflightTextTest.TextMarginUsesClipsAndSkipsEffectsAndUnpaintedType \
@@ -479,7 +483,7 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin)
+        groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin overset)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"

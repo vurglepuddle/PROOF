@@ -293,14 +293,22 @@ void SvgBuilder::setAsLayer(const char *layer_name, bool visible)
 }
 
 /**
- * \brief Sets the current container's opacity
+ * \brief Set opacity and report whether layer import needed a compositing group.
  */
-void SvgBuilder::setGroupOpacity(double opacity) {
+bool SvgBuilder::setGroupOpacity(double opacity, bool simple_group) {
     if (_group_by == GroupBy::BY_XOBJECT) {
         _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
+    } else if (simple_group && _mask_groups.empty() && _group_alpha == 1) {
+        // An isolated Form composites overlapping paints before applying
+        // /ca. Keep that boundary when ordinary Forms flatten into layers.
+        // A plain nested Form must not finish its parent's opacity.
+        _layer_opacity_groups.push_back(_pushGroup());
+        _container->setAttributeSvgDouble("opacity", CLAMP(opacity, 0.0, 1.0));
+        return true;
     } else {
         _group_alpha = CLAMP(opacity, 0.0, 1.0);
     }
+    return false;
 }
 
 void SvgBuilder::saveState(GfxState *state)
@@ -1182,7 +1190,7 @@ void SvgBuilder::beginMarkedContent(const char *name, const char *group)
 {
     if (name && group && std::string(name) == "OC") {
         auto layer_id = std::string("layer-") + sanitizeId(group);
-        if (auto existing = _doc->getObjectById(layer_id)) {
+        if (auto existing = _doc->getObjectById(layer_id); existing && _layer_opacity_groups.empty()) {
             if (existing->getRepr()->parent() == _container) {
                 _pushContainer(existing->getRepr());
             } else {
@@ -1191,7 +1199,9 @@ void SvgBuilder::beginMarkedContent(const char *name, const char *group)
             }
         } else {
             auto node = _pushGroup();
-            node->setAttribute("id", layer_id);
+            // A layer inside a partial-opacity Form must stay local to
+            // this invocation, even if the page uses the same OCG again.
+            if (_layer_opacity_groups.empty()) node->setAttribute("id", layer_id);
             if (_ocgs.find(group) != _ocgs.end()) {
                 auto pair = _ocgs[group];
                 setAsLayer(pair.first.c_str(), pair.second);
@@ -1225,8 +1235,8 @@ void SvgBuilder::beginXObjectLayer(const std::string &label)
         }
     }
 
-    // Reset to root
-    while (_container != _root) {
+    // A layer on a child XObject still paints inside its enclosing Form.
+    while (_layer_opacity_groups.empty() && _container != _root) {
         _popGroup();
     }
     
@@ -4031,7 +4041,7 @@ void SvgBuilder::startGroup(GfxState *state, double *bbox, GfxColorSpace *blendi
     // to reduce the transformational duplication.
 }
 
-void SvgBuilder::finishGroup(GfxState *state, bool for_softmask)
+void SvgBuilder::finishGroup(GfxState *state, bool for_softmask, bool layer_opacity)
 {
 
     if (for_softmask) {
@@ -4040,6 +4050,9 @@ void SvgBuilder::finishGroup(GfxState *state, bool for_softmask)
         applyOptionalMask(mask_node, _container);
     } else if (_group_by == GroupBy::BY_XOBJECT) {
         popGroup(state);
+    } else if (layer_opacity) {
+        if (_container == _layer_opacity_groups.back()) _popGroup();
+        _layer_opacity_groups.pop_back();
     } else {
         while (!_alpha_objs.empty()) {
             auto node = _alpha_objs.back();

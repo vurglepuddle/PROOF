@@ -9,8 +9,8 @@ import subprocess
 from xml.etree import ElementTree as ET
 
 from pypdf import PdfWriter
-from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject as Dict, FloatObject,
-                           NameObject as N, NumberObject)
+from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject as Dict, FloatObject,
+                           NameObject as N, NumberObject, TextStringObject)
 
 
 def original(path, case):
@@ -45,6 +45,37 @@ def original(path, case):
                      N('/TilingType'): NumberObject(1), N('/BBox'): numbers(0, 0, 8, 8), N('/XStep'): NumberObject(8),
                      N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
         return writer._add_object(tile)
+
+    if case == 'layer-opacity':
+        # One isolated group covers two overlapping pictures and a path.
+        # Its first child is an ordinary Form with its own layer.
+        writer.pdf_header = '%PDF-1.7'
+        layers = [writer._add_object(Dict({N('/Type'): N('/OCG'), N('/Name'): TextStringObject(label)}))
+                  for label in ('Print', 'Details')]
+        writer.root_object[N('/OCProperties')] = Dict({N('/OCGs'): ArrayObject(layers),
+                                                       N('/D'): Dict({N('/Order'): ArrayObject(layers)})})
+        image = DecodedStreamObject()
+        image.update({N('/Type'): N('/XObject'), N('/Subtype'): N('/Image'), N('/Width'): NumberObject(2),
+                      N('/Height'): NumberObject(1), N('/BitsPerComponent'): NumberObject(8),
+                      N('/ColorSpace'): spot('Sunset')})
+        image.set_data(bytes([64, 192]))
+        picture = writer._add_object(image)
+        inner = form('Sunset', 'q 40 0 0 16 4 4 cm /Pic Do Q', XObject=Dict({N('/Pic'): picture}))
+        inner.get_object()[N('/OC')] = layers[1]
+        panel = form('Sunset', '/Nested Do q /Fade gs 40 0 0 16 24 4 cm /Pic Do Q /P cs .600001 scn 48 4 40 16 re f',
+                     XObject=Dict({N('/Nested'): inner, N('/Pic'): picture}),
+                     ExtGState=Dict({N('/Fade'): Dict({N('/ca'): FloatObject(.8)})}))
+        panel.get_object()[N('/Group')] = Dict({N('/S'): N('/Transparency'), N('/I'): BooleanObject(True),
+                                               N('/CS'): N('/DeviceCMYK')})
+        half = Dict({N('/ca'): FloatObject(.5), N('/CA'): FloatObject(.25)})
+        page[N('/Resources')] = Dict({N('/ColorSpace'): Dict({N('/P'): spot('Sunset')}),
+                                      N('/XObject'): Dict({N('/Panel'): panel}),
+                                      N('/ExtGState'): Dict({N('/Half'): half}),
+                                      N('/Properties'): Dict({N('/L'): layers[0], N('/D'): layers[1]})})
+        page[N('/Contents')] = writer._add_object(stream(
+            '/OC /L BDC q /Half gs /Panel Do Q /P cs .3 scn 96 4 24 16 re f EMC'))
+        writer.write(path)
+        return
 
     if case == 'tiles':
         # /P is local to each tile. /Shared is the very same ink and tint as on the page.
@@ -225,12 +256,57 @@ def verify_text(path, root, svg, swatches):
                 path, letter, paint, (name, value), (ink, tint))
 
 
+def verify_layer_opacity(path, root, svg, proof, swatches):
+    # Separate half opacities would double-paint the overlap. Require one
+    # shared compositing boundary, independent child opacity, and a sibling
+    # outside that boundary after Q.
+    panels = [g for g in root.iter(svg + 'g') if math.isclose(float(g.get('opacity', 1)), .5, abs_tol=1e-5)]
+    assert len(panels) == 1, (path, 'expected one half-opacity group', len(panels))
+    panel, = panels
+    parents = {child: parent for parent in root.iter() for child in parent}
+
+    def check_opacity(node, expected):
+        # The writer can place the individual .8 on an enclosing Form.
+        # Require every non-unit opacity, in order, up to the SVG root.
+        values = []
+        while node is not None:
+            opacity = float(style(node).get('opacity', node.get('opacity', 1)))
+            if opacity != 1:
+                values.append(opacity)
+            node = parents.get(node)
+        assert len(values) == len(expected), (path, values)
+        for value, wanted in zip(values, expected):
+            assert math.isclose(value, wanted, abs_tol=1e-5), (path, values, expected)
+
+    pictures = list(root.iter(svg + 'image'))
+    assert len(pictures) == 2 and list(panel.iter(svg + 'image')) == pictures, path
+    for image, opacities in zip(pictures, ((.5,), (.8, .5))):
+        assert image.get(proof + 'ink') == 'Sunset' and image.get(proof + 'samples'), path
+        check_opacity(image, opacities)
+    paths = [node for group in root if group.tag != svg + 'defs' for node in group.iter(svg + 'path')]
+    assert len(paths) == 2 and list(panel.iter(svg + 'path')) == paths[:1], path
+    check_opacity(paths[0], (.5,))
+    check_opacity(paths[1], ())
+    for node, tint in zip(paths, (.600001, .3)):
+        css = style(node)
+        assert float(node.get('opacity', 1)) == float(css.get('fill-opacity', 1)) == 1, path
+        name, value = swatches[link(css['fill'])]
+        assert name == 'Sunset' and math.isclose(value, tint, rel_tol=0, abs_tol=1e-12), (path, name, value)
+    if path.name == 'opened.svg':
+        label = '{http://www.inkscape.org/namespaces/inkscape}label'
+        layers = {g.get(label): g for g in root.iter(svg + 'g') if g.get(label)}
+        assert panel in layers['Print'].iter() and paths[1] in layers['Print'].iter(), path
+        assert list(layers['Details'].iter(svg + 'image')) == pictures[:1], path
+
+
 def verify(path, expected):
     svg = '{http://www.w3.org/2000/svg}'
     proof = '{urn:x-proof:document:1}'
     root = ET.parse(path).getroot()
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
+    if path.parent.name == 'layer-opacity':
+        return verify_layer_opacity(path, root, svg, proof, swatches)
     assert not list(root.iter(svg + 'image')), path
     if path.parent.name in ('tiles', 'tile-masks'):
         return verify_tiles(path, root, svg, swatches)
@@ -261,7 +337,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -280,10 +356,12 @@ def main():
         steps = [('source.pdf', 'opened.svg')]
         if case in ('text', 'tiles'):
             steps.append(('source.pdf', 'converted.svg'))
-        if case in ('tints', 'forms', 'tiles'):
+        if case in ('tints', 'forms', 'tiles', 'layer-opacity'):
             steps.extend([('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')])
         for source, target in steps:
             options = ['--pdf-font-strategy=keep'] if case == 'text' else []
+            if case == 'layer-opacity' and source == 'source.pdf':
+                options.append('--pdf-group-by=layer')
             if target == 'converted.svg':
                 options.append('--pdf-convert-colors')
             result = subprocess.run([args.inkscape.resolve(), source, *options, '--export-filename=' + target], cwd=cwd,
