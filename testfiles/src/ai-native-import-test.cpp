@@ -11339,6 +11339,42 @@ TEST_F(AiNativeImportTest, JustifiedAreaTypeChecksOnlyInteriorNoBreakSpacesOnStr
     }
 }
 
+TEST_F(AiNativeImportTest, TypeChecksVisibilityAtTheCharacters)
+{
+    for (auto const *body : {
+        "<text x='10' y='20'>A<tspan visibility='hidden'>B</tspan>C</text>",
+        "<text x='10' y='20'>A<tspan style='visibility:hidden'><tspan>B</tspan></tspan>C</text>",
+        "<text x='10' y='20' visibility='hidden'>ABC</text>",
+        "<text x='10' y='20'>A<tspan visibility='collapse'>B</tspan>C</text>",
+        "<text x='10' y='20' proof:even-stroke='true' stroke='black' transform='skewX(20)'>"
+        "A<tspan visibility='hidden'>B</tspan>C</text>",
+    }) {
+        SCOPED_TRACE(body);
+        auto doc = svg_document(body);
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        EXPECT_TRUE(written.records.empty());
+        EXPECT_NE(std::find(written.refused.begin(), written.refused.end(),
+                            "characters hidden by visibility (save as SVG to keep them hidden)"), written.refused.end())
+            << (written.refused.empty() ? "nothing refused" : written.refused.front());
+    }
+
+    auto doc = svg_document("<text x='10' y='20' font-family='Arial'>A<tspan visibility='hidden'>"
+                            "<tspan visibility='visible'>B</tspan></tspan>C</text>");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const read = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(read);
+    ASSERT_EQ(read->stories.size(), 1u) << read->error;
+    ASSERT_TRUE(read->stories[0]) << read->errors[0];
+    auto const &lines = read->stories[0]->lines;
+    ASSERT_EQ(lines.size(), 1u);
+    std::string joined;
+    for (auto const &run : lines[0].runs) joined += run.text;
+    EXPECT_EQ(joined, "ABC");
+}
+
 TEST_F(AiNativeImportTest, TypeOutsideTheWrittenSubsetIsRefusedByName)
 {
     std::vector<std::pair<std::string, std::string>> const cases{
@@ -11443,6 +11479,10 @@ TEST_F(AiNativeImportTest, TypeOutsideTheWrittenSubsetIsRefusedByName)
         {R"(<text x="10" y="20">H<tspan style="baseline-shift:super">i</tspan></text>)",
          "superscript or subscript made by a baseline shift"},
         {R"(<text x="10" y="20" style="text-decoration-line:overline">Hi</text>)", "overlines on type"},
+        {R"(<text x="10" y="20">A<tspan display="none">B</tspan>C</text>)", "hidden spans inside type"},
+        {R"(<text x="10" y="20">A<tspan opacity="0">B</tspan>C</text>)", "transparency on part of a text"},
+        {R"(<text x="10" y="20">A<tspan opacity="0"><tspan opacity="1">B</tspan></tspan>C</text>)",
+         "transparency on part of a text"},
         {R"(<text x="10" y="20">H<tspan style="opacity:0.5">i</tspan></text>)", "transparency on part of a text"},
         {R"(<text x="10" y="20" style="font-size:2000px">Hi</text>)", "type sizes Illustrator can't set (under 0.1 or over 1296 pt)"},
         {R"(<defs><mask id="m"><rect width="20" height="20" fill="#ffffff"/></mask></defs>)"
