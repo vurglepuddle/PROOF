@@ -326,27 +326,32 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
                 annot.set_destination(dest);
             } else if (auto item = cast<SPItem>(obj)) {
                 auto const &pages = item->document->getPageManager();
-                auto target_page = pages.getPageFor(item, false);
-                // Prefer the page with the object inside trim when another
-                // page's bleed overlaps it. Otherwise try the visible bleed.
-                if (!target_page && active && _bleed_override != PageBleed::Sides{}) {
-                    if (auto const visible = item->visualBounds(item->i2doc_affine())) {
-                        for (auto candidate : pages.getPages()) {
-                            auto const part = *visible & page_bleed(*candidate);
-                            if (part && !part->hasZeroArea(0)) {
-                                target_page = candidate;
-                                break;
-                            }
+                SPPage *target_page = nullptr;
+                Geom::OptRect item_box;
+                if (!active) {
+                    // Keep hidden Illustrator destinations on their original rule.
+                    target_page = pages.getPageFor(item, false);
+                    if (target_page) {
+                        auto const target_tr = PageContext::page_transform(page_media(*target_page));
+                        item_box = item->visualBounds(item->i2doc_affine() * target_tr);
+                    }
+                } else if (auto const visible = item->visualBounds(item->i2doc_affine())) {
+                    // Keep the first visible bleed as a fallback. Touching a trim
+                    // edge cannot take priority over artwork inside another trim.
+                    for (auto candidate : pages.getPages()) {
+                        auto const part = *visible & page_bleed(*candidate);
+                        if (!part || part->hasZeroArea(0)) continue;
+                        auto const inside = *part & candidate->getDocumentRect();
+                        bool const in_trim = inside && !inside->hasZeroArea(0);
+                        if (!target_page || in_trim) {
+                            target_page = candidate;
+                            // Aim at the printed part, even if the object extends into the marks.
+                            item_box = *part * PageContext::page_transform(page_media(*candidate));
                         }
+                        if (in_trim) break;
                     }
                 }
-                if (!target_page) {
-                    missing();
-                    continue;
-                }
-                auto target_tr = PageContext::page_transform(page_media(*target_page));
-                auto item_box = item->visualBounds(item->i2doc_affine() * target_tr);
-                if (!item_box) {
+                if (!target_page || !item_box) {
                     missing();
                     continue;
                 }

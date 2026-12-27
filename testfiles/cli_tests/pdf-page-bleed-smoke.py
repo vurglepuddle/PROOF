@@ -408,8 +408,9 @@ def main():
         print('PASS', label, 'has no marks and one warning', flush=True)
 
     def check_bleed_links():
-        # The red link and blue target lie entirely between bleed and
-        # trim. The outer link lies in the strip reserved for marks.
+        # The blue target touches the second trim but lies in its bleed.
+        # The rotated target touches the first trim and enters the second.
+        # The top target starts in the marks and only part of it prints.
         drawing = root / 'bleed-links.svg'
         drawing.write_text(DRAWING.replace('</svg>', """
  <a id="bleed-link" href="https://example.invalid/edge">
@@ -419,21 +420,26 @@ def main():
   <rect x="-28" y="54" width="8" height="16"/>
  </a>
  <a id="go" href="#bleed-target"><rect x="144" y="40" width="16" height="12"/></a>
- <rect id="bleed-target" fill="blue" x="233" y="40" width="5" height="20"/>
+ <rect id="bleed-target" fill="blue" x="233" y="40" width="7" height="20"/>
+ <a id="top-link" href="#top-target"><rect x="110" y="66" width="10" height="10"/></a>
+ <rect id="top-target" fill="#2255cc" x="302" y="-8" width="12" height="32"/>
+ <a id="side-link" href="#side-target"><rect x="134" y="66" width="10" height="10"/></a>
+ <rect id="side-target" fill="#008800" width="8" height="64" transform="matrix(0 -1 1 0 192 64)"/>
 </svg>"""), encoding='utf-8')
         before = drawing.read_bytes()
         for label, keep in (('bleed-links', True), ('trim-links', False)):
             target, log = export(label, drawing, {'usePageBleed': keep, 'preserveHyperlinks': True,
-                                                 'trimMarks': True, 'colourBars': True})
+                                                 'trimMarks': True, 'bleedMarks': True, 'trimMarkOffset': 9.75,
+                                                 'colourBars': True})
             assert log.count(b'Missing hyperlink destination') == int(not keep), (label, log[-400:])
             front, back = PdfReader(target).pages
             links = [a.get_object() for a in front.get('/Annots', [])]
-            assert len(links) == (3 if keep else 1), (label, links)
+            assert len(links) == (5 if keep else 3), (label, links)
             assert not back.get('/Annots'), (label, back.get('/Annots'))
             targets = [a['/Dest'] for a in links if '/Dest' in a]
             assert all(d[0] == back.indirect_reference and d[1] == '/XYZ' for d in targets), targets
             levels = sorted(round((float(back.trimbox.top) - float(d[3])) / .75, 3) for d in targets)
-            assert levels == ([8, 24] if keep else [8]), (label, levels)
+            assert levels == ([-8, 8, 24, 40] if keep else [0, 8, 40]), (label, levels)
             if keep:
                 uri, = [a for a in links if '/A' in a]
                 assert uri['/A']['/URI'] == 'https://example.invalid/edge', uri
