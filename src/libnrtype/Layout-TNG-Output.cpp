@@ -1027,7 +1027,27 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             auto const expected = path.pointAt(time(cuts[i])) + Geom::rot90(axis) * shift;
             if (!Geom::are_near(centre, expected, size * 1e-4)) return {};
         }
-        auto const from = time(cuts[0]), to = time(cuts[count - 1]);
+        auto from = time(cuts[0]), to = time(cuts[count - 1]);
+        // A glyph straddling the join follows its chord. A shifted miter
+        // would move farther than the glyph along that normal.
+        bool const two_lines = !loop && !shift && segments == 2 &&
+                               commands[1]->getType() == descr_lineto && commands[2]->getType() == descr_lineto;
+        if (two_lines) {
+            // Positions and glyph advances come from floats. Cutting at a
+            // fractional vertex can leave a few millionths of a pixel on
+            // the opposite leg, too short to carry a miter. Give a cap
+            // at the vertex to the leg occupied by the visible run.
+            auto const joint = path[0].finalPoint();
+            auto const length = Geom::distance(path.initialPoint(), joint);
+            auto const epsilon = std::min(1e-4, span.font_size * 1e-5);
+            if (Geom::are_near(distances.front(), length, epsilon) && distances.back() > length + epsilon &&
+                Geom::are_near(path.pointAt(from), joint, epsilon)) {
+                from = Geom::PathTime(1, 0);
+            } else if (Geom::are_near(distances.back(), length, epsilon) && distances.front() < length - epsilon &&
+                       Geom::are_near(path.pointAt(to), joint, epsilon)) {
+                to = Geom::PathTime(0, 1);
+            }
+        }
         if (wrapped ? !(to < from) : !(from < to)) return {};
         auto const em = span.font_size;
         auto const tolerance = em * std::min(underline, through) / 500;
@@ -1039,10 +1059,6 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
         }
         auto const base = smooth_baseline(path.portion(from, to, wrapped != 0), tolerance, loop);
         if (!base) return {};
-        // A glyph straddling the join follows its chord. A shifted miter
-        // would move farther than the glyph along that normal.
-        bool const two_lines = !loop && !shift && segments == 2 &&
-                               commands[1]->getType() == descr_lineto && commands[2]->getType() == descr_lineto;
         auto const split = two_lines ? split_bend(*this, _characters, span_index, path) : std::nullopt;
         auto const draw = [&](Geom::PathVector &out, double offset, double width) {
             if (split) add_corner_line(out, split->base, offset, width, split->part);

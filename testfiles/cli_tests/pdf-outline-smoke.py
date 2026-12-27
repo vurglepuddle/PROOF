@@ -106,6 +106,8 @@ def main():
           xmlns:proof="urn:x-proof:document:1" width="320" height="1000" font-size="24" font-family="sans-serif">
           <defs>
             <path id="bend" d="M20 76 L160 25 L300 76"/>
+            <!-- A fractional leg length must not shorten either strike at the join. -->
+            <path id="fractional" d="M-42 104 L160 25 L362 104"/>
             <path id="break" d="M20 76 L150 25 M170 25 L300 76"/>
             <path id="smooth" d="M20 76 C100 8 220 8 300 76"/>
             <clipPath id="clip"><text id="silhouette" text-anchor="middle" text-decoration="underline"><textPath
@@ -129,7 +131,7 @@ def main():
           <text id="cropped" transform="translate(0 600)"><textPath xlink:href="#smooth" proof:path-start="0"
             proof:path-end="24">H<tspan baseline-shift="2px" text-decoration="underline">HHHH</tspan></textPath></text>
           <rect transform="translate(0 700)" width="320" height="100" clip-path="url(#clip)"/>
-          <text id="gap" text-anchor="middle" transform="translate(0 800)"><textPath xlink:href="#bend"
+          <text id="gap" text-anchor="middle" transform="translate(0 800)"><textPath xlink:href="#fractional"
             startOffset="50%"><tspan id="gap-start" style="text-decoration:line-through #f00">HHH</tspan><tspan
             style="text-decoration:line-through #00f">HHH</tspan></textPath></text>
           <text id="inside" text-anchor="middle" transform="translate(0 900)"><textPath xlink:href="#bend"

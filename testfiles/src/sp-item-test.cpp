@@ -329,6 +329,32 @@ TEST_F(SPItemTest, InheritedLinesMeetAcrossAColourChangeAtABend)
     }
 }
 
+TEST_F(SPItemTest, FractionalBendKeepsBothIndependentLines)
+{
+    // Neither leg has an integral length. At the midpoint a float
+    // advance can cut a tiny sliver from the other leg.
+    std::string_view const svg = R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        width="1500" height="500" font-size="78" font-weight="bold" text-anchor="middle">
+        <defs><path id="bend" d="M1016 429 L1218 350 L1420 429"/></defs>
+        <text id="split"><textPath xlink:href="#bend" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan
+            style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        </svg>)";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const *text = cast<SPText>(doc->getObjectById("split"));
+    ASSERT_TRUE(text);
+    auto const &layout = text->layout;
+    ASSERT_EQ(layout.spans().size(), 2u);
+    for (unsigned i : {0u, 1u}) {
+        SCOPED_TRACE(i);
+        auto const &span = layout.spans()[i];
+        EXPECT_EQ(layout.decoration(i).over.size(), 1u) << span.x_start << " to " << span.x_end;
+    }
+    EXPECT_TRUE(Text::path_decoration_gap(layout, 0));
+}
+
 TEST_F(SPItemTest, IndependentLineGapsRequireTwoVisibleRuns)
 {
     // The same two independent strikethroughs, with just the second run or
