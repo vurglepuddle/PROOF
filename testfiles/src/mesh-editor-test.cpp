@@ -539,6 +539,7 @@ protected:
         auto prefs = Preferences::get();
         prefs->setBool("/tools/dropper/copymesh", enabled);
         prefs->setBool("/tools/dropper/gradientdrag", false);
+        prefs->setInt("/options/dragtolerance/value", 4);
         // An opaque target under both meshes must not make a transparent mesh pickable.
         auto rect = document->getReprDoc()->createElement("svg:rect");
         rect->setAttribute("id", "paper");
@@ -569,7 +570,7 @@ protected:
         if (desktop) INKSCAPE.remove_desktop(desktop.get());
     }
 
-    void click(unsigned modifiers = 0, bool drag = false)
+    void click(unsigned modifiers = 0, double distance = 0)
     {
         document->ensureUpToDate();
         desktop->getCanvasDrawing()->get_drawing()->update();
@@ -582,9 +583,9 @@ protected:
         press.modifiers = modifiers;
         press.pos = point;
         ASSERT_TRUE(tool->root_handler(press));
-        if (drag) {
+        if (distance) {
             move.modifiers |= GDK_BUTTON1_MASK;
-            move.pos += Geom::Point(6, 0);
+            move.pos += Geom::Point(distance, 0);
             ASSERT_TRUE(tool->root_handler(move));
             move.pos = point;
             tool->root_handler(move);
@@ -685,6 +686,32 @@ TEST_F(MeshDropperTest, RejectsSelfLockedAndTransparentHits)
     unchanged();
 }
 
+TEST_F(MeshDropperTest, SmallMovementsKeepMeshClickProtection)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    ASSERT_NO_FATAL_FAILURE(activate(true));
+    auto selection = desktop->getSelection();
+    selection->setList(std::vector<SPItem *>{paper, other});
+    auto const before = sp_repr_save_buf(document->getReprDoc()).raw();
+    ASSERT_NO_FATAL_FAILURE(click(0, 1));
+    ASSERT_EQ(sp_repr_save_buf(document->getReprDoc()).raw(), before);
+    EXPECT_EQ(other->style->getFillPaintServer(), second);
+
+    selection->set(paper);
+    ASSERT_NO_FATAL_FAILURE(click(0, 3));
+    auto copy = cast<SPMeshGradient>(paper->style->getFillPaintServer());
+    ASSERT_TRUE(copy && copy != first);
+    ASSERT_TRUE(DocumentUndo::undo(document.get()));
+    document->ensureUpToDate();
+    selection->set(paper);
+    ASSERT_TRUE(paper->style->fill.isColor());
+    auto const original = paper->style->fill.getColor().toRGBA();
+    // Reaching the threshold still averages, even when released at the origin.
+    ASSERT_NO_FATAL_FAILURE(click(0, 4));
+    ASSERT_TRUE(paper->style->fill.isColor());
+    EXPECT_NE(paper->style->fill.getColor().toRGBA(), original);
+}
+
 TEST_F(MeshDropperTest, ColorGesturesStillSample)
 {
     auto restore = Preferences::get()->temporaryPreferences();
@@ -701,7 +728,7 @@ TEST_F(MeshDropperTest, ColorGesturesStillSample)
     ASSERT_NO_FATAL_FAILURE(click(GDK_ALT_MASK));
     ASSERT_TRUE(paper->style->fill.isColor());
     auto const inverse = paper->style->fill.getColor().toRGBA();
-    ASSERT_NO_FATAL_FAILURE(click(0, true)); // Average, then return to the press point.
+    ASSERT_NO_FATAL_FAILURE(click(0, 6)); // Average, then return to the press point.
     ASSERT_TRUE(paper->style->fill.isColor());
     EXPECT_NE(paper->style->fill.getColor().toRGBA(), inverse);
     EXPECT_TRUE(dropper->get_color(false, true)); // The color used by Ctrl+C remains available.

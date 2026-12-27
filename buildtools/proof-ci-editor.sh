@@ -586,6 +586,7 @@ case "$scope" in
             MeshEditorTest.GeometryAndRootChangesRefreshOnlyTheirPreview \
             MeshDropperTest.CopiesSelectedFillsTogetherAndUndoesOnce \
             MeshDropperTest.RejectsSelfLockedAndTransparentHits \
+            MeshDropperTest.SmallMovementsKeepMeshClickProtection \
             MeshDropperTest.ColorGesturesStillSample \
             MeshDropperTest.ReverseClickKeepsTheSelectionAndDropsAColor
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \

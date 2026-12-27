@@ -258,6 +258,8 @@ bool DropperTool::root_handler(CanvasEvent const &event)
 
             if (event.button == 1) {
                 centre = event.pos;
+                tolerance = prefs->getIntLimited("/options/dragtolerance/value", 0, 0, 100);
+                saveDragOrigin(event.pos);
                 radius = 0;
                 dragging = true;
                 ret = true;
@@ -284,6 +286,12 @@ bool DropperTool::root_handler(CanvasEvent const &event)
                 // Radius
                 double rw = std::min((event.pos - centre).length(), 400.0);
                 if (rw == 0) { // happens sometimes, little idea why...
+                    return;
+                }
+                // Tiny movements during a mesh click must not turn it into a
+                // color gesture that can overwrite a protected mesh fill.
+                if (mesh_mode && !radius && !checkDragMoved(event.pos)) {
+                    ret = true;
                     return;
                 }
                 radius = rw;
