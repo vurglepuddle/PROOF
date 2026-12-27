@@ -16,6 +16,12 @@ the exact unit names and command-line cases selected by each branch.
 | `ci/proof-plates` | Mixed RGB and spot gradient cases cover dashed outlines and their exact offsets, inactive shapes, unreadable and recoloured stops, inherited fills with and without zero-width strokes, fill and object opacity, clips, named and numeric outlines, linear ramps, circles, ellipses, offset foci, fallback warnings and unrelated ramps sharing an ink name. PDF import checks preserve precise spot tints, nested layers, isolated group opacity, separate paint states, shifted page origins and rotation. Ghostscript also checks sub-percent opacity differences, opaque and masked eight-bit spot pictures saved after reopening a PDF, clipped gradients before and after reopening, nested clips, Forms and masks, plus trim and registration marks, page numbers, trim sizes and the CMYK colour bar on five plates. A [pinned PDF reader](https://pypi.org/project/pypdf/7.4.2/#files) checks profile bytes and colour values. |
 | `ci/proof-preflight` | Source checks cover fitted pictures, bleed, live text margins, hidden overflow, strokes, source inks and object selection. The settings and export checks cover local Adobe settings files, presets, lossless compression, independent RGB and grayscale resolution and JPEG quality, saved sizes, legacy format rows, viewer eligibility, LaTeX pairs, clones, patterns, markers and page selection. Generated files check document and custom bleed, neighboring and shifted artboards, printer’s marks, layers, hyperlinks, thumbnails, output intents, the missing Fast Web View helper, overlays, tiled paint, fonts, compression and placed pages. The window and physical input stay out of this job. |
 
+The Windows scopes also check how hidden letters behave. **Preflight**
+uses a generated SVG to check retained content, reflow, trim margins
+and visibility after reopening. **Pictures** checks editable Illustrator
+save refusals. **Plates** compares live and outlined text with the
+canvas in Poppler and Ghostscript, including transparent clipping text.
+
 ## Starting a check
 
 From the PROOF checkout, use a commit that includes the workflow and

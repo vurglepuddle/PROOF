@@ -119,7 +119,8 @@ case "$scope" in
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
-                        test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window) ;;
+                        test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
+                        test_pdf-outline test_svg-extension) ;;
 esac
 cmake --build "$out" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-3}" --target "${targets[@]}"
 
@@ -166,6 +167,17 @@ if [[ $scope == plates ]]; then
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/origins")" | tr -d '\r' | tee "$run/origins.log"
     grep -Fxq 'PASS PDF page origins, rotations, trim, margin, bleed and ArtBox clipping' "$run/origins.log"
+    for mode in live outline; do
+        options=()
+        if [[ $mode == outline ]]; then options+=(--outline); fi
+        PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-type-spacing-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --pdftoppm "$prefix/bin/pdftoppm.exe" --gs "$prefix/bin/gswin64c.exe" \
+            --output "$(cygpath -am "$run/letters-$mode")" --only visibility visibility-clip "${options[@]}" \
+            | tr -d '\r' | tee "$run/letters-$mode.log"
+        grep -q '^PASS visible letters ' "$run/letters-$mode.log"
+        grep -q '^PASS transparent letters clip ' "$run/letters-$mode.log"
+    done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/tints")" | tr -d '\r' | tee "$run/tints.log"
@@ -277,6 +289,14 @@ PY
 
 case "$scope" in
     preflight)
+        run_suite test_svg-extension \
+            SvgExtensionTest.AuthoredVisibilitySurvivesTextFallback \
+            SvgExtensionTest.FallbackKeepsHiddenSubtreesEditable \
+            SvgExtensionTest.OverflowFallbackReflowsWithoutRevealingHiddenSpan \
+            SvgExtensionTest.hiddenSvg2TextIsSaved
+        run_suite test_pdf-outline \
+            PdfOutlineTest.TransparentLettersStillClipWhenOutlined \
+            PdfOutlineTest.TypeOpacityAndEffectsAreAppliedOnce
         run_suite test_pdf-rgb-downsample \
             PdfRgbDownsample.StrictThresholdAndRoundedUpDimensions \
             PdfRgbDownsample.LimitsAndMismatchesKeepTheOriginal \
@@ -445,6 +465,8 @@ case "$scope" in
         run_suite test_preflight-report \
             PreflightReportTest.SourceCmykIsOptionalAndFlagsOnlyStrongerMixes \
             PreflightReportTest.SourceCmykLimitIsAWholePercentage \
+            PreflightReportTest.SourceCmykChecksOnlyPaintedTextSpans \
+            PreflightReportTest.TextSpanOpacityNamesEachPaintedSourceAndItsClone \
             PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
             PreflightReportTest.SpotGradientCopyNeedsAreaInsideItsClip \
             PreflightReportTest.ClipEdgeKeepsEffectsAndUnresolvedCopies \
@@ -478,6 +500,7 @@ case "$scope" in
             PreflightStrokeTest.EachCloneHasItsOwnPen
         run_suite test_preflight-text \
             PreflightTextTest.RetainedOversetIsFindableEvenWithoutAVisibleLine \
+            PreflightTextTest.HiddenTextRunsDoNotReportFontsOrBorrowTrimSpace \
             PreflightTextTest.RetainedOversetStaysVisibleWhileEditing \
             PreflightTextTest.RetainedFrameBoundsFollowTheTransformedOutline \
             PreflightTextTest.RetainedFrameBoundsRejectUnusableOrIndirectTargets \
@@ -587,6 +610,9 @@ case "$scope" in
         ;;
     pictures)
         run_suite test_ai-native-import \
+            AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
+            AiNativeImportTest.TypeOutsideTheWrittenSubsetIsRefusedByName \
+            AiNativeImportTest.NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf \
             AiNativeImportTest.OversetAreaTypeNeedsALaidOutLine \
             AiNativeImportTest.ParagraphIndentLimitsApplyToWrittenValues \
             AiNativeImportTest.WrittenTabRulersKeepDistinctStopsAndValidIntervals \
