@@ -4,6 +4,9 @@ Use **File > Export** to prepare one or more files. Each format row has its
 own size. For a fresh drawing, **1x** gives one pixel per pixel in a pixel
 document or one pixel per point in a point document.
 
+The same window opens from **Export…** in Properties while nothing is
+selected. The button's tooltip names the shortcut your keymap gives it.
+
 After exporting a single local PDF, choose **Open PDF** to see it in
 the system viewer. Several artboards combined into one PDF qualify.
 The button appears only after a successful standalone PDF export.

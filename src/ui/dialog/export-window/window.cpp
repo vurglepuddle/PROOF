@@ -10,6 +10,7 @@
 #include "util/units.h"
 #include "ui/dialog-run.h"
 #include "ui/dialog/pdf-viewer.h"
+#include "ui/util.h"
 
 #include <glibmm/convert.h>
 #include <glibmm/main.h>
@@ -19,7 +20,6 @@
 #include <gtkmm/filedialog.h>
 #include <gtkmm/messagedialog.h>
 #include <gtkmm/textview.h>
-#include <giomm/appinfo.h>
 #include <utility>
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
@@ -507,11 +507,11 @@ void ExportWindow::set_pdf_action(std::string path)
 
 void ExportWindow::open_folder()
 {
+    bool opened = false;
     try {
-        Gio::AppInfo::launch_default_for_uri(Glib::filename_to_uri(Glib::filename_from_utf8(_destination)));
-    } catch (Glib::Error const &error) {
-        status(error.what());
-    }
+        opened = UI::open_folder(Glib::filename_from_utf8(_destination));
+    } catch (Glib::Error const &) {}
+    if (!opened) status(Glib::ustring::compose(_("Could not open the folder. The files are in %1"), _destination));
 }
 
 bool ExportWindow::confirm(std::string const &title, std::string const &message, std::string const &accept)

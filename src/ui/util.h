@@ -137,6 +137,9 @@ enum class ForEachResult {
 
 /// Opens the given path with platform-specific tools.
 void system_open(const Glib::ustring &path);
+/// Shows a folder in the system's file manager. Refuses anything that isn't a folder, since on Windows
+/// opening a file can run it. Returns whether the system took the request.
+bool open_folder(std::string const &path);
 /// Get the widgetʼs child at the given position. Return null if the index is invalid.
 Gtk::Widget *get_nth_child(Gtk::Widget &widget, std::size_t index);
 /// Get the number of children of a widget.

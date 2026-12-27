@@ -12,8 +12,11 @@
 
 #include "util.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
+#include <giomm/appinfo.h>
+#include <glibmm/convert.h>
 #include <glibmm/i18n.h>
 #include <glibmm/regex.h>
 #include <glibmm/spawn.h>
@@ -136,10 +139,42 @@ void gui_warning(const std::string &msg, Gtk::Window *parent_window) {
     }
 }
 
+#ifdef _WIN32
+// The path is UTF-8. The narrow ShellExecute would read it in the system's code page.
+static bool shell_open(std::string const &path)
+{
+    auto const wide = g_utf8_to_utf16(path.c_str(), -1, nullptr, nullptr, nullptr);
+    if (!wide) return false;
+    auto const result = ShellExecuteW(nullptr, L"open", reinterpret_cast<wchar_t const *>(wide), nullptr, nullptr,
+                                      SW_SHOWDEFAULT);
+    g_free(wide);
+    return reinterpret_cast<std::intptr_t>(result) > 32; // Windows' own rule for success
+}
+#endif
+
+bool open_folder(std::string const &path)
+{
+    if (!g_file_test(path.c_str(), G_FILE_TEST_IS_DIR)) return false;
+#ifdef _WIN32
+    // GIO finds an application by the type of a file, and Windows registers none for folders.
+    auto native = path;
+    std::replace(native.begin(), native.end(), '/', '\\');
+    // Without this, a program of the same name beside the folder could be started instead.
+    if (!native.ends_with('\\')) native += '\\';
+    return shell_open(native);
+#else
+    try {
+        return Gio::AppInfo::launch_default_for_uri(Glib::filename_to_uri(path));
+    } catch (Glib::Error const &) {
+        return false;
+    }
+#endif
+}
+
 void system_open(const Glib::ustring &path)
 {
 #ifdef _WIN32
-    ShellExecute(nullptr, "open", path.c_str(), nullptr, nullptr, SW_SHOWDEFAULT);
+    shell_open(path.raw());
 #elif defined(__APPLE__)
     Glib::spawn_async("", { "open", path.raw() }, Glib::SpawnFlags::SEARCH_PATH);
 #else

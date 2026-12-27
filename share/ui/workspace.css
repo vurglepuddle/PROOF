@@ -59,6 +59,7 @@ window.dark separator { background-color: @workspace_border; min-height: 1px; }
 .workspace-properties .workspace-summary { margin: 4px 2px 10px; }
 window.dark .workspace-summary { color: @workspace_muted; }
 .workspace-properties button { min-height: 22px; }
+.workspace-properties button.workspace-export { min-height: 34px; font-weight: 600; }
 #tool-toolbar button { min-width: 26px; min-height: 26px; padding: 2px; }
 #tool-toolbar { padding: 3px; }
 window.dark #tool-toolbar { background-color: @workspace_bg; }

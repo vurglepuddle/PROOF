@@ -25,14 +25,17 @@
 #include <2geom/rect.h>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 #include <gdk/gdkkeysyms.h>
+#include <giomm/themedicon.h>
 #include <glibmm/i18n.h>
 #include <glibmm/ustring.h>
+#include <gtkmm/application.h>
 #include <gtkmm/button.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/enums.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/filterlistmodel.h>
 #include <gtkmm/grid.h>
+#include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/scrolledwindow.h>
@@ -61,6 +64,8 @@
 #include "selection.h"
 #include "style.h"
 #include "actions/actions-tools.h"
+#include "ui/dialog/export-window/window.h"
+#include "ui/shortcuts.h"
 #include "live_effects/effect.h"
 #include "live_effects/lpeobject.h"
 #include "live_effects/lpeobject-reference.h"
@@ -2460,6 +2465,22 @@ public:
             if (_desktop) set_active_tool(_desktop, "Pages");
         });
         _grid.add_full_row(pages);
+        add_header(_("Export"));
+        // PROOF: Export is a window of its own, so no panel tab leads to it.
+        _export.set_name("properties-export");
+        _export.add_css_class("workspace-export");
+        auto face = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        face->set_halign(Gtk::Align::CENTER);
+        // The symbolic icon takes the text's colour, so it stands out in light and dark themes.
+        auto icon = Gtk::make_managed<Gtk::Image>(Gio::ThemedIcon::create("document-export-symbolic"));
+        icon->set_pixel_size(20);
+        face->append(*icon);
+        face->append(*Gtk::make_managed<Gtk::Label>(_("Export…")));
+        _export.set_child(*face);
+        _export.signal_clicked().connect([this] {
+            if (_desktop) ExportPlanning::show_export_window(*_desktop);
+        });
+        _grid.add_full_row(&_export);
         add_header(_("Selection"));
         auto help = Gtk::make_managed<Gtk::Label>(_("Select artwork to edit its geometry and appearance.\n\nDrag a panel tab to rearrange your workspace."));
         help->set_wrap(true);
@@ -2469,6 +2490,22 @@ public:
     }
 
     void update(SPObject*) override {
+        // Name the shortcut the current keymap gives it.
+        Glib::ustring tip = _("Export artboards, objects, layers or the whole drawing as PDF, PNG, SVG and other formats");
+        // Shortcuts belong to the application; there are none without it.
+        auto const app = dynamic_cast<Gtk::Application *>(Gio::Application::get_default().get());
+        auto const triggers = app ? Shortcuts::getInstance().get_triggers("win.dialog-open('Export')")
+                                  : std::vector<Glib::ustring>{};
+        for (auto const &trigger : triggers) {
+            guint key = 0;
+            GdkModifierType mods{};
+            if (!gtk_accelerator_parse(trigger.c_str(), &key, &mods) || !key) continue;
+            auto const label = gtk_accelerator_get_label(key, mods);
+            tip = Glib::ustring::compose("%1 (%2)", tip, label);
+            g_free(label);
+            break;
+        }
+        _export.set_tooltip_text(tip);
         auto doc = _desktop ? _desktop->getDocument() : nullptr;
         if (!doc) { _summary.set_text(""); return; }
         auto unit = doc->getDisplayUnit();
@@ -2478,6 +2515,7 @@ public:
     }
 private:
     Gtk::Label _summary;
+    Gtk::Button _export;
 };
 
 ///////////////////////////////////////////////////////////////////////////////
