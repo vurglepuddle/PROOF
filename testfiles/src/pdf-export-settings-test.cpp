@@ -201,6 +201,26 @@ void ask_name(Gtk::Dialog &options, Work const &work, bool expect_open = true)
     EXPECT_EQ(asked, expect_open);
 }
 
+/// Press Manage and work in the window for the presets, and then in the one that asks before a preset is
+/// removed. That one has to open only if there is work for it. Each is cancelled if it is left open.
+void manage(Gtk::Dialog &options, Work const &work, Work const &confirm = {})
+{
+    bool managed = false, asked = false;
+    auto callback = Glib::signal_timeout().connect([&] {
+        auto dialog = open_window(managed ? "PdfRemovePresetDialog" : "PdfManagePresetsDialog");
+        if (!dialog) return true;
+        auto const &step = managed ? confirm : work;
+        (managed ? asked : managed) = true;
+        if (step) step(*dialog);
+        if (dialog->get_visible()) dialog->response(Gtk::ResponseType::CANCEL);
+        return !asked;
+    }, 100);
+    click(options, "PdfManagePresets");
+    callback.disconnect();
+    EXPECT_TRUE(managed);
+    EXPECT_EQ(asked, bool(confirm));
+}
+
 class PdfPrefsImplementation : public Extension::Implementation::Implementation
 {
 public:
@@ -878,6 +898,190 @@ TEST_F(PdfExportSettingsTest, PresetSaveExplainsNamesAndFitsALongOne)
     EXPECT_EQ(stored_values(), before);
 }
 
+TEST_F(PdfExportSettingsTest, ManagePresetsRenamesAndRemovesOnlyOnOk)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto const original = changed_settings();
+    auto other = PdfExportSettings::defaults(*out);
+    other.hyperlinks = false;
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", original));
+    ASSERT_TRUE(presets.stage("Press B", other));
+    presets.commit();
+    original.apply(*out);
+    auto changed = original;
+    changed.hyperlinks = true;
+    for (bool accept : {false, true}) {
+        SCOPED_TRACE(accept);
+        auto const before = stored_values();
+        bool const accepted = run_options(*out, accept ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto button = control<Gtk::Button>(dialog, "PdfManagePresets");
+            auto links = control<Gtk::CheckButton>(dialog, "PdfPreserveHyperlinks");
+            ASSERT_TRUE(preset && button && links);
+            EXPECT_TRUE(button->get_mapped() && button->is_sensitive() && button->get_use_underline());
+            EXPECT_TRUE(button->get_label().find("_") != Glib::ustring::npos);
+            EXPECT_FALSE(button->get_tooltip_text().empty());
+            auto rows = [&] { return preset->get_model()->children().size(); };
+            EXPECT_EQ(preset->get_active_text(), "Press A");
+            links->set_active(true);
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Press A"));
+
+            manage(dialog, [&](Gtk::Dialog &window) {
+                auto list = control<Gtk::ComboBoxText>(window, "PdfManagedPreset");
+                auto name = control<Gtk::Entry>(window, "PdfManagedName");
+                auto rename = control<Gtk::Button>(window, "PdfRenamePreset");
+                ASSERT_TRUE(list && name && rename);
+                // The factory preset isn't offered. The first choice is the one shown in the options.
+                EXPECT_EQ(list->get_model()->children().size(), 2u);
+                EXPECT_EQ(list->get_active_text(), "Press A");
+                EXPECT_EQ(name->get_text(), "Press A");
+                EXPECT_FALSE(rename->is_sensitive());
+                auto focus = window.get_focus();
+                EXPECT_TRUE(focus && (focus == list || focus->is_ancestor(*list)));
+                name->set_text("  Nightly ");
+                EXPECT_TRUE(rename->is_sensitive());
+                g_signal_emit_by_name(name->gobj(), "activate");
+                EXPECT_FALSE(window.get_visible());
+            });
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Nightly"));
+
+            auto remove_second = [](Gtk::Dialog &window) {
+                auto list = control<Gtk::ComboBoxText>(window, "PdfManagedPreset");
+                auto name = control<Gtk::Entry>(window, "PdfManagedName");
+                ASSERT_TRUE(list && name);
+                list->set_active(1);
+                EXPECT_EQ(name->get_text(), "Press B");
+                click(window, "PdfRemovePreset");
+            };
+            manage(dialog, remove_second, [](Gtk::Dialog &window) {
+                auto message = control<Gtk::Label>(window, "PdfRemoveMessage");
+                auto cancel = control<Gtk::Button>(window, "PdfRemoveCancel");
+                ASSERT_TRUE(message && cancel);
+                EXPECT_TRUE(message->get_text().find("Press B") != Glib::ustring::npos);
+                EXPECT_TRUE(window.get_focus() == cancel);
+                click(window, "PdfRemoveCancel");
+            });
+            // The factory preset, both of the user's and the row for the changes.
+            EXPECT_EQ(rows(), 4u);
+            auto const confirm = [](Gtk::Dialog &window) { click(window, "PdfRemoveAccept"); };
+            manage(dialog, remove_second, confirm);
+            EXPECT_EQ(rows(), 3u);
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Nightly"));
+
+            // Without their preset, the settings are the factory preset's with changes.
+            manage(dialog, [](Gtk::Dialog &window) { click(window, "PdfRemovePreset"); }, confirm);
+            EXPECT_EQ(rows(), 2u);
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
+            EXPECT_TRUE(links->get_active());
+            EXPECT_FALSE(button->is_sensitive());
+
+            // A name is free again once its preset is removed.
+            ask_name(dialog, [&](Gtk::Dialog &ask) {
+                auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+                auto save = control<Gtk::Button>(ask, "PdfPresetAccept");
+                ASSERT_TRUE(entry && save);
+                entry->set_text("Press A");
+                EXPECT_EQ(save->get_label(), _("_Save"));
+                click(ask, "PdfPresetAccept");
+            });
+            EXPECT_EQ(preset->get_active_text(), "Press A");
+            EXPECT_TRUE(button->is_sensitive());
+            EXPECT_EQ(stored_values(), before);
+        });
+        EXPECT_EQ(accepted, accept);
+        expect_settings(PdfExportSettings::load(*out), accept ? changed : original);
+        if (!accept) {
+            EXPECT_EQ(stored_values(), before);
+            continue;
+        }
+        auto const saved = PdfPresets::load(*out);
+        ASSERT_EQ(saved.list().size(), 1u);
+        EXPECT_EQ(saved.list()[0].name, "Press A");
+        expect_settings(saved.list()[0].settings, changed);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, ManagePresetsExplainsNamesAndFitsALongOne)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    PdfExportSettings::defaults(*out).apply(*out);
+    // There is nothing to manage yet, and the button says so.
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [](Gtk::Dialog &dialog) {
+        auto button = control<Gtk::Button>(dialog, "PdfManagePresets");
+        ASSERT_TRUE(button);
+        EXPECT_FALSE(button->is_sensitive());
+        EXPECT_FALSE(button->get_tooltip_text().empty());
+    }));
+
+    // As wide as a name can get.
+    Glib::ustring const wide(PdfPresets::MAX_NAME, gunichar(0x5370));
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage(wide, changed_settings()));
+    ASSERT_TRUE(presets.stage("Press B", changed_settings()));
+    ASSERT_TRUE(presets.stage("Broken", {}));
+    presets.commit();
+    prefs->setString(presets.list()[2].path + "/resolution", "many");
+    auto const before = stored_values();
+    std::vector<Glib::ustring> const refused = {"", "A\nB", std::string(PdfPresets::MAX_NAME + 1, 'x'),
+                                                "[proof default]", "broken", "press b"};
+    bool const accepted = run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        int const width = dialog.get_width();
+        auto expect_fit = [&](Gtk::Dialog &window) {
+            int minimum, natural;
+            gtk_widget_measure(GTK_WIDGET(window.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural,
+                               nullptr, nullptr);
+            EXPECT_LE(natural, width);
+        };
+        manage(dialog, [&](Gtk::Dialog &window) {
+            auto name = control<Gtk::Entry>(window, "PdfManagedName");
+            auto rename = control<Gtk::Button>(window, "PdfRenamePreset");
+            auto message = control<Gtk::Label>(window, "PdfManageMessage");
+            ASSERT_TRUE(name && rename && message);
+            EXPECT_EQ(name->get_text(), wide);
+            expect_fit(window);
+            std::set<std::string> messages;
+            for (auto const &text : refused) {
+                SCOPED_TRACE(text.raw());
+                name->set_text(text);
+                EXPECT_FALSE(rename->is_sensitive());
+                EXPECT_FALSE(message->get_text().empty());
+                messages.insert(message->get_text().raw());
+                g_signal_emit_by_name(name->gobj(), "activate");
+                ASSERT_TRUE(window.get_visible());
+            }
+            // Each has a reason of its own.
+            EXPECT_EQ(messages.size(), refused.size());
+            name->set_text("Press C");
+            EXPECT_TRUE(rename->is_sensitive());
+            EXPECT_TRUE(message->get_text().empty());
+            // The name in the entry is only for Rename. Remove is about the chosen preset.
+            click(window, "PdfRemovePreset");
+        }, [&](Gtk::Dialog &window) {
+            auto message = control<Gtk::Label>(window, "PdfRemoveMessage");
+            ASSERT_TRUE(message);
+            EXPECT_TRUE(message->get_text().find(wide) != Glib::ustring::npos);
+            expect_fit(window);
+        });
+    });
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(stored_values(), before);
+}
+
 TEST_F(PdfExportSettingsTest, PresetListAppliesSavedPresetsToTheWriter)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -1276,6 +1480,306 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         EXPECT_EQ(found->second, value) << path;
     }
     EXPECT_EQ(PdfPresets::load(*out).list().size(), 2u);
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsAreRenamedInPlaceOnCommit)
+{
+    using enum PdfPresets::NameCheck;
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    for (auto name : {"Press A", "Press B", "Broken"}) ASSERT_TRUE(presets.stage(name, changed_settings()));
+    EXPECT_TRUE(presets.commit());
+    auto const a = presets.list()[0].path, b = presets.list()[1].path;
+    prefs->setString(a + "/fromLater", "kept");
+    prefs->setString(presets.list()[2].path + "/resolution", "many");
+    auto const before = stored_values();
+
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 2u);
+    std::vector<std::pair<Glib::ustring, PdfPresets::NameCheck>> const refused = {
+        {"press b", Exists}, {"broken", Unreadable}, {" ", Empty}, {"A\nB", Invalid}, {"[PROOF Default]", Reserved},
+        {std::string(PdfPresets::MAX_NAME + 1, 'x'), TooLong}};
+    for (auto const &[name, expected] : refused) {
+        SCOPED_TRACE(name.raw());
+        EXPECT_EQ(presets.check_rename(0, name), expected);
+        EXPECT_FALSE(presets.rename(0, name));
+    }
+    EXPECT_FALSE(presets.rename(2, "Press C"));
+    EXPECT_EQ(presets.list()[0].name, "Press A");
+    // Its own name in another spelling is no conflict.
+    EXPECT_EQ(presets.check_rename(0, " press a "), Free);
+
+    // Two names can be swapped, although one of them is still stored when the other is written.
+    ASSERT_TRUE(presets.rename(0, "Press C"));
+    ASSERT_TRUE(presets.rename(1, "press a"));
+    ASSERT_TRUE(presets.rename(0, " Press B "));
+    expect_settings(presets.list()[0].settings, changed_settings());
+    EXPECT_EQ(stored_values(), before);
+    EXPECT_TRUE(presets.commit());
+    auto expected = before;
+    expected[a.raw() + "/name"] = "Press B";
+    expected[b.raw() + "/name"] = "press a";
+    EXPECT_EQ(stored_values(), expected);
+
+    // A preset that also gets other settings stays in its group, and a new one takes its last name.
+    ASSERT_TRUE(presets.stage("Press B", {}, true));
+    ASSERT_TRUE(presets.rename(0, "Press D"));
+    ASSERT_TRUE(presets.stage("New", {}));
+    ASSERT_TRUE(presets.rename(2, "Newer"));
+    EXPECT_TRUE(presets.commit());
+    EXPECT_EQ(prefs->getString(a + "/name"), "Press D");
+    EXPECT_EQ(prefs->getString(a + "/fromLater"), "kept");
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 3u);
+    expect_settings(presets.list()[0].settings, {});
+    EXPECT_EQ(presets.list()[2].name, "Newer");
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetsAreRemovedWithoutTouchingOthers)
+{
+    using enum PdfPresets::NameCheck;
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    for (auto name : {"Press A", "Press B", "Press C", "Broken"}) {
+        ASSERT_TRUE(presets.stage(name, changed_settings()));
+    }
+    EXPECT_TRUE(presets.commit());
+    auto const a = presets.list()[0].path, b = presets.list()[1].path;
+    prefs->setString(b + "/fromLater", "kept");
+    prefs->setString(presets.list()[3].path + "/resolution", "many");
+    prefs->setString(std::string(PRESETS) + "/stray/value", "kept");
+    prefs->setString(std::string(PRESETS) + "/note", "kept");
+    EXPECT_EQ(prefs->getString(a + "/name"), "Press A");
+    auto const before = stored_values();
+
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 3u);
+    EXPECT_FALSE(presets.remove(3));
+    ASSERT_TRUE(presets.remove(0));
+    ASSERT_TRUE(presets.remove(0));
+    ASSERT_EQ(presets.list().size(), 1u);
+    EXPECT_EQ(presets.list()[0].name, "Press C");
+    EXPECT_EQ(presets.check("Press A"), Free);
+    EXPECT_EQ(presets.check("Broken"), Unreadable);
+    EXPECT_EQ(stored_values(), before);
+    EXPECT_TRUE(presets.commit());
+    // Only the empty group is left of the first. The second also keeps what this version doesn't know.
+    auto expected = before;
+    std::erase_if(expected, [&](auto const &value) {
+        auto const &path = value.first;
+        return (path.starts_with(a.raw() + "/") || path.starts_with(b.raw() + "/")) && !path.ends_with("/id") &&
+               !path.ends_with("/fromLater");
+    });
+    EXPECT_EQ(stored_values(), expected);
+    // The preferences remember values, which mustn't outlast the preset.
+    EXPECT_TRUE(prefs->getString(a + "/name").empty());
+
+    // The names are free again, also that of a preset removed just now. What is left isn't a new preset's.
+    ASSERT_TRUE(presets.remove(0));
+    for (auto name : {"Press A", "Press B", "Press C"}) ASSERT_TRUE(presets.stage(name, {}));
+    EXPECT_TRUE(presets.commit());
+    EXPECT_EQ(prefs->getString(b + "/fromLater"), "kept");
+    EXPECT_TRUE(prefs->getString(b + "/name").empty());
+    auto const loaded = PdfPresets::load(*out);
+    EXPECT_EQ(loaded.list().size(), 3u);
+    for (auto name : {"Press A", "Press B", "Press C"}) {
+        SCOPED_TRACE(name);
+        auto const index = loaded.find(name);
+        ASSERT_TRUE(index);
+        expect_settings(loaded.list()[*index].settings, {});
+    }
+
+    // One that was never stored leaves nothing.
+    auto const after = stored_values();
+    ASSERT_TRUE(presets.stage("Press D", {}));
+    ASSERT_TRUE(presets.remove(3));
+    EXPECT_TRUE(presets.commit());
+    EXPECT_EQ(stored_values(), after);
+}
+
+TEST_F(PdfExportSettingsTest, SavedPresetHiddenByAnotherKeepsItsName)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press A", {}));
+    ASSERT_TRUE(presets.stage("Press B", changed_settings()));
+    EXPECT_TRUE(presets.commit());
+    prefs->setString(presets.list()[1].path + "/name", "PRESS A");
+
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 1u);
+    ASSERT_TRUE(presets.remove(0));
+    EXPECT_EQ(presets.check("Press A"), PdfPresets::NameCheck::Unreadable);
+    EXPECT_FALSE(presets.stage("Press A", {}));
+    EXPECT_TRUE(presets.commit());
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 1u);
+    EXPECT_EQ(presets.list()[0].name, "PRESS A");
+    expect_settings(presets.list()[0].settings, changed_settings());
+}
+
+TEST_F(PdfExportSettingsTest, StalePresetChangesAreLeftAlone)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    // What happens to the stored preset while the window with it is open.
+    std::vector<std::pair<std::string, std::function<void(Glib::ustring const &)>>> const changes = {
+        {"option", [&](Glib::ustring const &path) { prefs->setString(path + "/resolution", "72"); }},
+        {"unknown value", [&](Glib::ustring const &path) { prefs->setString(path + "/fromLater", "new"); }},
+        {"unknown group", [&](Glib::ustring const &path) { prefs->setString(path + "/name/future", "new"); }},
+        {"another in its place", [&](Glib::ustring const &path) {
+            prefs->remove(path);
+            prefs->setString(path + "/name", "Press G");
+        }},
+        {"removed and made again", [&](Glib::ustring const &) {
+            auto other = PdfPresets::load(*out);
+            ASSERT_TRUE(other.remove(0));
+            ASSERT_TRUE(other.stage("Press A", changed_settings()));
+            EXPECT_TRUE(other.commit());
+        }}};
+    for (auto const &[what, change] : changes) {
+        for (auto action : {"replace", "rename", "remove"}) {
+            SCOPED_TRACE(what + ", " + action);
+            prefs->remove(PRESETS);
+            auto presets = PdfPresets::load(*out);
+            ASSERT_TRUE(presets.stage("Press A", changed_settings()));
+            EXPECT_TRUE(presets.commit());
+            auto const path = presets.list()[0].path;
+
+            presets = PdfPresets::load(*out);
+            // It would fit on its own, but is stored with the rest or not at all.
+            ASSERT_TRUE(presets.stage("New", {}));
+            if (action == std::string("replace")) ASSERT_TRUE(presets.stage("Press A", {}, true));
+            if (action == std::string("rename")) ASSERT_TRUE(presets.rename(0, "Press E"));
+            if (action == std::string("remove")) ASSERT_TRUE(presets.remove(0));
+            change(path);
+            auto const before = stored_values();
+            EXPECT_FALSE(presets.commit());
+            EXPECT_EQ(stored_values(), before);
+            // Trying again doesn't force it.
+            EXPECT_FALSE(presets.commit());
+            EXPECT_EQ(stored_values(), before);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, PresetNamesTakenElsewhereStoreNothing)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    for (auto name : {"Press A", "Press B"}) ASSERT_TRUE(presets.stage(name, changed_settings()));
+    EXPECT_TRUE(presets.commit());
+    auto const a = presets.list()[0].path;
+    auto expect_refused = [&] {
+        auto const before = stored_values();
+        EXPECT_FALSE(presets.commit());
+        EXPECT_EQ(stored_values(), before);
+    };
+
+    // The first can't become C any more. The second would then be another A.
+    presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.rename(0, "Press C"));
+    ASSERT_TRUE(presets.rename(1, "Press A"));
+    auto other = PdfPresets::load(*out);
+    ASSERT_TRUE(other.stage("Press C", {}));
+    EXPECT_TRUE(other.commit());
+    expect_refused();
+
+    // The other window goes on without loading again, and gets a name that a new preset has here.
+    presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Press D", {}));
+    ASSERT_TRUE(presets.stage("Press E", {}));
+    ASSERT_TRUE(other.rename(*other.find("Press C"), "press d"));
+    EXPECT_TRUE(other.commit());
+    expect_refused();
+
+    // The old A can't be removed, so there must not be a new one.
+    auto const make_again = [&] {
+        presets = PdfPresets::load(*out);
+        ASSERT_TRUE(presets.remove(*presets.find("Press A")));
+        ASSERT_TRUE(presets.stage("Press A", {}));
+    };
+    make_again();
+    prefs->setString(a + "/resolution", "72");
+    expect_refused();
+
+    // With what is stored now, the same is fine.
+    make_again();
+    EXPECT_TRUE(presets.commit());
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 3u);
+    auto const index = presets.find("Press A");
+    ASSERT_TRUE(index);
+    expect_settings(presets.list()[*index].settings, {});
+    EXPECT_TRUE(presets.find("Press B") && presets.find("Press D"));
+}
+
+TEST_F(PdfExportSettingsTest, PresetChangesKeepGroupsNamedLikeOptions)
+{
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto presets = PdfPresets::load(*out);
+    for (auto name : {"Press A", "Press B", "Press C"}) ASSERT_TRUE(presets.stage(name, changed_settings()));
+    EXPECT_TRUE(presets.commit());
+    std::vector<std::string> paths;
+    for (auto const &preset : presets.list()) {
+        paths.push_back(preset.path.raw());
+        for (auto key : {"/name/future", "/jpegRgb/future", "/bleedTop/deep/future"}) {
+            prefs->setString(paths.back() + key, "kept");
+        }
+    }
+
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 3u);
+    ASSERT_TRUE(presets.stage("Press C", {}, true));
+    ASSERT_TRUE(presets.rename(1, "Press E"));
+    ASSERT_TRUE(presets.remove(0));
+    EXPECT_TRUE(presets.commit());
+    auto values = stored_values(PRESETS);
+    for (auto const &path : paths) {
+        SCOPED_TRACE(path);
+        for (auto key : {"/name/future", "/jpegRgb/future", "/bleedTop/deep/future"}) {
+            EXPECT_EQ(values[path + key], "kept") << key;
+        }
+    }
+    // The values with those names are gone from the removed preset all the same, and so are the others.
+    for (auto key : {"/name", "/jpegRgb", "/bleedTop", "/resolution"}) {
+        EXPECT_TRUE(values[paths[0] + key].empty()) << key;
+        EXPECT_TRUE(prefs->getString(paths[0] + key).empty()) << key;
+    }
+
+    // A new preset with the name doesn't get what was kept of the old one.
+    ASSERT_TRUE(presets.stage("Press A", {}));
+    EXPECT_TRUE(presets.commit());
+    EXPECT_NE(presets.list().back().path.raw(), paths[0]);
+    presets = PdfPresets::load(*out);
+    ASSERT_EQ(presets.list().size(), 3u);
+    EXPECT_EQ(presets.list()[0].name, "Press E");
+    expect_settings(presets.list()[0].settings, changed_settings());
+    expect_settings(presets.list()[1].settings, {});
+    EXPECT_EQ(presets.list()[2].name, "Press A");
 }
 
 TEST_F(PdfExportSettingsTest, SavedPresetsFitTheWriterAndKeepTheirVersion)

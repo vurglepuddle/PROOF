@@ -343,6 +343,12 @@ case "$scope" in
             PdfExportSettingsTest.SavedPresetNamesAreChecked \
             PdfExportSettingsTest.SavedPresetsAreReplacedOnlyOnPurpose \
             PdfExportSettingsTest.SavedPresetsAreStoredOnlyOnCommit \
+            PdfExportSettingsTest.SavedPresetsAreRenamedInPlaceOnCommit \
+            PdfExportSettingsTest.SavedPresetsAreRemovedWithoutTouchingOthers \
+            PdfExportSettingsTest.SavedPresetHiddenByAnotherKeepsItsName \
+            PdfExportSettingsTest.StalePresetChangesAreLeftAlone \
+            PdfExportSettingsTest.PresetNamesTakenElsewhereStoreNothing \
+            PdfExportSettingsTest.PresetChangesKeepGroupsNamedLikeOptions \
             PdfExportSettingsTest.SavedPresetsThatCannotBeReadAreKept \
             PdfExportSettingsTest.SavedPresetsFitTheWriterAndKeepTheirVersion \
             PdfExportSettingsTest.SavedPresetsFromBeforeTheLayersOptionKeepLayers \

@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -76,8 +77,8 @@ struct PdfExportSettings
 /**
  * The user's own presets, kept by name in the preferences.
  *
- * Load them when the window opens, stage() changes while it's open and commit() them once it is accepted.
- * Without commit() nothing is stored. The factory preset isn't one of these.
+ * Load them when the window opens, stage(), rename() or remove() them while it's open and commit() the changes
+ * once it is accepted. Without commit() nothing is stored. The factory preset isn't one of these.
  */
 class PdfPresets
 {
@@ -88,6 +89,10 @@ public:
         PdfExportSettings settings;
         Glib::ustring path; ///< Its group in the preferences. A new preset has none until commit().
         bool staged = false;
+        bool renamed = false; ///< Only the name is to be stored. A staged preset stores its name anyway.
+        std::map<std::string, std::string> record; ///< All of its group as last read or stored here.
+
+        bool changed() const { return staged || renamed; }
     };
 
     enum class NameCheck
@@ -98,7 +103,7 @@ public:
         TooLong,
         Invalid,    ///< Has line breaks or other characters that aren't text.
         Reserved,   ///< Reads like the factory preset or like a preset with changes.
-        Unreadable, ///< Belongs to a stored preset that can't be read here. It's kept, so pick another name.
+        Unreadable, ///< Belongs to a stored preset that isn't in the list. It's kept, so pick another name.
     };
 
     static constexpr std::size_t MAX_NAME = 60; ///< In characters.
@@ -110,20 +115,31 @@ public:
     /// What to call a preset whose settings have been changed.
     static Glib::ustring modified_label(Glib::ustring const &name);
 
-    /// Positions in the list stay the same while presets are staged.
+    /// Positions in the list stay the same while presets are staged or renamed. Later ones move up when one
+    /// is removed.
     std::vector<Preset> const &list() const { return _list; }
     /// Names are the same if they only differ in case, spacing or invisible characters.
     std::optional<std::size_t> find(Glib::ustring const &name) const;
     NameCheck check(Glib::ustring const &name) const;
+    /// The same for a new name of the preset at this position. Its own is Free, also in another spelling.
+    NameCheck check_rename(std::size_t index, Glib::ustring const &name) const;
     /// Keep the settings under a name until commit(). Gives the position in the list, or nothing if the
     /// name isn't Free. With replace, a name that Exists is taken over.
     std::optional<std::size_t> stage(Glib::ustring const &name, PdfExportSettings const &settings,
                                      bool replace = false);
-    /// Store what has been staged and nothing else.
-    void commit();
+    /// Give a preset another name until commit(), which stores that and nothing else of it. Does nothing and
+    /// gives false if there is no such preset or check_rename() isn't Free.
+    bool rename(std::size_t index, Glib::ustring const &name);
+    /// Take a preset out of the list, and its name and options out of the preferences on commit(). Its name is
+    /// Free again.
+    bool remove(std::size_t index);
+    /// Store all changes made here, or none of them. None are stored, and it gives false, if something else has
+    /// changed one of these presets since it was read here, or another preset has got one of the new names.
+    bool commit();
 
 private:
     std::vector<Preset> _list;
+    std::vector<Preset> _removed; ///< Those that are stored.
     std::vector<std::string> _unreadable;
 };
 

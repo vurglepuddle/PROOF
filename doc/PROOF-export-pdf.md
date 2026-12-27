@@ -20,6 +20,14 @@ The command line never opens it.
   New and replaced presets are available immediately in the list. They reach
   preferences when you accept the main dialog with **Save PDF** or **OK**.
   **Cancel** discards all changes made since the dialog opened.
+- Use **Manage…** next to the PDF preset list to rename a saved
+  preset or remove it with confirmation. The manager has its own
+  list. Selecting a name there leaves the current PDF settings in
+  place. The factory default is always available. Renames and
+  removals wait for **Save PDF** or **OK** in the main window.
+  If another window has edited the same preset or taken a name,
+  PROOF keeps your current PDF options and tells you the preset
+  changes could not be saved. Reopen PDF options to see the new list.
 - Choosing a preset restores every field, including hidden mark sizes.
   The default includes hyperlinks, page bleed and raster effects at 300 ppi.
   Changing an effective option adds `(Modified)` to the label. An offset
