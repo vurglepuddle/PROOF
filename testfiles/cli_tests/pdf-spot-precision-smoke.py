@@ -46,6 +46,47 @@ def original(path, case):
                      N('/YStep'): NumberObject(8), N('/Resources'): Dict({N('/ColorSpace'): spaces, **extra})})
         return writer._add_object(tile)
 
+    if case == 'nested-layers':
+        writer.pdf_header = '%PDF-1.7'
+        layers = [writer._add_object(Dict({N('/Type'): N('/OCG'), N('/Name'): TextStringObject(label)}))
+                  for label in ('Print', 'Details', 'Hidden')]
+        config = Dict({N('/Order'): ArrayObject(layers), N('/OFF'): ArrayObject([layers[2]])})
+        writer.root_object[N('/OCProperties')] = Dict({N('/OCGs'): ArrayObject(layers), N('/D'): config})
+
+        def panel(layer, content, child=None, fade=1):
+            extra = {}
+            if child:
+                extra['XObject'] = Dict({N('/Child'): child})
+                extra['ExtGState'] = Dict({N('/Fade'): Dict({N('/ca'): FloatObject(fade)})})
+            item = form('Sunset', '/P cs ' + content, **extra)
+            item.get_object()[N('/OC')] = layers[layer]
+            item.get_object()[N('/Group')] = Dict({N('/S'): N('/Transparency'), N('/I'): BooleanObject(True),
+                                                   N('/CS'): N('/DeviceCMYK')})
+            return item
+
+        # Each child has its own /OC. A sibling after Do returns to the
+        # parent layer, with the parent's opacity and visibility.
+        inner = panel(2, '.4 scn 104 4 16 16 re f .5 scn 128 4 16 16 re f')
+        mid = panel(1, '.3 scn 80 4 16 16 re f q /Fade gs /Child Do Q .6 scn 152 4 16 16 re f', inner, .75)
+        outer = panel(1, '.2 scn 56 4 16 16 re f q /Fade gs /Child Do Q .7 scn 176 4 16 16 re f', mid, .25)
+        page[N('/Resources')] = Dict({N('/ColorSpace'): Dict({N('/P'): spot('Sunset')}),
+                                      N('/XObject'): Dict({N('/Outer'): outer}),
+                                      N('/ExtGState'): Dict({N('/Half'): Dict({N('/ca'): FloatObject(.5)})}),
+                                      N('/Properties'): Dict({N('/L'): layers[0], N('/D'): layers[1], N('/H'): layers[2]})})
+        page[N('/Contents')] = writer._add_object(stream("""
+            /P cs /OC /H BDC .05 scn 8 4 16 16 re f EMC
+            /OC /D BDC .1 scn 32 4 16 16 re f EMC
+            /OC /L BDC q /Half gs /Outer Do Q .8 scn 200 4 16 16 re f EMC
+            /OC /D BDC .9 scn 224 4 16 16 re f EMC
+            1 scn 248 4 16 16 re f
+        """))
+        appearance = form('Sunset', '/P cs .95 scn 272 4 16 16 re f')
+        note = Dict({N('/Type'): N('/Annot'), N('/Subtype'): N('/Stamp'), N('/Rect'): numbers(0, 0, 320, 24),
+                     N('/AP'): Dict({N('/N'): appearance})})
+        page[N('/Annots')] = ArrayObject([writer._add_object(note)])
+        writer.write(path)
+        return
+
     if case == 'layer-opacity':
         # One isolated group covers two overlapping pictures and a path.
         # Its first child is an ordinary Form with its own layer.
@@ -256,6 +297,44 @@ def verify_text(path, root, svg, swatches):
                 path, letter, paint, (name, value), (ink, tint))
 
 
+def verify_nested_layers(path, root, svg, swatches):
+    ink = '{http://www.inkscape.org/namespaces/inkscape}'
+    found = {}
+
+    def visit(node, layers=(), opacity=1, hidden=False):
+        if node.tag == svg + 'defs':
+            return
+        css = style(node)
+        if node.get(ink + 'groupmode') == 'layer':
+            layers += (node.get(ink + 'label'),)
+        hidden = hidden or css.get('display') == 'none'
+        opacity *= float(node.get('opacity', css.get('opacity', 1)))
+        if node.tag == svg + 'path':
+            name, tint = swatches[link(css['fill'])]
+            assert name == 'Sunset' and tint not in found, (path, name, tint)
+            found[tint] = (layers, opacity * float(css['fill-opacity']), hidden)
+        for child in node:
+            visit(child, layers, opacity, hidden)
+
+    visit(root)
+    first = ('Print', 'Details')
+    second = first + ('Details',)
+    third = second + ('Hidden',)
+    expected = {.05: (('Hidden',), 1, True), .1: (('Details',), 1, False), .2: (first, .5, False),
+                .3: (second, .125, False), .4: (third, .09375, True), .5: (third, .09375, True),
+                .6: (second, .125, False), .7: (first, .5, False), .8: (('Print',), 1, False),
+                .9: (('Details',), 1, False), 1: ((), 1, False), .95: (('1 - Annotations',), 1, False)}
+    # Decimal percentages can differ in the last binary digit on conversion.
+    # Require every tint once and the exact layer chain, alpha and visibility.
+    assert len(found) == len(expected), (path, found)
+    for actual, wanted in zip(sorted(found), sorted(expected)):
+        assert math.isclose(actual, wanted, rel_tol=0, abs_tol=1e-12), (path, actual, wanted)
+        assert found[actual] == expected[wanted], (path, actual, found[actual], expected[wanted])
+    # Both page uses of Details share a layer. Nested occurrences have
+    # independent positions and can never capture the page's later paint.
+    assert sum(node.get(ink + 'label') == 'Details' for node in root) == 1, path
+
+
 def verify_layer_opacity(path, root, svg, proof, swatches):
     # Separate half opacities would double-paint the overlap. Require one
     # shared compositing boundary, independent child opacity, and a sibling
@@ -305,6 +384,8 @@ def verify(path, expected):
     root = ET.parse(path).getroot()
     swatches = {node.get('id'): (node.get(proof + 'ink'), float(node.get(proof + 'ink-tint', '1')))
                 for node in root.iter(svg + 'linearGradient') if node.get(proof + 'ink')}
+    if path.parent.name == 'nested-layers':
+        return verify_nested_layers(path, root, svg, swatches)
     if path.parent.name == 'layer-opacity':
         return verify_layer_opacity(path, root, svg, proof, swatches)
     assert not list(root.iter(svg + 'image')), path
@@ -337,7 +418,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + arg, type=Path, required=True)
-    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity')
+    cases = ('tints', 'forms', 'text', 'tiles', 'tile-masks', 'layer-opacity', 'nested-layers')
     parser.add_argument('--only', choices=cases)
     args = parser.parse_args()
     out = args.output.resolve()
@@ -354,13 +435,15 @@ def main():
         cwd.mkdir()
         expected = original(cwd / 'source.pdf', case)
         steps = [('source.pdf', 'opened.svg')]
+        if case == 'nested-layers':
+            steps.append(('source.pdf', 'xobject.svg'))
         if case in ('text', 'tiles'):
             steps.append(('source.pdf', 'converted.svg'))
         if case in ('tints', 'forms', 'tiles', 'layer-opacity'):
             steps.extend([('opened.svg', 'again.pdf'), ('again.pdf', 'again.svg')])
         for source, target in steps:
             options = ['--pdf-font-strategy=keep'] if case == 'text' else []
-            if case == 'layer-opacity' and source == 'source.pdf':
+            if case in ('layer-opacity', 'nested-layers') and target == 'opened.svg':
                 options.append('--pdf-group-by=layer')
             if target == 'converted.svg':
                 options.append('--pdf-convert-colors')

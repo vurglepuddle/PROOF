@@ -1224,22 +1224,30 @@ void SvgBuilder::addOptionalGroup(const std::string &oc, const std::string &labe
     _ocgs[oc] = {label, visible};
 }
 
-void SvgBuilder::beginXObjectLayer(const std::string &label)
+void SvgBuilder::beginXObjectLayer(const std::string &label, bool at_root)
 {
     // find the group key for the label (reverse map search)
     auto group = label;
+    bool visible = true;
     for (const auto& [key, value] : _ocgs) {
         if (value.first == label) {
             group = key;
+            visible = value.second;
             break;
         }
     }
 
-    // A layer on a child XObject still paints inside its enclosing Form.
-    while (_layer_opacity_groups.empty() && _container != _root) {
-        _popGroup();
+    // Do opens the object's layer before entering its Form. Do not pop
+    // a surrounding layer or pending Form here. Only the page annotation
+    // layer needs to start at the root regardless of the current container.
+    if (at_root) {
+        while (_container != _root) _popGroup();
+    } else if (_container != _root) {
+        _pushGroup();
+        setAsLayer(label.c_str(), visible);
+        return;
     }
-    
+
     beginMarkedContent("OC", group.c_str());
 }
 

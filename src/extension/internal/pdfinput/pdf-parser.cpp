@@ -2486,7 +2486,7 @@ void PdfParser::opXObject(Object args[], int /*numArgs*/)
         return;
     }
 
-//add layer at root if xObject has type OCG
+    // The XObject's own OCG is scoped to this invocation.
     _POPPLER_CALL_ARGS(obj2, obj1.getStream()->getDict()->lookup, "OC");
     if(obj2.isDict()){
         auto type_dict = obj2.getDict();
@@ -3383,7 +3383,7 @@ void PdfParser::build_annots(const Object &annot, int page_num)
             auto annot_label = std::to_string(page_num) + " - Annotations";
             auto annot_group = "A" + std::to_string(page_num);  
             builder->addOptionalGroup(annot_group, annot_label);
-            builder->beginXObjectLayer(annot_label);
+            builder->beginXObjectLayer(annot_label, true);
             _POPPLER_CALL_ARGS(Rect_obj, annot_dict->lookup, "Rect");
             if (Rect_obj.isArray()) {
                 for (int i = 0; i < 2; i++) {

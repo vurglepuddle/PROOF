@@ -192,7 +192,7 @@ public:
 
     // Layers i.e Optional Groups
     void addOptionalGroup(const std::string &oc, const std::string &label, bool visible = true);
-    void beginXObjectLayer(const std::string &label);
+    void beginXObjectLayer(const std::string &label, bool at_root = false);
     void beginMarkedContent(const char *name = nullptr, const char *group = nullptr);
     void endMarkedContent();
 

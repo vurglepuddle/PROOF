@@ -368,6 +368,14 @@ a picture, and undo.
 
 ## PDF plates (2026-10-24)
 
+On PDF import, grouping by layer keeps the shared opacity of an
+isolated group of overlapping pictures and paths with normal blending.
+A picture can also have opacity of its own. The picture and path tints
+stay independent of both opacity settings. A PDF object with its own
+layer inside another group stays there. The `layer-opacity` and
+`nested-layers` checks in `pdf-spot-precision-smoke.py` cover both
+grouping modes, including a hidden layer and following artwork.
+
 `Document::get_paint` (`pdfoutput/build-styles.cpp`) gives a spot swatch, outside
 an opacity mask's rendering pass, a Separation from `Document::spot_plate`: one per
 ink name, made when the ink is first used, painted at the swatch's tint. A second

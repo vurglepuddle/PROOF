@@ -193,7 +193,9 @@ overlay. It does not change the hidden annotations in an Illustrator copy.
 pages. It also compares the rendered sheets with and without hyperlinks.
 A link or its destination can lie wholly in an exported bleed. If more
 than one page contains the destination, a page containing it inside trim
-takes precedence. Choosing trim alone leaves off those edges and warns
+takes precedence. Just touching a trim edge does not count. A link to an
+object that extends into the marks lands at the top of the printed part.
+Choosing trim alone leaves off those edges and warns
 about any visible links to omitted destinations. Use `--only bleed-links`
 to check this with printer’s marks and a colour bar.
 
