@@ -17,6 +17,7 @@
 #include "inkscape.h"
 #include "pattern-manager.h"
 #include "pattern-manipulation.h"
+#include "preferences.h"
 #include "property-utils.h"
 #include "stroke-style.h"
 #include "object/sp-gradient.h"
@@ -43,7 +44,6 @@
 #include "ui/tools/marker-tool.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/popover-utils.h"
-#include "util/display-units.h"
 #include "util/expression-evaluator.h"
 #include "xml/attribute-record.h"
 #include "xml/sp-css-attr.h"
@@ -766,7 +766,7 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         auto const was_hairline = _current_item->style->stroke_extensions.hairline;
         if (!hairline) {
             _current_unit = _unit_selector.getUnit();
-            _local_width_unit = true;
+            _stroke_units.choose(_current_unit);
         }
 
         // A change of length unit only affects the readout. Re-read the
@@ -922,23 +922,15 @@ void PaintAttribute::set_document(SPDocument* document) {
 
 void PaintAttribute::set_desktop(SPDesktop* desktop) {
     if (_desktop != desktop) {
-        _stroke_unit_watch.reset();
         _desktop = desktop;
-        _local_width_unit = false;
-        if (desktop) {
-            auto refresh = [this] {
-                if (_local_width_unit) return;
-                auto unit = Inkscape::Util::DisplayUnits::stroke(_desktop->getNamedView()->getDisplayUnit());
-                auto previous = _current_unit;
-                _current_unit = unit;
-                if (_unit_selector.get_selected() == _hairline_item || unit == _unit_selector.getUnit()) return;
-                auto scoped(_update.block());
-                _unit_selector.setUnit(unit->abbr);
-                if (previous) _stroke_width.set_value(Quantity::convert(_stroke_width.get_value(), previous, unit));
-            };
-            refresh();
-            _stroke_unit_watch = Preferences::get()->createObserver(Inkscape::Util::DisplayUnits::STROKE, refresh);
-        }
+        _stroke_units.bind(desktop, [this](auto unit) {
+            auto previous = _current_unit;
+            _current_unit = unit;
+            if (_unit_selector.get_selected() == _hairline_item || unit == _unit_selector.getUnit()) return;
+            auto scoped(_update.block());
+            _unit_selector.setUnit(unit->abbr);
+            if (previous) _stroke_width.set_value(Quantity::convert(_stroke_width.get_value(), previous, unit));
+        });
     }
     if (_fill._switch) _fill._switch->set_desktop(desktop);
     if (_stroke._switch) _stroke._switch->set_desktop(desktop);
@@ -1061,7 +1053,7 @@ void PaintAttribute::update_stroke(SPItem* item) {
 }
 
 bool PaintAttribute::can_update() const {
-    return _current_item && _current_item->style && !_update.pending();
+    return !_update.pending() && _current_item && _current_item->style;
 }
 
 void PaintAttribute::update_reset_opacity_button() {

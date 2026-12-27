@@ -48,6 +48,17 @@ different widths temporarily shows **%**. Going back to an ordinary stroke
 restores your chosen unit. The compact paint controls also keep the
 chosen length unit across a visit to a hairline stroke.
 
+The compact controls and the status bar follow the Stroke preference,
+or the document ruler when no unit is set. A unit you choose locally
+stays in that control for the drawing, including when the panel is
+temporarily hidden. Replacing the drawing in the same tab picks up the
+new drawing's units. Toggling guides leaves a width you are typing alone.
+
+The status bar clears the old width on deselection and shows **Hairline**
+for a hairline stroke. Scrolling or finishing an old drag there cannot
+apply the previous object's width. You can still click for the controls
+or use the preset menu.
+
 **Hairline** changes the stroke itself. Leaving that mode for a length
 unit removes the hairline setting and can be undone.
 

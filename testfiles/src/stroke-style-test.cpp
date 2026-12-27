@@ -24,6 +24,7 @@
 #include "document-undo.h"
 #include "extension/init.h"
 #include "inkscape.h"
+#include "object/sp-namedview.h"
 #include "object/sp-object.h"
 #include "preferences.h"
 #include "selection.h"
@@ -33,6 +34,7 @@
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/ink-property-grid.h"
 #include "ui/widget/paint-attribute.h"
+#include "ui/widget/selected-style.h"
 #include "ui/widget/stroke-options.h"
 #include "ui/widget/stroke-style.h"
 #include "ui/widget/unit-menu.h"
@@ -397,6 +399,167 @@ TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
     ASSERT_TRUE(DocumentUndo::undo(doc.get()));
     doc->ensureUpToDate();
     EXPECT_TRUE(hair->style->stroke_extensions.hairline);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(StrokeStyleTest, CompactAndStatusUnitsFollowRulersAndReplacementWithoutLosingLocalChoices)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    constexpr auto path = "/options/units/stroke";
+    prefs->setString(path, "");
+    constexpr std::string_view svg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='100'>"
+        "<path id='pen' d='M0 20H80' style='stroke:#123;stroke-width:12;stroke-dasharray:3,7'/></svg>";
+    auto first = SPDocument::createNewDocFromMem(svg);
+    auto next = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(first && next);
+    first->getNamedView()->setDisplayUnit("mm");
+    next->getNamedView()->setDisplayUnit("cm");
+    first->ensureUpToDate();
+    next->ensureUpToDate();
+
+    SPDesktop desktop(first->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    struct StrokeStatus : SelectedStyle {
+        using SelectedStyle::on_popup_units;
+        using SelectedStyle::stroke_width;
+    } status;
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(first.get());
+    paint.set_desktop(&desktop);
+    status.setDesktop(&desktop);
+    auto detach = scope_exit([&] { paint.set_desktop(nullptr); status.setDesktop(nullptr); });
+    auto pen = first->getObjectById("pen");
+    desktop.getSelection()->set(pen);
+    paint.update_from_object(pen);
+    pump();
+    auto menus = collect<UnitMenu>(grid);
+    ASSERT_EQ(menus.size(), 1u);
+    auto unit = menus.front();
+    auto spins = collect<InkSpinButton>(*unit->get_parent());
+    ASSERT_FALSE(spins.empty());
+    auto check = [&](char const *abbr, double value) {
+        SCOPED_TRACE(abbr);
+        ASSERT_TRUE(status._sw_unit);
+        EXPECT_EQ(status._sw_unit->abbr, abbr);
+        EXPECT_NE(status.stroke_width->get_tooltip_text().raw().find(abbr), std::string::npos);
+        EXPECT_NEAR(status.current_stroke_width, value, 1e-5);
+        EXPECT_EQ(unit->getUnitAbbr(), abbr);
+        EXPECT_NEAR(spins.front()->get_value(), value, 1e-5);
+    };
+    check("mm", 3.175);
+    auto entries = collect<Gtk::Entry>(*spins.front());
+    ASSERT_EQ(entries.size(), 1u);
+    auto const previous = entries.front()->get_text();
+    entries.front()->set_text("6+");
+    first->getNamedView()->toggleShowGuides();
+    first->ensureUpToDate();
+    EXPECT_EQ(entries.front()->get_text(), "6+");
+    entries.front()->set_text(previous);
+    first->getNamedView()->setDisplayUnit("in");
+    first->ensureUpToDate();
+    check("in", .125);
+
+    // A change of object type can temporarily detach an attributes panel.
+    status.on_popup_units(Util::UnitTable::get().getUnit("pt"));
+    unit->setUnit("pt");
+    paint.set_desktop(nullptr);
+    prefs->setString(path, "px");
+    paint.set_desktop(&desktop);
+    first->getNamedView()->setDisplayUnit("cm");
+    first->ensureUpToDate();
+    check("pt", 9);
+
+    // Replace the document in the same desktop, with the same ruler setting.
+    desktop.getSelection()->clear();
+    paint.update_from_object(nullptr);
+    desktop.setDocument(next.get());
+    paint.set_document(next.get());
+    pen = next->getObjectById("pen");
+    desktop.getSelection()->set(pen);
+    paint.update_from_object(pen);
+    pump();
+    check("px", 12);
+    auto const before = sp_repr_save_buf(next->getReprDoc());
+    prefs->setString(path, "");
+    check("cm", .3175);
+    prefs->setString(path, "pt");
+    check("pt", 9);
+    EXPECT_EQ(sp_repr_save_buf(next->getReprDoc()), before);
+    prefs->setString(path, "");
+    next->getNamedView()->setDisplayUnit("mm");
+    next->ensureUpToDate();
+    check("mm", 3.175);
+}
+
+TEST_F(StrokeStyleTest, StatusWidthClearsStaleMeasurementsAndGesturesOnDeselectAndHairline)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setString("/options/units/stroke", "px");
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <path id="wide" d="M0 10H80" style="stroke:#123;stroke-width:12"/>
+        <path id="bare" d="M0 30H80" style="stroke:none;stroke-width:4"/>
+        <path id="hair" d="M0 50H80"
+          style="stroke:#123;stroke-width:1;vector-effect:non-scaling-stroke;-inkscape-stroke:hairline"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    struct StrokeStatus : SelectedStyle {
+        using SelectedStyle::stroke_width;
+        using SelectedStyle::stroke_width_rotateable;
+    } status;
+    status.setDesktop(&desktop);
+    auto detach = scope_exit([&] { status.setDesktop(nullptr); });
+    auto selection = desktop.getSelection();
+    auto wide = doc->getObjectById("wide");
+    auto hair = doc->getObjectById("hair");
+    ASSERT_TRUE(wide && hair && hair->style->stroke_extensions.hairline);
+    selection->set(wide);
+    pump();
+    ASSERT_DOUBLE_EQ(status.current_stroke_width, 12);
+    ASSERT_NE(status.stroke_width->get_tooltip_text().raw().find("px"), std::string::npos);
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    selection->clear();
+    pump();
+    EXPECT_TRUE(status.stroke_width->get_text().empty());
+    EXPECT_EQ(status.stroke_width->get_tooltip_text(), _("Nothing selected"));
+    EXPECT_DOUBLE_EQ(status.current_stroke_width, 0);
+
+    // A selected object can have marker width even with stroke paint set to none.
+    selection->set(doc->getObjectById("bare"));
+    pump();
+    ASSERT_DOUBLE_EQ(status.current_stroke_width, 4);
+    auto drag = status.stroke_width_rotateable;
+    drag->do_motion(.25, 3); // Alt starts a gesture without writing a width.
+    selection->set(hair);
+    pump();
+    ASSERT_DOUBLE_EQ(status.current_stroke_width, 0);
+    EXPECT_EQ(status.stroke_width->get_text(), _("Hairline"));
+    EXPECT_EQ(status.stroke_width->get_tooltip_text(), _("Stroke width: Hairline"));
+    EXPECT_TRUE(drag->get_sensitive()); // Ordinary click and preset menu remain available.
+    drag->do_release(.25, 0); // A late release cannot apply the previous object's width.
+    drag->do_scroll(1, 0);
+    selection->clear();
+    pump();
+    drag->do_scroll(-1, 0);
+    selection->set(wide);
+    pump();
+    EXPECT_DOUBLE_EQ(status.current_stroke_width, 12);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 

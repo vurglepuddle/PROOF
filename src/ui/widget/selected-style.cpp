@@ -44,7 +44,6 @@
 #include "ui/widget/generic/popover-menu.h"
 #include "ui/widget/generic/spin-button.h"
 #include "util-string/ustring-format.h"
-#include "util/display-units.h"
 #include "util/units.h"
 #include "util/value-utils.h"
 #include "util/variant-visitor.h"
@@ -254,7 +253,6 @@ SelectedStyle::~SelectedStyle() = default;
 
 void SelectedStyle::setDesktop(SPDesktop *desktop)
 {
-    _stroke_unit_watch.reset();
     if (_desktop) {
         selection_changed_connection.disconnect();
         selection_modified_connection.disconnect();
@@ -263,6 +261,9 @@ void SelectedStyle::setDesktop(SPDesktop *desktop)
     }
 
     _desktop = desktop;
+    stroke_width_rotateable->set_numeric_width(std::nullopt);
+    stroke_width->set_text("");
+    stroke_width->set_tooltip_text("");
 
     if (_desktop) {
         auto selection = desktop->getSelection();
@@ -279,13 +280,11 @@ void SelectedStyle::setDesktop(SPDesktop *desktop)
             if (stop_refresh_connection.connected()) return;
             stop_refresh_connection = Glib::signal_idle().connect([this] { update(); return false; });
         });
-        auto refresh = [this] {
-            _sw_unit = Inkscape::Util::DisplayUnits::stroke(_desktop->getNamedView()->getDisplayUnit());
-            update();
-        };
-        refresh();
-        _stroke_unit_watch = Preferences::get()->createObserver(Inkscape::Util::DisplayUnits::STROKE, refresh);
     }
+    _stroke_units.bind(desktop, [this](auto unit) {
+        _sw_unit = unit;
+        update();
+    });
 }
 
 void SelectedStyle::on_fill_remove() {
@@ -705,7 +704,7 @@ void SelectedStyle::make_popup_units()
 }
 
 void SelectedStyle::on_popup_units(Inkscape::Util::Unit const *unit) {
-    _stroke_unit_watch.reset(); // An explicit local choice takes precedence.
+    _stroke_units.choose(unit);
     _sw_unit = unit;
     update();
 }
@@ -926,15 +925,12 @@ SelectedStyle::update()
 // Now query stroke_width
     int result_sw = sp_desktop_query_style (_desktop, &query, QUERY_STYLE_PROPERTY_STROKEWIDTH);
     switch (result_sw) {
-    case QUERY_STYLE_NOTHING:
-        stroke_width->set_markup("");
-        current_stroke_width = 0;
-        break;
     case QUERY_STYLE_SINGLE:
     case QUERY_STYLE_MULTIPLE_AVERAGED:
     case QUERY_STYLE_MULTIPLE_SAME:
     {
         if (query.stroke_extensions.hairline) {
+            stroke_width_rotateable->set_numeric_width(std::nullopt);
             stroke_width->set_markup(_("Hairline"));
             stroke_width->set_tooltip_text(_("Stroke width: Hairline"));
         } else {
@@ -944,7 +940,7 @@ SelectedStyle::update()
             } else {
                 w = query.stroke_width.computed;
             }
-            current_stroke_width = w;
+            stroke_width_rotateable->set_numeric_width(w);
 
             {
                 gchar *str = g_strdup_printf(" %#.3g", w);
@@ -966,7 +962,11 @@ SelectedStyle::update()
         }
         break;
     }
+    case QUERY_STYLE_NOTHING:
     default:
+        stroke_width_rotateable->set_numeric_width(std::nullopt);
+        stroke_width->set_text("");
+        stroke_width->set_tooltip_text(result_sw == QUERY_STYLE_NOTHING ? _("Nothing selected") : "");
         break;
     }
 }
@@ -1157,6 +1157,14 @@ RotateableStrokeWidth::RotateableStrokeWidth(SelectedStyle *parent) :
 
 RotateableStrokeWidth::~RotateableStrokeWidth() = default;
 
+void RotateableStrokeWidth::set_numeric_width(std::optional<double> width)
+{
+    // Only a numeric width (including zero) can be dragged. Keep clicks and presets available.
+    parent->current_stroke_width = width.value_or(0);
+    adjustable = width.has_value();
+    if (!adjustable) startvalue_set = false;
+}
+
 double
 RotateableStrokeWidth::value_adjust(double current, double by, guint /*modifier*/, bool final)
 {
@@ -1182,6 +1190,8 @@ RotateableStrokeWidth::value_adjust(double current, double by, guint /*modifier*
 
 void RotateableStrokeWidth::do_motion(double by, guint modifier)
 {
+    if (!adjustable) return;
+
     // if this is the first motion after a mouse grab, remember the current width
     if (!startvalue_set) {
         startvalue = parent->current_stroke_width;
@@ -1202,11 +1212,10 @@ void RotateableStrokeWidth::do_motion(double by, guint modifier)
 
 void RotateableStrokeWidth::do_release(double by, guint modifier)
 {
-    if (modifier == 3) { // do nothing
-
-    } else {
+    if (!startvalue_set) return;
+    startvalue_set = false;
+    if (modifier != 3) {
         value_adjust(startvalue, by, modifier, true);
-        startvalue_set = false;
         DocumentUndo::maybeDone(parent->getDesktop()->getDocument(), undokey, RC_("Undo", "Adjust stroke width"), INKSCAPE_ICON("dialog-fill-and-stroke"));
     }
 

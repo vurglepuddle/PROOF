@@ -12,12 +12,13 @@
 #ifndef SEEN_INKSCAPE_UI_SELECTED_STYLE_H
 #define SEEN_INKSCAPE_UI_SELECTED_STYLE_H
 
+#include <optional>
 #include <gtkmm/gesture.h> // Gtk::EventSequenceState
 #include <gtkmm/grid.h>
 
 #include "colors/color.h"
-#include "preferences.h"
 #include "rotateable.h"
+#include "stroke-unit-watch.h"
 #include "ui/defocus-target.h"
 #include "ui/popup-menu.h"
 #include "ui/widget/generic/popover-bin.h"
@@ -94,6 +95,8 @@ class RotateableStrokeWidth : public Rotateable {
     RotateableStrokeWidth(SelectedStyle *parent);
     ~RotateableStrokeWidth() override;
 
+    void set_numeric_width(std::optional<double> width);
+
     double value_adjust(double current, double by, guint modifier, bool final);
     void do_motion (double by, guint state) override;
     void do_release (double by, guint state) override;
@@ -104,6 +107,7 @@ private:
 
     double startvalue;
     bool startvalue_set;
+    bool adjustable = false;
 
     gchar const *undokey;
 };
@@ -133,7 +137,7 @@ public:
 
 protected:
     SPDesktop *_desktop = nullptr;
-    Inkscape::PrefObserver _stroke_unit_watch;
+    StrokeUnitWatch _stroke_units;
 
     // Widgets
     Gtk::Grid  *grid;

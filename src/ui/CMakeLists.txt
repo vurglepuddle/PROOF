@@ -679,6 +679,7 @@ target_sources(inkscape_base PRIVATE
 	widget/stack.h
 	widget/status-bar.h
 	widget/stroke-style.h
+	widget/stroke-unit-watch.h
 	widget/stroke-options.h
 	widget/style/marker-combo-box.h
 	widget/style-subject.h
