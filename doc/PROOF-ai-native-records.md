@@ -2423,6 +2423,22 @@ still save. This is a writer guard, not connected/folded-grid export support
 or a reader change.
 [Interchange details and limits](PROOF-ai-interchange.md#editable-mesh-patches-written-2026-10-22).
 
+### Narrow transitions and opacity in modern records
+
+Two positions that differ by less than a millionth of the ramp can
+still be distinct in the editor. The modern writer keeps the usual
+short percentage when it reads back to the same stop. Otherwise it
+writes more digits, including in supported grey opacity masks.
+This keeps a narrow final transition distinct from a hard edge at
+100%. A true pair at 100% with different colours or opacity still
+cannot be saved safely. The older Illustrator 7 restrictions remain.
+
+A nearly opaque stop can still need opacity records. Ten decimal
+places retain the editor's 24-bit coverage independently of spot
+tints. The focused native gradient tests read back the written
+records and rebuild the editable stops in PROOF. They do not
+establish how another editor interprets those extra digits.
+
 ### Perceptual gradient settings are recognised (2026-10-22)
 
 The interim fallback at `517da8bec5` is superseded by native Oklab support below.

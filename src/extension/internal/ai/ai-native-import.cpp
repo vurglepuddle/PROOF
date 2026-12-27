@@ -1748,7 +1748,10 @@ void Builder::add_stop(XML::Node *vector, double offset, StopPaint const &paint,
     // An SVG number can carry the exact position. Fixed CSS precision would merge
     // adjacent stops near zero before SPStop even reads them.
     stop->setAttribute("offset", std::format("{}", std::clamp(offset, 0.0, 1.0)));
-    stop->setAttribute("style", "stop-color:" + shown(paint).toString(false) + ";stop-opacity:" + num(std::clamp(opacity, 0.0, 1.0)));
+    CSSOStringStream alpha;
+    alpha.precision(10); // Retain SPIScale24 even at a lower SVG output precision.
+    alpha << std::clamp(opacity, 0.0, 1.0);
+    stop->setAttribute("style", "stop-color:" + shown(paint).toString(false) + ";stop-opacity:" + alpha.str());
     if (paint.ink >= 0 && paint.ink < static_cast<int>(_ai.inks.size())) {
         auto const &ink = _ai.inks[paint.ink];
         if (ink.kind != Ink::Kind::Process) {

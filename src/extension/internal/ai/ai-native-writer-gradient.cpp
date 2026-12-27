@@ -603,7 +603,11 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
         bool const same_ink = inks[index - 1] && inks[index]
             ? inks[index - 1]->name == inks[index]->name && inks[index - 1]->tint == inks[index]->tint
             : !inks[index - 1] && !inks[index];
-        if (!same_ink || *a.color != *b.color) return refused("gradient stops of different colours at its end");
+        // Color equality tolerates small differences. Losing even one opacity step
+        // here changes the padding over the entire area beyond the gradient.
+        if (!same_ink || *a.color != *b.color || (!legacy && a.color->getOpacity() != b.color->getOpacity())) {
+            return refused("gradient stops of different colours at its end");
+        }
     }
     WrittenGradient out;
     std::optional<Type> model;
@@ -618,7 +622,7 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
     for (std::size_t index = 0; index < effective->stops.size(); ++index) {
         auto const &stop = effective->stops[index];
         if (!stop.color || !std::isfinite(stop.color->getOpacity())) return refused("invalid gradient stops");
-        clear = clear || stop.color->getOpacity() < 1.0 - 1e-6;
+        clear = clear || stop.color->getOpacity() < (legacy ? 1.0 - 1e-6 : 1.0);
         auto const &ink = inks[index];
         auto const ink_space = ink ? ink->alternate.getSpace() : nullptr;
         newer = newer || clear || (ink_space && ink_space->getComponentType() != Type::CMYK);
@@ -645,8 +649,9 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
             if (error != std::errc{}) return refused("invalid gradient stops");
             ramp.assign(buffer, end);
         }
-        // After the colour and its style: [opacity 6] midpoint ramp.
-        auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0)) + " 6" : std::string()) +
+        // After the colour and its style: [opacity 6] midpoint ramp. Ten decimal
+        // places preserve SPIScale24 even through the float used to read SVG.
+        auto const after = (newer ? " " + num(std::clamp(color.getOpacity(), 0.0, 1.0), 10) + " 6" : std::string()) +
                            " " + num(midpoints[index] * 100) + " " + ramp;
         auto const tail = after + " %_Bs\n";
         if (coverage) {

@@ -392,6 +392,81 @@ TEST_F(AiNativeWriterGradientTest, StopsKeepTheirOpacityInTheNewerFormOnly)
     EXPECT_NE(opaque.definition.find(" 2 50 100 %_Bs\n"), std::string::npos) << opaque.definition;
 }
 
+TEST_F(AiNativeWriterGradientTest, FineStopOpacitySurvivesSpotAndMaskReopen)
+{
+    std::array const opacity{0., .00000006, .000001, .499999, .5, .500001, .999999, .99999994, 1.};
+    std::array const tints{1., .999999, .999998, .500001, .5, .499999, .000002, .000001, 0.};
+    for (bool coverage : {false, true}) {
+        SCOPED_TRACE(coverage ? "neutral mask" : "spot");
+        std::string stops;
+        for (std::size_t i = 0; i < opacity.size(); ++i) {
+            auto const colour = coverage ? "#fff" : std::format("device-cmyk({:.6f} 0 0 0)", tints[i]);
+            auto const ink = coverage ? "" : std::format(
+                R"x(proof:ink="Fine" proof:ink-alternate="device-cmyk(1 0 0 0)" proof:ink-tint="{:.6f}")x", tints[i]);
+            stops += std::format(R"(<stop offset="{}" style="stop-color:{};stop-opacity:{:.8f}" {}/>)",
+                                 double(i) / (opacity.size() - 1), colour, opacity[i], ink);
+        }
+        auto doc = document(geometry, stops);
+        ASSERT_TRUE(doc);
+        auto const *original = dynamic_cast<SPGradient *>(doc->getObjectById("g"));
+        ASSERT_TRUE(original);
+        auto const &before = original->getGradientVector()->stops;
+        ASSERT_EQ(before.size(), opacity.size());
+
+        auto const written = AN::write_gradient(shape(doc.get()), Geom::identity(), "Fine",
+                                                false, {}, false, false, coverage);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        std::string error;
+        auto ai = read(written, error);
+        ASSERT_TRUE(ai) << error;
+        ASSERT_EQ(ai->gradients.size(), 1u);
+        auto const &records = ai->gradients.front().stops;
+        ASSERT_EQ(records.size(), opacity.size());
+        auto reopened = AN::build(*ai, error);
+        ASSERT_TRUE(reopened) << error;
+        reopened->document->ensureUpToDate();
+        SPGradient const *vector = nullptr;
+        for (auto *resource : reopened->document->getResourceList("gradient")) {
+            auto const *g = dynamic_cast<SPGradient *>(resource);
+            if (g && g->hasStops() && !g->isSolid()) vector = g;
+        }
+        ASSERT_TRUE(vector);
+        auto const &after = vector->getGradientVector()->stops;
+        ASSERT_EQ(after.size(), opacity.size());
+        for (std::size_t i = 0; i < opacity.size(); ++i) {
+            SCOPED_TRACE(i);
+            ASSERT_TRUE(before[i].color && after[i].color);
+            auto const alpha = before[i].color->getOpacity();
+            EXPECT_NEAR(records[i].opacity, alpha, 1e-10);
+            EXPECT_EQ(after[i].color->getOpacity(), alpha);
+            if (!coverage) {
+                EXPECT_GE(records[i].ink, 0);
+                EXPECT_NEAR(records[i].tint, tints[i], 1e-12);
+            }
+        }
+    }
+}
+
+TEST_F(AiNativeWriterGradientTest, NearOpaqueStopsStillUseOpacityRecords)
+{
+    // No stop in the whole gradient is more than a millionth below full coverage.
+    auto doc = document(geometry, R"(<stop offset="0" stop-color="red" stop-opacity=".99999988"/>)"
+                                  R"(<stop offset=".5" stop-color="green" stop-opacity=".99999994"/>)"
+                                  R"(<stop offset="1" stop-color="blue"/>)");
+    ASSERT_TRUE(doc);
+    auto const written = AN::write_gradient(shape(doc.get()), Geom::identity(), "Near");
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    std::string error;
+    auto ai = read(written, error);
+    ASSERT_TRUE(ai) << error;
+    ASSERT_EQ(ai->gradients.size(), 1u);
+    auto const &stops = ai->gradients.front().stops;
+    ASSERT_EQ(stops.size(), 3u);
+    EXPECT_LT(stops[0].opacity, stops[1].opacity);
+    EXPECT_LT(stops[1].opacity, stops[2].opacity);
+    EXPECT_EQ(stops[2].opacity, 1.);
+}
+
 TEST_F(AiNativeWriterGradientTest, CoincidentDecreasingAndRoundedOffsetsAreHardStops)
 {
     // SVG clamps the decreasing offset, and .50000001 rounds to .5 in SPStop's float.
@@ -1393,6 +1468,7 @@ TEST_F(AiNativeWriterGradientTest, EndpointColourOrOpacityChangesAreRefused)
 {
     for (auto const *tag : {"linearGradient", "radialGradient"}) {
         for (auto const *last : {R"(<stop offset="1" stop-color="blue"/>)",
+                                R"(<stop offset="1" stop-color="red" stop-opacity=".99999994"/>)",
                                 R"(<stop offset="1" stop-color="red" stop-opacity=".25"/>)"}) {
             auto doc = document(std::string(tag) == "linearGradient" ? geometry :
                                 R"(gradientUnits="userSpaceOnUse" cx="100" cy="100" r="60")",
