@@ -37,6 +37,8 @@
 #include <sigc++/scoped_connection.h>
 
 #include "desktop.h"
+#include "display/control/canvas-item-ptr.h"
+#include "display/control/canvas-item-rect.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "inkscape-window.h"
@@ -45,6 +47,7 @@
 #include "preflight/text.h"
 #include "preferences.h"
 #include "selection.h"
+#include "ui/widget/canvas.h"
 #include "ui/widget/drop-down-list.h"
 
 namespace Inkscape::UI::Dialog {
@@ -258,6 +261,8 @@ private:
 
     std::vector<sigc::scoped_connection> _connections;
     sigc::scoped_connection _pending;
+    CanvasItemPtr<CanvasItemRect> _cue;
+    sigc::scoped_connection _cue_timeout;
 };
 
 PreflightWindow::PreflightWindow(SPDesktop &desktop)
@@ -461,11 +466,15 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     auto dismiss = [this](auto...) { unset_focus(); hide(); };
     _connections.emplace_back(desktop.connectDestroy(dismiss));
     _connections.emplace_back(desktop.connectDocumentReplaced(dismiss));
+    _connections.emplace_back(desktop.signal_zoom_changed.connect([this](double) { _cue.reset(); }));
+    _connections.emplace_back(desktop.getSelection()->connectChanged([this](auto) { _cue.reset(); }));
     _connections.emplace_back(_doc->connectDestroy(dismiss));
     _connections.emplace_back(_doc->connectModified([this](unsigned) { changed(); }));
     _connections.emplace_back(_doc->connectCommit([this] { changed(); }));
     _connections.emplace_back(_doc->connectReconstructionStart([this] { changed(); }));
     signal_hide().connect([this] {
+        _cue_timeout.disconnect();
+        _cue.reset();
         _pending.disconnect();
         _connections.clear();
         _report.reset();
@@ -547,6 +556,7 @@ void PreflightWindow::bleed_options()
 
 void PreflightWindow::changed()
 {
+    _cue.reset();
     if (!_report) return;
     _report.reset();
     show_page(0);
@@ -859,15 +869,26 @@ void PreflightWindow::select(Gtk::ListBoxRow *row)
     auto item = target(row);
     if (!item) return;
     _desktop->getSelection()->set(item);
-    if (_desktop && _desktop->getDesktopWidget() && _desktop->getSelection()->singleItem() == item) {
-        // A wholly overset story can have no visible letters to zoom to.
-        auto const visible = _desktop->getSelection()->visualBounds();
-        if (visible && visible->minExtent() >= 0.1) {
-            _desktop->set_display_area(*visible, 10);
-        } else if (auto frame = Preflight::retained_frame_bounds(*item)) {
-            _desktop->set_display_area(*frame, 10);
-        }
-    }
+    if (!_desktop || !_desktop->getDesktopWidget() || _desktop->getSelection()->singleItem() != item) return;
+    auto const focus = details::preflight_focus(*item);
+    _cue.reset();
+    if (focus.view) _desktop->set_display_area(*focus.view, 10);
+    if (!focus.cue || !_desktop) return;
+
+    // Leave a gap around the selected object. Stroke widths are in canvas
+    // pixels and stay crisp on a scaled display.
+    auto const pixel = 1.0 / _desktop->getCanvas()->get_scale_factor();
+    auto const box = focus.cue->expandedBy(6.0 / _desktop->current_zoom());
+    _cue = make_canvasitem<CanvasItemRect>(_desktop->getCanvasTemp(), box);
+    _cue->set_pickable(false);
+    _cue->set_stroke(0x00ffffff);
+    _cue->set_stroke_width(pixel);
+    _cue->set_outline(0x101820ff);
+    _cue->set_outline_width(pixel);
+    _cue_timeout = Glib::signal_timeout().connect([this] {
+        _cue.reset();
+        return false;
+    }, 1500);
 }
 
 auto &windows()
@@ -877,6 +898,20 @@ auto &windows()
 }
 
 } // namespace
+
+details::PreflightFocus details::preflight_focus(SPItem const &item)
+{
+    auto const box = item.desktopVisualBounds();
+    if (box && box->isFinite() && box->minExtent() >= 0.1) return {box, {}};
+    // A wholly overset story can have no visible letters to zoom to.
+    if (auto frame = Preflight::retained_frame_bounds(item)) return {frame, {}};
+    if (!box || !box->isFinite()) return {};
+
+    // Hairlines can have zero width or height. Pad only the short axes
+    // so a long rule still fits and a tiny mark stays in the centre.
+    auto const pad = [](double extent) { return std::max(0.0, (2.0 - extent) / 2); };
+    return {box->expandedBy(pad(box->width()), pad(box->height())), box};
+}
 
 void show_preflight(SPDesktop &desktop)
 {

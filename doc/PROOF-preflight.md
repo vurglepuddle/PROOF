@@ -6,6 +6,12 @@ not check. Pick a row and press Enter or use the button to find that
 object on the canvas. A placement of a clone selects the clone. The
 report also records the source inside it.
 
+For a tiny mark or a line with no visible width or height, the view
+leaves room around the target and briefly outlines it in cyan with a
+dark edge. The outline disappears when you zoom, edit the drawing,
+change the selection or close the window. It never prints. For an
+empty story with a retained text frame, the view still fits the frame.
+
 Select a finding and open **Details** to read the full object and
 source names, their IDs, the page and the reason for the finding.
 You can select and copy the text. Press Escape to return to the list.

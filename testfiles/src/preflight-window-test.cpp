@@ -965,5 +965,72 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
     EXPECT_FALSE(visible_preflight());
 }
 
+TEST(PreflightWindowTest, GoToFramesTinyMarksAndDeviceHairlines)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" width="300" height="100">
+          <g transform="translate(100 30)">
+            <g fill="none" stroke="black">
+              <path id="across" d="M10 12 H70" style="-inkscape-stroke:hairline;stroke-width:0"/>
+              <path id="down" d="M24 18 V38" style="-inkscape-stroke:hairline;stroke-width:0"/>
+              <path id="thin" d="M10 42 H70" stroke-width=".02"/>
+            </g>
+            <rect id="tiny" x="79.975" y="27.975" width=".05" height=".05" fill="#e31"/>
+            <rect id="normal" x="3" y="9" width="70" height="16"/>
+            <text id="frame" proof:text-frame="M10 12 H70 V27 H10 Z" proof:text-overflow="hidden"/>
+            <path id="empty"/>
+          </g>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const report = Preflight::inspect(*doc);
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    show_preflight(desktop);
+    settle();
+    auto window = visible_preflight();
+    ASSERT_TRUE(window);
+    auto list = dynamic_cast<Gtk::ListBox *>(UI::find_widget_by_name(*window, "PreflightFindings", true));
+    ASSERT_TRUE(list);
+    auto item = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    for (auto id : {"across", "down", "thin"}) {
+        SCOPED_TRACE(id);
+        auto const found = std::ranges::find(report.findings, id, &Preflight::Finding::object);
+        ASSERT_NE(found, report.findings.end());
+        auto row = list->get_row_at_index(int(found - report.findings.begin()));
+        ASSERT_TRUE(row);
+        g_signal_emit_by_name(list->gobj(), "row-activated", row->gobj());
+        EXPECT_EQ(desktop.getSelection()->singleItem(), item(id));
+    }
+    // The isolated desktop has no host widget. Check the exact rectangles
+    // sent to the real desktop's zoom and cue paths without moving a view.
+    auto check = [&](char const *id, Geom::Rect expected, bool cue) {
+        SCOPED_TRACE(id);
+        ASSERT_TRUE(item(id));
+        auto const focus = details::preflight_focus(*item(id));
+        ASSERT_TRUE(focus.view);
+        expected *= doc->doc2dt();
+        EXPECT_NEAR(focus.view->left(), expected.left(), 1e-6);
+        EXPECT_NEAR(focus.view->right(), expected.right(), 1e-6);
+        EXPECT_NEAR(focus.view->top(), expected.top(), 1e-6);
+        EXPECT_NEAR(focus.view->bottom(), expected.bottom(), 1e-6);
+        ASSERT_EQ(bool(focus.cue), cue);
+        if (cue) EXPECT_EQ(focus.cue, item(id)->desktopVisualBounds());
+    };
+    check("across", {110, 41, 170, 43}, true);
+    check("down", {123, 48, 125, 68}, true);
+    check("thin", {110, 71, 170, 73}, true);
+    check("tiny", {179, 57, 181, 59}, true);
+    check("normal", {103, 39, 173, 55}, false);
+    check("frame", {110, 42, 170, 57}, false);
+    ASSERT_TRUE(item("empty"));
+    EXPECT_FALSE(details::preflight_focus(*item("empty")).view);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+}
+
 } // namespace
 } // namespace Inkscape::UI::Dialog
