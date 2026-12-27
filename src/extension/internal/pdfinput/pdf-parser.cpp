@@ -292,21 +292,16 @@ PdfParser::PdfParser(std::shared_ptr<PDFDoc> pdf_doc, Inkscape::Extension::Inter
         Catalog *catalog = pdf_doc->getCatalog();
         _POPPLER_STRING_26_7 label;
         catalog->indexToLabel(page->getNum() - 1, &label);
-        builder->pushPage(getString(label), state);
+        builder->pushPage(getString(label));
     }
 
-    // Must come after pushPage!
-    builder->setDocumentSize(state->getPageWidth(), state->getPageHeight());
-
-    // Set margins, bleeds and page-cropping
-    auto page_box = getRect(page->getCropBox());
-    auto scale = Geom::Scale(state->getPageWidth() / page_box.width(),
-                             state->getPageHeight() / page_box.height());
-    builder->setMargins(getRect(page->getTrimBox()) * scale,
-                        getRect(page->getArtBox()) * scale,
-                        getRect(page->getMediaBox()) * scale);
-    if (cropBox && getRect(*cropBox) != page_box) {
-        builder->cropPage(getRect(*cropBox) * scale);
+    // Use the same page coordinates as the artwork. Poppler's initial CTM
+    // already accounts for the CropBox origin, page rotation and y direction.
+    builder->setPageBoxes(getRect(page->getTrimBox()) * baseMatrix,
+                          getRect(page->getArtBox()) * baseMatrix,
+                          getRect(page->getMediaBox()) * baseMatrix);
+    if (cropBox && getRect(*cropBox) != getRect(page->getCropBox())) {
+        builder->cropPage(getRect(*cropBox) * baseMatrix);
     }
 
     if (auto meta = pdf_doc->readMetadata()) {

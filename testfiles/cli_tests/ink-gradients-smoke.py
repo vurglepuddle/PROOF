@@ -198,6 +198,12 @@ STOP_CASES = {
     'fine-tints-radial': ([(0, (LEAF, .999999)), (.5, (LEAF, .000001), .25), (1, (LEAF, .999998))],
                           dict(precision=True, radial=True)),
     'fine-tints-mixed': ([(0, (LEAF, .000001)), (.5, CYAN), (1, (LEAF, .987654))], dict(precision=True)),
+    'fine-coverage': ([(0, '#000', None, .00000006), (.25, '#0f0', None, .000001),
+                       (.5, '#00f', None, .5), (.5, '#fff', None, .500001),
+                       (.75, '#f00', None, .999999), (1, '#808080', None, .99999994)],
+                      dict(exact_coverage=True)),
+    'fine-coverage-radial': ([(0, '#fff', None, 1), (.5, '#0f0', None, .99999994),
+                              (1, '#000', None, .99999988)], dict(exact_coverage=True, radial=True)),
     'narrow-positions': ([(0, (RED, 1)), (0, (RED, .5)), (.000001, (RED, .1)), (.5, (RED, .8)),
                           (.50000012, (RED, .2)), (.99999988, (RED, .4)), (1, (RED, .7)), (1, (RED, .3))],
                          dict(precision=True, positions=True)),
@@ -489,6 +495,44 @@ def ink_operands(pdf):
     return shading['/ShadingType'], space[0], names, intervals
 
 
+def check_coverage(pdf, opened, stops, radial):
+    """Inspect opacity functions directly. Rendered 8-bit pixels cannot distinguish these stops."""
+    page, = PdfReader(pdf).pages
+    masks = [s.get_object()['/SMask']['/G'] for obj in (page, *forms(page))
+             for s in obj.get('/Resources', {}).get('/ExtGState', {}).values()
+             if s.get_object().get('/SMask', '/None') != '/None']
+    mask, = masks
+    shading, = [p.get_object()['/Shading'] for obj in (mask, *forms(mask))
+                for p in obj.get('/Resources', {}).get('/Pattern', {}).values()]
+    assert shading['/ColorSpace'] == '/DeviceGray' and shading['/ShadingType'] == (3 if radial else 2)
+    f = shading['/Function']
+    pieces = [piece.get_object() for piece in f['/Functions']]
+    assert f['/FunctionType'] == 3 and all(piece['/FunctionType'] == 2 for piece in pieces)
+    assert f['/Encode'] == [0, 1] * len(pieces)
+    # Compare at the editor's SPIScale24 precision, accounting for the
+    # float used when a CSS opacity is read.
+    def units(value):
+        return round(c_float(float(value)).value * 0xff0000)
+
+    expected = [(offset, units(alpha)) for offset, _, _, alpha in stops]
+    wanted = [(a, b) for a, b in zip(expected, expected[1:]) if a[0] < b[0]]
+    bounds = [0, *map(float, f['/Bounds']), 1]
+    actual = [((bounds[i], units(piece['/C0'][0])), (bounds[i+1], units(piece['/C1'][0])))
+              for i, piece in enumerate(pieces)]
+    assert actual == wanted, ('printed mask', actual, wanted)
+    kind = 'radialGradient' if radial else 'linearGradient'
+    gradients = ElementTree.parse(opened).findall('.//{*}' + kind)
+    def style(stop):
+        return dict(field.split(':', 1) for field in stop.get('style', '').split(';') if ':' in field)
+
+    white, = [group for group in gradients if len(group) and
+              all(style(s).get('stop-color') == '#ffffff' for s in group)]
+    # SPStop stores the offset as a float. A PDF decimal such as .75
+    # may be spelled .7500000000000001 in the intermediate SVG.
+    recovered = [(c_float(float(s.get('offset', 0))).value, units(style(s)['stop-opacity'])) for s in white]
+    assert recovered == expected, ('reopened coverage', recovered, expected)
+
+
 def check_narrow_bounds(pdf, stops):
     """Six decimal places merge the middle stops and erase both end slivers."""
     reader = PdfReader(pdf)
@@ -609,6 +653,14 @@ def main():
                 '-r72', f"-sOutputFile={home / (label + '.tif')}", pdf)
             found = {p.stem for p in home.glob(label + '(*).tif')}
             expect(found == {f'{label}({plate})' for plate in PROCESS}, 'unexpected plates on fallback page', found)
+
+        if options.get('exact_coverage'):
+            original, pdf, opened = [home / f for f in ('original.svg', 'first.pdf', 'opened.svg')]
+            original.write_text(svg(stops, options), encoding='utf-8')
+            run('print', args.inkscape, original, f'--export-filename={pdf}')
+            run('open', args.inkscape, pdf, f'--export-filename={opened}')
+            check_coverage(pdf, opened, stops, options.get('radial'))
+            return
 
         if options.get('precision'):
             original, pdf, opened, again = [home / f for f in ('original.svg', 'first.pdf', 'opened.svg', 'again.pdf')]

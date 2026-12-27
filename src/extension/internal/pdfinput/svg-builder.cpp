@@ -161,9 +161,10 @@ void SvgBuilder::_init() {
 /**
  * We're creating a multi-page document, push page number.
  */
-void SvgBuilder::pushPage(const std::string &label, GfxState *state)
+void SvgBuilder::pushPage(const std::string &label)
 {
     _graphics = {};
+    _clip_history->clear(); // A user-selected box clips only its own page.
     _last_path.reset();
     // Move page over by the last page width
     if (_page_offset && this->_width) {
@@ -186,23 +187,6 @@ void SvgBuilder::pushPage(const std::string &label, GfxState *state)
         }
         _doc->getDefs()->getRepr()->appendChild(_page);
     }
-
-    // Page translation is somehow lost in the way we're using poppler and the state management
-    // Applying the state directly doesn't work as many of the flips/rotates are baked in already.
-    // The translation alone must be added back to the page position so items end up in the
-    // right places. If a better method is found, please replace this code.
-    auto st = stateToAffine(state);
-    auto tr = st.translation();
-    if (st[0] < 0 || st[2] < 0) { // Flip or rotate in X
-        tr[Geom::X] = -tr[Geom::X] + state->getPageWidth();
-    }
-    if (st[1] < 0 || st[3] < 0) { // Flip or rotate in Y
-        tr[Geom::Y] = -tr[Geom::Y] + state->getPageHeight();
-    }
-    // Note: This translation is very rare in pdf files, most of the time their initial state doesn't contain
-    // any real translations, just a flip and the because of our GfxState constructor, the pt/px scale.
-    // Please use an example pdf which produces a non-zero translation in order to change this code!
-    _page_affine = Geom::Translate(tr).inverse() * Geom::Translate(_page_left, _page_top);
 
     // No OptionalContentGroups means no layers, so make a default layer for this page.
     if (_ocgs.empty()) {
@@ -234,7 +218,7 @@ void SvgBuilder::setDocumentSize(double width, double height) {
 }
 
 /**
- * Crop to this bounding box, do this before setMargins() but after setDocumentSize
+ * Clip to the chosen box after setPageBoxes().
  */
 void SvgBuilder::cropPage(const Geom::Rect &bbox)
 {   
@@ -242,27 +226,22 @@ void SvgBuilder::cropPage(const Geom::Rect &bbox)
         // We're not going to crop when there's PDF Layers
         return;
     }
-    // Wrap in a Path object for convenience
-    auto box = Geom::Path(bbox * _page_affine);
-
-    // add to the clip history
-    _clip_history->setClip(Geom::PathVector(box), FillRule::fill_nonZero);
-    auto clip_path = _createClip(sp_svg_write_path(box), false);
+    // _checkClip applies the page placement to clip history. Only the
+    // SVG layer itself needs its clip in document coordinates here.
+    _clip_history->setClip(Geom::PathVector(Geom::Path(bbox)), FillRule::fill_nonZero);
+    auto clip_path = _createClip(sp_svg_write_path(Geom::Path(bbox * _page_affine)), false);
     gchar *urltext = g_strdup_printf("url(#%s)", clip_path->attribute("id"));
     _container->setAttribute("clip-path", urltext);
     g_free(urltext);
 }
 
 /**
- * Calculate the page margin size based on the pdf settings.
+ * Place the transformed TrimBox at this page's origin in the SVG document.
  */
-void SvgBuilder::setMargins(const Geom::Rect &page, const Geom::Rect &margins, const Geom::Rect &bleed)
+void SvgBuilder::setPageBoxes(const Geom::Rect &page, const Geom::Rect &margins, const Geom::Rect &bleed)
 {
-    if (page.width() != _width || page.height() != _height) {
-        // We need to re-set the page size and change the page_affine.
-        _page_affine *= Geom::Translate(-page.left(), -page.top());
-        setDocumentSize(page.width(), page.height());
-    }
+    _page_affine = Geom::Translate(_page_left - page.left(), _page_top - page.top());
+    setDocumentSize(page.width(), page.height());
     if (_as_pages && page != margins) {
         if (!_page) {
             g_warning("Can not store PDF margins in bare document.");
@@ -984,7 +963,7 @@ std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, cons
         return {};
     }
 
-    auto prev = _container->lastChild();   
+    auto prev = _container->lastChild();
     auto pathtext = sp_svg_write_path(path);
     // Create a new gradient object before comitting to creating a path for it
     // And package it into a css bundle which can be applied
@@ -1000,8 +979,17 @@ std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, cons
     if (_clip_history->getFillRule() == FillRule::fill_oddEven) {
         sp_repr_css_set_property(css, "fill-rule", "evenodd");
     }
-    // Merge the style with the previous shape
-    if (shouldMergePath(true, pathtext)) {
+    // sh uses the nonstroking graphics state. A transparency Form's
+    // outer opacity is already on its group and reset to one in doForm1.
+    auto const opacity = std::clamp(state->getFillOpacity(), 0.0, 1.0);
+    if (opacity != 1) {
+        Inkscape::CSSOStringStream value;
+        value << opacity;
+        sp_repr_css_set_property(css, "fill-opacity", value.str().c_str());
+    }
+    // Keep independent compositing and overprint on separate carriers.
+    if (prev && !prev->attribute("proof:overprint") && opacity == 1 && !state->getFillOverprint() &&
+        state->getBlendMode() == gfxBlendNormal && shouldMergePath(true, pathtext)) {
         // POSSIBLE: The gradientTransform might now incorrect if the
         // state of the transformation was different between the two paths.
         sp_repr_css_change(prev, css, "style");
@@ -1011,6 +999,13 @@ std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, cons
 
     Inkscape::XML::Node *path_node = _addToContainer("svg:path");
     path_node->setAttribute("d", pathtext);
+    // A mask supplies coverage. The RGB pass in a MultiChannelPaint pair
+    // already uses Multiply for preview and is not a separate press ink.
+    auto const space = shading->getColorSpace()->getMode();
+    if (!_convert_colors && (space == csDeviceCMYK || space == csSeparation || space == csDeviceN) &&
+        !_insideSoftMask()) {
+        set_overprint(path_node, state, true, false);
+    }
 
     // Don't add transforms to mask children.
     if (std::string("svg:mask") != _container->name()) {
@@ -1585,8 +1580,8 @@ class ShadingStops
     using Ranges = std::array<ShadingRange, gfxColorMaxComps>;
 
 public:
-    ShadingStops(int comps, bool plates)
-        : _comps(comps), _plates(plates)
+    ShadingStops(int comps, bool precise)
+        : _comps(comps), _precise(precise)
     {}
 
     /// While the shading goes from offset `o0` to `o1`, the function's input goes from `x0` to `x1`.
@@ -1614,7 +1609,7 @@ public:
         // At the ends of a Type 2 function use the PDF numbers themselves.
         // C0 + (C1 - C0) can lose a pale C1 and split a shared stitching stop.
         auto const endpoint = [&](double x) -> double const * {
-            if (!_plates || !curve || !(curve->getE() > 0) || !std::isfinite(curve->getE()) ||
+            if (!_precise || !curve || !(curve->getE() > 0) || !std::isfinite(curve->getE()) ||
                 x < lo || x > hi) return nullptr;
             return x == 0 ? curve->getC0() : x == 1 ? curve->getC1() : nullptr;
         };
@@ -1812,8 +1807,9 @@ private:
             if (!std::isfinite(values[c]) || std::abs(values[c]) >= 32768) return false;
         }
         // A piece that starts in the colour the one before ended in goes on from its stop.
-        // A hard edge between two tints can be finer than Poppler's fixed-point colour.
-        auto const same = [this](double a, double b) { return _plates ? a == b : dblToCol(a) == dblToCol(b); };
+        // Both named inks and mask coverage can have a step finer than
+        // Poppler's fixed-point colour at two stops with the same offset.
+        auto const same = [this](double a, double b) { return _precise ? a == b : dblToCol(a) == dblToCol(b); };
         // A constant interval next to zero can be very short and still have two distinct ends.
         if (!stops.empty() && stops.back().offset == offset &&
             std::equal(values.begin(), values.begin() + _comps, stops.back().values.begin(), same)) {
@@ -1829,7 +1825,7 @@ private:
     int _remaining = LIMIT; // Count even skipped knots in clipped or nested functions.
     int _pieces = 0;
     int const _comps;
-    bool const _plates;
+    bool const _precise;
 };
 
 // The PDF writer repeats the very same ramp in alternating directions. Compare
@@ -1944,7 +1940,8 @@ bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *stat
         end = 1;
     }
     auto const colorants = _colorants(space);
-    ShadingStops ramp(space->getNComps(), !colorants.empty());
+    bool const coverage = space->getMode() == csDeviceGray && _insideSoftMask();
+    ShadingStops ramp(space->getNComps(), coverage || !colorants.empty());
     if (!ramp.read(func, start, end, 0, 1)) {
         return false;
     }
@@ -1988,7 +1985,6 @@ bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *stat
         plates.push_back(mix);
     }
 
-    bool const coverage = space->getMode() == csDeviceGray && _insideSoftMask();
     for (std::size_t i = 0; i < ramp.stops.size(); ++i) {
         auto &stop = ramp.stops[i];
         // Fixed CSS precision can merge two PDF knots near zero before the
@@ -2010,16 +2006,14 @@ bool SvgBuilder::_addGradientStops(Inkscape::XML::Node *gradient, GfxState *stat
             } else {
                 color = _processColor(own.process, intent);
             }
+        } else if (coverage) {
+            color = "#ffffff";
+            opacity = std::clamp(stop.values[0], 0.0, 1.0);
         } else {
-            auto const fallback = stop.gfx_color(space->getNComps());
-            if (coverage) {
-                color = "#ffffff";
-                opacity = std::clamp(colToDbl(fallback.c[0]), 0.0, 1.0);
-            } else {
-                color = convertGfxColor(fallback, space, intent);
-            }
+            color = convertGfxColor(stop.gfx_color(space->getNComps()), space, intent);
         }
         Inkscape::CSSOStringStream os_opacity;
+        os_opacity.precision(10); // Enough for the editor's 24-bit stop opacity.
         os_opacity << opacity;
         auto css = sp_repr_css_attr_new();
         sp_repr_css_set_property(css, "stop-opacity", os_opacity.str().c_str());

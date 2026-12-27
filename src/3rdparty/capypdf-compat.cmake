@@ -469,6 +469,13 @@ proof_capypdf_overlay(document.cpp
         fmt.add_token(std::string_view(buf, end));
     }]==])
 
+# In a Type 2 function a DeviceGray endpoint can be a stop's soft
+# mask coverage. The default six places collapse neighbouring 24-bit
+# values. LimitDouble already guarantees a number in the unit interval.
+proof_capypdf_overlay(document.cpp
+    [==[        fmt.add_token(gray->v.v());]==]
+    [==[        fmt.add_token(std::format("{:.10f}", gray->v.v()));]==])
+
 # The default double formatter can write "1e-06", an invalid PDF number.
 # Six decimal places can also shift every dash under a large transform.
 # Use shortest fixed decimals for both lengths and phase, on paths and text.

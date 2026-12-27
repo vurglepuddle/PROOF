@@ -121,12 +121,12 @@ public:
 
     // Property setting
     void setDocumentSize(double width, double height);  // Document size in px
-    void setMargins(const Geom::Rect &page, const Geom::Rect &margins, const Geom::Rect &bleed);
+    void setPageBoxes(const Geom::Rect &page, const Geom::Rect &margins, const Geom::Rect &bleed);
     void cropPage(const Geom::Rect &bbox);
     void setMetadata(char const * name, const std::string &content);
     void setAsLayer(const char *layer_name = nullptr, bool visible = true);
     void setGroupOpacity(double opacity);
-    void pushPage(const std::string &label, GfxState *state);
+    void pushPage(const std::string &label);
     void setPageMode(bool as_pages) { _as_pages = as_pages; }
 
     // Path adding

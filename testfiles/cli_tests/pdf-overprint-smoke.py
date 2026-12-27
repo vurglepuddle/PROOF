@@ -152,11 +152,78 @@ def placement_control(filename):
     writer.write(filename)
 
 
+def shaded_control(filename):
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject, DictionaryObject, FloatObject,
+                               NameObject, NumberObject)
+
+    def obj(**fields):
+        return DictionaryObject({NameObject('/' + k): v for k, v in fields.items()})
+
+    def nums(*values):
+        return ArrayObject(NumberObject(v) for v in values)
+
+    def ramp(start, end):
+        return obj(FunctionType=NumberObject(2), Domain=nums(0, 1), C0=nums(*start), C1=nums(*end), N=NumberObject(1))
+
+    def shade(space, function, radial=False):
+        return obj(ShadingType=NumberObject(3 if radial else 2), ColorSpace=space, Function=function,
+                   Coords=nums(45, 75, 0, 45, 75, 15) if radial else nums(30, 120, 60, 120),
+                   Extend=ArrayObject([BooleanObject(True), BooleanObject(True)]))
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=300, height=180)
+    cmyk = NameObject('/DeviceCMYK')
+    process = ramp((0, 0, 1, 0), (0, 1, 0, 0))
+    tint = ramp((0,), (1,))
+    alternate = ramp((0, 0, 0, 0), (1, 0, 0, 0))
+    spot = ArrayObject([NameObject('/Separation'), NameObject('/Foil'), cmyk, alternate])
+    cyan = ArrayObject([NameObject('/DeviceN'), ArrayObject([NameObject('/Cyan')]), cmyk, alternate])
+    shades = obj(Ax=shade(cmyk, process), Rad=shade(cmyk, process, True), Ink=shade(spot, tint),
+                 Plate=shade(cyan, tint), RGB=shade(NameObject('/DeviceRGB'), ramp((1, 1, 0), (1, 0, 0))))
+
+    def group(box, contents):
+        stream = DecodedStreamObject()
+        stream.set_data(contents)
+        stream.update(obj(Type=NameObject('/XObject'), Subtype=NameObject('/Form'), BBox=nums(*box),
+                          Group=obj(S=NameObject('/Transparency'), CS=cmyk, I=BooleanObject(True)),
+                          Resources=obj(Shading=shades)))
+        return writer._add_object(stream)
+
+    panel = group((10, 10, 60, 40), b'/Ax sh')
+    mask = group((90, 10, 120, 40), b'/Ax sh')
+    states = obj(F=obj(op=BooleanObject(True), OPM=NumberObject(0)),
+                 O=obj(op=BooleanObject(True), OPM=NumberObject(1)),
+                 S=obj(OP=BooleanObject(True), op=BooleanObject(False), OPM=NumberObject(1)),
+                 H=obj(ca=FloatObject(.4), CA=FloatObject(.7)), M=obj(BM=NameObject('/Multiply')),
+                 Mask=obj(SMask=obj(S=NameObject('/Luminosity'), G=mask)))
+    page[NameObject('/Resources')] = obj(ExtGState=states, Shading=shades, XObject=obj(Panel=panel))
+    contents = DecodedStreamObject()
+    contents.set_data(b"""
+        4 w 0 0 0 1 K
+        q /S gs 1 0 0 1 24 0 cm 40 80 40 -40 re S Q
+        q /F gs 30 120 30 30 re W n /Ax sh Q
+        q /S gs .75 0 0 -.75 0 180 cm 120 40 40 40 re S Q
+        q /O gs /H gs 90 150 30 -30 re W n /Ax sh Q
+        q /F gs /H gs /M gs 165 120 30 30 re W n /Ax sh Q
+        q /F gs 30 60 30 30 re W n /Rad sh Q
+        q 95 60 30 30 re W n /Ax sh Q
+        q /S gs /H gs 165 60 30 30 re W n /Rad sh Q
+        q /O gs 230 120 30 30 re W n /Ink sh Q
+        q /F gs 230 60 30 30 re W n /Plate sh Q
+        q /O gs /M gs 230 10 30 30 re W n /RGB sh Q
+        q /H gs /Panel Do Q
+        q /F gs /Mask gs /H gs 90 10 30 30 re W n /Ax sh Q
+    """)
+    page[NameObject('/Contents')] = writer._add_object(contents)
+    writer.write(filename)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -179,6 +246,36 @@ def main():
     def check(label, ok, value):
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
+
+    if args.only in (None, 'shaded'):
+        original, saved = out / 'shaded.pdf', out / 'shaded.svg'
+        shaded_control(original)
+        run('shaded', args.inkscape, original, f'--export-filename={saved}')
+        root = ET.parse(saved).getroot()
+        svg, proof = '{http://www.w3.org/2000/svg}', '{urn:x-proof:document:1}'
+        paths = [p for group in root if group.tag != svg + 'defs' for p in group.iter(svg + 'path')]
+        flags = [(p.get(proof + 'overprint'), p.get(proof + 'overprint-mode')) for p in paths]
+        off, stroke, zero, one = (None, None), ('stroke', '1'), ('fill', '0'), ('fill', '1')
+        check('direct shading uses nonstroking overprint only on press paints',
+              flags == [stroke, zero, stroke, one, zero, zero, off, off, one, zero, off, off, zero], flags)
+        masks = list(root.iter(svg + 'mask'))
+        check('mask coverage has no overprint', len(masks) == 1
+              and all(proof + 'overprint' not in n.attrib for n in masks[0].iter()), len(masks))
+        if len(paths) == 13:
+            def fill_opacity(node):
+                style = dict(part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
+                return float(style.get('fill-opacity', node.get('fill-opacity', 1)))
+
+            opacity = [fill_opacity(p) for p in paths]
+            check('shading opacity is independent of pen and group opacity',
+                  opacity == [1, 1, 1, .4, .4, 1, 1, .4, 1, 1, 1, 1, .4], opacity)
+            check('transparency group applies its own opacity once', float(paths[11].get('opacity', 1)) == .4,
+                  paths[11].attrib)
+            check('only the blended shadings multiply',
+                  [i for i, p in enumerate(paths) if 'multiply' in p.get('style', '')] == [4, 10], 'CMYK and RGB')
+            check('adjacent pen and shaded clip retain separate placements',
+                  paths[0].get('d') == paths[1].get('d') and paths[0].get('transform') != paths[1].get('transform'),
+                  [p.get('transform') for p in paths[:2]])
 
     if args.only in (None, 'placements'):
         original, saved = out / 'placements.pdf', out / 'placements.svg'

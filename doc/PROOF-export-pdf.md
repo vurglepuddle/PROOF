@@ -753,6 +753,31 @@ Inkscape's own PDF test drawings (`testfiles/cli_tests/testcases/pdfoutput`) wer
 Large picture enlargements can still differ. Poppler rounds the tiles of turned patterns.
 Ghostscript places them correctly.
 
+## Opening a PDF again
+
+The internal importer uses the same page transform for artwork and
+page boxes. A shifted CropBox or negative media origin, rotated pages
+and an asymmetric TrimBox keep their placement. Multiple pages use
+their own clipping choices. The `pdf-page-origin-smoke.py` controls
+check both rendered bounds and SVG page data. For an independent
+rendering comparison, use `ai-hard-stop-output-smoke.py --only page-origins`.
+
+Consecutive outlines and fills may describe one path. They stay
+separate across changes in placement, clipping and blending. Supported
+direct shadings retain the nonstroking opacity and the overprint flag
+on press colours. A transparency group applies its opacity once.
+Exporting a gradient with explicit overprint still gives a warning.
+
+Supported spot fills and Classic stops retain fine tints through
+PDF reopen. Two Forms using the same local resource name may refer
+to different inks. A stencil uses the current fill, and a coloured
+pattern tile can have its own named fill or stroke. An opacity mask
+supplies coverage and contributes no named plate. Grey shading
+functions used for that coverage retain small changes next to
+transparent and opaque stops. The `fine-coverage` controls read the
+function endpoints as well as the reopened stops, since these
+differences can be invisible in an eight-bit preview.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer

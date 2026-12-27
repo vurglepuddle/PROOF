@@ -158,6 +158,7 @@ def main():
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', type=Path)
     ap.add_argument('--output', required=True, type=Path)
+    ap.add_argument('--only', choices=['page-origins'], help='Run only the three generated PDF Form placements.')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -189,6 +190,32 @@ def main():
         p = run(label + '-png', exe, source, '--export-type=png', f'--export-filename={target}', '--export-dpi=96',
                 '--export-area-page')
         return target, (p.stdout + p.stderr).decode('utf-8', 'replace')
+
+    def page_origins():
+        for name, rotate, crop in [('form-space', 0, False), ('rotated-form-space', 90, False),
+                                   ('cropped-form-space', 0, True)]:
+            fixture = out / (name + '.pdf')
+            pattern_space_pdf(fixture, rotate, crop)
+            reference = out / (name + '-reference')
+            run(name + '-reference', pdftoppm, '-cropbox', '-r', '96', '-png', '-singlefile', fixture, reference)
+            imported, _ = png(name + '-imported', fixture)
+            a, b = pixels(reference.with_suffix('.png')), pixels(imported)
+            same_size = a.shape == b.shape
+            differences = np.abs(a-b).max(axis=2) if same_size else None
+            # Independent reference, including every form placement and page restoration.
+            over24 = float((differences > 24).mean()) if same_size else 1
+            check(name + ': PDF import matches the independent page within one percent', same_size and over24 <= .01,
+                  dict(reference=list(a.shape), imported=list(b.shape), over24=round(over24, 5)))
+
+    def finish():
+        report = dict(checks=checks, passed=sum(c['passed'] for c in checks), total=len(checks))
+        (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        print(f'{report["passed"]}/{report["total"]} checks passed. {out / "report.json"}')
+        return int(report['passed'] != report['total'])
+
+    if args.only == 'page-origins':
+        page_origins()
+        return finish()
 
     def records_of(ai):
         from pypdf import PdfReader
@@ -271,24 +298,8 @@ def main():
     check('second write retains hard edges and reopens natively', 'opens from its PDF page' not in log
           and close(results), json.dumps(results))
 
-    for name, rotate, crop in [('form-space', 0, False), ('rotated-form-space', 90, False)]:
-        fixture = out / (name + '.pdf')
-        pattern_space_pdf(fixture, rotate, crop)
-        reference = out / (name + '-reference')
-        run(name + '-reference', pdftoppm, '-cropbox', '-r', '96', '-png', '-singlefile', fixture, reference)
-        imported, _ = png(name + '-imported', fixture)
-        a, b = pixels(reference.with_suffix('.png')), pixels(imported)
-        same_size = a.shape == b.shape
-        differences = np.abs(a-b).max(axis=2) if same_size else None
-        # Independent reference, including every form placement and page restoration.
-        over24 = float((differences > 24).mean()) if same_size else 1
-        check(name + ': PDF import matches the independent page within one percent', same_size and over24 <= .01,
-              dict(reference=list(a.shape), imported=list(b.shape), over24=round(over24, 5)))
-
-    report = dict(checks=checks, passed=sum(c['passed'] for c in checks), total=len(checks))
-    (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    print(f'{report["passed"]}/{report["total"]} checks passed. {out / "report.json"}')
-    return int(report['passed'] != report['total'])
+    page_origins()
+    return finish()
 
 
 if __name__ == '__main__':
