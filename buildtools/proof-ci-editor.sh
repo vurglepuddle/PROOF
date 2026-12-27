@@ -491,6 +491,8 @@ case "$scope" in
             PreflightPicture.LinkedFileAndCachedPreview \
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
+            PreflightReportTest.NamedLimitsKeepOnlyTheFiveDisplayedLimits \
+            PreflightReportTest.NamedLimitsPreserveUnreadableSetsAndRejectAmbiguity \
             PreflightReportTest.SourceCmykIsOptionalAndFlagsOnlyStrongerMixes \
             PreflightReportTest.SourceCmykMeshUsesTheStrongestAuthoredCornerOncePerPaint \
             PreflightReportTest.SourceCmykLimitIsAWholePercentage \

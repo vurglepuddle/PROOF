@@ -35,6 +35,23 @@ another reading. A new check starts with **All findings** and **All pages**.
 Recheck after replacing a linked file on disk, too.
 An external change may leave the drawing itself unchanged.
 
+## Reuse limits for another job
+
+Enter the minimum resolution, minimum type size, minimum line width,
+text margin and CMYK limit. Open **Saved limits** beside **Recheck**,
+enter a new name and choose **Save limits**. The set is available in
+your other documents. Output scale and bleed stay specific to the job.
+Choose the values with your printer.
+
+Choosing a name shows the five values. **Apply** puts them into the
+window, including any disabled limits. Choose **Recheck** to inspect
+the current drawing at those values. Nothing is applied automatically
+when you open a drawing. A set cannot alter the drawing or its PDF settings.
+
+You can keep up to 64 sets with names of up to 60 characters.
+Saving under a new name keeps previous versions. **Delete** asks for
+confirmation and leaves the five values already in the window intact.
+
 ## Set the final size first
 
 Use 100% when the document already has its print dimensions. For a

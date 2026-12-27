@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <iomanip>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -20,6 +21,7 @@
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/expander.h>
@@ -27,10 +29,14 @@
 #include <gtkmm/label.h>
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
+#include <gtkmm/listitem.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/popover.h>
 #include <gtkmm/scrolledwindow.h>
+#include <gtkmm/separator.h>
+#include <gtkmm/signallistitemfactory.h>
 #include <gtkmm/spinbutton.h>
+#include <gtkmm/stringobject.h>
 #include <gtkmm/textbuffer.h>
 #include <gtkmm/textview.h>
 #include <gtkmm/window.h>
@@ -43,6 +49,7 @@
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "inkscape-window.h"
 #include "object/sp-item.h"
+#include "preflight-limits.h"
 #include "preflight/report.h"
 #include "preflight/text.h"
 #include "preferences.h"
@@ -165,6 +172,69 @@ Glib::ustring finding_detail(Preflight::Finding const &finding, SPDocument const
     return text;
 }
 
+/// Let a screen reader say a text that changes while the focus is elsewhere.
+void announce_preflight([[maybe_unused]] Gtk::Widget &widget, [[maybe_unused]] Glib::ustring const &text)
+{
+#if GTK_CHECK_VERSION(4, 14, 0)
+    gtk_accessible_announce(GTK_ACCESSIBLE(widget.gobj()), text.c_str(), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+#endif
+}
+
+/// What a saved set holds, with the same decimals as the fields.
+Glib::ustring limits_text(Preflight::Policy const &limits)
+{
+    auto number = [](double value, int digits) {
+        return Glib::ustring::format(std::fixed, std::setprecision(digits), value);
+    };
+    auto const margin = limits.text_margin_mm > 0 ? Glib::ustring::compose(_("%1 mm"), number(limits.text_margin_mm, 2))
+                                                  : Glib::ustring(_("off"));
+    auto const cmyk = limits.maximum_cmyk_percent > 0
+                          ? Glib::ustring::compose(_("%1%%"), number(limits.maximum_cmyk_percent, 0))
+                          : Glib::ustring(_("off"));
+    return Glib::ustring::compose(_("Resolution %1 ppi, type %2 pt, line %3 pt, text margin %4, CMYK limit %5"),
+                                  number(limits.minimum_ppi, 0), number(limits.minimum_em_pt, 2),
+                                  number(limits.minimum_line_pt, 2), margin, cmyk);
+}
+
+Glib::ustring save_error(PreflightLimits::Result result)
+{
+    using enum PreflightLimits::Result;
+    switch (result) {
+        case Saved: break;
+        case InvalidName:
+            return Glib::ustring::compose(_("Not saved. Enter a name of up to %1 characters on one line."),
+                                          PreflightLimits::MAX_NAME);
+        case Duplicate: return _("Not saved. A set with this name already exists. Enter a different name.");
+        case InvalidLimits: return _("Not saved. Use no more than two decimal places in the limits.");
+        case Full: return _("Not saved. There is no room for another set. Delete one first.");
+        case WriteFailed: return _("The set could not be saved.");
+    }
+    return {};
+}
+
+/// Wrap whole names in the open list and shorten the one in the closed control. Neither may set the width.
+Glib::RefPtr<Gtk::SignalListItemFactory> name_factory(bool whole)
+{
+    auto factory = Gtk::SignalListItemFactory::create();
+    factory->signal_setup().connect([whole](Glib::RefPtr<Gtk::ListItem> const &item) {
+        auto label = Gtk::make_managed<Gtk::Label>();
+        if (whole) {
+            readable(*label);
+        } else {
+            label->set_xalign(0);
+            label->set_ellipsize(Pango::EllipsizeMode::END);
+        }
+        label->set_max_width_chars(whole ? 36 : 22);
+        item->set_child(*label);
+    });
+    factory->signal_bind().connect([](Glib::RefPtr<Gtk::ListItem> const &item) {
+        auto const text = std::dynamic_pointer_cast<Gtk::StringObject>(item->get_item());
+        auto const label = dynamic_cast<Gtk::Label *>(item->get_child());
+        if (text && label) label->set_text(text->get_string());
+    });
+    return factory;
+}
+
 // Focus can leave an entry before Recheck runs. Keep the last valid
 // adjustment and leave an unfinished number visible for correction.
 class PolicyField final : public Gtk::SpinButton
@@ -189,9 +259,8 @@ public:
         get_range(low, high);
         if (end == text.c_str() || *end || !std::isfinite(value) || value < low || value > high) return false;
         if (!get_digits()) return value == std::floor(value);
-        // Only the optional margin starts at zero. An extra decimal must
-        // never turn the check off or use a different limit from the display.
-        return low != 0 || value == std::round(value * 100.) / 100.;
+        // Never check or store a more precise number than the field shows.
+        return value == std::round(value * 100.) / 100.;
     }
 
 private:
@@ -207,6 +276,27 @@ public:
 private:
     void changed();
     void bleed_options();
+    /// Take the number as it is typed now, or mark the field, explain and move the focus there.
+    bool accept(PolicyField &field, double &value, char const *message);
+    /// The five limits that a set can hold. Scale and bleed belong to the job and are not looked at.
+    bool read_limits(Preflight::Policy &policy);
+
+    /// Build the popover for saved sets of limits.
+    void limit_sets();
+    /// Read the sets again and choose @a keep if its record is still the same.
+    void list_sets(PreflightLimits::Preset keep = {});
+    PreflightLimits::Preset const *chosen_set() const;
+    /// Describe the choice. This never changes the limits in use.
+    void show_set();
+    /// Whether the record is still the one that was shown. If not, list the sets again, which
+    /// invalidates references to the old ones, and say so.
+    bool still_saved(PreflightLimits::Preset const &set);
+    void set_note(Glib::ustring const &text);
+    void save_set();
+    void apply_set();
+    void ask_delete();
+    void delete_set();
+
     void show_inks();
     /// Offer the categories of the current report with their counts, starting at all findings.
     void show_filter();
@@ -242,7 +332,17 @@ private:
     Gtk::TextView _ink_names;
     Gtk::Grid _settings;
     PolicyField _scale, _ppi, _type, _line, _margin, _cmyk;
-    Gtk::SpinButton *_invalid = nullptr;
+
+    Gtk::MenuButton _saved;
+    UI::Widget::DropDownList _set_choice; ///< Starts with a row that chooses nothing.
+    Gtk::Label _set_values, _set_note, _ask_text;
+    Gtk::Entry _set_name;
+    Gtk::Button _apply_set{_("_Apply"), true}, _delete_set{_("_Delete…"), true}, _save_set{_("Sa_ve limits"), true};
+    Gtk::Box _ask{Gtk::Orientation::VERTICAL, 8}; ///< The question before a set is deleted.
+    Gtk::Button _confirm_delete{_("D_elete set"), true}, _keep_set{_("_Cancel"), true};
+    std::vector<PreflightLimits::Preset> _sets;
+    std::optional<PreflightLimits::Preset> _deleting; ///< Exactly what the question names.
+
     Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
     Gtk::CheckButton _custom{_("Use sa_ved custom PDF bleed in this check"), true}, _trim{_("Tr_im only"), true};
     PageBleed::Sides _saved_bleed{};
@@ -322,7 +422,9 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _counts.add_css_class("title-2");
     _summary.set_name("PreflightSummary");
     _status.set_name("PreflightStatus");
+    limit_sets();
     _heading.append(_counts);
+    _heading.append(_saved);
     _heading.append(_recheck);
     _body.append(_heading);
     _body.append(_summary);
@@ -367,8 +469,8 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, show->gobj(), nullptr,
                                    GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
     // Scrolling the page with the wheel must not hide findings when the pointer gets over the closed
-    // filter. Its open list has a surface of its own and still scrolls.
-    for (Gtk::Widget *control : std::array<Gtk::Widget *, 2>{&_filter, &_page_filter}) {
+    // filter, nor choose another saved set. An open list has a surface of its own and still scrolls.
+    for (Gtk::Widget *control : std::array<Gtk::Widget *, 3>{&_filter, &_page_filter, &_set_choice}) {
         auto wheel = Gtk::EventControllerScroll::create();
         wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
         wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
@@ -452,8 +554,9 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     gtk_event_controller_set_name(GTK_EVENT_CONTROLLER(keys->gobj()), "PreflightEscape");
     keys->signal_key_pressed().connect([this](guint key, guint, Gdk::ModifierType) {
         if (key != GDK_KEY_Escape) return false;
-        if (_details.get_popover()->get_visible()) {
-            _details.popdown();
+        for (auto button : {&_details, &_saved}) {
+            if (!button->get_popover()->get_visible()) continue;
+            button->popdown();
             return true;
         }
         close();
@@ -463,7 +566,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
 
     set_focus(_recheck);
     signal_close_request().connect([this] { unset_focus(); return false; }, false);
-    auto dismiss = [this](auto...) { unset_focus(); hide(); };
+    auto dismiss = [this](auto...) { _saved.popdown(); unset_focus(); hide(); };
     _connections.emplace_back(desktop.connectDestroy(dismiss));
     _connections.emplace_back(desktop.connectDocumentReplaced(dismiss));
     _connections.emplace_back(desktop.signal_zoom_changed.connect([this](double) { _cue.reset(); }));
@@ -498,11 +601,11 @@ void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton 
     spin.set_value(value);
     gtk_accessible_update_relation(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE,
                                    _status.gobj(), nullptr, -1);
-    spin.signal_changed().connect([this] {
-        if (_invalid) {
-            _invalid->reset_state(Gtk::Accessible::State::INVALID);
-            _invalid->remove_css_class("error");
-            _invalid = nullptr;
+    spin.signal_changed().connect([this, &spin] {
+        // A mark stays until its own text changes. Applying a saved set must not hide a mistake in the scale.
+        if (spin.has_css_class("error")) {
+            spin.reset_state(Gtk::Accessible::State::INVALID);
+            spin.remove_css_class("error");
             _status.set_text(_("The document or limits changed. Recheck to see current findings."));
         }
         changed();
@@ -563,34 +666,269 @@ void PreflightWindow::changed()
     _status.set_text(_("The document or limits changed. Recheck to see current findings."));
 }
 
+bool PreflightWindow::accept(PolicyField &field, double &value, char const *message)
+{
+    if (field.read(value)) {
+        field.set_value(value);
+        return true;
+    }
+    changed();
+    _status.set_text(message);
+    field.add_css_class("error");
+    gtk_accessible_update_state(GTK_ACCESSIBLE(field.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                GTK_ACCESSIBLE_INVALID_TRUE, -1);
+    // Closing a popover restores focus to its button. Select the field
+    // afterwards so a keyboard user can fix the value immediately.
+    _saved.popdown();
+    field.grab_focus();
+    field.select_region(0, -1);
+    return false;
+}
+
+bool PreflightWindow::read_limits(Preflight::Policy &policy)
+{
+    return accept(_ppi, policy.minimum_ppi, _("For minimum resolution, enter a whole number from 1 to 100000 ppi.")) &&
+           accept(_type, policy.minimum_em_pt, _("Enter a minimum type size from 0.01 to 100000 pt.")) &&
+           accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt.")) &&
+           accept(_margin, policy.text_margin_mm,
+                  _("Enter a text margin from 0.01 to 100000 mm with up to two decimal places, or 0 to turn off.")) &&
+           accept(_cmyk, policy.maximum_cmyk_percent,
+                  _("Enter a whole CMYK percentage from 1 to 400, or 0 to turn off."));
+}
+
+void PreflightWindow::limit_sets()
+{
+    _saved.set_name("PreflightSavedLimits");
+    _saved.set_label(_("Sav_ed limits"));
+    _saved.set_use_underline();
+    _saved.set_valign(Gtk::Align::CENTER);
+    _saved.set_tooltip_text(_("Save the limits in this window under a name, or use limits you saved before."));
+
+    auto scope = Gtk::make_managed<Gtk::Label>(
+        _("Save your limits for resolution, type, line width, text margin and CMYK. "
+          "Use them in any document. Output scale, bleed and PDF settings stay as they are."));
+    for (auto label : {scope, &_set_values, &_ask_text, &_set_note}) {
+        // A popover takes its natural width, so a long name needs this limit as well as wrapping.
+        readable(*label);
+        label->set_max_width_chars(44);
+    }
+
+    auto choose = Gtk::make_managed<Gtk::Label>(_("_Set:"), true);
+    choose->set_xalign(0);
+    choose->set_mnemonic_widget(_set_choice);
+    _set_choice.set_name("PreflightLimitSet");
+    _set_choice.set_hexpand();
+    _set_choice.set_factory(name_factory(false));
+    _set_choice.set_list_factory(name_factory(true));
+    _set_values.set_name("PreflightLimitValues");
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_set_choice.gobj()),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY, choose->gobj(), nullptr,
+                                   GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _set_values.gobj(), nullptr, -1);
+    _set_choice.signal_changed().connect([this] { if (_doc) show_set(); });
+
+    _apply_set.set_name("PreflightLimitApply");
+    _apply_set.set_tooltip_text(_("Replace all five limits in this window with the chosen set. Recheck afterwards."));
+    _apply_set.signal_clicked().connect([this] { apply_set(); });
+    _delete_set.set_name("PreflightLimitDelete");
+    _delete_set.set_tooltip_text(_("Remove the chosen set from your preferences. You are asked first."));
+    _delete_set.signal_clicked().connect([this] { ask_delete(); });
+    auto actions = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    actions->append(_apply_set);
+    actions->append(_delete_set);
+
+    _ask.set_name("PreflightLimitQuestion");
+    _confirm_delete.set_name("PreflightLimitDeleteConfirm");
+    _confirm_delete.signal_clicked().connect([this] { delete_set(); });
+    _keep_set.set_name("PreflightLimitDeleteCancel");
+    _keep_set.signal_clicked().connect([this] {
+        _deleting.reset();
+        _ask.set_visible(false);
+        _delete_set.grab_focus();
+    });
+    auto answers = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    for (auto button : {&_confirm_delete, &_keep_set}) {
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(button->gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _ask_text.gobj(), nullptr, -1);
+        answers->append(*button);
+    }
+    _ask.append(_ask_text);
+    _ask.append(*answers);
+
+    auto name = Gtk::make_managed<Gtk::Label>(_("_New name:"), true);
+    name->set_xalign(0);
+    name->set_mnemonic_widget(_set_name);
+    _set_name.set_name("PreflightLimitName");
+    _set_name.set_width_chars(10);
+    _set_name.set_hexpand();
+    _set_note.set_name("PreflightLimitNote");
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_set_name.gobj()),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY, name->gobj(), nullptr,
+                                   GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _set_note.gobj(), nullptr, -1);
+    _set_name.signal_activate().connect([this] { save_set(); });
+    _save_set.set_name("PreflightLimitSave");
+    _save_set.set_tooltip_text(_("Save the five limits now in this window as a new set. Saved sets are never overwritten."));
+    _save_set.signal_clicked().connect([this] { save_set(); });
+
+    auto panel = Gtk::make_managed<Gtk::Grid>();
+    panel->set_row_spacing(8);
+    panel->set_column_spacing(8);
+    panel->set_margin_end(8);
+    panel->attach(*scope, 0, 0, 3, 1);
+    panel->attach(*choose, 0, 1);
+    panel->attach(_set_choice, 1, 1, 2, 1);
+    panel->attach(_set_values, 0, 2, 3, 1);
+    panel->attach(*actions, 0, 3, 3, 1);
+    panel->attach(_ask, 0, 4, 3, 1);
+    panel->attach(*Gtk::make_managed<Gtk::Separator>(), 0, 5, 3, 1);
+    panel->attach(*name, 0, 6);
+    panel->attach(_set_name, 1, 6);
+    panel->attach(_save_set, 2, 6);
+    panel->attach(_set_note, 0, 7, 3, 1);
+    auto view = Gtk::make_managed<Gtk::ScrolledWindow>();
+    view->set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    view->set_propagate_natural_width();
+    view->set_propagate_natural_height();
+    view->set_max_content_height(440);
+    view->set_child(*panel);
+    auto popover = Gtk::make_managed<Gtk::Popover>();
+    popover->set_child(*view);
+    // Another window can save or delete sets while this list is closed. Only read them here.
+    popover->signal_show().connect([this] {
+        auto const *set = chosen_set();
+        if (!set) list_sets();
+        else if (still_saved(*set)) list_sets(*set);
+    });
+    _saved.set_popover(*popover);
+    show_set();
+}
+
+void PreflightWindow::list_sets(PreflightLimits::Preset keep)
+{
+    _sets = PreflightLimits::list();
+    _set_choice.remove_all();
+    _set_choice.append(_sets.empty() ? _("No saved sets") : _("Choose a set"));
+    unsigned chosen = 0;
+    for (auto const &set : _sets) {
+        auto const row = _set_choice.append(set.name);
+        if (set.slot == keep.slot && set.record == keep.record) chosen = row;
+    }
+    _set_choice.enable_search(_sets.size() > 12);
+    _set_choice.set_selected(chosen);
+    show_set();
+}
+
+PreflightLimits::Preset const *PreflightWindow::chosen_set() const
+{
+    auto const index = _set_choice.get_selected();
+    return index > 0 && index <= _sets.size() ? &_sets[index - 1] : nullptr;
+}
+
+void PreflightWindow::show_set()
+{
+    auto const *set = chosen_set();
+    // A question or a message about the previous choice doesn't apply to this one.
+    _deleting.reset();
+    _ask.set_visible(false);
+    set_note({});
+    _set_values.set_text(set ? limits_text(set->limits) : Glib::ustring{});
+    _set_values.set_visible(set != nullptr);
+    _set_choice.set_tooltip_text(set ? set->name : Glib::ustring{});
+    _set_choice.set_has_tooltip(set != nullptr);
+    _apply_set.set_sensitive(set != nullptr);
+    _delete_set.set_sensitive(set != nullptr);
+}
+
+bool PreflightWindow::still_saved(PreflightLimits::Preset const &set)
+{
+    if (PreflightLimits::current(set)) return true;
+    list_sets();
+    set_note(_("The chosen set was changed or deleted in another window. Choose a set again."));
+    _set_choice.grab_focus();
+    return false;
+}
+
+void PreflightWindow::set_note(Glib::ustring const &text)
+{
+    _set_note.set_text(text);
+    _set_note.set_visible(!text.empty());
+    if (!text.empty()) announce_preflight(_set_note, text);
+}
+
+void PreflightWindow::save_set()
+{
+    if (!_doc || _pending.connected()) return;
+    Preflight::Policy limits;
+    if (!read_limits(limits)) {
+        // Keep the typed name for another try.
+        _status.set_text(_status.get_text() + " " + _("The set was not saved."));
+        announce_preflight(_status, _status.get_text());
+        return;
+    }
+    PreflightLimits::Preset saved;
+    auto const result = PreflightLimits::save_as(_set_name.get_text(), limits, saved);
+    if (result != PreflightLimits::Result::Saved) {
+        set_note(save_error(result));
+        _set_name.grab_focus();
+        return;
+    }
+    _set_name.set_text("");
+    list_sets(saved);
+    set_note(Glib::ustring::compose(_("Saved %1."), quoted_name(saved.name)));
+}
+
+void PreflightWindow::apply_set()
+{
+    auto const *set = chosen_set();
+    if (!set || !_doc || _pending.connected() || !still_saved(*set)) return;
+    // This also replaces unfinished text over an unchanged value. Any difference clears the report.
+    auto const &limits = set->limits;
+    _ppi.set_value(limits.minimum_ppi);
+    _type.set_value(limits.minimum_em_pt);
+    _line.set_value(limits.minimum_line_pt);
+    _margin.set_value(limits.text_margin_mm);
+    _cmyk.set_value(limits.maximum_cmyk_percent);
+    if (_report) {
+        set_note(_("The limits in this window already match this set."));
+        return;
+    }
+    _status.set_text(Glib::ustring::compose(_("Applied %1. Recheck to see current findings."), quoted_name(set->name)));
+    announce_preflight(_status, _status.get_text());
+    _saved.popdown();
+    _recheck.grab_focus();
+}
+
+void PreflightWindow::ask_delete()
+{
+    auto const *set = chosen_set();
+    if (!set || !_doc || _pending.connected() || !still_saved(*set)) return;
+    set_note({});
+    _deleting = *set;
+    _ask_text.set_text(Glib::ustring::compose(_("Delete %1? The limits now in this window stay as they are."),
+                                              quoted_name(set->name)));
+    _ask.set_visible(true);
+    _keep_set.grab_focus();
+}
+
+void PreflightWindow::delete_set()
+{
+    auto const set = std::exchange(_deleting, {});
+    if (!set || !_doc || _pending.connected() || !still_saved(*set)) return;
+    bool const gone = PreflightLimits::erase(*set);
+    if (gone) list_sets();
+    else list_sets(*set);
+    set_note(gone ? Glib::ustring::compose(_("Deleted %1."), quoted_name(set->name))
+                  : Glib::ustring(_("The set could not be deleted.")));
+    _set_choice.grab_focus();
+}
+
 void PreflightWindow::recheck()
 {
     if (!_doc || _pending.connected()) return;
+    _saved.popdown();
     _recheck.grab_focus();
     Preflight::Policy policy;
-    auto accept = [this](PolicyField &field, double &value, char const *message) {
-        if (field.read(value)) {
-            field.set_value(value);
-            return true;
-        }
-        changed();
-        _invalid = &field;
-        _status.set_text(message);
-        field.add_css_class("error");
-        gtk_accessible_update_state(GTK_ACCESSIBLE(field.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
-                                    GTK_ACCESSIBLE_INVALID_TRUE, -1);
-        field.grab_focus();
-        field.select_region(0, -1);
-        return false;
-    };
     if (!accept(_scale, policy.output_scale, _("Enter an output scale from 0.01% to 100000%.")) ||
-        !accept(_ppi, policy.minimum_ppi, _("For minimum resolution, enter a whole number from 1 to 100000 ppi.")) ||
-        !accept(_type, policy.minimum_em_pt, _("Enter a minimum type size from 0.01 to 100000 pt.")) ||
-        !accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt.")) ||
-        !accept(_margin, policy.text_margin_mm,
-                _("Enter a text margin from 0.01 to 100000 mm with up to two decimal places, or 0 to turn off.")) ||
-        !accept(_cmyk, policy.maximum_cmyk_percent,
-                _("Enter a whole CMYK percentage from 1 to 400, or 0 to turn off."))) return;
+        !read_limits(policy)) return;
     policy.output_scale /= 100;
     policy.include_page_bleed = _bleed.get_active();
     if (_custom.get_active()) policy.custom_bleed_pt = _saved_bleed;
@@ -598,6 +936,7 @@ void PreflightWindow::recheck()
     show_page(0);
     _status.set_text(_("Checking the document…"));
     _settings.set_sensitive(false);
+    _saved.set_sensitive(false);
     // Let the window paint before inspecting the live layout on the GTK thread.
     _pending = Glib::signal_idle().connect([weak = weak_from_this(), policy] {
         if (auto window = weak.lock(); window && window->_doc) window->check(policy);
@@ -616,6 +955,7 @@ void PreflightWindow::check(Preflight::Policy const &policy)
         _status.set_text(_("Preflight could not finish. Recheck the document."));
     }
     _settings.set_sensitive(true);
+    _saved.set_sensitive(true);
     if (!_report) return;
     using enum Preflight::Severity;
     auto const &r = *_report;
@@ -716,17 +1056,14 @@ std::optional<Preflight::Severity> PreflightWindow::filter() const
     return CATEGORIES[row - 1].severity;
 }
 
-void PreflightWindow::apply_filter([[maybe_unused]] Gtk::Widget &control)
+void PreflightWindow::apply_filter(Gtk::Widget &control)
 {
     if (_filling || !_report) return;
     auto view = _scroll.get_vadjustment();
     auto const place = view->get_value();
     show_page(0);
-#if GTK_CHECK_VERSION(4, 14, 0)
     // The focus stays on the filter, so a screen reader wouldn't read the new status by itself.
-    gtk_accessible_announce(GTK_ACCESSIBLE(control.gobj()), _status.get_text().c_str(),
-                            GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-#endif
+    announce_preflight(control, _status.get_text());
 
     // The filter scrolls with the results. Stay here if both it and the first result are in view, or else
     // bring the filter to the top with the results below it. The new rows have no place yet, so measure them.

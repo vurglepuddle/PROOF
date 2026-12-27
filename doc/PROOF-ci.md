@@ -44,6 +44,8 @@ compatibility with older PDF presets and export rows.
 **Plates** also checks page images exported into a folder containing
 a dot. The filename keeps its revision number and a file outside that
 folder must stay untouched.
+**Preflight** verifies that named sets contain only the five limits,
+retain unreadable records and reject stale updates from other windows.
 
 ## Starting a check
 

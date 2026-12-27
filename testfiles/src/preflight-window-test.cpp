@@ -3,14 +3,17 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
+#include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/dropdown.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
@@ -30,6 +33,7 @@
 #include "preflight/report.h"
 #include "preferences.h"
 #include "selection.h"
+#include "ui/dialog/preflight-limits.h"
 #include "ui/dialog/preflight-window.h"
 #include "ui/util.h"
 #include "ui/widget/gtk-registry.h"
@@ -256,6 +260,9 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
         reject(*type, std::string(320, '9'), true);
         type->set_text("6");
         reject(*line, "0", false);
+        line->set_numeric(false);
+        reject(*line, "0.075", true);
+        line->set_numeric(true);
         line->set_text("0.07");
         reject(*margin, "100000.01", true);
         // Exercise validation independently of GTK filtering extra keystrokes.
@@ -1030,6 +1037,426 @@ TEST(PreflightWindowTest, GoToFramesTinyMarksAndDeviceHairlines)
     ASSERT_TRUE(item("empty"));
     EXPECT_FALSE(details::preflight_focus(*item("empty")).view);
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+}
+
+/// The limits and the saved sets of an open Preflight window.
+struct LimitControls
+{
+    Gtk::SpinButton *scale, *ppi, *type, *line, *margin, *cmyk;
+    Gtk::CheckButton *bleed;
+    Gtk::Button *recheck, *apply, *remove, *confirm, *cancel, *save;
+    Gtk::ListBox *findings;
+    Gtk::Label *counts, *status, *note, *values;
+    Gtk::MenuButton *saved;
+    Gtk::DropDown *choice;
+    Gtk::Entry *name;
+    Gtk::Box *question;
+
+    void find(Gtk::Window &window)
+    {
+        auto get = [](Gtk::Widget &parent, char const *id, auto *&result) {
+            result = dynamic_cast<std::remove_reference_t<decltype(result)>>(
+                UI::find_widget_by_name(parent, id, false));
+            ASSERT_TRUE(result) << id;
+        };
+        get(window, "PreflightScale", scale);
+        get(window, "PreflightPpi", ppi);
+        get(window, "PreflightType", type);
+        get(window, "PreflightLine", line);
+        get(window, "PreflightTextMargin", margin);
+        get(window, "PreflightCmykLimit", cmyk);
+        get(window, "PreflightBleed", bleed);
+        get(window, "PreflightRecheck", recheck);
+        get(window, "PreflightFindings", findings);
+        get(window, "PreflightCounts", counts);
+        get(window, "PreflightStatus", status);
+        get(window, "PreflightSavedLimits", saved);
+        ASSERT_TRUE(saved && saved->get_popover());
+        auto &popover = *saved->get_popover();
+        get(popover, "PreflightLimitSet", choice);
+        get(popover, "PreflightLimitValues", values);
+        get(popover, "PreflightLimitApply", apply);
+        get(popover, "PreflightLimitDelete", remove);
+        get(popover, "PreflightLimitQuestion", question);
+        get(popover, "PreflightLimitDeleteConfirm", confirm);
+        get(popover, "PreflightLimitDeleteCancel", cancel);
+        get(popover, "PreflightLimitName", name);
+        get(popover, "PreflightLimitSave", save);
+        get(popover, "PreflightLimitNote", note);
+    }
+
+    static void click(Gtk::Button *button) { g_signal_emit_by_name(button->gobj(), "clicked"); }
+
+    void check() const
+    {
+        click(recheck);
+        settle();
+    }
+
+    void open() const
+    {
+        saved->popup();
+        settle();
+        EXPECT_TRUE(saved->get_popover()->get_visible());
+    }
+
+    /// Everything that decides what is checked, as it is shown.
+    std::vector<std::string> rules() const
+    {
+        std::vector<std::string> result{bleed->get_active() ? "bleed" : "trim"};
+        for (auto field : {scale, ppi, type, line, margin, cmyk}) result.push_back(field->get_text().raw());
+        return result;
+    }
+
+    void expect_limits(double p, double t, double l, double m, double c) const
+    {
+        EXPECT_DOUBLE_EQ(ppi->get_value(), p);
+        EXPECT_DOUBLE_EQ(type->get_value(), t);
+        EXPECT_DOUBLE_EQ(line->get_value(), l);
+        EXPECT_DOUBLE_EQ(margin->get_value(), m);
+        EXPECT_DOUBLE_EQ(cmyk->get_value(), c);
+        for (auto field : {ppi, type, line, margin, cmyk}) {
+            EXPECT_FALSE(field->get_text().empty() || field->has_css_class("error")) << field->get_name();
+        }
+    }
+};
+
+/// Take away any sets of the profile. Call it only with temporary preferences.
+void clear_limit_sets()
+{
+    auto prefs = Preferences::get();
+    for (unsigned i = 0; i < PreflightLimits::MAX_SETS; ++i) {
+        auto const path = PreflightLimits::Detail::path(i);
+        if (prefs->hasPref(path)) prefs->remove(path);
+    }
+}
+
+/// A 0.075 pt process stroke. It is too thin for the initial limit at 100% and at 200%.
+auto thin_line()
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='100'>"
+        "<path id='line' d='M10 50H110' fill='none' stroke='device-cmyk(0 0 0 1)' stroke-width='.1'/>"
+        "</svg>"));
+    if (doc) doc->ensureUpToDate();
+    return doc;
+}
+
+TEST(PreflightWindowTest, SavedLimitsApplyOnlyWhenAskedAndKeepTheJob)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    clear_limit_sets();
+    Glib::ustring const pdf_bleed = "/extensions/org.inkscape.output.pdf.capypdf.usePageBleed";
+    prefs->setBool(pdf_bleed, true);
+    auto doc = thin_line();
+    ASSERT_TRUE(doc);
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        LimitControls c;
+        ASSERT_NO_FATAL_FAILURE(c.find(*window));
+        c.open();
+        EXPECT_FALSE(c.apply->get_sensitive() || c.remove->get_sensitive() || c.question->get_visible());
+        EXPECT_FALSE(c.choice->list_mnemonic_labels().empty() || c.name->list_mnemonic_labels().empty());
+        EXPECT_TRUE(PreflightLimits::list().empty());
+
+        // Save the text as typed, with a job scale that can't be checked and other bleed than at first.
+        c.bleed->set_active(false);
+        c.scale->set_text("100001");
+        c.check();
+        EXPECT_TRUE(c.scale->has_css_class("error"));
+        c.ppi->set_text("457");
+        c.type->set_text("7.5");
+        c.line->set_text("0.07");
+        c.margin->set_text("0");
+        c.cmyk->set_text("0");
+        c.open();
+        std::string const name(PreflightLimits::MAX_NAME, 'W');
+        c.name->set_text("  " + name + " ");
+        c.click(c.save);
+        auto const sets = PreflightLimits::list();
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets[0].name.raw(), name);
+        EXPECT_DOUBLE_EQ(sets[0].limits.minimum_ppi, 457);
+        EXPECT_DOUBLE_EQ(sets[0].limits.minimum_em_pt, 7.5);
+        EXPECT_DOUBLE_EQ(sets[0].limits.minimum_line_pt, .07);
+        EXPECT_DOUBLE_EQ(sets[0].limits.text_margin_mm, 0);
+        EXPECT_DOUBLE_EQ(sets[0].limits.maximum_cmyk_percent, 0);
+        EXPECT_TRUE(c.name->get_text().empty() && !c.note->get_text().empty());
+        EXPECT_EQ(c.scale->get_text(), "100001");
+        EXPECT_TRUE(c.scale->has_css_class("error"));
+        EXPECT_FALSE(c.bleed->get_active());
+        // A long name neither widens the popover nor the window.
+        settle();
+        int natural;
+        gtk_widget_measure(GTK_WIDGET(c.saved->get_popover()->gobj()), GTK_ORIENTATION_HORIZONTAL, -1, nullptr,
+                           &natural, nullptr, nullptr);
+        EXPECT_LE(natural, 520);
+
+        // Choosing and reopening leave the rules and the report alone.
+        c.scale->set_text("200");
+        c.ppi->set_text("300");
+        c.type->set_text("9");
+        c.line->set_text("0.25");
+        c.margin->set_text("3");
+        c.cmyk->set_text("320");
+        c.check();
+        ASSERT_TRUE(c.findings->get_row_at_index(0));
+        auto const rules = c.rules();
+        auto const counts = c.counts->get_text();
+        c.open();
+        ASSERT_EQ(c.choice->get_model()->get_n_items(), 2u);
+        c.choice->set_selected(0);
+        EXPECT_FALSE(c.apply->get_sensitive() || c.values->get_visible());
+        c.choice->set_selected(1);
+        EXPECT_TRUE(c.apply->get_sensitive() && c.values->get_visible());
+        EXPECT_NE(c.values->get_text().raw().find("457"), std::string::npos);
+        c.saved->popdown();
+        c.open();
+        EXPECT_EQ(c.choice->get_selected(), 1u);
+        EXPECT_EQ(c.rules(), rules);
+        EXPECT_EQ(c.counts->get_text(), counts);
+        EXPECT_TRUE(c.findings->get_row_at_index(0));
+
+        // Apply takes all five, also the checks that are off, and asks for another check.
+        c.click(c.apply);
+        settle();
+        c.expect_limits(457, 7.5, .07, 0, 0);
+        EXPECT_DOUBLE_EQ(c.scale->get_value(), 200);
+        EXPECT_FALSE(c.bleed->get_active());
+        EXPECT_TRUE(c.counts->get_text().empty() && !c.findings->get_row_at_index(0));
+        EXPECT_NE(c.status->get_text().raw().find(name), std::string::npos);
+        EXPECT_FALSE(c.saved->get_popover()->get_visible());
+        EXPECT_EQ(window->get_focus(), c.recheck);
+        c.check();
+        EXPECT_FALSE(c.counts->get_text().empty() || c.findings->get_row_at_index(0));
+
+        // The same limits again change nothing, so the report is still good.
+        c.open();
+        c.click(c.apply);
+        EXPECT_FALSE(c.counts->get_text().empty() || c.note->get_text().empty());
+
+        // It replaces unfinished text even over the same value, but not that of the scale.
+        c.ppi->set_text("");
+        c.check();
+        EXPECT_TRUE(c.ppi->has_css_class("error"));
+        c.cmyk->set_text("401");
+        c.margin->set_text("100000.01");
+        c.click(c.apply);
+        c.expect_limits(457, 7.5, .07, 0, 0);
+        c.scale->set_text("100001");
+        c.check();
+        c.line->set_text("0");
+        c.click(c.apply);
+        c.expect_limits(457, 7.5, .07, 0, 0);
+        EXPECT_EQ(c.scale->get_text(), "100001");
+        EXPECT_TRUE(c.scale->has_css_class("error"));
+
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_TRUE(prefs->getBool(pdf_bleed, false));
+        EXPECT_TRUE(PreflightLimits::current(sets[0]));
+        EXPECT_EQ(PreflightLimits::list().size(), 1u);
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, SavingLimitsRejectsUnfinishedTextAndUsedNames)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    clear_limit_sets();
+    auto doc = thin_line();
+    ASSERT_TRUE(doc);
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        LimitControls c;
+        ASSERT_NO_FATAL_FAILURE(c.find(*window));
+        for (auto const &[field, bad] : {std::pair{c.ppi, ""}, {c.type, ""}, {c.line, "0"},
+                                         {c.margin, "100000.01"}, {c.cmyk, "401"}}) {
+            SCOPED_TRACE(field->get_name().raw());
+            auto const good = field->get_text();
+            auto const value = field->get_value();
+            c.open();
+            c.name->set_text("Mine");
+            field->set_text(bad);
+            c.click(c.save);
+            settle();
+            // The adjustment is still valid, but it isn't what the field says.
+            EXPECT_TRUE(PreflightLimits::list().empty());
+            EXPECT_DOUBLE_EQ(field->get_value(), value);
+            EXPECT_EQ(field->get_text(), bad);
+            EXPECT_TRUE(field->has_css_class("error"));
+            EXPECT_TRUE(UI::contains_focus(*field));
+            EXPECT_FALSE(c.saved->get_popover()->get_visible());
+            EXPECT_EQ(c.name->get_text(), "Mine");
+            field->set_text(good);
+            EXPECT_FALSE(field->has_css_class("error"));
+        }
+        // A third decimal is not rounded into a set.
+        c.open();
+        c.line->set_numeric(false);
+        c.line->set_text("0.123");
+        c.click(c.save);
+        settle();
+        EXPECT_TRUE(PreflightLimits::list().empty());
+        EXPECT_TRUE(c.line->has_css_class("error") && UI::contains_focus(*c.line));
+        EXPECT_FALSE(c.saved->get_popover()->get_visible());
+        EXPECT_EQ(c.line->get_text(), "0.123");
+        c.line->set_text("0.25");
+        c.line->set_numeric(true);
+        c.open();
+        for (auto const &bad : {std::string(), std::string("  "), std::string(PreflightLimits::MAX_NAME + 1, 'x')}) {
+            c.name->set_text(bad);
+            c.click(c.save);
+            EXPECT_TRUE(PreflightLimits::list().empty() && !c.note->get_text().empty());
+        }
+
+        // Nothing is saved while the document is being checked.
+        c.name->set_text("Mine");
+        c.click(c.recheck);
+        EXPECT_FALSE(c.saved->get_sensitive() || c.saved->get_popover()->get_visible());
+        c.click(c.save);
+        EXPECT_TRUE(PreflightLimits::list().empty());
+        settle();
+        EXPECT_TRUE(c.saved->get_sensitive());
+
+        // Saving keeps the report. The same name can't be used again, whatever its case.
+        ASSERT_FALSE(c.counts->get_text().empty());
+        c.click(c.save);
+        EXPECT_FALSE(c.counts->get_text().empty());
+        auto const sets = PreflightLimits::list();
+        ASSERT_EQ(sets.size(), 1u);
+        c.ppi->set_text("300");
+        c.name->set_text(" MINE ");
+        c.click(c.save);
+        EXPECT_FALSE(c.note->get_text().empty());
+        EXPECT_EQ(c.name->get_text(), " MINE ");
+        EXPECT_EQ(PreflightLimits::list().size(), 1u);
+        EXPECT_TRUE(PreflightLimits::current(sets[0]));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, DeletingLimitsNeedsAnAnswerAndTheSameRecord)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    clear_limit_sets();
+    auto doc = thin_line();
+    ASSERT_TRUE(doc);
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        LimitControls c;
+        ASSERT_NO_FATAL_FAILURE(c.find(*window));
+        // As if from another window, after this one was opened.
+        auto store = [](char const *name, double ppi) {
+            Preflight::Policy limits;
+            limits.minimum_ppi = ppi;
+            PreflightLimits::Preset set;
+            EXPECT_EQ(PreflightLimits::save_as(name, limits, set), PreflightLimits::Result::Saved);
+            return set;
+        };
+        auto const first = store("First", 200);
+        auto second = store("Second", 250);
+        auto const rules = c.rules();
+        auto const counts = c.counts->get_text();
+        ASSERT_FALSE(counts.empty());
+        c.open();
+        ASSERT_EQ(c.choice->get_model()->get_n_items(), 3u);
+        auto ask = [&](unsigned row) {
+            c.choice->set_selected(row);
+            c.click(c.remove);
+            EXPECT_TRUE(c.question->get_visible());
+        };
+        auto expect_both = [&] {
+            EXPECT_FALSE(c.question->get_visible());
+            // Without a question there is nothing to confirm.
+            c.click(c.confirm);
+            EXPECT_TRUE(PreflightLimits::current(first) && PreflightLimits::current(second));
+        };
+
+        // Cancel, another choice and closing the popover all keep the sets.
+        ask(1);
+        c.click(c.cancel);
+        expect_both();
+        ask(1);
+        c.choice->set_selected(2);
+        expect_both();
+        ask(1);
+        c.saved->popdown();
+        c.open();
+        expect_both();
+
+        ask(1);
+        c.click(c.confirm);
+        EXPECT_FALSE(PreflightLimits::current(first));
+        EXPECT_TRUE(PreflightLimits::current(second));
+        ASSERT_EQ(c.choice->get_model()->get_n_items(), 2u);
+        EXPECT_EQ(c.choice->get_selected(), 0u);
+        EXPECT_FALSE(c.question->get_visible() || c.remove->get_sensitive());
+
+        // Reuse the place and even the name of the set that is on show, for other limits.
+        store("Filler", 100);
+        auto reuse = [&](double ppi) {
+            auto const slot = second.slot;
+            ASSERT_TRUE(PreflightLimits::erase(second));
+            second = store("Second", ppi);
+            ASSERT_EQ(second.slot, slot);
+        };
+        c.choice->set_selected(1);
+        ASSERT_NO_FATAL_FAILURE(reuse(400));
+        c.click(c.apply);
+        EXPECT_EQ(c.choice->get_selected(), 0u);
+        EXPECT_FALSE(c.apply->get_sensitive() || c.note->get_text().empty());
+        ASSERT_EQ(c.choice->get_model()->get_n_items(), 3u);
+        ask(2);
+        ASSERT_NO_FATAL_FAILURE(reuse(450));
+        c.click(c.confirm);
+        EXPECT_TRUE(PreflightLimits::current(second));
+        EXPECT_FALSE(c.question->get_visible() || c.note->get_text().empty());
+        EXPECT_EQ(PreflightLimits::list().size(), 2u);
+
+        // A set that is gone when the list opens again is no longer chosen.
+        c.choice->set_selected(2);
+        c.saved->popdown();
+        ASSERT_TRUE(PreflightLimits::erase(second));
+        c.open();
+        EXPECT_EQ(c.choice->get_selected(), 0u);
+        EXPECT_FALSE(c.apply->get_sensitive() || c.note->get_text().empty());
+
+        // None of this touched the rules or the report.
+        EXPECT_EQ(c.rules(), rules);
+        EXPECT_EQ(c.counts->get_text(), counts);
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
 }
 
 } // namespace

@@ -12,6 +12,7 @@
 #include "document.h"
 #include "object/sp-object.h"
 #include "preflight/report.h"
+#include "ui/dialog/preflight-limits.h"
 #include "xml/repr.h"
 
 namespace {
@@ -919,5 +920,88 @@ TEST_F(PreflightReportTest, BadPolicyAndDepthLimit)
     EXPECT_TRUE(report.truncated);
     EXPECT_EQ(count(report, Rule::Limits), 1u);
     EXPECT_EQ(report.count(Severity::NotChecked), 1u);
+}
+
+namespace Limits = Inkscape::UI::Dialog::PreflightLimits;
+
+TEST_F(PreflightReportTest, NamedLimitsKeepOnlyTheFiveDisplayedLimits)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(Limits::ROOT);
+    Policy p;
+    p.output_scale = 5.0;
+    p.include_page_bleed = false;
+    p.custom_bleed_pt = {1, 2, 3, 4};
+    p.minimum_ppi = 781;
+    p.minimum_em_pt = 7.29;
+    p.minimum_line_pt = 0.03;
+    p.text_margin_mm = 4.07;
+    p.maximum_cmyk_percent = 247;
+    Limits::Preset saved;
+    EXPECT_TRUE(Limits::list().empty());
+    ASSERT_EQ(Limits::save_as("  Press | / A&B  ", p, saved), Limits::Result::Saved);
+    auto choices = Limits::list();
+    ASSERT_EQ(choices.size(), 1u);
+    auto const &choice = choices.front();
+    EXPECT_EQ(choice.name.raw(), "Press | / A&B");
+    EXPECT_TRUE(Limits::current(choice));
+    EXPECT_EQ(choice.limits.minimum_ppi, p.minimum_ppi);
+    EXPECT_EQ(choice.limits.minimum_em_pt, p.minimum_em_pt);
+    EXPECT_EQ(choice.limits.minimum_line_pt, p.minimum_line_pt);
+    EXPECT_EQ(choice.limits.text_margin_mm, p.text_margin_mm);
+    EXPECT_EQ(choice.limits.maximum_cmyk_percent, p.maximum_cmyk_percent);
+    EXPECT_EQ(choice.limits.output_scale, 1.0);
+    EXPECT_TRUE(choice.limits.include_page_bleed);
+    EXPECT_EQ(choice.limits.custom_bleed_pt, Policy{}.custom_bleed_pt);
+    p.text_margin_mm = p.maximum_cmyk_percent = 0;
+    EXPECT_EQ(Limits::save_as("press   | / A&b", p, saved), Limits::Result::Duplicate);
+    EXPECT_TRUE(Limits::current(choice));
+    ASSERT_TRUE(Limits::erase(saved));
+    ASSERT_EQ(Limits::save_as("Next", p, saved), Limits::Result::Saved);
+    EXPECT_EQ(saved.slot, choice.slot);
+    EXPECT_FALSE(Limits::current(choice));
+    EXPECT_FALSE(Limits::erase(choice));
+    ASSERT_TRUE(Limits::current(saved));
+    EXPECT_EQ(saved.limits.text_margin_mm, 0);
+    EXPECT_EQ(saved.limits.maximum_cmyk_percent, 0);
+}
+
+TEST_F(PreflightReportTest, NamedLimitsPreserveUnreadableSetsAndRejectAmbiguity)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(Limits::ROOT);
+    auto key = [](unsigned i) { return std::string(Limits::ROOT) + "/set" + std::to_string(i); };
+    std::array records = {"2|300|600|25|0|0|New", "1|150|600|25|0|401|Bad", "1|100|600|25|100|0",
+                          "1|300|600|25|0|0|   ", "1|300|6.1|25|0|0|Old", "1|-2|600|25|0|0|A"};
+    for (unsigned i = 0; i < records.size(); ++i) prefs->setString(key(i), records[i]);
+    ASSERT_TRUE(Limits::list().empty());
+    Limits::Preset saved;
+    for (auto const &bad : {"  ", "\u200b", "Bad\nname", "Bad\uffff"}) {
+        EXPECT_EQ(Limits::save_as(bad, {}, saved), Limits::Result::InvalidName);
+    }
+    EXPECT_EQ(Limits::save_as(std::string(61, 'x'), {}, saved), Limits::Result::InvalidName);
+    for (double value : {-1., 0., .001, 1.003, 100000.01, std::numeric_limits<double>::quiet_NaN()}) {
+        Policy bad;
+        bad.minimum_line_pt = value;
+        EXPECT_EQ(Limits::save_as("Invalid", bad, saved), Limits::Result::InvalidLimits);
+    }
+    Policy extra;
+    extra.text_margin_mm = 1e-12;
+    EXPECT_EQ(Limits::save_as("No silent rounding to zero", extra, saved), Limits::Result::InvalidLimits);
+    extra.text_margin_mm = 100000.;
+    extra.maximum_cmyk_percent = 250.01;
+    EXPECT_EQ(Limits::save_as("Not a whole percent", extra, saved), Limits::Result::InvalidLimits);
+    extra.maximum_cmyk_percent = 400;
+    ASSERT_EQ(Limits::save_as(std::string(60, 'Z'), extra, saved), Limits::Result::Saved);
+    EXPECT_TRUE(Limits::erase(saved));
+    ASSERT_EQ(Limits::save_as("Caf\u00e9", {}, saved), Limits::Result::Saved);
+    EXPECT_EQ(saved.slot, records.size());
+    EXPECT_EQ(Limits::save_as("CAFE\u0301", {}, saved), Limits::Result::Duplicate);
+    for (unsigned i = saved.slot + 1; i < Limits::MAX_SETS; ++i) prefs->setString(key(i), "unknown");
+    EXPECT_EQ(Limits::save_as("Overflow", {}, saved), Limits::Result::Full);
+    EXPECT_EQ(Limits::list().size(), 1u);
+    for (unsigned i = 0; i < records.size(); ++i) EXPECT_EQ(prefs->getString(key(i)).raw(), records[i]);
 }
 } // namespace

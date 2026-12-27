@@ -3,6 +3,7 @@
 
 #include "export-pdf-dialog.h"
 #include "pdf-job-options-dialog.h"
+#include "preset-name.h"
 
 #include <algorithm>
 #include <array>
@@ -342,32 +343,8 @@ Glib::ustring record_name(std::map<std::string, std::string> const &record)
     return found == record.end() ? Glib::ustring() : Glib::ustring(found->second);
 }
 
-Glib::ustring trimmed(Glib::ustring const &text)
-{
-    auto begin = text.begin(), end = text.end();
-    while (begin != end && g_unichar_isspace(*begin)) ++begin;
-    while (end != begin && g_unichar_isspace(*std::prev(end))) --end;
-    return Glib::ustring(begin, end);
-}
-
-/// The same for names that look the same or differ only in case, and empty for one that shows nothing.
-std::string name_key(Glib::ustring const &name)
-{
-    if (!name.validate()) return {}; // GLib gives no text back for it.
-    Glib::ustring key;
-    bool space = false;
-    for (gunichar c : name.normalize(Glib::NormalizeMode::NFKC).casefold()) {
-        if (g_unichar_type(c) == G_UNICODE_FORMAT) continue;
-        if (g_unichar_isspace(c)) {
-            space = !key.empty();
-        } else {
-            if (space) key += ' ';
-            key += c;
-            space = false;
-        }
-    }
-    return key.raw();
-}
+using PresetName::trimmed;
+using PresetName::name_key;
 
 /// Whether a name can be used at all, whatever presets there are.
 PdfPresets::NameCheck check_name(Glib::ustring const &text)
