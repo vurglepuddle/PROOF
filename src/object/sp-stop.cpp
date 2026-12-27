@@ -49,8 +49,8 @@ void SPStop::set(SPAttr key, const gchar* value) {
             break;
         }
         case SPAttr::STOP_PATH: {
-            if (value) {
-                this->path_string = Glib::ustring(value);
+            if (value || !path_string.empty()) {
+                path_string = value ? value : "";
                 this->requestModified(SP_OBJECT_MODIFIED_FLAG);
             }
             break;

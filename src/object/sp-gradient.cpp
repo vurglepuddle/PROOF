@@ -868,7 +868,12 @@ static bool has_stopsFN(SPGradient const *gr)
  */
 static bool has_patchesFN(SPGradient const *gr)
 {
-    return gr->hasPatches();
+    // A rendered reference also caches patches. It does not own the XML
+    // rows. Reading or editing the source must still follow that reference.
+    for (auto const &child : gr->children) {
+        if (is<SPMeshrow>(&child)) return true;
+    }
+    return false;
 }
 
 /**
@@ -1003,9 +1008,11 @@ SPGradient::repr_write_vector()
 
 void SPGradient::gradientRefModified(SPObject */*href*/, guint /*flags*/, SPGradient *gradient)
 {
-    if ( gradient->invalidateVector() ) {
+    // A mesh reference caches its source's patches, not a linear stop vector.
+    // Only propagate an actual invalidation to break cycles in the href chain.
+    auto const changed = is<SPMeshGradient>(gradient) ? gradient->invalidateArray() : gradient->invalidateVector();
+    if (changed) {
         gradient->requestModified(SP_OBJECT_MODIFIED_FLAG);
-        // Conditional to avoid causing infinite loop if there's a cycle in the href chain.
     }
 }
 

@@ -62,7 +62,10 @@ SPMeshpatch::SPMeshpatch() : SPObject() {
     this->tensor_string = nullptr;
 }
 
-SPMeshpatch::~SPMeshpatch() = default;
+SPMeshpatch::~SPMeshpatch()
+{
+    delete tensor_string;
+}
 
 void SPMeshpatch::build(SPDocument* doc, Inkscape::XML::Node* repr) {
 	SPObject::build(doc, repr);
@@ -76,9 +79,11 @@ void SPMeshpatch::build(SPDocument* doc, Inkscape::XML::Node* repr) {
 void SPMeshpatch::set(SPAttr key, const gchar* value) {
     switch (key) {
         case SPAttr::TENSOR: {
-            if (value) {
-                this->tensor_string = new Glib::ustring( value );
-                // std::cout << "sp_meshpatch_set: Tensor string: " << patch->tensor_string->c_str() << std::endl;
+            if (value || tensor_string) {
+                auto replacement = value ? new Glib::ustring(value) : nullptr;
+                delete tensor_string;
+                tensor_string = replacement;
+                requestModified(SP_OBJECT_MODIFIED_FLAG);
             }
             break;
         }

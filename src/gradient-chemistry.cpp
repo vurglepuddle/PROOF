@@ -31,9 +31,12 @@
 #include "document.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
+#include "mesh-copy.h"
 
 #include <cmath>
 #include <algorithm>
+#include <memory>
+#include <optional>
 
 #include "spot-ink.h"
 
@@ -51,8 +54,11 @@
 #include "object/sp-gradient-reference.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
+#include "object/sp-mesh-patch.h"
+#include "object/sp-mesh-row.h"
 #include "object/mesh-object.h"
 #include "object/sp-radial-gradient.h"
+#include "object/sp-shape.h"
 #include "object/sp-stop.h"
 #include "object/sp-text.h"
 #include "object/sp-tspan.h"
@@ -2116,8 +2122,169 @@ void sp_item_apply_gradient(SPItem* item, SPGradient* vector, SPDesktop* desktop
     }
 }
 
+namespace {
+
+// Copy the definition, never the live array. Its corner nodes can still
+// refer to stops in another mesh, even after the first preview was drawn.
+struct MeshSource {
+    SPMeshGradient const *mesh;
+    SPMeshGradient const *rows;
+    Geom::Rect bounds;
+};
+
+bool valid_mesh_transform(Geom::Affine const &transform)
+{
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!std::isfinite(transform[i])) return false;
+    }
+    return std::isfinite(transform.det()) && !transform.isSingular(1e-15);
+}
+
+bool valid_mesh_box(Geom::OptRect const &box)
+{
+    return box && box->min().isFinite() && box->max().isFinite() &&
+           box->width() > 0 && box->height() > 0 && box->dimensions().isFinite();
+}
+
+std::optional<MeshSource> mesh_source(SPMeshGradient const *mesh)
+{
+    if (!mesh || !mesh->document || !mesh->getRepr() || !valid_mesh_transform(mesh->gradientTransform)) return {};
+    auto const owner = cast<SPMeshGradient>(mesh->getArray());
+    if (!owner || owner->document != mesh->document) return {};
+
+    // Read the current XML. An invalid or incomplete grid produces an
+    // empty array, even if a previous thumbnail had cached valid patches.
+    SPMeshNodeArray grid;
+    grid.read(mesh); // The return value only describes reuse of an existing array.
+    if (!grid.patch_rows() || !grid.patch_columns()) return {};
+    auto const bounds = (grid.outline_path() * mesh->gradientTransform).boundsExact();
+    if (!valid_mesh_box(bounds)) return {};
+    return MeshSource{mesh, owner, *bounds};
+}
+
+std::optional<Geom::Affine> fitted_mesh(SPItem const *item, MeshSource const &source, FillOrStroke kind)
+{
+    if (!item || !item->style || !item->getRepr() || item->document != source.mesh->document) return {};
+    auto const &paint = kind == FILL ? static_cast<SPIPaint const &>(item->style->fill) : item->style->stroke;
+    if (paint.important && paint.style_src == SPStyleSrc::STYLE_SHEET) return {};
+    auto const server = kind == FILL ? item->style->getFillPaintServer() : item->style->getStrokePaintServer();
+    if (auto current = cast<SPMeshGradient>(server);
+        current && (current == source.mesh || current->getArray() == source.mesh)) return {};
+    auto const box = kind == FILL ? item->geometricBounds() : item->visualBounds();
+    if (!valid_mesh_box(box)) return {};
+    auto const transform = source.mesh->gradientTransform * source.bounds.transformTo(*box);
+    if (!valid_mesh_transform(transform)) return {};
+    return transform;
+}
+
+struct ReleaseMeshNode {
+    void operator()(Inkscape::XML::Node *node) const { Inkscape::GC::release(node); }
+};
+using MeshNode = std::unique_ptr<Inkscape::XML::Node, ReleaseMeshNode>;
+
+MeshNode duplicate_mesh(MeshSource const &source, Geom::Affine const &transform)
+{
+    auto doc = source.mesh->document;
+    auto xml = doc->getReprDoc();
+    MeshNode copy(source.mesh->getRepr()->duplicate(xml));
+    sp_gradient_repr_set_link(copy.get(), nullptr);
+    if (source.rows != source.mesh) {
+        for (auto const &child : source.rows->children) {
+            if (!is<SPMeshrow>(&child)) continue;
+            MeshNode row(child.getRepr()->duplicate(xml));
+            copy->appendChild(row.get());
+        }
+    }
+    auto reset_ids = [](auto &self, Inkscape::XML::Node *node) -> void {
+        if (node->type() == Inkscape::XML::NodeType::ELEMENT_NODE) node->removeAttribute("id");
+        for (auto child = node->firstChild(); child; child = child->next()) self(self, child);
+    };
+    reset_ids(reset_ids, copy.get());
+    copy->setAttribute("inkscape:collect", "always");
+    copy->setAttribute("gradientUnits", "userSpaceOnUse");
+    // A single transform preserves the original curves, tensors and stops.
+    // Rewriting the array here used to follow href back into the source.
+    copy->setAttributeOrRemoveIfEmpty("gradientTransform", sp_svg_transform_write(transform));
+    return copy;
+}
+
+template <typename Owner, typename Stop>
+void mesh_stops(Owner &owner, std::vector<Stop *> &stops)
+{
+    for (auto &child : owner.children) {
+        if (auto const stop = cast<SPStop>(&child)) stops.push_back(stop);
+        else if (is<SPMeshrow>(&child) || is<SPMeshpatch>(&child)) mesh_stops(child, stops);
+    }
+}
+
+SPMeshGradient *attach_mesh(MeshSource const &source, MeshNode const &copy)
+{
+    auto doc = source.mesh->document;
+    copy->setAttribute("id", doc->generate_unique_id("mesh"));
+    doc->getDefs()->getRepr()->appendChild(copy.get());
+    auto gradient = cast<SPMeshGradient>(doc->getObjectByRepr(copy.get()));
+    if (!gradient) return nullptr;
+    // A rule on the source's id or currentColor can otherwise disappear.
+    // Leave classes and other stop properties alone when their paint agrees.
+    std::vector<SPStop const *> original;
+    std::vector<SPStop *> applied;
+    mesh_stops(*source.rows, original);
+    mesh_stops(*gradient, applied);
+    if (original.size() != applied.size()) return nullptr;
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        auto before = original[i]->getColor(), after = applied[i]->getColor();
+        auto const alpha = before.stealOpacity(), opacity = after.stealOpacity();
+        bool const changed = !before.isClose(after, 1e-9);
+        if (!changed && alpha == opacity) continue;
+        auto css = sp_repr_css_attr_new();
+        if (changed) sp_repr_css_set_property_string(css, "stop-color", before.toString(false));
+        if (alpha != opacity) sp_repr_css_set_property_double(css, "stop-opacity", alpha);
+        sp_repr_css_change(applied[i]->getRepr(), css, "style");
+        sp_repr_css_attr_unref(css);
+    }
+    return gradient;
+}
+
+bool ordinary_mesh_target(SPItem const *item)
+{
+    return item && item->style && !item->cloned && is<SPShape>(item) &&
+           !Inkscape::MeshObject::is_mesh_object(item) && !is<SPMeshGradient>(item->style->getFillPaintServer());
+}
+
+} // namespace
+
+bool sp_items_copy_mesh_fill(std::vector<SPItem *> const &items, SPMeshGradient *mesh)
+{
+    if (items.empty()) return false;
+    auto const source = mesh_source(mesh);
+    if (!source) return false;
+    std::unordered_set<SPItem *> seen;
+    std::vector<MeshNode> copies;
+    for (auto item : items) {
+        if (!ordinary_mesh_target(item) || !seen.insert(item).second) return false;
+        auto const transform = fitted_mesh(item, *source, FILL);
+        if (!transform) return false;
+        copies.push_back(duplicate_mesh(*source, *transform));
+    }
+    std::vector<SPMeshGradient *> gradients;
+    for (auto const &copy : copies) {
+        auto gradient = attach_mesh(*source, copy);
+        if (!gradient) {
+            for (auto const &node : copies) {
+                if (auto parent = node->parent()) parent->removeChild(node.get());
+            }
+            return false;
+        }
+        gradients.push_back(gradient);
+    }
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        sp_style_set_property_url(items[i], "fill", gradients[i], false);
+    }
+    return true;
+}
+
 void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, FillOrStroke kind) {
-    if (!item || !item->document || !item->style) return;
+    if (!item || !document || item->document != document || !item->style) return;
 
     auto style = item->style;
     SPPaintServer* server = kind == FILL ? style->getFillPaintServer() : style->getStrokePaintServer();
@@ -2159,25 +2326,17 @@ void sp_item_apply_mesh(SPItem* item, SPGradient* mesh, SPDocument* document, Fi
         mesh_gradient->array.create(mesh_gradient, item, kind == FILL ? item->geometricBounds() : item->visualBounds());
     }
     else {
-        // Using found mesh
-
-        // Duplicate
-        auto mesh_repr = mesh->getRepr();
-        auto copy_repr = mesh_repr->duplicate(xml_doc);
-
-        // privates are garbage-collectable
-        copy_repr->setAttribute("inkscape:collect", "always");
-
-        // Attach to document
-        defs->getRepr()->appendChild(copy_repr);
-        Inkscape::GC::release(copy_repr);
-
-        // Get corresponding object
-        mesh_gradient = static_cast<SPMeshGradient*>(document->getObjectByRepr(copy_repr));
-        mesh_gradient->array.read(mesh_gradient);
-
-        Geom::OptRect item_bbox = kind == FILL ? item->geometricBounds() : item->visualBounds();
-        mesh_gradient->array.fill_box(mesh_gradient, item_bbox);
+        auto const source = mesh_source(cast<SPMeshGradient>(mesh));
+        if (!source) return;
+        if (auto const transform = fitted_mesh(item, *source, kind)) {
+            auto copy = duplicate_mesh(*source, *transform);
+            if (auto gradient = attach_mesh(*source, copy)) {
+                sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", gradient, is<SPText>(item));
+            } else {
+                defs->getRepr()->removeChild(copy.get());
+            }
+        }
+        return;
     }
 
     sp_style_set_property_url(item, kind == FILL ? "fill" : "stroke", mesh_gradient, is<SPText>(item));

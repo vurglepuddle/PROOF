@@ -45,6 +45,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <set>
 #include <glibmm.h>
 
@@ -630,43 +631,93 @@ void SPMeshNodeArray::update_node_vectors()
     }
 }
 
+namespace {
+
+struct GridSize {
+    unsigned rows = 0;
+    unsigned columns = 0;
+};
+
+bool mesh_coordinates(char const *text, unsigned expected, bool closing = false)
+{
+    unsigned count = 0;
+    while (true) {
+        while (g_ascii_isspace(*text)) ++text;
+        if (!*text) break;
+        if (count && *text == ',') {
+            ++text;
+            while (g_ascii_isspace(*text)) ++text;
+        }
+        // strtod accepts hexadecimal literals, unlike the SVG coordinates
+        // read below.
+        auto const number = text + (*text == '-' || *text == '+');
+        if (number[0] == '0' && g_ascii_tolower(number[1]) == 'x') return false;
+        char *end = nullptr;
+        auto const value = g_ascii_strtod(text, &end);
+        if (text == end || !std::isfinite(value) || ++count > expected) return false;
+        text = end;
+    }
+    // A closed side may omit its already known final corner.
+    return count == expected || (closing && count + 2 == expected);
+}
+
+// SPMeshPatchI shares the top and left edges with the preceding patches.
+// Check the entire grid before it can index a missing row or column.
+std::optional<GridSize> mesh_grid(SPMeshGradient const *owner)
+{
+    if (!owner) return {};
+    GridSize size;
+    for (auto const &row : owner->children) {
+        if (!is<SPMeshrow>(&row)) continue;
+        unsigned column = 0;
+        for (auto const &patch : row.children) {
+            if (!is<SPMeshpatch>(&patch)) continue;
+            if (auto tensor = patch.getAttribute("tensor"); tensor && !mesh_coordinates(tensor, 8)) return {};
+            unsigned const sides = 4 - (size.rows > 0) - (column > 0);
+            unsigned n = 0;
+            for (auto const &stop : patch.children) {
+                if (!is<SPStop>(&stop)) continue;
+                auto path = stop.getAttribute("path");
+                if (!path) return {};
+                while (g_ascii_isspace(*path)) ++path;
+                auto const type = g_ascii_tolower(*path);
+                if (++n > sides || (type != 'l' && type != 'c') ||
+                    !mesh_coordinates(path + 1, type == 'l' ? 2 : 6, n == sides)) return {};
+            }
+            if (n != sides) return {};
+            ++column;
+        }
+        if (!column || (size.rows && size.columns != column)) return {};
+        size.columns = column;
+        ++size.rows;
+    }
+    if (!size.rows) return {};
+    return size;
+}
+
+} // namespace
+
 // Fill array with data from mesh objects.
 // Returns true if array's dimensions unchanged.
-bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
+bool SPMeshNodeArray::read(SPMeshGradient const *mg)
 {
-    auto mg = mg_in;
-    auto mg_array = cast<SPMeshGradient>(mg->getArray());
-    if (!mg_array) {
-        std::cerr << "SPMeshNodeArray::read: No mesh array!" << std::endl;
-        return false;
-    }
-    // std::cout << "SPMeshNodeArray::read: " << mg_in << "  array: " << mg_array << std::endl;
-
-    // Count rows and columns, if unchanged reuse array to keep draggers valid.
-    unsigned cols = 0;
-    unsigned rows = 0;
-    for (auto& ro: mg_array->children) {
-        if (is<SPMeshrow>(&ro)) {
-            ++rows;
-            if (rows == 1 ) {
-                for (auto& po: ro.children) {
-                    if (is<SPMeshpatch>(&po)) {
-                        ++cols;
-                    }
-                }
-            }
-        }
-    }
-    bool same_size = true;
-    if (cols != patch_columns() || rows != patch_rows() ) {
-        same_size = false;
+    auto invalid = [&] {
         clear();
-    }
+        update_node_vectors();
+        built = true; // Empty until the next edit invalidates this result.
+        return false;
+    };
+    auto mg_array = mg ? cast<SPMeshGradient>(mg->getArray()) : nullptr;
+    auto const size = mesh_grid(mg_array);
+    if (!size) return invalid();
+
+    // If dimensions are unchanged, reuse the nodes to keep draggers valid.
+    bool const same_size = size->columns == patch_columns() && size->rows == patch_rows();
+    if (!same_size) clear();
 
     Geom::Point current_p( mg->x.computed, mg->y.computed );
     // std::cout << "SPMeshNodeArray::read: p: " << current_p << std::endl;
 
-    unsigned max_column = 0;
     unsigned irow = 0; // Corresponds to top of patch being read in.
     for (auto& ro: mg_array->children) {
 
@@ -712,7 +763,7 @@ bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
                             if( icolumn  > 0 && istop == 2 ) closed = true;
 
                             // Copy path and then replace commas by spaces so we can use stringstream to parse
-                            std::string path_string = stop->path_string.raw();
+                            std::string path_string = stop->getAttribute("path");
                             std::replace(path_string.begin(),path_string.end(),',',' ');
 
                             // std::cout << "    path_string: " << path_string << std::endl;
@@ -722,7 +773,7 @@ bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
 
                             // Determine type of path
                             char path_type;
-                            os >> path_type;
+                            if (!(os >> path_type)) return invalid();
                             new_patch.setPathType( istop, path_type );
 
                             double x, y;
@@ -796,9 +847,9 @@ bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
                                     }
                                     break;
                                 default:
-                                    // should not reach
-                                    std::cerr << "Path Error: unhandled path type: " << path_type << std::endl;
+                                    return invalid();
                             }
+                            if (os.fail()) return invalid();
                             current_p = new_patch.getPoint( istop, 3 );
 
                             // Color
@@ -816,8 +867,8 @@ bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
                     // Read in tensor string after stops since tensor nodes defined relative to corner nodes.
 
                     // Copy string and then replace commas by spaces so we can use stringstream to parse XXXX
-                    if( patch->tensor_string ) {
-                        std::string tensor_string = patch->tensor_string->raw();
+                    if (auto tensor = patch->getAttribute("tensor")) {
+                        std::string tensor_string = tensor;
                         std::replace(tensor_string.begin(),tensor_string.end(),',',' ');
 
                         // std::cout << "    tensor_string: " << tensor_string << std::endl;
@@ -830,27 +881,28 @@ bool SPMeshNodeArray::read(SPMeshGradient const *mg_in)
                             if( !os.fail() ) {
                                 new_patch.setTensorPoint( i, new_patch.getPoint( i, 0 ) + Geom::Point( x, y ) );
                             } else {
-                                std::cerr << "Failed to read p: " << i << std::endl;
-                                break;
+                                return invalid();
                             }
+                        }
+                    } else if (same_size) {
+                        // An edit may have removed a previous explicit tensor.
+                        for (unsigned i : {1u, 2u}) {
+                            for (unsigned j : {1u, 2u}) nodes[3 * irow + i][3 * icolumn + j]->set = false;
                         }
                     }
                     ++icolumn;
-                    if( max_column < icolumn ) max_column = icolumn;
                 }
             }
             ++irow;
         }
     }
 
-    // Insure we have a true array.
-    for(auto & node : nodes) {
-        node.resize( max_column * 3 + 1 );
-    }
-
     // Set node edge.
     for( unsigned i = 0; i < nodes.size(); ++i ) {
         for( unsigned j = 0; j < nodes[i].size(); ++j ) {
+            // Even finite relative coordinates can overflow when added.
+            auto const node = nodes[i][j];
+            if (!node || ((node->node_type != MG_NODE_TYPE_TENSOR || node->set) && !node->p.isFinite())) return invalid();
             nodes[i][j]->node_edge = MG_NODE_EDGE_NONE;
             if( i == 0 )                    nodes[i][j]->node_edge |= MG_NODE_EDGE_TOP;
             if( i == nodes.size() - 1 )     nodes[i][j]->node_edge |= MG_NODE_EDGE_BOTTOM;
@@ -1583,6 +1635,7 @@ void SPMeshNodeArray::bicubic(SPMeshNodeArray *const smooth, SPMeshType const ty
 {
     unsigned const channels = space ? space->getComponentCount() : 3;
     *smooth = *this;  // Deep copy via copy assignment constructor, smooth cleared before copy
+    if (!patch_rows() || !patch_columns()) return;
     // std::cout << "SPMeshNodeArray::smooth2(): " << this->patch_rows() << " " << smooth->patch_columns() << std::endl;
     // std::cout << "  " << smooth << " " << this << std::endl;
 

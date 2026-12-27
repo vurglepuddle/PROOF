@@ -29,6 +29,7 @@
 #include "display/drawing-paintserver.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
+#include "mesh-copy.h"
 #include "inkscape.h"
 #include "spot-ink.h"
 #include "colors/color.h"
@@ -367,6 +368,263 @@ TEST_F(MeshObjectTest, APickedMeshIsAppliedToAnObjectWithoutOne)
     doc->ensureUpToDate();
     EXPECT_EQ(shape->style->getFillPaintServer(), applied);
     EXPECT_EQ(doc->getResourceList("gradient").size(), count);
+}
+
+TEST_F(MeshObjectTest, FittingAReferencedMeshKeepsTheOriginalRowsAndDropsTheLink)
+{
+    auto source = cast<SPMeshGradient>(doc->getObjectById("inherited"));
+    auto target = cast<SPItem>(doc->getObjectById("triangle"));
+    ASSERT_TRUE(source && target);
+    source->setAttribute("x", "20");
+    source->setAttribute("y", "40");
+    source->setAttribute("gradientTransform", "matrix(0 1 -1 0 280 20)");
+    doc->ensureUpToDate();
+    source->ensureArray(); // Thumbnails and the canvas may have read the shared rows already.
+    auto const row = mesh->getRepr()->firstChild();
+    ASSERT_TRUE(row);
+    auto const patch = row->firstChild();
+    ASSERT_TRUE(patch);
+    auto const corner = patch->firstChild();
+    ASSERT_TRUE(corner);
+    auto const original = outline();
+    sp_item_apply_mesh(target, source, doc.get(), FILL);
+    doc->ensureUpToDate();
+    ASSERT_EQ(mesh->getRepr()->firstChild(), row);
+    ASSERT_EQ(row->firstChild(), patch);
+    EXPECT_EQ(patch->firstChild(), corner);
+    EXPECT_EQ(outline(), original);
+    EXPECT_STREQ(source->getAttribute("xlink:href"), "#mesh");
+    auto applied = cast<SPMeshGradient>(target->style->getFillPaintServer());
+    ASSERT_TRUE(applied);
+    ASSERT_NE(applied, mesh);
+    ASSERT_NE(applied, source);
+    EXPECT_FALSE(applied->getAttribute("href"));
+    EXPECT_FALSE(applied->getAttribute("xlink:href"));
+    ASSERT_TRUE(applied->getRepr()->firstChild());
+    applied->ensureArray();
+    ASSERT_EQ(applied->array.patch_rows(), 2u);
+    EXPECT_EQ(applied->array.patch_columns(), 2u);
+    EXPECT_EQ(applied->getUnits(), SP_GRADIENT_UNITS_USERSPACEONUSE);
+    auto const fitted = (applied->array.outline_path() * applied->gradientTransform).boundsExact();
+    ASSERT_TRUE(fitted);
+    auto const box = target->geometricBounds();
+    ASSERT_TRUE(box);
+    EXPECT_TRUE(Geom::are_near(box->min(), fitted->min(), 1e-4));
+    EXPECT_TRUE(Geom::are_near(box->max(), fitted->max(), 1e-4));
+    EXPECT_GT(applied->gradientTransform[1], 0);
+    EXPECT_LT(applied->gradientTransform[2], 0);
+}
+
+TEST_F(MeshObjectTest, BatchFillsAreFittedIndependentlyAcrossUndoAndReload)
+{
+    auto first = cast<SPItem>(doc->getObjectById("triangle"));
+    auto second = cast<SPItem>(doc->getObjectById("rounded"));
+    ASSERT_TRUE(first && second);
+    auto const count = doc->getResourceList("gradient").size();
+    auto const original = outline();
+    ASSERT_TRUE(sp_items_copy_mesh_fill({first, second}, mesh));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Copy mesh fill"), "");
+    auto check = [count](SPDocument &d) {
+        d.ensureUpToDate();
+        EXPECT_EQ(d.getResourceList("gradient").size(), count + 2);
+        auto source = cast<SPMeshGradient>(d.getObjectById("mesh"));
+        ASSERT_TRUE(source);
+        SPMeshGradient *previous = nullptr;
+        for (auto id : {"triangle", "rounded"}) {
+            auto item = cast<SPItem>(d.getObjectById(id));
+            ASSERT_TRUE(item);
+            auto gradient = cast<SPMeshGradient>(item->style->getFillPaintServer());
+            ASSERT_TRUE(gradient);
+            ASSERT_NE(gradient, previous);
+            ASSERT_NE(gradient, source);
+            EXPECT_EQ(gradient->getArray(), gradient);
+            gradient->ensureArray();
+            ASSERT_EQ(gradient->array.patch_rows(), 2u);
+            ASSERT_EQ(gradient->array.patch_columns(), 2u);
+            auto const box = item->geometricBounds();
+            auto const fit = (gradient->array.outline_path() * gradient->gradientTransform).boundsExact();
+            ASSERT_TRUE(box && fit);
+            EXPECT_TRUE(Geom::are_near(box->min(), fit->min(), 1e-4));
+            EXPECT_TRUE(Geom::are_near(box->max(), fit->max(), 1e-4));
+            previous = gradient;
+        }
+    };
+    check(*doc);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(doc->getResourceList("gradient").size(), count);
+    EXPECT_FALSE(first->style->getFillPaintServer());
+    EXPECT_FALSE(second->style->getFillPaintServer());
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(*doc);
+    EXPECT_EQ(outline(), original);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(MeshObjectTest, InvalidBatchDoesNotAddDefinitionsOrChangeAnyFill)
+{
+    auto valid = cast<SPItem>(doc->getObjectById("triangle"));
+    auto same = cast<SPItem>(doc->getObjectById("ordinary"));
+    ASSERT_TRUE(valid && same);
+    auto before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_FALSE(sp_items_copy_mesh_fill({}, mesh));
+    for (SPItem *invalid : std::array<SPItem *, 4>{nullptr, path, valid, same}) {
+        EXPECT_FALSE(sp_items_copy_mesh_fill({valid, invalid}, mesh));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    }
+    mesh->setAttribute("gradientTransform", "scale(0,1)");
+    before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_FALSE(sp_items_copy_mesh_fill({valid}, mesh));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(MeshObjectTest, MeshStopRulesSurviveNewIdsAndReload)
+{
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>
+            #point { stop-color:#00aaff; stop-opacity:.375 }
+            #fixed { fill:red !important }
+          </style>
+          <defs><meshgradient id="source" gradientUnits="userSpaceOnUse">
+            <meshrow><meshpatch>
+              <stop id="point" path="l 40,0"/><stop path="l 0,30"/>
+              <stop path="l -40,0"/><stop path="l 0,-30"/>
+            </meshpatch></meshrow>
+          </meshgradient></defs>
+          <rect id="target" width="40" height="30"/>
+          <rect id="fixed" x="50" width="20" height="10"/>
+        </svg>)svg";
+    auto d = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(d);
+    d->ensureUpToDate();
+    auto source = cast<SPMeshGradient>(d->getObjectById("source"));
+    auto target = cast<SPItem>(d->getObjectById("target"));
+    auto fixed = cast<SPItem>(d->getObjectById("fixed"));
+    ASSERT_TRUE(source && fixed && target);
+    auto const before = sp_repr_save_buf(d->getReprDoc());
+    EXPECT_FALSE(sp_items_copy_mesh_fill({target, fixed}, source));
+    EXPECT_EQ(sp_repr_save_buf(d->getReprDoc()), before);
+    ASSERT_TRUE(sp_items_copy_mesh_fill({target}, source));
+    auto check = [](SPDocument &doc) {
+        doc.ensureUpToDate();
+        auto target = cast<SPItem>(doc.getObjectById("target"));
+        auto original = cast<SPStop>(doc.getObjectById("point"));
+        ASSERT_TRUE(target && original);
+        auto applied = cast<SPMeshGradient>(target->style->getFillPaintServer());
+        ASSERT_TRUE(applied);
+        applied->ensureArray();
+        ASSERT_FALSE(applied->array.corners.empty());
+        auto copied = applied->array.corners.front()->stop;
+        ASSERT_TRUE(copied);
+        EXPECT_NE(copied, original);
+        EXPECT_EQ(copied->getColor().toRGBA() >> 8, 0x00aaffu);
+        EXPECT_NEAR(copied->getColor().getOpacity(), .375, 1e-5);
+        EXPECT_TRUE(applied->gradientTransform.isIdentity());
+    };
+    check(*d);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(d->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+}
+
+TEST_F(MeshObjectTest, IncompleteRowsAndInvalidSidesCannotPopulateOrCopyAMesh)
+{
+    std::string const first = R"(<meshpatch><stop path="l 10,0"/><stop path="l 0,10"/>
+                                 <stop path="l -10,0"/><stop path="l"/></meshpatch>)";
+    std::string const right = R"(<meshpatch><stop path="l 10,0"/><stop path="l 0,10"/>
+                                 <stop path="l"/></meshpatch>)";
+    std::string const below = R"(<meshpatch><stop path="l 0,10"/><stop path="l -10,0"/>
+                                 <stop path="l"/></meshpatch>)";
+    std::string const last = R"(<meshpatch><stop path="l 0,10"/><stop path="l"/></meshpatch>)";
+    auto row = [](std::string const &s) { return "<meshrow>" + s + "</meshrow>"; };
+    auto broken = [&](std::string const &s) {
+        SCOPED_TRACE(s);
+        auto svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+            <meshgradient type="bicubic" id="bad">)svg" + s + R"svg(</meshgradient></defs>
+            <rect id="dest" width="20" height="30"/></svg>)svg";
+        auto d = SPDocument::createNewDocFromMem(svg);
+        ASSERT_TRUE(d);
+        d->ensureUpToDate();
+        auto source = cast<SPMeshGradient>(d->getObjectById("bad"));
+        auto target = cast<SPItem>(d->getObjectById("dest"));
+        ASSERT_TRUE(source && target);
+        auto const xml = sp_repr_save_buf(d->getReprDoc());
+        source->ensureArray();
+        EXPECT_TRUE(source->array.nodes.empty());
+        EXPECT_TRUE(source->array.corners.empty());
+        EXPECT_TRUE(source->getGradientPatches().empty());
+        EXPECT_FALSE(sp_items_copy_mesh_fill({target}, source));
+        EXPECT_EQ(sp_repr_save_buf(d->getReprDoc()), xml);
+    };
+    broken("");
+    broken(row("") + row(below));
+    broken(row(first + right) + row(below));
+    broken(row(first) + row(below + last));
+    broken(row(right));
+    for (auto side : {"", "l 1", "C 1,2 3,4", "l 0x10 0", "c 0,0 3,4 nan,0", "l 1e500,0"}) {
+        auto patch = first;
+        patch.replace(patch.find("l 10,0"), 6, side);
+        broken(row(patch));
+    }
+}
+
+TEST_F(MeshObjectTest, ClearedPathsAndTensorsInvalidateAndRecoverTheMesh)
+{
+    auto gradient = cast<SPMeshGradient>(doc->getObjectById("inherited"));
+    auto target = cast<SPItem>(doc->getObjectById("triangle"));
+    ASSERT_TRUE(gradient && target);
+    auto const row = mesh->getRepr()->firstChild();
+    ASSERT_TRUE(row && row->firstChild());
+    auto const patch = row->firstChild();
+    auto const stop = patch->firstChild();
+    ASSERT_TRUE(stop && stop->attribute("path"));
+    auto const original = std::string(stop->attribute("path"));
+    patch->setAttribute("tensor", "1,2 3,4 5,6 7,8");
+    doc->ensureUpToDate();
+    mesh->ensureArray();
+    gradient->ensureArray();
+    ASSERT_EQ(mesh->array.patch_rows(), 2u);
+    EXPECT_TRUE(mesh->array.nodes[1][1]->set);
+    patch->removeAttribute("tensor");
+    doc->ensureUpToDate();
+    mesh->ensureArray();
+    ASSERT_EQ(mesh->array.patch_rows(), 2u);
+    EXPECT_FALSE(mesh->array.nodes[1][1]->set);
+    stop->removeAttribute("path");
+    doc->ensureUpToDate();
+    mesh->ensureArray();
+    EXPECT_TRUE(mesh->array.nodes.empty());
+    EXPECT_TRUE(mesh->array.corners.empty());
+    EXPECT_TRUE(mesh->array.handles.empty());
+    EXPECT_TRUE(mesh->array.tensors.empty());
+    EXPECT_FALSE(sp_items_copy_mesh_fill({target}, gradient));
+    stop->setAttribute("path", original.c_str());
+    doc->ensureUpToDate();
+    gradient->ensureArray();
+    EXPECT_EQ(gradient->array.patch_rows(), 2u);
+    EXPECT_TRUE(sp_items_copy_mesh_fill({target}, gradient));
+}
+
+TEST_F(MeshObjectTest, ClosedSidesCanOmitTheirLastPoint)
+{
+    for (auto closing : {"l", " L ", "C 1,6 1,3", " c 1,-4 1,-7"}) {
+        SCOPED_TRACE(closing);
+        auto svg = std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+            <defs><meshgradient id="grid"><meshrow><meshpatch>
+            <stop path="  l 10,0"/><stop path="l 0,10"/>
+            <stop path="l -10,0"/><stop path=")svg") + closing + R"svg("/>
+            </meshpatch></meshrow></meshgradient></defs></svg>)svg";
+        auto d = SPDocument::createNewDocFromMem(svg);
+        ASSERT_TRUE(d);
+        auto grid = cast<SPMeshGradient>(d->getObjectById("grid"));
+        ASSERT_TRUE(grid);
+        grid->ensureArray();
+        ASSERT_EQ(grid->array.patch_rows(), 1u);
+        EXPECT_EQ(grid->array.corners.size(), 4u);
+    }
 }
 
 TEST_F(MeshObjectTest, AMeshEditRepairsAnOutlineRoundedOrMovedAwayFromItsMesh)
