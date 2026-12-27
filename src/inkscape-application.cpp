@@ -1061,10 +1061,11 @@ SPDesktop *InkscapeApplication::createDesktop(SPDocument *document, bool replace
         return nullptr;
     }
 
-    auto old_document = _active_document;
     auto desktop = _active_desktop;
-
-    if (replace && old_document && desktop) {
+    if (replace && desktop) {
+        // process_document already points the application at the next input.
+        // Only the reused desktop still knows which document it is leaving.
+        auto old_document = desktop->getDocument();
         ensure_color_mode(document);
         document_swap(desktop, document);
 
@@ -1336,6 +1337,17 @@ void InkscapeApplication::on_startup()
     init_tool_shortcuts(this);
 }
 
+// The batch window is reused until the last export. Stopping the event
+// loop alone leaves its desktop registered during application teardown.
+// Batch edits are in memory unless the caller explicitly saved them.
+static void finish_batch(InkscapeApplication &app)
+{
+    if (auto desktop = app.get_active_desktop()) {
+        app.desktopClose(desktop);
+    }
+    app.gio_app()->quit();
+}
+
 // Open document window with default document or pipe. Either this or on_open() is called.
 void InkscapeApplication::on_activate()
 {
@@ -1378,10 +1390,7 @@ void InkscapeApplication::on_activate()
     // Process document (command line actions, shell, create window)
     process_document(document, output, true);
 
-    if (_batch_process) {
-        // If with_gui, we've reused a window for each file. We must quit to destroy it.
-        gio_app()->quit();
-    }
+    if (_batch_process) finish_batch(*this);
 }
 
 void InkscapeApplication::windowClose(InkscapeWindow *window)
@@ -1449,10 +1458,7 @@ void InkscapeApplication::on_open(Gio::Application::type_vec_files const &files,
         first = false;
     }
 
-    if (_batch_process) {
-        // If with_gui, we've reused a window for each file. We must quit to destroy it.
-        gio_app()->quit();
-    }
+    if (_batch_process) finish_batch(*this);
 }
 
 void InkscapeApplication::parse_actions(Glib::ustring const &input, action_vector_t &action_vector)
