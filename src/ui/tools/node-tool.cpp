@@ -1341,7 +1341,7 @@ bool NodeTool::_directPress(ButtonPressEvent const &event)
         press.whole_items = true; // A fill drag keeps the live shape.
     } else if (!_selected_nodes->allPoints().empty()) {
         _selected_nodes->clear();
-        _selected_nodes->selectAll();
+        _selected_nodes->selectAll(/*implicit=*/true);
         if (auto nearest = _nodeNear(event.pos, Geom::infinity())) {
             press.reference = nearest->position();
         }

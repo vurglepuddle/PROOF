@@ -95,7 +95,7 @@ public:
     set_type const &allPoints() const { return _all_points; }
     set_type &allPoints() { return _all_points; }
     // ...for example in these methods. Another useful case is snapping.
-    void selectAll();
+    void selectAll(bool implicit = false);
     void selectArea(Geom::Path const &, bool invert = false);
     void invertSelection();
     void spatialGrow(SelectableControlPoint *origin, int dir);

@@ -182,6 +182,79 @@ protected:
     CanvasItemGroup *controls = nullptr;
 };
 
+TEST_F(TypeSelectionCues, FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    constexpr auto handles = "/tools/nodes/show_handles";
+    prefs->setBool(handles, true);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<g transform='translate(10 10)'><path id='oval' stroke='black' stroke-width='6' "
+        "d='M40 90 C40 50 80 30 140 30 C200 30 240 50 240 90 "
+        "C240 130 200 150 140 150 C80 150 40 130 40 90 Z'/></g></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto *tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto &points = *tool->_selected_nodes;
+    auto check = [&](unsigned count, bool show) {
+        EXPECT_EQ(points.size(), count);
+        ASSERT_EQ(points.allPoints().size(), 4u);
+        for (auto point : points.allPoints()) {
+            auto node = dynamic_cast<UI::Node *>(point);
+            ASSERT_TRUE(node);
+            EXPECT_EQ(node->front()->visible(), show && node->selected());
+            EXPECT_EQ(node->back()->visible(), show && node->selected());
+        }
+    };
+
+    Geom::Point const fill(150, 100), top(150, 40), right(250, 100);
+    dragPointer(fill, fill);
+    ASSERT_EQ(desktop->getSelection()->single(), doc->getObjectById("oval"));
+    check(4, false);
+    prefs->setBool(handles, false);
+    prefs->setBool(handles, true);
+    check(4, false);
+    SelectionHelper::selectAll(desktop.get()); // Ctrl+A selects the active subpaths.
+    check(4, true);
+    dragPointer(fill, fill);
+    check(4, false);
+    points.selectAll(); // Select all anchors across all paths.
+    check(4, true);
+    dragPointer(top, top);
+    check(1, true);
+    dragPointer(right, right, GDK_SHIFT_MASK);
+    check(2, true);
+    prefs->setBool(handles, false);
+    check(2, false);
+    prefs->setBool(handles, true);
+    check(2, true);
+    dragPointer(right, right, GDK_SHIFT_MASK);
+    check(1, true);
+    dragPointer(fill, fill);
+    check(4, false);
+
+    // Rebuilding the same path restores a segment and its endpoints. Its
+    // second point must not reveal handles merely because it was added first.
+    auto at = [&](Geom::Point p) -> UI::Node * {
+        for (auto point : points.allPoints()) {
+            if (Geom::are_near(point->position(), desktop->doc2dt(p))) return dynamic_cast<UI::Node *>(point);
+        }
+        return nullptr;
+    };
+    ASSERT_TRUE(at(top) && at(right));
+    points.selectSegment(at(top), at(right), true);
+    ASSERT_TRUE(points.segmentSelected(at(top), at(right)));
+    doc->getObjectById("oval")->setAttribute("d",
+        "M40 90 C40 50 80 30 140 30 C200 30 240 55 240 90 C240 130 200 150 140 150 C80 150 40 130 40 90 Z");
+    doc->ensureUpToDate();
+    ASSERT_TRUE(at(top) && at(right));
+    EXPECT_TRUE(points.segmentSelected(at(top), at(right)));
+    check(4, false);
+}
+
 TEST_F(TypeSelectionCues, PureCyanOneDevicePixelAndDeselect)
 {
     auto restore = Preferences::get()->temporaryPreferences();

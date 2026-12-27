@@ -222,9 +222,10 @@ void ControlPointSelection::clear()
 }
 
 /** Select all points that this selection can contain. */
-void ControlPointSelection::selectAll()
+void ControlPointSelection::selectAll(bool implicit)
 {
     for (auto _all_point : _all_points) {
+        if (auto node = dynamic_cast<Node *>(_all_point)) node->setImplicitSelection(implicit);
         insert(_all_point, false, false);
     }
     std::vector<SelectableControlPoint *> out(_all_points.begin(), _all_points.end());
@@ -242,6 +243,7 @@ void ControlPointSelection::selectArea(Geom::Path const &path, bool invert)
             if (invert) {
                 erase(_all_point, false);
             } else {
+                if (auto node = dynamic_cast<Node *>(_all_point)) node->setImplicitSelection(false);
                 insert(_all_point, false, false);
             }
             out.push_back(_all_point);

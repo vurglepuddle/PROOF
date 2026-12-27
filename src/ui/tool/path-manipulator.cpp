@@ -444,9 +444,11 @@ void PathManipulator::selectSubpaths()
             if (j->selected()) {
                 // if at least one of the nodes from this subpath is selected,
                 // select all nodes from this subpath
-                for (NodeList::iterator ins = sp_start; ins != sp_end; ++ins)
+                for (NodeList::iterator ins = sp_start; ins != sp_end; ++ins) {
+                    ins->setImplicitSelection(false);
                     _selection.insert(ins.ptr());
-                continue;
+                }
+                break;
             }
         }
     }
@@ -1389,21 +1391,8 @@ Handle *PathManipulator::_chooseHandle(Node *n, int which)
 void PathManipulator::showHandles(bool show)
 {
     if (show == _show_handles) return;
-    if (show) {
-        for (auto & _subpath : _subpaths) {
-            for (NodeList::iterator j = _subpath->begin(); j != _subpath->end(); ++j) {
-                if (!j->selected()) continue;
-                j->showHandles(true);
-                if (j.prev()) j.prev()->showHandles(true);
-                if (j.next()) j.next()->showHandles(true);
-            }
-        }
-    } else {
-        for (auto & _subpath : _subpaths) {
-            for (auto & j : *_subpath) {
-                j.showHandles(false);
-            }
-        }
+    for (auto &subpath : _subpaths) {
+        for (auto &node : *subpath) node.showHandles(show);
     }
     _show_handles = show;
 }
@@ -1612,14 +1601,16 @@ void PathManipulator::_externalChange(unsigned type)
 
         struct SelectionState {
             std::vector<bool> anchors;
+            std::vector<bool> implicit;
             std::vector<bool> segments;
             bool closed;
         };
         std::vector<SelectionState> saved;
         for (auto const &subpath : _subpaths) {
-            SelectionState state{{}, {}, subpath->closed()};
+            SelectionState state{{}, {}, {}, subpath->closed()};
             for (auto node = subpath->begin(); node != subpath->end(); ++node) {
                 state.anchors.push_back(_selection.individuallySelected(node.ptr()));
+                state.implicit.push_back(node->implicitSelection());
                 state.segments.push_back(node.next() && _selection.segmentSelected(node.ptr(), node.next().ptr()));
             }
             saved.push_back(std::move(state));
@@ -1633,7 +1624,10 @@ void PathManipulator::_externalChange(unsigned type)
             std::size_t node_index = 0;
             for (auto node = subpath->begin(); node != subpath->end(); ++node, ++node_index) {
                 if (node_index >= state.anchors.size()) break;
-                if (state.anchors[node_index]) _selection.insert(node.ptr());
+                if (state.anchors[node_index]) {
+                    node->setImplicitSelection(state.implicit[node_index]);
+                    _selection.insert(node.ptr());
+                }
                 if (same_topology && state.segments[node_index] && node.next()) {
                     _selection.selectSegment(node.ptr(), node.next().ptr(), true);
                 }
@@ -2200,40 +2194,7 @@ void PathManipulator::_selectionChangedM(std::vector<SelectableControlPoint *> p
 
 void PathManipulator::_selectionChanged(SelectableControlPoint *p, bool selected)
 {
-    // don't do anything if we do not show handles
-    if (!_show_handles) return;
-
-    // only do something if a node changed selection state
-    Node *node = dynamic_cast<Node*>(p);
-    if (!node) return;
-
-    // update handle display
-    NodeList::iterator iters[5];
-    iters[2] = NodeList::get_iterator(node);
-    iters[1] = iters[2].prev();
-    iters[3] = iters[2].next();
-    if (selected) {
-        // selection - show handles on this node and adjacent ones
-        node->showHandles(true);
-        if (iters[1]) iters[1]->showHandles(true);
-        if (iters[3]) iters[3]->showHandles(true);
-    } else {
-        /* Deselection is more complex.
-         * The change might affect 3 nodes - this one and two adjacent.
-         * If the node and both its neighbors are deselected, hide handles.
-         * Otherwise, leave as is. */
-        if (iters[1]) iters[0] = iters[1].prev();
-        if (iters[3]) iters[4] = iters[3].next();
-        bool nodesel[5];
-        for (int i = 0; i < 5; ++i) {
-            nodesel[i] = iters[i] && iters[i]->selected();
-        }
-        for (int i = 1; i < 4; ++i) {
-            if (iters[i] && !nodesel[i-1] && !nodesel[i] && !nodesel[i+1]) {
-                iters[i]->showHandles(false);
-            }
-        }
-    }
+    if (auto node = dynamic_cast<Node *>(p)) node->showHandles(_show_handles && selected);
 }
 
 /** Removes all nodes belonging to this manipulator from the control point selection */

@@ -977,8 +977,18 @@ void Node::_updateAutoHandles()
     }
 }
 
+void Node::setImplicitSelection(bool implicit)
+{
+    if (_implicit_selection == implicit) return;
+    _implicit_selection = implicit;
+    // A segment or a previous fill click may have selected this point
+    // already. Inserting it again would emit no selection change.
+    if (selected()) showHandles(_pm()._show_handles);
+}
+
 void Node::showHandles(bool v)
 {
+    v = v && selected() && !_implicit_selection;
     _handles_shown = v;
     if (!_front.isDegenerate()) {
         _front.setVisible(v);
@@ -1357,6 +1367,11 @@ void Node::_linearGrow(int dir)
 
 void Node::_setState(State state)
 {
+    // Removing a segment can deselect its other endpoint without a second signal.
+    if (!selected()) {
+        _implicit_selection = false;
+        if (_handles_shown) showHandles(false);
+    }
     // change node size to match type and selection state
     _canvas_item_ctrl->set_size(selected() ? HandleSize::LARGE : HandleSize::NORMAL);
     auto const grab = Preferences::get()->getIntLimited("/options/grabsize/value", 3, 1, 15);
@@ -1428,6 +1443,11 @@ bool Node::grabbed(MotionEvent const &event)
         return false;
     }
 
+    // Pulling a new handle out of a fill-selected anchor is an explicit edit.
+    if (_implicit_selection) {
+        _implicit_selection = false;
+        showHandles(_pm()._show_handles);
+    }
     Handle *h = angle_next < angle_prev ? &_front : &_back;
 
     h->setPosition(_desktop->w2d(evp));

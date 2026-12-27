@@ -29,6 +29,10 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
   selected on its own, including an object inside a group.
   - If the pointer is on one of its anchors (within the grab sensitivity),
     only that anchor is selected. Otherwise all its anchors are.
+    A fill click keeps the path ready to move without showing all its
+    Bézier handles. With handles enabled, click an anchor to see its
+    own controls. Shift-click adds or removes an anchor. Ctrl+A selects
+    the active subpaths explicitly and reveals their handles.
   - A drag then moves what was selected. An unselected object's anchor can be
     selected and dragged in one gesture, and dragging the fill moves the whole
     object.

@@ -148,6 +148,10 @@ public:
 
     void showHandles(bool v);
 
+    // A fill selects the path's anchors for editing without requesting their handles.
+    bool implicitSelection() const { return _implicit_selection; }
+    void setImplicitSelection(bool implicit);
+
     void updateHandles();
 
     /**
@@ -246,6 +250,7 @@ private:
     Handle _back; ///< Node handle in the forward direction of the path
     NodeType _type; ///< Type of node - cusp, smooth...
     bool _handles_shown;
+    bool _implicit_selection = false;
 
     // Created on mouse down, this segment contains the curve between the previous node
     // and the next node used for confine-to-path.
