@@ -35,6 +35,14 @@ the current drawing has no eligible pictures. To keep all the original
 samples, turn off those choices under **Compression**. The label hides
 while a LaTeX overlay makes the choices inactive.
 
+Printer’s marks and custom bleed need **Artboards**. When you export
+the drawing, a selection, layers or a custom area, a PDF row tells you
+which active settings will be omitted. The format settings button
+also explains the omission. Switch to Artboards to include them.
+
+Scrolling over a closed format or size list scrolls the surrounding
+window. To change the row, open the list or use the keyboard.
+
 For raster output, the window uses the first applicable size in this order.
 
 1. A row size the user entered or saved.

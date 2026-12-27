@@ -1547,6 +1547,131 @@ TEST(ExportWindowPictures, LossyPdfRowsAreLabelled)
     WindowPictures::lossy_pdf_rows();
 }
 
+TEST(ExportWindowPictures, PdfRowsWarnBeforeOmittingMarksOrBleed)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    constexpr auto id = "org.inkscape.output.pdf.capypdf";
+    auto ext = lookup(id);
+    if (!ext) GTEST_SKIP() << "The PDF writer is unavailable";
+    auto const original = read_options(*ext);
+    Recipe document{{{".pdf", "", 96, false}, {}}, id, original};
+    document.options["textToPath"] = "embed";
+    document.options["usePageBleed"] = "true";
+    document.options["bleedLeft"] = "2.50"; // Saved but inactive while using document bleed.
+    for (auto key : {"downsampleRgb", "downsampleGray", "jpegRgb", "jpegGray"}) document.options[key] = "off";
+    auto const marks = {"trimMarks", "bleedMarks", "registrationMarks", "colourBars", "pageInformation"};
+    for (auto key : marks) document.options[key] = "false";
+    auto custom = document;
+    custom.options["usePageBleed"] = "false";
+    auto trim = custom;
+    for (auto key : {"bleedTop", "bleedRight", "bleedBottom", "bleedLeft"}) trim.options[key] = "0.00";
+    auto both = custom;
+    both.options["bleedMarks"] = "true";
+    bool const lossy = ext->get_param_optiongroup("downsampleGray", nullptr);
+    if (lossy) both.options["downsampleGray"] = "150";
+    auto latex = both;
+    latex.options["textToPath"] = "LaTeX";
+
+    ExportFormatRows rows;
+    Gtk::Window window;
+    window.set_child(rows);
+    auto check = [&](Recipe const &recipe, Glib::ustring const &expected, bool reduced = false) {
+        rows.reset({recipe});
+        auto note = dynamic_cast<Gtk::Label *>(UI::find_widget_by_name(rows, "ExportPdfOmissions", false));
+        auto button = dynamic_cast<Gtk::Button *>(UI::find_widget_by_name(rows, "ExportFormatSettings", false));
+        auto loss = dynamic_cast<Gtk::Label *>(UI::find_widget_by_name(rows, "ExportLossyPdf", false));
+        ASSERT_TRUE(note && button && loss);
+        rows.describe({}, Mode::Pages);
+        EXPECT_FALSE(note->get_visible());
+        auto const pages = button->get_tooltip_text();
+        for (auto mode : {Mode::Selection, Mode::Layers, Mode::Document, Mode::Custom}) {
+            SCOPED_TRACE(static_cast<int>(mode));
+            rows.describe({}, mode);
+            EXPECT_EQ(note->get_visible(), !expected.empty());
+            if (expected.empty()) {
+                EXPECT_EQ(button->get_tooltip_text().raw(), pages.raw());
+            } else {
+                // Check the exact translated UTF-8, independent of the host's collation rules.
+                EXPECT_EQ(note->get_text().raw(), expected.raw());
+                EXPECT_TRUE(note->has_css_class("alert"));
+                EXPECT_FALSE(note->get_tooltip_text().empty());
+                EXPECT_TRUE(button->get_tooltip_text().find(note->get_tooltip_text()) != Glib::ustring::npos);
+            }
+        }
+        EXPECT_EQ(loss->get_visible(), reduced);
+        if (reduced) EXPECT_TRUE(button->get_tooltip_text().find("150") != Glib::ustring::npos);
+        rows.describe({}, Mode::Pages);
+        EXPECT_FALSE(note->get_visible());
+        EXPECT_EQ(button->get_tooltip_text().raw(), pages.raw());
+        EXPECT_EQ(rows.recipes().front().options, recipe.options);
+    };
+    check(document, {});
+    check(trim, {});
+    check(latex, {});
+    check(custom, _("No custom bleed"));
+    for (auto key : marks) {
+        SCOPED_TRACE(key);
+        auto marked = document;
+        marked.options[key] = "true";
+        check(marked, _("No printer’s marks"));
+    }
+    check(both, _("No marks or custom bleed"), lossy);
+    // The regular format panel is 490 pixels wide. Its existing loss notice still fits beside the warning.
+    rows.describe({}, Mode::Selection);
+    auto note = dynamic_cast<Gtk::Label *>(UI::find_widget_by_name(rows, "ExportPdfOmissions", false));
+    auto loss = dynamic_cast<Gtk::Label *>(UI::find_widget_by_name(rows, "ExportLossyPdf", false));
+    ASSERT_TRUE(note && loss);
+    window.set_default_size(490, 460);
+    window.present();
+    for (bool dark : {false, true}) {
+        set_theme(window, dark);
+        gtk_test_widget_wait_for_draw(GTK_WIDGET(window.gobj()));
+        EXPECT_TRUE(note->get_mapped() && !note->get_layout()->is_ellipsized());
+        if (lossy) EXPECT_TRUE(loss->get_mapped() && !loss->get_layout()->is_ellipsized());
+    }
+    EXPECT_EQ(read_options(*ext), original);
+}
+
+TEST(ExportWindowPictures, ClosedRowListsLeaveTheWheelToScrolling)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    ExportFormatRows rows;
+    Recipe const png{{{".png", ""}, {}}, SP_MODULE_KEY_RASTER_PNG, {}};
+    rows.reset({png});
+    Gtk::Window window;
+    window.set_child(rows);
+    window.present();
+    gtk_test_widget_wait_for_draw(GTK_WIDGET(window.gobj()));
+    std::vector<Gtk::ComboBoxText *> combos;
+    UI::for_each_descendant(rows, [&](Gtk::Widget &w) {
+        if (auto combo = dynamic_cast<Gtk::ComboBoxText *>(&w)) combos.push_back(combo);
+        return UI::ForEachResult::_continue;
+    });
+    ASSERT_EQ(combos.size(), 2u);
+    for (auto combo : combos) {
+        ASSERT_TRUE(combo->get_mapped() && combo->is_sensitive());
+        auto widget = GTK_WIDGET(combo->gobj());
+        auto controllers = gtk_widget_observe_controllers(widget);
+        auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+        unsigned wheels = 0;
+        for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+            auto item = g_list_model_get_item(controllers, i);
+            auto unref = scope_exit([&] { g_object_unref(item); });
+            if (!GTK_IS_EVENT_CONTROLLER_SCROLL(item)) continue;
+            ++wheels;
+            EXPECT_EQ(gtk_event_controller_get_propagation_phase(GTK_EVENT_CONTROLLER(item)), GTK_PHASE_NONE);
+        }
+        EXPECT_GT(wheels, 0u);
+        // The keyboard's move action still reaches both lists.
+        auto const before = combo->get_active_row_number();
+        ASSERT_GE(before, 0);
+        g_signal_emit_by_name(widget, "move-active", before ? GTK_SCROLL_STEP_UP : GTK_SCROLL_STEP_DOWN);
+        EXPECT_NE(combo->get_active_row_number(), before);
+    }
+}
+
 TEST(ExportWindowPictures, DefaultsAndDocumentHints)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

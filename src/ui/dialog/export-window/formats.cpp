@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "formats.h"
 
+#include <algorithm>
 #include <initializer_list>
 #include <utility>
 #include <gtkmm/cellrenderertext.h>
@@ -13,6 +14,7 @@
 #include <gtk/gtk.h>
 
 #include "extension/db.h"
+#include "extension/internal/pdfoutput/page-bleed.h"
 #ifdef WITH_CAPYPDF
 #include "extension/internal/pdfoutput/pdf-output.h"
 #endif
@@ -37,6 +39,17 @@ void compact(Gtk::ComboBoxText &combo, int width)
 {
     combo.set_size_request(width, 40);
     combo.set_popup_fixed_width(false);
+    // A wheel over a closed format list could discard that row's PDF options. Disable only the
+    // combo's wheel handler, leaving GTK to scroll the enclosing lists and the open popup normally.
+    auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(combo.gobj()));
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_EVENT_CONTROLLER_SCROLL(controller)) {
+            gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(controller), GTK_PHASE_NONE);
+        }
+        g_object_unref(controller);
+    }
+    g_object_unref(controllers);
     auto cell = dynamic_cast<Gtk::CellRendererText *>(combo.get_first_cell());
     if (cell) {
         cell->property_ellipsize() = Pango::EllipsizeMode::END;
@@ -117,6 +130,10 @@ public:
         remove.set_tooltip_text(_("Remove this format"));
         _info.add(_description);
         truncate(_description);
+        _info.add(_omitted);
+        _omitted.set_name("ExportPdfOmissions");
+        _omitted.add_css_class("alert");
+        truncate(_omitted);
         _info.add(_combined);
         _combined.append(_one);
         _combined.append(_count);
@@ -175,6 +192,15 @@ public:
 
     void describe(PlannedFile const *first, unsigned n, Mode mode)
     {
+        bool const area_only = mode != Mode::Pages;
+        if (_area_only != area_only) {
+            _area_only = area_only;
+            show_pdf_notes();
+        }
+        if (_omitted.get_visible()) {
+            _info.set_visible_child(_omitted);
+            return;
+        }
         auto const &f = _recipe.row.format;
         if (_recipe.planned_row().format.latex) {
             _info.set_visible_child(_description);
@@ -234,17 +260,40 @@ private:
         _sizes.set_visible_child(format.raster ? static_cast<Gtk::Widget &>(_raster) : _original);
         _settings.set_sensitive(ext->widget_visible_count() || id == "org.inkscape.output.pdf.capypdf");
         _format.set_tooltip_text(ext->get_filetypename());
-        show_lossy();
+        show_pdf_notes();
     }
 
-    /// Say next to the settings which lossy picture choices this row has. This only reads the row, so choices
-    /// it took from the writer are named like the ones made for it.
-    void show_lossy()
+    /// Describe the row without applying its settings to the writer.
+    void show_pdf_notes()
     {
-        Glib::ustring text;
+        Glib::ustring text, omitted, detail;
         auto ext = lookup(_recipe.id);
         // An export with LaTeX text keeps these choices but doesn't use them.
         if (ext && _recipe.id == "org.inkscape.output.pdf.capypdf" && !_recipe.planned_row().format.latex) {
+            if (_area_only) {
+                namespace Bleed = Extension::Internal::PdfBuilder::PageBleed;
+                auto flag = [&](char const *key, char const *value = "true") {
+                    auto it = _recipe.options.find(key);
+                    return it != _recipe.options.end() && it->second == value;
+                };
+                bool const marks = flag("trimMarks") || flag("bleedMarks") || flag("registrationMarks") ||
+                                   flag("colourBars") || flag("pageInformation");
+                bool const custom = flag("usePageBleed", "false") && std::ranges::any_of(Bleed::KEYS, [&](auto key) {
+                    auto it = _recipe.options.find(key);
+                    if (it == _recipe.options.end()) return false;
+                    return Bleed::points(g_ascii_strtod(it->second.c_str(), nullptr)) > 0;
+                });
+                if (marks && custom) {
+                    omitted = _("No marks or custom bleed");
+                    detail = _("This PDF will omit printer’s marks and custom bleed. Both require Artboards.");
+                } else if (marks) {
+                    omitted = _("No printer’s marks");
+                    detail = _("This PDF will omit printer’s marks. They require Artboards.");
+                } else if (custom) {
+                    omitted = _("No custom bleed");
+                    detail = _("This PDF will omit custom bleed. Choose Artboards to include it.");
+                }
+            }
             for (auto [key, choice] : std::initializer_list<std::pair<char const *, char const *>>{
                      {"downsampleRgb", _("Eligible RGB PNGs: reduce to %1 ppi")},
                      {"jpegRgb", _("Eligible RGB PNGs: JPEG quality %1")},
@@ -262,10 +311,14 @@ private:
         bool const lossy = !text.empty();
         _lossy.set_visible(lossy);
         _lossy.set_tooltip_text(text);
+        _omitted.set_text(omitted);
+        _omitted.set_tooltip_text(detail);
+        _omitted.set_visible(!omitted.empty());
+        if (!detail.empty()) text = lossy ? detail + "\n" + text : detail;
         Glib::ustring const name = _("Format settings");
-        _settings.set_tooltip_text(lossy ? name + "\n" + text : name);
+        _settings.set_tooltip_text(text.empty() ? name : name + "\n" + text);
         auto button = GTK_ACCESSIBLE(_settings.gobj());
-        if (lossy) {
+        if (!text.empty()) {
             gtk_accessible_update_property(button, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, text.c_str(), -1);
         } else {
             gtk_accessible_reset_property(button, GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
@@ -310,18 +363,19 @@ private:
 #endif
         if (ext->prefs(true)) {
             _recipe.options = read_options(*ext);
-            show_lossy();
+            show_pdf_notes();
             changed();
         }
     }
 
     ExportFormatRows &_owner;
     Recipe _recipe;
+    bool _area_only = false;
     sigc::scoped_connection _remove_idle;
     Gtk::Box _top{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Stack _sizes, _value, _info;
     Gtk::Box _raster{Gtk::Orientation::HORIZONTAL, 8};
-    Gtk::Label _original{_("Original size")}, _dash{"—"}, _description;
+    Gtk::Label _original{_("Original size")}, _dash{"—"}, _description, _omitted;
     Gtk::ComboBoxText _size, _format;
     Gtk::Entry _exact, _suffix;
     Gtk::Button _settings;
