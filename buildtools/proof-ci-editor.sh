@@ -180,6 +180,12 @@ if [[ $scope == plates ]]; then
         --output "$(cygpath -am "$run/names")" | tr -d '\r' | tee "$run/names.log"
     grep -Fxq 'PASS Source untouched' "$run/names.log"
     grep -Fxq 'PASS Both actions keep the revision' "$run/names.log"
+    python -sPB testfiles/cli_tests/png-result-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/results")" | tr -d '\r' | tee "$run/results.log"
+    grep -Fxq 'PASS blocked: export reports failure' "$run/results.log"
+    grep -Fxq 'PASS hints-back.png: complete image of the right area' "$run/results.log"
+    grep -Fxq 'PASS dithering preference unchanged' "$run/results.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi
@@ -680,6 +686,7 @@ case "$scope" in
         ;;
     pictures)
         run_suite test_ai-native-import \
+            AiNativeImportTest.WrittenTypeKeepsGapsInInheritedCharacterLines \
             AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
             AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \
             AiNativeImportTest.TypeOutsideTheWrittenSubsetIsRefusedByName \

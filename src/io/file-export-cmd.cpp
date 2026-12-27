@@ -633,16 +633,19 @@ Inkscape::Colors::Color InkFileExportCmd::get_bgcolor(SPDocument *doc) {
  *
  *  \param doc Document to export.
  *  \param export_filename filename for export
+ *  \return 1 for an invalid request. Individual write errors set the command exit status
+ *          and allow the remaining pages and objects to finish.
  */
 int
 InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
 {
-    bool filename_from_hint = false;
-    gdouble dpi = 0.0;
+    int status = 0;
 
     auto prefs = Inkscape::Preferences::get();
     bool old_dither = prefs->getBool("/options/dithering/value", true);
     prefs->setBool("/options/dithering/value", export_png_use_dithering);
+    // Page exports return early. An option for one export must not stay in the profile.
+    auto restore_dither = scope_exit([&] { prefs->setBool("/options/dithering/value", old_dither); });
 
     // Export each object in list (or root if empty).  Use ';' so in future it could be possible to selected multiple objects to export together.
     std::vector<Glib::ustring> objects = Glib::Regex::split_simple("\\s*;\\s*", export_id);
@@ -650,6 +653,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
     std::vector<SPItem const *> items;
     std::vector<Glib::ustring> objects_found;
     for (auto const &object_id : objects) {
+        if (object_id.empty()) continue; // Accept a trailing separator.
         // Find export object. (Either root or object with specified id.)
         auto object = doc->getObjectById(object_id);
 
@@ -657,6 +661,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
             std::cerr << "InkFileExport::do_export_png: "
                       << "Object with id=\"" << object_id.raw()
                       << "\" was not found in the document. Skipping." << std::endl;
+            status = 1;
             continue;
         }
 
@@ -664,6 +669,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
             std::cerr << "InkFileExportCmd::do_export_png: "
                       << "Object with id=\"" << object_id.raw()
                       << "\" is not a visible item. Skipping." << std::endl;
+            status = 1;
             continue;
         }
 
@@ -685,19 +691,32 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         }
 
         auto pages = Inkscape::parseIntRange(export_page, 1, pm.getPageCount());
+        if (pages.empty()) {
+            std::cerr << "InkFileExport::do_export_png: "
+                      << "No page of the document matches --export-page=" << export_page.raw()
+                      << ". Nothing to export." << std::endl;
+            return 1;
+        }
+        status = 0; // Whole pages are exported instead of objects, so a missing object takes nothing away.
         for (auto page_num : pages) {
             // We always use the png extension and ignore the extension given by the user
             // And if only one page is selected then we assume the user knows the filename they intended.
             std::string filename_out = base + (pages.size() > 1 ? "_p" + std::to_string(page_num) : "") + ".png";
             if (auto page = pm.getPage(page_num - 1)) {
-                do_export_png_now(doc, filename_out, page->getDesktopRect(), dpi, items);
+                do_export_png_now(doc, filename_out, page->getDesktopRect(), 0.0, items);
+            } else {
+                std::cerr << "InkFileExport::do_export_png: "
+                          << "Page " << page_num << " was not found in the document. Skipping." << std::endl;
+                status = 1;
             }
         }
-        return 0;
+        return status;
     }
 
     if (objects.empty()) {
         objects_found.emplace_back(); // So we do loop at least once for root.
+    } else if (objects_found.empty()) {
+        status = 1; // Nothing is left to export, even if the list only had separators.
     }
 
     for (auto const &object_id : objects_found) {
@@ -710,7 +729,9 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
 
         std::string filename_out = get_filename_out(filename_in, Glib::filename_from_utf8(object_id));
 
-        // Find file name and dpi from hints.
+        // A hint belongs to one object, even when its neighbour has none.
+        double dpi = 0.0;
+        bool filename_from_hint = false;
         if (export_use_hints) {
 
             // Retrieve export filename hint.
@@ -721,6 +742,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
             } else {
                 std::cerr << "InkFileExport::do_export_png: "
                           << "Export filename hint not found for object " << object_id.raw() << ". Skipping." << std::endl;
+                status = 1;
                 continue;
             }
 
@@ -747,6 +769,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         if (filename_out.empty()) {
             std::cerr << "InkFileExport::do_export_png: "
                       << "No valid export filename given and no filename hint. Skipping." << std::endl;
+            status = 1;
             continue;
         }
 
@@ -762,6 +785,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         std::string directory = Glib::path_get_dirname(filename_out);
         if (!Glib::file_test(directory, Glib::FileTest::IS_DIR)) {
             std::cerr << "File path " << filename_out << " includes directory that doesn't exist. Skipping." << std::endl;
+            status = 1;
             continue;
         }
 
@@ -771,8 +795,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
         do_export_png_now(copy_doc.get(), filename_out, area, dpi, items);
 
     } // End loop over objects.
-    prefs->setBool("/options/dithering/value", old_dither);
-    return 0;
+    return status;
 }
 
 /**
@@ -781,6 +804,12 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
 void
 InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename_out, Geom::Rect area, double dpi_in, const std::vector<SPItem const *> &items)
 {
+    // Keep trying the other pages and objects, but never clear an earlier failure.
+    bool written = false;
+    auto report_failure = scope_exit([&] {
+        if (!written) Inkscape::IO::export_exit_status = 1;
+    });
+
     // -------------------------- DPI -------------------------------
 
     double dpi = dpi_in;
@@ -790,7 +819,7 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
         if ((dpi < 0.1) || (dpi > 10000.0)) {
             std::cerr << "InkFileExport::do_export_png: "
                       << "DPI value " << export_dpi
-                      << " out of range [0.1 - 10000.0]. Skipping.";
+                      << " out of range [0.1 - 10000.0]. Skipping." << std::endl;
             return;
         }
     }
@@ -811,7 +840,7 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
             height = export_height;
             if ((height < 1) || (height > PNG_UINT_31_MAX)) {
                 std::cerr << "InkFileExport::do_export_png: "
-                          << "Export height " << height << " out of range (1 to " << PNG_UINT_31_MAX << ")" << std::endl;
+                          << "Export height " << export_height << " out of range (1 to " << PNG_UINT_31_MAX << ")" << std::endl;
                 return;
             }
             ydpi = Inkscape::Util::Quantity::convert(height, "in", "px") / area.height();
@@ -823,7 +852,7 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
             width = export_width;
             if ((width < 1) || (width > PNG_UINT_31_MAX)) {
                 std::cerr << "InkFileExport::do_export_png: "
-                          << "Export width " << width << " out of range (1 to " << PNG_UINT_31_MAX << ")." << std::endl;
+                          << "Export width " << export_width << " out of range (1 to " << PNG_UINT_31_MAX << ")." << std::endl;
                 return;
             }
             xdpi = Inkscape::Util::Quantity::convert(width, "in", "px") / area.width();
@@ -840,7 +869,7 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
         }
 
         if ((width < 1) || (height < 1) || (width > PNG_UINT_31_MAX) || (height > PNG_UINT_31_MAX)) {
-            std::cerr << "InkFileExport::do_export_png: Dimensions " << width << "x" << height << " are out of range (1 to " << PNG_UINT_31_MAX << ")." << std::endl;
+            std::cerr << "InkFileExport::do_export_png: Dimensions " << width << "x" << height << " are out of range (1 to " << PNG_UINT_31_MAX << "). Skipping " << filename_out << std::endl;
             return;
         }
 
@@ -889,7 +918,7 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
         if (export_png_compression < 0 || export_png_compression > 9) {
             std::cerr << "InkFileExport::do_export_png: "
                       << "Compression level " << export_png_compression
-                      << " out of range [0 - 9]. Skipping.";
+                      << " out of range [0 - 9]. Skipping." << std::endl;
             return;
         }
 
@@ -898,17 +927,18 @@ InkFileExportCmd::do_export_png_now(SPDocument *doc, std::string const &filename
         if (export_png_antialias < 0 || export_png_antialias > 3) {
             std::cerr << "InkFileExport::do_export_png: "
                       << "Antialias level " << export_png_antialias
-                      << " out of range [0 - 3]. Skipping.";
+                      << " out of range [0 - 3]. Skipping." << std::endl;
             return;
         }
 
         // Pass an empty items vector, because we've already cropped to just the item we care about.
         if( sp_export_png_file(doc, filename_out.c_str(), area, width, height, xdpi, ydpi,
                                bgcolor, nullptr, nullptr, true, std::vector<SPItem const *>(),
-                               false, color_type, bit_depth, export_png_compression, export_png_antialias) == 1 ) {
-        } else {
+                               false, color_type, bit_depth, export_png_compression, export_png_antialias) != EXPORT_OK ) {
             std::cerr << "InkFileExport::do_export_png: Failed to export to " << filename_out << std::endl;
+            return;
         }
+        written = true;
 }
 
 
