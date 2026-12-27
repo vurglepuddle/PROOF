@@ -223,7 +223,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -280,7 +280,9 @@ def main():
     if args.only in (None, 'placements'):
         original, saved = out / 'placements.pdf', out / 'placements.svg'
         placement_control(original)
-        run('placements', args.inkscape, original, f'--export-filename={saved}')
+        # The Form uses unembedded Helvetica. These checks need its two
+        # editable runs even on a machine that would outline a missing font.
+        run('placements', args.inkscape, original, '--pdf-font-strategy=keep', f'--export-filename={saved}')
         root = ET.parse(saved).getroot()
         svg, proof = '{http://www.w3.org/2000/svg}', '{urn:x-proof:document:1}'
         paths = [p for group in root if group.tag != svg + 'defs' for p in group.iter(svg + 'path')]
@@ -555,6 +557,7 @@ def main():
             check(saved.stem, ('fill', '1') in pairs and ('fill', '0') in pairs
                   and (source == editable or any(v and 'stroke' in v for v, m in pairs)), [p for p in pairs if p[0]])
 
+    if args.only in (None, 'text', 'independent'):
         # Independent ExtGStates. OP alone sets both flags, op alone
         # changes only fill. Use default OPM 0 and change it mid-BT.
         from pypdf import PdfWriter
@@ -582,7 +585,7 @@ def main():
         written = out / 'independent.pdf'
         writer.write(written)
         saved = out / 'independent.svg'
-        run('independent', args.inkscape, written, f'--export-filename={saved}')
+        run('independent', args.inkscape, written, '--pdf-font-strategy=keep', f'--export-filename={saved}')
         for element, want in [('path', [('fill stroke', '0'), ('stroke', '1'), (None, None),
                                         ('stroke', '0'), ('fill', '0'), ('stroke', '1')]),
                               ('tspan', [('stroke', '1'), ('fill', '1'), (None, None)])]:
@@ -590,6 +593,7 @@ def main():
                    for e in ET.parse(saved).iter('{http://www.w3.org/2000/svg}' + element)]
             check('independent editable ' + element, got == want, got)
 
+    if args.only in (None, 'text'):
         gold = 'proof:ink="Gold" proof:ink-alternate="device-cmyk(0 .2 .6 .2)"'
         ramp = (f'<linearGradient id="ramp"><stop offset="0" stop-color="device-cmyk(0 .2 .6 .2)" {gold}/>'
                 f'<stop offset="1" stop-color="device-cmyk(0 0 0 0)" {gold} proof:ink-tint="0"/></linearGradient>')
