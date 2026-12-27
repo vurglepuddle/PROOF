@@ -439,6 +439,7 @@ struct Capture {
                 case TextIssue::LayoutUnavailable: add(Rule::TextLayout); break;
                 case TextIssue::SpanOpacity: add(Rule::TextSpanOpacity, Severity::NotChecked, {}, run); break;
                 case TextIssue::PathDecoration: add(Rule::TextPathDecoration, Severity::Warning, {}, run); break;
+                case TextIssue::PathDecorationGap: add(Rule::TextPathDecorationGap, Severity::Warning, {}, run); break;
                 case TextIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
             }
         }
@@ -464,7 +465,8 @@ struct Capture {
                 // run. Its opacity issue still matters without glyph paint.
                 bool const painted = !run.decoration_only && paint(*run.carrier, *run.style, matrix, &run);
                 for (auto issue : run.issues) {
-                    if (painted || issue == TextIssue::SpanOpacity || issue == TextIssue::PathDecoration) {
+                    if (painted || issue == TextIssue::SpanOpacity || issue == TextIssue::PathDecoration ||
+                        issue == TextIssue::PathDecorationGap) {
                         text_issue(issue, &run);
                     }
                 }

@@ -23,7 +23,8 @@ enum class TextIssue {
     LayoutUnavailable,
     InvalidPlacement,
     SpanOpacity,
-    PathDecoration
+    PathDecoration,
+    PathDecorationGap
 };
 
 /// Extremes of the transformed em in physical points over one rendered span.

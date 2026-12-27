@@ -199,9 +199,16 @@ receive ink. Inspect a finished PDF before approving its separations.
   names the text object and source run if an underline or strike with
   solid paint has no geometry along a curved or multi-segment path.
   Check for rotated characters, a discontinuity or a very tight bend.
-  A line can still have a gap between independently styled lines. The
-  check skips wholly cropped runs, clipping silhouettes, masks and
-  lines whose visibility depends on a gradient or pattern.
+  The check skips wholly cropped runs, clipping silhouettes, masks
+  and lines whose visibility depends on a gradient or pattern.
+- **Gap at a bend** (`text-path-decoration-gap`). Two independently
+  styled underlines or strikethroughs can stop short of one another.
+  The warning names the incoming run when both solid shapes lie clear
+  of the join. It checks matching opaque lines on upright left-to-right
+  text that changes style at the bend between two straight segments
+  of an open path, up to a right angle. Overlapping ends do not trigger
+  this warning. Check other joins, shifted letters, effects, clips and
+  masks separately.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

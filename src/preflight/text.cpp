@@ -222,6 +222,9 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
         if (curved && Text::missing_path_decoration(*layout, run.span_index)) {
             add(run.issues, TextIssue::PathDecoration);
         }
+        if (curved && Text::path_decoration_gap(*layout, run.span_index)) {
+            add(run.issues, TextIssue::PathDecorationGap);
+        }
     };
     std::vector<std::optional<std::size_t>> index(spans.size());
     // One input can be split into many spans by positioning or font fallback.
