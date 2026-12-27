@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <giomm/simpleaction.h>
 #include <giomm/simpleactiongroup.h>
 #include <gtest/gtest.h>
+#include <gtkmm/application.h>
 #include <gtkmm/builder.h>
 #include <gtkmm/flowbox.h>
 #include <gtkmm/flowboxchild.h>
@@ -16,12 +18,22 @@
 #include <gtkmm/togglebutton.h>
 #include <gtkmm/window.h>
 
+#include "desktop.h"
+#include "document.h"
 #include "inkscape.h"
 #include "io/resource.h"
+#include "object/sp-namedview.h"
 #include "preferences.h"
+#include "selection.h"
 #include "ui/toolbar/tool-order.h"
 #include "ui/toolbar/tool-toolbar.h"
+#include "ui/toolbar/toolbar.h"
+#include "ui/toolbar/toolbars.h"
 #include "ui/util.h"
+#include "ui/widget/gtk-registry.h"
+#include "ui/widget/unit-menu.h"
+#include "util/scope_exit.h"
+#include "util/units.h"
 #include "widgets/spw-utilities.h"
 
 namespace Inkscape::UI::Toolbar {
@@ -81,6 +93,96 @@ protected:
         Gtk::init_gtkmm_internals();
     }
 };
+
+TEST_F(ToolOrderToolbar, SelectionUnitsSurviveGuidesButFollowRulersAndDocumentChanges)
+{
+    // The first desktop creates the Shortcuts singleton. It needs a GTK
+    // application to own its list store, even without showing a window.
+    auto const prior = Gio::Application::get_default();
+    static auto const app = Gtk::Application::create({}, Gio::Application::Flags::NON_UNIQUE);
+    Gio::Application::set_default(app);
+    auto restore_app = scope_exit([&] {
+        if (prior) Gio::Application::set_default(prior);
+        else Gio::Application::unset_default();
+    });
+    Widget::register_all();
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto const svg = std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'>"
+        "<rect id='box' width='96' height='48'/></svg>");
+    auto one = SPDocument::createNewDocFromMem(svg);
+    auto two = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(one && two);
+    auto view = one->getNamedView();
+    view->setDisplayUnit("mm");
+    two->getNamedView()->setDisplayUnit("in");
+    one->ensureUpToDate();
+    two->ensureUpToDate();
+    SPDesktop first(view), second(two->getNamedView());
+    INKSCAPE.add_desktop(&first);
+    INKSCAPE.add_desktop(&second);
+    auto unregister = scope_exit([&] {
+        INKSCAPE.remove_desktop(&second);
+        INKSCAPE.remove_desktop(&first);
+    });
+    first.setTool("/tools/select");
+    second.setTool("/tools/select");
+    first.getSelection()->set(one->getObjectById("box"));
+    second.getSelection()->set(two->getObjectById("box"));
+    Gtk::Window host;
+    Toolbars bars;
+    host.set_child(bars);
+    auto activate = [&](SPDesktop &desktop) {
+        bars.setTool(desktop.getTool());
+        bars.setActiveUnit(desktop.getNamedView()->getDisplayUnit());
+    };
+    activate(first);
+    auto toolbar = bars.get_current_toolbar();
+    ASSERT_TRUE(toolbar);
+    auto menu = dynamic_cast<Widget::UnitMenu *>(find_widget_by_name(*toolbar, "unit-tracker", false));
+    ASSERT_TRUE(menu);
+    auto index = [&](char const *abbr) {
+        auto model = menu->get_model();
+        for (guint i = 0; i < model->get_n_items(); ++i) {
+            auto unit = std::dynamic_pointer_cast<Util::UnitObject>(model->get_object(i));
+            if (unit && unit->unit.abbr == abbr) return i;
+        }
+        return guint(-1);
+    };
+    auto const mm = index("mm"), pt = index("pt"), inch = index("in");
+    ASSERT_TRUE(mm != guint(-1) && pt != guint(-1) && inch != guint(-1));
+    ASSERT_EQ(menu->get_selected(), mm);
+    menu->set_selected(pt);
+
+    // Forward the same named-view notifications as the desktop widget.
+    unsigned notifications = 0;
+    sigc::scoped_connection watch = view->connectModified([&](auto, unsigned flags) {
+        if (flags & SP_OBJECT_MODIFIED_FLAG) {
+            ++notifications;
+            bars.setActiveUnit(view->getDisplayUnit());
+        }
+    });
+    view->toggleShowGuides();
+    one->ensureUpToDate();
+    EXPECT_GT(notifications, 0u);
+    EXPECT_EQ(menu->get_selected(), pt);
+    view->setDisplayUnit("in");
+    one->ensureUpToDate();
+    EXPECT_EQ(menu->get_selected(), inch);
+    watch.disconnect();
+
+    // The cached Selection toolbar is reused, even when the new ruler unit matches.
+    menu->set_selected(pt);
+    activate(second);
+    EXPECT_EQ(menu->get_selected(), inch);
+    menu->set_selected(mm);
+    activate(first);
+    EXPECT_EQ(menu->get_selected(), inch);
+    menu->set_selected(pt);
+    bars.setTool(nullptr);
+    activate(first);
+    EXPECT_EQ(menu->get_selected(), inch);
+}
 
 // Build the same button tree as a desktop, without opening a window.
 struct Buttons {

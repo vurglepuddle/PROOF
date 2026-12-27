@@ -605,7 +605,8 @@ case "$scope" in
             ToolOrderModel.ACompleteOrderRoundTripsAndResetNotifies \
             ToolOrderModel.InvalidAndDifferentToolSetsCannotLoseButtonsOrChangeTheProfile
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_tool-order \
-            ToolOrderToolbar.LiveAndNewWindowsKeepButtonsActionsAndHiddenSlots
+            ToolOrderToolbar.LiveAndNewWindowsKeepButtonsActionsAndHiddenSlots \
+            ToolOrderToolbar.SelectionUnitsSurviveGuidesButFollowRulersAndDocumentChanges
         run_suite test_sp-gradient \
             MeshObjectTest.FittingAReferencedMeshKeepsTheOriginalRowsAndDropsTheLink \
             MeshObjectTest.BatchFillsAreFittedIndependentlyAcrossUndoAndReload \

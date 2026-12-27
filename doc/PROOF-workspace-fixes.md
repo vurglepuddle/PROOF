@@ -1,5 +1,11 @@
 # Workspace fixes (2026-10-03)
 
+## Selection toolbar units
+
+Pick a unit in the Selection toolbar to measure your selection. Showing or
+hiding guides keeps that choice. Changing the ruler unit updates the toolbar.
+Switching tools or documents starts with the active document’s ruler unit.
+
 ## Rearrange the toolbox
 
 Open **Preferences → Interface → Toolbars → Arrange tools…**.

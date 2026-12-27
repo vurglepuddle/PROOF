@@ -44,6 +44,7 @@ public:
 private:
     std::unordered_map<std::string, std::unique_ptr<Toolbar>> _toolbars;
     Toolbar *_current_toolbar = nullptr;
+    Util::Unit const *_ruler_unit = nullptr;
 };
 
 } // namespace Inkscape::UI::Toolbar

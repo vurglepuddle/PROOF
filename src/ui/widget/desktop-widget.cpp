@@ -517,9 +517,6 @@ void SPDesktopWidget::_updateNamedview()
     modified_connection = _desktop->getNamedView()->connectModified([this] (auto, unsigned flags) {
         if (flags & SP_OBJECT_MODIFIED_FLAG) {
             _updateUnit();
-
-            // Update unit trackers in certain toolbars, to address https://bugs.launchpad.net/inkscape/+bug/362995.
-            tool_toolbars->setActiveUnit(_desktop->getNamedView()->getDisplayUnit());
         }
     });
 
@@ -782,6 +779,8 @@ void SPDesktopWidget::_updateUnit()
     auto const unit = _desktop->getNamedView()->getDisplayUnit();
 
     _dt2r = 1.0 / unit->factor;
+    // Also sync when a document replaces another on this desktop.
+    tool_toolbars->setActiveUnit(unit);
 
     _canvas_grid->GetVRuler()->set_unit(unit);
     _canvas_grid->GetHRuler()->set_unit(unit);

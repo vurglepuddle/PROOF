@@ -109,6 +109,8 @@ Toolbars::~Toolbars()
 
 void Toolbars::setTool(Tools::ToolBase *tool)
 {
+    // Every tool or desktop activation starts with its own document's ruler unit.
+    _ruler_unit = nullptr;
     // Acquire the toolbar to be shown, possibly null
     Toolbar *toolbar = nullptr;
 
@@ -147,7 +149,10 @@ void Toolbars::setTool(Tools::ToolBase *tool)
 
 void Toolbars::setActiveUnit(Util::Unit const *unit)
 {
-    if (_current_toolbar) {
+    // Named-view notifications also include unrelated changes such as toggling
+    // guides. Leave the user's local toolbar unit alone until the ruler changes.
+    if (_current_toolbar && _ruler_unit != unit) {
+        _ruler_unit = unit;
         _current_toolbar->setActiveUnit(unit);
     }
 }
