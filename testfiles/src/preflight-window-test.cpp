@@ -362,7 +362,9 @@ TEST(PreflightWindowTest, SourceInkListKeepsNamesAndClearsWhenStale)
         </svg>)svg"));
     ASSERT_TRUE(doc && doc->getObjectById("a") && doc->getObjectById("b") && doc->getObjectById("art"));
     std::string const long_name(420, 'X');
-    doc->getObjectById("a")->getRepr()->setAttribute("proof:ink", "  Ink <b> & \"Q\"\nline\\n  ");
+    // The ink table rejects ASCII controls. A Unicode line separator is a valid
+    // part of a name and must still occupy a single row in the inventory.
+    doc->getObjectById("a")->getRepr()->setAttribute("proof:ink", "  Ink <b> & \"Q\"\u2028line\\u2028  ");
     doc->getObjectById("b")->getRepr()->setAttribute("proof:ink", long_name.c_str());
     doc->ensureUpToDate();
     {
@@ -397,7 +399,7 @@ TEST(PreflightWindowTest, SourceInkListKeepsNamesAndClearsWhenStale)
         EXPECT_EQ(buffer->get_line_count(), 2);
         auto const split = text.find('\n');
         ASSERT_NE(split, std::string::npos);
-        EXPECT_EQ(text.find(R"ink("  Ink <b> & \"Q\"\nline\\n  ")ink"), 0u);
+        EXPECT_EQ(text.find(R"ink("  Ink <b> & \"Q\"\u2028line\\u2028  ")ink"), 0u);
         EXPECT_LT(text.find("1–3"), split);
         EXPECT_EQ(text.find(long_name), split + 2);
         EXPECT_NE(text.find('2', split), std::string::npos);
