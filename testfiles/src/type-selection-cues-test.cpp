@@ -34,6 +34,7 @@
 #include "style.h"
 #include "selection-chemistry.h"
 #include "selection.h"
+#include "svg/svg.h"
 #include "ui/knot/knot.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/knot/knot-holder-entity.h"
@@ -537,6 +538,86 @@ TEST_F(TypeSelectionCues, LiveRoundHandleDragCancelsOrCommitsItsLastSample)
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
         EXPECT_FALSE(DocumentUndo::undo(doc.get()));
     }
+}
+
+TEST_F(TypeSelectionCues, DetachedRoundSecondHandleRetractsInSvgAndUndo)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/tools/nodes/show_handles", true);
+    prefs->setInt("/options/dragtolerance/value", 2);
+    prefs->setInt("/options/svgoutput/numericprecision", 10);
+    // Two live rounds sharing the full available side, including its tiny straight remnant.
+    auto model = UI::LiveCorners::Model::read("1|M20 20H180V120H20Z|0,1,49.99995,0,0;0,2,49.99995,0,0;");
+    ASSERT_TRUE(model);
+    auto const outline = model->render();
+    auto const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+                     "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'>"
+                     "<path id='cap' transform='translate(10 8) scale(1.5 1.25)' d='" +
+                     sp_svg_write_path(outline) + "' inkscape:live-corners='" + model->write() + "'/></svg>";
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto path = cast<SPPath>(doc->getObjectById("cap"));
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(path && tool);
+    desktop->getSelection()->set(path);
+    doc->getNamedView()->snap_manager.snapprefs.setSnapEnabledGlobally(false);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto &points = *tool->_selected_nodes;
+    auto const transform = path->i2dt_affine();
+    auto find = [&](Geom::Point local) -> UI::Node * {
+        for (auto point : points.allPoints()) {
+            if (Geom::are_near(point->position(), local * transform, 1e-5)) return dynamic_cast<UI::Node *>(point);
+        }
+        return nullptr;
+    };
+    auto first = find(outline[0][1].initialPoint());
+    ASSERT_TRUE(first);
+    first->front()->move(first->front()->position() + Geom::Point(0, 8));
+    points.signal_commit.emit(UI::COMMIT_MOUSE_MOVE);
+    doc->ensureUpToDate();
+    auto const once = sp_repr_save_buf(doc->getReprDoc());
+
+    auto last = find(outline[0][1].finalPoint());
+    ASSERT_TRUE(last);
+    ASSERT_EQ(last->type(), UI::NODE_CUSP);
+    points.insert(last);
+    UI::ControlPoint *control = last->back();
+    ASSERT_TRUE(control->visible());
+    // At t = 1/2 the last control contributes 3/8 of its displacement to the cubic.
+    auto const before = (*path->curveForEdit())[0][1].pointAt(.5) * transform;
+    auto const expected = before + (last->position() - control->position()) * .375;
+    ButtonPressEvent press;
+    press.button = 1;
+    press.pos = desktop->d2w(control->position());
+    ASSERT_TRUE(control->_eventHandler(tool, press));
+    MotionEvent motion;
+    motion.modifiers = GDK_BUTTON1_MASK;
+    motion.pos = desktop->d2w(last->position()) + Geom::Point(1, 0); // Within tolerance, off the anchor.
+    ASSERT_TRUE(control->_eventHandler(tool, motion));
+    ButtonReleaseEvent release;
+    release.button = 1;
+    release.modifiers = motion.modifiers;
+    release.pos = motion.pos;
+    ASSERT_TRUE(control->_eventHandler(tool, release));
+    EXPECT_TRUE(last->back()->isDegenerate());
+    doc->ensureUpToDate();
+    EXPECT_LT(Geom::distance((*path->curveForEdit())[0][1].pointAt(.5) * transform, expected), 1e-5);
+
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    reopened->ensureUpToDate();
+    auto saved = cast<SPPath>(reopened->getObjectById("cap"));
+    ASSERT_TRUE(saved && saved->curveForEdit());
+    EXPECT_LT(Geom::distance((*saved->curveForEdit())[0][1].pointAt(.5) * transform, expected), 1e-5);
+    auto remaining = UI::LiveCorners::Model::read(saved->getAttribute(UI::LiveCorners::attribute));
+    ASSERT_TRUE(remaining && remaining->hasRounding());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
 }
 
 TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)

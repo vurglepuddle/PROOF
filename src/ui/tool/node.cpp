@@ -642,7 +642,9 @@ void Handle::ungrabbed(ButtonReleaseEvent const *event)
         auto const dist = _desktop->d2w(_parent->position()) - _desktop->d2w(position());
         if (dist.length() <= drag_tolerance) {
             move(_parent->position());
-            if (_round_drag) _pm().update();
+            // Retraction changes the curve after the final motion sample.
+            // Save the handle at the anchor, including on a detached cusp.
+            _pm().update();
         }
     }
 

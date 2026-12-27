@@ -47,8 +47,10 @@ On a path with a matching live record, select one end of a round
 beside a straight segment. You can pull its Bézier handle away from
 the tangent. The straight side stays in place. The round becomes
 ordinary editable geometry, with both ends independently adjustable when
-both sides are straight. Other intact rounds remain live. Use
-Escape during the drag or Undo after release. Ordinary smooth curves,
+both sides are straight. Other intact rounds remain live. Drag a handle
+back onto its anchor to retract it. The handle stays retracted after
+saving and reopening the SVG. Use Escape during the drag or Undo after
+release. Ordinary smooth curves,
 outdated records, shapes with markers or live path effects, and native
 rectangles without a live record keep their existing constraints.
 
