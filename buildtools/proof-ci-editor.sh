@@ -212,6 +212,11 @@ if [[ $scope == plates ]]; then
         --only corner corner-split raised lowered --output "$(cygpath -am "$run/path-bend")" \
         | tr -d '\r' | tee "$run/path-bend.log"
     grep -Fq 'PASS 4 path decoration controls on screen, in outlines, PDF and PS' "$run/path-bend.log"
+    python -sPB testfiles/cli_tests/clone-pen-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --dash-only --jobs 1 \
+        --output "$(cygpath -am "$run/clone-dashes")" | tr -d '\r' | tee "$run/clone-dashes.log"
+    grep -Fq 'PASS compensated clone dashes on canvas, in PDF and after unlink' "$run/clone-dashes.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi
@@ -754,6 +759,10 @@ case "$scope" in
     clones)
         run_suite test_transform-stroke \
             TransformStrokeTest.SharedClipForkAndRetainedSibling \
+            TransformStrokeTest.CloneKeepsDashesWhenItSuppliesWidthOrPattern \
+            TransformStrokeTest.CloneKeepsProtectedAndSourceOwnedDashDeclarations \
+            TransformStrokeTest.CloneInReferencedGroupKeepsEachInheritedWidth \
+            TransformStrokeTest.WidthsAskedForReachClones \
             TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
             TransformStrokeTest.SharedClipIntersectionSurvivesMoveAndUndo \
             TransformStrokeTest.MarkerPatternFollowsEachOwner \

@@ -62,6 +62,20 @@ or use the preset menu.
 **Hairline** changes the stroke itself. Leaving that mode for a length
 unit removes the hairline setting and can be undone.
 
+## Dash lengths when editing the width of a clone
+
+With **Scale dashes with stroke** off, a clone can change width
+while retaining the dash lengths and offset when the original shape
+inherits its stroke width from the clone, or the clone supplies the
+whole pattern and its offset. Both numerical and percentage changes
+can use this setting. The source shape and sibling clones keep their
+styles.
+
+Check the pattern after changing the width if the original sets both
+the width and the dashes explicitly. The clone's pen can still scale
+the whole pattern. Groups, nested instances, protected styles and
+non-scaling strokes also keep their earlier behaviour.
+
 ## A text shows its characters' paint (2026-10-26)
 
 A `<text>` element can say fill and stroke none while its spans hold the paint:

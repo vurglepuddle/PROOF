@@ -153,6 +153,7 @@ def main():
         parser.add_argument('--' + arg, required=True, type=Path)
     parser.add_argument('--gs', type=Path)
     parser.add_argument('--rsvg', type=Path)
+    parser.add_argument('--dash-only', action='store_true', help='only check compensated clone dashes and signed offset')
     parser.add_argument('--leaf', nargs='*', choices=list(LEAVES), default=list(LEAVES))
     parser.add_argument('--scene', nargs='*')
     parser.add_argument('--jobs', type=int, default=4)
@@ -199,6 +200,42 @@ def main():
             for step in (1, -1):
                 core &= np.roll(far, step, axis)
         return int(core.sum())
+
+    if args.dash_only:
+        # The first clone supplies the compensated dash pattern, the second
+        # supplies the width. The bottom half repeats both as ordinary paths.
+        half = PAGE[1] // 2
+        source = out / 'dash.svg'
+        source.write_text(f'''<svg {NS} width="{PAGE[0]}" height="{PAGE[1]}" fill="none" stroke="black">
+          <defs>
+            <path id="pen" d="M24 50H568" stroke-width="4"/>
+            <path id="pattern" d="M24 150H568" stroke-dasharray="12 5" stroke-dashoffset="3"/>
+          </defs>
+          <use xlink:href="#pen" proof:even-stroke="true" proof:stroke-scale="4"
+               style="stroke-dasharray:6,2.5;stroke-dashoffset:-1.5"/>
+          <use xlink:href="#pattern" proof:even-stroke="true" proof:stroke-scale="2" stroke-width="8"/>
+          <path d="M24 {half + 50}H568" stroke-width="16" stroke-dasharray="24 10" stroke-dashoffset="-6"/>
+          <path d="M24 {half + 150}H568" stroke-width="16" stroke-dasharray="24 10" stroke-dashoffset="6"/>
+        </svg>''', encoding='utf-8')
+        white = ['export-area-page', 'export-background:white']
+        actions = save('dash.png', *white) + save('dash.pdf')
+        actions += ['select-by-element:use', 'object-unlink-clones', 'select-clear']
+        actions += save('unlinked.png', *white) + save('unlinked.svg')
+        proof('dash', source, actions)
+        assert '<use' not in (out / 'unlinked.svg').read_text(encoding='utf-8')
+        tool(args.pdftoppm, '-png', '-r', '96', '-singlefile', out / 'dash.pdf', out / 'poppler')
+        canvas = pixels(out / 'dash.png')
+        want = canvas[half:]
+        for y, phase in ((50, -6), (150, 6)):
+            ink = (np.arange(544) + .5 + phase) % 34 < 24
+            assert np.array_equal(want[y, 24:568, 0] < 128, ink), ('reference phase', phase)
+            assert (want[y-12:y+12, 36, 0] < 128).sum() == 16, ('reference width', y)
+        for label, image in (('canvas', canvas), ('PDF', pixels(out / 'poppler.png')),
+                             ('unlinked', pixels(out / 'unlinked.png'))):
+            errors = apart(image[:half], want)
+            assert not errors, (label, errors)
+        print('PASS compensated clone dashes on canvas, in PDF and after unlink')
+        return
 
     def case(job):
         leaf, scene, on = job

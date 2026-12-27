@@ -1819,6 +1819,123 @@ TEST_F(TransformStrokeTest, ClonedMaskKeepsUnsupportedResourcesUneven)
     }
 }
 
+TEST_F(TransformStrokeTest, CloneKeepsDashesWhenItSuppliesWidthOrPattern)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/options/dash/scale", false);
+    for (bool width : {false, true}) for (bool percent : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << (width ? "use width" : "use dashes") << (percent ? " 200%" : " 16px"));
+        // 3pt is 4px. The absolute edit starts with an existing pen factor
+        // from a previous transform, so it has twice the page width and dashes.
+        std::string const pen = " stroke-width='3pt'";
+        std::string const pattern = " style='stroke-dasharray:9pt,3.75pt;stroke-dashoffset:-2.25pt'";
+        auto const source = "<defs><path id='o' d='M20 30H240'" + (width ? pattern : pen) + "/></defs>";
+        auto const sibling = "<use xlink:href='#o' y='60'" + (width ? pen : pattern) + "/>";
+        auto doc = load(source + "<use id='u' xlink:href='#o'" + (width ? pen : pattern) +
+                        (percent ? "" : " proof:even-stroke='true' proof:stroke-scale='2'") + "/>" + sibling);
+        auto reference = load(source + "<path d='M20 30H240' style='" +
+                              (percent ? "stroke-width:8;stroke-dasharray:12,5;stroke-dashoffset:-3"
+                                       : "stroke-width:16;stroke-dasharray:24,10;stroke-dashoffset:-6") +
+                              "'/>" + sibling);
+        ASSERT_TRUE(doc && reference);
+        doc->ensureUpToDate();
+        reference->ensureUpToDate();
+        Display display(*doc), expected(*reference);
+        auto const before = display.pixels();
+        auto const wanted = expected.pixels();
+        auto use = cast<SPUse>(doc->getObjectById("u"));
+        ASSERT_TRUE(use && use->get_original());
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        if (percent) {
+            scale_stroke_widths({use}, 2, false);
+        } else {
+            auto css = sp_repr_css_attr_new();
+            sp_repr_css_set_property_double(css, "stroke-width", 16);
+            sp_desktop_apply_css_recursive(use, css, true);
+            sp_repr_css_attr_unref(css);
+            match_clone_widths({use}, 16);
+        }
+        DocumentUndo::done(doc.get(), Util::Internal::ContextString("Set stroke width"), "");
+        doc->ensureUpToDate();
+        EXPECT_EQ(use->get_original(), doc->getObjectById("o"));
+        EXPECT_NEAR(shown_stroke_width(*use).value_or(0), percent ? 8 : 16, 1e-5);
+        check_pixels(display.pixels(), wanted);
+        auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(reopened);
+        reopened->ensureUpToDate();
+        Display again(*reopened);
+        check_pixels(again.pixels(), wanted);
+        auto clone = cast<SPUse>(reopened->getObjectById("u"));
+        ASSERT_TRUE(clone && clone->child);
+        auto check = [&](SPItem const &item, double scale) {
+            auto const &dashes = item.style->stroke_dasharray.values;
+            ASSERT_EQ(dashes.size(), 2u);
+            EXPECT_NEAR(item.style->stroke_width.computed * scale, percent ? 8 : 16, 1e-5);
+            EXPECT_NEAR(dashes[0].computed * scale, percent ? 12 : 24, 1e-5);
+            EXPECT_NEAR(dashes[1].computed * scale, percent ? 5 : 10, 1e-5);
+            EXPECT_NEAR(item.style->stroke_dashoffset.computed * scale, percent ? -3 : -6, 1e-5);
+        };
+        check(*clone->child, stroke_scale(clone->child));
+        auto copy = clone->unlink();
+        ASSERT_TRUE(copy);
+        reopened->ensureUpToDate();
+        check(*copy, 1);
+        check_pixels(again.pixels(), wanted);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        check_pixels(display.pixels(), before);
+    }
+}
+
+TEST_F(TransformStrokeTest, CloneKeepsProtectedAndSourceOwnedDashDeclarations)
+{
+    struct Case { char const *source; char const *use; bool scale; };
+    for (auto const &c : {
+            Case{"stroke-dasharray:9,4", "stroke-dasharray:12,5", false},
+            Case{"stroke-dashoffset:3", "stroke-dasharray:12,5;stroke-dashoffset:2", false},
+            Case{"", "stroke-dasharray:12,5;fill:none !important", false},
+            Case{"", "stroke-dasharray:2em,1em", false},
+            Case{"", "stroke-dasharray:12,5;stroke-dashoffset:3", true}}) {
+        SCOPED_TRACE(::testing::Message() << c.source << " / " << c.use);
+        auto doc = load(std::string("<defs><path id='o' d='M20 30H240' style='stroke-width:4;") + c.source +
+                        "'/></defs><use id='u' xlink:href='#o' style='" + c.use + "'/>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto use = cast<SPUse>(doc->getObjectById("u"));
+        ASSERT_TRUE(use && use->get_original());
+        std::string const source = use->get_original()->getAttribute("style");
+        std::string const local = use->getAttribute("style");
+        scale_stroke_widths({use}, 2, c.scale);
+        doc->ensureUpToDate();
+        EXPECT_EQ(use->get_original()->getAttribute("style"), source);
+        EXPECT_EQ(use->getAttribute("style"), local);
+        EXPECT_NEAR(shown_stroke_width(*use).value_or(0), 8, 1e-5);
+    }
+}
+
+TEST_F(TransformStrokeTest, CloneInReferencedGroupKeepsEachInheritedWidth)
+{
+    auto doc = load("<defs><path id='line' d='M20 30H240' stroke-dasharray='12,5'/></defs>"
+                    "<g stroke-width='4'><g id='part'><g><use id='inner' xlink:href='#line'/></g></g></g>"
+                    "<use id='copy' xlink:href='#part' y='60' stroke-width='10'/>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto inner = cast<SPUse>(doc->getObjectById("inner"));
+    auto copy = cast<SPUse>(doc->getObjectById("copy"));
+    ASSERT_TRUE(inner && copy);
+    ASSERT_EQ(inner->hrefcount, 0u);
+    ASSERT_DOUBLE_EQ(shown_stroke_width(*inner).value_or(0), 4);
+    ASSERT_DOUBLE_EQ(shown_stroke_width(*copy).value_or(0), 10);
+
+    // Writing 8 on the inner use would also replace the copy's inherited 10.
+    scale_stroke_widths({inner}, 2, false);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(inner->style->stroke_width.set);
+    EXPECT_DOUBLE_EQ(shown_stroke_width(*inner).value_or(0), 8);
+    EXPECT_DOUBLE_EQ(shown_stroke_width(*copy).value_or(0), 20);
+}
+
 TEST_F(TransformStrokeTest, WidthsAskedForReachClones)
 {
     for (auto const &scene : clone_scenes()) for (bool own : {false, true}) for (bool reverse : {false, true}) {

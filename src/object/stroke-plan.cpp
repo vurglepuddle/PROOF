@@ -2,6 +2,7 @@
 #include "stroke-plan.h"
 
 #include <algorithm>
+#include <charconv>
 #include <unordered_map>
 
 #include "box-frame.h"
@@ -937,7 +938,85 @@ struct CloneWidth {
     double first; // Wanted for the first stroke it shows.
 };
 
-void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several)
+// A clone's pen factor multiplies every length, including the dash phase.
+// When dashes should stay put, use ordinary SVG inheritance if the clone
+// controls either the width or the entire dash pattern. Never write to
+// the shared source or to its copy in the shadow tree.
+bool fit_fixed_dashes(SPUse &use, double by)
+{
+    auto const shape = cast<SPShape>(use.child);
+    if (!shape || use.hrefcount || shape->hasMarkers() || !std::isfinite(by) || by <= 0) return false;
+    // Another instance of an ancestor can supply a different width or
+    // phase. A local override here would also replace that inheritance.
+    for (auto ancestor = use.parent; ancestor; ancestor = ancestor->parent) {
+        if (ancestor->hrefcount) return false;
+    }
+    auto const &shown = *shape->style;
+    if (!shown.stroke.isColor() || shown.stroke_extensions.hairline || shown.vector_effect.stroke ||
+        shown.stroke_dasharray.values.empty() || !shown.stroke_dasharray.is_valid()) return false;
+
+    auto const &local = *use.style;
+    // The style rewrite cannot preserve inline !important flags.
+    if (std::ranges::any_of(local.properties(), [](auto const prop) {
+            return prop->important && prop->style_src == SPStyleSrc::STYLE_PROP;
+        })) return false;
+    auto inherits = [](auto const &prop) { return !prop.set || prop.inherit; };
+    auto owned = [&](auto const &prop) {
+        return !inherits(prop) && !prop.important && prop.style_src != SPStyleSrc::STYLE_SHEET;
+    };
+    auto absolute = [](auto const &length) {
+        return length.unit <= SP_CSS_UNIT_IN && std::isfinite(length.computed);
+    };
+    // Keep the full correction without exponent notation in the SVG style.
+    auto number = [](double value) {
+        char buf[350]; // Also fits subnormal doubles in fixed notation.
+        auto const [end, ec] = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::fixed);
+        return ec == std::errc{} ? std::string(buf, end) : std::string{};
+    };
+    if (inherits(shown.stroke_width)) {
+        // The use supplies the width. Leave both the source's dashes and
+        // any existing scale from an earlier transform exactly as they are.
+        auto const width = local.stroke_width.computed * by;
+        if ((local.stroke_width.set && !owned(local.stroke_width)) || !absolute(local.stroke_width) ||
+            !(width > 0 && std::isfinite(width))) return false;
+        auto const value = number(width);
+        if (value.empty()) return false;
+        auto css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, "stroke-width", value.c_str());
+        sp_repr_css_change(use.getRepr(), css, "style");
+        sp_repr_css_attr_unref(css);
+        return true;
+    }
+
+    // An explicit source width requires the pen factor. Cancel it only
+    // in dashes the use already owns, including a nonzero phase.
+    if (!inherits(shown.stroke_dasharray) || !owned(local.stroke_dasharray)) return false;
+    auto const offset = shown.stroke_dashoffset.computed / by;
+    if (shown.stroke_dashoffset.computed != 0 &&
+        (!inherits(shown.stroke_dashoffset) || !owned(local.stroke_dashoffset) ||
+         !absolute(local.stroke_dashoffset) || !std::isfinite(offset) || offset == 0)) return false;
+    std::string list;
+    for (auto const &dash : local.stroke_dasharray.values) {
+        auto const length = dash.computed / by;
+        if (!absolute(dash) || !std::isfinite(length) || !(length > 1e-8)) return false;
+        auto const value = number(length);
+        if (value.empty()) return false;
+        if (!list.empty()) list += ',';
+        list += value;
+    }
+    auto const scale = clone_stroke_scale(use) * by;
+    auto const phase = number(offset);
+    if (list.empty() || phase.empty() || !std::isfinite(scale) || scale <= 0) return false;
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property(css, "stroke-dasharray", list.c_str());
+    if (offset != 0) sp_repr_css_set_property(css, "stroke-dashoffset", phase.c_str());
+    sp_repr_css_change(use.getRepr(), css, "style");
+    sp_repr_css_attr_unref(css);
+    write_clone_pen(use, scale, false);
+    return true;
+}
+
+void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several, bool dashes)
 {
     // One clone can show another, so go round until nothing changes any more.
     for (size_t turn = 0; turn < clones.size() + 2; ++turn) {
@@ -958,7 +1037,9 @@ void fit_clone_widths(std::vector<CloneWidth> const &clones, bool several)
             } else if ((mixed && !several) || std::abs(wanted - *first) <= 1e-9 * wanted) {
                 continue;
             } else {
-                write_clone_pen(*use, clone_stroke_scale(*use) * wanted / *first, false);
+                if (dashes || !fit_fixed_dashes(*use, wanted / *first)) {
+                    write_clone_pen(*use, clone_stroke_scale(*use) * wanted / *first, false);
+                }
             }
             changed = true;
         }
@@ -979,7 +1060,7 @@ void match_clone_widths(std::vector<SPItem *> const &items, double width)
             if (use && !use->cloned && !shape_only(*use) && done.insert(use).second) clones.push_back({use, width});
         });
     }
-    fit_clone_widths(clones, false);
+    fit_clone_widths(clones, false, Preferences::get()->getBool("/options/dash/scale", true));
 }
 
 void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool dashes)
@@ -1011,7 +1092,7 @@ void scale_stroke_widths(std::vector<SPItem *> const &items, double by, bool das
     };
     for (auto item : items) read(read, *item);
     for (auto const &pen : pens) write_pen(*pen.item, pen.width, pen.offset, pen.dashes);
-    fit_clone_widths(clones, true);
+    fit_clone_widths(clones, true, dashes);
 }
 
 // Give every object the mask planned for it, if others show the same one.
