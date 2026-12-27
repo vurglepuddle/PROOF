@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "config.h"
 #include <gtest/gtest.h>
 #include <cmath>
 #include <limits>
 #include <string>
 
 #include "extension/internal/pdfoutput/rgb-downsample.h"
+#include "extension/internal/pdfoutput/rgb-jpeg.h"
 
 namespace {
 
@@ -162,5 +164,67 @@ TEST(PdfRgbDownsample, UnevenReductionIsSymmetricAcrossBothAxes)
         }
     }
 }
+
+TEST(PdfRgbJpeg, RejectsUnsupportedQualityDimensionsAndByteCounts)
+{
+    Bytes const source(12, 42);
+    for (int quality : {-1, 0, 59, 61, 79, 81, 94, 96, 100}) {
+        EXPECT_FALSE(encode_rgb_jpeg(source, 2, 2, quality)) << quality;
+    }
+    EXPECT_FALSE(encode_rgb_jpeg({}, 0, 1, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(source, -2, -2, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(source, 1, 1, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(source, 2, 3, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(source, std::numeric_limits<int>::max(), 2, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(source, 4096, 4097, 80));
+    Bytes const wide(65536 * 3, 42);
+    EXPECT_FALSE(encode_rgb_jpeg(wide, 65536, 1, 80));
+    EXPECT_FALSE(encode_rgb_jpeg(wide, 1, 65536, 80));
+}
+
+#ifdef HAVE_JPEG
+TEST(PdfRgbJpeg, AllQualitiesKeepOddDimensionsAndFullChromaResolution)
+{
+    // Noise exercises multiple destination buffer expansions. Check the
+    // actual JPEG markers independently of the encoder's in-memory settings.
+    Bytes source(129 * 97 * 3);
+    std::uint32_t state = 1;
+    for (auto &byte : source) {
+        state = 1664525u * state + 1013904223u;
+        byte = std::uint8_t(state >> 24);
+    }
+    auto const original = source;
+    int previous_dc = 256;
+    for (int quality : {60, 80, 95}) {
+        SCOPED_TRACE(quality);
+        auto jpeg = encode_rgb_jpeg(source, 129, 97, quality);
+        ASSERT_TRUE(jpeg);
+        ASSERT_GT(jpeg->size(), 4096u);
+        std::string_view const bytes(reinterpret_cast<char const *>(jpeg->data()), jpeg->size());
+        EXPECT_TRUE(bytes.starts_with("\xff\xd8"));
+        EXPECT_TRUE(bytes.ends_with("\xff\xd9"));
+        auto const frame = bytes.find("\xff\xc0");
+        ASSERT_NE(frame, bytes.npos);
+        ASSERT_GE(bytes.size() - frame, 19u);
+        EXPECT_EQ(bytes.substr(frame + 4, 6), "\x08\x00\x61\x00\x81\x03"s);
+        for (auto i : {11, 14, 17}) EXPECT_EQ((*jpeg)[frame + i], 0x11);
+        auto const table = bytes.find("\xff\xdb");
+        ASSERT_NE(table, bytes.npos);
+        ASSERT_GE(bytes.size() - table, 6u);
+        EXPECT_EQ((*jpeg)[table + 4], 0);
+        int const dc = (*jpeg)[table + 5];
+        EXPECT_GT(dc, 0);
+        EXPECT_LT(dc, previous_dc);
+        previous_dc = dc;
+        EXPECT_EQ(source, original);
+    }
+    EXPECT_TRUE(encode_rgb_jpeg(Bytes{255, 0, 32}, 1, 1, 80));
+}
+#else
+TEST(PdfRgbJpeg, MissingEncoderKeepsTheOriginal)
+{
+    EXPECT_FALSE(encode_rgb_jpeg(Bytes{255, 0, 32}, 1, 1, 80));
+}
+#endif
 
 } // namespace

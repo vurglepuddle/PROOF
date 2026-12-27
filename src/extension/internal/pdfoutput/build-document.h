@@ -188,10 +188,11 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
-    void set_rgb_downsampling(SPDocument const &source, int target_ppi)
+    void set_rgb_picture_options(SPDocument const &source, int target_ppi, int jpeg_quality)
     {
-        _downsample_source = &source;
+        _rgb_source = &source;
         _target_ppi = target_ppi;
+        _jpeg_quality = jpeg_quality;
     }
     void set_printer_marks(bool trim, bool registration, bool colour_bar, unsigned info_pages, double gap, double width)
     {
@@ -344,13 +345,15 @@ private:
     std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
-    std::optional<CapyPDF_ImageId> try_downsample_png(std::string_view data, capypdf::ImagePdfProperties &props,
-                                                       RgbDownsample const &plan);
-    SPDocument const *_downsample_source = nullptr;
+    std::optional<CapyPDF_ImageId> try_process_rgb_png(std::string_view data, capypdf::ImagePdfProperties &props,
+                                                      RgbDownsample const &plan);
+    SPDocument const *_rgb_source = nullptr;
     int _target_ppi = 0;
+    int _jpeg_quality = 0;
     // Limit extra work even for a link placed at many different output sizes.
     std::size_t _remaining_source_pixels = 64 * 1024 * 1024;
-    // Cache a linked picture by both interpolation and actual pixel dimensions.
+    // A full-size JPEG has a plan. Keep the original separate for excluded
+    // placements of the same link. Quality is fixed throughout one export.
     using RasterKey = std::tuple<std::string, CapyPDF_Image_Interpolation, std::optional<RgbDownsample>>;
     std::map<RasterKey, CapyPDF_ImageId> _raster_cache;
     void remember_picture(CapyPDF_ImageId image, std::string_view profile);

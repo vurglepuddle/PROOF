@@ -341,7 +341,12 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     if (standalone) {
         std::string_view const choice = mod->get_param_optiongroup("downsampleRgb");
         int const target = choice == "300" ? 300 : choice == "150" ? 150 : choice == "96" ? 96 : 0;
-        if (target) pdf.set_rgb_downsampling(*doc, target);
+        int quality = 0;
+#ifdef HAVE_JPEG
+        std::string_view const jpeg = mod->get_param_optiongroup("jpegRgb");
+        quality = jpeg == "95" ? 95 : jpeg == "80" ? 80 : jpeg == "60" ? 60 : 0;
+#endif
+        if (target || quality) pdf.set_rgb_picture_options(*doc, target, quality);
     }
 #endif
     if (pdf_export) {
@@ -524,6 +529,14 @@ void PdfOutput::init()
                 "<option value='150'>" N_("150 ppi for pictures above 225 ppi") "</option>\n"
                 "<option value='96'>" N_("96 ppi for pictures above 144 ppi") "</option>\n"
             "</param>\n"
+#ifdef HAVE_JPEG
+            "<param name='jpegRgb' gui-text='" N_("JPEG quality for RGB PNG pictures") "' type='optiongroup' appearance='combo'>\n"
+                "<option value='off'>" N_("Off") "</option>\n"
+                "<option value='95'>" N_("High (95)") "</option>\n"
+                "<option value='80'>" N_("Medium (80)") "</option>\n"
+                "<option value='60'>" N_("Low (60)") "</option>\n"
+            "</param>\n"
+#endif
 #endif
             "<param name='usePageBleed' gui-text='" N_("Include document bleed") "' type='bool'>true</param>\n"
             "<param name='bleedTop' gui-text='" N_("Top bleed (pt)") "' type='float' min='0' max='1440' precision='2'>0</param>\n"

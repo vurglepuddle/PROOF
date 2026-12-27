@@ -151,7 +151,7 @@ void DrawContext::paint_raster(SPImage const *image)
     // Measure the fitted source before clipping. The local PDF context can
     // start at a Form boundary and need not include all parent transforms.
     auto const plan = [&]() -> std::optional<RgbDownsample> {
-        if (!_doc._target_ppi || image->document != _doc._downsample_source || _soft_mask ||
+        if (!_doc._rgb_source || image->document != _doc._rgb_source || _soft_mask ||
             interpolation == CAPY_INTERPOLATION_PIXELATED || image->isInMask() ||
             image->getRepr()->attribute("proof:samples") || image->getRepr()->attribute("proof:ink")) return {};
         // Only ordinary document placements have an unambiguous print size.
@@ -163,7 +163,11 @@ void DrawContext::paint_raster(SPImage const *image)
             if (node != image->document->getRoot()) continue;
             auto const measured = Preflight::measure_picture(*image, image->i2doc_affine());
             if (!measured) return {};
-            return plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._target_ppi);
+            if (auto size = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._target_ppi)) {
+                return size;
+            }
+            if (_doc._jpeg_quality) return RgbDownsample{img_width, img_height, img_width, img_height};
+            return {};
         }
         return {};
     }();
@@ -272,7 +276,7 @@ void DrawContext::paint_raster(SPImage const *image)
     if (decoded && base64_type == Base64Data::RASTER && !raster_id && !inked) {
         try {
             auto const data = std::string_view(decoded, decoded_len);
-            if (plan) raster_id = _doc.try_downsample_png(data, props, *plan);
+            if (plan) raster_id = _doc.try_process_rgb_png(data, props, *plan);
             if (!raster_id) raster_id = _doc.add_own_pixels(data, props);
             if (!raster_id) {
                 // Note this memory image is not cached.
