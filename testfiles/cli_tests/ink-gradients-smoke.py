@@ -13,6 +13,7 @@ import re
 import subprocess
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import c_float
 from math import hypot, isclose, log, sqrt
 from pathlib import Path
 from xml.etree import ElementTree
@@ -197,6 +198,9 @@ STOP_CASES = {
     'fine-tints-radial': ([(0, (LEAF, .999999)), (.5, (LEAF, .000001), .25), (1, (LEAF, .999998))],
                           dict(precision=True, radial=True)),
     'fine-tints-mixed': ([(0, (LEAF, .000001)), (.5, CYAN), (1, (LEAF, .987654))], dict(precision=True)),
+    'narrow-positions': ([(0, (RED, 1)), (0, (RED, .5)), (.000001, (RED, .1)), (.5, (RED, .8)),
+                          (.50000012, (RED, .2)), (.99999988, (RED, .4)), (1, (RED, .7)), (1, (RED, .3))],
+                         dict(precision=True, positions=True)),
 }
 
 
@@ -477,6 +481,24 @@ def ink_operands(pdf):
     return shading['/ShadingType'], space[0], names, intervals
 
 
+def check_narrow_bounds(pdf):
+    """Six decimal places merge the middle stops and erase both end slivers."""
+    reader = PdfReader(pdf)
+    streams = {stream for stream, index in reader.xref_objStm.values()}
+    data = [pdf.read_bytes(), *(reader.get_object(s).get_data() for s in streams)]
+    # Read actual tokens. PDF real numbers cannot use an exponent.
+    tokens, = [row.split() for source in data for row in re.findall(rb'/Bounds\s*\[([^\]]*)\]', source)]
+    if not all(re.fullmatch(rb'[+-]?(?:\d+\.?\d*|\.\d+)', n) for n in tokens):
+        raise AssertionError(f'invalid PDF bounds {tokens}')
+    bounds = list(map(float, tokens))
+    # SPStop stores offsets as floats. The two endpoint slivers must
+    # leave room for the nearest interior stops without moving them.
+    interior = [c_float(x).value for x in (.000001, .5, .50000012, .99999988)]
+    if (len(bounds) != 6 or bounds[1:-1] != interior or
+            not all(a < b for a, b in zip([0, *bounds], [*bounds, 1]))):
+        raise AssertionError(f'expected distinct stops around {interior}, got {bounds}')
+
+
 def profiled_outline(svg, pdf, outline):
     """A native RGB document reopens tagged. Check the actual stroke's channels and profile."""
     profile = ElementTree.parse(svg).find('.//{*}color-profile')
@@ -583,6 +605,9 @@ def main():
             original, pdf, opened, again = [home / f for f in ('original.svg', 'first.pdf', 'opened.svg', 'again.pdf')]
             original.write_text(svg(stops, options), encoding='utf-8')
             run('print', args.inkscape, original, f'--export-filename={pdf}')
+            if options.get('positions'):
+                check_narrow_bounds(pdf)
+                return
             run('open', args.inkscape, pdf, f'--export-filename={opened}')
             run('print-again', args.inkscape, opened, f'--export-filename={again}')
 

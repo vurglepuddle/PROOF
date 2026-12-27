@@ -445,6 +445,30 @@ proof_capypdf_overlay(generator.hpp
     }
 ]==])
 
+# Type 3 functions need strictly increasing knots inside their domain.
+# Six decimals can merge adjacent stops or move a hard edge's sliver
+# onto 0 or 1. Preserve these bounds without changing other PDF numbers.
+proof_capypdf_overlay(document.cpp
+    [==[#include <document.hpp>]==]
+    [==[#include <document.hpp>
+#include <charconv>
+#include <cmath>]==])
+proof_capypdf_overlay(document.cpp
+    [==[    for(const auto b : func.bounds) {
+        fmt.add_token(b);
+    }]==]
+    [==[    for(const auto b : func.bounds) {
+        if(!std::isfinite(b)) {
+            RETERR(Unreachable);
+        }
+        char buf[350];
+        const auto [end, ec] = std::to_chars(buf, buf + sizeof buf, b, std::chars_format::fixed);
+        if(ec != std::errc{}) {
+            RETERR(Unreachable);
+        }
+        fmt.add_token(std::string_view(buf, end));
+    }]==])
+
 # The default double formatter can write "1e-06", an invalid PDF number.
 # Six decimal places can also shift every dash under a large transform.
 # Use shortest fixed decimals for both lengths and phase, on paths and text.
