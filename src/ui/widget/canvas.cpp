@@ -31,11 +31,11 @@
 
 #include "canvas/graphics.h"
 #include "canvas/prefs.h"
+#include "canvas/screen-proof-status.h"
 #include "canvas/stores.h"
 #include "canvas/synchronizer.h"
 #include "canvas/util.h"
-#include "colors/cms/transform-surface.h"
-#include "colors/cms/system.h"
+#include "colors/cms/screen-proof.h"
 #include "desktop.h"
 #include "desktop-events.h"
 #include "display/control/canvas-item-drawing.h"
@@ -145,7 +145,7 @@ struct RedrawData
     Fragment store;
     bool decoupled_mode;
     Cairo::RefPtr<Cairo::Region> snapshot_drawn;
-    std::shared_ptr<Colors::CMS::TransformSurface> cms_transform;
+    Colors::CMS::ScreenProof::Snapshot cms_transform;
 
     // Saved prefs
     int coarsener_min_size;
@@ -216,6 +216,7 @@ public:
 
     // Preferences
     Prefs prefs;
+    ScreenProofStatus cms_status;
 
     // Stores
     Stores stores;
@@ -419,10 +420,6 @@ Canvas::Canvas()
     _split_direction = SplitDirection::EAST;
     _split_frac = {0.5, 0.5};
 
-    // CMS  Set initial CMS transform.
-    set_cms_transform();
-    // If we have monitor dependence: signal_map().connect([this]() { this->set_cms_transform(); });
-
     // Recreate stores on HiDPI change.
     property_scale_factor().signal_changed().connect([this] { d->schedule_redraw(); });
 
@@ -535,6 +532,7 @@ void Canvas::set_drawing(Drawing *drawing)
 {
     if (d->active && !drawing) d->deactivate();
     _drawing = drawing;
+    d->cms_status = {};
     if (_drawing) {
         _drawing->setRenderMode(_render_mode == RenderMode::OUTLINE_OVERLAY ? RenderMode::NORMAL : _render_mode);
         _drawing->setColorMode(_color_mode);
@@ -742,6 +740,11 @@ void CanvasPrivate::launch_redraw()
 
     redraw_requested = false;
 
+    // Resolve preferences on the main thread between redraws. A colour
+    // management toggle belongs to this window, even with several open.
+    auto const desktop = q->get_desktop();
+    rd.cms_transform = desktop ? cms_status.refresh(q->_cms_active, *desktop->messageStack()) : nullptr;
+
     // Snapshot the CanvasItems and DrawingItems.
     canvasitem_ctx->snapshot();
     q->_drawing->snapshot();
@@ -780,9 +783,6 @@ void CanvasPrivate::launch_redraw()
     rd.debug_show_redraw = prefs.debug_show_redraw;
 
     rd.snapshot_drawn = stores.snapshot().drawn ? stores.snapshot().drawn->copy() : Cairo::RefPtr<Cairo::Region>();
-    if (q->_cms_active) {
-        rd.cms_transform = q->_cms_transform;
-    }
 
     abort_flags.store((int)AbortFlags::None, std::memory_order_relaxed);
     rd.finished.store(false, std::memory_order_relaxed);
@@ -1681,6 +1681,9 @@ void CanvasPrivate::queue_draw_area(const Geom::IntRect &rect)
  */
 void Canvas::redraw_all()
 {
+    // The Color Management action requests a full redraw on each toggle,
+    // even when the current render is still in flight.
+    if (!_cms_active) d->cms_status.note_disabled();
     if (!d->active) {
         // CanvasItems redraw their area when being deleted... which happens when the Canvas is destroyed.
         // We need to ignore their requests!
@@ -1906,19 +1909,10 @@ std::optional<Geom::PathVector> CanvasPrivate::calc_page_clip() const
     return pv;
 }
 
-// Set the cms transform
 void Canvas::set_cms_transform()
 {
-    // TO DO: Select per monitor. Note Gtk has a bug where the monitor is not correctly reported on start-up.
-    // auto display = get_display();
-    // auto monitor = display->get_monitor_at_window(get_window());
-    // std::cout << "  " << monitor->get_manufacturer() << ", " << monitor->get_model() << std::endl;
-
-    // gtk4
-    // auto surface = get_surface();
-    // auto the_monitor = display->get_monitor_at_surface(surface);
-
-    //_cms_transform = Colors::CMS::System::get().getDisplayTransform();
+    // A preference notification may arrive while workers use the old snapshot.
+    d->cms_status.invalidate();
 }
 
 // Change cursor
@@ -2514,16 +2508,11 @@ void CanvasPrivate::paint_single_buffer(Cairo::RefPtr<Cairo::ImageSurface> const
     }
     cr->restore();
 
-    // Render drawing on top of background.
+    // Only CanvasItemDrawing consumes this snapshot, leaving the controls
+    // and outline pass in their original colours.
+    if (rd.cms_transform && !outline_pass) Colors::CMS::ScreenProof::attach(cr->cobj(), rd.cms_transform);
     auto buf = CanvasItemBuffer{ rect, scale_factor, cr, outline_pass };
     canvasitem_ctx->root()->render(buf);
-
-    // Apply CMS transform for the screen. This rarely is used by modern desktops, but sometimes
-    // the user will apply an RGB transform to color correct their screen. This happens now, so the
-    // drawing plus all other canvas items (selection boxes, handles, etc) are also color corrected.
-    if (rd.cms_transform) {
-        rd.cms_transform->do_transform(surface->get_width(), surface->get_height(), surface->get_data(), surface->get_data(), surface->get_stride(), surface->get_stride());
-    }
 
     // Paint over newly drawn content with a translucent random colour.
     if (rd.debug_show_redraw) {

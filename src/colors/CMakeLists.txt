@@ -14,6 +14,7 @@ set(colors_SRC
 	color-set.cpp    # Uses unnlinkable sigc+
 	xml-color.cpp    # sp-document and document-cms
 
+	cms/screen-proof.h
 	cms/system.h
 	document-cms.h
 	document-colors.h

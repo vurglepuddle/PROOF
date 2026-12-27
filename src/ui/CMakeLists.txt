@@ -425,6 +425,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/guides.h
 	dialog/icon-preview.h
 	dialog/inkscape-preferences.h
+	dialog/profile-choice.h
 	dialog/knot-properties.h
 	dialog/layer-properties.h
 	dialog/livepatheffect-editor.h
@@ -554,6 +555,7 @@ target_sources(inkscape_base PRIVATE
 	widget/canvas.h
 	widget/canvas/fragment.h
 	widget/canvas/prefs.h
+	widget/canvas/screen-proof-status.h
 	widget/canvas/stores.h
 	widget/canvas/synchronizer.h
 	widget/canvas/util.h

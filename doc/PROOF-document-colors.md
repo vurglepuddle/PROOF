@@ -56,6 +56,30 @@ process colors; values may change. The picker retains the profile while
 editing individual channels. A color wheel or RGB hex edit is a color-space
 conversion and does not promise to preserve the other CMYK channels.
 
+## Preview an output profile
+
+1. Open **Preferences > Input/Output > Color management**. Choose the
+   printer or press under **Device profile** and turn on **Simulate output
+   on screen**. Pick the device rendering intent. Black point compensation
+   and **Mark out of gamut colors** are optional.
+2. For a separate monitor correction, choose **User monitor profile**
+   and enable **Use profile from user**. Otherwise the display target
+   is sRGB. Avoid correcting the display twice if the operating system
+   already handles it.
+3. Turn on **View > Color Management**. Toggle it off to compare the
+   original appearance. Each window has its own switch. If you replace
+   a profile file, toggle off and on to reload it.
+
+The preview uses the chosen file even if several profiles have the same
+description. If a requested file is missing or unusable, the ordinary
+view remains and a warning appears. Select a working profile to continue.
+
+The preview converts the rendered sRGB artwork before it meets the paper,
+guides and handles. It preserves transparency. A warning color on translucent
+art may differ from the result after flattening over paper. Outline and
+grayscale views bypass this conversion. Sampling, thumbnails, export and the
+document’s assigned profile stay unchanged.
+
 ## What goes to the press
 
 In PDF and the PDF page of a native Illustrator file, CMYK in the document's
@@ -153,8 +177,8 @@ renamed profile resource, now logs a warning instead of aborting.
 
 ## Scope
 
-This is ICC-managed process-vector color, not a complete press soft-proofing
-pipeline. Spot ink definitions and placed images retain their own colors.
+Spot ink definitions and placed images retain their own colors.
+The preview uses their displayed appearance and does not reconstruct plates.
 Paper-white simulation, overprint simulation and a calibrated monitor/press
 match have not been qualified. The preview assumes the assigned profile
 matches the intended printing conditions.

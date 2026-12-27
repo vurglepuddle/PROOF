@@ -18,6 +18,7 @@
 
 #include "canvas-item-drawing.h"
 
+#include "colors/cms/screen-proof.h"
 #include "desktop.h"
 
 #include "display/drawing.h"
@@ -178,8 +179,13 @@ void CanvasItemDrawing::_update(bool)
  */
 void CanvasItemDrawing::_render(Inkscape::CanvasItemBuffer &buf) const
 {
-    auto dc = Inkscape::DrawingContext(buf.cr->cobj(), buf.rect.min());
-    _drawing->render(dc, buf.rect, buf.outline_pass * DrawingItem::RENDER_OUTLINE);
+    auto const cr = buf.cr->cobj();
+    bool const bypass = buf.outline_pass || _drawing->renderMode() == RenderMode::OUTLINE ||
+                        _drawing->colorMode() == ColorMode::GRAYSCALE;
+    Colors::CMS::ScreenProof::paint_artwork(cr, bypass, [&] {
+        auto dc = Inkscape::DrawingContext(cr, buf.rect.min());
+        _drawing->render(dc, buf.rect, buf.outline_pass * DrawingItem::RENDER_OUTLINE);
+    });
 }
 
 /**

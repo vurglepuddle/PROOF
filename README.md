@@ -20,7 +20,9 @@ may offer fewer controls.
 1. **Set the document color.** Use **File > Document Color Mode** to
    convert between RGB and CMYK. To assign a profile while keeping the
    channel values, use [Document Properties > Color](doc/PROOF-document-colors.md).
-   PROOF SVG stores the profile and process channels.
+   PROOF SVG stores the profile and process channels. To preview an
+   output profile, [set up the simulation](doc/PROOF-document-colors.md#preview-an-output-profile)
+   and toggle **View > Color Management**. This affects only the display.
 2. **Choose the inks.** Use [Swatches](doc/PROOF-spot-inks.md) to assign
    a spot to a fill, stroke, Classic gradient stop or eligible embedded
    grayscale picture. Select a stop on the canvas or in **Fill and

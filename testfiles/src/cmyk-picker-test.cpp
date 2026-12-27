@@ -41,6 +41,7 @@
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
 #include "preferences.h"
+#include "ui/dialog/profile-choice.h"
 #include "ui/widget/color-picker-panel.h"
 #include "ui/widget/document-color-settings.h"
 #include "ui/widget/edit-operation.h"
@@ -508,6 +509,59 @@ TEST_F(CmykPickerTest, ProfiledCmykSlidersEditInkWithoutRgbRoundTrip) {
     EXPECT_NEAR(edited[2], 0.45, 1e-6);
     EXPECT_NEAR(edited[3], 0.22, 1e-6);
     window.unset_child();
+}
+
+TEST_F(CmykPickerTest, ProfileChoicesKeepExactFilesAndMissingPreferences)
+{
+    using UI::Dialog::init_profile_choice;
+    using UI::Dialog::ProfileChoice;
+    auto const prefs = Preferences::get();
+    auto reset = prefs->temporaryPreferences();
+    auto const proof_key = "/options/softproof/uri";
+    auto const monitor_key = "/options/displayprofile/uri";
+    // Match the same description, basename and location type. The UI gets
+    // already filtered rows and must not search the system a second time.
+    auto first = Colors::CMS::Profile::create(cmsCreate_sRGBProfile(), "private-a/common.icc", true);
+    auto second = Colors::CMS::Profile::create(cmsCreate_sRGBProfile(), "private-b/common.icc", true);
+    ASSERT_TRUE(first && second);
+    ASSERT_EQ(first->getName(), second->getName());
+    prefs->setString(proof_key, second->getPath());
+    prefs->setString(monitor_key, "private-missing/common.icc");
+    prefs->setBool("/options/softproof/enable", false);
+    prefs->setBool("/options/displayprofile/use_user_profile", false);
+
+    Gtk::ComboBoxText proof, monitor;
+    init_profile_choice(proof, {second, first, second}, ProfileChoice::Proof);
+    init_profile_choice(monitor, {first, second}, ProfileChoice::Monitor);
+    EXPECT_EQ(proof.get_active_id().raw(), second->getPath());
+    EXPECT_EQ(proof.get_active_row_number(), 1);
+    EXPECT_EQ(monitor.get_active_row_number(), -1);
+    EXPECT_EQ(prefs->getString(monitor_key), "private-missing/common.icc");
+    auto const label = proof.get_active_text();
+    EXPECT_EQ(label.raw().find("private-"), std::string::npos);
+    EXPECT_NE(label.raw().find("common.icc"), std::string::npos);
+    proof.set_active(0);
+    EXPECT_NE(proof.get_active_text(), label);
+    EXPECT_EQ(prefs->getString(proof_key).raw(), first->getPath());
+    proof.set_active(1);
+    EXPECT_EQ(prefs->getString(proof_key).raw(), second->getPath());
+    proof.set_active(-1);
+    EXPECT_EQ(prefs->getString(proof_key).raw(), second->getPath());
+    ASSERT_TRUE(monitor.set_active_id(second->getPath()));
+    EXPECT_EQ(prefs->getString(monitor_key).raw(), second->getPath());
+    monitor.set_active(0); // Explicitly clear the monitor choice.
+    EXPECT_TRUE(prefs->getString(monitor_key).empty());
+    EXPECT_EQ(prefs->getString(proof_key).raw(), second->getPath());
+    EXPECT_FALSE(prefs->getBool("/options/softproof/enable"));
+    EXPECT_FALSE(prefs->getBool("/options/displayprofile/use_user_profile"));
+
+    Gtk::ComboBoxText empty_proof, empty_monitor;
+    prefs->setString(proof_key, "");
+    init_profile_choice(empty_proof, {first}, ProfileChoice::Proof);
+    init_profile_choice(empty_monitor, {first}, ProfileChoice::Monitor);
+    EXPECT_EQ(empty_proof.get_active_row_number(), -1);
+    EXPECT_EQ(empty_monitor.get_active_row_number(), 0);
+    EXPECT_TRUE(prefs->getString(proof_key).empty());
 }
 
 TEST_F(CmykPickerTest, DocumentSettingsFilterProfilesAndApplyToCurrentDocument) {

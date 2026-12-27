@@ -78,6 +78,7 @@
 #include "ui/builder-utils.h"
 #include "ui/dialog-run.h"
 #include "ui/dialog/arrange-tools.h"
+#include "ui/dialog/profile-choice.h"
 #include "ui/modifiers.h"
 #include "ui/pack.h"
 #include "ui/shortcuts.h"
@@ -2356,32 +2357,6 @@ void InkscapePreferences::initPageUI()
     initKeyboardShortcuts(iter_ui);
 }
 
-static void profileComboChanged( Gtk::ComboBoxText* combo )
-{
-    Inkscape::Preferences *prefs = Inkscape::Preferences::get();
-    int rowNum = combo->get_active_row_number();
-    if ( rowNum < 1 ) {
-        prefs->setString("/options/displayprofile/uri", "");
-    } else {
-        Glib::ustring active = combo->get_active_text();
-
-        auto &cms_system = Inkscape::Colors::CMS::System::get();
-        if (auto profile = cms_system.getProfile(active)) {
-            prefs->setString("/options/displayprofile/uri", profile->getPath());
-        }
-    }
-}
-
-static void proofComboChanged( Gtk::ComboBoxText* combo )
-{
-    Glib::ustring active = combo->get_active_text();
-    auto &cms_system = Inkscape::Colors::CMS::System::get();
-    if (auto profile = cms_system.getProfile(active)) {
-        Inkscape::Preferences *prefs = Inkscape::Preferences::get();
-        prefs->setString("/options/softproof/uri", profile->getPath());
-    }
-}
-
 static void gamutColorChanged( Gtk::ColorButton* btn ) {
     auto rgba = btn->get_rgba();
     auto r = rgba.get_red_u();
@@ -2564,7 +2539,7 @@ void InkscapePreferences::initPageIO()
 
     Glib::ustring colorStr = prefs->getString("/options/softproof/gamutcolor");
 
-    Gdk::RGBA tmpColor( colorStr.empty() ? "#00ff00" : colorStr);
+    Gdk::RGBA tmpColor( colorStr.empty() ? "#808080" : colorStr);
     _cms_gamutcolor.set_rgba( tmpColor );
 
     _page_cms.add_line( true, _("Out of gamut warning color:"), _cms_gamutcolor, "",
@@ -2583,36 +2558,11 @@ void InkscapePreferences::initPageIO()
 
     {
         auto &cms_system = Inkscape::Colors::CMS::System::get();
-        std::string current = prefs->getString( "/options/displayprofile/uri" );
-        gint index = 0;
-        _cms_display_profile.append(_("<none>"));
-        index++;
-        for (auto profile : cms_system.getDisplayProfiles()) {
-            _cms_display_profile.append(profile->getName());
-            if (profile->getPath() == current) {
-                _cms_display_profile.set_active(index);
-            }
-            index++;
-        }
-        if ( current.empty() ) {
-            _cms_display_profile.set_active(0);
-        }
-
-        current = prefs->getString("/options/softproof/uri");
-        index = 0;
-        for (auto profile : cms_system.getOutputProfiles()) {
-            _cms_proof_profile.append(profile->getName());
-            if (profile->getPath() == current) {
-                _cms_proof_profile.set_active(index);
-            }
-            index++;
-        }
+        init_profile_choice(_cms_display_profile, cms_system.getDisplayProfiles(), ProfileChoice::Monitor);
+        init_profile_choice(_cms_proof_profile, cms_system.getOutputProfiles(), ProfileChoice::Proof);
     }
 
     _cms_gamutcolor.signal_color_set().connect(sigc::bind(&gamutColorChanged, &_cms_gamutcolor));
-
-    _cms_display_profile.signal_changed().connect(sigc::bind(&profileComboChanged, &_cms_display_profile));
-    _cms_proof_profile.signal_changed().connect(sigc::bind(&proofComboChanged, &_cms_proof_profile));
 
     this->AddPage(_page_cms, _("Color management"), iter_io, PREFS_PAGE_IO_CMS);
 
