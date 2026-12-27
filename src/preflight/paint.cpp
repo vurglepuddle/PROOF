@@ -157,18 +157,35 @@ PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &
     auto &result = entry->second;
     result = known(PaintModel::None);
     bool transparent = true;
+    double previous_offset = -1, previous_amount = 0, peak = 0;
+    bool previous_visible = false, valid_offsets = true;
     for (auto it = first; it != children.end(); ++it) {
         auto const *stop = cast<SPStop>(&*it);
         if (!stop) continue;
         auto paint = _resolver.gradient_stop(*stop);
         auto const *colour = std::get_if<Ink::InkColour>(&paint.value);
+        auto const sample = colour ? flat(*colour) : PaintInspection{};
+        bool const visible = (colour ? paint.alpha : stop->getColor().getOpacity()) != 0;
+        transparent &= !visible;
+
+        // Follow SVG's running offset maximum. At a jump only the outer
+        // stops supply adjacent intervals. Either visible end makes both
+        // recipes relevant, without scaling any channel by its opacity.
+        // Start before 0 to include the first pad colour even at a jump.
+        valid_offsets &= collapsed || std::isfinite(stop->offset);
+        if (valid_offsets) {
+            auto const offset = std::clamp<double>(collapsed ? 0. : stop->offset, std::max(0., previous_offset), 1.);
+            if (offset > previous_offset && (previous_visible || visible)) {
+                peak = std::max({peak, previous_amount, sample.max_process_cmyk_percent});
+            }
+            previous_offset = offset;
+            previous_amount = sample.max_process_cmyk_percent;
+            previous_visible = visible;
+        }
         if (!colour) {
-            transparent &= stop->getColor().getOpacity() == 0;
             result.incomplete = true;
             continue;
         }
-        transparent &= paint.alpha == 0;
-        auto const sample = flat(*colour);
         if (sample.model == PaintModel::None) continue;
         if (result.model == PaintModel::None) result.model = sample.model;
         else if (result.model != sample.model) result.model = PaintModel::Mixed;
@@ -176,6 +193,11 @@ PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &
         result.has_spot |= sample.has_spot;
         result.max_process_cmyk_percent = std::max(result.max_process_cmyk_percent, sample.max_process_cmyk_percent);
         if (sample.has_spot) add_spots(result, *colour);
+    }
+    if (valid_offsets) {
+        result.max_process_cmyk_percent = previous_visible ? std::max(peak, previous_amount) : peak;
+    } else {
+        result.incomplete = true; // Keep all known recipes when placement is uncertain.
     }
     // A transparent endpoint can still contribute colour during interpolation.
     // Only a completely transparent, fully resolved ramp paints nothing.

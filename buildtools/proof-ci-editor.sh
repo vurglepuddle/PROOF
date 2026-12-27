@@ -495,6 +495,8 @@ case "$scope" in
         run_suite test_preflight-paint \
             PreflightPaintTest.SourceCmykPercentUsesTheOriginalRecipe \
             PreflightPaintTest.SourceCmykPercentUsesOnlyRelevantStops \
+            PreflightPaintTest.SourceCmykPeakSkipsUnreachableAndTransparentIntervals \
+            PreflightPaintTest.SourceCmykPeakKeepsBothFadesAndPadColours \
             PreflightPaintTest.SourceCmykMeshKeepsKnownRecipesWithoutCountingInkPreviews \
             PreflightPaintTest.SourceCmykMeshUsesTheTaggedCornerNumbers \
             PreflightPaintTest.SpotInventoryUsesResolvedSolidAndContextAtZeroTint \

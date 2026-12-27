@@ -107,8 +107,11 @@ yellow 70% and black 75% add up to 315%. A limit of 300 flags that
 colour. A mix of exactly 300% passes this particular check.
 
 PROOF checks the original process values, including CMYK colours with
-a profile. Each supported gradient is reported at its strongest CMYK
-stop. A collapsed ramp uses the last stop. For a mesh the check uses
+a profile. A gradient uses the strongest CMYK recipe that contributes
+to a visible interval or an end colour. A transparent endpoint can
+still supply colour to a visible fade. The check skips wholly transparent
+intervals and stops hidden between others at the same position.
+A collapsed ramp uses the last stop. For a mesh the check uses
 the original corners, counting each shared corner once. It skips
 extra points created for smoothing. A mixed or unresolved mesh can
 show both an identified high mix and **Not checked** for the rest.

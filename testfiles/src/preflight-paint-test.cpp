@@ -124,6 +124,73 @@ TEST_F(PreflightPaintTest, SourceCmykPercentUsesOnlyRelevantStops)
     EXPECT_EQ(silent.max_process_cmyk_percent, 0);
 }
 
+TEST_F(PreflightPaintTest, SourceCmykPeakSkipsUnreachableAndTransparentIntervals)
+{
+    load(R"svg(<defs>
+      <linearGradient id="jump">
+        <stop stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop offset=".5" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop offset=".3" stop-color="device-cmyk(1 1 1 1)"/>
+        <stop offset=".5" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop offset="1" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="repeat" xlink:href="#jump" spreadMethod="repeat"/>
+      <radialGradient id="reflect" xlink:href="#repeat" spreadMethod="reflect"/>
+      <linearGradient id="clear">
+        <stop stop-color="#123456"/>
+        <stop offset=".2" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop offset=".5" stop-color="device-cmyk(1 1 1 1)" stop-opacity="0"/>
+        <stop offset=".8" stop-color="device-cmyk(0 0 1 0)" stop-opacity="0"/>
+        <stop offset="1" proof:ink="Foil" proof:ink-alternate="#ff0000" stop-color="#ff0000"/>
+      </linearGradient>
+      </defs>
+      <rect id="a" fill="url(#repeat)" stroke="url(#reflect)"/>
+      <rect id="b" fill="url(#clear)"/>)svg");
+    PaintInspector inspect(*doc, true);
+    // The only opaque stop lies inside a triple jump after SVG normalization.
+    EXPECT_EQ(get(inspect, "a").max_process_cmyk_percent, 0);
+    EXPECT_EQ(get(inspect, "a", true).max_process_cmyk_percent, 0);
+    auto const mixed = get(inspect, "b");
+    EXPECT_TRUE(mixed.has_spot && mixed.has_rgb);
+    EXPECT_FALSE(mixed.incomplete);
+    EXPECT_EQ(mixed.max_process_cmyk_percent, 100);
+}
+
+TEST_F(PreflightPaintTest, SourceCmykPeakKeepsBothFadesAndPadColours)
+{
+    load(R"svg(<defs>
+      <linearGradient id="left">
+        <stop stop-color="#000000"/>
+        <stop offset=".5" stop-color="device-cmyk(1 1 .5 1)" stop-opacity="0"/>
+        <stop offset=".5" stop-color="device-cmyk(1 1 1 1)"/>
+        <stop offset=".5" stop-color="#ffffff"/>
+        <stop offset="1" stop-color="#000000"/>
+      </linearGradient>
+      <linearGradient id="right">
+        <stop offset=".5" stop-color="#ffffff"/>
+        <stop offset=".5" stop-color="device-cmyk(1 .25 1 1)" stop-opacity="0"/>
+        <stop offset=".50000012" stop-color="#123456"/>
+        <stop offset="1" proof:ink="Missing"/>
+      </linearGradient>
+      <linearGradient id="ends">
+        <stop offset="0" stop-color="device-cmyk(1 1 .75 1)"/>
+        <stop offset="0" stop-color="device-cmyk(0 0 0 1)"/>
+        <stop offset="1" stop-color="device-cmyk(0 0 1 0)"/>
+        <stop offset="1" stop-color="device-cmyk(1 1 .25 1)"/>
+      </linearGradient>
+      <radialGradient id="point" xlink:href="#ends" r="0"/>
+      </defs>
+      <rect id="a" fill="url(#left)" stroke="url(#right)"/>
+      <rect id="b" fill="url(#ends)" stroke="url(#point)"/>)svg");
+    PaintInspector inspect(*doc, true);
+    EXPECT_EQ(get(inspect, "a").max_process_cmyk_percent, 350);
+    auto const narrow = get(inspect, "a", true);
+    EXPECT_TRUE(narrow.incomplete);
+    EXPECT_EQ(narrow.max_process_cmyk_percent, 325);
+    EXPECT_EQ(get(inspect, "b").max_process_cmyk_percent, 375);
+    EXPECT_EQ(get(inspect, "b", true).max_process_cmyk_percent, 325);
+}
+
 TEST_F(PreflightPaintTest, SourceCmykMeshKeepsKnownRecipesWithoutCountingInkPreviews)
 {
     load(R"svg(<defs>
