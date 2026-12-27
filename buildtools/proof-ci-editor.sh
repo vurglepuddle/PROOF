@@ -169,6 +169,11 @@ if [[ $scope == plates ]]; then
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/origins")" | tr -d '\r' | tee "$run/origins.log"
     grep -Fxq 'PASS PDF page origins, rotations, trim, margin, bleed and ArtBox clipping' "$run/origins.log"
+    python -sPB testfiles/cli_tests/raster-pages-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/raster")" | tr -d '\r' | tee "$run/raster.log"
+    grep -Fxq 'PASS Dotted parent does not redirect writes' "$run/raster.log"
+    grep -Fxq 'PASS revision.2/proofs/single.v2.png: correct page pixels' "$run/raster.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi

@@ -36,7 +36,13 @@ def main():
     def check(name, passed):
         checks.append(dict(name=name, passed=bool(passed)))
         print(('PASS ' if passed else 'FAIL ') + name, flush=True)
-    for pages, stem in [('all', 'pages'), ('2', 'single')]:
+    # A second extension strip used to discard a revision or even place
+    # output outside its folder. Protect an unrelated file at that old path.
+    (out / 'revision.2' / 'proofs').mkdir(parents=True)
+    guard = out / 'revision_p1.png'
+    guard.write_bytes(b'unrelated file')
+    for pages, stem in [('all', 'pages'), ('2', 'single'), ('all', 'revision.2/proofs/pages'),
+                        ('2', 'revision.2/proofs/single.v2')]:
         result = subprocess.run([str(args.inkscape.resolve()), str(source), '--export-page=' + pages,
             '--export-dpi=144', '--export-filename=' + str(out / (stem + '.png'))],
             env=env, capture_output=True, timeout=180)
@@ -44,8 +50,11 @@ def main():
         check(stem + ': export succeeds', result.returncode == 0)
     expected = [('pages_p1.png', (144, 72), (255, 0, 0)), ('pages_p2.png', (120, 90), (0, 255, 0)),
                 ('pages_p3.png', (60, 90), (0, 0, 255)), ('single.png', (120, 90), (0, 255, 0))]
+    expected += [('revision.2/proofs/' + name.replace('single.png', 'single.v2.png'), size, color)
+                 for name, size, color in expected]
+    check('Dotted parent does not redirect writes', guard.read_bytes() == b'unrelated file')
     check('CLI filenames retain numeric page convention and single exact name',
-          {p.name for p in out.glob('*.png')} == {name for name, _, _ in expected})
+          {p.relative_to(out).as_posix() for p in out.rglob('*.png') if p != guard} == {name for name, _, _ in expected})
     for name, size, color in expected:
         path = out / name
         check(name + ': exists', path.exists())

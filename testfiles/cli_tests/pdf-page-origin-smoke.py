@@ -57,6 +57,7 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, required=True, type=Path)
     args = parser.parse_args()
+    assert (args.data_dir / 'inkscape/ui/units.xml').is_file(), 'missing Inkscape units.xml'
     root = args.output.resolve()
     root.mkdir(parents=True)
     pdf = root / 'origins.pdf'
@@ -85,7 +86,10 @@ def main():
         return target
 
     def check_page(label, index, name, size, bounds):
-        with Image.open(root / f'{label}_p{index}.png') as image:
+        path = root / f'{label}_p{index}.png'
+        assert path.is_file(), (path.name, sorted(p.name for p in root.glob('*.png')),
+                                (root / (label + '.log')).read_bytes()[-500:])
+        with Image.open(path) as image:
             alpha = image.convert('RGBA').getchannel('A').point(lambda value: 255 if value >= 128 else 0)
             assert image.size == size, (label, name, image.size, size)
             assert alpha.getbbox() == bounds, (label, name, alpha.getbbox(), bounds)

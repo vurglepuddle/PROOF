@@ -395,8 +395,11 @@ InkFileExportCmd::get_filename_out(std::string filename_in, std::string object_i
     }
 
     // Construct output filename from input filename and export_type.
-    auto extension_pos = filename_in.find_last_of('.');
-    if (extension_pos == std::string::npos) {
+    auto const extension_pos = filename_in.find_last_of('.');
+    // Dots in a parent directory or at the start of a dotfile are not
+    // extensions. Never move an inferred export outside the input folder.
+    auto const basename = Glib::path_get_basename(filename_in);
+    if (extension_pos == std::string::npos || extension_pos <= filename_in.size() - basename.size()) {
         std::cerr << "InkFileExportCmd::get_filename_out: cannot determine input file type from filename extension: " << filename_in << std::endl;
         return (std::string());
     }
@@ -622,7 +625,7 @@ Inkscape::Colors::Color InkFileExportCmd::get_bgcolor(SPDocument *doc) {
  *  \param export_filename filename for export
  */
 int
-InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &export_filename)
+InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &filename_in)
 {
     bool filename_from_hint = false;
     gdouble dpi = 0.0;
@@ -661,11 +664,15 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &export_filen
     // Export pages instead of objects
     if (!export_page.empty()) {
         auto &pm = doc->getPageManager();
+        // do_export already removed the suffix from an explicit filename.
+        // Stripping twice turns folder.v2/pages.png into folder_p1.png
+        // outside the requested folder and drops revisions like cover.v2.
         std::string base = export_filename;
-        // Strip any possible extension
-        auto extension_pos = export_filename.find_last_of('.');
-        if (extension_pos != std::string::npos)
-            base = export_filename.substr(0, extension_pos);
+        if (base.empty()) {
+            auto const output = get_filename_out(filename_in);
+            if (output.empty()) return 1;
+            base = output.substr(0, output.rfind('.'));
+        }
 
         auto pages = Inkscape::parseIntRange(export_page, 1, pm.getPageCount());
         for (auto page_num : pages) {
@@ -691,7 +698,7 @@ InkFileExportCmd::do_export_png(SPDocument *doc, std::string const &export_filen
             object = copy_doc->getObjectById(object_id);
         }
 
-        std::string filename_out = get_filename_out(export_filename, Glib::filename_from_utf8(object_id));
+        std::string filename_out = get_filename_out(filename_in, Glib::filename_from_utf8(object_id));
 
         // Find file name and dpi from hints.
         if (export_use_hints) {

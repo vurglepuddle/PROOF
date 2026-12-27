@@ -41,6 +41,9 @@ and inline stencils with both possible coverage values.
 **Pictures** checks optional grayscale profiles through a second print,
 including a swapped profile and changed levels. **Preflight** checks
 compatibility with older PDF presets and export rows.
+**Plates** also checks page images exported into a folder containing
+a dot. The filename keeps its revision number and a file outside that
+folder must stay untouched.
 
 ## Starting a check
 
