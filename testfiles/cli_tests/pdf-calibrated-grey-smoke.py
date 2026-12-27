@@ -281,6 +281,133 @@ def embedded_illustrator(out, exe, profile, psd, run):
         print('PASS', route, 'one warning for embedded grey TIFF and PSD, original levels and profiles on PDF pages')
 
 
+def reprint_icc(out, exe, profiles, alternate, run, preferences):
+    """Only current, usable one-channel profiles may follow a picture into another PDF."""
+    rgb, gray = profiles
+    writer = PdfWriter()
+    writer.pdf_header = '%PDF-1.7'
+    rows = ('plain', 'direct', 'indexed', 'alpha16', 'cal', 'wrong-size', 'rgb', 'empty', 'old-marker',
+            'alternate', 'swapped', 'stale-token', 'missing-token', 'changed-levels')
+    eligible = {'direct', 'indexed', 'alpha16', 'alternate'}
+    page = writer.add_blank_page(160, 20 * len(rows))
+
+    def stream(data, **entries):
+        obj = DecodedStreamObject()
+        obj.set_data(data)
+        obj.update({N('/' + key): value for key, value in entries.items()})
+        return writer._add_object(obj)
+
+    device = N('/DeviceGray')
+    icc = A([N('/ICCBased'), stream(gray, N=I(1), Alternate=device)])
+    other = A([N('/ICCBased'), stream(alternate, N=I(1), Alternate=device)])
+    cal = A([N('/CalGray'), D({N('/WhitePoint'): A([F(.9642), I(1), F(.8249)]), N('/Gamma'): I(1)})])
+    indexed = A([N('/Indexed'), icc, I(15), ByteStringObject(GREYS)])
+    objects, commands, expected = D(), [], {}
+    for i, name in enumerate(rows):
+        width, depth, levels, alpha = 16, 8, GREYS, None
+        space = {'plain': device, 'cal': cal, 'indexed': indexed, 'alternate': other}.get(name, icc)
+        if name == 'alpha16':
+            width, depth = 7, 16
+            levels = struct.pack('>7H', 0, 1, 0x1234, 0x7f00, 0x7f01, 65534, 65535)
+            alpha = struct.pack('>7H', 65535, 0x8001, 0, 1, 0x7fff, 65534, 32768)
+        expected[name] = width, depth, levels, alpha
+        spec = dict(Type=N('/XObject'), Subtype=N('/Image'), Width=I(width), Height=I(1), BitsPerComponent=I(depth))
+        if alpha is not None:
+            spec['SMask'] = stream(alpha, ColorSpace=device, **spec)
+        data = bytes(range(16)) if name == 'indexed' else levels
+        objects[N(f'/P{i}')] = stream(data, ColorSpace=space, **spec)
+        commands.append(f'q 160 0 0 20 0 {20 * (len(rows) - i - 1)} cm /P{i} Do Q')
+    page[N('/Resources')] = D({N('/XObject'): objects})
+    page[N('/Contents')] = stream(('\n'.join(commands) + '\n').encode('ascii'))
+    writer.write(out / 'original.pdf')
+    working = out / 'working.svg'
+    run('open', exe, out / 'original.pdf', '--export-filename=' + str(working))
+    tree = ET.parse(working)
+    images = tree.findall('.//{http://www.w3.org/2000/svg}image')
+    assert len(images) == len(rows), len(images)
+    nodes = dict(zip(rows, images))
+    token = PROOF + 'gray-icc-for'
+
+    def binding(node, tiff):
+        return node.attrib[PROOF + 'samples-for'] + '-' + hashlib.sha256(tiff).hexdigest()[:16]
+
+    for name, node in nodes.items():
+        assert node.get(PROOF + 'samples-for'), name
+        marked = node.get(PROOF + 'calibrated-gray') == node.get(PROOF + 'samples-for')
+        assert marked == (name != 'plain'), name
+        tiff = base64.b64decode(node.attrib[PROOF + 'samples'].split(',', 1)[1])
+        assert node.get(token) == (None if name in ('plain', 'cal') else binding(node, tiff)), name
+
+    # Refresh the token for malformed data so these still exercise ICC validation.
+    empty = struct.pack('>I', 132) + gray[4:128] + bytes(4)
+    for name, bad in (('wrong-size', struct.pack('>I', len(gray) - 4) + gray[4:]), ('rgb', rgb), ('empty', empty)):
+        buf = io.BytesIO()
+        Image.frombytes('L', (16, 1), GREYS).save(buf, 'TIFF', icc_profile=bad)
+        nodes[name].set(PROOF + 'samples', 'data:image/tiff;base64,' + base64.b64encode(buf.getvalue()).decode('ascii'))
+        nodes[name].set(token, binding(nodes[name], buf.getvalue()))
+    nodes['old-marker'].set(PROOF + 'calibrated-gray', 'old')
+
+    # Both profiles work on their own. Transplanting another gamma into
+    # identical levels must leave the original PNG and warning in force.
+    assert gray != alternate and nodes['swapped'].get(token) != nodes['alternate'].get(token)
+    nodes['swapped'].set(PROOF + 'samples', nodes['alternate'].attrib[PROOF + 'samples'])
+    stale = nodes['stale-token'].attrib[token]
+    # Correct TIFF digest but the wrong preview fingerprint.
+    nodes['stale-token'].set(token, ('0' if stale[0] != '0' else '1') + stale[1:])
+    del nodes['missing-token'].attrib[token]  # SVG saved before the extra check
+    levels = GREYS[::-1]
+    buf = io.BytesIO()
+    Image.frombytes('L', (16, 1), levels).save(buf, 'TIFF', icc_profile=gray)
+    nodes['changed-levels'].set(PROOF + 'samples', 'data:image/tiff;base64,' + base64.b64encode(buf.getvalue()).decode('ascii'))
+    expected['changed-levels'] = 16, 8, levels, None
+    ET.register_namespace('', 'http://www.w3.org/2000/svg')
+    ET.register_namespace('proof', 'urn:x-proof:document:1')
+    ET.register_namespace('xlink', 'http://www.w3.org/1999/xlink')
+    tree.write(working, encoding='utf-8')
+
+    def verify(path, tagged):
+        reader = PdfReader(path)
+        sheet, = reader.pages
+        pictures = list(pdf_images(reader, sheet['/Contents'], sheet['/Resources']))
+        assert len(pictures) == len(rows), (path, len(pictures))
+        for name, image in zip(rows, pictures):
+            width, bits, levels, alpha = expected[name]
+            assert (image['/Width'], image['/Height'], image['/BitsPerComponent']) == (width, 1, bits), (path, name)
+            assert image.get_data() == levels, (path, name)
+            space = image['/ColorSpace']
+            if tagged and name in eligible:
+                assert space[0] == '/ICCBased', (path, name, space)
+                kept = space[1].get_object()
+                assert kept['/N'] == 1 and kept.get_data() == (alternate if name == 'alternate' else gray), (path, name)
+            else:
+                assert space == '/DeviceGray', (path, name, space)
+            if alpha is None:
+                assert '/SMask' not in image
+            else:
+                mask = image['/SMask']
+                assert mask['/ColorSpace'] == '/DeviceGray' and mask.get_data() == alpha
+                assert (mask['/Width'], mask['/Height'], mask['/BitsPerComponent']) == (width, 1, bits)
+
+    def save(name, tagged, *extra):
+        destination = out / name
+        log = run(name, exe, working, *extra, '--export-filename=' + str(destination))
+        affected = set(rows) - {'plain', 'old-marker'} - (eligible if tagged else set())
+        check_warning(log, {nodes[key].attrib['id'] for key in affected})
+        verify(destination, tagged)
+
+    save('default.pdf', False)
+    prefs = ET.Element('inkscape')
+    ET.SubElement(prefs, 'group', id='extensions').set('org.inkscape.output.pdf.capypdf.keepRetainedGrayIcc', 'true')
+    ET.ElementTree(prefs).write(preferences, encoding='utf-8')
+    save('tagged.pdf', True)
+    log = run('reprint', exe, out / 'tagged.pdf', '--export-filename=' + str(out / 'again.pdf'))
+    assert 'Grey levels were kept without their calibration' not in log, log[-1000:]
+    verify(out / 'again.pdf', True)
+    save('native.ai', False, '--export-extension=org.inkscape.output.ai.native')
+    save('latex.pdf', False, '--export-latex')
+    print('PASS retained gray ICC reprint, exact 8/16-bit levels and coverage, declines and PDF-only selection')
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
@@ -295,8 +422,10 @@ def main():
                         help='check only direct embedded grey TIFF/PSD profiles and linked controls')
     subset.add_argument('--only-wide', action='store_true',
                         help='check only paired 8- and 16-bit calibrated pictures through SVG, PDF and the AI page')
+    subset.add_argument('--reprint-icc', action='store_true',
+                        help='check only opt-in retained gray ICC inclusion and reprint')
     args = parser.parse_args()
-    if not args.embedded_illustrator and not args.only_wide and not args.pdftoppm:
+    if not args.embedded_illustrator and not args.only_wide and not args.reprint_icc and not args.pdftoppm:
         parser.error('--pdftoppm is required for the PDF import controls')
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -316,7 +445,13 @@ def main():
         return (result.stdout + result.stderr).decode(errors='replace')
 
     helper = runpy.run_path(str(args.profile_helper.resolve()))
-    profile = helper['profiles'](dll / 'liblcms2-2.dll')[1]
+    library = dll / 'liblcms2-2.dll' if os.name == 'nt' else 'liblcms2.so.2'
+    profiles = helper['profiles'](library)
+    if args.reprint_icc:
+        alternate = helper['profiles'](library, gamma_value=1.6)[1]
+        reprint_icc(out, exe, profiles, alternate, run, Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml')
+        return
+    profile = profiles[1]
     if args.only_wide:
         wide_calibration(out, exe, profile, run)
         return

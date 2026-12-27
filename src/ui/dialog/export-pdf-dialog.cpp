@@ -116,6 +116,11 @@ bool PdfExportSettings::can_keep_mono_png(Extension::Output const &output)
     return has_flag(output, "monoPng1Bit");
 }
 
+bool PdfExportSettings::can_keep_retained_gray_icc(Extension::Output const &output)
+{
+    return has_flag(output, "keepRetainedGrayIcc");
+}
+
 namespace {
 // Also for grayscale, which has an option of its own with the same sizes.
 bool known_rgb_size(std::string_view value)
@@ -218,6 +223,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.compress_content = output.get_param_bool("compressContent", true);
     settings.rgb_prediction = output.get_param_bool("predictRgbImages", false);
     settings.mono_png_1bit = output.get_param_bool("monoPng1Bit", false);
+    settings.keep_retained_gray_icc = output.get_param_bool("keepRetainedGrayIcc", false);
     settings.jpeg_rgb = read_jpeg_quality(output, "jpegRgb");
     settings.jpeg_gray = read_jpeg_quality(output, "jpegGray");
     if (can_downsample_rgb(output)) {
@@ -256,6 +262,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
     if (can_predict_rgb(output)) output.set_param_bool("predictRgbImages", rgb_prediction);
     if (can_keep_mono_png(output)) output.set_param_bool("monoPng1Bit", mono_png_1bit);
+    if (can_keep_retained_gray_icc(output)) output.set_param_bool("keepRetainedGrayIcc", keep_retained_gray_icc);
     write_jpeg_quality(output, "jpegRgb", jpeg_rgb);
     write_jpeg_quality(output, "jpegGray", jpeg_gray);
     if (can_downsample_rgb(output)) {
@@ -289,6 +296,7 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
            rgb_prediction != preset.rgb_prediction || mono_png_1bit != preset.mono_png_1bit ||
+           keep_retained_gray_icc != preset.keep_retained_gray_icc ||
            downsample_rgb != preset.downsample_rgb || downsample_gray != preset.downsample_gray ||
            jpeg_rgb != preset.jpeg_rgb || jpeg_gray != preset.jpeg_gray || trim_marks != preset.trim_marks ||
            bleed_marks != preset.bleed_marks || registration_marks != preset.registration_marks ||
@@ -309,7 +317,7 @@ constexpr char const *PRESET_KEYS[] = {
     "name", "PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "bleedMarks", "trimMarkOffset",
     "trimMarkWeight", "registrationMarks", "colourBars", "pageInformation", "preserveHyperlinks", "preserveLayers",
     "embedThumbnails", "fastWebView", "compressContent", "predictRgbImages", "downsampleRgb", "downsampleGray",
-    "jpegRgb", "jpegGray", "monoPng1Bit", "blurToBitmap", "resolution"};
+    "jpegRgb", "jpegGray", "monoPng1Bit", "keepRetainedGrayIcc", "blurToBitmap", "resolution"};
 
 /// A group of the preferences as it is now, with its id. Values of the groups in it have a path as their key,
 /// such as "name/id".
@@ -438,6 +446,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
     if (record.contains("predictRgbImages")) flag("predictRgbImages", settings.rgb_prediction);
     if (record.contains("monoPng1Bit")) flag("monoPng1Bit", settings.mono_png_1bit);
+    if (record.contains("keepRetainedGrayIcc")) flag("keepRetainedGrayIcc", settings.keep_retained_gray_icc);
     auto jpeg = [&](char const *option, std::string &quality) {
         if (record.contains(option)) quality = raw(option);
         if (!known_jpeg_quality(quality)) valid = false;
@@ -485,6 +494,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
         if (!PdfExportSettings::can_predict_rgb(output)) settings->rgb_prediction = false;
         if (!PdfExportSettings::can_keep_mono_png(output)) settings->mono_png_1bit = false;
+        if (!PdfExportSettings::can_keep_retained_gray_icc(output)) settings->keep_retained_gray_icc = false;
         if (!PdfExportSettings::can_downsample_rgb(output)) settings->downsample_rgb = "off";
         if (!PdfExportSettings::can_downsample_gray(output)) settings->downsample_gray = "off";
         if (!PdfExportSettings::can_encode_jpeg(output)) settings->jpeg_rgb = "off";
@@ -653,6 +663,7 @@ bool PdfPresets::commit()
         prefs->setBool(key("compressContent"), settings.compress_content);
         prefs->setBool(key("predictRgbImages"), settings.rgb_prediction);
         prefs->setBool(key("monoPng1Bit"), settings.mono_png_1bit);
+        prefs->setBool(key("keepRetainedGrayIcc"), settings.keep_retained_gray_icc);
         prefs->setString(key("downsampleRgb"), settings.downsample_rgb);
         prefs->setString(key("downsampleGray"), settings.downsample_gray);
         prefs->setString(key("jpegRgb"), settings.jpeg_rgb);
@@ -1065,6 +1076,7 @@ public:
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
         , _can_predict_rgb(PdfExportSettings::can_predict_rgb(output))
         , _can_keep_mono_png(PdfExportSettings::can_keep_mono_png(output))
+        , _can_keep_retained_gray_icc(PdfExportSettings::can_keep_retained_gray_icc(output))
         , _can_downsample_rgb(PdfExportSettings::can_downsample_rgb(output))
         , _can_downsample_gray(PdfExportSettings::can_downsample_gray(output))
         , _can_encode_jpeg(PdfExportSettings::can_encode_jpeg(output))
@@ -1499,6 +1511,21 @@ public:
         detail->set_name("PdfOutputIntentDetail");
         pages[3]->append(*detail);
         pages[3]->append(*label(_("Changing the PDF preset leaves the document’s color mode and profile unchanged.")));
+        _keep_retained_gray_icc.set_name("PdfKeepRetainedGrayIcc");
+        _keep_retained_gray_icc.set_label(_("Keep _grayscale ICC profiles from PDF pictures"));
+        _keep_retained_gray_icc.set_use_underline();
+        pages[3]->append(_keep_retained_gray_icc);
+        _gray_icc_detail.set_name("PdfRetainedGrayIccDetail");
+        _gray_icc_detail.set_xalign(0);
+        _gray_icc_detail.set_wrap();
+        _gray_icc_detail.set_text(_("Applies only to retained gray levels with their original ICC profile. "
+                                    "Leave off for DeviceGray. A printer may convert profiled gray to multiple inks. "
+                                    "CalGray and other calibrated pictures without a usable ICC profile "
+                                    "still use DeviceGray and trigger a warning on save."));
+        _keep_retained_gray_icc.set_tooltip_text(_gray_icc_detail.get_text());
+        pages[3]->append(_gray_icc_detail);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_keep_retained_gray_icc.gobj()),
+                                       GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _gray_icc_detail.gobj(), nullptr, -1);
 
         auto text_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         text_row->append(*label(_("Text:")));
@@ -1583,6 +1610,7 @@ public:
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rgb_prediction.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _mono_png_1bit.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _keep_retained_gray_icc.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_gray.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _jpeg_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -1695,6 +1723,7 @@ private:
         _compress_content.set_active(settings.compress_content);
         _rgb_prediction.set_active(settings.rgb_prediction);
         _mono_png_1bit.set_active(settings.mono_png_1bit);
+        _keep_retained_gray_icc.set_active(settings.keep_retained_gray_icc);
         _downsample_rgb.set_active_id(settings.downsample_rgb);
         _downsample_gray.set_active_id(settings.downsample_gray);
         _jpeg_rgb.set_active_id(settings.jpeg_rgb);
@@ -1950,6 +1979,7 @@ private:
         _settings.compress_content = _compress_content.get_active();
         _settings.rgb_prediction = _rgb_prediction.get_active();
         _settings.mono_png_1bit = _mono_png_1bit.get_active();
+        _settings.keep_retained_gray_icc = _keep_retained_gray_icc.get_active();
         _settings.downsample_rgb = _downsample_rgb.get_active_id();
         _settings.downsample_gray = _downsample_gray.get_active_id();
         _settings.jpeg_rgb = _jpeg_rgb.get_active_id();
@@ -1978,6 +2008,8 @@ private:
         _rgb_detail.set_visible(_can_predict_rgb && !latex);
         _mono_png_1bit.set_visible(_can_keep_mono_png && !latex);
         _mono_detail.set_visible(_can_keep_mono_png && !latex);
+        _keep_retained_gray_icc.set_visible(_can_keep_retained_gray_icc && !latex);
+        _gray_icc_detail.set_visible(_can_keep_retained_gray_icc && !latex);
         _downsample_row.set_visible(_can_downsample_rgb && !latex);
         _downsample_detail.set_visible(_can_downsample_rgb && !latex);
         _gray_row.set_visible(_can_downsample_gray && !latex);
@@ -2114,6 +2146,11 @@ private:
             : _("Filter effects are not rasterized.");
         text += Glib::ustring("\n") + bleed_description;
         text += Glib::ustring("\n") + _intent.summary;
+        if (_can_keep_retained_gray_icc && !latex) {
+            text += Glib::ustring("\n") + (_settings.keep_retained_gray_icc
+                ? _("Keep the original ICC profile for eligible retained grayscale pictures.")
+                : _("Use DeviceGray for retained calibrated gray levels."));
+        }
         if (trim) {
             text += "\n" + Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
                                                   _settings.trim_mark_offset, _settings.trim_mark_weight);
@@ -2164,6 +2201,9 @@ private:
         warn(!latex && (_settings.downsample_gray != "off" || _settings.jpeg_gray != "off"),
              _("Eligible grayscale PNGs can lose detail. To avoid this, turn off their lossy options in Compression."));
         warn(_intent.warning, _intent.summary + " " + _intent.detail);
+        warn(_can_keep_retained_gray_icc && !latex && _settings.keep_retained_gray_icc,
+             _("A printer may convert profiled gray to multiple inks. "
+               "For DeviceGray, turn off grayscale ICC profiles in Output."));
         _warnings.set_text(warnings);
         _warnings_group->set_visible(!warnings.empty());
         _summary_title->set_text(_settings.has_warnings() || _intent.warning || fast_web_blocked()
@@ -2183,6 +2223,7 @@ private:
     bool const _can_choose_compression;
     bool const _can_predict_rgb;
     bool const _can_keep_mono_png;
+    bool const _can_keep_retained_gray_icc;
     bool const _can_downsample_rgb;
     bool const _can_downsample_gray;
     bool const _can_encode_jpeg;
@@ -2213,6 +2254,8 @@ private:
     Gtk::Label _rgb_detail;
     Gtk::CheckButton _mono_png_1bit;
     Gtk::Label _mono_detail;
+    Gtk::CheckButton _keep_retained_gray_icc;
+    Gtk::Label _gray_icc_detail;
     Gtk::Box _downsample_row{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _downsample_rgb;
     Gtk::Label _downsample_detail;

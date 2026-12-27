@@ -41,6 +41,7 @@
 class FontInstance;
 class SPIPaint;
 class SPAnchor;
+class SPImage;
 class SPItem;
 class SPGradientVector;
 class SPHatch;
@@ -188,6 +189,7 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
+    void keep_retained_gray_icc(SPDocument const &source) { _gray_icc_source = &source; }
     struct PngSettings {
         int ppi = 0;
         int jpeg_quality = 0;
@@ -244,8 +246,8 @@ public:
                                             PngPlans const &plans = {});
     /// PROOF: the picture in `data` as a PDF image when CapyPDF's own reader would get it wrong
     /// (a Photoshop file; a TIFF of CMYK or with transparency); nothing otherwise. `samples`:
-    /// a TIFF the .ai import kept for print (proof:samples), with no profile, read here whatever
-    /// its colours. See build-document.cpp.
+    /// write retained TIFF levels as device values. A verified grey picture that keeps its
+    /// ICC profile uses the ordinary profiled TIFF route. See build-document.cpp.
     std::optional<CapyPDF_ImageId> add_own_pixels(std::string_view data, capypdf::ImagePdfProperties &props,
                                                   bool samples = false);
     /// PROOF: when `filename` is a PDF (a linked .pdf or .ai), the stand-in for its first page,
@@ -351,6 +353,9 @@ private:
     std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
+    bool include_gray_icc(SPImage const &image, RasterPixels const &pixels);
+    SPDocument const *_gray_icc_source = nullptr;
+    std::size_t _remaining_gray_icc_bytes = 16u << 20; // Same total as the PDF importer.
     std::optional<CapyPDF_ImageId> try_process_png(std::string_view data, capypdf::ImagePdfProperties &props,
                                                   RgbDownsample const &plan, bool gray);
     SPDocument const *_png_source = nullptr;

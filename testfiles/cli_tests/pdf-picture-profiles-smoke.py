@@ -12,7 +12,7 @@ from PIL import Image, ImageCms
 from pypdf import PdfReader
 
 
-def profiles(dll):
+def profiles(dll, *, gamma_value=2.2):
     lib = C.CDLL(str(dll))
     class xyY(C.Structure):
         _fields_ = [('x', C.c_double), ('y', C.c_double), ('Y', C.c_double)]
@@ -28,7 +28,7 @@ def profiles(dll):
     save = api('cmsSaveProfileToMem', C.c_int, C.c_void_p, C.c_void_p, C.POINTER(C.c_uint32))
     close = api('cmsCloseProfile', C.c_int, C.c_void_p)
     free = api('cmsFreeToneCurve', None, C.c_void_p)
-    curve = gamma(None, 2.2)
+    curve = gamma(None, gamma_value)
     white, primaries = xyY(.3127, .3290, 1), Primaries(xyY(.64, .33, 1), xyY(.21, .71, 1), xyY(.15, .06, 1))
     handles = [rgb(C.byref(white), C.byref(primaries), (C.c_void_p * 3)(curve, curve, curve)),
                gray(C.byref(xyY(.3457, .3585, 1)), curve)]

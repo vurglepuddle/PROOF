@@ -38,6 +38,9 @@ with isolated blends and a separate overprinting fill on a second print.
 It also compares both pixels of spot stencils and picture masks with
 integer and decimal inversion values. One-pixel controls include compressed
 and inline stencils with both possible coverage values.
+**Pictures** checks optional grayscale profiles through a second print,
+including a swapped profile and changed levels. **Preflight** checks
+compatibility with older PDF presets and export rows.
 
 ## Starting a check
 

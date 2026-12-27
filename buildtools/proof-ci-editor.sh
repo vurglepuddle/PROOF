@@ -385,6 +385,8 @@ case "$scope" in
             PdfExportSettingsTest.RgbPredictionDefaultsOffForOldRowsPresetsAndWriters \
             PdfExportSettingsTest.MonoPng1BitDefaultsOffForOldRowsPresetsAndWriters \
             PdfExportSettingsTest.MonoPng1BitIsIndependentOfAdobeImageOptions \
+            PdfExportSettingsTest.RetainedGrayIccDefaultsOffForOldRowsPresetsAndWriters \
+            PdfExportSettingsTest.RetainedGrayIccIsIndependentOfAdobeProfileRequests \
             PdfExportSettingsTest.RgbDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.GrayDownsamplingIsOptInForRowsPresetsAndWriters \
             PdfExportSettingsTest.GrayJpegIsOptInForRowsPresetsAndWriters \
@@ -712,6 +714,7 @@ case "$scope" in
         run_pdf_check png-depth 1 --only native-gray16-exclusions
         run_pdf_check device16-fallback 1
         run_pdf_check calibrated-grey 2 --only-wide
+        run_pdf_check calibrated-grey 1 --reprint-icc
         run_pdf_check spot16 5
         run_pdf_check spot16-mask 15 --interpolation-controls
         run_pdf_check spot16-mask 7 --only resave --interpolation-controls hidden-ink \

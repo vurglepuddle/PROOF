@@ -51,6 +51,7 @@ struct PdfExportSettings
     std::string jpeg_rgb = "off"; ///< Optional JPEG compression, independent of picture size.
     std::string jpeg_gray = "off"; ///< The same for grayscale PNGs, which stay grayscale. Chosen on its own.
     bool mono_png_1bit = false; ///< Keep eligible 1-bit grayscale PNGs at full size with lossless Flate compression.
+    bool keep_retained_gray_icc = false; ///< Keep the original ICC profile with eligible retained gray samples.
 
     /// Whether the writer has the option at all. Builds that can't draw PDF pages don't.
     static bool can_embed_thumbnails(Extension::Output const &output);
@@ -61,6 +62,7 @@ struct PdfExportSettings
     static bool can_choose_compression(Extension::Output const &output);
     static bool can_predict_rgb(Extension::Output const &output);
     static bool can_keep_mono_png(Extension::Output const &output);
+    static bool can_keep_retained_gray_icc(Extension::Output const &output);
     static bool can_downsample_rgb(Extension::Output const &output);
     static bool can_downsample_gray(Extension::Output const &output);
     static bool can_encode_jpeg(Extension::Output const &output);
@@ -75,7 +77,7 @@ struct PdfExportSettings
     bool trim_only() const { return text != "LaTeX" && !page_bleed && custom_bleed == std::array<double, 4>{}; }
     bool has_warnings() const
     {
-        return version == "PDF-2.0" || text != "embed" || strokes || trim_only() ||
+        return version == "PDF-2.0" || text != "embed" || strokes || trim_only() || keep_retained_gray_icc ||
                downsample_rgb != "off" || downsample_gray != "off" || jpeg_rgb != "off" || jpeg_gray != "off";
     }
 };

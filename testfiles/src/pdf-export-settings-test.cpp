@@ -84,6 +84,7 @@ PdfExportSettings changed_settings()
     settings.compress_content = false;
     settings.rgb_prediction = true;
     settings.mono_png_1bit = true;
+    settings.keep_retained_gray_icc = true;
     settings.downsample_rgb = "150";
     settings.downsample_gray = "300";
     settings.jpeg_rgb = "80";
@@ -114,6 +115,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.compress_content, expected.compress_content);
     EXPECT_EQ(actual.rgb_prediction, expected.rgb_prediction);
     EXPECT_EQ(actual.mono_png_1bit, expected.mono_png_1bit);
+    EXPECT_EQ(actual.keep_retained_gray_icc, expected.keep_retained_gray_icc);
     EXPECT_EQ(actual.downsample_rgb, expected.downsample_rgb);
     EXPECT_EQ(actual.downsample_gray, expected.downsample_gray);
     EXPECT_EQ(actual.jpeg_rgb, expected.jpeg_rgb);
@@ -275,11 +277,12 @@ protected:
     /// @arg downsample_gray - Whether the writer can reduce eligible grayscale PNGs.
     /// @arg jpeg_gray - Whether the writer offers JPEG compression for them.
     /// @arg mono_png_1bit - Whether the writer can keep eligible monochrome PNGs at 1 bit.
+    /// @arg keep_retained_gray_icc - Whether the writer can reattach retained grayscale ICC profiles.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
                               bool page_information = true, bool compression = true, bool fast_web_view = true,
                               bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true,
                               bool bleed_marks = true, bool downsample_gray = true, bool jpeg_gray = true,
-                              bool mono_png_1bit = true)
+                              bool mono_png_1bit = true, bool keep_retained_gray_icc = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -311,6 +314,9 @@ protected:
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
         if (rgb_prediction) xml += "<param name='predictRgbImages' gui-text='RGB pictures' type='bool'>false</param>";
         if (mono_png_1bit) xml += "<param name='monoPng1Bit' gui-text='Monochrome PNGs' type='bool'>false</param>";
+        if (keep_retained_gray_icc) {
+            xml += "<param name='keepRetainedGrayIcc' gui-text='Retained gray ICC' type='bool'>false</param>";
+        }
         if (downsample_rgb) xml += "<param name='downsampleRgb' gui-text='RGB reduction' type='optiongroup'>"
             "<option value='off'>Off</option><option value='96'>96</option>"
             "<option value='150'>150</option><option value='300'>300</option></param>";
@@ -1369,6 +1375,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
     EXPECT_TRUE(modified(&PdfExportSettings::rgb_prediction));
     EXPECT_TRUE(modified(&PdfExportSettings::mono_png_1bit));
+    EXPECT_TRUE(modified(&PdfExportSettings::keep_retained_gray_icc));
     EXPECT_TRUE(modified(&PdfExportSettings::downsample_rgb));
     EXPECT_TRUE(modified(&PdfExportSettings::downsample_gray));
     EXPECT_TRUE(modified(&PdfExportSettings::jpeg_rgb));
@@ -1383,6 +1390,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     chosen.compress_content = false;
     chosen.rgb_prediction = true;
     chosen.mono_png_1bit = true;
+    chosen.keep_retained_gray_icc = true;
     chosen.downsample_rgb = "96";
     chosen.downsample_gray = "150";
     chosen.jpeg_rgb = "80";
@@ -1460,7 +1468,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
                       "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
                       "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages", "downsampleRgb",
-                      "bleedMarks", "downsampleGray", "jpegRgb", "jpegGray", "monoPng1Bit"}) {
+                      "bleedMarks", "downsampleGray", "jpegRgb", "jpegGray", "monoPng1Bit", "keepRetainedGrayIcc"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1626,6 +1634,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"}, {"predictRgbImages", "maybe"}, {"downsampleRgb", "72"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}}, {"bleedMarks", "maybe"},
         {"downsampleGray", "72"}, {"jpegRgb", "72"}, {"jpegGray", "72"}, {"monoPng1Bit", "maybe"},
+        {"keepRetainedGrayIcc", "maybe"},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Good", changed_settings()));
@@ -2106,6 +2115,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         expected.emplace("compressContent", "true");
         expected.emplace("predictRgbImages", "false");
         expected.emplace("monoPng1Bit", "false");
+        expected.emplace("keepRetainedGrayIcc", "false");
         expected.emplace("downsampleRgb", "off");
         expected.emplace("downsampleGray", "off");
         expected.emplace("jpegRgb", "off");
@@ -3440,6 +3450,69 @@ TEST_F(PdfExportSettingsTest, ViewerRequiresPublishedLocalPdf)
     EXPECT_FALSE(can_view_pdf(path));
 }
 
+TEST_F(PdfExportSettingsTest, RetainedGrayIccDefaultsOffForOldRowsPresetsAndWriters)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    auto bare = output(true, true, true, true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::can_keep_retained_gray_icc(*out));
+    EXPECT_FALSE(PdfExportSettings::can_keep_retained_gray_icc(*bare));
+    EXPECT_FALSE(PdfExportSettings::load(*out).keep_retained_gray_icc);
+    auto const defaults = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(defaults.keep_retained_gray_icc);
+    auto tagged = defaults;
+    tagged.keep_retained_gray_icc = true;
+    EXPECT_TRUE(tagged.has_warnings());
+    tagged.apply(*out);
+    EXPECT_NO_THROW(tagged.apply(*bare));
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", tagged));
+    ASSERT_TRUE(presets.stage("Tagged gray", tagged));
+    ASSERT_TRUE(presets.commit());
+    Preferences::get()->remove(presets.list()[0].path + "/keepRetainedGrayIcc");
+    auto const before = stored_values(PRESETS);
+
+    Recipe latest;
+    latest.id = "org.inkscape.output.pdf.capypdf";
+    latest.options = read_options(*out);
+    auto old = latest;
+    ASSERT_EQ(old.options.erase("keepRetainedGrayIcc"), 1u);
+    auto const rows = decode_rows(encode_rows({old, latest}));
+    ASSERT_EQ(rows.size(), 2u);
+    for (auto writer : {out, bare}) {
+        auto const loaded = PdfPresets::load(*writer);
+        ASSERT_EQ(loaded.list().size(), 2u);
+        EXPECT_EQ(loaded.list()[1].name, "Tagged gray");
+        for (unsigned i : {0u, 1u}) {
+            auto const &expected = i && writer == out ? tagged : defaults;
+            expect_settings(loaded.list()[i].settings, expected);
+            ASSERT_NO_THROW(apply_options(*writer, rows[i].options));
+            expect_settings(PdfExportSettings::load(*writer), expected);
+        }
+    }
+    EXPECT_EQ(stored_values(PRESETS), before);
+}
+
+TEST_F(PdfExportSettingsTest, RetainedGrayIccIsIndependentOfAdobeProfileRequests)
+{
+    namespace JO = UI::Dialog::JobOptions;
+    JO::Capabilities const available{true, true, true, true, true, true, true};
+    for (bool keep : {false, true}) {
+        PdfExportSettings current;
+        current.keep_retained_gray_icc = keep;
+        auto const draft = JO::preview("<< /CompressPages false /ColorConversionStrategy /CMYK "
+                                       "/PDFXOutputIntentProfile (Synthetic) >> setdistillerparams", current, available);
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_FALSE(draft.warnings.empty());
+        auto expected = current;
+        expected.compress_content = false;
+        expect_settings(draft.settings, expected);
+    }
+}
+
 TEST_F(PdfExportSettingsTest, OutputIntentFollowsOnlyTheSuppliedDocument)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -3528,6 +3601,70 @@ std::vector<std::string> summary_warnings(Gtk::Dialog &dialog)
         result.push_back(text.substr(start, end - start));
     }
     return result;
+}
+
+TEST_F(PdfExportSettingsTest, RetainedGrayIccIsStagedAndExplainedInOutputAndSummary)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    auto bare = output(true, true, true, true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    auto const standard = _("Use DeviceGray for retained calibrated gray levels.");
+    auto const enabled = _("Keep the original ICC profile for eligible retained grayscale pictures.");
+    auto check = [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto keep = control<Gtk::CheckButton>(dialog, "PdfKeepRetainedGrayIcc");
+        auto detail = control<Gtk::Label>(dialog, "PdfRetainedGrayIccDetail");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        ASSERT_TRUE(sections && keep && detail && summary && preset && mode);
+        sections->select_row(*sections->get_row_at_index(3));
+        EXPECT_TRUE(keep->get_mapped() && keep->get_use_underline() && keep->grab_focus());
+        EXPECT_TRUE(detail->is_visible() && detail->get_wrap() && !detail->get_text().empty());
+        EXPECT_FALSE(keep->get_active());
+        EXPECT_NE(summary->get_text().find(standard), std::string::npos);
+        EXPECT_TRUE(summary_warnings(dialog).empty());
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(keep->gobj())));
+        EXPECT_EQ(preset->get_active_text(), _("[PROOF Default] (Modified)"));
+        EXPECT_NE(summary->get_text().find(enabled), std::string::npos);
+        EXPECT_EQ(summary->get_text().find(standard), std::string::npos);
+        auto const warnings = summary_warnings(dialog);
+        ASSERT_EQ(warnings.size(), 1u);
+        EXPECT_EQ(warnings.front(), _("A printer may convert profiled gray to multiple inks. "
+                                      "For DeviceGray, turn off grayscale ICC profiles in Output."));
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(keep->get_visible() || detail->get_visible());
+        EXPECT_EQ(summary->get_text().find(enabled), std::string::npos);
+        EXPECT_EQ(summary->get_text().find(standard), std::string::npos);
+        auto const overlay = summary_warnings(dialog);
+        ASSERT_EQ(overlay.size(), 1u);
+        EXPECT_NE(overlay, warnings);
+        mode->set_active_id("embed");
+        EXPECT_TRUE(keep->is_visible() && keep->get_active());
+        EXPECT_EQ(summary_warnings(dialog), warnings);
+        EXPECT_FALSE(out->get_param_bool("keepRetainedGrayIcc"));
+    };
+    EXPECT_FALSE(run_options(*out, "PdfCancel", check));
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_TRUE(run_options(*out, "PdfSave", check));
+    settings.keep_retained_gray_icc = true;
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_FALSE(run_options(*bare, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto keep = control<Gtk::CheckButton>(dialog, "PdfKeepRetainedGrayIcc");
+        auto detail = control<Gtk::Label>(dialog, "PdfRetainedGrayIccDetail");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(keep && detail && summary);
+        EXPECT_FALSE(keep->get_visible() || detail->get_visible());
+        EXPECT_EQ(summary->get_text().find(enabled), std::string::npos);
+        EXPECT_EQ(summary->get_text().find(standard), std::string::npos);
+    }));
 }
 
 TEST_F(PdfExportSettingsTest, SummaryWarnsOnceOfEachActiveChoice)
@@ -3632,8 +3769,8 @@ TEST_F(PdfExportSettingsTest, SummaryOpensAtItsWarningsAndCanBeCopied)
         auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
         auto summary = control<Gtk::Label>(dialog, "PdfSummary");
         ASSERT_TRUE(sections && warnings && summary);
-        // PDF 2.0, text, strokes, trim only, RGB and grayscale.
-        EXPECT_EQ(summary_warnings(dialog).size(), 6u);
+        // PDF 2.0, text, strokes, trim only, RGB, grayscale compression and retained gray profiles.
+        EXPECT_EQ(summary_warnings(dialog).size(), 7u);
         auto const view = gtk_widget_get_ancestor(GTK_WIDGET(warnings->gobj()), GTK_TYPE_SCROLLED_WINDOW);
         ASSERT_TRUE(view);
         EXPECT_EQ(gtk_widget_get_ancestor(GTK_WIDGET(summary->gobj()), GTK_TYPE_SCROLLED_WINDOW), view);

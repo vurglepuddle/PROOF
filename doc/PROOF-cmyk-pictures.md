@@ -62,14 +62,33 @@ in one import, including indexed palettes. A profile with inconsistent length, a
 or a size outside these limits is left out. The preview and original grey
 levels are still kept.
 
-**PDF and Illustrator copies** keep the grey levels for the black plate.
-They omit the calibration. PROOF lists the affected pictures together in
+**By default, PDF and Illustrator copies** keep the grey levels for the
+black plate. They omit the calibration. PROOF lists the affected pictures together in
 one export warning. Reopening such a copy can change its appearance.
 The six-row check in `pdf-calibrated-grey-smoke.py` measures the
 change against a rendering of the input, checks the ICC bytes in the
 working copy and checks every printed placement. Add
 `--illustrator-copies` for the Illustrator 7 and modern warnings,
 the PDF page of the modern copy and the grey samples on native reopen.
+
+**Keep grayscale ICC profiles from PDF pictures** in Export PDF → Output
+is an optional alternative for standalone PDFs. A print system can convert
+profiled grey to several inks. Leave the option off for DeviceGray.
+On opening a PDF, PROOF associates the preview with the complete retained
+TIFF in `proof:gray-icc-for`. This detects accidental changes to the grey
+levels, coverage or profile. The writer checks both parts before including
+the original one-channel profile with the original 8-bit or 16-bit levels.
+Only ordinary page pictures qualify. Coverage still uses DeviceGray.
+
+The profile must have the declared size, a supported grey class and a
+usable input transform. The same per-profile and total limits apply on
+export. For a calibrated picture with no matching profile, including a
+CalGray picture or an older working SVG without the extra record, expect
+the usual DeviceGray result and grouped warning. Keep the original PDF
+if you might want to import its profiles later.
+`pdf-calibrated-grey-smoke.py --reprint-icc` covers a second print,
+a swapped valid profile, changed samples, old records, malformed profiles,
+indexed grey, straight alpha, Illustrator copies and LaTeX overlays.
 
 For an opaque 16-bit CalGray or one-channel ICCBased picture, a raw or
 plain Flate stream with normal or reversed grey levels keeps both bytes
@@ -285,9 +304,9 @@ fit in 64 MiB. Both must declare their colour spaces directly.
   be positive if supplied. The black point must be absent or all zero.
 
 At matching depths the SVG keeps one picture with straight alpha.
-Calibration applies only to the grey preview. The retained TIFF keeps
+Calibration is applied to the grey preview. The retained TIFF keeps
 both planes and, for ICCBased, the original profile within the limits
-above. PDF and the PDF page of a modern Illustrator copy keep the full
+above. By default PDF and the PDF page of a modern Illustrator copy keep the full
 DeviceGray levels and coverage. Each export lists the pictures that
 lose calibration in one warning. For 16-bit sources the Illustrator
 writer rounds both planes to eight bits in the editable records

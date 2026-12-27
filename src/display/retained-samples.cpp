@@ -15,6 +15,7 @@
 #include "colors/spaces/base.h"
 #include "colors/utils.h"
 #include "display/cairo-utils.h"
+#include "display/gray-icc-binding.h"
 #include "display/gray-profile-tiff.h"
 #include "document.h"
 #include "object/gradient-rendering.h"
@@ -29,6 +30,7 @@ namespace {
 constexpr char const *SAMPLES = "proof:samples";
 constexpr char const *BINDING = "proof:samples-for";
 constexpr char const *CALIBRATED_GRAY = "proof:calibrated-gray";
+constexpr char const *GRAY_ICC_FOR = "proof:gray-icc-for";
 /// Ends the binding of a picture in an ink. Its samples alone look like a black and white
 /// picture, and a program that doesn't know of the ink must not print them as one.
 constexpr char const *IN_INK = "-ink";
@@ -75,6 +77,7 @@ void keep(XML::Node &image, std::string_view tiff, std::string_view display, Spo
 
 void mark_calibrated_gray(XML::Node &image)
 {
+    if (image.attribute(GRAY_ICC_FOR)) image.removeAttribute(GRAY_ICC_FOR);
     auto const bound = image.attribute(BINDING);
     if (bound && *bound && !image.attribute("proof:ink")) image.setAttribute(CALIBRATED_GRAY, bound);
 }
@@ -85,9 +88,27 @@ bool calibrated_gray(XML::Node const &image)
     return marked && *marked && !image.attribute("proof:ink") && g_strcmp0(marked, image.attribute(BINDING)) == 0;
 }
 
+// The original preview binding alone cannot detect a profile replaced
+// inside a valid TIFF. Both byte sequences already exist at this point.
+static std::string gray_icc_binding(XML::Node const &image, std::string_view tiff)
+{
+    return std::string(image.attribute(BINDING)) + "-" + fingerprint(tiff);
+}
+
+void bind_gray_icc(XML::Node &image, std::string_view tiff)
+{
+    if (!tiff.empty() && calibrated_gray(image)) image.setAttribute(GRAY_ICC_FOR, gray_icc_binding(image, tiff));
+}
+
+bool gray_icc_matches(XML::Node const &image, std::string_view tiff)
+{
+    auto const key = image.attribute(GRAY_ICC_FOR);
+    return key && *key && !tiff.empty() && calibrated_gray(image) && gray_icc_binding(image, tiff) == key;
+}
+
 void drop(XML::Node &image)
 {
-    for (auto name : {SAMPLES, BINDING, CALIBRATED_GRAY, "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
+    for (auto name : {SAMPLES, BINDING, CALIBRATED_GRAY, GRAY_ICC_FOR, "proof:ink", "proof:ink-alternate", "proof:ink-tint"}) {
         if (image.attribute(name)) image.removeAttribute(name);
     }
 }

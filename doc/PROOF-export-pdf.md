@@ -375,6 +375,24 @@ The `gray-choices`, `gray-placements`, `gray-exclusions` and
 channel in both the PDF and the compressed stream, quality, dimensions,
 protected pictures and unchanged Illustrator and LaTeX output.
 
+## Keep grayscale ICC profiles from PDF pictures
+
+This **Output** option starts off. Leave it off when retained grey
+pictures should print as DeviceGray. Turn it on when the printer wants
+the original grey ICC profiles. Colour management can then use more
+than one ink for a grey picture. Summary reminds you of this choice.
+
+PROOF checks the original levels, preview and profile together.
+Eligible pictures keep their grey samples and profile bytes. The
+picture’s alpha remains separate. A CalGray picture has no ICC profile,
+and a working SVG made before this check may lack the association.
+These pictures keep their levels and appear together in the warning.
+See [grey pictures](PROOF-cmyk-pictures.md#grey-pictures-on-a-cmyk-page).
+
+PDF presets and individual Export rows remember this choice. Older
+presets start with it off. Copying Adobe settings leaves it alone.
+Illustrator copies and LaTeX overlays do not use it.
+
 ## Fast Web View
 
 Choose **Optimize for Fast Web View** in General for a standalone PDF

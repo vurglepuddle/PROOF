@@ -58,6 +58,7 @@
 #include "colors/spaces/lab.h"
 #include "spot-ink.h"
 #include "display/cairo-utils.h"
+#include "display/gray-icc-binding.h"
 #include "display/gray-profile-tiff.h"
 #include "display/nr-filter-utils.h"
 #include "display/retained-samples.h"
@@ -3397,6 +3398,7 @@ Inkscape::XML::Node *SvgBuilder::_createImage(Stream *str, int width, int height
                                   ink ? &*ink : nullptr);
             if (calibrated) {
                 RetainedSamples::mark_calibrated_gray(*image_node);
+                if (!profile.empty()) RetainedSamples::bind_gray_icc(*image_node, *tiff);
             }
             // The ink is in the Swatches panel, as those of the shapes are.
             if (ink) SpotInk::ensure(_xml_doc, _doc->getDefs()->getRepr(), _doc, *ink, SpotInk::TintMatch::Precise);

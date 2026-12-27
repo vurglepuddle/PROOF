@@ -22,6 +22,7 @@
 #include "display/cairo-utils.h"
 #include "display/drawing-item.h"
 #include "display/tiff-pixels.h"
+#include "display/gray-icc-binding.h"
 #include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/gray-picture-report.h"
@@ -270,10 +271,15 @@ void DrawContext::paint_raster(SPImage const *image)
         }
     } else if (valid) {
         try {
-            auto const id = _doc.add_own_pixels(kept.tiff, props, true);
+            // A verified grey profile follows the same path as a tagged
+            // TIFF placed directly. Coverage and ink took their own paths above.
+            bool const device_samples = !_doc._gray_icc_source ||
+                                        !RetainedSamples::gray_icc_matches(*image->getRepr(), kept.tiff) ||
+                                        !_doc.include_gray_icc(*image, *kept.pixels);
+            auto const id = _doc.add_own_pixels(kept.tiff, props, device_samples);
             if (id) {
                 raster_id = id;
-                if (!_soft_mask) report_gray_calibration(_doc.report, *image->getRepr(), kept);
+                if (device_samples && !_soft_mask) report_gray_calibration(_doc.report, *image->getRepr(), kept);
             } else {
                 _doc.report.error(get_id(image), _("Retained samples are unreadable."));
             }

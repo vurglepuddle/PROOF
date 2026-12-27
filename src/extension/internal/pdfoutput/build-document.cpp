@@ -14,6 +14,9 @@
 #include "display/raster-pixels.h"
 #ifdef PROOF_CAPYPDF_RAW_PROFILE
 #include "3rdparty/capypdf-version.h"
+#include "display/gray-profile-tiff.h"
+#include "util/scope_exit.h"
+#include <lcms2.h>
 #endif
 
 #include <bit>
@@ -369,6 +372,48 @@ std::vector<CapyPDF_AnnotationId> Document::get_anchors_for_page(SPPage const *p
         result.push_back(_gen.add_annotation(annot));
     }
     return result;
+}
+
+// Called only after RetainedSamples::read has verified the current display
+// bytes and dimensions. CalGray has a preview marker too, but no ICC bytes.
+bool Document::include_gray_icc(SPImage const &image, RasterPixels const &pixels)
+{
+#ifdef PROOF_CAPYPDF_RAW_PROFILE
+    auto const &bytes = pixels.profile;
+    if (!_gray_icc_source || image.document != _gray_icc_source || pixels.model != RasterPixels::Model::Gray ||
+        (pixels.bits != 8 && pixels.bits != 16) || pixels.left_out || pixels.premultiplied ||
+        bytes.size() < 132 || bytes.size() % 4 || bytes.size() > MAX_GRAY_PROFILE_BYTES ||
+        bytes.size() > _remaining_gray_icc_bytes || !RetainedSamples::calibrated_gray(*image.getRepr())) return false;
+
+    // Restrict this choice to ordinary page artwork. A pattern or marker
+    // can also be used in a luminosity mask, with its own colour rules.
+    for (SPObject const *node = &image; node != image.document->getRoot(); node = node->parent) {
+        if (!node || !is<SPItem>(node) || is<SPMarker>(node)) return false;
+    }
+
+    // The retained TIFF may have been edited separately. Require an exact
+    // ICC length and a usable gray input transform without altering samples.
+    std::uint32_t declared = 0;
+    for (unsigned char b : std::string_view(bytes).substr(0, 4)) declared = (declared << 8) | b;
+    if (declared != bytes.size() || bytes.compare(16, 4, "GRAY") || bytes.compare(36, 4, "acsp")) return false;
+    auto const profile = cmsOpenProfileFromMem(bytes.data(), declared);
+    if (!profile) return false;
+    auto close = scope_exit([&] { cmsCloseProfile(profile); });
+    auto const kind = cmsGetDeviceClass(profile);
+    if (cmsGetColorSpace(profile) != cmsSigGrayData ||
+        (kind != cmsSigInputClass && kind != cmsSigDisplayClass && kind != cmsSigOutputClass)) return false;
+    auto const srgb = cmsCreate_sRGBProfile();
+    if (!srgb) return false;
+    auto const transform = cmsCreateTransform(profile, pixels.bits == 16 ? TYPE_GRAY_16 : TYPE_GRAY_8,
+                                               srgb, TYPE_RGB_8, INTENT_RELATIVE_COLORIMETRIC, cmsFLAGS_NOOPTIMIZE);
+    cmsCloseProfile(srgb);
+    if (!transform) return false;
+    cmsDeleteTransform(transform);
+    _remaining_gray_icc_bytes -= bytes.size();
+    return true;
+#else
+    return false;
+#endif
 }
 
 /**
