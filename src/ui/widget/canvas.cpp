@@ -208,6 +208,7 @@ public:
 
     // Lifecycle
     bool active = false;
+    void reset_event_state();
     void activate();
     void deactivate();
 
@@ -317,6 +318,9 @@ public:
 Canvas::Canvas()
     : d(std::make_unique<CanvasPrivate>(this))
 {
+    // A desktop can attach tools before the canvas is first shown.
+    // Until then it has no current item, pointer grab or drag.
+    d->reset_event_state();
     set_name("InkscapeCanvas");
 
     // Events
@@ -460,8 +464,7 @@ void CanvasPrivate::activate_graphics()
     stores.reset();
 }
 
-// After graphics becomes active, the canvas becomes active when additionally a drawing is set.
-void CanvasPrivate::activate()
+void CanvasPrivate::reset_event_state()
 {
     q->_left_grabbed_item = false;
     q->_all_enter_events  = false;
@@ -473,6 +476,12 @@ void CanvasPrivate::activate()
     q->_grabbed_canvas_item     = nullptr;
     q->_grabbed_event_mask = {};
     pre_scroll_grabbed_item = nullptr;
+}
+
+// After graphics becomes active, the canvas becomes active when additionally a drawing is set.
+void CanvasPrivate::activate()
+{
+    reset_event_state();
 
     // Drawing
     q->_need_update = true;
