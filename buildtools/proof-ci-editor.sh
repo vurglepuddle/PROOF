@@ -143,7 +143,8 @@ if [[ $scope == plates ]]; then
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
            rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink
-           fine-tints{,-radial,-mixed} narrow-positions narrow-reopen)
+           fine-tints{,-radial,-mixed} narrow-positions narrow-reopen
+           fine-coverage{,-radial})
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -153,6 +154,17 @@ if [[ $scope == plates ]]; then
     for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
+    for name in placements shaded; do
+        PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-overprint-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --gs "$prefix/bin/gswin64c.exe" --only "$name" --output "$(cygpath -am "$run/$name")" \
+            | tr -d '\r' | tee "$run/$name.log"
+        grep -Fxq "6/6 checks passed." "$run/$name.log" || { echo "Missing $name checks" >&2; exit 1; }
+    done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-page-origin-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/origins")" | tr -d '\r' | tee "$run/origins.log"
+    grep -Fxq 'PASS PDF page origins, rotations, trim, margin, bleed and ArtBox clipping' "$run/origins.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/tints")" | tr -d '\r' | tee "$run/tints.log"
