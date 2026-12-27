@@ -849,6 +849,96 @@ TEST_F(ObjectSetTest, ReleasedClipStaysWhereItWasDrawn)
     }
 }
 
+TEST_F(ObjectSetTest, ClipCommandsReleaseEverySharedPlacement)
+{
+    for (bool keep_other : {true, false}) {
+        SCOPED_TRACE(keep_other);
+        // Two disjoint parts, placed through each owner's box. The first and
+        // third owners coincide on the page but live in different groups.
+        auto doc = SPDocument::createNewDocFromMem(
+            svg_start + "<defs><clipPath id='clip' clipPathUnits='objectBoundingBox' transform='translate(.05 .1)'>"
+            "<path id='left' fill='blue' d='M0 0H.2V.4H0Z'/>"
+            "<path id='right' stroke='green' transform='translate(.5 .1)' d='M0 0H.3V.4H0Z'/>"
+            "</clipPath></defs>" +
+            in_group + "<rect" + item_start + "x='10' y='5' width='60' height='40' clip-path='url(#clip)'/></g>"
+            "<g transform='translate(120 90)'><rect id='second' transform='rotate(-90)' "
+            "width='30' height='90' clip-path='url(#clip)'/></g>" +
+            in_group + "<rect id='third' transform='translate(40 10) rotate(90) scale(1 2)' "
+            "x='10' y='5' width='60' height='40' clip-path='url(#clip)'/></g>" +
+            (keep_other ? "<rect id='other' width='70' height='50' clip-path='url(#clip)'/>" : "") + "</svg>");
+        ASSERT_TRUE(doc);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Prepare clip"), "");
+        doc->ensureUpToDate();
+        ObjectSet chosen(doc.get());
+        std::vector<std::vector<Geom::Point>> before;
+        for (auto id : {"item", "second", "third"}) {
+            auto owner = cast<SPItem>(doc->getObjectById(id));
+            ASSERT_TRUE(owner && owner->getClipObject());
+            chosen.add(owner);
+            before.push_back(clip_corners(*owner));
+        }
+        expect_corners(before[2], before[0]);
+        auto other = cast<SPItem>(doc->getObjectById("other"));
+        auto const untouched = other ? clip_corners(*other) : std::vector<Geom::Point>{};
+        ClipActions::release(chosen, true);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Release clipping path"), "");
+        doc->ensureUpToDate();
+        EXPECT_EQ(chosen.size(), 9u);
+        unsigned index = 0;
+        for (auto id : {"item", "second", "third"}) {
+            SCOPED_TRACE(id);
+            auto owner = cast<SPItem>(doc->getObjectById(id));
+            ASSERT_TRUE(owner && !owner->getClipObject());
+            std::vector<Geom::Point> now;
+            for (auto node = owner->getNext(); node; node = node->getNext()) {
+                auto path = cast<SPPath>(node);
+                ASSERT_TRUE(path && path->curve());
+                EXPECT_TRUE(chosen.includes(path));
+                EXPECT_TRUE(path->style->fill.isNone() && path->style->stroke.isNone());
+                auto part = corners(*path->curve() * path->i2doc_affine());
+                now.insert(now.end(), part.begin(), part.end());
+            }
+            expect_corners(now, before[index++]);
+        }
+        EXPECT_EQ(bool(doc->getObjectById("clip")), keep_other);
+        if (keep_other) {
+            ASSERT_TRUE(other && other->getClipObject());
+            expect_corners(clip_corners(*other), untouched);
+            EXPECT_TRUE(other->getClipObject()->firstChild()->style->fill.isColor());
+        }
+        chosen.clear();
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        index = 0;
+        for (auto id : {"item", "second", "third"}) {
+            auto owner = cast<SPItem>(doc->getObjectById(id));
+            ASSERT_TRUE(owner && owner->getClipObject());
+            EXPECT_FALSE(owner->getNext());
+            expect_corners(clip_corners(*owner), before[index++]);
+        }
+    }
+}
+
+TEST_F(ObjectSetTest, InternalReleaseKeepsOneSharedTemplate)
+{
+    auto doc = SPDocument::createNewDocFromMem(
+        svg_start + "<defs><clipPath id='clip'><path fill='#36c' d='M0 0H10V6Z'/></clipPath></defs>"
+        "<rect id='first' width='30' height='20' clip-path='url(#clip)'/>"
+        "<rect id='second' transform='translate(50)' width='30' height='20' clip-path='url(#clip)'/></svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    ObjectSet chosen(doc.get());
+    chosen.add(doc->getObjectById("first"));
+    chosen.add(doc->getObjectById("second"));
+    chosen.unsetMask(true, true, true);
+    doc->ensureUpToDate();
+    ASSERT_EQ(chosen.size(), 3u);
+    auto paths = chosen.objects_of_type<SPPath>();
+    ASSERT_EQ(std::ranges::distance(paths), 1);
+    EXPECT_TRUE((*paths.begin())->style->fill.isColor());
+}
+
 // Neither an item without a box nor one whose box has no area gives a clip measured in it a size.
 // The shape keeps the clip's own units, and isn't flattened.
 TEST_F(ObjectSetTest, ReleasedClipOfAnItemWithoutAnAreaKeepsItsShape)

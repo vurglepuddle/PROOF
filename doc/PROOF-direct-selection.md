@@ -107,6 +107,11 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     referenced shapes, live effects, filters, markers and nested masks
     or clips keep their existing handling. Releasing a selection with
     an inverse clip preserves its paint. Opacity masks are separate.
+  - When you release several objects sharing a simple geometric clip,
+    each object gets its own copy of the entire outline, even if the
+    objects overlap. Other objects can keep using the shared definition.
+    For a group, live effect or nested clipping path, release one
+    placement at a time to recover each copy.
 - **No box around selected anchors:** Inkscape's transformation handles for
   selected nodes (scale, then rotate and skew) are not part of Direct Selection.
   While they showed, a click on a selected anchor switched their mode where it

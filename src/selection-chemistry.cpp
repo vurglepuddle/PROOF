@@ -4001,7 +4001,8 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
     doc->ensureUpToDate();
 
     gchar const *attributeName = apply_clip_path ? "clip-path" : "mask";
-    std::map<SPObject *, std::pair<SPItem *, Geom::Affine>> referenced_objects;
+    using Placement = std::pair<SPItem *, Geom::Affine>;
+    std::map<SPObject *, std::vector<Placement>> referenced_objects;
 
     auto items_vec = selection.items_vector();
     selection.clear();
@@ -4029,9 +4030,9 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
                 obj_ref = item->getMaskObject();
             }
 
-            // collect distinct mask object (and associate with item to apply transform)
+            // One shared definition may be placed in several different frames.
             if (obj_ref) {
-                referenced_objects[obj_ref] = {item, to_item};
+                referenced_objects[obj_ref].emplace_back(item, to_item);
             }
         }
 
@@ -4050,9 +4051,12 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
     }
 
     // restore mask objects into a document
-    for (auto & referenced_object : referenced_objects) {
-        SPObject *obj = referenced_object.first; // Group containing the clipped paths or masks
-        auto const &[item, to_item] = referenced_object.second;
+    for (auto const &[obj, placements] : referenced_objects) {
+        // Match releasing each ordinary clip separately, even when two
+        // owners in different layers happen to coincide. Internal operations
+        // and clips containing references or effects retain a single copy.
+        auto const clip = cast<SPClipPath>(obj);
+        bool per_owner = clip && paint == ClipPaint::Clear && !clip->getClipObject();
         std::vector<std::pair<Inkscape::XML::Node *, bool>> items_to_move;
         for (auto& child: obj->children) {
             // Collect all clipped paths and masks within a single group
@@ -4066,7 +4070,9 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
                 copy->removeAttribute("d");
                 copy->removeAttribute("inkscape:original-d");
             }
-            items_to_move.emplace_back(copy, paint == ClipPaint::Clear && plain_clip_shape(child));
+            bool const clear_paint = paint == ClipPaint::Clear && plain_clip_shape(child);
+            if (is<SPItem>(&child) && !clear_paint) per_owner = false;
+            items_to_move.emplace_back(copy, clear_paint);
         }
 
         if (!obj->isReferenced()) {
@@ -4074,24 +4080,22 @@ void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_g
             obj->deleteObject(false);
         }
 
-        // remember parent and position of the item to which the clippath/mask was applied
-        Inkscape::XML::Node *parent = item->getRepr()->parent();
-        Inkscape::XML::Node *ref_repr = item->getRepr();
-
-        // Iterate through all clipped paths / masks
-        for (auto const &[repr, clear_paint] : items_to_move | std::views::reverse) {
-            // insert into parent, restore pos
-            parent->addChild(repr, ref_repr);
-
-            auto mask_item = cast<SPItem>(doc->getObjectByRepr(repr));
-            if (!mask_item) {
-                continue;
+        for (auto const &[item, to_item] : placements) {
+            bool const last = item == placements.back().first;
+            if (!last && !per_owner) continue;
+            auto const ref_repr = item->getRepr();
+            auto const parent = ref_repr->parent();
+            for (auto const &[source, clear_paint] : items_to_move | std::views::reverse) {
+                // Keep the detached template unchanged until the last use.
+                auto repr = last ? source : source->duplicate(xml_doc);
+                parent->addChild(repr, ref_repr);
+                Inkscape::GC::release(repr);
+                auto mask_item = cast<SPItem>(doc->getObjectByRepr(repr));
+                if (!mask_item) continue;
+                items_to_select.push_back(mask_item);
+                if (clear_paint) clear_clip_paint(*mask_item);
+                mask_item->doWriteTransform(mask_item->transform * to_item * item->transform);
             }
-            items_to_select.push_back(mask_item);
-            if (clear_paint) clear_clip_paint(*mask_item);
-
-            // transform mask, so it is moved the same spot where mask was applied
-            mask_item->doWriteTransform(mask_item->transform * to_item * item->transform);
         }
     }
 
