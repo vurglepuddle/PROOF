@@ -139,6 +139,115 @@ TEST_F(SPItemTest, LinesOfUnderlinedType)
     EXPECT_EQ(colour(*word->style), 0x0000ffffu);
 }
 
+TEST_F(SPItemTest, CurvedLinesFollowUniformBaselineShift)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"""(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="100" font-size="24" text-anchor="middle">
+        <defs><path id="arc" d="M20 76 C100 8 220 8 300 76"/></defs>
+        <text id="plain"><textPath xlink:href="#arc" startOffset="50%"><tspan
+            text-decoration="underline line-through">HHHHHH</tspan></textPath></text>
+        <text id="raised"><textPath xlink:href="#arc" startOffset="50%"><tspan
+            baseline-shift="2px" text-decoration="underline line-through">HHHHHH</tspan></textPath></text>
+        <text id="lowered"><textPath xlink:href="#arc" startOffset="50%"><tspan
+            baseline-shift="-2px" text-decoration="underline line-through">HHHHHH</tspan></textPath></text>
+        <text id="moved"><textPath xlink:href="#arc" startOffset="50%"><tspan
+            dy="3" baseline-shift="2px" text-decoration="underline">HHHHHH</tspan></textPath></text>
+        <text id="super"><textPath xlink:href="#arc" startOffset="50%"><tspan
+            baseline-shift="super" text-decoration="underline">HHHHHH</tspan></textPath></text>
+        </svg>)"""));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const lines = [&](char const *id) { return cast<SPText>(doc->getObjectById(id))->layout.decoration(0); };
+    auto const plain = lines("plain");
+    auto const raised = lines("raised");
+    auto const lowered = lines("lowered");
+    // The normal is vertical at the apex. Check actual outlines against the
+    // same font's unshifted lines, independent of its decoration metrics.
+    auto const check = [](Geom::PathVector const &normal, Geom::PathVector const &higher, Geom::PathVector const &lower) {
+        auto const base = normal.boundsExact();
+        auto const up = higher.boundsExact();
+        auto const down = lower.boundsExact();
+        ASSERT_TRUE(base);
+        ASSERT_TRUE(up);
+        ASSERT_TRUE(down);
+        EXPECT_NEAR(up->top(), base->top() - 2, 0.03);
+        EXPECT_NEAR(down->top(), base->top() + 2, 0.03);
+        // At the ends the normals also have a horizontal component.
+        EXPECT_LT(up->left(), base->left());
+        EXPECT_GT(down->left(), base->left());
+    };
+    check(plain.under, raised.under, lowered.under);
+    check(plain.over, raised.over, lowered.over);
+    EXPECT_TRUE(lines("moved").under.empty());
+    EXPECT_TRUE(lines("super").under.empty());
+}
+
+TEST_F(SPItemTest, PathLinesMeetAtASingleBend)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"""(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="100" font-size="24">
+        <defs>
+            <path id="bend" d="M20 76 L160 25 L300 76"/>
+            <path id="reverse" d="M300 76 L160 25 L20 76"/>
+            <path id="hairpin" d="M20 76 L160 25 L21 76"/>
+            <path id="right" d="M40 100 H200 V260"/>
+        </defs>
+        <text id="forward" text-anchor="middle" text-decoration="underline line-through"><textPath
+            xlink:href="#bend" startOffset="50%">HHHHHH</textPath></text>
+        <text id="backward" text-anchor="middle" text-decoration="underline line-through"><textPath
+            xlink:href="#reverse" startOffset="50%">HHHHHH</textPath></text>
+        <text id="before" text-decoration="underline"><textPath xlink:href="#bend">HH</textPath></text>
+        <text id="after" text-decoration="underline"><textPath xlink:href="#bend" startOffset="180">HH</textPath></text>
+        <text id="short" text-decoration="underline"><textPath xlink:href="#bend" startOffset="148.95">HH</textPath></text>
+        <text id="both" text-anchor="middle" text-decoration="underline"><textPath
+            xlink:href="#right" startOffset="160"><tspan baseline-shift="36px">HHHHHHH</tspan></textPath></text>
+        <text id="turn" text-anchor="middle" text-decoration="underline"><textPath
+            xlink:href="#hairpin" startOffset="50%">HHHHHH</textPath></text>
+        <text id="rotated" text-anchor="middle" rotate="20" text-decoration="underline"><textPath
+            xlink:href="#bend" startOffset="50%">HHHHHH</textPath></text>
+        </svg>)"""));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const lines = [&](char const *id) { return cast<SPText>(doc->getObjectById(id))->layout.decoration(0); };
+    // Each leg is 149 px long. Both edges must maintain their perpendicular
+    // distance from each leg all the way to their common join.
+    auto const check = [](Geom::PathVector const &line, double direction, double side) {
+        ASSERT_EQ(line.size(), 1u);
+        auto const &p = line.front();
+        ASSERT_TRUE(p.closed());
+        ASSERT_EQ(p.size_open(), 5u);
+        Geom::Point const corner(160, 25);
+        auto const in = Geom::Point(51, direction * 140) / 149;
+        auto const out = Geom::Point(-51, direction * 140) / 149;
+        auto const edge = [&](Geom::Point a, Geom::Point b, Geom::Point c) {
+            auto const offset = Geom::dot(in, a - corner);
+            EXPECT_NEAR(Geom::dot(in, b - corner), offset, 1e-6);
+            EXPECT_NEAR(Geom::dot(out, b - corner), offset, 1e-6);
+            EXPECT_NEAR(Geom::dot(out, c - corner), offset, 1e-6);
+        };
+        edge(p.initialPoint(), p[0].finalPoint(), p[1].finalPoint());
+        edge(p[4].finalPoint(), p[3].finalPoint(), p[2].finalPoint());
+        auto const middle = (p[0].finalPoint() + p[3].finalPoint()) / 2;
+        EXPECT_GT(side * direction * (middle.y() - corner.y()), 0);
+        EXPECT_EQ(p.winding(middle), 1);
+    };
+    auto const forward = lines("forward");
+    auto const backward = lines("backward");
+    check(forward.under, 1, 1);
+    check(forward.over, 1, -1);
+    check(backward.under, -1, 1);
+    check(backward.over, -1, -1);
+    auto const before = lines("before").under.boundsExact();
+    auto const after = lines("after").under.boundsExact();
+    ASSERT_TRUE(before && after);
+    EXPECT_LT(before->right(), 160);
+    EXPECT_GT(after->left(), 160);
+    EXPECT_TRUE(lines("short").under.empty()); // The join would reach back past the cap.
+    EXPECT_TRUE(lines("both").under.empty()); // The shifted letter centre follows the chord across the join.
+    EXPECT_TRUE(lines("turn").under.empty());
+    EXPECT_TRUE(lines("rotated").under.empty());
+}
+
 // What a clip lets through is what the canvas shows, whatever the clip is made of.
 TEST_F(SPItemTest, ClipLetsThroughWhatShows)
 {

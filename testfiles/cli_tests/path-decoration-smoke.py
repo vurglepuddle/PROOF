@@ -56,7 +56,8 @@ CASES = {
     'offset': (run_text('HHHHHH', start='80'), 1),
     'cropped': (run_text(start='0', extra='proof:path-start="0" proof:path-end="104"'), 1),
     'hidden': (run_text(start='0', extra='proof:path-start="0" proof:path-end="4"'), 0),
-    'raised': (run_text(attrs='baseline-shift="2px"'), 0),
+    'raised': (run_text(attrs='baseline-shift="2px"'), 1),
+    'lowered': (run_text(attrs='baseline-shift="-2px"'), 1),
     'rotated': (run_text(attrs='rotate="20"'), 0),
     'closed': (run_text(path='ring'), 0),
     'reversal': (run_text(path='turn'), 0),
@@ -69,7 +70,7 @@ CASES = {
     'ellipse-reverse': (run_text(path='ellipse-reverse'), -1),
     'ellipse-cropped': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="104"'), 1),
     'ellipse-hidden': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="4"'), 0),
-    'corner': (run_text(path='corner'), 0),
+    'corner': (run_text(path='corner'), 1),
     'cusp': (run_text(path='cusp'), 0),
     'separate': (run_text(path='separate'), 0),
     'auto': (run_text(path='ellipse', extra='proof:path-spacing="auto"'), 0),
@@ -110,6 +111,8 @@ def sheet(names, heights):
 
 
 def baseline(x, name):
+    if name == 'corner':
+        return 25 + np.abs(x - 160) * 51 / 140
     if name == 'circle':
         return 247 - np.sqrt(221 ** 2 - (x - 160) ** 2)
     if name.startswith('ellipse'):
@@ -183,6 +186,11 @@ def check(row, name):
         assert y.min() > 70 and y.max() < 78
     else:
         distance = side * (y - baseline(x, name))
+        if name in ('raised', 'lowered'):
+            # Adjust the baseline along its normal. At the apex this
+            # equals the vertical displacement checked separately below.
+            slope = (baseline(x + .1, name) - baseline(x - .1, name)) / .2
+            distance = distance / np.hypot(1, slope) + (2 if name == 'raised' else -2)
         assert distance.min() > .4 and distance.max() < 13, (distance.min(), distance.max())
         assert y.max() - y.min() > 3, 'expected a curve'
         if name == 'selection':
@@ -238,10 +246,13 @@ def main():
     first = {}
     for kind in ('screen', 'outlines', 'pdf', 'ps'):
         with Image.open(out / (kind + '.png')) as image:
+            apex = {}
             for i, name in enumerate(names):
                 try:
                     bounds = check(image.crop((0, heights[i] * SCALE, W * SCALE, heights[i + 1] * SCALE)), name)
                     if bounds is not None:
+                        if name in ('raised', 'lowered', 'underline'):
+                            apex[name] = bounds[2]
                         reference = first.setdefault(name, bounds)
                         assert np.max(abs(reference - bounds)) <= 1, (reference, bounds)
                         if kind == 'screen':
@@ -252,6 +263,10 @@ def main():
                                     y - 1 / SCALE <= bounds[2] and bounds[3] <= y + h + 1 / SCALE), bounds
                 except AssertionError as error:
                     failures.append(f'{kind} {name}: {error}')
+        if 'underline' in apex:
+            for name, dy in (('raised', -2), ('lowered', 2)):
+                if name in apex and abs(apex[name] - apex['underline'] - dy) > 2 / SCALE:
+                    failures.append(f'{kind} {name}: unexpected shift {apex[name] - apex["underline"]}')
     if failures:
         raise SystemExit('\n'.join(failures))
     print(f'PASS {len(names)} path decoration controls on screen, in outlines, PDF and PS')

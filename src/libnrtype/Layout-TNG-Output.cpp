@@ -33,6 +33,7 @@
 #include "object/sp-clippath.h"
 #include "object/sp-marker.h"
 #include "object/sp-mask.h"
+#include "object/sp-textpath.h"
 #include "object/sp-use.h"
 #include "livarot/Path.h"
 #include "livarot/path-description.h"
@@ -89,27 +90,33 @@ std::vector<SPObject const *> span_opacity_groups(SPStyle const &style)
     return groups;
 }
 
+static auto glyphs_of_span(Layout const &layout, Layout::Span const &span)
+{
+    // Glyphs stay in span order even on bidirectional lines.
+    return std::ranges::equal_range(layout.glyphs(), &span, {}, [&](Layout::Glyph const &glyph) {
+        return &glyph.span(&layout);
+    });
+}
+
+static bool has_span_paint(SPStyle const &style, auto const &visible)
+{
+    return (style.fill_opacity.value && visible(style.fill)) ||
+           (style.stroke_opacity.value && (style.stroke_extensions.hairline || style.stroke_width.computed >= 1e-9) &&
+            visible(style.stroke));
+}
+
 bool span_has_ink(Layout const &layout, unsigned index)
 {
     auto const &span = layout.spans()[index];
     auto const src = dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[span.in_input_stream_item]);
     if (!src || !span_paints(*src) || span.line(&layout).hidden) return false;
-    auto const painted = [](SPStyle const &style) {
-        auto const visible = [](SPIPaint const &paint) {
-            return !paint.isNone() && (!paint.isColor() || paint.getColor().getOpacity() > 0);
-        };
-        return (style.fill_opacity.value && visible(style.fill)) ||
-               (style.stroke_opacity.value && (style.stroke_extensions.hairline || style.stroke_width.computed >= 1e-9) &&
-                visible(style.stroke));
+    auto const visible = [](SPIPaint const &paint) {
+        return !paint.isNone() && (!paint.isColor() || paint.getColor().getOpacity() > 0);
     };
     // A coloured space has an advance but no ink of its own. It can
-    // still carry an independently painted underline. As in PDF text
-    // output, glyphs stay in span order even on bidirectional lines.
-    if (painted(*src->style)) {
-        auto const glyphs = std::ranges::equal_range(layout.glyphs(), &span, {}, [&](Layout::Glyph const &glyph) {
-            return &glyph.span(&layout);
-        });
-        if (std::ranges::any_of(glyphs, [&](auto const &glyph) {
+    // still carry an independently painted underline.
+    if (has_span_paint(*src->style, visible)) {
+        if (std::ranges::any_of(glyphs_of_span(layout, span), [&](auto const &glyph) {
             if (glyph.hidden || glyph.glyph == PANGO_GLYPH_EMPTY) return false;
             return std::ranges::any_of(glyph.characters(&layout), [](gunichar c) {
                 return !g_unichar_isspace(c) && !g_unichar_iscntrl(c);
@@ -117,7 +124,65 @@ bool span_has_ink(Layout const &layout, unsigned index)
         })) return true;
     }
     auto const lines = layout.decoration(index);
-    return (!lines.under.empty() || !lines.over.empty()) && painted(*Layout::decorationStyle(*src->style));
+    return (!lines.under.empty() || !lines.over.empty()) && has_span_paint(*Layout::decorationStyle(*src->style), visible);
+}
+
+static bool curved_text_path(SPObject const &node)
+{
+    auto const path = cast<SPTextPath>(&node);
+    if (!path || !path->originalPath) return false;
+    auto const &commands = path->originalPath->descr_cmd;
+    return commands.size() > 2 || (commands.size() == 2 && commands[1]->getType() != descr_lineto);
+}
+
+bool has_curved_text_path(SPObject const &text)
+{
+    return std::ranges::any_of(text.children, curved_text_path);
+}
+
+bool missing_path_decoration(Layout const &layout, unsigned index, Layout::Decoration const *drawn)
+{
+    auto const &span = layout.spans()[index];
+    auto const src = dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[span.in_input_stream_item]);
+    if (!src || !src->style || !span.font) return false;
+    auto const &style = *src->style;
+    auto const &request = style.text_decoration_line;
+    if (!(request.underline || request.line_through) || span.line(&layout).hidden || !span_paints(*src)) return false;
+    auto const missing = [&](Layout::Decoration const &lines) {
+        return (request.underline && lines.under.empty()) || (request.line_through && lines.over.empty());
+    };
+    if (drawn && !missing(*drawn)) return false;
+
+    bool curved = false;
+    SPStyle const *context = nullptr;
+    for (auto node = style.object; node; node = node->parent) {
+        if (is<SPClipPath>(node) || is<SPMask>(node) || is<SPMarker>(node)) return false;
+        if (node->style && (!node->style->opacity.value || node->style->display.computed == SP_CSS_DISPLAY_NONE)) {
+            return false;
+        }
+        if (curved_text_path(*node)) curved = true;
+        if (!context && is<SPUse>(node)) context = node->style;
+    }
+    if (!curved) return false;
+    // Fit-to-path hides out-of-bracket glyphs individually. A span may
+    // cover only the discarded suffix, even on an otherwise visible line.
+    if (std::ranges::none_of(glyphs_of_span(layout, span), [](auto const &g) {
+        return !g.hidden && g.glyph != PANGO_GLYPH_EMPTY && g.advance > 0;
+    })) return false;
+
+    // Judge the decoration's own paint, including a coloured line on
+    // unfilled letters. Do not assume a paint server carries visible ink.
+    auto const solid = [context](SPIPaint const &paint) {
+        auto ink = &paint;
+        if (paint.isContext()) {
+            if (!context) return false;
+            ink = paint.paintOrigin == SP_CSS_PAINT_ORIGIN_CONTEXT_FILL
+                ? static_cast<SPIPaint const *>(&context->fill) : &context->stroke;
+        }
+        return ink->isColor() && ink->getColor().getOpacity() > 0;
+    };
+    if (!has_span_paint(*Layout::decorationStyle(style), solid)) return false;
+    return drawn || missing(layout.decoration(index));
 }
 
 bool simple_span_opacity(Layout const &layout)
@@ -572,9 +637,68 @@ bool convex_loop(Geom::Path const &base, double distance)
     return std::abs(std::abs(turn) - 2 * M_PI) < 1e-6;
 }
 
+// A textPath can inherit a shift from its text. Accept a single numeric
+// declaration, leaving sub/superscripts and stacked shifts to the caller.
+bool single_numeric_shift(SPStyle const &style)
+{
+    for (auto current = &style; current; ) {
+        auto const *node = current->object;
+        auto const *parent = node && node->parent ? node->parent->style : nullptr;
+        auto const &shift = current->baseline_shift;
+        if (shift.set && !shift.inherit) {
+            return (shift.type == SP_BASELINE_SHIFT_LENGTH || shift.type == SP_BASELINE_SHIFT_PERCENTAGE) &&
+                   (!parent || !parent->baseline_shift.computed);
+        }
+        if (!node || is_top_level_text_object(node)) break;
+        current = parent;
+    }
+    return false;
+}
+
+// One open bend formed by two straight segments. The miter projects to
+// one unit on both normals, so the edges meet at their exact offsets.
+void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width)
+{
+    auto const joint = base[0].finalPoint();
+    auto const incoming = joint - base.initialPoint();
+    auto const outgoing = base.finalPoint() - joint;
+    auto const first = incoming.length();
+    auto const last = outgoing.length();
+    if (!(first > Geom::EPSILON && last > Geom::EPSILON && std::isfinite(first + last))) return;
+    auto const u = incoming / first;
+    auto const v = outgoing / last;
+    auto const cosine = Geom::dot(u, v);
+    if (!(cosine >= 0)) return; // Turn at most 90 degrees, miter length at most sqrt(2).
+    auto const miter = Geom::rot90(u + v) / (1 + cosine);
+    auto const reach = (std::abs(offset) + width / 2) * std::abs(Geom::dot(miter, u));
+    if (!(reach + Geom::EPSILON < std::min(first, last))) return; // Clear both end caps.
+
+    auto edge = [&](double d) {
+        return std::array{base.initialPoint() + Geom::rot90(u) * d, joint + miter * d,
+                          base.finalPoint() + Geom::rot90(v) * d};
+    };
+    auto const a = edge(offset - width / 2);
+    auto const b = edge(offset + width / 2);
+    // Require two strictly convex strips with the same winding. Their common
+    // edge is traversed in opposite directions, so they cannot overlap.
+    for (unsigned i = 0; i < 2; ++i) {
+        for (auto j : {i, i + 1}) {
+            auto const across = b[j] - a[j];
+            auto const left = Geom::cross(a[i + 1] - a[i], across);
+            auto const right = Geom::cross(b[i + 1] - b[i], across);
+            if (!(left > 0 && right > 0 && std::isfinite(left + right))) return;
+        }
+    }
+    Geom::Path line{a[0]};
+    for (auto const &point : {a[1], a[2], b[2], b[1], b[0]}) line.appendNew<Geom::LineSegment>(point);
+    line.close();
+    out.push_back(std::move(line));
+}
+
 // The two parallel curves run along the actual baseline in its own direction.
 // Close their ends with flat caps so an adjacent undecorated span stays clear.
-void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width, bool loop)
+void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width,
+                     bool loop, bool two_lines)
 {
     if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
     auto axis = base.finalPoint() - base.initialPoint();
@@ -589,9 +713,11 @@ void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offse
                    !(Geom::dot(axis, curve.finalPoint() - curve.initialPoint()) > Geom::EPSILON)) {
             return;
         }
-        // At a corner the offset can have a gap or a spike. Only accept
-        // joins with a common tangent, even when the path changes direction.
-        if (previous && !Geom::are_near(*previous, curve.unitTangentAt(0), 1e-7)) return;
+        // Only the single straight-segment join has a bounded corner construction.
+        if (previous && !Geom::are_near(*previous, curve.unitTangentAt(0), 1e-7)) {
+            if (two_lines) add_corner_line(out, base, offset, width);
+            return;
+        }
         previous = curve.unitTangentAt(1);
     }
     auto side = [&](double d) {
@@ -642,6 +768,10 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             span.baseline_shift || span.y_offset || _lines.size() != 1 ||
             pattern.isdouble || pattern.dotted || pattern.dashed || pattern.wavy ||
             !(lines.underline || lines.line_through)) return {};
+        // Layout subtracts a positive baseline shift from the glyph's local y
+        // before fitToPathAlign rotates it onto the normal of its advance.
+        double const shift = -style.baseline_shift.computed;
+        if (shift && (!std::isfinite(shift) || source->position_shift || !single_numeric_shift(style))) return {};
         // One MoveTo, one segment per command and an optional final Close.
         // Reject implicit closing chords and extra subpaths. This makes each
         // Livarot piece index exactly the 2geom curve index plus one.
@@ -709,13 +839,13 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
         }
         if (wrapped) std::rotate(cuts.get(), cuts.get() + wrapped, cuts.get() + count);
         for (int i = 1; i < count - 1; ++i) {
-            // The centre of an ordinary fitted advance is exactly on the
-            // path. Reject shifted or individually rotated glyphs and any
-            // clusters whose positioning is more complex than that.
+            // Each visible advance must agree with the same displacement.
+            // Reject individual rotations and more complex positioning.
             auto const &g = *visible++;
             auto const axis = Geom::Point(std::cos(g.rotation), std::sin(g.rotation));
             auto const centre = g.transform(*this).translation() + axis * (g.advance / 2);
-            if (!Geom::are_near(centre, path.pointAt(time(cuts[i])), size * 1e-4)) return {};
+            auto const expected = path.pointAt(time(cuts[i])) + Geom::rot90(axis) * shift;
+            if (!Geom::are_near(centre, expected, size * 1e-4)) return {};
         }
         auto const from = time(cuts[0]), to = time(cuts[count - 1]);
         if (wrapped ? !(to < from) : !(from < to)) return {};
@@ -725,13 +855,21 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
             auto const whole = smooth_baseline(path, tolerance, true);
             auto const distance = std::max(lines.underline ? std::abs(data.underline_position) + underline / 2 : 0.,
                                            lines.line_through ? std::abs(data.line_through_position) + through / 2 : 0.);
-            if (!whole || !convex_loop(*whole, em * distance)) return {};
+            if (!whole || !convex_loop(*whole, em * distance + std::abs(shift))) return {};
         }
         auto const base = smooth_baseline(path.portion(from, to, wrapped != 0), tolerance, loop);
         if (!base) return {};
+        // A glyph straddling the join follows its chord. A shifted miter
+        // would move farther than the glyph along that normal.
+        bool const two_lines = !loop && !shift && segments == 2 && base->size() == 2 &&
+                               commands[1]->getType() == descr_lineto && commands[2]->getType() == descr_lineto;
         Decoration result;
-        if (lines.underline) add_curved_line(result.under, *base, data.underline_position * em, underline * em, loop);
-        if (lines.line_through) add_curved_line(result.over, *base, -data.line_through_position * em, through * em, loop);
+        if (lines.underline) {
+            add_curved_line(result.under, *base, shift + data.underline_position * em, underline * em, loop, two_lines);
+        }
+        if (lines.line_through) {
+            add_curved_line(result.over, *base, shift - data.line_through_position * em, through * em, loop, two_lines);
+        }
         return result;
     }
 

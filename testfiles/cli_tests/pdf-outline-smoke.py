@@ -22,6 +22,7 @@ def main():
     only = ap.add_mutually_exclusive_group()
     only.add_argument('--missing-glyph-only', action='store_true')
     only.add_argument('--clone-display-only', action='store_true')
+    only.add_argument('--path-decoration-only', action='store_true')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -46,7 +47,7 @@ def main():
         (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
         return result
 
-    def export(label, source, outlined, text=False, preflight=False):
+    def export_environment(label, outlined):
         profile = out / (label + '-profile')
         profile.mkdir()
         environment = env.copy()
@@ -58,6 +59,10 @@ def main():
         extensions = ET.SubElement(preferences, 'group', id='extensions')
         extensions.set('org.inkscape.output.pdf.capypdf.strokesToPath', str(outlined).lower())
         ET.ElementTree(preferences).write(Path(environment['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
+        return environment
+
+    def export(label, source, outlined, text=False, preflight=False):
+        environment = export_environment(label, outlined)
         if preflight:
             result = run(label + '-preflight', [args.inkscape.resolve(), '--preflight=print', source], environment)
             findings = json.loads(result.stdout)['findings']
@@ -92,6 +97,68 @@ def main():
         check(label + ': independent render', result.returncode == 0)
         with Image.open(prefix.with_suffix('.png')) as image:
             return image.convert('RGB')
+
+    if args.path_decoration_only:
+        # The first underline crosses a corner. The second story shifts
+        # its struck letters and also uses the grouped span paint path.
+        source = out / 'path-decoration.svg'
+        source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+          xmlns:proof="urn:x-proof:document:1" width="320" height="800" font-size="24" font-family="sans-serif">
+          <defs>
+            <path id="bend" d="M20 76 L160 25 L300 76"/>
+            <path id="break" d="M20 76 L150 25 M170 25 L300 76"/>
+            <path id="smooth" d="M20 76 C100 8 220 8 300 76"/>
+            <clipPath id="clip"><text id="silhouette" text-anchor="middle" text-decoration="underline"><textPath
+              xlink:href="#break" startOffset="50%">HHHHHH</textPath></text></clipPath>
+          </defs>
+          <text id="corner" text-anchor="middle" style="text-decoration:underline #f00"><textPath
+            id="under" xlink:href="#bend" startOffset="50%">HHHHHH</textPath></text>
+          <text id="raised" text-anchor="middle" transform="translate(0 100)"><textPath
+            xlink:href="#smooth" startOffset="50%"><tspan id="strike" opacity=".5" baseline-shift="2px"
+            style="text-decoration:line-through #f00">HHHHHH</tspan></textPath></text>
+          <text id="regular" text-anchor="middle" transform="translate(0 200)" style="text-decoration:underline #f00"><textPath
+            xlink:href="#smooth" startOffset="50%">HHHHHH</textPath></text>
+          <text id="broken" text-anchor="middle" transform="translate(0 300)" style="text-decoration:underline #f00"><textPath
+            id="broken-underline" xlink:href="#break" startOffset="50%">HHHHHH</textPath></text>
+          <text id="tilted" text-anchor="middle" transform="translate(0 400)" rotate="20"><textPath
+            xlink:href="#smooth" startOffset="50%"><tspan id="tilted-strike" opacity=".5"
+            style="text-decoration:line-through #f00">HHHHHH</tspan></textPath></text>
+          <text id="excluded" transform="translate(0 500)" rotate="20"><textPath xlink:href="#smooth">H<tspan
+            visibility="hidden" text-decoration="underline">HH</tspan><tspan opacity="0" text-decoration="line-through">HH</tspan><tspan
+            style="text-decoration-line:underline;text-decoration-fill:none">HH</tspan></textPath></text>
+          <text id="cropped" transform="translate(0 600)"><textPath xlink:href="#smooth" proof:path-start="0"
+            proof:path-end="24">H<tspan baseline-shift="2px" text-decoration="underline">HHHH</tspan></textPath></text>
+          <rect transform="translate(0 700)" width="320" height="100" clip-path="url(#clip)"/>
+        </svg>''', encoding='utf-8')
+        digest = hashlib.sha256(source.read_bytes()).digest()
+        result = run('path-preflight', [args.inkscape.resolve(), '--preflight=print', source],
+                     export_environment('path-preflight', False))
+        rows = sorted((f['object'], f['source'], f['severity'], f['page'])
+                      for f in json.loads(result.stdout)['findings'] if f['rule'] == 'text-path-decoration')
+        check('path-decoration: only the missing lines in preflight', result.returncode == 0 and rows == [
+            ('broken', 'broken-underline', 'warning', 1), ('tilted', 'tilted-strike', 'warning', 1)], str(rows))
+        for label, paths in (('path-live', False), ('path-outlined', True)):
+            pdf = export(label, source, False, text=paths)
+            log = (out / (label + '.log')).read_text(encoding='utf-8', errors='replace')
+            warnings = [line for line in log.splitlines() if 'An underline or strikethrough on a path' in line]
+            check(label + ': one warning for the two affected objects', len(warnings) == 1 and
+                  warnings[0].startswith(('Warning [broken, tilted]:', 'Warning [tilted, broken]:')), str(warnings))
+            ops = operators(PdfReader(pdf, strict=True))
+            check(label + ': expected text mode', (b'BT' in ops) != paths)
+            # Keep the warning tied to what this writer actually left off the page.
+            # Once the missing lines are supported the findings must change too.
+            image = render(label + '-render', pdf)
+            for row, story in enumerate(('corner', 'raised', 'regular', 'broken', 'tilted')):
+                top, bottom = [round(image.height * i / 8) for i in (row, row + 1)]
+                region = image.crop((0, top, image.width, bottom))
+                colors = region.getcolors(region.width * region.height)
+                letters = sum(n for n, rgb in colors if max(rgb) < 205)
+                red = sum(n for n, (r, g, b) in colors if r > max(g, b) + 60)
+                check(f'{label}: visible letters and expected decoration on {story}',
+                      letters > 200 and (red > 60 if row < 3 else red == 0),
+                      f'letters={letters}, red={red}')
+        check('path-decoration: source unchanged', hashlib.sha256(source.read_bytes()).digest() == digest)
+        finish()
 
     if args.clone_display_only:
         # Each cell is 56 px wide. Place the chain before its hidden middle

@@ -78,6 +78,7 @@ Description description(Rule rule)
         case Rule::Overset: return {"overset", N_("Some text does not fit its frame.")};
         case Rule::TextLayout: return {"text-layout", N_("The text layout could not be checked completely.")};
         case Rule::TextSpanOpacity: return {"text-span-opacity", N_("Partial opacity on this text span may be ignored. Check the exported text before printing.")};
+        case Rule::TextPathDecoration: return {"text-path-decoration", N_("An underline or strikethrough on a path could not be drawn. Check the lettering before printing.")};
         case Rule::ThinStroke: return {"thin-stroke", N_("The minimum stroke width is at most %1 pt at final size. The advisory minimum is %2 pt.")};
         case Rule::UnevenStroke: return {"uneven-stroke", N_("Depending on the stroke direction, the width could fall below %2 pt. Its lower bound is %1 pt.")};
         case Rule::Hairline: return {"hairline", N_("This is a hairline. Check how the output device handles it.")};

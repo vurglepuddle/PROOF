@@ -749,6 +749,15 @@ too. A clip on such an object was in the wrong place as well.
 Checks: `SPItemTest.ClipLetsThroughWhatShows`; `pdf-clip-smoke.py`, 48 clips, masks and effects, each on a shape
 and on a group, screen against PDF and PostScript at three times the size.
 
+## Underlines on text paths (2026-12-27)
+
+A single numeric shift on a regular curve and an unshifted run on
+a [simple bend](PROOF-type.md) can retain their solid underline and
+strikethrough. The PDF writer warns if a requested solid line is
+missing on visible path lettering, with live text or text converted
+to paths. Check any named objects before printing. A gap between
+separately styled runs can still go undetected.
+
 ## Paint, underlines and effects print as they show (2026-12-25)
 
 A sheet with every kind of paint, stroke, marker, effect, line under type and blend was drawn on screen, as a PDF and as

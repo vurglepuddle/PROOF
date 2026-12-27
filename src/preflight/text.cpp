@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <string_view>
+#include <utility>
 #include <2geom/affine.h>
 #include <2geom/bezier-curve.h>
 #include <2geom/svg-path-parser.h>
@@ -213,6 +214,15 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
              : nullptr;
     };
     bool const grouped_opacity = Text::simple_span_opacity(*layout);
+    bool const curved = Text::has_curved_text_path(text);
+    auto check_lines = [&](TextRun &run, Text::SpanPaint paint) {
+        if (paint == Text::SpanPaint::PartialOpacity && !grouped_opacity && Text::span_has_ink(*layout, run.span_index)) {
+            add(run.issues, TextIssue::SpanOpacity);
+        }
+        if (curved && Text::missing_path_decoration(*layout, run.span_index)) {
+            add(run.issues, TextIssue::PathDecoration);
+        }
+    };
     std::vector<std::optional<std::size_t>> index(spans.size());
     // One input can be split into many spans by positioning or font fallback.
     std::vector<std::optional<Text::SpanPaint>> paints(input.size());
@@ -242,9 +252,7 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
             index[i] = result.runs.size();
             auto &run = result.runs.emplace_back(
                 TextRun{carrier, source->style, i, span.in_input_stream_item, {}, {}, {}, {}});
-            if (*paint == Text::SpanPaint::PartialOpacity && !grouped_opacity && Text::span_has_ink(*layout, i)) {
-                add(run.issues, TextIssue::SpanOpacity);
-            }
+            check_lines(run, *paint);
             inspect_font(run, span, text);
         }
         auto &run = result.runs[*index[i]];
@@ -267,7 +275,7 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
     // The glyph pass skips spaces, but a blank field can print a line
     // across them. Check each skipped span once, never a leading space
     // in a span already covered by a real letter.
-    if (!grouped_opacity) {
+    if (!grouped_opacity || curved) {
         for (unsigned i = 0; i < spans.size(); ++i) {
             auto const &span = spans[i];
             if (index[i] || !span.font || span.line(layout).hidden) continue;
@@ -277,11 +285,12 @@ TextInspection inspect_text(SPItem const &text, Geom::Affine const &local_to_doc
             if (!(lines.underline || lines.overline || lines.line_through || lines.blink)) continue;
             auto &paint = paints[span.in_input_stream_item];
             if (!paint) paint = Text::span_paint(*source);
-            if (*paint != Text::SpanPaint::PartialOpacity || !Text::span_has_ink(*layout, i)) continue;
+            if (*paint == Text::SpanPaint::Hidden) continue;
             auto carrier = is<SPString>(source->source) ? source->source->parent : source->source;
             if (carrier) {
-                result.runs.push_back({carrier, source->style, i, span.in_input_stream_item, {}, {}, {},
-                                       {TextIssue::SpanOpacity}, true});
+                TextRun run{carrier, source->style, i, span.in_input_stream_item, {}, {}, {}, {}, true};
+                check_lines(run, *paint);
+                if (!run.issues.empty()) result.runs.push_back(std::move(run));
             }
         }
     }

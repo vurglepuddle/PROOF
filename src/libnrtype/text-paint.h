@@ -27,6 +27,13 @@ bool simple_span_opacity(Layout const &layout);
 /// An independently coloured decoration can remain visible without glyph paint.
 bool span_has_ink(Layout const &layout, unsigned index);
 
+/// Is there a fitted path using the curved decoration code?
+bool has_curved_text_path(SPObject const &text);
+
+/// A visible span on a curved path requested a solid line that layout omitted.
+/// Pass the existing decoration when checking the lines being painted.
+bool missing_path_decoration(Layout const &layout, unsigned index, Layout::Decoration const *drawn = nullptr);
+
 /// Outlining keeps clipping geometry even if the source is transparent.
 bool span_outlines(Layout::InputStreamTextSource const &source);
 

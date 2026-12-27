@@ -201,6 +201,11 @@ if [[ $scope == plates ]]; then
         --pdftoppm "$prefix/bin/pdftoppm.exe" --clone-display-only \
         --output "$(cygpath -am "$run/clone-display")" | tr -d '\r' | tee "$run/clone-display.log"
     grep -Fq '20/20 checks passed.' "$run/clone-display.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-outline-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --path-decoration-only \
+        --output "$(cygpath -am "$run/path-decoration")" | tr -d '\r' | tee "$run/path-decoration.log"
+    grep -Fq '20/20 checks passed.' "$run/path-decoration.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi

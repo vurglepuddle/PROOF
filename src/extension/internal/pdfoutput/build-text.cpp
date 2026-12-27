@@ -496,6 +496,19 @@ void DrawContext::paint_text_span(Text::Layout const &layout, unsigned index, bo
     restore_state();
 }
 
+// Check the actual paths on both live paint routes. Computing them again
+// can involve fitting both sides of the line to a long curved baseline.
+static Text::Layout::Decoration checked_decoration(Text::Layout const &layout, unsigned index,
+                                                   Document &doc, bool &check)
+{
+    auto lines = layout.decoration(index);
+    if (check && Text::missing_path_decoration(layout, index, &lines)) {
+        report_missing_path_decoration(doc.current_object, doc.report);
+        check = false;
+    }
+    return lines;
+}
+
 // A single SVG span may produce many layout spans, including across lines. Paint
 // all its children into one isolated form before applying opacity to the result.
 // Even equal opacities on adjacent siblings must composite independently.
@@ -518,6 +531,7 @@ void DrawContext::paint_opacity_spans(Text::Layout const &layout, SPItem const &
         }
     };
     PaintFrame const local{frame.box, frame.cover, Geom::identity()};
+    bool check_lines = Text::has_curved_text_path(item);
     for (unsigned i = 0; i < layout.spans().size(); ++i) {
         auto const &span = layout.spans()[i];
         auto const *entry = layout.input_stream()[span.in_input_stream_item];
@@ -526,7 +540,7 @@ void DrawContext::paint_opacity_spans(Text::Layout const &layout, SPItem const &
         auto const *style = src->style;
         auto layers = get_paint_layers(style, context_style);
         std::erase(layers, PAINT_MARKERS);
-        auto const lines = layout.decoration(i);
+        auto const lines = checked_decoration(layout, i, _doc, check_lines);
         bool const letters = !layers.empty() && std::ranges::any_of(span_glyphs(layout, span), [&](auto const &glyph) {
             if (glyph.hidden) return false;
             auto const chars = glyph.characters(&layout);
@@ -668,7 +682,8 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
             if (src) paint_text_lines(under ? lines[i].under : lines[i].over, src->source, *src->style, context_style, item, frame);
         }
     };
-    for (unsigned i = 0; i < spans.size(); ++i) lines.push_back(layout.decoration(i));
+    bool check_lines = !_soft_mask && Text::has_curved_text_path(item);
+    for (unsigned i = 0; i < spans.size(); ++i) lines.push_back(checked_decoration(layout, i, _doc, check_lines));
     paint_lines(true);
 
     // Measured Illustrator order within a line. Keep unflagged layouts on

@@ -52,6 +52,12 @@ void check_text_opacity(Text::Layout const &layout, std::string const &id, Expor
     }
 }
 
+void report_missing_path_decoration(std::string const &id, ExportReport &report)
+{
+    report.add(id, _("An underline or strikethrough on a path could not be drawn. Check the lettering before printing."),
+               Severity::Warning, true);
+}
+
 bool is_cut_name(std::string_view name)
 {
     static constexpr char const *names[] = {
@@ -237,8 +243,15 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                                          "outlined text. Choose a font that contains them."),
                                    Severity::Warning, true);
                     }
-                    if (can_paint_outline(item) && !Text::simple_span_opacity(*layout)) {
-                        check_text_opacity(*layout, id, report);
+                    if (can_paint_outline(item)) {
+                        if (!Text::simple_span_opacity(*layout)) check_text_opacity(*layout, id, report);
+                        if (Text::has_curved_text_path(*item)) {
+                            for (unsigned i = 0; i < layout->spans().size(); ++i) {
+                                if (!Text::missing_path_decoration(*layout, i)) continue;
+                                report_missing_path_decoration(id, report);
+                                break;
+                            }
+                        }
                     }
                 }
                 // Glyph paths keep the flags of each run. Painting paths

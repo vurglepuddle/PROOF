@@ -195,6 +195,13 @@ receive ink. Inspect a finished PDF before approving its separations.
   opacity and separate fill and stroke opacity do not trigger this
   warning on their own. A line drawn under a blank field can still
   carry partial opacity. A space without any visible mark is skipped.
+- **Missing lines on path text** (`text-path-decoration`). A warning
+  names the text object and source run if an underline or strike with
+  solid paint has no geometry along a curved or multi-segment path.
+  Check for rotated characters, a discontinuity or a very tight bend.
+  A line can still have a gap between differently styled runs. The
+  check skips wholly cropped runs, clipping silhouettes, masks and
+  lines whose visibility depends on a gradient or pattern.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.
