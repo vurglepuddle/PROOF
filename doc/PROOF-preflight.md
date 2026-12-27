@@ -44,7 +44,9 @@ check or an edit to the drawing clears the search.
 The inspection is read-only. Editing the document, changing the scale
 or changing a limit clears the old results. Choose **Recheck** to take
 another reading. A new check starts with **All findings** and **All pages**.
-Recheck after replacing a linked file on disk, too.
+If a report control you were using disappears or becomes unavailable,
+keyboard focus moves to **Recheck**. Editing a limit keeps focus in that
+field. Recheck after replacing a linked file on disk, too.
 An external change may leave the drawing itself unchanged.
 
 ## Reuse limits for another job

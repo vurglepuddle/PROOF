@@ -368,6 +368,7 @@ target_sources(inkscape_base PRIVATE
 	syntax.h
 	themes.h
 	tool-factory.h
+	accessible-status.h
 	util.h
 	modifiers.h
 

@@ -27,6 +27,7 @@
 #include "actions/actions-extra-data.h"
 #include "inkscape-application.h"
 #include "preferences.h"
+#include "ui/accessible-status.h"
 #include "ui/dialog-run.h"
 #include "ui/toolbar/tool-order.h"
 #include "ui/toolbar/tool-toolbar.h"
@@ -108,6 +109,8 @@ ArrangeTools::ArrangeTools()
     _list.set_activate_on_single_click(false);
     gtk_accessible_update_property(GTK_ACCESSIBLE(_list.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Tool order"), -1);
     _status.set_name("ToolPosition");
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_list.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   _status.gobj(), nullptr, -1);
     _status.set_xalign(0);
     _status.set_ellipsize(Pango::EllipsizeMode::END);
     body->append(_status);
@@ -267,10 +270,7 @@ void ArrangeTools::refresh(int position)
     _list.select_row(row);
     row.grab_focus();
     update();
-#if GTK_CHECK_VERSION(4, 14, 0)
-    gtk_accessible_announce(GTK_ACCESSIBLE(_list.gobj()), _status.get_text().c_str(),
-                            GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-#endif
+    announce_status(_list, _status.get_text());
 }
 
 void ArrangeTools::update()

@@ -54,6 +54,7 @@
 #include "preflight/text.h"
 #include "preferences.h"
 #include "selection.h"
+#include "ui/accessible-status.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/drop-down-list.h"
 
@@ -223,14 +224,6 @@ struct SearchIndex {
         return descriptions[i].find(query) != std::string::npos || named(f.object) || named(f.source);
     }
 };
-
-/// Let a screen reader say a text that changes while the focus is elsewhere.
-void announce_preflight([[maybe_unused]] Gtk::Widget &widget, [[maybe_unused]] Glib::ustring const &text)
-{
-#if GTK_CHECK_VERSION(4, 14, 0)
-    gtk_accessible_announce(GTK_ACCESSIBLE(widget.gobj()), text.c_str(), GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-#endif
-}
 
 /// What a saved set holds, with the same decimals as the fields.
 Glib::ustring limits_text(Preflight::Policy const &limits)
@@ -489,6 +482,8 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _counts.add_css_class("title-2");
     _summary.set_name("PreflightSummary");
     _status.set_name("PreflightStatus");
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_recheck.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   _status.gobj(), nullptr, -1);
     limit_sets();
     _heading.append(_counts);
     _heading.append(_saved);
@@ -794,9 +789,20 @@ void PreflightWindow::changed()
 {
     _cue.reset();
     if (!_report) return;
+    // Capture focus before removing rows, hiding the ink list and disabling
+    // navigation. Never interrupt typing in a limit or the saved-set controls.
+    auto focused = [focus = get_focus()](Gtk::Widget &widget) {
+        return focus && (focus == &widget || focus->is_ancestor(widget));
+    };
+    bool const losing_focus = focused(_inks) || focused(_filter_box) || focused(_find_box) || focused(_list) ||
+                              focused(_previous) || focused(_next) || focused(_details) || focused(_go);
     _report.reset();
     show_page(0);
     _status.set_text(_("The document or limits changed. Recheck to see current findings."));
+    if (losing_focus) {
+        _recheck.grab_focus();
+        announce_status(_recheck, _status.get_text());
+    }
 }
 
 bool PreflightWindow::accept(PolicyField &field, double &value, char const *message)
@@ -984,7 +990,7 @@ void PreflightWindow::set_note(Glib::ustring const &text)
 {
     _set_note.set_text(text);
     _set_note.set_visible(!text.empty());
-    if (!text.empty()) announce_preflight(_set_note, text);
+    if (!text.empty()) announce_status(_set_note, text);
 }
 
 void PreflightWindow::save_set()
@@ -994,7 +1000,7 @@ void PreflightWindow::save_set()
     if (!read_limits(limits)) {
         // Keep the typed name for another try.
         _status.set_text(_status.get_text() + " " + _("The set was not saved."));
-        announce_preflight(_status, _status.get_text());
+        announce_status(_status, _status.get_text());
         return;
     }
     PreflightLimits::Preset saved;
@@ -1025,7 +1031,7 @@ void PreflightWindow::apply_set()
         return;
     }
     _status.set_text(Glib::ustring::compose(_("Applied %1. Recheck to see current findings."), quoted_name(set->name)));
-    announce_preflight(_status, _status.get_text());
+    announce_status(_status, _status.get_text());
     _saved.popdown();
     _recheck.grab_focus();
 }
@@ -1128,9 +1134,6 @@ void PreflightWindow::show_inks()
 void PreflightWindow::show_filter()
 {
     bool const useful = _report && !_report->findings.empty();
-    // An edit can take the filter away while it has the focus. Recheck is what comes next then.
-    auto const focus = get_focus();
-    if (!useful && focus && (focus->is_ancestor(_filter_box) || focus->is_ancestor(_find_box))) _recheck.grab_focus();
     if (!useful) reset_find();
     _filling = true;
     _page_filter.remove_all();
@@ -1250,11 +1253,11 @@ void PreflightWindow::apply_filter(Gtk::Widget &control, std::optional<std::size
     if (&control == &_find) {
         // Not after every letter.
         _say = Glib::signal_timeout().connect([this] {
-            announce_preflight(_find, _status.get_text());
+            announce_status(_find, _status.get_text());
             return false;
         }, 600);
     } else {
-        announce_preflight(control, _status.get_text());
+        announce_status(control, _status.get_text());
     }
 
     // The filter scrolls with the results. Stay here if both it and the first result are in view, or else

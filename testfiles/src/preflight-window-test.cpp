@@ -121,6 +121,8 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
         auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
         ASSERT_TRUE(list && counts && summary && scale && ppi && margin && recheck && go && bleed);
+        EXPECT_TRUE(gtk_test_accessible_has_relation(GTK_ACCESSIBLE(recheck->gobj()),
+                                                     GTK_ACCESSIBLE_RELATION_DESCRIBED_BY));
         EXPECT_DOUBLE_EQ(scale->get_value(), 100.);
         EXPECT_DOUBLE_EQ(ppi->get_value(), 150.);
         EXPECT_DOUBLE_EQ(margin->get_value(), 0.);
@@ -168,6 +170,7 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
 
         ASSERT_TRUE(scale->grab_focus());
         scale->set_value(50.);
+        EXPECT_TRUE(UI::contains_focus(*scale)); // A field being edited keeps the keyboard.
         ppi->set_value(300.);
         EXPECT_FALSE(list->get_row_at_index(0));
         EXPECT_FALSE(go->get_sensitive());
@@ -183,9 +186,12 @@ TEST(PreflightWindowTest, RecheckSelectInvalidateAndClose)
         ASSERT_TRUE(list->get_row_at_index(0));
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 
+        list->select_row(*list->get_row_at_index(0));
+        ASSERT_TRUE(go->grab_focus());
         block->setAttribute("fill", "#087");
         doc->ensureUpToDate();
         settle();
+        EXPECT_EQ(window->get_focus(), recheck);
         EXPECT_FALSE(list->get_row_at_index(0));
         EXPECT_TRUE(counts->get_text().empty());
         EXPECT_FALSE(go->get_sensitive());
@@ -490,6 +496,22 @@ TEST(PreflightWindowTest, SourceInkListKeepsNamesAndClearsWhenStale)
         EXPECT_EQ(buffer->get_text().raw(), text);
         EXPECT_FALSE(list->get_row_at_index(0));
         EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+
+        // With no findings the only results are the selectable ink names.
+        // Editing an ink while reading the list must leave a useful keyboard target.
+        ASSERT_TRUE(view->grab_focus());
+        buffer->select_range(buffer->begin(), buffer->end());
+        doc->getObjectById("b")->getRepr()->setAttribute("proof:ink", "Renamed ink");
+        doc->ensureUpToDate();
+        settle();
+        EXPECT_FALSE(inks->get_visible() || buffer->get_has_selection());
+        EXPECT_TRUE(buffer->get_text().empty());
+        EXPECT_EQ(window->get_focus(), recheck);
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
+        EXPECT_TRUE(inks->get_visible());
+        EXPECT_NE(buffer->get_text().raw().find("Renamed ink"), std::string::npos);
+        EXPECT_EQ(buffer->get_text().raw().find(long_name), std::string::npos);
         doc->getObjectById("art")->setAttribute("style", "display:none");
         doc->ensureUpToDate();
         settle();
@@ -1252,6 +1274,22 @@ TEST(PreflightWindowTest, FindKeepsTheSelectionAndResetsWithTheReport)
         settle();
         EXPECT_EQ(listed(*list), page_of(objects(Preflight::inspect(*doc)), 0));
         // Names are read again for the new report.
+        ASSERT_TRUE(ctrl_f());
+        find->set_text("renamed");
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        // Enter moves from Find to the actual row. An edit now removes the
+        // focused row as well as the search and its old navigation target.
+        g_signal_emit_by_name(find->gobj(), "activate");
+        ASSERT_TRUE(UI::contains_focus(*list));
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill7"));
+        doc->getObjectById("fill7")->setAttribute("fill", "#1af");
+        doc->ensureUpToDate();
+        settle();
+        EXPECT_EQ(window->get_focus(), recheck);
+        EXPECT_TRUE(listed(*list).empty() && !find->get_mapped());
+        expect_none_selected();
+        click(recheck);
+        settle();
         ASSERT_TRUE(ctrl_f());
         find->set_text("renamed");
         EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});

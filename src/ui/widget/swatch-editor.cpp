@@ -32,6 +32,7 @@
 #include "object/sp-defs.h"
 #include "object/sp-item.h"
 #include "object/sp-stop.h"
+#include "ui/accessible-status.h"
 #include "ui/builder-utils.h"
 #include "ui/icon-names.h"
 #include "ui/monitor.h"
@@ -527,12 +528,7 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
         _plate_note.set_text(blocked ? _("This ink has conflicting plate settings. In XML Editor, check that it "
                                          "has one plate record and one full-strength colour. Then reselect it.") : "");
         _plate_note.set_visible(blocked);
-#if GTK_CHECK_VERSION(4, 14, 0)
-        if (blocked && _spot_toggle.get_mapped()) {
-            gtk_accessible_announce(GTK_ACCESSIBLE(_spot_toggle.gobj()), _plate_note.get_text().c_str(),
-                                    GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-        }
-#endif
+        if (blocked) announce_status(_spot_toggle, _plate_note.get_text());
     }
     if (!ink) {
         _spot_info.set_text({});
@@ -580,14 +576,8 @@ void SwatchEditor::refuse_name(SpotInk::NameUse use, const std::string& name, co
     _join_name = same ? name : std::string();
     _join.set_visible(same);
     mark_label(true);
-#if GTK_CHECK_VERSION(4, 14, 0)
-    // The focus stays where it is, so a screen reader wouldn't read the note by itself. A blank name is
-    // often only the moment before a new one is typed over it.
-    if (use != SpotInk::NameUse::Blank && _label.get_mapped()) {
-        gtk_accessible_announce(GTK_ACCESSIBLE(_label.gobj()), text.c_str(),
-                                GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
-    }
-#endif
+    // A blank name can be the moment before a new one is typed over it.
+    if (use != SpotInk::NameUse::Blank) announce_status(_label, text);
 }
 
 void SwatchEditor::clear_name_note() {
