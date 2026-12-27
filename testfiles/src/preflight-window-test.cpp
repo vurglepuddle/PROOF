@@ -10,6 +10,7 @@
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
+#include <gtkmm/dropdown.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
@@ -666,6 +667,54 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         EXPECT_EQ(shown(), page_of(all, 50));
         locate(static_cast<int>(all.size()) - 51, all.back());
 
+        // Document pages and batches of 50 results are independent. Switching
+        // pages resets the batch, keeps the category and updates its count.
+        auto page = dynamic_cast<Gtk::DropDown *>(widget("PreflightPageFilter"));
+        ASSERT_TRUE(page && page->get_mapped() && !page->list_mnemonic_labels().empty());
+        EXPECT_EQ(page->get_selected(), 0u);
+        ASSERT_EQ(page->get_model()->get_n_items(), 4u);
+        filter->set_active_id("warnings");
+        g_signal_emit_by_name(next->gobj(), "clicked");
+        EXPECT_EQ(shown(), page_of(warnings, 50));
+        for (unsigned p : {2, 1}) {
+            std::vector<std::string> expected;
+            for (auto const &f : report.findings) {
+                if (f.page == p && f.severity == Warning) expected.push_back(f.object);
+            }
+            ASSERT_FALSE(expected.empty());
+            page->set_selected(p);
+            EXPECT_EQ(filter->get_active_id(), "warnings");
+            EXPECT_EQ(shown(), page_of(expected, 0));
+            EXPECT_TRUE(has(filter->get_active_text(), expected.size()));
+            EXPECT_TRUE(has(range->get_text(), expected.size()));
+            EXPECT_TRUE(has(status->get_text(), all.size()));
+            EXPECT_EQ(next->get_visible(), expected.size() > 50);
+            EXPECT_FALSE(go->get_sensitive());
+            EXPECT_EQ(counts->get_text(), totals);
+            EXPECT_EQ(summary->get_text(), scope);
+            EXPECT_EQ(inks->get_label(), ink_title);
+            locate(0, expected.front());
+            if (expected.size() > 50) {
+                g_signal_emit_by_name(next->gobj(), "clicked");
+                EXPECT_EQ(shown(), page_of(expected, 50));
+                locate(0, expected[50]);
+            }
+        }
+        filter->set_active_id("unchecked");
+        EXPECT_EQ(shown(), unchecked);
+        page->set_selected(2);
+        EXPECT_TRUE(shown().empty() && has(filter->get_active_text(), 0));
+        EXPECT_TRUE(has(status->get_text(), all.size()));
+        EXPECT_NE(status->get_text(), _("No findings from these checks."));
+        filter->set_active_id("problems");
+        page->set_selected(3); // No page number, including the unresolved clone.
+        EXPECT_EQ(shown(), std::vector<std::string>{"gone"});
+        locate(0, "gone");
+        page->set_selected(0);
+        EXPECT_EQ(shown(), problems);
+        filter->set_active_id("all");
+        EXPECT_EQ(status->get_text(), hint);
+
         // In a small window the filter and the first result are in view together, also from short to long.
         window->set_default_size(600, 360);
         settle();
@@ -674,6 +723,7 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
             filter->set_active_id(id);
             settle();
             expect_in_view(*filter, 90, 22);
+            expect_in_view(*page, 80, 22);
             auto row = list->get_row_at_index(0);
             ASSERT_TRUE(row);
             expect_in_view(*row, 250, 40);
@@ -682,12 +732,13 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
 
         // An edit clears the results and the filter. The next check starts with everything.
         filter->set_active_id("unchecked");
-        ASSERT_TRUE(filter->grab_focus());
+        page->set_selected(1);
+        ASSERT_TRUE(page->grab_focus());
         doc->getObjectById("unknown")->setAttribute("fill", "#087");
         doc->ensureUpToDate();
         settle();
         EXPECT_TRUE(shown().empty());
-        EXPECT_FALSE(filter->get_mapped() || go->get_sensitive());
+        EXPECT_FALSE(filter->get_mapped() || page->get_mapped() || go->get_sensitive());
         EXPECT_TRUE(range->get_text().empty() && counts->get_text().empty());
         EXPECT_EQ(window->get_focus(), recheck);
         auto const later = Preflight::inspect(*doc);
@@ -695,6 +746,7 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         g_signal_emit_by_name(recheck->gobj(), "clicked");
         settle();
         EXPECT_TRUE(filter->get_mapped());
+        EXPECT_EQ(page->get_selected(), 0u);
         EXPECT_EQ(filter->get_active_id(), "all");
         EXPECT_EQ(shown(), page_of(objects(later), 0));
 

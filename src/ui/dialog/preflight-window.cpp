@@ -2,6 +2,7 @@
 #include "preflight-window.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <iterator>
@@ -41,6 +42,7 @@
 #include "preflight/report.h"
 #include "preferences.h"
 #include "selection.h"
+#include "ui/widget/drop-down-list.h"
 
 namespace Inkscape::UI::Dialog {
 namespace {
@@ -164,7 +166,10 @@ private:
     void show_inks();
     /// Offer the categories of the current report with their counts, starting at all findings.
     void show_filter();
-    void apply_filter();
+    void show_categories(int active);
+    void apply_filter(Gtk::Widget &control);
+    /// Document page number, zero for unplaced findings, or none for the full report.
+    std::optional<unsigned> page_filter() const;
     /// The chosen category, or none for all findings.
     std::optional<Preflight::Severity> filter() const;
     Glib::ustring report_status() const;
@@ -201,6 +206,8 @@ private:
     Gtk::Box _results{Gtk::Orientation::HORIZONTAL, 12}; ///< The status and the filter, right above the list.
     Gtk::Box _filter_box{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _filter;
+    Gtk::Label _page_label{_("P_age:"), true};
+    UI::Widget::DropDownList _page_filter;
     Gtk::ListBox _list;
     Gtk::Box _footer{Gtk::Orientation::HORIZONTAL, 8};
 
@@ -298,21 +305,37 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     auto show = Gtk::make_managed<Gtk::Label>(_("S_how:"), true);
     show->set_mnemonic_widget(_filter);
     _filter.set_name("PreflightFilter");
-    _filter.set_tooltip_text(_("Choose which findings to list. This doesn't run the check again."));
+    _filter.set_tooltip_text(_("Choose which findings to list. Counts follow the selected page."));
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_filter.gobj()),
                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, show->gobj(), nullptr,
                                    GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
     // Scrolling the page with the wheel must not hide findings when the pointer gets over the closed
     // filter. Its open list has a surface of its own and still scrolls.
-    auto wheel = Gtk::EventControllerScroll::create();
-    wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
-    wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
-    gtk_event_controller_set_propagation_limit(GTK_EVENT_CONTROLLER(wheel->gobj()), GTK_LIMIT_SAME_NATIVE);
-    wheel->signal_scroll().connect([](double, double) { return true; }, false);
-    _filter.add_controller(wheel);
-    _filter.signal_changed().connect([this] { apply_filter(); });
+    for (Gtk::Widget *control : std::array<Gtk::Widget *, 2>{&_filter, &_page_filter}) {
+        auto wheel = Gtk::EventControllerScroll::create();
+        wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+        wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+        gtk_event_controller_set_propagation_limit(GTK_EVENT_CONTROLLER(wheel->gobj()), GTK_LIMIT_SAME_NATIVE);
+        wheel->signal_scroll().connect([](double, double) { return true; }, false);
+        control->add_controller(wheel);
+    }
+    _filter.signal_changed().connect([this] { apply_filter(_filter); });
+    _page_filter.set_name("PreflightPageFilter");
+    _page_filter.set_tooltip_text(_("Choose a document page. No page includes document-wide findings and unknown locations."));
+    _page_label.set_mnemonic_widget(_page_filter);
+    _page_label.set_margin_start(10);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_page_filter.gobj()),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY, _page_label.gobj(), nullptr,
+                                   GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
+    _page_filter.signal_changed().connect([this] {
+        if (_filling || !_report) return;
+        show_categories(std::max(0, _filter.get_active_row_number()));
+        apply_filter(_page_filter);
+    });
     _filter_box.append(*show);
     _filter_box.append(_filter);
+    _filter_box.append(_page_label);
+    _filter_box.append(_page_filter);
     _filter_box.set_valign(Gtk::Align::CENTER);
     _filter_box.set_visible(false);
     _results.append(_status);
@@ -540,22 +563,56 @@ void PreflightWindow::show_filter()
     bool const useful = _report && !_report->findings.empty();
     // An edit can take the filter away while it has the focus. Recheck is what comes next then.
     auto const focus = get_focus();
-    if (!useful && focus && (focus == &_filter || focus->is_ancestor(_filter))) _recheck.grab_focus();
+    if (!useful && focus && focus->is_ancestor(_filter_box)) _recheck.grab_focus();
+    _filling = true;
+    _page_filter.remove_all();
+    bool const multiple = useful && _report->pages.size() > 1;
+    _page_label.set_visible(multiple);
+    _page_filter.set_visible(multiple);
+    _results.set_orientation(multiple ? Gtk::Orientation::VERTICAL : Gtk::Orientation::HORIZONTAL);
+    _results.set_spacing(multiple ? 6 : 12);
+    if (multiple) {
+        // Keep page numbers aligned with the menu indices. Zero still means all pages in the menu.
+        std::vector<std::size_t> counts(_report->pages.size() + 1);
+        for (auto const &f : _report->findings) {
+            if (f.page < counts.size()) ++counts[f.page];
+        }
+        _page_filter.append(Glib::ustring::compose(_("All pages (%1)"), _report->findings.size()));
+        for (unsigned i = 1; i < counts.size(); ++i) {
+            _page_filter.append(Glib::ustring::compose(_("Page %1 (%2)"), i, counts[i]));
+        }
+        if (counts[0]) _page_filter.append(Glib::ustring::compose(_("No page (%1)"), counts[0]));
+        _page_filter.enable_search(counts.size() > 12);
+        _page_filter.set_selected(0);
+    }
+    show_categories(0);
+    _filter_box.set_visible(useful);
+}
+
+std::optional<unsigned> PreflightWindow::page_filter() const
+{
+    auto const index = _page_filter.get_selected();
+    if (!_report || index == 0 || index == GTK_INVALID_LIST_POSITION) return {};
+    return index > _report->pages.size() ? 0u : index;
+}
+
+void PreflightWindow::show_categories(int active)
+{
     _filling = true;
     _filter.remove_all();
-    if (useful) {
-        // Each choice has its count, so nobody has to try the others to know what is hidden.
-        auto add = [this](char const *id, char const *name, std::size_t count) {
+    if (_report && !_report->findings.empty()) {
+        auto const page = page_filter();
+        auto add = [&](char const *id, char const *name, std::optional<Preflight::Severity> category) {
+            auto const count = std::ranges::count_if(_report->findings, [&](auto const &f) {
+                return (!page || f.page == *page) && (!category || f.severity == *category);
+            });
             _filter.append(id, Glib::ustring::compose(_("%1 (%2)"), name, count));
         };
-        add("all", _("All findings"), _report->findings.size());
-        for (auto const &category : CATEGORIES) {
-            add(category.id, category_name(category.severity), _report->count(category.severity));
-        }
-        _filter.set_active(0);
+        add("all", _("All findings"), {});
+        for (auto const &c : CATEGORIES) add(c.id, category_name(c.severity), c.severity);
+        _filter.set_active(active);
     }
     _filling = false;
-    _filter_box.set_visible(useful);
 }
 
 std::optional<Preflight::Severity> PreflightWindow::filter() const
@@ -565,7 +622,7 @@ std::optional<Preflight::Severity> PreflightWindow::filter() const
     return CATEGORIES[row - 1].severity;
 }
 
-void PreflightWindow::apply_filter()
+void PreflightWindow::apply_filter([[maybe_unused]] Gtk::Widget &control)
 {
     if (_filling || !_report) return;
     auto view = _scroll.get_vadjustment();
@@ -573,7 +630,7 @@ void PreflightWindow::apply_filter()
     show_page(0);
 #if GTK_CHECK_VERSION(4, 14, 0)
     // The focus stays on the filter, so a screen reader wouldn't read the new status by itself.
-    gtk_accessible_announce(GTK_ACCESSIBLE(_filter.gobj()), _status.get_text().c_str(),
+    gtk_accessible_announce(GTK_ACCESSIBLE(control.gobj()), _status.get_text().c_str(),
                             GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
 #endif
 
@@ -602,14 +659,14 @@ Glib::ustring PreflightWindow::report_status() const
     Glib::ustring const general = r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
                                   r.findings.empty() ? _("No findings from these checks.") :
                                   _("Select a finding and press Enter to locate its object.");
-    if (!filter()) return general;
+    if (!filter() && !page_filter()) return general;
     if (!_shown.empty()) {
         return Glib::ustring::compose(_("This filter shows %1 of %2 findings."), _shown.size(), r.findings.size()) +
                " " + general;
     }
     // An empty category is not a clean report, and even less so if the check stopped early.
     auto const none = Glib::ustring::compose(
-        _("No findings match this filter. The report has %1 in other categories."), r.findings.size());
+        _("No findings match this filter. The full report has %1 findings."), r.findings.size());
     return r.truncated ? none + " " + general : none;
 }
 
@@ -621,9 +678,11 @@ void PreflightWindow::show_page(std::size_t offset)
     // Without a report the filter goes back to all findings, so it can't hide any of the next one.
     if (!_report) show_filter();
     auto const category = filter();
+    auto const page = page_filter();
     _shown.clear();
     for (std::size_t i = 0; _report && i < _report->findings.size(); ++i) {
-        if (!category || _report->findings[i].severity == *category) _shown.push_back(i);
+        auto const &f = _report->findings[i];
+        if ((!page || *page == f.page) && (!category || f.severity == *category)) _shown.push_back(i);
     }
     auto const size = _shown.size();
     _offset = offset < size ? offset : 0;
@@ -637,6 +696,11 @@ void PreflightWindow::show_page(std::size_t offset)
         // This never scrolls away, so it also tells which findings are counted.
         if (!size) range = "0";
         range = Glib::ustring::compose(_("%1: %2"), category_name(*category), range);
+    }
+    if (page) {
+        if (!size && !category) range = "0";
+        auto const name = *page ? Glib::ustring::compose(_("Page %1"), *page) : Glib::ustring(_("No page"));
+        range = Glib::ustring::compose(_("%1 · %2"), name, range);
     }
     _range.set_text(range);
     if (!_report) {

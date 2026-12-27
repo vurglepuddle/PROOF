@@ -7,16 +7,20 @@ object on the canvas. A placement of a clone selects the clone. The
 report also records the source inside it.
 
 For a long report, use **Show** above the list to focus on **Problems**,
-**Warnings** or **Not checked**. The counts beside the choices cover
-every page of results. **Previous** and **Next** move through the
-matching findings. Switching filters starts at the first match. If a
-category is empty, the report still tells you how many findings there
-are in the others. The drawing totals and the source ink list always
-cover the full check.
+**Warnings** or **Not checked**. With several artboards, choose a
+**Page** to narrow that list. **No page** covers document-wide
+findings and objects whose page is unknown. **All pages** includes
+both. Each page shows its total across all categories. The counts
+under **Show** follow the chosen page.
+
+**Previous** and **Next** move through matching findings in groups
+of 50. Switching filters starts at the first match. An empty list
+still tells you how many findings the full report has. The drawing
+totals and source ink list always cover the full check.
 
 The inspection is read-only. Editing the document, changing the scale
 or changing a limit clears the old results. Choose **Recheck** to take
-another reading. A new check starts with **All findings** selected.
+another reading. A new check starts with **All findings** and **All pages**.
 Recheck after replacing a linked file on disk, too.
 An external change may leave the drawing itself unchanged.
 
@@ -99,8 +103,11 @@ receive ink. Inspect a finished PDF before approving its separations.
   recoloured stop no longer claiming its old ink is excluded.
 - For a known raster picture, check the fitted pixels when deciding
   which pages the picture reaches. Empty margins inside the frame do
-  not put a warning on a neighboring page. Cropping changes the visible
-  area while the original pixel spacing still determines resolution.
+  not put a warning on a neighboring page. For a rotated or sheared
+  picture, the check can exclude a page entirely inside an empty
+  corner of the bounding box. It includes even a thin overlap with
+  the fitted picture. Cropping changes the visible area while the
+  original pixel spacing still determines resolution.
   Effects, unknown contents and stale samples keep the wider bounds.
 - **Bleed** starts with the saved PDF choice. **Include document
   bleed in this check** uses the amounts set with the Page tool.
