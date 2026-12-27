@@ -52,6 +52,7 @@
 #include "live_effects/lpeobject.h"
 #include "message-stack.h"
 #include "object/box3d.h"
+#include "object/clip-actions.h"
 #include "object/clip-transform.h"
 #include "object/object-set.h"
 #include "object/persp3d.h"
@@ -3757,6 +3758,42 @@ void ObjectSet::chameleonFill()
     DocumentUndo::done(doc, RC_("Undo", "Chameleon Fill"), "");
 }
 
+namespace {
+
+enum class ClipPaint { Preserve, Clear };
+
+// The original may remain on the page or in a shared definition. Decide
+// before copying, while references and live effects are still known.
+bool plain_clip_shape(SPObject &source)
+{
+    auto shape = cast<SPShape>(&source);
+    if (!shape || !(is<SPPath>(shape) || is<SPRect>(shape) || is<SPGenericEllipse>(shape) ||
+                    shape->tag() == tag_of<SPPolygon> || is<SPPolyLine>(shape) || is<SPLine>(shape) ||
+                    is<SPStar>(shape) || is<SPSpiral>(shape))) return false;
+    auto repr = shape->getRepr();
+    return !shape->isReferenced() && !shape->cloned && !shape->hasPathEffectRecursive() &&
+           !repr->attribute("inkscape:original-d") && !repr->attribute("inkscape:path-effect") &&
+           !repr->attribute("inkscape:connector-type") && !shape->getClipObject() && !shape->getMaskObject() &&
+           !shape->hasMarkers() && !shape->style->getFilter();
+}
+
+// Work on the new shape in its destination, before compensating transforms
+// can touch a paint server. Override inheritance and any matching CSS rule.
+// The following doWriteTransform serialises the resulting declarations,
+// retaining priorities on unrelated properties such as clip-rule.
+void clear_clip_paint(SPItem &copy)
+{
+    auto repr = copy.getRepr();
+    repr->removeAttribute("fill");
+    repr->removeAttribute("stroke");
+    auto const current = repr->attribute("style");
+    std::string style = current ? current : "";
+    if (!style.empty() && style.back() != ';') style += ';';
+    style += copy.style->fill.important ? "fill:none !important;" : "fill:none;";
+    style += copy.style->stroke.important ? "stroke:none !important;" : "stroke:none;";
+    repr->setAttribute("style", style);
+}
+
 /**
  * Creates a mask or clipPath from selection.
  * Two different modes:
@@ -3766,29 +3803,30 @@ void ObjectSet::chameleonFill()
  * If \a apply_clip_path parameter is true, clipPath is created, otherwise mask
  *
  */
- void ObjectSet::setMask(bool apply_clip_path, bool apply_to_layer, bool remove_original)
+void set_mask(ObjectSet &selection, bool apply_clip_path, bool apply_to_layer, bool remove_original, ClipPaint paint)
 {
-    if(!desktop() && apply_to_layer)
+    auto desktop = selection.desktop();
+    if(!desktop && apply_to_layer)
         return;
 
-    SPDocument *doc = document();
+    SPDocument *doc = selection.document();
     Inkscape::XML::Document *xml_doc = doc->getReprDoc();
 
     // check if something is selected
-    bool is_empty = isEmpty();
+    bool is_empty = selection.isEmpty();
     if ( apply_to_layer && is_empty) {
-        if(desktop())
-            desktop()->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select <b>object(s)</b> to create clippath or mask from."));
+        if(desktop)
+            desktop->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select <b>object(s)</b> to create clippath or mask from."));
         return;
-    } else if (!apply_to_layer && (is_empty || std::ranges::distance(items()) == 1)) {
-        if(desktop())
-            desktop()->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select mask object and <b>object(s)</b> to apply clippath or mask to."));
+    } else if (!apply_to_layer && (is_empty || std::ranges::distance(selection.items()) == 1)) {
+        if(desktop)
+            desktop->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select mask object and <b>object(s)</b> to apply clippath or mask to."));
         return;
     }
 
     // FIXME: temporary patch to prevent crash!
     // Remove this when bboxes are fixed to not blow up on an item clipped/masked with its own clone
-    bool clone_with_original = object_set_contains_both_clone_and_original(this);
+    bool clone_with_original = object_set_contains_both_clone_and_original(&selection);
     if (clone_with_original) {
         g_warning("Unable to clip/mask an object with its own clone");
         return; // in this version, you cannot clip/mask an object with its own clone
@@ -3797,12 +3835,12 @@ void ObjectSet::chameleonFill()
 
     doc->ensureUpToDate();
 
-    auto items_vec = items_vector();
+    auto items_vec = selection.items_vector();
 
     std::sort(items_vec.begin(), items_vec.end(), sp_object_compare_position_bool);
 
     // See lp bug #542004
-    clear();
+    selection.clear();
 
     // create a list of duplicates
     std::vector<std::pair<Inkscape::XML::Node*, Geom::Affine>> mask_items;
@@ -3816,9 +3854,10 @@ void ObjectSet::chameleonFill()
 
     if (apply_to_layer) {
         // all selected items are used for mask, which is applied to a layer
-        apply_to_items.push_back(desktop()->layerManager().currentLayer());
+        apply_to_items.push_back(desktop->layerManager().currentLayer());
     }
 
+    bool clear_paint = false;
     for (auto i : items_vec) {
         if ((!topmost && !apply_to_layer && i == items_vec.front())
                 || (topmost && !apply_to_layer && i == items_vec.back())
@@ -3826,6 +3865,7 @@ void ObjectSet::chameleonFill()
         {
             Inkscape::XML::Node *dup = i->getRepr()->duplicate(xml_doc);
             mask_items.emplace_back(dup, i->i2doc_affine());
+            clear_paint = paint == ClipPaint::Clear && !apply_to_layer && plain_clip_shape(*i);
 
             if (remove_original) {
                 items_to_delete.push_back(i);
@@ -3845,7 +3885,7 @@ void ObjectSet::chameleonFill()
     if (grouping == PREFS_MASKOBJECT_GROUPING_ALL) {
         // group all those objects into one group
         // and apply mask to that
-        auto set = ObjectSet{document()};
+        auto set = ObjectSet{doc};
         set.add(apply_to_items.begin(), apply_to_items.end());
 
         items_to_select.clear();
@@ -3910,6 +3950,7 @@ void ObjectSet::chameleonFill()
         // as mask is calculated in user space (after applying transform)
         for (auto const &it : mask_items_dup) {
             auto clip_item = cast<SPItem>(doc->getObjectByRepr(it));
+            if (clear_paint) clear_clip_paint(*clip_item);
             clip_item->doWriteTransform(dup_transf[it]);
             clip_item->doWriteTransform(clip_item->transform * item->i2doc_affine().inverse());
         }
@@ -3922,7 +3963,7 @@ void ObjectSet::chameleonFill()
         items_to_select.erase(std::remove(items_to_select.begin(), items_to_select.end(), item), items_to_select.end());
     }
 
-    addList(items_to_select);
+    selection.addList(items_to_select);
 }
 
 /**
@@ -3943,17 +3984,15 @@ static Geom::Affine clip_to_item(SPClipPath const &clip, SPItem const &item)
     return tr;
 }
 
-void ObjectSet::unsetMask(const bool apply_clip_path,
-                          const bool delete_helper_group,
-                          const bool remove_original)
+void unset_mask(ObjectSet &selection, bool apply_clip_path, bool delete_helper_group, bool remove_original, ClipPaint paint)
 {
-    SPDocument *doc = document();
+    SPDocument *doc = selection.document();
     Inkscape::XML::Document *xml_doc = doc->getReprDoc();
 
     // check if something is selected
-    if (isEmpty()) {
-        if(desktop())
-            desktop()->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select <b>object(s)</b> to remove clippath or mask from."));
+    if (selection.isEmpty()) {
+        if(auto desktop = selection.desktop())
+            desktop->messageStack()->flash(Inkscape::WARNING_MESSAGE, _("Select <b>object(s)</b> to remove clippath or mask from."));
         return;
     }
 
@@ -3964,8 +4003,8 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     gchar const *attributeName = apply_clip_path ? "clip-path" : "mask";
     std::map<SPObject *, std::pair<SPItem *, Geom::Affine>> referenced_objects;
 
-    auto items_vec = items_vector();
-    clear();
+    auto items_vec = selection.items_vector();
+    selection.clear();
 
     std::vector<SPGroup *> items_to_ungroup;
     auto items_to_select = items_vec;
@@ -4014,7 +4053,7 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     for (auto & referenced_object : referenced_objects) {
         SPObject *obj = referenced_object.first; // Group containing the clipped paths or masks
         auto const &[item, to_item] = referenced_object.second;
-        std::vector<Inkscape::XML::Node *> items_to_move;
+        std::vector<std::pair<Inkscape::XML::Node *, bool>> items_to_move;
         for (auto& child: obj->children) {
             // Collect all clipped paths and masks within a single group
             Inkscape::XML::Node *copy = child.getRepr()->duplicate(xml_doc);
@@ -4027,7 +4066,7 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
                 copy->removeAttribute("d");
                 copy->removeAttribute("inkscape:original-d");
             }
-            items_to_move.push_back(copy);
+            items_to_move.emplace_back(copy, paint == ClipPaint::Clear && plain_clip_shape(child));
         }
 
         if (!obj->isReferenced()) {
@@ -4040,15 +4079,16 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
         Inkscape::XML::Node *ref_repr = item->getRepr();
 
         // Iterate through all clipped paths / masks
-        for (auto const repr : items_to_move | std::views::reverse) {
+        for (auto const &[repr, clear_paint] : items_to_move | std::views::reverse) {
             // insert into parent, restore pos
             parent->addChild(repr, ref_repr);
 
-            auto mask_item = cast<SPItem>(document()->getObjectByRepr(repr));
+            auto mask_item = cast<SPItem>(doc->getObjectByRepr(repr));
             if (!mask_item) {
                 continue;
             }
             items_to_select.push_back(mask_item);
+            if (clear_paint) clear_clip_paint(*mask_item);
 
             // transform mask, so it is moved the same spot where mask was applied
             mask_item->doWriteTransform(mask_item->transform * to_item * item->transform);
@@ -4068,7 +4108,29 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     }
 
     // rebuild selection
-    addList(items_to_select);
+    selection.addList(items_to_select);
+}
+
+} // namespace
+
+void ObjectSet::setMask(bool apply_clip_path, bool apply_to_layer, bool remove_original)
+{
+    set_mask(*this, apply_clip_path, apply_to_layer, remove_original, ClipPaint::Preserve);
+}
+
+void ObjectSet::unsetMask(bool apply_clip_path, bool delete_helper_group, bool remove_original)
+{
+    unset_mask(*this, apply_clip_path, delete_helper_group, remove_original, ClipPaint::Preserve);
+}
+
+void Inkscape::ClipActions::set(ObjectSet &selection, bool remove_original)
+{
+    set_mask(selection, true, false, remove_original, ClipPaint::Clear);
+}
+
+void Inkscape::ClipActions::release(ObjectSet &selection, bool remove_original)
+{
+    unset_mask(selection, true, true, remove_original, ClipPaint::Clear);
 }
 
 /**

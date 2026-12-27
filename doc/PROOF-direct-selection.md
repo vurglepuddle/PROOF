@@ -99,6 +99,14 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     the clipping path's transform. For a mask measured in fractions of
     a box, the object's geometric bounds set that box. If there is no
     usable area, the restored shape keeps the mask's own units.
+  - **Set Clip** and **Release Clip** remove fill and stroke from
+    the new copy of a simple geometric outline. This also applies when
+    releasing an imported outline with inherited paint. Recolour the
+    restored shape if you want it to print. Originals kept on the page
+    and definitions used elsewhere keep their paint. Groups, text,
+    referenced shapes, live effects, filters, markers and nested masks
+    or clips keep their existing handling. Releasing a selection with
+    an inverse clip preserves its paint. Opacity masks are separate.
 - **No box around selected anchors:** Inkscape's transformation handles for
   selected nodes (scale, then rotate and skew) are not part of Direct Selection.
   While they showed, a click on a selected anchor switched their mode where it
@@ -129,8 +137,8 @@ across objects with one shared limit and one document Undo step.
 
 Clipping masks continue in the owner's brief (`brief/direct-selection-brief.md`,
 "Clipping masks in Direct Selection"): Edit Mask, Edit Contents and Select >
-Object > Clipping Masks; Make and Release without paint; paint on a clipping
-path (with the owner's side, as the writers read it); the clipping path in
+Object > Clipping Masks, paint on a clipping path (the writers read it)
+and the clipping path in
 Layers and Objects. Finding an outline walks the visible clipped objects at
 each pointer motion, which has not been measured on very large documents.
 

@@ -15,6 +15,7 @@
 #include "actions-helper.h"
 #include "document-undo.h"
 #include "inkscape-application.h"
+#include "object/clip-actions.h"
 #include "object/sp-star.h"
 #include "preferences.h"
 #include "selection.h"
@@ -278,7 +279,7 @@ object_clip_set(InkscapeApplication *app)
     }
 
     // Object Clip Set
-    selection->setMask(true, false, should_remove_original());
+    Inkscape::ClipActions::set(*selection, should_remove_original());
     Inkscape::DocumentUndo::done(selection->document(), RC_("Undo", "Set clipping path"), "");
 }
 
@@ -304,9 +305,21 @@ object_clip_release(InkscapeApplication *app)
         return;
     }
 
-    // Object Clip Release
-    Inkscape::LivePathEffect::sp_remove_powerclip(app->get_active_selection());
-    selection->unsetMask(true, true, should_remove_original());
+    // The inverse clip effect is gone by the time its source is restored.
+    // Keep the existing release behaviour for selections containing one.
+    bool inverse = false;
+    for (auto item : selection->objects_of_type<SPLPEItem>()) {
+        if (item->hasPathEffectOfType(Inkscape::LivePathEffect::POWERCLIP)) {
+            inverse = true;
+            break;
+        }
+    }
+    Inkscape::LivePathEffect::sp_remove_powerclip(selection);
+    if (inverse) {
+        selection->unsetMask(true, true, should_remove_original());
+    } else {
+        Inkscape::ClipActions::release(*selection, should_remove_original());
+    }
     Inkscape::DocumentUndo::done(app->get_active_document(), RC_("Undo", "Release clipping path"), "");
 }
 

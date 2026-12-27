@@ -15,6 +15,8 @@
 #include <document-undo.h>
 #include <style.h>
 #include <src/object/sp-clippath.h>
+#include <src/enums.h>
+#include <src/object/clip-actions.h>
 #include <src/object/sp-factory.h>
 #include <src/object/sp-marker.h>
 #include <src/object/sp-rect.h>
@@ -22,6 +24,7 @@
 #include <src/object/sp-use.h>
 #include <src/object/sp-root.h>
 #include <src/object/object-set.h>
+#include <src/preferences.h>
 #include <xml/node.h>
 #include <src/xml/text-node.h>
 #include <src/xml/simple-document.h>
@@ -901,4 +904,139 @@ TEST_F(ObjectSetTest, ReleasedMaskIgnoresTheClip)
     ASSERT_FALSE(now.empty());
     EXPECT_NEAR(now[0].x(), 78, 1e-3);
     EXPECT_NEAR(now[0].y(), 33, 1e-3);
+}
+
+TEST_F(ObjectSetTest, ClipCommandsClearOnlyTheGeometricCopy)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/options/maskobject/topmost", true);
+    prefs->setInt("/options/maskobject/grouping", PREFS_MASKOBJECT_GROUPING_NONE);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+        <defs><linearGradient id="ink"><stop stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs>
+        <style>.shape {stroke:#00f !important}</style>
+        <rect id="art" width="40" height="40" fill="url(#ink)"/>
+        <path id="source" d="M5 5H25V25H5Z M10 10H20V20H10Z" class="shape" fill="url(#ink)"
+              stroke="#fff" style="clip-rule:evenodd !important;stroke-width:3"/>
+        </svg>)SVG"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto art = cast<SPItem>(doc->getObjectById("art"));
+    auto source = cast<SPItem>(doc->getObjectById("source"));
+    ASSERT_TRUE(art && source);
+    ASSERT_TRUE(source->style->fill.isPaintserver());
+    ASSERT_TRUE(source->style->stroke.important);
+    std::string const original = source->getAttribute("style");
+    auto ink = doc->getObjectById("ink");
+    ObjectSet selected(doc.get());
+    selected.add(art);
+    selected.add(source);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    ClipActions::set(selected, false); // Keep the original in the drawing.
+    DocumentUndo::done(doc.get(), RC_("Undo", "Set clipping path"), "");
+    doc->ensureUpToDate();
+    auto clip = art->getClipObject();
+    ASSERT_TRUE(clip);
+    auto copy = cast<SPPath>(clip->firstChild());
+    ASSERT_TRUE(copy);
+    EXPECT_TRUE(copy->style->fill.isNone());
+    EXPECT_TRUE(copy->style->stroke.isNone());
+    EXPECT_FALSE(copy->getAttribute("fill"));
+    EXPECT_FALSE(copy->getAttribute("stroke"));
+    EXPECT_EQ(copy->style->clip_rule.computed, SP_WIND_RULE_EVENODD);
+    EXPECT_TRUE(copy->style->clip_rule.important);
+    EXPECT_DOUBLE_EQ(copy->style->stroke_width.computed, 3);
+    EXPECT_EQ(doc->getObjectById("source"), source);
+    EXPECT_EQ(source->getAttribute("style"), original);
+    EXPECT_TRUE(source->style->fill.isPaintserver());
+    EXPECT_TRUE(source->style->stroke.isColor());
+    EXPECT_TRUE(art->style->fill.isPaintserver());
+    EXPECT_EQ(doc->getObjectById("ink"), ink);
+    EXPECT_FALSE(ink->getAttribute("gradientTransform"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(art->getClipObject());
+    EXPECT_EQ(source->getAttribute("style"), original);
+}
+
+TEST_F(ObjectSetTest, ClipCommandsReleaseAnImportedOutlineWithoutInheritedPaint)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+        <defs><clipPath id="clip" clipPathUnits="userSpaceOnUse"><path id="edge"
+             d="M5 5H25V25H5Z M10 10H20V20H10Z" style="clip-rule:evenodd"/></clipPath></defs>
+        <g fill="#123456" stroke="#f00">
+            <g id="art" clip-path="url(#clip)"><rect width="40" height="40"/></g>
+            <rect id="other" width="30" height="30" clip-path="url(#clip)"/>
+        </g></svg>)SVG"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto art = cast<SPItem>(doc->getObjectById("art"));
+    auto other = cast<SPItem>(doc->getObjectById("other"));
+    auto edge = doc->getObjectById("edge");
+    ASSERT_TRUE(art && other && edge);
+    auto clip = art->getClipObject();
+    ASSERT_TRUE(clip);
+    ObjectSet selected(doc.get());
+    selected.set(art);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    ClipActions::release(selected, true);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Release clipping path"), "");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(art->getClipObject());
+    auto copy = cast<SPPath>(art->getNext());
+    ASSERT_TRUE(copy);
+    EXPECT_TRUE(selected.includes(copy));
+    EXPECT_TRUE(copy->style->fill.isNone());
+    EXPECT_TRUE(copy->style->stroke.isNone());
+    EXPECT_EQ(copy->style->clip_rule.computed, SP_WIND_RULE_EVENODD);
+    EXPECT_EQ(other->getClipObject(), clip);
+    EXPECT_EQ(clip->firstChild(), edge);
+    EXPECT_TRUE(edge->style->fill.isColor());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(art->getClipObject(), clip);
+    EXPECT_EQ(art->getNext(), other);
+}
+
+TEST_F(ObjectSetTest, ClipCommandsKeepInternalClipsAndGroupsPainted)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/options/maskobject/topmost", true);
+    prefs->setInt("/options/maskobject/grouping", PREFS_MASKOBJECT_GROUPING_NONE);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"SVG(<svg xmlns="http://www.w3.org/2000/svg">
+        <rect id="art" width="50" height="50"/>
+        <rect id="shape" width="30" height="30" style="fill:red;stroke:blue"/>
+        <g id="group" fill="blue" stroke="green"><rect width="30" height="30"/></g>
+        </svg>)SVG"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto art = cast<SPItem>(doc->getObjectById("art"));
+    ASSERT_TRUE(art);
+    ObjectSet selected(doc.get());
+    selected.add(art);
+    selected.add(doc->getObjectById("shape"));
+    selected.setMask(true, false, true);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(art->getClipObject());
+    auto shape = art->getClipObject()->firstChild();
+    ASSERT_TRUE(shape);
+    EXPECT_TRUE(shape->style->fill.isColor());
+    EXPECT_TRUE(shape->style->stroke.isColor());
+    selected.unsetMask(true, true, true);
+    doc->ensureUpToDate();
+    auto restored = cast<SPRect>(art->getNext());
+    ASSERT_TRUE(restored);
+    EXPECT_TRUE(restored->style->fill.isColor());
+    EXPECT_TRUE(restored->style->stroke.isColor());
+
+    selected.set(art);
+    selected.add(doc->getObjectById("group"));
+    ClipActions::set(selected, true);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(art->getClipObject());
+    auto group = art->getClipObject()->firstChild();
+    ASSERT_TRUE(group && group->firstChild());
+    EXPECT_TRUE(group->firstChild()->style->fill.isColor());
+    EXPECT_TRUE(group->firstChild()->style->stroke.isColor());
 }
