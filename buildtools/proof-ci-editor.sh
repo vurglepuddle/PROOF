@@ -441,6 +441,8 @@ case "$scope" in
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
             PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
+            PreflightReportTest.SpotGradientCopyNeedsAreaInsideItsClip \
+            PreflightReportTest.ClipEdgeKeepsEffectsAndUnresolvedCopies \
             PreflightReportTest.SpotInventoryKeepsUnplacedSourcesSeparateFromPages \
             PreflightReportTest.SpotInventoryCountsOnlyDistinctPairsAgainstTheLimit \
             PreflightReportTest.SpotInventoryLimitsNamesWithoutStoppingOtherChecks \
@@ -471,6 +473,9 @@ case "$scope" in
             PreflightStrokeTest.EachCloneHasItsOwnPen
         run_suite test_preflight-text \
             PreflightTextTest.RetainedOversetIsFindableEvenWithoutAVisibleLine \
+            PreflightTextTest.RetainedOversetStaysVisibleWhileEditing \
+            PreflightTextTest.RetainedFrameBoundsFollowTheTransformedOutline \
+            PreflightTextTest.RetainedFrameBoundsRejectUnusableOrIndirectTargets \
             PreflightTextTest.OversetNamesEachCloneAndRechecksItsSource \
             PreflightTextTest.UnusableFrameMetadataIsUnchecked \
             PreflightTextTest.LiveTruncationAndRetainedOversetCountOnce \
@@ -496,6 +501,7 @@ case "$scope" in
         run_pdf_check page-bleed 3 --only layers --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 16 --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check thumbnails 1 --only linked-page --pdftocairo "$prefix/bin/pdftocairo.exe"
+        run_pdf_check thumbnails 1 --only range --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check output-intent 9
         run_pdf_check fast-web-view 3 --only unavailable
         run_pdf_check latex-page 5 --pdftocairo "$prefix/bin/pdftocairo.exe"
@@ -531,6 +537,7 @@ case "$scope" in
             SpotInkTest.RenamingKeepsRoundedLabelsAndPercentNames \
             SpotInkTest.NameGuardRejectsInvalidBytesBeforeWriting \
             SpotInkTest.NameGuardChecksAllDefinitionsBeforeCombining \
+            SpotInkTest.NameGuardRefusesToCombineOnlyPartOfTheSourcePlate \
             SpotInkTest.NameGuardKeepsSeparateColourModelsAndExistingTints \
             SpotInkTest.NameGuardMovesThePlateRecordAndUndoesItWithTheInk \
             SpotInkTest.NameGuardRefusesToCombineOrSplitPlateRecords \
