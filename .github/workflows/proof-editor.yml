@@ -66,7 +66,7 @@ jobs:
       - name: Install plate readers for the synthetic export cases
         if: steps.select.outputs.scope == 'plates'
         shell: msys2 {0}
-        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{ghostscript,python-pillow}
+        run: pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-{ghostscript,python-pillow,python-numpy}
       - name: Stage the pure Python PDF reader in the runner temporary directory
         if: contains(fromJSON('["plates","pictures","preflight"]'), steps.select.outputs.scope)
         shell: pwsh

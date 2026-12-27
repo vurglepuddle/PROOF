@@ -187,7 +187,7 @@ if [[ $scope == plates ]]; then
     grep -Fxq 'PASS Distinct IDs keep both formats' "$run/names.log"
     python -sPB testfiles/cli_tests/png-result-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
-        --output "$(cygpath -am "$run/results")" | tr -d '\r' | tee "$run/results.log"
+        --output "$(cygpath -am "$run/png-results")" | tr -d '\r' | tee "$run/results.log"
     grep -Fxq 'PASS blocked: export reports failure' "$run/results.log"
     grep -Fxq 'PASS hints-back.png: complete image of the right area' "$run/results.log"
     grep -Fxq 'PASS dithering preference unchanged' "$run/results.log"
