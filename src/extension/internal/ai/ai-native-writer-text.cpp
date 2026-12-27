@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -85,6 +86,8 @@ constexpr std::string_view NORMAL_PARAGRAPH =
 constexpr double AUTO_LEADING = 1.2;
 /// The sizes Illustrator sets type at, in points.
 constexpr double SMALLEST = 0.1, LARGEST = 1296;
+/// Also enforced on the actual paragraph features by the native reader.
+constexpr double MAX_PARAGRAPH_INDENT = 1e6;
 
 /// A real number as the text documents have one: with a point, to five decimals.
 std::string real(double v)
@@ -291,7 +294,7 @@ std::array<double, 3> paragraph_indents(SPObject const *owner, SPText const *tex
             while (g_ascii_isspace(*at)) ++at;
             char *end = nullptr;
             v = g_ascii_strtod(at, &end);
-            if (end == at || !std::isfinite(v) || std::abs(v) > 1e6) {
+            if (end == at || !std::isfinite(v) || std::abs(v) > MAX_PARAGRAPH_INDENT) {
                 why.insert("invalid paragraph indents on type");
                 return {};
             }
@@ -371,15 +374,45 @@ std::optional<Text::LeftTabStops> tab_stops(SPObject const *owner, SPText const 
 
 /// A paragraph's tab ruler as its features have one (31 the default interval, 30 the stops:
 /// each its position, left-aligned), in points; nothing for Illustrator's own defaults.
-std::string ruler(Text::LeftTabStops const &tabs, double scale)
+std::optional<std::string> ruler(Text::LeftTabStops const &tabs, double scale,
+                                 std::string_view anchor, std::string_view character_scale)
 {
+    // The reader undoes the written character scale before checking the ruler.
+    auto const origin = parse_number(anchor);
+    auto const hscale = parse_number(character_scale);
+    if (!origin || !hscale || *hscale <= 0) return {};
+    Text::LeftTabStops reopened;
+    reopened.origin = *origin / *hscale;
     std::string out;
+    auto write = [&](double value, double &local) {
+        // Five decimal places can merge adjacent stops or zero a small interval.
+        char buffer[350]; // A fixed decimal even for a subnormal double.
+        auto const [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed);
+        if (error != std::errc{}) return false;
+        std::string_view const token(buffer, end - buffer);
+        auto const written = parse_number(token);
+        if (!written) return false;
+        local = *written / *hscale;
+        out += token;
+        if (token.find('.') == token.npos) out += ".0";
+        return true;
+    };
     if (!tabs.positions.empty()) {
         out += " /30 << /0 [";
-        for (auto const p : tabs.positions) out += " << /0 " + real(p * scale) + " /1 0 >>";
+        for (auto const p : tabs.positions) {
+            out += " << /0 ";
+            if (!write(p * scale, reopened.positions.emplace_back())) return {};
+            out += " /1 0 >>";
+        }
         out += " ] >>";
     }
-    if (std::abs(tabs.interval * scale - 36) > 1e-6) out += " /31 " + real(tabs.interval * scale);
+    if (tabs.interval * scale == 36) {
+        reopened.interval = 36 / *hscale;
+    } else {
+        out += " /31 ";
+        if (!write(tabs.interval * scale, reopened.interval)) return {};
+    }
+    if (!reopened.valid()) return {};
     return out;
 }
 
@@ -1250,6 +1283,9 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             row->owner ? frame_alignment(row->owner, text, &justification).value_or(0) : 0u;
         return justification ? justification : rtl && physical_alignment != 2 ? 1u - physical_alignment : physical_alignment;
     };
+    // Where the layout PROOF's reader reads starts: point type's anchor, area type's frame's
+    // top-left corner. Lines are placed down and across from it.
+    auto const origin = area ? outline->boundsExact()->min() : first;
     auto end_paragraph = [&] {
         auto const *row = *paragraph_start;
         auto const alignment = paragraph_alignment();
@@ -1257,19 +1293,37 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         auto const *owner = row->line ? row->line->chars.front().owner : row->owner;
         bool const hyphenate = area && !flowed && says(owner, text, HYPHENATE_ATTRIBUTE, "true");
         std::string margins;
-        if (indents) for (unsigned i = 0; i < 3; ++i) margins += std::format(" /{} {}", i + 1, real((*indents)[i] * horizontal));
+        if (indents) {
+            for (unsigned i = 0; i < indents->size(); ++i) {
+                // Scaling can push a valid local indent past the reader's limit,
+                // including on a positioned line that has no characters.
+                auto const token = real((*indents)[i] * horizontal);
+                auto const written = parse_number(token);
+                if (!written || std::abs(*written) > MAX_PARAGRAPH_INDENT) {
+                    why.insert("a paragraph indent outside the native range (reduce the indent or the text scale)");
+                    return false;
+                }
+                margins += std::format(" /{} {}", i + 1, token);
+            }
+        }
+        std::string stops;
+        if (paragraph_tabs) {
+            auto written = ruler(*paragraph_tabs, horizontal, real(origin.x() * horizontal), parameter(ratio));
+            if (!written) {
+                why.insert("a tab ruler outside the native range after scaling (adjust the tab stops or interval)");
+                return false;
+            }
+            stops = std::move(*written);
+        }
         paragraph_runs += std::format(" << /0 << /0 << /0 {} /5 << /0 {} /33 {} /35 {}{}{}{} >> /6 0 >> >> /1 {} >>", utf16(""), alignment,
-                                      rtl ? 1 : 0, world_ready ? 1 : 0,
-                                      hyphenate ? " /9 true" : "", paragraph_tabs ? ruler(*paragraph_tabs, horizontal) : "", margins,
+                                      rtl ? 1 : 0, world_ready ? 1 : 0, hyphenate ? " /9 true" : "", stops, margins,
                                       paragraph_units);
         paragraph_units = 0;
         paragraph_start.reset();
         paragraph_tabs.reset();
         indents.reset();
+        return true;
     };
-    // Where the layout PROOF's reader reads starts: point type's anchor, area type's frame's
-    // top-left corner. Lines are placed down and across from it.
-    auto const origin = area ? outline->boundsExact()->min() : first;
     std::optional<Features> last_features;
     std::optional<std::array<double, 3>> last_indents;
     for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -1352,7 +1406,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         if (!why.empty()) return finish();
         paragraph_units += units;
-        if (p.end != End::Wrap) end_paragraph();
+        if (p.end != End::Wrap && !end_paragraph()) return finish();
         // The line where PROOF sets it, for PROOF's reader: down from where the layout starts,
         // and where it starts across from there.
         double const across = p.line && !path ? (p.line->left - origin.x()) * horizontal : 0.0;
@@ -1380,7 +1434,7 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
                 typed += '\r';
                 append(features, 1);
                 ++paragraph_units;
-                end_paragraph();
+                if (!end_paragraph()) return finish();
                 paragraph_start = after;
                 indents = last_indents;
                 continue;

@@ -10058,6 +10058,46 @@ TEST_F(AiNativeImportTest, WrittenTabsKeepTheirRulers)
     }
 }
 
+TEST_F(AiNativeImportTest, WrittenTabRulersKeepDistinctStopsAndValidIntervals)
+{
+    auto check = [](bool area, std::string const &scale, std::string const &interval, double expected) {
+        SCOPED_TRACE(scale);
+        std::string const frame = area ? "proof:text-frame='M10 8 H100 V50 H10 Z'" : "";
+        auto doc = svg_document(
+            "<text font-family='Arial' font-size='9' xml:space='preserve' transform='scale(" + scale + ")' " + frame +
+            "><tspan x='10' y='30' proof:tab-origin='10' proof:tab-interval='" + interval +
+            "' proof:tab-stops='32 32.000001 72'>A\tB\tC</tspan></text>",
+            "width='320pt' height='120pt' viewBox='0 0 320 120'");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const out = AN::write_records(doc.get());
+        if (!expected) {
+            EXPECT_TRUE(out.records.empty());
+            EXPECT_EQ(out.refused, std::vector<std::string>{
+                "a tab ruler outside the native range after scaling (adjust the tab stops or interval)"});
+            return;
+        }
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const read = AN::read_text_document(out.records, {});
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        ASSERT_TRUE(read->stories[0]) << read->errors[0];
+        auto const &lines = read->stories[0]->lines;
+        ASSERT_EQ(lines.size(), 1u);
+        ASSERT_TRUE(lines[0].tabs);
+        auto const &tabs = *lines[0].tabs;
+        EXPECT_DOUBLE_EQ(tabs.origin, 20);
+        EXPECT_DOUBLE_EQ(tabs.interval, expected);
+        ASSERT_EQ(tabs.positions.size(), 3u);
+        EXPECT_DOUBLE_EQ(tabs.positions[0], 64);
+        EXPECT_DOUBLE_EQ(tabs.positions[1], 64.000002);
+        EXPECT_DOUBLE_EQ(tabs.positions[2], 144);
+        EXPECT_EQ(lines[0].runs.at(0).text, "A\tB\tC");
+    };
+    check(false, "2", "40", 80);
+    check(true, "3 2", "0.000001", 2e-6); // Read back after undoing the 1.5 character scale.
+    check(false, "0.5", "0.000001", 0); // The actual interval would be below the reader's minimum.
+}
+
 TEST_F(AiNativeImportTest, CentredTypeWithSpacesAtItsLineEndsIsWrittenWhereItIsSet)
 {
     // Illustrator aligns a line by its width with the spaces at its end and without the tracking
@@ -10679,6 +10719,43 @@ TEST_F(AiNativeImportTest, TextFrameLimitsApplyToWrittenCoordinates)
     check(true, "-500000001", false);
     check(false, "500000000", true);
     check(false, "500000001", false);
+}
+
+TEST_F(AiNativeImportTest, ParagraphIndentLimitsApplyToWrittenValues)
+{
+    auto check = [](bool area, std::string const &margins, bool fits) {
+        SCOPED_TRACE(::testing::Message() << "area=" << area << " indents=" << margins);
+        // The area paragraph finishes in its hidden suffix. Point type can
+        // carry these margins on an empty line between two visible ones.
+        std::string const body = "<text font-family='Arial' font-size='12' transform='scale(2)' " +
+            (area ? "proof:text-frame='M0 0 H120 V40 H0 Z' proof:text-overflow='tail&#10;'>"
+                    "<tspan x='16' y='20' proof:line-end='wrap' proof:paragraph-indents='" + margins + "'>A</tspan>"
+                  : "><tspan x='16' y='20'>A</tspan><tspan x='16' y='40' proof:paragraph-indents='" + margins +
+                    "'/><tspan x='16' y='60'>B</tspan>") + "</text>";
+        auto doc = svg_document(body, "width='256pt' height='160pt' viewBox='0 0 256 160'");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const out = AN::write_records(doc.get());
+        if (!fits) {
+            EXPECT_TRUE(out.records.empty());
+            EXPECT_EQ(out.refused, std::vector<std::string>{
+                "a paragraph indent outside the native range (reduce the indent or the text scale)"});
+            return;
+        }
+        ASSERT_TRUE(out.refused.empty()) << out.refused.front();
+        auto const read = AN::read_text_document(out.records, {});
+        ASSERT_EQ(read->stories.size(), 1u) << read->error;
+        ASSERT_TRUE(read->stories[0]) << read->errors[0];
+        auto const &story = *read->stories[0];
+        ASSERT_EQ(story.lines.size(), area ? 1u : 3u);
+        EXPECT_EQ(story.overflow, area ? "tail\n" : "");
+        EXPECT_EQ(story.lines[area ? 0 : 1].indents, (std::array{-1e6, 1e6, 4.0}));
+    };
+    for (bool area : {false, true}) {
+        check(area, "-500000.000002 500000 2", true); // Rounds back to the limit.
+        check(area, "-500000.000003 0 0", false);
+        check(area, "0 0 500001", false);
+    }
 }
 
 TEST_F(AiNativeImportTest, TextFrameMatrixIncludesCanvasOffset)

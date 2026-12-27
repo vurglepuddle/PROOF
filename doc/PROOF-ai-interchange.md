@@ -455,6 +455,13 @@ own tabs (which PROOF lays out without stops), tabs in a shape or on a path,
 tabs in lines that aren't left-aligned and a ruler not measured from the type's
 anchor or frame are refused by name.
 
+Scaling a story can bring two tab stops very close together. Native
+save keeps their separate positions and checks the resulting interval
+and ruler as the reader will see them. A ruler or paragraph indent
+outside the supported range after scaling stops the save. This also
+applies to an indent on an empty line. Adjust the ruler, indent or text
+scale before saving again.
+
 Wrapped lines share a paragraph ruler. A justified paragraph cannot have
 tabs, even when its final line starts at the left edge. On a line that
 stretches to the frame, a nonbreaking space between words prevents native
