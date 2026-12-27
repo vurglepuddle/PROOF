@@ -510,6 +510,7 @@ case "$scope" in
             PreflightPicture.RotatedCropsMissEmptyCorners \
             PreflightPicture.UncertainPicturesKeepIssuesInEmptyMargins \
             PreflightPicture.WorstDirectionAndSingular \
+            PreflightPicture.SavedSizeAtTheLimitIsNotLowResolution \
             PreflightPicture.RetainedPrintModelAndEdits \
             PreflightPicture.RegistrationAndMaskArtworkDoNotCountAsNamedSpots \
             PreflightPicture.LinkedFileAndCachedPreview \

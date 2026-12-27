@@ -196,7 +196,10 @@ receive ink. Inspect a finished PDF before approving its separations.
   picture, the check can exclude a page entirely inside an empty
   corner of the bounding box. It includes even a thin overlap with
   the fitted picture. Cropping changes the visible area while the
-  original pixel spacing still determines resolution.
+  original pixel spacing still determines resolution. A small allowance
+  for rounding saved dimensions prevents a picture placed exactly at the
+  minimum from being flagged just after reopening. The measured resolution
+  and any PDF downsampling decisions stay unchanged.
   Effects, unknown contents and stale samples keep the wider bounds.
 - The same corner check applies to the nearest rotated or sheared frame
   of a nested SVG when it clips its contents. It keeps even a narrow

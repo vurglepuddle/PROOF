@@ -419,6 +419,41 @@ TEST_F(PreflightPicture, WorstDirectionAndSingular)
     }
 }
 
+TEST_F(PreflightPicture, SavedSizeAtTheLimitIsNotLowResolution)
+{
+    // Four pixels at 300 ppi are 0.338666... mm. Saved with eight digits,
+    // the photo measures 299.999997 ppi and its doubled clone half that.
+    doc = SPDocument::createNewDocFromMem(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+        "width='20mm' height='20mm' viewBox='0 0 20 20'>"
+        "<image id='photo' x='5' y='5' width='0.33866667' height='0.16933333' preserveAspectRatio='none' "
+        "xlink:href='" + uri + "'/><use id='copy' xlink:href='#photo' transform='scale(2)'/></svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const photo = cast<SPImage>(doc->getObjectById("photo"));
+    ASSERT_TRUE(photo);
+    auto const measured = measure_picture(*photo, photo->i2doc_affine());
+    ASSERT_TRUE(measured);
+    ASSERT_LT(measured->ppi_min, 300); // Otherwise this can't exercise the limit.
+    EXPECT_NEAR(measured->ppi_min, 300, 1e-4);
+
+    auto const low = [&](double limit) {
+        Policy policy;
+        policy.minimum_ppi = limit;
+        auto const report = inspect(*doc, policy);
+        EXPECT_EQ(report.pictures, 2u);
+        std::vector<std::string> objects;
+        for (auto const &row : report.findings) {
+            if (row.rule == Rule::LowResolution) objects.push_back(row.object);
+        }
+        return objects;
+    };
+    EXPECT_EQ(low(150), std::vector<std::string>{});
+    EXPECT_EQ(low(300), std::vector<std::string>{"copy"});
+    // A real shortfall still counts, even one of a thousandth of a ppi.
+    EXPECT_EQ(low(300.001), (std::vector<std::string>{"photo", "copy"}));
+}
+
 TEST_F(PreflightPicture, SourceCmykUsesVerifiedSamplesAtEachPlacement)
 {
     doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(

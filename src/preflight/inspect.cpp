@@ -418,8 +418,14 @@ struct Capture {
                 ++report.spot_paints;
                 if (auto id = capture.paints.inks().find(info.spot_name)) capture.add_spot(spots, *id);
             }
-            if (auto const &r = info.resolution; r && r->ppi_min < report.policy.minimum_ppi) {
-                add(Rule::LowResolution, Severity::Warning, Measurement{r->ppi_min, r->ppi_max, report.policy.minimum_ppi});
+            // A picture sized to exactly the limit can read back just below it.
+            // Lengths and matrices are saved with eight significant digits, so
+            // 1000 px at 300 ppi become 84.666667 mm, or 299.999999 ppi. Allow
+            // for several such roundings, well below what the report displays.
+            constexpr double rounding = 1e-6;
+            auto const minimum = report.policy.minimum_ppi;
+            if (auto const &r = info.resolution; r && r->ppi_min < minimum * (1. - rounding)) {
+                add(Rule::LowResolution, Severity::Warning, Measurement{r->ppi_min, r->ppi_max, minimum});
             }
         }
 
