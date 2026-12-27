@@ -95,6 +95,20 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     so the Selection tool's picks in groups follow the clip too.
   - The document keeps SVG's form, a `<clipPath>` in `<defs>`: only the path
     there changes. Clipping paths in `objectBoundingBox` units are not picked.
+  - With a clipped object selected, use **Object > Clip > Edit Mask**
+    for its outline, or **Edit Contents** for the artwork it frames.
+    Both switch to Direct Selection and leave the owner selected.
+    The toolbar preferences stay as you set them. The commands require
+    visible, unlocked owners with editable outlines on the current layer.
+    Locked, hidden or unsupported content has no handles.
+  - **Edit > Select Object > Clipping Masks** picks the editable
+    outer clipping paths on this layer. It skips sublayers and nested
+    masks. A shared path appears once. Editing it changes all its uses.
+    To edit a specific placement, select that object on its own.
+  - Direct Selection follows the clipping path's translation, scale
+    and rotation. When you Shift-select two uses of the same outline,
+    a centre drag moves the definition once and follows the centre you
+    grabbed. A scaled copy can move a different distance.
   - **Object > Clip > Release Clip** places the restored shape using
     the clipping path's transform. For a mask measured in fractions of
     a box, the object's geometric bounds set that box. If there is no
@@ -140,12 +154,15 @@ adds View visibility and a transformed-angle limit in Node Preferences.
 [Corner groups](PROOF-corner-groups.md) now apply selected radius/type edits
 across objects with one shared limit and one document Undo step.
 
-Clipping masks continue in the owner's brief (`brief/direct-selection-brief.md`,
-"Clipping masks in Direct Selection"): Edit Mask, Edit Contents and Select >
-Object > Clipping Masks, paint on a clipping path (the writers read it)
-and the clipping path in
-Layers and Objects. Finding an outline walks the visible clipped objects at
-each pointer motion, which has not been measured on very large documents.
+Painting the clipping path itself and showing it as a separate row
+in Layers and Objects remain open. The existing SVG definitions
+still carry the clipping geometry for the Illustrator writers.
+
+During nearby pointer moves, Direct Selection can reuse up to 128
+clipped objects around the pointer. It checks their current outlines
+and visibility each time. Changing the document clears that list.
+A press always searches the current drawing. Performance on very
+large drawings still needs measurement.
 
 Stars and spirals, shapes with live path effects or markers, and geometry
 animations retain their existing shape editors. Their conversion needs separate

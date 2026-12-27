@@ -3,9 +3,12 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <gtest/gtest.h>
 #include <gtkmm/init.h>
 
+#include "box-frame.h"
 #include "desktop.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/control/canvas-item-group.h"
@@ -13,8 +16,13 @@
 #include "document-undo.h"
 #include "document.h"
 #include "inkscape.h"
+#include "layer-manager.h"
+#include "message-stack.h"
+#include "object/sp-clippath.h"
 #include "object/sp-item.h"
 #include "object/sp-namedview.h"
+#include "object/sp-path.h"
+#include "object/sp-rect.h"
 #include "preferences.h"
 #include "selcue.h"
 #include "style.h"
@@ -26,6 +34,7 @@
 #include "ui/shape-editor.h"
 #include "ui/tool/control-point-selection.h"
 #include "ui/tool/node.h"
+#include "ui/tool/path-manipulator.h"
 #include "ui/tools/node-tool.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/events/canvas-event.h"
@@ -113,6 +122,33 @@ protected:
         INKSCAPE.add_desktop(desktop.get());
         desktop->setTool("/tools/nodes");
         controls = desktop->getCanvasControls();
+    }
+
+    void dragTransformedClip(bool grouped);
+
+    /// Press, move and release the first button between document points. Equal points only click.
+    void dragPointer(Geom::Point from, Geom::Point to, unsigned modifiers = 0)
+    {
+        auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+        ASSERT_TRUE(nodes);
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        ButtonPressEvent press;
+        press.button = 1;
+        press.modifiers = modifiers;
+        press.pos = desktop->d2w(desktop->doc2dt(from));
+        ASSERT_TRUE(nodes->root_handler(press));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.modifiers = modifiers | GDK_BUTTON1_MASK;
+        release.pos = desktop->d2w(desktop->doc2dt(to));
+        if (from != to) {
+            MotionEvent move;
+            move.modifiers = release.modifiers;
+            move.pos = release.pos;
+            ASSERT_TRUE(nodes->root_handler(move));
+        }
+        ASSERT_TRUE(nodes->root_handler(release));
+        doc->ensureUpToDate();
     }
 
     void selectInlineKnot(char const *id, SPKnot *&knot)
@@ -255,6 +291,82 @@ TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)
         }
         check(finish != Finish::Moved, finish == Finish::Moved);
     }
+}
+
+void TypeSelectionCues::dragTransformedClip(bool grouped)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    Preferences::get()->setBool("/options/preservetransform/value", true);
+    auto const shape = grouped ? "<g transform='translate(4 0)'><path d='M6 10 H36 V30 H6 Z'/></g>"
+                               : "<path d='M10 10 H40 V30 H10 Z'/>";
+    auto const svg = std::string(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip' transform='matrix(0 2 -3 0 160 10)'>") + shape +
+        "</clipPath></defs>"
+        "<g id='owner' clip-path='url(#clip)' transform='translate(30 20)'>"
+        "<rect width='170' height='130'/></g></svg>";
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    auto owner = cast<SPItem>(doc->getObjectById("owner"));
+    ASSERT_TRUE(nodes && owner);
+    auto const original = owner->i2dt_affine();
+    auto &snap = doc->getNamedView()->snap_manager.snapprefs;
+    auto reset = scope_exit([&snap, saved = snap] { snap = saved; });
+    snap.setSnapEnabledGlobally(false);
+
+    auto check = [&](Geom::Point first) {
+        doc->ensureUpToDate();
+        EXPECT_TRUE(owner->i2dt_affine() == original);
+        auto const outlines = clip_outlines(*owner);
+        ASSERT_EQ(outlines.size(), 1u);
+        ASSERT_FALSE(outlines.front().path.empty());
+        auto const expected = desktop->doc2dt(first);
+        EXPECT_LT(Geom::distance(outlines.front().path.front().initialPoint(), expected), 1e-6);
+        ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+        EXPECT_LT(Geom::distance((*nodes->_selected_nodes->begin())->position(), expected), 1e-6);
+    };
+    auto drag = [&](Geom::Point from, Geom::Point to, Geom::Point first) {
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(desktop->doc2dt(from));
+        ASSERT_TRUE(nodes->root_handler(press));
+        ASSERT_EQ(desktop->getSelection()->single(), owner);
+        ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+        MotionEvent move;
+        move.modifiers = GDK_BUTTON1_MASK;
+        move.pos = desktop->d2w(desktop->doc2dt(to));
+        ASSERT_TRUE(nodes->root_handler(move));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.pos = move.pos;
+        release.modifiers = move.modifiers;
+        ASSERT_TRUE(nodes->root_handler(release));
+        check(first);
+    };
+    // Moving just this corner inward leaves the other three corners defining the original box.
+    ASSERT_NO_FATAL_FAILURE(drag({160, 50}, {148, 58}, {148, 58}));
+    ASSERT_NO_FATAL_FAILURE(drag({130, 80}, {112, 90}, {130, 68}));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    ASSERT_NO_FATAL_FAILURE(check({148, 58}));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check({130, 68});
+}
+
+TEST_F(TypeSelectionCues, TransformedClipAnchorAndCentreMoveInDocumentUnits)
+{
+    dragTransformedClip(false);
+}
+
+TEST_F(TypeSelectionCues, TransformedClipGroupFollowsCentreUndo)
+{
+    dragTransformedClip(true);
 }
 
 TEST_F(TypeSelectionCues, DirectAnchorSnapHonoursSourceAndStationaryTargetKinds)
@@ -469,6 +581,334 @@ TEST_F(TypeSelectionCues, ClipHoverFollowsTheGrabAreaAndDocument)
     owner->deleteObject();
     doc->ensureUpToDate();
     EXPECT_FALSE(shows_near_outline(100));
+}
+
+TEST_F(TypeSelectionCues, ClipCommandsSwitchControlsWithoutChangingArtwork)
+{
+    using UI::Tools::NodeTool;
+    using Action = NodeTool::ClipAction;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/tools/nodes/edit_clipping_paths", true);
+    Preferences::get()->setBool("/tools/nodes/edit_masks", true);
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"""(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"
+        xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+        <defs><clipPath id="clip"><path id="triangle" d="M10 10 H100 L50 90 Z"/></clipPath></defs>
+        <g id="owner" transform="translate(30 12)" clip-path="url(#clip)">
+          <g><path id="content" d="M0 0 H120 V100 H0 Z"/></g>
+          <path display="none" d="M10 30 H65 V65 Z"/>
+          <path sodipodi:insensitive="1" d="M20 40 H50 V60 Z"/>
+        </g></svg>)"""));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto selection = desktop->getSelection();
+    auto owner = cast<SPItem>(doc->getObjectById("owner"));
+    ASSERT_TRUE(owner && owner->getClipObject());
+    auto const clip = owner->getClipObject();
+    auto const content = doc->getObjectById("content");
+    auto const parent = content->parent;
+    auto const modified = doc->isModifiedSinceSave();
+    auto const anchor = [&](double x) {
+        for (auto point : nodes->_selected_nodes->allPoints()) {
+            if (Geom::are_near(point->position().x(), desktop->doc2dt({x, 0}).x(), 1e-6)) return true;
+        }
+        return false;
+    };
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    selection->set(owner);
+    for (int i = 0; i < 2; ++i) {
+        ASSERT_TRUE(NodeTool::clipAction(desktop.get(), Action::EditMask));
+        EXPECT_EQ(selection->single(), owner);
+        EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+        EXPECT_TRUE(anchor(40)); // The mask starts 10 px into a group translated by 30 px.
+        ASSERT_TRUE(NodeTool::clipAction(desktop.get(), Action::EditContents));
+        EXPECT_EQ(selection->single(), owner);
+        EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+        EXPECT_TRUE(anchor(30));
+        EXPECT_EQ(desktop->messageStack()->currentMessageType(), WARNING_MESSAGE); // Hidden and locked content.
+    }
+    EXPECT_TRUE(nodes->edit_clipping_paths && nodes->edit_masks);
+    EXPECT_TRUE(Preferences::get()->getBool("/tools/nodes/edit_clipping_paths"));
+    EXPECT_TRUE(Preferences::get()->getBool("/tools/nodes/edit_masks"));
+    EXPECT_EQ(owner->getClipObject(), clip);
+    EXPECT_EQ(doc->getObjectById("triangle")->parent, clip);
+    EXPECT_EQ(content->parent, parent);
+    EXPECT_EQ(doc->isModifiedSinceSave(), modified);
+    selection->clear();
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+}
+
+TEST_F(TypeSelectionCues, ClipCentrePressCannotCrossDocuments)
+{
+    using UI::Tools::NodeTool;
+    using Action = NodeTool::ClipAction;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    Preferences::get()->setBool("/tools/nodes/edit_clipping_paths", false);
+    constexpr std::string_view svg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip'><g id='frame'><path d='M20 30 H100 V90 H20 Z'/></g></clipPath></defs>"
+        "<g id='owner' clip-path='url(#clip)'><path d='M0 0 H130 L70 130 Z'/></g></svg>";
+    auto first = SPDocument::createNewDocFromMem(svg);
+    auto next = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(first && next);
+    // Keep both drawings alive. Exercise a desktop rebind with the tool still installed.
+    SPDesktop view(first->getNamedView());
+    INKSCAPE.add_desktop(&view);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&view); });
+    view.setTool("/tools/nodes");
+    auto nodes = dynamic_cast<NodeTool *>(view.getTool());
+    auto selection = view.getSelection();
+    ASSERT_TRUE(nodes && selection);
+    view.getCanvasDrawing()->get_drawing()->update();
+    auto original = first->getObjectById("owner");
+    ASSERT_TRUE(original);
+    selection->set(original);
+    ASSERT_TRUE(NodeTool::clipAction(&view, Action::EditMask));
+    ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+    ButtonPressEvent press;
+    press.button = 1;
+    press.pos = view.d2w(view.doc2dt({60, 60}));
+    ASSERT_TRUE(nodes->root_handler(press));
+    ASSERT_FALSE(NodeTool::clipAction(&view, Action::EditContents));
+
+    view.setDocument(next.get());
+    ASSERT_EQ(view.getTool(), nodes);
+    EXPECT_TRUE(selection->isEmpty());
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+    view.getCanvasDrawing()->get_drawing()->update();
+    auto replacement = next->getObjectById("owner");
+    ASSERT_TRUE(replacement);
+    selection->set(replacement);
+    MotionEvent move;
+    move.modifiers = GDK_BUTTON1_MASK;
+    move.pos = view.d2w(view.doc2dt({220, 150}));
+    nodes->root_handler(move);
+    ButtonReleaseEvent release;
+    release.button = 1;
+    release.modifiers = move.modifiers;
+    release.pos = move.pos;
+    nodes->root_handler(release);
+    EXPECT_EQ(selection->single(), replacement); // A late release over empty space is not a new click.
+    for (auto drawing : {first.get(), next.get()}) {
+        auto frame = drawing->getObjectById("frame");
+        ASSERT_TRUE(frame);
+        EXPECT_FALSE(frame->getAttribute("transform"));
+    }
+
+    ASSERT_TRUE(NodeTool::clipAction(&view, Action::EditContents));
+    ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+    view.setDocument(next.get()); // Reattaching the same drawing keeps its selection and contents.
+    ASSERT_EQ(view.getTool(), nodes);
+    EXPECT_EQ(selection->single(), replacement);
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+    view.setDocument(first.get());
+    ASSERT_EQ(view.getTool(), nodes);
+    EXPECT_TRUE(selection->isEmpty());
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+}
+
+TEST_F(TypeSelectionCues, ClipCommandsRespectLayerSharedPathsAndInvalidSelection)
+{
+    using UI::Tools::NodeTool;
+    using Action = NodeTool::ClipAction;
+    auto restore = Preferences::get()->temporaryPreferences();
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"""(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"
+        xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+        <defs>
+          <clipPath id="a"><path d="M0 0 H80 V80 H0 Z"/></clipPath>
+          <clipPath id="b"><path d="M10 10 H75 L55 90 Z"/></clipPath>
+          <clipPath id="c"><path d="M0 0 H60 V90 Z"/></clipPath>
+          <clipPath id="relative" clipPathUnits="objectBoundingBox"><path d="M0 0 H1 V1 Z"/></clipPath>
+        </defs>
+        <g inkscape:groupmode="layer" id="work">
+          <path id="plain" d="M0 10 H50"/>
+          <g id="outer" clip-path="url(#a)"><path id="inner" clip-path="url(#c)" d="M0 0 H60 V70 Z"/></g>
+          <g><path id="other" clip-path="url(#b)" d="M0 0 H100 V100 Z"/></g>
+          <path transform="translate(100)" clip-path="url(#a)" d="M0 0 H90 V90 Z"/>
+          <path display="none" clip-path="url(#c)" d="M10 10 H60 V80 Z"/>
+          <path sodipodi:insensitive="1" clip-path="url(#c)" d="M10 10 H60 V80 Z"/>
+          <path id="bbox" clip-path="url(#relative)" d="M10 10 H60 V80 Z"/>
+          <g inkscape:groupmode="layer"><path clip-path="url(#c)" d="M20 20 H75 V90 Z"/></g>
+        </g>
+        <g inkscape:groupmode="layer" id="empty"><path id="line" d="M0 0 H10"/></g>
+        <path clip-path="url(#c)" d="M0 0 H50 V60 Z"/>
+        </svg>)"""));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto selection = desktop->getSelection();
+    auto item = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    desktop->layerManager().setCurrentLayer(item("work"));
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    selection->setList(std::vector{item("plain"), item("other")});
+    auto const initial = selection->items_vector();
+    EXPECT_FALSE(NodeTool::clipAction(desktop.get(), Action::EditMask));
+    EXPECT_FALSE(NodeTool::clipAction(desktop.get(), Action::EditContents));
+    EXPECT_EQ(selection->items_vector(), initial);
+    selection->set(item("bbox"));
+    EXPECT_FALSE(NodeTool::clipAction(desktop.get(), Action::EditMask));
+    EXPECT_EQ(selection->single(), item("bbox"));
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), Action::SelectMasks));
+    EXPECT_EQ(selection->size(), 2);
+    EXPECT_TRUE(selection->includes(item("outer")));
+    EXPECT_TRUE(selection->includes(item("other")));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+    EXPECT_EQ(desktop->messageStack()->currentMessageType(), WARNING_MESSAGE);
+    for (auto point : nodes->_selected_nodes->allPoints()) {
+        EXPECT_LT(point->position().x(), desktop->doc2dt({100, 0}).x()); // Only the first use.
+    }
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), Action::EditContents));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 6u);
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), Action::EditMask));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+    selection->set(item("line"));
+    desktop->layerManager().setCurrentLayer(item("empty"));
+    EXPECT_FALSE(NodeTool::clipAction(desktop.get(), Action::SelectMasks));
+    EXPECT_EQ(selection->single(), item("line"));
+    EXPECT_FALSE(NodeTool::clipAction(nullptr, Action::EditMask));
+    desktop->setTool({});
+    EXPECT_FALSE(NodeTool::clipAction(desktop.get(), Action::SelectMasks));
+}
+
+TEST_F(TypeSelectionCues, ClipRectangleCornerFollowsUndoAndRedo)
+{
+    using UI::Tools::NodeTool;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip'><rect id='mask' x='20' y='30' width='80' height='60'/></clipPath></defs>"
+        "<path id='owner' clip-path='url(#clip)' d='M0 0 H130 V120 H0 Z'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto &snap = doc->getNamedView()->snap_manager.snapprefs;
+    auto reset = scope_exit([&snap, saved = snap] { snap = saved; });
+    snap.setSnapEnabledGlobally(false);
+    auto nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    auto owner = cast<SPItem>(doc->getObjectById("owner"));
+    ASSERT_TRUE(nodes && owner && owner->getClipObject());
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    desktop->getSelection()->set(owner);
+    EXPECT_EQ(desktop->getCanvas()->get_grabbed_canvas_item(), nullptr);
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), NodeTool::ClipAction::EditMask));
+
+    auto check = [&](bool converted, Geom::Point corner) {
+        doc->ensureUpToDate();
+        ASSERT_EQ(desktop->getSelection()->single(), owner);
+        auto shape = doc->getObjectById("mask");
+        ASSERT_TRUE(shape);
+        ASSERT_EQ(shape->parent, owner->getClipObject());
+        ASSERT_TRUE(converted ? is<SPPath>(shape) : is<SPRect>(shape));
+        ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+        bool found = false;
+        for (auto point : nodes->_selected_nodes->allPoints()) {
+            auto node = dynamic_cast<UI::Node *>(point);
+            ASSERT_TRUE(node);
+            EXPECT_EQ(node->nodeList().subpathList().pm().item(), shape);
+            if (Geom::distance(point->position(), desktop->doc2dt(corner)) < 1e-6) found = true;
+        }
+        EXPECT_TRUE(found) << corner;
+    };
+    ASSERT_NO_FATAL_FAILURE(check(false, {20, 30}));
+    // Press just inside the mask, within grab distance of the upper left corner.
+    ASSERT_NO_FATAL_FAILURE(dragPointer({22, 32}, {38, 42}));
+    ASSERT_NO_FATAL_FAILURE(check(true, {36, 40}));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    ASSERT_NO_FATAL_FAILURE(check(false, {20, 30}));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check(true, {36, 40});
+}
+
+TEST_F(TypeSelectionCues, ClipCentreMovesASharedPathOnce)
+{
+    using UI::Tools::NodeTool;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    Preferences::get()->setBool("/options/preservetransform/value", true);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip'><path d='M10 10 H60 V60 H10 Z'/></clipPath></defs>"
+        "<g id='first' clip-path='url(#clip)'><rect width='80' height='80'/></g>"
+        "<g id='second' transform='translate(120 40) scale(2)' clip-path='url(#clip)'>"
+        "<rect width='80' height='80'/></g></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto &snap = doc->getNamedView()->snap_manager.snapprefs;
+    auto reset = scope_exit([&snap, saved = snap] { snap = saved; });
+    snap.setSnapEnabledGlobally(false);
+    auto first = cast<SPItem>(doc->getObjectById("first"));
+    auto second = cast<SPItem>(doc->getObjectById("second"));
+    ASSERT_TRUE(first && second && first->getClipObject());
+    ASSERT_EQ(first->getClipObject(), second->getClipObject());
+    auto selection = desktop->getSelection();
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    selection->set(first);
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), NodeTool::ClipAction::EditMask));
+
+    // The command refuses two uses of one clip, but Shift+click on its outline can still add one.
+    ASSERT_NO_FATAL_FAILURE(dragPointer({140, 110}, {140, 110}, GDK_SHIFT_MASK));
+    ASSERT_EQ(selection->size(), 2);
+    // The single definition moves once, and by the pointer's distance in the grabbed object.
+    ASSERT_NO_FATAL_FAILURE(dragPointer({190, 110}, {200, 110}));
+    auto const box = second->getClipObject()->geometricBounds(second->i2dt_affine());
+    ASSERT_TRUE(box);
+    EXPECT_LT(Geom::distance(box->midpoint(), desktop->doc2dt({200, 110})), 1e-6) << box->midpoint();
+}
+
+TEST_F(TypeSelectionCues, ClipCentreLeavesALockedOrHiddenOwnerAlone)
+{
+    using UI::Tools::NodeTool;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    Preferences::get()->setBool("/options/preservetransform/value", true);
+    // The backdrop takes the press once the owner's centre no longer does.
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip'><path d='M100 60 H160 V120 H100 Z'/></clipPath></defs>"
+        "<rect width='320' height='200'/>"
+        "<g id='owner' clip-path='url(#clip)'><rect x='80' y='40' width='100' height='100'/></g></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto &snap = doc->getNamedView()->snap_manager.snapprefs;
+    auto reset = scope_exit([&snap, saved = snap] { snap = saved; });
+    snap.setSnapEnabledGlobally(false);
+    auto owner = cast<SPItem>(doc->getObjectById("owner"));
+    ASSERT_TRUE(owner && owner->getClipObject());
+    auto const centre = [&] {
+        auto const box = owner->getClipObject()->geometricBounds(owner->i2doc_affine());
+        return box ? box->midpoint() : Geom::Point();
+    };
+    for (bool hide : {false, true}) {
+        SCOPED_TRACE(hide ? "hidden" : "locked");
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        desktop->getSelection()->set(owner);
+        EXPECT_EQ(desktop->getCanvas()->get_grabbed_canvas_item(), nullptr);
+        ASSERT_TRUE(NodeTool::clipAction(desktop.get(), NodeTool::ClipAction::EditMask));
+        // As from the Objects panel, while the mask is still being edited.
+        if (hide) owner->setExplicitlyHidden(true);
+        else owner->setLocked(true);
+        doc->ensureUpToDate();
+        ASSERT_FALSE(owner->isVisibleAndUnlocked(desktop->dkey));
+        auto const before = centre();
+        ASSERT_NO_FATAL_FAILURE(dragPointer(before, before + Geom::Point(10, 0)));
+        EXPECT_LT(Geom::distance(centre(), before), 1e-6) << centre();
+        owner->setLocked(false);
+        doc->ensureUpToDate();
+    }
 }
 
 TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)

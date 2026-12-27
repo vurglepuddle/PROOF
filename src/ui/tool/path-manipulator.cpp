@@ -19,6 +19,7 @@
 #include "live_effects/lpe-powerstroke.h"
 #include "live_effects/lpe-bspline.h"
 #include "live_effects/parameter/path.h"
+#include "object/sp-clippath.h"
 #include "object/sp-namedview.h"
 #include "object/sp-path.h"
 #include "ui/tool/control-point-selection.h"
@@ -45,6 +46,12 @@
 namespace Inkscape::UI {
 
 namespace {
+
+bool in_clip_definition(SPObject const *item)
+{
+    while (is<SPItem>(item)) item = item->parent;
+    return is<SPClipPath>(item);
+}
 
 /// Types of path changes that we must react to.
 enum PathChange {
@@ -74,6 +81,17 @@ public:
     {
         Inkscape::GC::anchor(_node);
         _node->addObserver(*this);
+        // Moving or undoing a group in a clip leaves each child's XML untouched.
+        // Follow the inherited transform without rebuilding the child's controls.
+        if (auto item = cast<SPItem>(_pm->_path); item && is<SPItem>(item->parent) && in_clip_definition(item)) {
+            _parent_modified = item->connectModified([this](SPObject *child, unsigned flags) {
+                if (_blocked || _pm->_path != child || !(flags & SP_OBJECT_PARENT_MODIFIED_FLAG)) return;
+                auto const frame = cast<SPItem>(child)->i2dt_affine();
+                if (!frame.isSingular() && _pm->_i2d_transform != frame) {
+                    _pm->_externalChange(PATH_CHANGE_TRANSFORM);
+                }
+            });
+        }
     }
 
     ~PathManipulatorObserver() override {
@@ -119,6 +137,7 @@ public:
 private:
     PathManipulator *_pm;
     Inkscape::XML::Node *_node;
+    sigc::scoped_connection _parent_modified;
     bool _blocked;
 };
 
@@ -1442,14 +1461,23 @@ void PathManipulator::updateHandles()
 
 void PathManipulator::setControlsTransform(Geom::Affine const &tnew)
 {
-    Geom::Affine delta = _i2d_transform.inverse() * _edit_transform.inverse() * tnew * _i2d_transform;
+    // A clip's edit frame acts after the child's own transform. Switching
+    // between owners of one definition must not reapply that transform.
+    bool const in_clip = in_clip_definition(_path);
+    auto const delta = in_clip ? _edit_transform.inverse() * tnew
+                               : _i2d_transform.inverse() * _edit_transform.inverse() * tnew * _i2d_transform;
     _edit_transform = tnew;
     for (auto & _subpath : _subpaths) {
         for (auto & j : *_subpath) {
             j.transform(delta);
         }
     }
-    _createGeometryFromControlPoints();
+    if (in_clip) {
+        _updateOutline();
+        _queueSegmentHighlights();
+    } else {
+        _createGeometryFromControlPoints();
+    }
     if (_corners) _corners->geometryChanged();
     if (_ellipse_arcs) _ellipse_arcs->queueRefresh();
 }
@@ -1621,6 +1649,9 @@ void PathManipulator::_externalChange(unsigned type)
             _i2d_transform = path->i2dt_affine();
             _d2i_transform = _i2d_transform.inverse();
             i2d_change *= _i2d_transform;
+            if (in_clip_definition(path)) {
+                i2d_change = _edit_transform.inverse() * i2d_change * _edit_transform;
+            }
             for (auto & _subpath : _subpaths) {
                 for (auto & j : *_subpath) {
                     j.transform(i2d_change);

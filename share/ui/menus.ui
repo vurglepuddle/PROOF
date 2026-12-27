@@ -309,6 +309,15 @@
           <attribute name="action">win.select-all-layers</attribute>
           <attribute name="icon">edit-select-all-layers</attribute>
         </item>
+        <submenu id="select-object">
+          <attribute name="label" translatable="yes">Select _Object</attribute>
+          <section>
+            <item>
+              <attribute name="label" translatable="yes">_Clipping Masks</attribute>
+              <attribute name="action">win.select-clipping-masks</attribute>
+            </item>
+          </section>
+        </submenu>
         <submenu id="select-size">
           <attribute name="label" translatable="yes">Select Sa_me</attribute>
           <section>
@@ -870,6 +879,16 @@
             <item>
               <attribute name="label" translatable="yes">Set Clip G_roup</attribute>
               <attribute name="action">app.object-set-clip-group</attribute>
+            </item>
+          </section>
+          <section>
+            <item>
+              <attribute name="label" translatable="yes">Edit _Mask</attribute>
+              <attribute name="action">win.object-edit-clip-mask</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">Edit _Contents</attribute>
+              <attribute name="action">win.object-edit-clip-contents</attribute>
             </item>
           </section>
         </submenu>

@@ -25,6 +25,7 @@
 #include "inkscape-window.h"
 #include "desktop.h"
 #include "ui/dialog/dialog-container.h"
+#include "ui/tools/node-tool.h"
 #include "actions/actions-tools.h"
 #include "selection-chemistry.h"
 
@@ -125,6 +126,9 @@ std::vector<std::vector<Glib::ustring>> raw_selection_dekstop_data =
     // clang-format off
     {"win.select-all",                   N_("Select All"),                  SECTION, N_("Select all objects or all nodes")},
     {"win.select-all-layers",            N_("Select All in All Layers"),    SECTION, N_("Select all objects in all visible and unlocked layers")},
+    {"win.select-clipping-masks",        N_("Clipping Masks"),               SECTION, N_("Select the outer editable clipping masks on the current layer")},
+    {"win.object-edit-clip-mask",        N_("Edit Mask"),                    SECTION, N_("Edit the clipping paths of the selected objects with Direct Selection")},
+    {"win.object-edit-clip-contents",    N_("Edit Contents"),                SECTION, N_("Edit the artwork inside the selected clipping masks with Direct Selection")},
     {"win.select-same-fill-and-stroke",  N_("Fill and Stroke"),             SECTION, N_("Select all objects with the same fill and stroke as the selected objects")},
     {"win.select-same-fill",             N_("Fill Color"),                  SECTION, N_("Select all objects with the same fill as the selected objects")},
     {"win.select-same-stroke-color",     N_("Stroke Color"),                SECTION, N_("Select all objects with the same stroke as the selected objects")},
@@ -141,6 +145,14 @@ std::vector<std::vector<Glib::ustring>> raw_selection_dekstop_data =
 void
 add_actions_select_window(InkscapeWindow* win)
 {
+    using Inkscape::UI::Tools::NodeTool;
+    auto const clip = [win](NodeTool::ClipAction action) {
+        return [win, action] { NodeTool::clipAction(win->get_desktop(), action); };
+    };
+    win->add_action("select-clipping-masks", clip(NodeTool::ClipAction::SelectMasks));
+    win->add_action("object-edit-clip-mask", clip(NodeTool::ClipAction::EditMask));
+    win->add_action("object-edit-clip-contents", clip(NodeTool::ClipAction::EditContents));
+
     // clang-format off
     win->add_action( "select-all",                      sigc::bind(sigc::ptr_fun(&select_all), win));
     win->add_action( "select-all-layers",               sigc::bind(sigc::ptr_fun(&select_all_layers), win));

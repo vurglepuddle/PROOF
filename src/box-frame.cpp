@@ -12,6 +12,7 @@
 #include <2geom/angle.h>
 #include <2geom/transforms.h>
 
+#include "object/clip-transform.h"
 #include "object/sp-clippath.h"
 #include "object/sp-ellipse.h"
 #include "object/sp-item-group.h"
@@ -342,20 +343,26 @@ std::vector<Geom::PathVector> invisible_outlines(std::vector<SPItem *> const &it
     return outlines;
 }
 
+std::optional<Geom::Affine> editable_clip_to_desktop(SPItem const &owner)
+{
+    auto const clip = owner.getClipObject();
+    if (!clip || clip->clippath_units()) return {};
+    auto const frame = clip_transform(*clip) * owner.i2dt_affine();
+    if (frame.isSingular() || !std::isfinite(frame.det()) ||
+        !std::isfinite(frame[4]) || !std::isfinite(frame[5])) return {};
+    return frame;
+}
+
 std::vector<ClipOutline> clip_outlines(SPItem &clipped)
 {
     std::vector<ClipOutline> outlines;
-    auto const clip = clipped.getClipObject();
-    if (!clip || clip->clippath_units()) {
-        return outlines;
-    }
-    // In user space, the clipping path is drawn where the object's own children are.
-    auto const i2dt = clipped.i2dt_affine();
-    for (auto &child : clip->children) {
+    auto const frame = editable_clip_to_desktop(clipped);
+    if (!frame) return outlines;
+    for (auto &child : clipped.getClipObject()->children) {
         if (auto item = cast<SPItem>(&child)) {
-            visit_objects(*item, item->transform * i2dt, false, [&](SPItem &object, Geom::Affine const &o2dt) {
+            visit_objects(*item, item->transform * *frame, false, [&](SPItem &object, Geom::Affine const &o2dt) {
                 auto const shape = cast<SPShape>(&object);
-                if (shape && shape->curve()) {
+                if (shape && shape->curve() && !o2dt.isSingular()) {
                     outlines.push_back({&clipped, shape, *shape->curve() * o2dt});
                 }
                 return true;

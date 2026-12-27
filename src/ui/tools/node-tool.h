@@ -14,6 +14,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 
 #include "display/control/canvas-item-ptr.h"
 #include "snap-enums.h"
@@ -32,6 +33,7 @@ namespace Inkscape {
         class SelectableControlPoint;
 
         struct PathSharedData;
+        struct ShapeRecord;
     }
 
     class Selection;
@@ -45,6 +47,8 @@ namespace Inkscape {
 }
 
 namespace Inkscape::UI::Tools {
+
+struct ClipHoverCache;
 
 class NodeTool : public ToolBase
 {
@@ -64,6 +68,9 @@ public:
     bool root_handler(CanvasEvent const &event) override;
     bool item_handler(SPItem *item, CanvasEvent const &event) override;
     void deleteSelected();
+
+    enum class ClipAction { EditMask, EditContents, SelectMasks };
+    static bool clipAction(SPDesktop *desktop, ClipAction action);
 
 private:
     std::unique_ptr<SelCue> _text_cue;
@@ -107,14 +114,16 @@ private:
      * objects they are on stay selected, and the anchors of their clipping paths are edited
      * instead of their own.
      */
-    std::vector<SPItem *> _clip_targets;
+    std::vector<SPWeakPtr<SPItem>> _clip_targets;
     CanvasItemPtr<CanvasItemBpath> _clip_hover;                ///< The outline under the pointer.
     std::vector<CanvasItemPtr<CanvasItemCtrl>> _clip_centres; ///< A drag moves the clipping paths alone.
-    sigc::scoped_connection _clip_document_modified;
+    std::unique_ptr<ClipHoverCache> _clip_cache;
+    sigc::scoped_connection _clip_document_modified, _clip_objects_changed, _clip_document_replaced;
     bool _pressClip(ButtonPressEvent const &event);
-    void _hoverClip(Geom::Point const &window_point);
+    void _hoverClip(Geom::Point const &window_point, SPItem *over_item);
     void _moveClipShapes(DirectPress const &press, Geom::Point const &step);
     void _updateClipCentres();
+    void _showShapes(std::set<Inkscape::UI::ShapeRecord> const &shapes);
 
     bool _directPress(ButtonPressEvent const &event);
     void _directDrag(MotionEvent const &event);

@@ -1444,6 +1444,9 @@ void SPDesktop::toggleLockGuides()
 void SPDesktop::setDocument(SPDocument *doc)
 {
     if (document) {
+        // change_document has already cleared this. A direct rebind must
+        // detach selection controls before their original drawing goes away.
+        if (document != doc) _selection->clear();
         _detachDocument();
     }
 

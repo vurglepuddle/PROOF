@@ -432,6 +432,31 @@ TEST_F(BoxFrameTest, ShapesThatPaintNothingAreOutlined)
     EXPECT_TRUE(invisible_outlines({object("mixed"), object("clone")}, 1).empty()); // Over the limit.
 }
 
+TEST_F(BoxFrameTest, TransformedClipOutlineUsesTheDefinitionFrame)
+{
+    auto clips = SPDocument::createNewDocFromMem(R"SVG(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">
+      <defs>
+        <clipPath id="frame" transform="matrix(0 2 -3 0 160 10)">
+          <g transform="translate(4 0)"><path d="M6 10 H36 V30 H6 Z"/></g>
+        </clipPath>
+        <clipPath id="flat" transform="scale(0 1)"><rect width="60" height="40"/></clipPath>
+      </defs>
+      <rect id="owner" width="170" height="130" clip-path="url(#frame)" transform="translate(30 20)"/>
+      <rect id="singular" width="170" height="130" clip-path="url(#flat)"/>
+    </svg>)SVG"sv);
+    ASSERT_TRUE(clips);
+    clips->ensureUpToDate();
+    auto owner = cast<SPItem>(clips->getObjectById("owner"));
+    auto singular = cast<SPItem>(clips->getObjectById("singular"));
+    ASSERT_TRUE(owner && singular);
+    auto const hit = clip_outline_at({owner}, Geom::Point(160, 50) * clips->doc2dt(), 1);
+    ASSERT_TRUE(hit);
+    ASSERT_FALSE(hit->path.empty());
+    EXPECT_TRUE(Geom::are_near(hit->path.front().initialPoint(), Geom::Point(160, 50) * clips->doc2dt(), EPSILON));
+    EXPECT_FALSE(clip_outline_at({owner}, Geom::Point(40, 30) * clips->doc2dt(), 1));
+    EXPECT_TRUE(clip_outlines(*singular).empty());
+}
+
 TEST_F(BoxFrameTest, ClippingPathsArePickedByTheirOutline)
 {
     auto const clips = SPDocument::createNewDocFromMem(R"SVG(<svg xmlns="http://www.w3.org/2000/svg"

@@ -95,6 +95,10 @@ struct ClipOutline
     Geom::PathVector path;     ///< The shape's outline in desktop coordinates.
 };
 
+/// Map a user-space clip definition's children to the desktop after their own transforms.
+/// Editing needs an invertible frame. Object bounding box units are not supported.
+std::optional<Geom::Affine> editable_clip_to_desktop(SPItem const &owner);
+
 /// The shapes of the clipping path on this object, in its groups too. None for a clipping path
 /// in the units of the object's bounding box, which the node tool doesn't edit.
 std::vector<ClipOutline> clip_outlines(SPItem &clipped);

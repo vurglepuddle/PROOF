@@ -16,8 +16,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <iomanip>
+#include <unordered_set>
 #include <glib/gi18n.h>
 
+#include "actions/actions-tools.h"
 #include "box-frame.h"
 #include "desktop.h"
 #include "display/control/canvas-item-bpath.h"
@@ -25,6 +27,7 @@
 #include "display/control/canvas-item-group.h"
 #include "display/control/snap-indicator.h"
 #include "document-undo.h"
+#include "document.h"
 #include "layer-manager.h"
 #include "path/path-curve.h"
 #include "live_effects/effect.h"
@@ -33,11 +36,15 @@
 #include "object/sp-item-group.h"
 #include "object/sp-mask.h"
 #include "object/sp-namedview.h"
+#include "object/sp-root.h"
 #include "object/sp-shape.h"
+#include "object/sp-text.h"
+#include "object/weakptr.h"
 #include "rubberband.h"
 #include "selection-chemistry.h"
 #include "selection.h"
 #include "selcue.h"
+#include "style.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/modifiers.h"
 #include "ui/shape-editor.h" // temporary!
@@ -122,6 +129,22 @@ Inkscape::CanvasItemGroup *create_control_group(SPDesktop *desktop)
     return group;
 }
 
+// Remember just the owners near the pointer. Recheck their outlines and visibility on each move.
+struct ClipHoverCache {
+    SPWeakPtr<SPGroup> root;
+    Geom::OptRect area;
+    std::vector<SPWeakPtr<SPItem>> owners;
+
+    void clear()
+    {
+        root.reset();
+        area = {};
+        owners.clear();
+    }
+
+    void collect(SPDesktop *desktop, Geom::Point const &point, double tolerance, std::vector<SPItem *> &items);
+};
+
 NodeTool::NodeTool(SPDesktop *desktop)
     : ToolBase(desktop, "/tools/nodes", "node.svg")
     , mod_move_no_snapping(Modifiers::Modifier::get(Modifiers::Type::MOVE_NO_SNAPPING))
@@ -184,7 +207,35 @@ NodeTool::NodeTool(SPDesktop *desktop)
     sp_event_context_read(this, "edit_masks");
 
     // A picked clipping path's centre follows its edits, and an undo of them.
-    _clip_document_modified = desktop->getDocument()->connectModified([this](unsigned) { _updateClipCentres(); });
+    _clip_cache = std::make_unique<ClipHoverCache>();
+    auto watch_clips = [this, previous = desktop->getDocument()](SPDesktop *, SPDocument *doc) mutable {
+        if (previous != doc) {
+            // A direct desktop rebind can retain the tool. Consume the old
+            // button release without moving anything or starting a new pick.
+            if (_direct_press) _direct_press.emplace().fixed = true;
+            _clip_targets.clear();
+            _clip_centres.clear();
+            previous = doc;
+        }
+        _clip_cache->clear();
+        _clip_hover.reset();
+        _clip_objects_changed = doc->connectObjectBound([this] { _clip_cache->clear(); });
+        _clip_document_modified = doc->connectModified([this, doc](unsigned) {
+            _clip_cache->clear();
+            // Undo can put the original rectangle back in a clip without
+            // touching the selected owner. Discard released manipulators
+            // before looking up replacement objects by address.
+            if (!_clip_targets.empty() && !_direct_press && !_multipath->isReplacingItem() &&
+                !_desktop->getCanvas()->get_grabbed_canvas_item()) {
+                if (doc->isSeeking()) _multipath->cleanup();
+                selection_changed(_desktop->getSelection());
+                return;
+            }
+            _updateClipCentres();
+        });
+    };
+    watch_clips(desktop, desktop->getDocument());
+    _clip_document_replaced = desktop->connectDocumentReplaced(watch_clips);
 
     selection_changed(selection);
     update_tip();
@@ -348,12 +399,16 @@ void gather_items(NodeTool *nt, SPItem *base, SPObject *obj, Inkscape::UI::Shape
         r.object = obj;
         r.role = role;
 
-        // TODO add support for objectBoundingBox
-        if (role != SHAPE_ROLE_NORMAL && base) {
+        if (role == SHAPE_ROLE_CLIPPING_PATH && base) {
+            auto const frame = editable_clip_to_desktop(*base);
+            if (!frame || item->i2dt_affine().isSingular()) return;
+            // The child's i2dt already includes doc2dt, but stops at the clip definition.
+            r.edit_transform = nt->getDesktop()->dt2doc() * *frame;
+        } else if (role != SHAPE_ROLE_NORMAL && base) {
             r.edit_transform = base->i2doc_affine();
         }
 
-        if (s.insert(r).second) {
+        if (s.insert(r).second && nt) {
             // this item was encountered the first time
             if (nt->edit_clipping_paths) {
                 gather_items(nt, item, item->getClipObject(), SHAPE_ROLE_CLIPPING_PATH, s);
@@ -366,6 +421,13 @@ void gather_items(NodeTool *nt, SPItem *base, SPObject *obj, Inkscape::UI::Shape
     }
 }
 
+static bool editable_clip_owner(SPDesktop &desktop, SPItem const &item)
+{
+    return item.document == desktop.getDocument() && item.style &&
+           item.isVisibleAndUnlocked(desktop.dkey) &&
+           item.style->visibility.computed == SP_CSS_VISIBILITY_VISIBLE;
+}
+
 void NodeTool::selection_changed(Inkscape::Selection *sel)
 {
     // Replacing a primitive at commit temporarily releases it from Selection.
@@ -374,23 +436,27 @@ void NodeTool::selection_changed(Inkscape::Selection *sel)
     std::set<ShapeRecord> shapes;
 
     // A clipping path stays picked while the object it is on stays selected.
-    auto const picked = [this](SPItem *item) { return std::ranges::find(_clip_targets, item) != _clip_targets.end(); };
-    std::vector<SPItem *> still_picked;
-    for (auto item : sel->items()) {
-        if (item && item->getClipObject() && picked(item)) {
-            still_picked.push_back(item);
-        }
-    }
-    _clip_targets = std::move(still_picked);
+    std::erase_if(_clip_targets, [sel](auto const &item) {
+        return !item || !sel->includes(item.get()) || !item->getClipObject();
+    });
+    std::unordered_set<SPItem *> picked;
+    for (auto const &item : _clip_targets) picked.insert(item.get());
 
     for (auto item : sel->items()) {
-        if (item && picked(item)) {
-            gather_items(this, item, item->getClipObject(), SHAPE_ROLE_CLIPPING_PATH, shapes);
+        if (item && picked.contains(item)) {
+            if (editable_clip_owner(*_desktop, *item)) {
+                gather_items(this, item, item->getClipObject(), SHAPE_ROLE_CLIPPING_PATH, shapes);
+            }
         } else if (item) {
             gather_items(this, nullptr, item, SHAPE_ROLE_NORMAL, shapes);
         }
     }
 
+    _showShapes(shapes);
+}
+
+void NodeTool::_showShapes(std::set<ShapeRecord> const &shapes)
+{
     // use multiple ShapeEditors for now, to allow editing many shapes at once
     // needs to be rethought
     std::erase_if(_shape_editors, [&] (auto const &i) {
@@ -404,7 +470,13 @@ void NodeTool::selection_changed(Inkscape::Selection *sel)
         auto item = cast<SPItem>(r.object);
         auto [it, inserted] = _shape_editors.try_emplace(item);
         if (inserted) {
-            auto si = std::make_unique<ShapeEditor>(_desktop, r.edit_transform);
+            auto transform = r.edit_transform;
+            if (r.role == SHAPE_ROLE_CLIPPING_PATH) {
+                // Knot holders apply their edit transform before the item transform.
+                auto const frame = item->i2dt_affine();
+                transform = frame * transform * frame.inverse();
+            }
+            auto si = std::make_unique<ShapeEditor>(_desktop, transform);
             si->set_item(item);
             it->second = std::move(si);
         }
@@ -488,7 +560,7 @@ bool NodeTool::root_handler(CanvasEvent const &event)
             rubberband->stop();
         }
 
-        _hoverClip(motion_w);
+        _hoverClip(motion_w, over_item);
 
         auto &m = _desktop->getNamedView()->snap_manager;
 
@@ -816,38 +888,224 @@ Inkscape::UI::SelectableControlPoint *NodeTool::_nodeNear(Geom::Point const &win
     return nearest;
 }
 
-/// Objects with a clipping path that can be picked: shown and not locked, in groups too.
-static void collect_clipped(SPObject &parent, SPDesktop *desktop, std::vector<SPItem *> &items)
+/// A press collects pickable objects. A hover region includes locked or hidden owners too,
+/// since those can become pickable again without a geometry change.
+static void collect_clipped(SPObject &parent, SPDesktop *desktop, std::vector<SPItem *> &items,
+                            Geom::OptRect const &area = {}, bool current_layer = false)
 {
     for (auto &child : parent.children) {
         auto item = cast<SPItem>(&child);
-        if (!item || desktop->itemIsHidden(item) || item->isLocked()) {
+        if (!item || (!area && (desktop->itemIsHidden(item) || item->isLocked())) ||
+            (current_layer && desktop->layerManager().isLayer(item))) {
             continue;
         }
-        if (item->getClipObject()) {
+        if (auto clip = item->getClipObject(); clip && (!area || area->intersects(clip->geometricBounds(item->i2dt_affine())))) {
             items.push_back(item);
         }
         if (is<SPGroup>(item)) {
-            collect_clipped(*item, desktop, items);
+            collect_clipped(*item, desktop, items, area, current_layer);
         }
     }
 }
 
-/// The clipping path shape whose outline is under the pointer, within the grab sensitivity.
-static std::optional<ClipOutline> clip_outline_under(SPDesktop *desktop, Geom::Point const &window_point)
+void ClipHoverCache::collect(SPDesktop *desktop, Geom::Point const &point, double tolerance, std::vector<SPItem *> &items)
 {
-    std::vector<SPItem *> items;
-    collect_clipped(*desktop->layerManager().currentRoot(), desktop, items);
-    std::ranges::reverse(items); // Topmost first.
-    auto const tolerance = Preferences::get()->getIntLimited("/options/grabsensitivity/value", 8, 1, 100);
-    auto const nearest = [&] {
-        return clip_outline_at(items, desktop->w2d(window_point), tolerance / desktop->current_zoom());
+    auto const layer = desktop->layerManager().currentRoot();
+    auto const doc_root = desktop->getDocument()->getRoot();
+    // The modified signal can arrive after the next motion event.
+    if (doc_root->uflags || doc_root->mflags) {
+        clear();
+        collect_clipped(*layer, desktop, items);
+        return;
+    }
+
+    Geom::Rect grab(point, point);
+    grab.expandBy(tolerance);
+    if (root.get() == layer && area.contains(grab)) {
+        for (auto const &owner : owners) {
+            if (owner) items.push_back(owner.get());
+        }
+    } else {
+        clear();
+        // The whole grab area must stay in this region, even after a zoom or preference change.
+        grab.expandBy(64.0 / desktop->current_zoom());
+        collect_clipped(*layer, desktop, items, grab);
+        if (items.size() <= 128) {
+            root = layer;
+            area = grab;
+            owners.reserve(items.size());
+            for (auto item : items) owners.emplace_back(item);
+        }
+    }
+    std::erase_if(items, [desktop](SPItem *item) { return desktop->itemIsHidden(item) || item->isLocked(); });
+}
+
+// A centre drag moves every top-level child of the clip. Do not offer it
+// if it could move locked or hidden shapes alongside editable paths.
+static bool editable_clip_shapes(SPObject &parent)
+{
+    bool found = false;
+    for (auto &child : parent.children) {
+        auto item = cast<SPItem>(&child);
+        if (!item) continue;
+        if (!item->style || item->getClipObject() || item->getMaskObject() ||
+            item->isHidden() || item->isLocked() || item->transform.isSingular() ||
+            item->style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return false;
+        if (is<SPGroup>(item)) {
+            if (!editable_clip_shapes(*item)) return false;
+        } else {
+            auto shape = cast<SPShape>(item);
+            if (!shape || !shape->curve() || !shape->curve()->curveCount()) return false;
+        }
+        found = true;
+    }
+    return found;
+}
+
+// Expose ordinary controls without selecting children of the selected
+// owner or also picking up its clip and opacity mask from toolbar toggles.
+static void clip_contents(SPDesktop &desktop, SPItem &item, std::set<ShapeRecord> &shapes, bool &skipped)
+{
+    if (!item.style || item.isLocked() || desktop.itemIsHidden(&item) || desktop.layerManager().isLayer(&item) ||
+        item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE || item.transform.isSingular()) {
+        skipped = true;
+    } else if (is<SPGroup>(&item)) {
+        for (auto &child : item.children) {
+            if (auto content = cast<SPItem>(&child)) clip_contents(desktop, *content, shapes, skipped);
+        }
+    } else if (auto const shape = cast<SPShape>(&item);
+               (shape && shape->curve() && shape->curve()->curveCount()) || is<SPText>(&item)) {
+        gather_items(nullptr, nullptr, &item, SHAPE_ROLE_NORMAL, shapes);
+    } else {
+        skipped = true;
+    }
+}
+
+bool NodeTool::clipAction(SPDesktop *desktop, ClipAction action)
+{
+    if (!desktop || !desktop->getDocument() || !desktop->getTool() || !desktop->getSelection() ||
+        !desktop->getCanvas() || desktop->getCanvas()->get_grabbed_canvas_item()) return false;
+    auto const document = desktop->getDocument();
+    auto const selection = desktop->getSelection();
+    auto const layer = desktop->layerManager().currentLayer();
+    auto const nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    if (!layer || (nodes && (nodes->_direct_press || nodes->_multipath->isReplacingItem()))) return false;
+    auto const reject = [desktop](char const *reason) {
+        desktop->messageStack()->flash(WARNING_MESSAGE, reason);
+        return false;
     };
+    bool const select = action == ClipAction::SelectMasks;
+    bool const contents = action == ClipAction::EditContents;
+    std::vector<SPItem *> candidates;
+    if (select) {
+        collect_clipped(*layer, desktop, candidates, {}, true);
+    } else {
+        candidates = selection->items_vector();
+    }
+
+    bool skipped = false, shared = false;
+    std::vector<SPItem *> targets;
+    std::set<ShapeRecord> shapes;
+    std::unordered_set<SPObject *> owners, definitions;
+    for (auto item : candidates) {
+        auto const clip = item->getClipObject();
+        if (!clip || clip->clippath_units() || clip->getClipObject() || !editable_clip_owner(*desktop, *item) ||
+            desktop->layerManager().layerForObject(item) != layer || item == layer ||
+            !editable_clip_to_desktop(*item) || !editable_clip_shapes(*clip)) {
+            if (!select) {
+                return reject(_("Select only visible, unlocked objects with editable clipping paths on this layer."));
+            }
+            skipped = true;
+            continue;
+        }
+        if (contents) {
+            auto const before = shapes.size();
+            clip_contents(*desktop, *item, shapes, skipped);
+            if (before == shapes.size()) {
+                return reject(_("The clipped artwork has no visible, unlocked paths or text to edit."));
+            }
+        } else {
+            // Selection cannot contain both an ancestor and its descendant.
+            auto ancestor = item->parent;
+            while (ancestor && ancestor != layer && !owners.contains(ancestor)) ancestor = ancestor->parent;
+            if (ancestor != layer) {
+                skipped = true;
+                continue;
+            }
+            owners.insert(item);
+            // One definition has a single manipulator and must move only once.
+            shared |= clip->hrefcount > 1;
+            if (!definitions.insert(clip).second) {
+                if (!select) return reject(_("Select one object per shared clipping path. Edits affect every use."));
+                shared = true;
+                continue;
+            }
+        }
+        targets.push_back(item);
+    }
+    if (targets.empty()) {
+        return reject(select ? _("No visible, unlocked clipping masks can be edited on this layer.")
+                             : _("Select an object with an editable clipping path."));
+    }
+
+    // Tool changes can replace the selection or document. Resolve everything
+    // again after switching, without retaining any owners in an action callback.
+    sigc::scoped_connection closing{desktop->connectDestroy([&desktop](SPDesktop *) { desktop = nullptr; })};
+    if (!nodes) {
+        if (!desktop->getDesktopWidget() || !desktop->getInkscapeWindow()) return false;
+        set_active_tool(desktop, "Node");
+        if (!desktop || desktop->getDocument() != document || desktop->getSelection() != selection ||
+            desktop->layerManager().currentLayer() != layer || !dynamic_cast<NodeTool *>(desktop->getTool()) ||
+            (!select && desktop->getSelection()->items_vector() != candidates)) return false;
+        return clipAction(desktop, action);
+    }
+
+    nodes->_clip_hover.reset();
+    nodes->_clip_targets.clear();
+    if (contents) {
+        nodes->_showShapes(shapes);
+    } else {
+        nodes->_clip_targets.reserve(targets.size());
+        for (auto item : targets) nodes->_clip_targets.emplace_back(item);
+        if (select) selection->setList(targets);
+        else nodes->selection_changed(selection);
+    }
+    if (!desktop || desktop->getDocument() != document || desktop->getTool() != nodes) return false;
+    Glib::ustring message = contents ? _("Editing clipped artwork.")
+                            : select ? _("Editing visible, unlocked outer clipping masks on this layer.")
+                                     : _("Editing clipping paths.");
+    if (skipped) {
+        message += " ";
+        message += contents ? _("Some artwork could not be edited.") : _("Nested or unsupported masks were skipped.");
+    }
+    if (shared) {
+        message += " ";
+        message += _("Shared masks appear once. Edits affect every use.");
+    }
+    desktop->messageStack()->flash(shared || skipped ? WARNING_MESSAGE : NORMAL_MESSAGE, message);
+    return true;
+}
+
+/// The clipping path shape whose outline is under the pointer, within the grab sensitivity.
+static std::optional<ClipOutline> clip_outline_under(SPDesktop *desktop, Geom::Point const &window_point,
+                                                     ClipHoverCache *hover = nullptr, SPItem *over_item = nullptr)
+{
+    auto const point = desktop->w2d(window_point);
+    auto const tolerance = Preferences::get()->getIntLimited("/options/grabsensitivity/value", 8, 1, 100) /
+                           desktop->current_zoom();
+    std::vector<SPItem *> items;
+    if (hover) {
+        hover->collect(desktop, point, tolerance, items);
+    } else {
+        collect_clipped(*desktop->layerManager().currentRoot(), desktop, items);
+    }
+    std::ranges::reverse(items); // Topmost first.
+    auto const nearest = [&] { return clip_outline_at(items, point, tolerance); };
     auto clip = nearest();
     if (!clip) return {};
 
     // Only pick the artwork near an outline. A group's own contents never cover its clip.
-    if (auto const hit = desktop->getItemAtPoint(window_point, true)) {
+    if (auto const hit = hover ? over_item : desktop->getItemAtPoint(window_point, true)) {
         auto const covered = [hit](SPItem const *owner) {
             return !owner->isAncestorOf(hit) && sp_object_compare_position(owner, hit) < 0;
         };
@@ -884,7 +1142,9 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     press.origin_w = event.pos;
     press.reference = point;
     auto const add_shapes = [&press](SPItem *clipped) {
-        auto const dt2u = clipped->i2dt_affine().inverse().withoutTranslation();
+        auto const frame = editable_clip_to_desktop(*clipped);
+        if (!frame) return;
+        auto const dt2u = frame->inverse().withoutTranslation();
         for (auto &child : clipped->getClipObject()->children) {
             if (auto shape = cast<SPItem>(&child)) {
                 press.clip_shapes.emplace_back(shape, dt2u);
@@ -893,14 +1153,19 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     };
 
     if (!add) {
-        for (auto clipped : _clip_targets) {
-            auto const clip = clipped->getClipObject();
-            auto const box = clip ? clip->geometricBounds(clipped->i2dt_affine()) : Geom::OptRect();
+        for (auto const &clipped : _clip_targets) {
+            if (!clipped || !editable_clip_owner(*_desktop, *clipped) || !editable_clip_to_desktop(*clipped)) continue;
+            auto const box = clipped->getClipObject()->geometricBounds(clipped->i2dt_affine());
             if (box && Geom::distance(_desktop->d2w(box->midpoint()), event.pos) <= tolerance) {
                 press.reference = box->midpoint();
-                for (auto target : _clip_targets) {
-                    if (target->getClipObject()) {
-                        add_shapes(target);
+                // Shift can pick several uses of a single definition.
+                // Move it once, in the frame of the centre being dragged.
+                add_shapes(clipped.get());
+                std::unordered_set<SPClipPath *> moved{clipped->getClipObject()};
+                for (auto const &target : _clip_targets) {
+                    if (target && editable_clip_owner(*_desktop, *target) && target->getClipObject() &&
+                        moved.insert(target->getClipObject()).second) {
+                        add_shapes(target.get());
                     }
                 }
                 _direct_press = press;
@@ -915,8 +1180,9 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     }
     auto const clipped = clip->clipped;
     auto selection = _desktop->getSelection();
-    if (std::ranges::find(_clip_targets, clipped) != _clip_targets.end() && add) {
-        std::erase(_clip_targets, clipped);
+    auto const existing = std::ranges::find(_clip_targets, clipped, &SPWeakPtr<SPItem>::get);
+    if (existing != _clip_targets.end() && add) {
+        _clip_targets.erase(existing);
         selection->remove(clipped);
         press.fixed = true;
         _direct_press = press;
@@ -925,7 +1191,7 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     if (!add) {
         _clip_targets.clear();
     }
-    _clip_targets.push_back(clipped);
+    _clip_targets.emplace_back(clipped);
     if (add) {
         selection->add(clipped);
     } else if (selection->single() != clipped) {
@@ -949,10 +1215,10 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
 
 /// While nothing is pressed, the outline of a clipping path under the pointer shows, as in
 /// Illustrator, unless the clipping path is picked and its own outline shows already.
-void NodeTool::_hoverClip(Geom::Point const &window_point)
+void NodeTool::_hoverClip(Geom::Point const &window_point, SPItem *over_item)
 {
-    auto const clip = clip_outline_under(_desktop, window_point);
-    if (!clip || std::ranges::find(_clip_targets, clip->clipped) != _clip_targets.end()) {
+    auto const clip = clip_outline_under(_desktop, window_point, _clip_cache.get(), over_item);
+    if (!clip || std::ranges::find(_clip_targets, clip->clipped, &SPWeakPtr<SPItem>::get) != _clip_targets.end()) {
         if (_clip_hover) {
             _clip_hover.reset();
             update_tip();
@@ -981,9 +1247,10 @@ void NodeTool::_moveClipShapes(DirectPress const &press, Geom::Point const &step
 void NodeTool::_updateClipCentres()
 {
     std::vector<Geom::Point> centres;
-    for (auto clipped : _clip_targets) {
+    for (auto const &clipped : _clip_targets) {
+        if (!clipped || !editable_clip_owner(*_desktop, *clipped) || !editable_clip_to_desktop(*clipped)) continue;
         auto const clip = clipped->getClipObject();
-        if (auto const box = clip ? clip->geometricBounds(clipped->i2dt_affine()) : Geom::OptRect()) {
+        if (auto const box = clip->geometricBounds(clipped->i2dt_affine())) {
             centres.push_back(box->midpoint());
         }
     }
