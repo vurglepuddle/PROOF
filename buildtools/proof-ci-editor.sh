@@ -792,6 +792,8 @@ case "$scope" in
             TransformStrokeTest.CloneKeepsProtectedAndSourceOwnedDashDeclarations \
             TransformStrokeTest.CloneInReferencedGroupKeepsEachInheritedWidth \
             TransformStrokeTest.WidthsAskedForReachClones \
+            TransformStrokeTest.TiledCloneRowsFollowScaleStrokeWidth \
+            TransformStrokeTest.TiledCloneKeepsSingularAndReferencedArrayPlacements \
             TransformStrokeTest.SharedClipDefinitionTransformSurvivesMoveAndUndo \
             TransformStrokeTest.SharedClipIntersectionSurvivesMoveAndUndo \
             TransformStrokeTest.MarkerPatternFollowsEachOwner \

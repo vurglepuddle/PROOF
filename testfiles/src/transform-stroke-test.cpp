@@ -41,6 +41,7 @@
 #include "selection.h"
 #include "style.h"
 #include "svg/svg.h"
+#include "ui/dialog/clonetiler.h"
 #include "util/transform-objects.h"
 #include "xml/repr.h"
 #include "xml/node-observer.h"
@@ -1194,6 +1195,85 @@ std::map<std::string, double> pens(SPDocument &doc)
         EXPECT_NEAR(found->second, pen.major, 1e-5) << owner.getId();
     });
     return out;
+}
+
+void append_tile(SPItem &source, char const *id, Geom::Affine const &placement)
+{
+    auto tile = source.getRepr()->document()->createElement("svg:use");
+    tile->setAttribute("id", id);
+    tile->setAttribute("x", "0");
+    tile->setAttribute("y", "0");
+    auto const href = std::string("#") + source.getId();
+    tile->setAttribute("inkscape:tiled-clone-of", href.c_str());
+    tile->setAttribute("xlink:href", href.c_str());
+    tile->setAttribute("fill", "none");
+    tile->setAttribute("stroke", "#123456");
+    UI::Dialog::CloneTiler::append_tile(*source.parent, *tile, placement);
+    Inkscape::GC::release(tile);
+}
+
+TEST_F(TransformStrokeTest, TiledCloneRowsFollowScaleStrokeWidth)
+{
+    using UI::Dialog::CloneTiler;
+    for (bool scale : {false, true}) {
+        SCOPED_TRACE(scale);
+        Preferences::get()->setBool("/options/transform/stroke", scale);
+        auto doc = load("<path id='source' d='M30 30H90V80Z' stroke-width='6'/>"
+                        "<use id='other' xlink:href='#source' x='120'/>");
+        doc->ensureUpToDate();
+        auto source = cast<SPItem>(doc->getObjectById("source"));
+        ASSERT_TRUE(source);
+        ReprChanges original(*source->getRepr());
+        ReprChanges sibling(*doc->getObjectById("other")->getRepr());
+        append_tile(*source, "plain", Geom::Translate(0, 80));
+        append_tile(*source, "wide", Geom::Affine(4, 0, 0, 1, 0, 160));
+        append_tile(*source, "large", Geom::Affine(1.5, 0, 0, 1.5, 0, 240));
+        auto check = [scale](SPDocument &shown) {
+            shown.ensureUpToDate();
+            auto const widths = pens(shown);
+            ASSERT_EQ(widths.size(), 5u);
+            for (auto id : {"source", "other", "plain"}) EXPECT_NEAR(widths.at(id), 6., 1e-5);
+            EXPECT_NEAR(widths.at("wide"), scale ? 12. : 6., 1e-5);
+            EXPECT_NEAR(widths.at("large"), scale ? 9. : 6., 1e-5);
+            auto src = shown.getObjectById("source");
+            EXPECT_FALSE(CloneTiler::is_a_clone_of(shown.getObjectById("other"), src));
+            for (auto id : {"plain", "wide", "large"}) {
+                auto tile = cast<SPUse>(shown.getObjectById(id));
+                ASSERT_TRUE(tile);
+                EXPECT_EQ(tile->get_original(), src);
+                EXPECT_TRUE(CloneTiler::is_a_clone_of(tile, src));
+            }
+            EXPECT_FALSE(shown.getObjectById("plain")->getAttribute(EVEN_STROKE));
+            EXPECT_TRUE(Geom::are_near(cast<SPUse>(shown.getObjectById("wide"))->transform,
+                                      Geom::Affine(4, 0, 0, 1, 0, 160)));
+        };
+        check(*doc);
+        EXPECT_EQ(original.count, 0u);
+        EXPECT_EQ(sibling.count, 0u);
+        auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(reopened);
+        check(*reopened);
+    }
+}
+
+TEST_F(TransformStrokeTest, TiledCloneKeepsSingularAndReferencedArrayPlacements)
+{
+    auto doc = load("<g id='array'><path id='source' d='M30 30H90V80Z'/></g>"
+                    "<use id='copy' xlink:href='#array' x='200'/>"
+                    "<path id='separate' d='M30 30H90V80Z'/>");
+    doc->ensureUpToDate();
+    ReprChanges sibling(*doc->getObjectById("copy")->getRepr());
+    append_tile(*cast<SPItem>(doc->getObjectById("source")), "linked", Geom::Scale(4, 1));
+    append_tile(*cast<SPItem>(doc->getObjectById("separate")), "flat", Geom::Scale(0, 1));
+    doc->ensureUpToDate();
+    auto linked = cast<SPUse>(doc->getObjectById("linked"));
+    auto flat = cast<SPUse>(doc->getObjectById("flat"));
+    ASSERT_TRUE(linked && flat);
+    EXPECT_TRUE(Geom::are_near(linked->transform, Geom::Scale(4, 1)));
+    EXPECT_TRUE(Geom::are_near(flat->transform, Geom::Scale(0, 1)));
+    EXPECT_FALSE(linked->getAttribute(EVEN_STROKE));
+    EXPECT_FALSE(flat->getAttribute(EVEN_STROKE));
+    EXPECT_EQ(sibling.count, 0u);
 }
 
 struct CloneScene {

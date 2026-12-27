@@ -39,6 +39,8 @@ class Widget;
 class SPItem;
 class SPObject;
 
+namespace Inkscape::XML { class Node; }
+
 namespace Geom {
 class Affine;
 class Rect;
@@ -60,6 +62,10 @@ public:
     ~CloneTiler() override;
 
     void show_page_trace();
+
+    // Place a fresh, untransformed tiled clone, keeping it linked to its source.
+    static void append_tile(SPObject &parent, XML::Node &tile, Geom::Affine const &target);
+    static bool is_a_clone_of(SPObject *tile, SPObject *obj);
 
 protected:
     enum PickType
@@ -96,7 +102,6 @@ protected:
     void       trace_setup(SPDocument *doc, gdouble zoom, SPItem *original);
     guint32    trace_pick(Geom::Rect box);
     void       trace_finish();
-    bool       is_a_clone_of(SPObject *tile, SPObject *obj);
     Geom::Rect transform_rect(Geom::Rect const &r, Geom::Affine const &m);
     double     randomize01(double val, double rand);
 

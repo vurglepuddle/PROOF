@@ -62,6 +62,18 @@ or use the preset menu.
 **Hairline** changes the stroke itself. Leaving that mode for a length
 unit removes the hairline setting and can be undone.
 
+## Stroke width on tiled clones
+
+**Create Tiled Clones** follows **Scale stroke width** when it
+stretches ordinary tiles. With scaling off, a six-pixel stroke stays
+six pixels wide. With scaling on, stretching four times horizontally
+and leaving the height alone gives an even twelve-pixel stroke.
+The tiles still follow the original, and **Remove** can identify them.
+
+Flattening a tile to a line, putting the array in a group used by
+another clone, or applying a mask or paint server directly to a tile
+keeps the earlier transform behaviour. Check pen widths in these cases.
+
 ## Dash lengths when editing the width of a clone
 
 With **Scale dashes with stroke** off, a clone can change width

@@ -37,6 +37,8 @@
 #include "object/sp-namedview.h"
 #include "object/sp-root.h"
 #include "object/sp-use.h"
+#include "object/stroke-plan.h"
+#include "style.h"
 #include "svg/svg.h"
 #include "ui/icon-loader.h"
 #include "ui/icon-names.h"
@@ -2050,6 +2052,28 @@ double CloneTiler::randomize01(double val, double rand)
 }
 
 
+void CloneTiler::append_tile(SPObject &parent, XML::Node &tile, Geom::Affine const &target)
+{
+    parent.getRepr()->appendChild(&tile);
+    auto use = cast<SPUse>(parent.document->getObjectByRepr(&tile));
+    // Start at identity so a stretch has the same stroke policy as an ordinary clone.
+    // Keep the old matrix-only placement for singular tiles or if the plan could
+    // rewrite shared resources or visit copies of the growing array on every row.
+    if (use && use->child && !use->getMaskObject() &&
+        !use->style->fill.isPaintserver() && !use->style->stroke.isPaintserver()) {
+        SPObject *owner = use;
+        while (owner && owner->hrefList.empty()) owner = owner->parent;
+        if (!owner) {
+            StrokePlan plan(*use, target, TransformReason::Stamp);
+            if (plan.stretches()) {
+                plan.commit();
+                return;
+            }
+        }
+    }
+    tile.setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(target));
+}
+
 void CloneTiler::apply()
 {
     auto desktop = getDesktop();
@@ -2410,8 +2434,6 @@ void CloneTiler::apply()
                 center_set = true;
             }
 
-            clone->setAttributeOrRemoveIfEmpty("transform", sp_svg_transform_write(t));
-
             if (opacity < 1.0) {
                 clone->setAttributeCssDouble("opacity", opacity);
             }
@@ -2422,7 +2444,7 @@ void CloneTiler::apply()
             }
 
             // add the new clone to the top of the original's parent
-            parent->getRepr()->appendChild(clone);
+            append_tile(*parent, *clone, t);
 
             if (blur > 0.0) {
                 SPObject *clone_object = desktop->getDocument()->getObjectByRepr(clone);
