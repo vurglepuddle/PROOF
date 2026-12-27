@@ -16,6 +16,7 @@
 #include <optional>
 
 #include "display/control/canvas-item-ptr.h"
+#include "snap-enums.h"
 #include "ui/tools/tool-base.h"
 
 namespace Inkscape {
@@ -90,6 +91,8 @@ private:
         Geom::Point origin_w;      ///< Window point of the press, for the drag tolerance.
         Geom::Point reference;     ///< The point that snaps: the grabbed anchor, or the nearest one.
         Geom::Point applied;       ///< The move applied so far.
+        SnapSourceType source = SNAPSOURCE_NODE_CUSP;
+        void set_anchor(SelectableControlPoint *point);
         bool whole_items = false;
         bool moved = false;
         bool fixed = false;        ///< The press only picked or put down; a drag moves nothing.

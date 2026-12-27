@@ -56,7 +56,11 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
   Escape restores the original shape; one Undo restores a committed conversion.
 - **Presentation:** Direct Selection shows the path and anchors without the
   dashed object bounding box. Stationary anchors from the selected path are
-  supplied to snapping during a direct anchor drag.
+  supplied to snapping during a direct anchor drag. The first drag
+  and subsequent drags respect the corner and smooth snapping switches
+  at both ends. Symmetrical anchors count as smooth. Even with smooth
+  anchors off, you can still snap to a stationary segment between them
+  when path snapping is on.
 - **A path that paints nothing** (`paints_nothing` in `box-frame.h`: no fill
   or stroke that shows, fully transparent, or set invisible) shows its outline
   as a 1 px line in the selection box's blue, whatever the outline preference,
@@ -68,7 +72,10 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
   Selection picks a mask's path, the outline being all that shows of it.
   - With nothing pressed, the outline of a clipping path within the grab
     sensitivity of the pointer shows as a 1 px line in the selection box's
-    blue, wherever it runs, and the status bar says what a click does.
+    blue, and the status bar says what a click does. Artwork in front
+    of the mask takes the click where it covers the outline. A clipped
+    group's own contents leave its mask available. If several outlines
+    are nearby, hover and press use the closest one you can reach.
   - A press on it picks it: the object the clipping path is on (the clipped
     group, or a clipped object) is selected, and the clipping path's anchors
     are shown in place of the object's own, outlined in the same blue (no

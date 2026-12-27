@@ -202,7 +202,13 @@ void Inkscape::ObjectSnapper::_snapNodes(IntermSnapResults &isr,
 
     if (unselected_nodes != nullptr && unselected_nodes->size() > 0) {
         g_assert(_points_to_snap_to != nullptr);
-        _points_to_snap_to->insert(_points_to_snap_to->end(), unselected_nodes->begin(), unselected_nodes->end());
+        // The edited path bypasses the usual SPShape target filtering. Keep
+        // every endpoint in unselected_nodes for the stationary segment test.
+        for (auto const &node : *unselected_nodes) {
+            if (_snapmanager->snapprefs.isTargetSnappable(node.getTargetType())) {
+                _points_to_snap_to->push_back(node);
+            }
+        }
     }
 
     SnappedPoint s;

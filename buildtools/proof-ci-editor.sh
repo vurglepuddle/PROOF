@@ -680,6 +680,8 @@ case "$scope" in
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
             TypeSelectionCues.InlineKnotTracksFirstPositionedSpan \
             TypeSelectionCues.PointKnotIncludesRelativeBaselineOffsets \
+            TypeSelectionCues.DirectAnchorSnapHonoursSourceAndStationaryTargetKinds \
+            TypeSelectionCues.ClipOutlineRespectsForegroundArtwork \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints \

@@ -662,11 +662,14 @@ void SPDesktop::set_display_area(bool log)
         boxtool->_vpdrag->updateLines();
     }
 
-    // Update GUI (TODO: should be handled by CanvasGrid).
-    _widget->get_canvas_grid()->updateRulers();
-    _widget->get_canvas_grid()->updateScrollbars(_current_affine.getZoom());
-    _widget->update_zoom();
-    _widget->update_rotation();
+    // A canvas can receive its first allocation on a standalone desktop.
+    // Keep the transform and its observers working without window controls.
+    if (_widget) {
+        _widget->get_canvas_grid()->updateRulers();
+        _widget->get_canvas_grid()->updateScrollbars(_current_affine.getZoom());
+        _widget->update_zoom();
+        _widget->update_rotation();
+    }
 
     signal_zoom_changed.emit(_current_affine.getZoom());  // Observed by path-manipulator to update arrows.
 }

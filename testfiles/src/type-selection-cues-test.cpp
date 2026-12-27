@@ -13,6 +13,7 @@
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
+#include "object/sp-namedview.h"
 #include "preferences.h"
 #include "selcue.h"
 #include "style.h"
@@ -23,7 +24,9 @@
 #include "ui/knot/knot-holder-entity.h"
 #include "ui/shape-editor.h"
 #include "ui/tool/control-point-selection.h"
+#include "ui/tool/node.h"
 #include "ui/tools/node-tool.h"
+#include "ui/widget/canvas.h"
 #include "ui/widget/events/canvas-event.h"
 #include "ui/widget/font-size-selector.h"
 #include "ui/widget/gtk-registry.h"
@@ -251,6 +254,134 @@ TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)
         }
         check(finish != Finish::Moved, finish == Finish::Moved);
     }
+}
+
+TEST_F(TypeSelectionCues, DirectAnchorSnapHonoursSourceAndStationaryTargetKinds)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/options/snapindicator/value", false);
+    Preferences::get()->setInt("/options/dragtolerance/value", 0);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+        "xmlns:sodipodi='http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd'>"
+        "<path id='line' fill='none' stroke='black' stroke-width='8' stroke-linecap='round' "
+        "sodipodi:nodetypes='czsssc' d='M30 40 C45 40 60 60 80 60 C100 60 130 80 160 80 "
+        "H210 C230 80 235 120 260 120 H295'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    auto line = doc->getObjectById("line");
+    ASSERT_TRUE(nodes && line);
+    // SnapManager rejects targets outside the canvas. Allocate it without opening a window.
+    gtk_widget_allocate(desktop->getCanvas()->gobj(), width, height, -1, nullptr);
+    auto &snap = doc->getNamedView()->snap_manager.snapprefs;
+    auto reset = scope_exit([&snap, saved = snap] { snap = saved; });
+    snap.setObjectTolerance(8);
+    snap.setSnapPostponedGlobally(false);
+    snap.clearTargetMask(0);
+    snap.setTargetMask(SNAPTARGET_NODE_CATEGORY);
+
+    Geom::Point const symmetric(80, 60);
+    auto drag = [&](Geom::Point start, Geom::Point to, Geom::Point expected, bool smooth, bool path) {
+        SCOPED_TRACE(::testing::Message() << start << " to " << to);
+        desktop->getSelection()->clear();
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        snap.setSnapEnabledGlobally(true);
+        snap.setTargetMask(SNAPTARGET_NODE_CUSP, !smooth);
+        snap.setTargetMask(SNAPTARGET_NODE_SMOOTH, smooth);
+        snap.setTargetMask(SNAPTARGET_PATH, path);
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(desktop->doc2dt(start));
+        ASSERT_EQ(desktop->getItemAtPoint(press.pos, true), line);
+        ASSERT_TRUE(nodes->root_handler(press));
+        ASSERT_EQ(nodes->_selected_nodes->size(), 1u);
+        auto anchor = dynamic_cast<UI::Node *>(*nodes->_selected_nodes->begin());
+        ASSERT_TRUE(anchor);
+        ASSERT_LT(Geom::distance(anchor->position(), desktop->doc2dt(start)), 1e-6);
+        ASSERT_TRUE(desktop->get_display_area().contains(desktop->doc2dt(expected)));
+        MotionEvent motion;
+        motion.modifiers = GDK_BUTTON1_MASK;
+        motion.pos = desktop->d2w(desktop->doc2dt(to));
+        ASSERT_TRUE(nodes->root_handler(motion));
+        EXPECT_LT(Geom::distance(anchor->position(), desktop->doc2dt(expected)), 1e-6);
+        if (start == symmetric) {
+            EXPECT_EQ(anchor->type(), UI::NODE_SYMMETRIC);
+            EXPECT_NEAR(anchor->front()->length(), 20, 1e-6);
+            EXPECT_LT(Geom::distance(anchor->front()->relativePos(), -anchor->back()->relativePos()), 1e-6);
+        }
+
+        // Return to the origin without committing geometry or picking a second snap.
+        snap.setSnapEnabledGlobally(false);
+        motion.pos = press.pos;
+        ASSERT_TRUE(nodes->root_handler(motion));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.pos = press.pos;
+        release.modifiers = motion.modifiers;
+        ASSERT_TRUE(nodes->root_handler(release));
+    };
+    // A stationary smooth node is not a target in corner-only mode.
+    ASSERT_NO_FATAL_FAILURE(drag({30, 40}, {163, 82}, {163, 82}, false, false));
+    // But the segment between two stationary smooth nodes still is a path.
+    ASSERT_NO_FATAL_FAILURE(drag({30, 40}, {185, 83}, {185, 80}, false, true));
+    // The first press on an unselected smooth anchor must work in smooth-only mode.
+    ASSERT_NO_FATAL_FAILURE(drag({160, 80}, {263, 122}, {260, 120}, true, false));
+    // A symmetric anchor is a smooth target, and also a smooth source when grabbed.
+    ASSERT_NO_FATAL_FAILURE(drag({30, 40}, {83, 62}, {83, 62}, false, false));
+    ASSERT_NO_FATAL_FAILURE(drag({260, 120}, {83, 62}, symmetric, true, false));
+    ASSERT_NO_FATAL_FAILURE(drag(symmetric, {263, 122}, {260, 120}, true, false));
+}
+
+TEST_F(TypeSelectionCues, ClipOutlineRespectsForegroundArtwork)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/grabsensitivity/value", 8);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+        "xmlns:sodipodi='http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd'>"
+        "<defs>"
+        "<clipPath id='a'><path d='M50 45 H145 V140 H50 Z'/></clipPath>"
+        "<clipPath id='b'><path d='M55 45 H170 V130 H55 Z'/></clipPath>"
+        "<clipPath id='c'><path d='M200 45 H290 V140 H200 Z'/></clipPath>"
+        "</defs>"
+        "<rect id='base' width='320' height='200'/>"
+        "<g id='lower' clip-path='url(#a)'><rect width='160' height='155'/></g>"
+        "<g><rect id='cover' x='20' y='20' width='80' height='150'/></g>"
+        "<g id='upper' clip-path='url(#b)'><rect x='130' y='75' width='30' height='30'/></g>"
+        "<g id='outer' clip-path='url(#c)'><g><rect id='child' x='185' y='30' width='120' height='120'/></g></g>"
+        "<rect sodipodi:insensitive='1' x='190' y='25' width='120' height='135'/>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto selection = desktop->getSelection();
+    auto press_at = [&](Geom::Point at, char const *hit, char const *selected) {
+        SCOPED_TRACE(::testing::Message() << at << " over " << hit);
+        selection->clear();
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(desktop->doc2dt(at));
+        ASSERT_EQ(desktop->getItemAtPoint(press.pos, true), doc->getObjectById(hit));
+        ASSERT_TRUE(nodes->root_handler(press));
+        EXPECT_EQ(selection->single(), doc->getObjectById(selected));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.pos = press.pos;
+        release.modifiers = GDK_BUTTON1_MASK;
+        ASSERT_TRUE(nodes->root_handler(release));
+    };
+    // The foreground covers the lower outline. Near both, the upper one is still reachable.
+    ASSERT_NO_FATAL_FAILURE(press_at({50, 140}, "cover", "cover"));
+    ASSERT_NO_FATAL_FAILURE(press_at({50, 45}, "cover", "upper"));
+    // Neither background art nor the group's own content (under a locked object) covers the clip.
+    ASSERT_NO_FATAL_FAILURE(press_at({170, 45}, "base", "upper"));
+    ASSERT_NO_FATAL_FAILURE(press_at({203, 48}, "child", "outer"));
 }
 
 TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)

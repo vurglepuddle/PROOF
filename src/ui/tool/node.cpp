@@ -1598,14 +1598,14 @@ bool Node::clicked(ButtonReleaseEvent const &event)
 
 Inkscape::SnapSourceType Node::_snapSourceType() const
 {
-    if (_type == NODE_SMOOTH || _type == NODE_AUTO)
+    if (_type == NODE_SMOOTH || _type == NODE_AUTO || _type == NODE_SYMMETRIC)
         return SNAPSOURCE_NODE_SMOOTH;
     return SNAPSOURCE_NODE_CUSP;
 }
 
 Inkscape::SnapTargetType Node::_snapTargetType() const
 {
-    if (_type == NODE_SMOOTH || _type == NODE_AUTO)
+    if (_type == NODE_SMOOTH || _type == NODE_AUTO || _type == NODE_SYMMETRIC)
         return SNAPTARGET_NODE_SMOOTH;
     return SNAPTARGET_NODE_CUSP;
 }

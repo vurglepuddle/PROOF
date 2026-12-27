@@ -44,6 +44,7 @@
 #include "ui/tool/control-point-selection.h"
 #include "ui/tool/curve-drag-point.h"
 #include "ui/tool/multi-path-manipulator.h"
+#include "ui/tool/node.h"
 #include "ui/tool/path-manipulator.h"
 #include "ui/tool/live-corner-controller.h"
 #include "ui/tool/selectable-control-point.h"
@@ -794,6 +795,13 @@ void NodeTool::update_tip()
     }
 }
 
+void NodeTool::DirectPress::set_anchor(SelectableControlPoint *point)
+{
+    reference = point->position();
+    // A first drag must honour the same source switches as a visible node.
+    if (auto node = dynamic_cast<Node *>(point)) source = node->snapCandidatePoint().getSourceType();
+}
+
 Inkscape::UI::SelectableControlPoint *NodeTool::_nodeNear(Geom::Point const &window_point, double radius) const
 {
     Inkscape::UI::SelectableControlPoint *nearest = nullptr;
@@ -832,7 +840,24 @@ static std::optional<ClipOutline> clip_outline_under(SPDesktop *desktop, Geom::P
     collect_clipped(*desktop->layerManager().currentRoot(), desktop, items);
     std::ranges::reverse(items); // Topmost first.
     auto const tolerance = Preferences::get()->getIntLimited("/options/grabsensitivity/value", 8, 1, 100);
-    return clip_outline_at(items, desktop->w2d(window_point), tolerance / desktop->current_zoom());
+    auto const nearest = [&] {
+        return clip_outline_at(items, desktop->w2d(window_point), tolerance / desktop->current_zoom());
+    };
+    auto clip = nearest();
+    if (!clip) return {};
+
+    // Only pick the artwork near an outline. A group's own contents never cover its clip.
+    if (auto const hit = desktop->getItemAtPoint(window_point, true)) {
+        auto const covered = [hit](SPItem const *owner) {
+            return !owner->isAncestorOf(hit) && sp_object_compare_position(owner, hit) < 0;
+        };
+        if (covered(clip->clipped)) {
+            // A slightly farther outline may still be in front of the artwork.
+            std::erase_if(items, covered);
+            clip = nearest();
+        }
+    }
+    return clip;
 }
 
 /// The selection box's blue, in which PROOF outlines what shows nothing of itself.
@@ -911,7 +936,7 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     if (auto node = _nodeNear(event.pos, tolerance)) {
         if (!add) _selected_nodes->clear();
         _selected_nodes->insert(node);
-        press.reference = node->position();
+        press.set_anchor(node);
     } else if (_multipath->pressSegment(clip->shape, this, event)) {
         return true;
     } else {
@@ -1021,7 +1046,7 @@ bool NodeTool::_directPress(ButtonPressEvent const &event)
         if (!add) _selected_nodes->clear();
         if (add && node->selected()) _selected_nodes->erase(node);
         else _selected_nodes->insert(node);
-        press.reference = node->position();
+        press.set_anchor(node);
     } else if (_multipath->pressSegment(item, this, event)) {
         return true;
     } else if (add) {
@@ -1075,7 +1100,7 @@ void NodeTool::_directDrag(MotionEvent const &event)
             _selected_nodes->getUnselectedPoints(unselected);
         }
         m.setupIgnoreSelection(_desktop, true, &unselected);
-        Inkscape::SnapCandidatePoint scp(press.reference + delta, Inkscape::SNAPSOURCE_NODE_CUSP);
+        Inkscape::SnapCandidatePoint scp(press.reference + delta, press.source);
         auto const sp = m.freeSnap(scp, Geom::OptRect(), false);
         m.unSetup();
         if (sp.getSnapped()) {
