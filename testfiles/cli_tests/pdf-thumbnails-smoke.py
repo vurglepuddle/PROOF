@@ -69,6 +69,43 @@ LINKED = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.o
  <rect id="here" x="272" y="24" width="40" height="56" fill="#2255cc"/>
  <rect id="away" x="400" y="16" width="32" height="32"/>
 </svg>'''
+# The first board supplies two shapes used by the others. The blue controls
+# below them draw directly in their pattern and marker, without clones.
+RANGE_ART = '''   <rect x="32" width="64" height="32" fill="url(#paint)"/>
+   <path d="M112 16H144" stroke="black" stroke-width="4" fill="none" marker-end="url(#tip)"/>
+   <rect x="32" y="64" width="64" height="32" fill="url(#plain)"/>
+   <path d="M112 80H144" stroke="black" stroke-width="4" fill="none" marker-end="url(#end)"/>'''
+RANGE = f'''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+ xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="192" height="96" viewBox="-16 -8 192 96">
+ <defs>
+  <view id="omit" viewBox="-16 -8 192 96"/>
+  <view id="front" viewBox="224 -16 192 96"/>
+  <view id="back" viewBox="464 24 96 192"/>
+  <pattern id="base" patternUnits="userSpaceOnUse" width="32" height="32"><use xlink:href="#tile"/></pattern>
+  <pattern id="paint" xlink:href="#base"/>
+  <pattern id="plain" patternUnits="userSpaceOnUse" width="32" height="32">
+   <rect x="4" y="4" width="24" height="24" fill="#2255cc"/>
+  </pattern>
+  <marker id="tip" markerUnits="userSpaceOnUse" refY="16" markerWidth="32" markerHeight="32"
+          viewBox="0 0 32 32" orient="0"><use xlink:href="#stamp"/></marker>
+  <marker id="end" markerUnits="userSpaceOnUse" refY="16" markerWidth="32" markerHeight="32"
+          viewBox="0 0 32 32" orient="0"><rect x="4" y="4" width="24" height="24" fill="#2255cc"/></marker>
+ </defs>
+ <g inkscape:groupmode="layer" inkscape:label="Sources">
+  <rect id="tile" x="4" y="4" width="24" height="24" fill="#d63621"/>
+  <rect id="stamp" x="4" y="4" width="24" height="24" fill="#008800"/>
+ </g>
+ <g inkscape:groupmode="layer" inkscape:label="Printed">
+  <g transform="translate(224 -16)">
+   <rect x="-16" y="8" width="16" height="32" fill="#e6b800"/>
+{RANGE_ART}
+  </g>
+  <g transform="translate(560 24) rotate(90)">
+   <rect x="64" y="96" width="32" height="16" fill="#e6b800"/>
+{RANGE_ART}
+  </g>
+ </g>
+</svg>'''
 
 
 def write_placed(path):
@@ -170,8 +207,8 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output', 'pdftocairo'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('page', 'linked-page'),
-                        help='check just the selected artboard, or opt in to the linked page with a colour bar')
+    parser.add_argument('--only', choices=('page', 'linked-page', 'range'),
+                        help='check one artboard, a linked page with a colour bar or two sheets using omitted artwork')
     args = parser.parse_args()
     root = args.output.resolve()
     root.mkdir(parents=True)
@@ -181,6 +218,8 @@ def main():
     env.pop('PROOF_TEST_PDF_FAILURE', None)
     if args.only == 'linked-page':
         drawings = (('linked', LINKED),)
+    elif args.only == 'range':
+        drawings = (('range', RANGE),)
     else:
         write_placed(root / 'placed.pdf')
         drawings = (('pages', DRAWING), ('banner', BANNER), ('native', NATIVE))
@@ -234,6 +273,39 @@ def main():
         drawn = drawn.crop((0, 0, *thumb.size))
         off = ImageStat.Stat(ImageChops.difference(drawn, thumb)).mean
         assert max(off) < 3, (label, 'not like the page', off)
+        return drawn
+
+    if args.only == 'range':
+        saved = dict(usePageBleed=False, bleedTop=3, bleedRight=6, bleedBottom=9, bleedLeft=12,
+                     trimMarks=True, registrationMarks=True, colourBars=True, pageInformation=True,
+                     embedThumbnails=True, preserveLayers=True)
+        export('range', 'range', saved, '--export-page=2-3')
+        sheets = [(2, (0, 0, 198, 159), (30, 45, 174, 117), (18, 36, 180, 120), (-8, 24)),
+                  (3, (0, 0, 136, 231), (32, 45, 104, 189), (20, 36, 110, 192), (80, 104))]
+        for index, media, trim, bleed, gold in sheets:
+            label = f'range_p{index}'
+            target = root / (label + '.pdf')
+            check_update(label, target.read_bytes())
+            reader = PdfReader(target)
+            page, = reader.pages
+            for box, expected in ((page.mediabox, media), (page.trimbox, trim), (page.bleedbox, bleed)):
+                assert near(box, expected, .001), (label, box, expected)
+            layers = [g.get_object()['/Name'] for g in reader.trailer['/Root']['/OCProperties']['/OCGs']]
+            assert layers == ['Printed'], (label, layers)
+            thumb = picture(label, page)
+            pixels = {gold: (230, 184, 0), (48, 16): (214, 54, 33), (80, 16): (214, 54, 33),
+                      (160, 16): (0, 136, 0), (48, 80): (34, 85, 204), (160, 80): (34, 85, 204)}
+            for image in (thumb, compare_render(label, target, thumb, 1)):
+                sx, sy = image.width / media[2], image.height / media[3]
+                header = image.convert('L').crop((0, 0, image.width, int(18 * sy)))
+                assert header.getextrema()[0] < 200, (label, 'missing page information')
+                for (x, y), colour in pixels.items():
+                    if index == 3:
+                        x, y = 96 - y, x
+                    at = int((trim[0] + .75 * x) * sx), int((media[3] - trim[3] + .75 * y) * sy)
+                    assert near(image.getpixel(at), colour), (label, at, image.getpixel(at), colour)
+        print('PASS both sheets and thumbnails keep pattern and marker clones from an omitted artboard', flush=True)
+        return
 
     if args.only == 'linked-page':
         label = 'linked-page'

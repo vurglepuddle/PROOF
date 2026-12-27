@@ -410,6 +410,13 @@ in place. The checks in `pdf-thumbnails-smoke.py` compare the previews
 against rendered pages and verify links, page objects, content, file
 replacement and error handling for generated documents.
 
+When exporting only some artboards with bleed, a pattern tile or marker
+can use a clone whose original sits on an omitted artboard. PROOF keeps
+the required shape as a definition in the export copy. It stays in
+the pattern or marker without adding a separate copy of the original to
+the sheet. The `--only range` check compares two such pages and their
+thumbnails, including the marks and the exported layer list.
+
 ## Per-side bleed
 
 In Marks and Bleeds, turn off **Use document bleed** to set the top,

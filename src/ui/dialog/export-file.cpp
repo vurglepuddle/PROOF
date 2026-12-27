@@ -179,10 +179,9 @@ Summary summarize(std::vector<Result> const &results)
     return summary;
 }
 
-// Definitions outside the selected subtree can contain a use of a
-// shape in the drawing. Keep that shape while cropping,
-// without adding it to the selection or expanding the output bounds.
-static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &objects, bool selected)
+// Definitions outside the crop can contain a use of a shape in the drawing.
+// Keep that shape without expanding the selection or the output bounds.
+static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &objects, bool follow_paint)
 {
     auto keep = objects;
     auto pending = objects;
@@ -205,7 +204,7 @@ static std::vector<SPObject *> crop_dependencies(std::vector<SPObject *> const &
         pending.pop_back();
         if (!visited.insert(obj).second) continue;
         effects(obj);
-        if (selected) {
+        if (follow_paint) {
             // Follow the resolved paint, including inherited styles. The
             // ordinary dependency walk below will keep each use's target.
             if (auto item = cast<SPItem>(obj); item && item->style) {
@@ -360,6 +359,20 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
             }))) objects.push_back(obj);
     }
 
+    auto crop = [&](bool follow_paint) {
+        auto keep = crop_dependencies(objects, follow_paint);
+        bool const extra = keep.size() > objects.size();
+        copy_doc->getRoot()->cropToObjects(std::move(keep));
+        if (!selected_ids.empty() || (follow_paint && extra)) keep_selection_paint(*copy_doc, objects);
+    };
+    // A pattern or marker on a PDF sheet can clone a shape on an omitted
+    // artboard. Move those sources into definitions before page removal
+    // fits the viewport and translates the top-level drawing.
+    auto const writer = page_output ? page_output->get_id() : nullptr;
+    bool const pdf_page = selected_ids.empty() && !pages.empty() && writer &&
+                          std::string_view(writer) == "org.inkscape.output.pdf.capypdf";
+    if (pdf_page && !objects.empty()) crop(true);
+
     // Delete any pages not specified, delete all pages if none specified
     auto &pm = copy_doc->getPageManager();
 
@@ -380,8 +393,7 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
     }
 
     if (!objects.empty()) {
-        copy_doc->getRoot()->cropToObjects(crop_dependencies(objects, !selected_ids.empty()));
-        if (!selected_ids.empty()) keep_selection_paint(*copy_doc, objects);
+        if (!pdf_page) crop(!selected_ids.empty());
         if (pages.empty()) {
             Inkscape::ObjectSet object_set(copy_doc);
             for (auto obj : objects) object_set.add(obj, true);
