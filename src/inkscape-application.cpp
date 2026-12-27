@@ -142,7 +142,7 @@ bool parse_preflight(Glib::VariantDict const &options)
     print_check.reset();
     if (!options.contains("preflight")) {
         for (auto arg : {"preflight-ppi", "preflight-scale", "preflight-type", "preflight-line",
-                         "preflight-text-margin", "preflight-strict", "preflight-trim-only"}) {
+                         "preflight-text-margin", "preflight-cmyk-limit", "preflight-strict", "preflight-trim-only"}) {
             if (!options.contains(arg)) continue;
             std::cerr << "--" << arg << " requires --preflight=print\n";
             return false;
@@ -184,6 +184,10 @@ bool parse_preflight(Glib::VariantDict const &options)
     // Zero switches off the margin, unlike the limits above.
     if (!number("preflight-text-margin", policy.text_margin_mm) || !policy.valid()) {
         std::cerr << "Use --preflight-text-margin=0 to disable the check or set a distance from 0.01 to 100000 mm.\n";
+        return false;
+    }
+    if (!number("preflight-cmyk-limit", policy.maximum_cmyk_percent) || !policy.valid()) {
+        std::cerr << "Use --preflight-cmyk-limit=0 to disable the check or set a whole percentage from 1 to 400.\n";
         return false;
     }
     command.strict = options.contains("preflight-strict");
@@ -1002,6 +1006,7 @@ InkscapeApplication::InkscapeApplication()
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-type",         '\0', N_("Minimum type size at final size (default 6)"), "PT");
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-line",         '\0', N_("Minimum stroke width at final size (default 0.25)"), "PT");
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-text-margin",  '\0', N_("Minimum distance from live text to trim at final size (default 0, off)"), "MM");
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-cmyk-limit",   '\0', N_("Warn when a source fill, stroke or gradient stop exceeds this CMYK sum in percent (1 to 400, default 0, off)"), N_("PERCENT"));
     gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-strict",       '\0', N_("Exit with an error if print preflight finds problems"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-trim-only",    '\0', N_("Check a print plan that omits the document bleed"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-x",                'X', N_("X coordinate of drawing or object (if specified by --query-id)"),          "");

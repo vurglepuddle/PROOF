@@ -418,6 +418,8 @@ case "$scope" in
             PreflightBleedTest.LaterSiblingBudgetSpansGroups \
             PreflightBleedTest.ComplexGeometryAndCompositingRemainQuestions
         run_suite test_preflight-paint \
+            PreflightPaintTest.SourceCmykPercentUsesTheOriginalRecipe \
+            PreflightPaintTest.SourceCmykPercentUsesOnlyRelevantStops \
             PreflightPaintTest.SpotInventoryUsesResolvedSolidAndContextAtZeroTint \
             PreflightPaintTest.SpotInventoryKeepsPartialEvidenceAndSeparatesCollapsedRamps \
             PreflightPaintTest.SpotInventoryLimitsDistinctNamesAndRetainsSortedPrefix \
@@ -440,6 +442,8 @@ case "$scope" in
             PreflightPicture.LinkedFileAndCachedPreview \
             PreflightPicture.UnreadableAndVector
         run_suite test_preflight-report \
+            PreflightReportTest.SourceCmykIsOptionalAndFlagsOnlyStrongerMixes \
+            PreflightReportTest.SourceCmykLimitIsAWholePercentage \
             PreflightReportTest.SpotInventoryFollowsPlacedPaintAndPageBleed \
             PreflightReportTest.SpotGradientCopyNeedsAreaInsideItsClip \
             PreflightReportTest.ClipEdgeKeepsEffectsAndUnresolvedCopies \
@@ -489,7 +493,7 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
-        groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin overset)
+        groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin overset cmyk-limit)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --output "$(cygpath -am "$run/results")" --only "${groups[@]}" | tr -d '\r' | tee "$run/cases.log"

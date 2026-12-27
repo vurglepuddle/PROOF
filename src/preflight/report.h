@@ -23,6 +23,8 @@ struct Policy {
     std::array<double, 4> custom_bleed_pt{};
     /// Distance inside the trim for a live text bounds warning at final size. Zero disables it.
     double text_margin_mm = 0;
+    /// Advisory maximum for one process colour before compositing. Whole percent, zero disables.
+    double maximum_cmyk_percent = 0;
 
     bool uses_custom_bleed() const;
     bool valid() const;
@@ -34,7 +36,7 @@ enum class Severity { Problem, Warning, NotChecked };
 enum class TrimEdge : unsigned { Top, Right, Bottom, Left };
 
 enum class Rule {
-    RgbFill, RgbStroke, RgbImage, WhiteOverprint, PaintUnknown, Effects, Marker,
+    RgbFill, RgbStroke, RgbImage, HighCmykFill, HighCmykStroke, WhiteOverprint, PaintUnknown, Effects, Marker,
     MissingLink, BlockedLink, ChangedLink, UnreadablePicture, StaleSamples, UnreadableSamples,
     PictureContent, PictureColour, LowResolution, InvalidPlacement, SmallType,
     MissingFont, FontSubstituted, MissingGlyph, Overset, TextLayout, TextNearTrim,

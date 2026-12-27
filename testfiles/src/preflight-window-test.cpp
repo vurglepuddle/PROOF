@@ -282,6 +282,64 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
     EXPECT_FALSE(visible_preflight());
 }
 
+TEST(PreflightWindowTest, CmykLimitChecksTheSourceAndKeepsTheDrawing)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="240" height="120">
+          <rect id="rich" x="8" y="8" width="50" height="50" fill="device-cmyk(1 .9 .8 .7)" opacity="0.5"/>
+          <rect id="safe" x="72" y="8" width="50" height="50" fill="device-cmyk(1 1 1 0)"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto limit = dynamic_cast<Gtk::SpinButton *>(widget("PreflightCmykLimit"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("PreflightStatus"));
+        ASSERT_TRUE(limit && recheck && list && counts && status);
+        EXPECT_EQ(limit->get_value(), 0);
+        EXPECT_FALSE(limit->list_mnemonic_labels().empty());
+        EXPECT_FALSE(list->get_row_at_index(0));
+        auto check = [&](char const *input) {
+            limit->set_text(input);
+            EXPECT_TRUE(counts->get_text().empty());
+            EXPECT_FALSE(list->get_row_at_index(0));
+            g_signal_emit_by_name(recheck->gobj(), "clicked");
+            settle();
+        };
+        check("300");
+        auto row = list->get_row_at_index(0);
+        ASSERT_TRUE(row && row->get_activatable());
+        EXPECT_FALSE(list->get_row_at_index(1));
+        g_signal_emit_by_name(list->gobj(), "row-activated", row->gobj());
+        EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById("rich"));
+        check("401");
+        EXPECT_TRUE(counts->get_text().empty() && limit->has_css_class("error"));
+        EXPECT_EQ(limit->get_text(), "401");
+        EXPECT_EQ(limit->get_value(), 300);
+        EXPECT_NE(status->get_text().raw().find("400"), std::string::npos);
+        check("340");
+        EXPECT_FALSE(counts->get_text().empty() || limit->has_css_class("error") || list->get_row_at_index(0));
+        check("0");
+        EXPECT_FALSE(counts->get_text().empty() || list->get_row_at_index(0));
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
 TEST(PreflightWindowTest, TextMarginUsesFinalSizeAndCanBeDisabled)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

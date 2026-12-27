@@ -169,6 +169,75 @@ TEST_F(PreflightReportTest, SpotInventoryFollowsPlacedPaintAndPageBleed)
     EXPECT_EQ(second.spot_inks.front().name, "Foil");
 }
 
+TEST_F(PreflightReportTest, SourceCmykIsOptionalAndFlagsOnlyStrongerMixes)
+{
+    load(R"svg(<defs>
+        <linearGradient id="process">
+          <stop stop-color="device-cmyk(1 .5 1 .6)"/>
+          <stop offset=".5" stop-color="device-cmyk(1 1 .75 1)"/>
+          <stop offset="1" stop-color="device-cmyk(1 1 1 0)"/>
+        </linearGradient>
+        <rect id="source" width="20" height="20" fill="url(#process)"
+              stroke-width="2" stroke="device-cmyk(1 .5 1 1)"/>
+      </defs>
+      <use id="visible" xlink:href="#source" x="12" y="8" opacity=".1"/>
+      <use id="invisible" xlink:href="#source" x="40" y="8" opacity="0"/>
+      <use id="outside" xlink:href="#source" x="210"/>
+      <rect id="exact" x="70" y="10" width="8" height="9" fill="device-cmyk(.8 .9 .7 .6)"/>
+      <rect id="over" x="84" y="10" width="8" height="9" fill="device-cmyk(1 1 1 .000001)"/>
+      <text id="title" x="20" y="72" font-size="16" fill="device-cmyk(1 1 1 1)">Test</text>)svg");
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    Policy policy;
+    EXPECT_EQ(policy.maximum_cmyk_percent, 0);
+    auto const off = inspect(*doc, policy);
+    EXPECT_EQ(count(off, Rule::HighCmykFill), 0u);
+    EXPECT_EQ(count(off, Rule::HighCmykStroke), 0u);
+    policy.maximum_cmyk_percent = 300;
+    policy.output_scale = 2;
+    auto const report = inspect(*doc, policy);
+    EXPECT_EQ(count(report, Rule::HighCmykFill), 3u);
+    EXPECT_EQ(count(report, Rule::HighCmykStroke), 1u);
+    EXPECT_EQ(count(report, Rule::HighCmykFill, "exact"), 0u);
+    auto check = [&](Rule rule, char const *id, double percent, char const *shown) {
+        auto const row = std::ranges::find_if(report.findings, [&](auto const &f) {
+            return f.rule == rule && f.object == id;
+        });
+        ASSERT_NE(row, report.findings.end()) << id;
+        ASSERT_TRUE(row->value);
+        EXPECT_EQ(row->severity, Severity::Warning);
+        EXPECT_EQ(row->page, 1u);
+        EXPECT_NEAR(row->value->low, percent, 1e-8);
+        EXPECT_NEAR(row->value->high, percent, 1e-8);
+        EXPECT_EQ(row->value->limit, 300);
+        auto const message = describe(*row);
+        EXPECT_NE(message.find(shown), std::string::npos) << message;
+        EXPECT_NE(message.find("300%"), std::string::npos) << message;
+    };
+    check(Rule::HighCmykFill, "visible", 375, "375%");
+    check(Rule::HighCmykStroke, "visible", 350, "350%");
+    check(Rule::HighCmykFill, "over", 300.0001, "300.0001%");
+    check(Rule::HighCmykFill, "title", 400, "400%");
+    auto const data = json(report);
+    EXPECT_NE(data.find(R"("maximum_cmyk_percent":300)"), std::string::npos);
+    EXPECT_NE(data.find(R"("high-cmyk-fill")"), std::string::npos);
+    EXPECT_NE(data.find(R"("high-cmyk-stroke")"), std::string::npos);
+    EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+}
+
+TEST_F(PreflightReportTest, SourceCmykLimitIsAWholePercentage)
+{
+    Policy policy;
+    for (double value : {0., 1., 250., 400.}) {
+        policy.maximum_cmyk_percent = value;
+        EXPECT_TRUE(policy.valid());
+    }
+    for (double value : {-1., .1, 250.1, 401., std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+        policy.maximum_cmyk_percent = value;
+        EXPECT_FALSE(policy.valid());
+    }
+}
+
 TEST_F(PreflightReportTest, SpotGradientCopyNeedsAreaInsideItsClip)
 {
     load(R"svg(<defs>

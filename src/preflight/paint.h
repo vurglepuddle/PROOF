@@ -25,6 +25,9 @@ struct PaintInspection {
     /// Preserve positive evidence on an incomplete ramp. No registration.
     std::vector<Ink::InkId> spot_inks;
     bool spot_inks_truncated = false;
+    /// Largest explicit CMYK recipe in this paint or its stops (0–400%).
+    /// Measured before opacity, interpolation or destination conversion.
+    double max_process_cmyk_percent = 0;
 };
 
 /// One main-thread pass over an up-to-date document. The caller chooses

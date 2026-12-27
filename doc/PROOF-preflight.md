@@ -43,6 +43,22 @@ converting layout pixels back to points.
 | Minimum type | 6 pt | The smallest transformed em in the laid-out text |
 | Minimum line | 0.25 pt | Regular stroke width in the printed direction |
 | Text margin | 0 mm (off) | Gap between live text bounds and the nearest trim edge at final size |
+| CMYK limit | 0% (off) | Highest sum of the four process percentages in one source fill, stroke or gradient stop |
+
+If a print provider specifies a limit, enter it as a whole percentage
+from 1 to 400 in **CMYK limit**. For instance, cyan 90%, magenta 80%,
+yellow 70% and black 75% add up to 315%. A limit of 300 flags that
+colour. A mix of exactly 300% passes this particular check.
+
+PROOF checks the original process values, including CMYK colours with
+a profile. Each supported gradient is reported at its strongest CMYK
+stop. A collapsed ramp uses the last stop. The check ignores RGB
+previews, spot ink alternates, Registration and picture pixels. It
+doesn't reduce a mix according to the opacity of an object.
+
+The final total on the printed sheet can be different. Colour
+conversion, overlapping objects, blending and overprint can all
+change it. Check the final separations with your print provider.
 
 If the printer asks for 3 mm of clear space inside the cut line, enter
 **3** in **Text margin**. A placement with less room gets a warning on
@@ -169,6 +185,7 @@ Run the command without actions or export options, for example
 inkscape --preflight=print --preflight-scale=2 --preflight-ppi=200 drawing.svg
 inkscape --preflight=print --preflight-trim-only drawing.svg
 inkscape --preflight=print --preflight-text-margin=3 drawing.svg
+inkscape --preflight=print --preflight-cmyk-limit=300 drawing.svg
 inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-strict first.svg second.svg
 ```
 
@@ -183,7 +200,16 @@ The command-line scale is a factor, so 2 means 200%. The optional
 The report includes `advisory.text_margin_mm`. For a `text-near-trim`
 warning, `edge` names the closest side, and `measurement.low` and
 `measurement.high` both give the gap in millimetres. A negative gap
-means the box extends beyond trim. For the other limits use positive
+means the box extends beyond trim.
+
+`--preflight-cmyk-limit` accepts a whole percentage from 0 to 400.
+The report records `advisory.maximum_cmyk_percent`. At zero the check
+is off. A `high-cmyk-fill` or `high-cmyk-stroke` warning gives the
+highest source percentage in `measurement.high` and the selected limit
+in `measurement.limit`. A warning alone keeps the strict exit status
+successful.
+
+For the other limits use positive
 numbers with a decimal point where needed. The same input and output
 rules apply to SVG piped to `--pipe`. The command writes one UTF-8 JSON
 object per successfully inspected drawing to standard output in input

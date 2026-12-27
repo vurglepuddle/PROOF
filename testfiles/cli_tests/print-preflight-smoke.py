@@ -356,9 +356,61 @@ def limits(run):
         assert math.isclose(finding['measurement']['high'], measurement, abs_tol=.01), finding
 
 
+def cmyk_limit(run):
+    # The source sum is independent of opacity and overprint. Only the
+    # highest process stop counts for a gradient. A spot alternate is exempt.
+    src = document('''
+      <defs>
+        <linearGradient id="ramp">
+          <stop stop-color="device-cmyk(1 1 1 .25)"/>
+          <stop offset=".5" stop-color="device-cmyk(1 1 1 .75)" stop-opacity=".25"/>
+          <stop offset="1" stop-color="device-cmyk(0 0 0 1)"/>
+        </linearGradient>
+        <linearGradient id="plate" inkscape:swatch="solid" proof:ink="Metal"
+                        proof:ink-alternate="device-cmyk(1 1 1 1)">
+          <stop stop-color="device-cmyk(1 1 1 1)"/>
+        </linearGradient>
+      </defs>
+      <rect id="solid" x="10" y="10" width="40" height="30" opacity=".5" proof:overprint="fill"
+            fill="device-cmyk(1 1 1 .5)" fill-opacity=".25" stroke="device-cmyk(1 1 1 1)" stroke-width="2"/>
+      <rect id="gradient" x="60" y="10" width="40" height="30" fill="url(#ramp)"/>
+      <rect id="exact" x="110" y="10" width="40" height="30" fill="device-cmyk(1 1 1 0)"/>
+      <rect id="spot" x="10" y="50" width="40" height="30" fill="url(#plate)"/>
+      <rect id="rgb" x="60" y="50" width="40" height="30" fill="#111"/>''')
+    flag = '--preflight-cmyk-limit='
+    default, = run('cmyk-default', [src])
+    off, = run('cmyk-off', [src], flag + '0')
+    assert default == off and default['advisory']['maximum_cmyk_percent'] == 0, default
+
+    def check(report, limit, expected):
+        assert report['advisory']['maximum_cmyk_percent'] == limit, report
+        assert report['counts']['spot_paints'] == 1, report
+        rows = findings(report, 'high-cmyk-fill') + findings(report, 'high-cmyk-stroke')
+        assert sorted((f['rule'], f['object']) for f in rows) == sorted(expected), rows
+        for row in rows:
+            assert row['severity'] == 'warning' and row['page'] == 1 and row['object'] == row['source'], row
+            measured = row['measurement']
+            assert measured['low'] == measured['high'] > limit and measured['limit'] == limit, row
+            assert math.isclose(measured['high'], expected[row['rule'], row['object']], abs_tol=1e-6), row
+
+    check(off, 0, {})
+    # Warnings alone keep a successful strict exit. Equality does not warn.
+    normal, = run('cmyk-limit', [src], flag + '300', '--preflight-strict')
+    expected = {('high-cmyk-fill', 'solid'): 350, ('high-cmyk-stroke', 'solid'): 400,
+                ('high-cmyk-fill', 'gradient'): 375}
+    check(normal, 300, expected)
+    smallest, = run('cmyk-min', [src], flag + '1')
+    check(smallest, 1, {**expected, ('high-cmyk-fill', 'exact'): 300})
+    largest, = run('cmyk-max', [src], flag + '400')
+    check(largest, 400, {})
+    for label, value in [('negative', '-1'), ('fraction', '300.5'), ('large', '401'), ('suffix', '300%'), ('nan', 'nan')]:
+        run('invalid-cmyk-' + label, [src], flag + value, fails=True, rejected=True)
+    run('invalid-cmyk-mode', [src], flag + '300', '--query-all', preflight=False, fails=True, rejected=True)
+
+
 GROUPS = {'scale': scale, 'paint': paint, 'pages': pages, 'edge-bleed': edge_bleed, 'links': links,
           'limits': limits, 'invalid': invalid, 'inks': inks, 'shifted': shifted, 'text-margin': text_margin,
-          'overset': overset}
+          'overset': overset, 'cmyk-limit': cmyk_limit}
 
 
 def main():

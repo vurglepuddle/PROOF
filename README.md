@@ -35,7 +35,10 @@ may offer fewer controls.
    edges. Filter findings by page or severity. Expand the spot ink list
    to see which pages use each ink.
    Set an optional **text margin** to flag live text near a trim edge
-   at the final print size. Press **Enter** on an object finding to
+   at the final print size. If the printer gives you a **CMYK limit**,
+   check individual color mixes against it before export. Overlapping
+   objects can produce different totals in the PDF.
+   Press **Enter** on an object finding to
    locate it. Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,
    choose artboards, layers or selected objects. Set raster sizes and

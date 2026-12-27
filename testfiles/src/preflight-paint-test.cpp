@@ -61,6 +61,69 @@ TEST_F(PreflightPaintTest, FlatPaintAndInheritedText)
     EXPECT_EQ(get(inspect, "context", true, context).model, PaintModel::CMYK);
 }
 
+TEST_F(PreflightPaintTest, SourceCmykPercentUsesTheOriginalRecipe)
+{
+    load(R"svg(<defs>
+      <linearGradient id="solid" inkscape:swatch="solid">
+        <stop stop-color="device-cmyk(.6 .7 .8 .9)" stop-opacity=".25"/></linearGradient>
+      <linearGradient id="clear" inkscape:swatch="solid">
+        <stop stop-color="device-cmyk(1 1 1 1)" stop-opacity="0"/></linearGradient>
+      </defs>
+      <g fill="device-cmyk(.765432 .5 1 1)"><path id="p" fill-opacity=".5" stroke="device-cmyk(1 1 1 1)"/></g>
+      <rect id="swatch" fill="url(#solid)" stroke="url(#clear)"/>
+      <rect id="quiet" fill="device-cmyk(1 1 1 1)" fill-opacity="0" stroke="none"/>
+      <rect id="source" fill="url(#solid)" fill-opacity="0" stroke="url(#clear)" stroke-opacity="0"/>
+      <rect id="missing" fill="url(#absent) device-cmyk(1 1 1 1)"/>
+      <path id="context" fill="context-fill" stroke="context-stroke"/>)svg");
+    PaintInspector inspect(*doc);
+    EXPECT_NEAR(get(inspect, "p").max_process_cmyk_percent, 326.5432, 1e-10);
+    EXPECT_EQ(get(inspect, "p", true).max_process_cmyk_percent, 400);
+    EXPECT_NEAR(get(inspect, "swatch").max_process_cmyk_percent, 300, 1e-10);
+    EXPECT_EQ(get(inspect, "swatch", true).max_process_cmyk_percent, 0);
+    EXPECT_EQ(get(inspect, "quiet").max_process_cmyk_percent, 0);
+    EXPECT_EQ(get(inspect, "quiet", true).max_process_cmyk_percent, 0);
+    EXPECT_EQ(get(inspect, "missing").max_process_cmyk_percent, 0);
+    auto const context = get(inspect, "context", false, doc->getObjectById("quiet")->style);
+    EXPECT_EQ(context.max_process_cmyk_percent, 400);
+    auto const source = doc->getObjectById("source")->style;
+    EXPECT_NEAR(get(inspect, "context", false, source).max_process_cmyk_percent, 300, 1e-10);
+    EXPECT_EQ(get(inspect, "context", true, source).max_process_cmyk_percent, 0);
+}
+
+TEST_F(PreflightPaintTest, SourceCmykPercentUsesOnlyRelevantStops)
+{
+    load(R"svg(<defs>
+      <linearGradient id="mixed">
+        <stop proof:ink="Foil" proof:ink-alternate="device-cmyk(1 1 1 1)" stop-color="device-cmyk(1 1 1 1)"/>
+        <stop offset=".3" stop-color="device-cmyk(.75 .75 .75 1)" stop-opacity="0"/>
+        <stop offset=".6" stop-color="red"/>
+        <stop offset="1" stop-color="device-cmyk(0 0 0 1)"/>
+      </linearGradient>
+      <radialGradient id="point" xlink:href="#mixed" r="0"/>
+      <linearGradient id="partial"><stop proof:ink="Missing"/>
+        <stop offset="1" stop-color="device-cmyk(.5 .5 .5 1)"/></linearGradient>
+      <linearGradient id="clear"><stop stop-color="device-cmyk(1 1 1 1)" stop-opacity="0"/>
+        <stop offset="1" stop-color="red" stop-opacity="0"/></linearGradient>
+      <linearGradient id="unknown"><stop stop-color="device-cmyk(1 1 1 1)" stop-opacity="0"/>
+        <stop offset="1" proof:ink="Missing" stop-opacity="0"/></linearGradient>
+      </defs>
+      <rect id="ramp" fill="url(#mixed)" stroke="url(#point)"/>
+      <rect id="other" fill="url(#partial)" stroke="url(#clear)"/>
+      <rect id="silent" fill="url(#unknown)"/>)svg");
+    PaintInspector inspect(*doc);
+    auto const mixed = get(inspect, "ramp");
+    EXPECT_TRUE(mixed.has_spot && mixed.has_rgb);
+    EXPECT_EQ(mixed.max_process_cmyk_percent, 325);
+    EXPECT_EQ(get(inspect, "ramp", true).max_process_cmyk_percent, 100);
+    auto const partial = get(inspect, "other");
+    EXPECT_TRUE(partial.incomplete);
+    EXPECT_EQ(partial.max_process_cmyk_percent, 250);
+    EXPECT_EQ(get(inspect, "other", true).max_process_cmyk_percent, 0);
+    auto const silent = get(inspect, "silent");
+    EXPECT_TRUE(silent.incomplete);
+    EXPECT_EQ(silent.max_process_cmyk_percent, 0);
+}
+
 TEST_F(PreflightPaintTest, SpotAlternateAndFallbackAreNotProcessPaint)
 {
     load(R"svg(<defs>
@@ -108,6 +171,8 @@ TEST_F(PreflightPaintTest, SpotInventoryUsesResolvedSolidAndContextAtZeroTint)
     EXPECT_EQ(context.spot_inks, direct.spot_inks);
     EXPECT_TRUE(get(inspect, "direct", true).spot_inks.empty());
     EXPECT_TRUE(get(inspect, "context", true).spot_inks.empty());
+    EXPECT_EQ(get(inspect, "direct", true).max_process_cmyk_percent, 0); // Named Black
+    EXPECT_EQ(get(inspect, "context", true).max_process_cmyk_percent, 0); // Registration
     EXPECT_TRUE(get(inspect, "context").spot_inks.empty());
 }
 
@@ -273,13 +338,21 @@ TEST_F(PreflightPaintTest, AssignedPressKeepsSourceModel)
     auto press = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
     ASSERT_TRUE(press);
     doc->getDocumentCMS().addProfile(press, "Press", Colors::RenderingIntent::RELATIVE_COLORIMETRIC);
+    doc->getObjectById("parent")->setAttribute("fill", "#123456 icc-color(Press, 0.25, 0.5, 0.75, 1)");
+    doc->ensureUpToDate();
+    {
+        PaintInspector tagged(*doc);
+        EXPECT_EQ(get(tagged, "child").max_process_cmyk_percent, 250);
+    }
     doc->getReprRoot()->setAttribute("proof:color-mode", "CMYK");
     doc->getReprRoot()->setAttribute("proof:color-profile", "Press");
     doc->getObjectById("parent")->setAttribute("style", "fill:#123456;stroke:#000000 icc-color(Press, 0, 0, 0, 1)");
     doc->ensureUpToDate();
     PaintInspector inspect(*doc);
     EXPECT_TRUE(get(inspect, "child").has_rgb);
+    EXPECT_EQ(get(inspect, "child").max_process_cmyk_percent, 0);
     EXPECT_EQ(get(inspect, "child", true).model, PaintModel::CMYK);
+    EXPECT_EQ(get(inspect, "child", true).max_process_cmyk_percent, 100);
     EXPECT_FALSE(get(inspect, "child", true).has_rgb);
 }
 

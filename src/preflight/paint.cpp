@@ -49,8 +49,11 @@ PaintInspection flat(Ink::InkColour const &paint)
         case SourceSpace::IccRGB:
             return known(PaintModel::RGB, v[0] == 1 && v[1] == 1 && v[2] == 1);
         case SourceSpace::DeviceCMYK:
-        case SourceSpace::IccCMYK:
-            return known(PaintModel::CMYK, v[0] == 0 && v[1] == 0 && v[2] == 0 && v[3] == 0);
+        case SourceSpace::IccCMYK: {
+            auto result = known(PaintModel::CMYK, v[0] == 0 && v[1] == 0 && v[2] == 0 && v[3] == 0);
+            result.max_process_cmyk_percent = 100 * (v[0] + v[1] + v[2] + v[3]);
+            return result;
+        }
         case SourceSpace::DeviceGray:
         case SourceSpace::IccGray:
             return known(PaintModel::Gray, v[0] == 1);
@@ -114,6 +117,7 @@ PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &
         auto paint = _resolver.gradient_stop(*stop);
         auto const *colour = std::get_if<Ink::InkColour>(&paint.value);
         if (!colour) {
+            transparent &= stop->getColor().getOpacity() == 0;
             result.incomplete = true;
             continue;
         }
@@ -124,12 +128,17 @@ PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &
         else if (result.model != sample.model) result.model = PaintModel::Mixed;
         result.has_rgb |= sample.has_rgb;
         result.has_spot |= sample.has_spot;
+        result.max_process_cmyk_percent = std::max(result.max_process_cmyk_percent, sample.max_process_cmyk_percent);
         if (sample.has_spot) add_spots(result, *colour);
     }
     // A transparent endpoint can still contribute colour during interpolation.
     // Only a completely transparent, fully resolved ramp paints nothing.
-    if (result.incomplete) result.model = PaintModel::Unknown;
-    else if (transparent) result = known(PaintModel::None);
+    if (result.incomplete) {
+        result.model = PaintModel::Unknown;
+        if (transparent) result.max_process_cmyk_percent = 0;
+    } else if (transparent) {
+        result = known(PaintModel::None);
+    }
     return result;
 }
 
@@ -149,14 +158,19 @@ PaintInspection PaintInspector::source_paint(SPObject const &carrier, SPStyle co
 {
     SPIPaint const &paint = stroke ? static_cast<SPIPaint const &>(style.stroke) : style.fill;
     if (paint.isContext()) return {};
+    auto const opacity = stroke ? style.stroke_opacity.value : style.fill_opacity.value;
+    SPStop const *context_stop = nullptr;
     if (paint.isPaintserver()) {
-        auto const *g = cast<SPGradient>(paint.href->getObject());
+        auto const g = cast<SPGradient>(paint.href->getObject());
         if (!g) return {}; // Patterns need their own content traversal.
-        auto const *source = g->getVector();
+        auto const source = g->getVector();
         if (!g->isSolid() && !(source && source->isSolid())) {
             if (!source) return {};
             return gradient(*g, *source);
         }
+        // A zero-opacity context operation masks the swatch's own alpha
+        // in the resolved product. Its stop may still supply visible colour.
+        if (!opacity && source) context_stop = source->getFirstStop();
     }
     auto resolved = stroke ? _resolver.stroke(style, carrier) : _resolver.fill(style, carrier);
     if (std::holds_alternative<std::monostate>(resolved.value)) return known(PaintModel::None);
@@ -164,9 +178,9 @@ PaintInspection PaintInspector::source_paint(SPObject const &carrier, SPStyle co
         // The caller checks the operation's opacity. A context paint supplies
         // only the colour, never its referring object's fill/stroke opacity.
         if (paint.isColor() && paint.getColor().getOpacity() == 0) return known(PaintModel::None);
-        auto const opacity = stroke ? style.stroke_opacity.value : style.fill_opacity.value;
         if (opacity && resolved.alpha == 0) return known(PaintModel::None);
         auto result = flat(*colour);
+        if (context_stop && context_stop->getColor().getOpacity() == 0) result.max_process_cmyk_percent = 0;
         if (result.has_spot) add_spots(result, *colour);
         return result;
     }

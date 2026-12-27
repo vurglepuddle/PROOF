@@ -20,6 +20,8 @@ bool Policy::uses_custom_bleed() const
 
 bool Policy::valid() const
 {
+    if (!(maximum_cmyk_percent >= 0 && maximum_cmyk_percent <= 400 &&
+          maximum_cmyk_percent == std::floor(maximum_cmyk_percent))) return false;
     if (text_margin_mm != 0 && !(text_margin_mm >= 0.01 && text_margin_mm <= 100000)) return false;
     for (auto value : {output_scale, minimum_ppi, minimum_em_pt, minimum_line_pt}) {
         if (!(value > 0 && std::isfinite(value))) return false;
@@ -46,6 +48,8 @@ Description description(Rule rule)
         case Rule::RgbFill: return {"rgb-fill", N_("The fill uses RGB. Check its conversion for print.")};
         case Rule::RgbStroke: return {"rgb-stroke", N_("The stroke uses RGB. Check its conversion for print.")};
         case Rule::RgbImage: return {"rgb-image", N_("The picture uses RGB. Check its conversion for print.")};
+        case Rule::HighCmykFill: return {"high-cmyk-fill", N_("The highest CMYK mix in this fill is %1. The source colour limit is %2.")};
+        case Rule::HighCmykStroke: return {"high-cmyk-stroke", N_("The highest CMYK mix in this stroke is %1. The source colour limit is %2.")};
         case Rule::WhiteOverprint: return {"white-overprint", N_("White is set to overprint. It can disappear on the printed page.")};
         case Rule::InkConflict: return {"ink-conflict", N_("The ink %1 has conflicting full-strength definitions. Compare %2 before printing.")};
         case Rule::SimilarInkNames: return {"similar-ink-names", N_("Similar ink names %1 can produce separate plates. Check the names in Swatches.")};
@@ -88,11 +92,11 @@ Description description(Rule rule)
     return {"unknown", N_("This rule could not be evaluated.")};
 }
 
-std::string number(double value)
+std::string number(double value, int precision = 5)
 {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(5) << value;
+    out << std::setprecision(precision) << value;
     return out.str();
 }
 
@@ -174,6 +178,14 @@ std::string describe(Finding const &f)
     if (f.rule == Rule::SimilarInkNames) return Glib::ustring::compose(message, short_list(f.inks)).raw();
     if (f.rule == Rule::InkDefinition) return Glib::ustring::compose(message, short_list(f.definitions)).raw();
     if (f.value) {
+        if (f.rule == Rule::HighCmykFill || f.rule == Rule::HighCmykStroke) {
+            // Show enough digits to distinguish e.g. 300.0001% from a 300% limit.
+            auto const amount = f.value->high;
+            auto const limit = number(f.value->limit);
+            auto shown = number(amount);
+            if (shown == limit) shown = number(amount, 14);
+            return Glib::ustring::compose(message, shown + "%", limit + "%").raw();
+        }
         auto const width = f.rule == Rule::ThinStroke ? f.value->high : f.value->low;
         return Glib::ustring::compose(message, number(width), number(f.value->limit)).raw();
     }
@@ -202,6 +214,7 @@ std::string json(Report const &report)
     out << R"(,"advisory":{"minimum_ppi":)" << p.minimum_ppi
         << R"(,"minimum_em_pt":)" << p.minimum_em_pt << R"(,"minimum_line_pt":)" << p.minimum_line_pt
         << R"(,"text_margin_mm":)" << p.text_margin_mm
+        << R"(,"maximum_cmyk_percent":)" << p.maximum_cmyk_percent
         << R"(},"counts":{"problems":)" << report.count(Severity::Problem)
         << R"(,"warnings":)" << report.count(Severity::Warning)
         << R"(,"not_checked":)" << report.count(Severity::NotChecked)

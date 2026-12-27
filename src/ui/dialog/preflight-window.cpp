@@ -196,7 +196,7 @@ private:
     Gtk::Expander _inks;
     Gtk::TextView _ink_names;
     Gtk::Grid _settings;
-    PolicyField _scale, _ppi, _type, _line, _margin;
+    PolicyField _scale, _ppi, _type, _line, _margin, _cmyk;
     Gtk::SpinButton *_invalid = nullptr;
     Gtk::CheckButton _bleed{_("Include document _bleed in this check"), true};
     Gtk::CheckButton _custom{_("Use sa_ved custom PDF bleed in this check"), true}, _trim{_("Tr_im only"), true};
@@ -251,10 +251,17 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _margin.set_width_chars(9);
     _margin.set_tooltip_text(_("Approximate distance from live text bounds to the nearest trim edge in mm at final size. "
                                "Text converted to paths is excluded. Set to 0 to turn off."));
-    auto hint = Gtk::make_managed<Gtk::Label>(_("Minimum gap to trim. Set to 0 to turn off."));
+    field(_("CMY_K limit (%)"), "PreflightCmykLimit", _cmyk, 2, 2, policy.maximum_cmyk_percent, 1, 0, 0);
+    _cmyk.set_range(0, 400);
+    _cmyk.set_tooltip_text(_("Sum of C, M, Y and K in each source fill, stroke or gradient stop. "
+                             "Excludes pictures, spot inks and the effects of overlapping artwork."));
+    auto hint = Gtk::make_managed<Gtk::Label>(
+        _("Text margin checks the gap to trim. CMYK limit checks individual colours. Set either to 0 to turn it off."));
     readable(*hint);
-    _settings.attach(*hint, 2, 2, 2, 1);
+    _settings.attach(*hint, 0, 3, 4, 1);
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_margin.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   hint->gobj(), nullptr, -1);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_cmyk.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                    hint->gobj(), nullptr, -1);
     bleed_options();
     _recheck.set_name("PreflightRecheck");
@@ -440,7 +447,7 @@ void PreflightWindow::bleed_options()
     _bleed.set_tooltip_text(_("This reads the saved PDF setting when the window opens. Change the actual PDF under Marks and Bleeds."));
     _bleed.signal_toggled().connect([this] { changed(); });
     if (_saved_bleed == PageBleed::Sides{}) {
-        _settings.attach(_bleed, 0, 3, 4, 1);
+        _settings.attach(_bleed, 0, 4, 4, 1);
         return;
     }
 
@@ -453,15 +460,15 @@ void PreflightWindow::bleed_options()
         button->signal_toggled().connect([this] { changed(); });
     }
     _custom.set_active(true);
-    _settings.attach(_bleed, 0, 3, 2, 1);
-    _settings.attach(_trim, 2, 3, 2, 1);
-    _settings.attach(_custom, 0, 4, 4, 1);
+    _settings.attach(_bleed, 0, 4, 2, 1);
+    _settings.attach(_trim, 2, 4, 2, 1);
+    _settings.attach(_custom, 0, 5, 4, 1);
     auto const &[top, right, bottom, left] = _saved_bleed;
     auto details = Gtk::make_managed<Gtk::Label>(Glib::ustring::compose(
         _("Saved PDF bleed    Top %1 pt    Right %2 pt    Bottom %3 pt    Left %4 pt"), top, right, bottom, left));
     details->set_name("PreflightBleedAmounts");
     readable(*details);
-    _settings.attach(*details, 0, 5, 4, 1);
+    _settings.attach(*details, 0, 6, 4, 1);
 }
 
 void PreflightWindow::changed()
@@ -497,7 +504,9 @@ void PreflightWindow::recheck()
         !accept(_type, policy.minimum_em_pt, _("Enter a minimum type size from 0.01 to 100000 pt.")) ||
         !accept(_line, policy.minimum_line_pt, _("Enter a minimum line width from 0.01 to 100000 pt.")) ||
         !accept(_margin, policy.text_margin_mm,
-                _("Enter a text margin from 0.01 to 100000 mm with up to two decimal places, or 0 to turn off."))) return;
+                _("Enter a text margin from 0.01 to 100000 mm with up to two decimal places, or 0 to turn off.")) ||
+        !accept(_cmyk, policy.maximum_cmyk_percent,
+                _("Enter a whole CMYK percentage from 1 to 400, or 0 to turn off."))) return;
     policy.output_scale /= 100;
     policy.include_page_bleed = _bleed.get_active();
     if (_custom.get_active()) policy.custom_bleed_pt = _saved_bleed;

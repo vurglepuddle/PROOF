@@ -436,6 +436,14 @@ struct Capture {
                     }
                 }
                 if (colour.has_rgb) add(line ? Rule::RgbStroke : Rule::RgbFill, Severity::Warning, {}, run);
+                // This compares a source colour before opacity or press conversion.
+                // Allow for double rounding in the four-channel sum at the limit.
+                auto const max_cmyk = capture.result.policy.maximum_cmyk_percent;
+                auto const amount = colour.max_process_cmyk_percent;
+                if (max_cmyk > 0 && amount - max_cmyk > 1e-10) {
+                    add(line ? Rule::HighCmykStroke : Rule::HighCmykFill, Severity::Warning,
+                        Measurement{amount, amount, max_cmyk}, run);
+                }
                 if (colour.white) {
                     auto flags = Ink::PaintResolver::instance_overprint(carrier);
                     if (line ? flags.stroke : flags.fill) add(Rule::WhiteOverprint, Severity::Warning, {}, run);
