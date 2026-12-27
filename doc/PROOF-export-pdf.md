@@ -14,7 +14,18 @@ its batch rows) the PDF format's gear holds one button, **PDF Options…**, whic
 window with **OK**; the panel's export then uses the stored values without a window each time.
 The command line never opens it.
 
-- **PDF Preset** offers `[PROOF Default]` and saved settings by name.
+- **PDF Preset** offers `[PROOF Default]`, saved settings by name
+  and two built-in choices when supported by the writer.
+  - **[Print with trim marks]** starts from the default settings,
+    adds trim marks and uses each page's document bleed. If the
+    page has no bleed, this choice adds none.
+  - **[Small preview]** reduces eligible RGB and grayscale PNGs
+    above 225 ppi to 150 ppi. The exported pictures lose detail.
+    The preset leaves JPEG and Fast Web View off.
+
+  The General tab describes the choice. You can change any setting
+  and save a copy under your own name. An existing saved preset
+  keeps its name even if it matches a built-in choice.
   Use **Save Preset** to keep the current options. Type up to 60 characters.
   A name that differs only in case or spacing needs an explicit **Replace**.
   New and replaced presets are available immediately in the list. They reach
@@ -254,6 +265,24 @@ the original samples, compares unchanged streams for excluded pictures
 and compares both page renders at the same size. It also reopens the
 PDF in PROOF and verifies the colours, opacity and row order of the
 linked and embedded test pictures.
+
+## Monochrome PNGs
+
+Turn on **Keep monochrome PNGs at 1 bit** in **Compression** for
+scanned line art saved as black and white. Each pixel stays black
+or white and the original dimensions stay the same. The PDF uses
+one bit per sample and lossless Flate compression. The final file
+size depends on the image.
+
+This option works on directly placed, linked or embedded, opaque
+1-bit grayscale PNGs. It excludes palette images, profiles, colour
+tags, masks, spot inks, retained samples, interlaced files and
+pixelated rendering. A grayscale photo or a colour picture is never
+converted to black and white. Grayscale JPEG and resolution settings
+do not apply to these 1-bit pixels.
+
+The option starts off. It is stored in presets and Export rows.
+Illustrator copies and LaTeX overlays keep their own handling.
 
 ## Reduce picture resolution
 

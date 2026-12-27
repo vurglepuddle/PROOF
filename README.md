@@ -55,6 +55,11 @@ may offer fewer controls.
    the picture settings and any skipped press, profile or font
    requests before applying it. Save a preset for the next job.
    Use **Manage…** to rename or remove a saved preset.
+   **[Print with trim marks]** includes the document bleed if set.
+   **[Small preview]** reduces eligible RGB and grayscale PNGs
+   above 225 ppi to 150 ppi. For black-and-white line art,
+   [keep a monochrome PNG at 1 bit](doc/PROOF-export-pdf.md#monochrome-pngs)
+   without changing its pixel dimensions.
    For online copies, try
    [lossless RGB compression](doc/PROOF-export-pdf.md#lossless-rgb-pictures)
    or [Fast Web View](doc/PROOF-export-pdf.md#fast-web-view). Fast Web View

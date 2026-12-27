@@ -27,6 +27,7 @@
 #include <gtkmm/listbox.h>
 #include <gtkmm/listboxrow.h>
 #include <gtkmm/spinbutton.h>
+#include <gtkmm/textview.h>
 
 #include "colors/cms/profile.h"
 #include "colors/document-cms.h"
@@ -82,6 +83,7 @@ PdfExportSettings changed_settings()
     settings.fast_web_view = true;
     settings.compress_content = false;
     settings.rgb_prediction = true;
+    settings.mono_png_1bit = true;
     settings.downsample_rgb = "150";
     settings.downsample_gray = "300";
     settings.jpeg_rgb = "80";
@@ -111,6 +113,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.fast_web_view, expected.fast_web_view);
     EXPECT_EQ(actual.compress_content, expected.compress_content);
     EXPECT_EQ(actual.rgb_prediction, expected.rgb_prediction);
+    EXPECT_EQ(actual.mono_png_1bit, expected.mono_png_1bit);
     EXPECT_EQ(actual.downsample_rgb, expected.downsample_rgb);
     EXPECT_EQ(actual.downsample_gray, expected.downsample_gray);
     EXPECT_EQ(actual.jpeg_rgb, expected.jpeg_rgb);
@@ -271,10 +274,12 @@ protected:
     /// @arg bleed_marks - Whether the writer can add bleed marks.
     /// @arg downsample_gray - Whether the writer can reduce eligible grayscale PNGs.
     /// @arg jpeg_gray - Whether the writer offers JPEG compression for them.
+    /// @arg mono_png_1bit - Whether the writer can keep eligible monochrome PNGs at 1 bit.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
                               bool page_information = true, bool compression = true, bool fast_web_view = true,
                               bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true,
-                              bool bleed_marks = true, bool downsample_gray = true, bool jpeg_gray = true)
+                              bool bleed_marks = true, bool downsample_gray = true, bool jpeg_gray = true,
+                              bool mono_png_1bit = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -305,6 +310,7 @@ protected:
         if (bleed_marks) xml += "<param name='bleedMarks' gui-text='Bleed marks' type='bool'>false</param>";
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
         if (rgb_prediction) xml += "<param name='predictRgbImages' gui-text='RGB pictures' type='bool'>false</param>";
+        if (mono_png_1bit) xml += "<param name='monoPng1Bit' gui-text='Monochrome PNGs' type='bool'>false</param>";
         if (downsample_rgb) xml += "<param name='downsampleRgb' gui-text='RGB reduction' type='optiongroup'>"
             "<option value='off'>Off</option><option value='96'>96</option>"
             "<option value='150'>150</option><option value='300'>300</option></param>";
@@ -506,7 +512,7 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
     Gtk::init_gtkmm_internals();
     auto out = output();
     ASSERT_TRUE(out);
-    // The list has only the factory preset, whatever has been saved here before.
+    // The list has only built-in presets, whatever has been saved here before.
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
     prefs->remove(PRESETS);
@@ -591,7 +597,7 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
                     EXPECT_FALSE(modified());
                     links->set_active(false);
                     EXPECT_TRUE(modified());
-                    EXPECT_EQ(preset->get_model()->children().size(), 2u);
+                    EXPECT_EQ(preset->get_model()->children().size(), 4u);
                 }
                 // Nothing is stored before the window closes.
                 expect_settings(PdfExportSettings::load(*out), round == 3 ? factory : custom);
@@ -984,16 +990,16 @@ TEST_F(PdfExportSettingsTest, ManagePresetsRenamesAndRemovesOnlyOnOk)
                 EXPECT_TRUE(window.get_focus() == cancel);
                 click(window, "PdfRemoveCancel");
             });
-            // The factory preset, both of the user's and the row for the changes.
-            EXPECT_EQ(rows(), 4u);
+            // Three built-ins, both of the user's presets and the row for the changes.
+            EXPECT_EQ(rows(), 6u);
             auto const confirm = [](Gtk::Dialog &window) { click(window, "PdfRemoveAccept"); };
             manage(dialog, remove_second, confirm);
-            EXPECT_EQ(rows(), 3u);
+            EXPECT_EQ(rows(), 5u);
             EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label("Nightly"));
 
             // Without their preset, the settings are the factory preset's with changes.
             manage(dialog, [](Gtk::Dialog &window) { click(window, "PdfRemovePreset"); }, confirm);
-            EXPECT_EQ(rows(), 2u);
+            EXPECT_EQ(rows(), 4u);
             EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
             EXPECT_TRUE(links->get_active());
             EXPECT_FALSE(button->is_sensitive());
@@ -1095,6 +1101,162 @@ TEST_F(PdfExportSettingsTest, ManagePresetsExplainsNamesAndFitsALongOne)
     });
     EXPECT_FALSE(accepted);
     EXPECT_EQ(stored_values(), before);
+}
+
+TEST_F(PdfExportSettingsTest, BuiltinPresetsRestoreTheWriterAndExportRows)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const factory = PdfExportSettings::defaults(*out);
+    auto print = factory, preview = factory;
+    print.trim_marks = true;
+    preview.downsample_rgb = preview.downsample_gray = "150";
+    changed_settings().apply(*out);
+    for (int round : {0, 1, 2}) {
+        SCOPED_TRACE(round);
+        auto const before = PdfExportSettings::load(*out);
+        bool const accept = round != 0;
+        bool const printing = round == 2;
+        auto const accepted = run_options(*out, accept ? "PdfSave" : "PdfCancel", [&](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            auto description = control<Gtk::TextView>(dialog, "PdfPresetDescription");
+            auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+            auto bleed = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+            auto rgb = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+            auto gray = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleGray");
+            auto warnings = control<Gtk::Label>(dialog, "PdfSummaryWarnings");
+            auto manager = control<Gtk::Button>(dialog, "PdfManagePresets");
+            ASSERT_TRUE(preset && description && marks && bleed && rgb && gray && warnings && manager);
+            EXPECT_FALSE(manager->is_sensitive());
+            if (printing) EXPECT_EQ(preset->get_active_id(), "small-preview");
+            ASSERT_TRUE(preset->set_active_id("print-trim"));
+            EXPECT_EQ(preset->get_active_text(), _("[Print with trim marks]"));
+            EXPECT_TRUE(bleed->get_active() && marks->get_active());
+            EXPECT_EQ(rgb->get_active_id(), "off");
+            EXPECT_EQ(gray->get_active_id(), "off");
+            auto const trim_description = description->get_buffer()->get_text();
+            EXPECT_TRUE(warnings->get_text().empty());
+            marks->set_active(false);
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[Print with trim marks]")));
+            marks->set_active(true);
+            EXPECT_EQ(preset->get_active_id(), "print-trim");
+
+            ASSERT_TRUE(preset->set_active_id("small-preview"));
+            EXPECT_EQ(preset->get_active_text(), _("[Small preview]"));
+            EXPECT_EQ(preset->get_tooltip_text(), preset->get_active_text());
+            EXPECT_TRUE(bleed->get_active());
+            EXPECT_FALSE(marks->get_active());
+            EXPECT_EQ(rgb->get_active_id(), "150");
+            EXPECT_EQ(gray->get_active_id(), "150");
+            EXPECT_FALSE(warnings->get_text().empty());
+            auto const purpose = description->get_buffer()->get_text();
+            EXPECT_NE(purpose, trim_description);
+            for (auto token : {"225", "150", "1.7"}) EXPECT_TRUE(purpose.find(token) != Glib::ustring::npos);
+            gray->set_active_id("off");
+            EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[Small preview]")));
+            EXPECT_NE(description->get_buffer()->get_text(), purpose);
+            gray->set_active_id("150");
+            EXPECT_EQ(preset->get_active_id(), "small-preview");
+            if (printing) preset->set_active_id("print-trim");
+            expect_settings(PdfExportSettings::load(*out), before);
+        });
+        EXPECT_EQ(accepted, accept);
+        auto const &expected = !accept ? before : printing ? print : preview;
+        expect_settings(PdfExportSettings::load(*out), expected);
+        EXPECT_TRUE(stored_values(PRESETS).empty());
+        if (!accept) continue;
+        Recipe recipe;
+        recipe.id = "org.inkscape.output.pdf.capypdf";
+        recipe.options = read_options(*out);
+        auto const rows = decode_rows(encode_rows({recipe}));
+        ASSERT_EQ(rows.size(), 1u);
+        changed_settings().apply(*out);
+        apply_options(*out, rows[0].options);
+        expect_settings(PdfExportSettings::load(*out), expected);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, BuiltinPresetsRespectTheAvailableWriter)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    // PDF 2.0 only. Each writer has just one of the two kinds of reduction.
+    for (bool rgb : {false, true}) {
+        auto out = output(false, false, false, false, false, false, false, rgb, false, false, !rgb, false);
+        ASSERT_TRUE(out);
+        auto expected = PdfExportSettings::defaults(*out);
+        expected.apply(*out);
+        expected.trim_marks = true;
+        auto const accepted = run_options(*out, "PdfSave", [](Gtk::Dialog &dialog) {
+            auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+            ASSERT_TRUE(preset);
+            EXPECT_FALSE(preset->set_active_id("small-preview"));
+            EXPECT_TRUE(preset->set_active_id("print-trim"));
+        });
+        EXPECT_TRUE(accepted);
+        expect_settings(PdfExportSettings::load(*out), expected);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, BuiltinPresetsLeaveSameNamedUserChoicesIntact)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto saved = PdfExportSettings::defaults(*out);
+    saved.layers = false;
+    auto presets = PdfPresets::load(*out);
+    auto const user_name = Glib::ustring(_("[Small preview]"));
+    ASSERT_TRUE(presets.stage(user_name, saved));
+    ASSERT_TRUE(presets.commit());
+    saved.apply(*out);
+    auto const before = stored_values();
+    bool const accepted = run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
+        auto layers = control<Gtk::CheckButton>(dialog, "PdfPreserveLayers");
+        ASSERT_TRUE(preset && layers);
+        EXPECT_EQ(preset->get_active_text(), user_name);
+        EXPECT_FALSE(layers->get_active());
+        ASSERT_TRUE(preset->set_active_id("small-preview"));
+        EXPECT_NE(preset->get_active_text(), user_name);
+        EXPECT_TRUE(layers->get_active());
+        manage(dialog, [&](Gtk::Dialog &window) {
+            auto list = control<Gtk::ComboBoxText>(window, "PdfManagedPreset");
+            ASSERT_TRUE(list);
+            EXPECT_EQ(list->get_model()->children().size(), 1u);
+            EXPECT_EQ(list->get_active_text(), user_name);
+            click(window, "PdfRemovePreset");
+        }, [](Gtk::Dialog &window) { click(window, "PdfRemoveAccept"); });
+        EXPECT_EQ(preset->get_active_id(), "small-preview");
+        EXPECT_EQ(preset->get_active_text(), user_name);
+        ask_name(dialog, [&](Gtk::Dialog &ask) {
+            auto entry = control<Gtk::Entry>(ask, "PdfPresetName");
+            ASSERT_TRUE(entry);
+            EXPECT_TRUE(entry->get_text().empty());
+            entry->set_text(user_name);
+            click(ask, "PdfPresetAccept");
+        });
+        EXPECT_EQ(preset->get_active_text(), user_name);
+        EXPECT_EQ(preset->get_active_row_number(), 1);
+        ASSERT_TRUE(preset->set_active_id("small-preview"));
+        EXPECT_NE(preset->get_active_text(), user_name);
+    });
+    EXPECT_FALSE(accepted);
+    EXPECT_EQ(stored_values(), before);
+    expect_settings(PdfExportSettings::load(*out), saved);
 }
 
 TEST_F(PdfExportSettingsTest, PresetListAppliesSavedPresetsToTheWriter)
@@ -1206,6 +1368,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::fast_web_view));
     EXPECT_TRUE(modified(&PdfExportSettings::compress_content));
     EXPECT_TRUE(modified(&PdfExportSettings::rgb_prediction));
+    EXPECT_TRUE(modified(&PdfExportSettings::mono_png_1bit));
     EXPECT_TRUE(modified(&PdfExportSettings::downsample_rgb));
     EXPECT_TRUE(modified(&PdfExportSettings::downsample_gray));
     EXPECT_TRUE(modified(&PdfExportSettings::jpeg_rgb));
@@ -1219,6 +1382,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     chosen.fast_web_view = true;
     chosen.compress_content = false;
     chosen.rgb_prediction = true;
+    chosen.mono_png_1bit = true;
     chosen.downsample_rgb = "96";
     chosen.downsample_gray = "150";
     chosen.jpeg_rgb = "80";
@@ -1296,7 +1460,7 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
                       "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
                       "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages", "downsampleRgb",
-                      "bleedMarks", "downsampleGray", "jpegRgb", "jpegGray"}) {
+                      "bleedMarks", "downsampleGray", "jpegRgb", "jpegGray", "monoPng1Bit"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1461,7 +1625,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
         {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"}, {"predictRgbImages", "maybe"}, {"downsampleRgb", "72"},
         {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}}, {"bleedMarks", "maybe"},
-        {"downsampleGray", "72"}, {"jpegRgb", "72"}, {"jpegGray", "72"},
+        {"downsampleGray", "72"}, {"jpegRgb", "72"}, {"jpegGray", "72"}, {"monoPng1Bit", "maybe"},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Good", changed_settings()));
@@ -1941,6 +2105,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         expected.emplace("fastWebView", "false");
         expected.emplace("compressContent", "true");
         expected.emplace("predictRgbImages", "false");
+        expected.emplace("monoPng1Bit", "false");
         expected.emplace("downsampleRgb", "off");
         expected.emplace("downsampleGray", "off");
         expected.emplace("jpegRgb", "off");
@@ -2486,6 +2651,195 @@ TEST_F(PdfExportSettingsTest, RgbPredictionIsIndependentAndStagedForStandalonePd
         settings.rgb_prediction = writer == out;
         expect_settings(PdfExportSettings::load(*writer), settings);
     }
+}
+
+TEST_F(PdfExportSettingsTest, MonoPng1BitDefaultsOffForOldRowsPresetsAndWriters)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::can_keep_mono_png(*out));
+    EXPECT_FALSE(PdfExportSettings::can_keep_mono_png(*bare));
+    EXPECT_FALSE(PdfExportSettings::load(*out).mono_png_1bit);
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(settings.mono_png_1bit);
+    settings.mono_png_1bit = true;
+    EXPECT_FALSE(settings.has_warnings());
+    settings.rgb_prediction = true;
+    settings.downsample_rgb = "150";
+    settings.downsample_gray = "300";
+    settings.jpeg_rgb = "80";
+    settings.jpeg_gray = "60";
+    settings.apply(*out);
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    ASSERT_TRUE(presets.commit());
+    Preferences::get()->remove(presets.list()[0].path + "/monoPng1Bit");
+
+    Recipe blank;
+    blank.id = "org.inkscape.output.pdf.capypdf";
+    auto latest = blank;
+    latest.options = read_options(*out);
+    auto old = latest;
+    ASSERT_EQ(old.options.erase("monoPng1Bit"), 1u);
+    auto const rows = decode_rows(encode_rows({old, latest, blank}));
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_TRUE(rows[2].options.empty());
+    for (auto writer : {bare, out}) {
+        auto const loaded = PdfPresets::load(*writer);
+        ASSERT_EQ(loaded.list().size(), 2u);
+        for (unsigned i : {0u, 1u}) {
+            auto expected = settings;
+            expected.mono_png_1bit = i == 1 && writer == out;
+            expect_settings(loaded.list()[i].settings, expected);
+            ASSERT_NO_THROW(apply_options(*writer, rows[i].options));
+            expect_settings(PdfExportSettings::load(*writer), expected);
+        }
+    }
+}
+
+TEST_F(PdfExportSettingsTest, MonoPng1BitIsIndependentOfAdobeImageOptions)
+{
+    namespace JO = UI::Dialog::JobOptions;
+    JO::Capabilities const available{true, true, true, true, true, true, true};
+    for (bool keep : {false, true}) {
+        PdfExportSettings current;
+        current.mono_png_1bit = keep;
+        current.downsample_rgb = "150";
+        auto const draft = JO::preview("<< /DownsampleColorImages false /DownsampleMonoImages true "
+                                       "/MonoImageFilter /CCITTFaxEncode >> setdistillerparams", current, available);
+        ASSERT_TRUE(draft.can_apply()) << draft.error;
+        EXPECT_EQ(draft.skipped, 2u);
+        auto expected = current;
+        expected.downsample_rgb = "off";
+        expect_settings(draft.settings, expected);
+    }
+}
+
+TEST_F(PdfExportSettingsTest, MonoPng1BitIsStagedAndHiddenForLatex)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    auto const enabled = _("Keep eligible 1-bit monochrome PNGs at full size (lossless Flate).\n");
+    auto const standard = _("Use standard handling for monochrome PNGs.\n");
+    auto settings = PdfExportSettings::defaults(*out);
+    settings.apply(*out);
+    auto check = [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto mono = control<Gtk::CheckButton>(dialog, "PdfMonoPng1Bit");
+        auto detail = control<Gtk::Label>(dialog, "PdfMonoPngDetail");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && mono && detail && mode && summary);
+        sections->select_row(*sections->get_row_at_index(1));
+        EXPECT_TRUE(mono->get_mapped() && mono->get_use_underline() && mono->grab_focus());
+        EXPECT_TRUE(detail->is_visible() && detail->get_wrap() && !detail->get_text().empty());
+        EXPECT_FALSE(mono->get_active());
+        EXPECT_TRUE(summary->get_text().find(standard) != Glib::ustring::npos);
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(mono->gobj())));
+        EXPECT_TRUE(summary->get_text().find(enabled) != Glib::ustring::npos);
+        mode->set_active_id("LaTeX");
+        EXPECT_FALSE(mono->get_visible() || detail->get_visible());
+        EXPECT_TRUE(summary->get_text().find(enabled) == Glib::ustring::npos);
+        EXPECT_TRUE(summary->get_text().find(standard) == Glib::ustring::npos);
+        mode->set_active_id("embed");
+        EXPECT_TRUE(mono->is_visible() && mono->get_active());
+        EXPECT_FALSE(out->get_param_bool("monoPng1Bit"));
+    };
+    EXPECT_FALSE(run_options(*out, "PdfCancel", check));
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_TRUE(run_options(*out, "PdfSave", check));
+    settings.mono_png_1bit = true;
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_FALSE(run_options(*bare, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto mono = control<Gtk::CheckButton>(dialog, "PdfMonoPng1Bit");
+        auto detail = control<Gtk::Label>(dialog, "PdfMonoPngDetail");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(mono && detail && summary);
+        EXPECT_FALSE(mono->get_visible() || detail->get_visible());
+        EXPECT_TRUE(summary->get_text().find(standard) == Glib::ustring::npos);
+        EXPECT_TRUE(summary->get_text().find(enabled) == Glib::ustring::npos);
+    }));
+}
+
+TEST_F(PdfExportSettingsTest, MonoPng1BitAndGrayJpegStayReachableInSmallWindow)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto const original = PdfExportSettings::defaults(*out);
+    original.apply(*out);
+    EXPECT_FALSE(run_options(*out, "PdfCancel", [](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto mono = control<Gtk::CheckButton>(dialog, "PdfMonoPng1Bit");
+        auto gray = control<Gtk::ComboBoxText>(dialog, "PdfJpegGray");
+        ASSERT_TRUE(sections && mono && gray);
+        sections->select_row(*sections->get_row_at_index(1));
+
+        // Use the minimum size for this theme and wait for GTK's layout and paint cycle.
+        auto window = GTK_WIDGET(dialog.gobj());
+        ASSERT_TRUE(gtk_widget_get_mapped(window));
+        int width, height;
+        gtk_widget_measure(window, GTK_ORIENTATION_HORIZONTAL, -1, &width, nullptr, nullptr, nullptr);
+        gtk_widget_measure(window, GTK_ORIENTATION_VERTICAL, width, &height, nullptr, nullptr, nullptr);
+        dialog.set_default_size(width, height);
+        gtk_test_widget_wait_for_draw(window);
+        auto scroll = gtk_widget_get_ancestor(GTK_WIDGET(mono->gobj()), GTK_TYPE_SCROLLED_WINDOW);
+        ASSERT_TRUE(scroll);
+        ASSERT_EQ(gtk_widget_get_ancestor(GTK_WIDGET(gray->gobj()), GTK_TYPE_SCROLLED_WINDOW), scroll);
+        auto viewport = gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroll));
+        ASSERT_TRUE(GTK_IS_VIEWPORT(viewport));
+        auto page = gtk_viewport_get_child(GTK_VIEWPORT(viewport));
+        ASSERT_TRUE(page);
+        auto adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+        ASSERT_GT(gtk_adjustment_get_page_size(adjustment), 0);
+        GtkPolicyType vertical;
+        gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(scroll), nullptr, &vertical);
+        EXPECT_TRUE(vertical == GTK_POLICY_AUTOMATIC || vertical == GTK_POLICY_ALWAYS);
+
+        // A mapped control can still be below the viewport. Scroll to each actual allocation.
+        auto reach = [&](Gtk::Widget &widget) {
+            SCOPED_TRACE(widget.get_name().raw());
+            ASSERT_TRUE(widget.get_mapped() && widget.is_sensitive());
+            graphene_rect_t box{};
+            ASSERT_TRUE(gtk_widget_compute_bounds(widget.gobj(), page, &box));
+            auto const before = gtk_adjustment_get_value(adjustment);
+            auto const bottom = box.origin.y + box.size.height;
+            gtk_adjustment_clamp_page(adjustment, box.origin.y, bottom);
+            gtk_test_widget_wait_for_draw(window);
+            if (bottom > before + gtk_adjustment_get_page_size(adjustment) + 1) {
+                EXPECT_GT(gtk_adjustment_get_value(adjustment), before);
+            }
+            ASSERT_TRUE(gtk_widget_compute_bounds(widget.gobj(), viewport, &box));
+            EXPECT_GT(box.size.width, 0);
+            EXPECT_GT(box.size.height, 0);
+            EXPECT_GE(box.origin.x, -1);
+            EXPECT_GE(box.origin.y, -1);
+            EXPECT_LE(box.origin.x + box.size.width, gtk_widget_get_width(viewport) + 1);
+            EXPECT_LE(box.origin.y + box.size.height, gtk_widget_get_height(viewport) + 1);
+            EXPECT_TRUE(widget.grab_focus() && UI::contains_focus(widget));
+        };
+        ASSERT_NO_FATAL_FAILURE(reach(*mono));
+        ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(mono->gobj())));
+        EXPECT_TRUE(mono->get_active());
+        ASSERT_NO_FATAL_FAILURE(reach(*gray));
+        g_signal_emit_by_name(gray->gobj(), "move-active", GTK_SCROLL_STEP_DOWN);
+        EXPECT_EQ(gray->get_active_id(), "95");
+        EXPECT_TRUE(mono->get_active());
+    }));
+    expect_settings(PdfExportSettings::load(*out), original);
 }
 
 TEST_F(PdfExportSettingsTest, RgbDownsamplingIsOptInForRowsPresetsAndWriters)

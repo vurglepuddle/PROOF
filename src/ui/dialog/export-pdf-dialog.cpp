@@ -111,6 +111,11 @@ bool PdfExportSettings::can_predict_rgb(Extension::Output const &output)
     return has_flag(output, "predictRgbImages");
 }
 
+bool PdfExportSettings::can_keep_mono_png(Extension::Output const &output)
+{
+    return has_flag(output, "monoPng1Bit");
+}
+
 namespace {
 // Also for grayscale, which has an option of its own with the same sizes.
 bool known_rgb_size(std::string_view value)
@@ -212,6 +217,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
     settings.fast_web_view = output.get_param_bool("fastWebView", false);
     settings.compress_content = output.get_param_bool("compressContent", true);
     settings.rgb_prediction = output.get_param_bool("predictRgbImages", false);
+    settings.mono_png_1bit = output.get_param_bool("monoPng1Bit", false);
     settings.jpeg_rgb = read_jpeg_quality(output, "jpegRgb");
     settings.jpeg_gray = read_jpeg_quality(output, "jpegGray");
     if (can_downsample_rgb(output)) {
@@ -249,6 +255,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
     if (offers_fast_web_view(output)) output.set_param_bool("fastWebView", fast_web_view);
     if (can_choose_compression(output)) output.set_param_bool("compressContent", compress_content);
     if (can_predict_rgb(output)) output.set_param_bool("predictRgbImages", rgb_prediction);
+    if (can_keep_mono_png(output)) output.set_param_bool("monoPng1Bit", mono_png_1bit);
     write_jpeg_quality(output, "jpegRgb", jpeg_rgb);
     write_jpeg_quality(output, "jpegGray", jpeg_gray);
     if (can_downsample_rgb(output)) {
@@ -281,10 +288,10 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
     }
     return page_bleed != preset.page_bleed || thumbnails != preset.thumbnails ||
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
-           rgb_prediction != preset.rgb_prediction || downsample_rgb != preset.downsample_rgb ||
-           downsample_gray != preset.downsample_gray || jpeg_rgb != preset.jpeg_rgb ||
-           jpeg_gray != preset.jpeg_gray || trim_marks != preset.trim_marks || bleed_marks != preset.bleed_marks ||
-           registration_marks != preset.registration_marks ||
+           rgb_prediction != preset.rgb_prediction || mono_png_1bit != preset.mono_png_1bit ||
+           downsample_rgb != preset.downsample_rgb || downsample_gray != preset.downsample_gray ||
+           jpeg_rgb != preset.jpeg_rgb || jpeg_gray != preset.jpeg_gray || trim_marks != preset.trim_marks ||
+           bleed_marks != preset.bleed_marks || registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
            ((trim_marks || bleed_marks || registration_marks || colour_bar || page_information) &&
             differ(trim_mark_offset, preset.trim_mark_offset)) ||
@@ -302,7 +309,7 @@ constexpr char const *PRESET_KEYS[] = {
     "name", "PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "bleedMarks", "trimMarkOffset",
     "trimMarkWeight", "registrationMarks", "colourBars", "pageInformation", "preserveHyperlinks", "preserveLayers",
     "embedThumbnails", "fastWebView", "compressContent", "predictRgbImages", "downsampleRgb", "downsampleGray",
-    "jpegRgb", "jpegGray", "blurToBitmap", "resolution"};
+    "jpegRgb", "jpegGray", "monoPng1Bit", "blurToBitmap", "resolution"};
 
 /// A group of the preferences as it is now, with its id. Values of the groups in it have a path as their key,
 /// such as "name/id".
@@ -430,6 +437,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
     if (record.contains("fastWebView")) flag("fastWebView", settings.fast_web_view);
     if (record.contains("compressContent")) flag("compressContent", settings.compress_content);
     if (record.contains("predictRgbImages")) flag("predictRgbImages", settings.rgb_prediction);
+    if (record.contains("monoPng1Bit")) flag("monoPng1Bit", settings.mono_png_1bit);
     auto jpeg = [&](char const *option, std::string &quality) {
         if (record.contains(option)) quality = raw(option);
         if (!known_jpeg_quality(quality)) valid = false;
@@ -476,6 +484,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::offers_fast_web_view(output)) settings->fast_web_view = false;
         if (!PdfExportSettings::can_choose_compression(output)) settings->compress_content = true;
         if (!PdfExportSettings::can_predict_rgb(output)) settings->rgb_prediction = false;
+        if (!PdfExportSettings::can_keep_mono_png(output)) settings->mono_png_1bit = false;
         if (!PdfExportSettings::can_downsample_rgb(output)) settings->downsample_rgb = "off";
         if (!PdfExportSettings::can_downsample_gray(output)) settings->downsample_gray = "off";
         if (!PdfExportSettings::can_encode_jpeg(output)) settings->jpeg_rgb = "off";
@@ -643,6 +652,7 @@ bool PdfPresets::commit()
         prefs->setBool(key("fastWebView"), settings.fast_web_view);
         prefs->setBool(key("compressContent"), settings.compress_content);
         prefs->setBool(key("predictRgbImages"), settings.rgb_prediction);
+        prefs->setBool(key("monoPng1Bit"), settings.mono_png_1bit);
         prefs->setString(key("downsampleRgb"), settings.downsample_rgb);
         prefs->setString(key("downsampleGray"), settings.downsample_gray);
         prefs->setString(key("jpegRgb"), settings.jpeg_rgb);
@@ -1054,6 +1064,7 @@ public:
         , _fast_web_view_available(_offers_fast_web_view && fast_web_view_available(output))
         , _can_choose_compression(PdfExportSettings::can_choose_compression(output))
         , _can_predict_rgb(PdfExportSettings::can_predict_rgb(output))
+        , _can_keep_mono_png(PdfExportSettings::can_keep_mono_png(output))
         , _can_downsample_rgb(PdfExportSettings::can_downsample_rgb(output))
         , _can_downsample_gray(PdfExportSettings::can_downsample_gray(output))
         , _can_encode_jpeg(PdfExportSettings::can_encode_jpeg(output))
@@ -1083,8 +1094,20 @@ public:
         top->set_row_spacing(10);
         content->append(*top);
         _preset.set_name("PdfPreset");
-        _preset.append("default", _("[PROOF Default]"));
-        for (auto const &preset : _presets.list()) _preset.append(preset.name);
+        if (has_flag(output, "trimMarks") && has_flag(output, "usePageBleed")) {
+            auto print = _defaults;
+            print.trim_marks = true;
+            _builtins.push_back({"print-trim", _("[Print with trim marks]"), print,
+                                 _("Adds trim marks and includes each page's document bleed, if set.")});
+        }
+        if (_can_downsample_rgb && _can_downsample_gray) {
+            auto preview = _defaults;
+            preview.downsample_rgb = preview.downsample_gray = "150";
+            _builtins.push_back({"small-preview", _("[Small preview]"), preview,
+                                 _("Reduces eligible RGB and grayscale PNGs above 225 ppi to 150 ppi. "
+                                   "This discards detail. No JPEG compression is added.")});
+        }
+        list_presets();
         _preset.set_active(0);
         _preset.set_hexpand();
         // A long name loses its middle, because the end may say that it's modified.
@@ -1173,11 +1196,14 @@ public:
         scroll->set_has_frame();
         scroll->set_min_content_height(95);
         scroll->set_hexpand();
+        _description.set_name("PdfPresetDescription");
         _description.set_editable(false);
         _description.set_cursor_visible(false);
         _description.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
         _description.set_margin(6);
         scroll->set_child(_description);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_preset.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _description.gobj(), nullptr, -1);
         description->append(*scroll);
         pages[0]->append(*description);
         _trim_warning.set_name("PdfTrimWarning");
@@ -1265,6 +1291,20 @@ public:
         pages[1]->append(_rgb_detail);
         gtk_accessible_update_relation(GTK_ACCESSIBLE(_rgb_prediction.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                        _rgb_detail.gobj(), nullptr, -1);
+        _mono_png_1bit.set_name("PdfMonoPng1Bit");
+        _mono_png_1bit.set_label(_("_Keep monochrome PNGs at 1 bit"));
+        _mono_png_1bit.set_use_underline();
+        pages[1]->append(_mono_png_1bit);
+        _mono_detail.set_name("PdfMonoPngDetail");
+        _mono_detail.set_xalign(0);
+        _mono_detail.set_wrap();
+        _mono_detail.set_text(_("Off uses standard PNG handling. On keeps the original pixel dimensions with lossless "
+                                "Flate compression. Only directly placed, opaque 1-bit grayscale PNGs without color "
+                                "tags, masks or interlacing qualify. Skips pixelated rendering and retained inks."));
+        _mono_png_1bit.set_tooltip_text(_mono_detail.get_text());
+        pages[1]->append(_mono_detail);
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(_mono_png_1bit.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       _mono_detail.gobj(), nullptr, -1);
         auto downsample_label = label(_("_Downsample RGB PNGs:"));
         downsample_label->set_use_underline();
         downsample_label->set_mnemonic_widget(_downsample_rgb);
@@ -1542,6 +1582,7 @@ public:
         _fast_web_view.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _compress_content.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _rgb_prediction.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _mono_png_1bit.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _downsample_gray.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _jpeg_rgb.signal_changed().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -1653,6 +1694,7 @@ private:
         _fast_web_view.set_active(settings.fast_web_view);
         _compress_content.set_active(settings.compress_content);
         _rgb_prediction.set_active(settings.rgb_prediction);
+        _mono_png_1bit.set_active(settings.mono_png_1bit);
         _downsample_rgb.set_active_id(settings.downsample_rgb);
         _downsample_gray.set_active_id(settings.downsample_gray);
         _jpeg_rgb.set_active_id(settings.jpeg_rgb);
@@ -1705,18 +1747,50 @@ private:
         return true;
     }
 
-    // The list has the factory preset, the user's presets and then a row for a preset with changes, which
-    // is only there when needed.
-    int modified_row() const { return 1 + int(_presets.list().size()); }
+    // Preserve the positions and matching priority of the default and the user's presets.
+    // The extra built-ins come next, followed by the optional Modified row.
+    struct Builtin {
+        char const *id;
+        Glib::ustring name;
+        PdfExportSettings settings;
+        Glib::ustring description;
+    };
+
+    int first_builtin() const { return 1 + int(_presets.list().size()); }
+    bool saved_base() const { return _base > 0 && _base < first_builtin(); }
+    int modified_row() const { return first_builtin() + int(_builtins.size()); }
     bool has_modified_row() const { return int(_preset.get_model()->children().size()) > modified_row(); }
+
+    Glib::ustring builtin_name(Builtin const &preset) const
+    {
+        // An earlier version or a different language may have allowed this exact name.
+        if (!_presets.find(preset.name)) return preset.name;
+        auto const marked = Glib::ustring::compose(_("%1 (Built-in)"), preset.name);
+        auto name = marked;
+        for (unsigned n = 2; _presets.find(name); ++n) name = Glib::ustring::format(marked, " ", n);
+        return name;
+    }
+
+    void list_presets()
+    {
+        // A save, rename or removal can also change a built-in's display name.
+        _restoring = true;
+        _preset.remove_all();
+        _preset.append("default", _("[PROOF Default]"));
+        for (auto const &preset : _presets.list()) _preset.append(preset.name);
+        for (auto const &preset : _builtins) _preset.append(preset.id, builtin_name(preset));
+        _restoring = false;
+    }
 
     PdfExportSettings const &base_settings() const
     {
+        if (_base >= first_builtin()) return _builtins[_base - first_builtin()].settings;
         return _base ? _presets.list()[_base - 1].settings : _defaults;
     }
 
     Glib::ustring base_name() const
     {
+        if (_base >= first_builtin()) return builtin_name(_builtins[_base - first_builtin()]);
         return _base ? _presets.list()[_base - 1].name : Glib::ustring(_("[PROOF Default]"));
     }
 
@@ -1728,7 +1802,11 @@ private:
         auto const found = std::find_if(list.begin(), list.end(), [this](auto const &preset) {
             return !_settings.is_modified(preset.settings);
         });
-        return found == list.end() ? 0 : 1 + int(found - list.begin());
+        if (found != list.end()) return 1 + int(found - list.begin());
+        for (int row = first_builtin(); row < modified_row(); ++row) {
+            if (!_settings.is_modified(_builtins[row - first_builtin()].settings)) return row;
+        }
+        return 0;
     }
 
     /// Take over a preset when it is chosen from the list. Like any edit, only OK stores it.
@@ -1783,17 +1861,12 @@ private:
     void save_preset()
     {
         if (!read_typed()) return;
-        PresetNameDialog dialog(*this, _presets, _base ? base_name() : Glib::ustring(), _accept);
+        PresetNameDialog dialog(*this, _presets, saved_base() ? base_name() : Glib::ustring(), _accept);
         if (UI::dialog_run(dialog) != Gtk::ResponseType::OK) return;
-        auto const count = _presets.list().size();
         auto const index = _presets.stage(dialog.name(), _settings, dialog.replaces());
         if (!index) return;
         _base = 1 + int(*index);
-        // Rows move here, which isn't a choice. A replaced preset takes the new spelling of its name.
-        _restoring = true;
-        if (*index < count) _preset.remove_text(_base);
-        _preset.insert(_base, _presets.list()[*index].name);
-        _restoring = false;
+        list_presets();
         show_preset();
     }
 
@@ -1802,21 +1875,14 @@ private:
     void manage_presets()
     {
         if (_presets.list().empty()) return;
-        ManagePresetsDialog dialog(*this, _presets, _base ? _base - 1 : 0, _accept);
+        ManagePresetsDialog dialog(*this, _presets, saved_base() ? _base - 1 : 0, _accept);
         auto const response = UI::dialog_run(dialog);
         auto const index = dialog.index();
         int const row = 1 + int(index);
         if (response == Gtk::ResponseType::OK) {
             if (!_presets.rename(index, dialog.name())) return;
-            _restoring = true;
-            _preset.remove_text(row);
-            _preset.insert(row, _presets.list()[index].name);
-            _restoring = false;
         } else if (response == ManagePresetsDialog::REMOVE) {
             if (!confirm_removal(*this, _presets.list()[index].name, _accept) || !_presets.remove(index)) return;
-            _restoring = true;
-            _preset.remove_text(row);
-            _restoring = false;
             if (row < _base) {
                 --_base;
             } else if (row == _base) {
@@ -1829,6 +1895,7 @@ private:
         } else {
             return;
         }
+        list_presets();
         show_preset();
     }
 
@@ -1842,6 +1909,14 @@ private:
             _("Rename or remove a saved preset. Changes are kept when you choose %1."), _accept)
             : Glib::ustring(_("There are no saved presets to rename or remove.")));
         bool const modified = _settings.is_modified(base_settings());
+        Glib::ustring description;
+        if (!modified && _base >= first_builtin()) {
+            description = _builtins[_base - first_builtin()].description + "\n";
+        }
+        description += _settings.version == "PDF-1.7"
+            ? _("Creates PDF 1.7 files that open in Illustrator and in Acrobat and Adobe Reader 8 and later.")
+            : _("Creates PDF 2.0 files. Illustrator 29 can't open them; Acrobat and Adobe Reader open them.");
+        _description.get_buffer()->set_text(description);
         auto const text = modified ? PdfPresets::modified_label(base_name()) : base_name();
         if (modified) {
             if (has_modified_row() && _modified_text != text) _preset.remove_text(modified_row());
@@ -1874,6 +1949,7 @@ private:
         _settings.fast_web_view = _fast_web_view.get_active();
         _settings.compress_content = _compress_content.get_active();
         _settings.rgb_prediction = _rgb_prediction.get_active();
+        _settings.mono_png_1bit = _mono_png_1bit.get_active();
         _settings.downsample_rgb = _downsample_rgb.get_active_id();
         _settings.downsample_gray = _downsample_gray.get_active_id();
         _settings.jpeg_rgb = _jpeg_rgb.get_active_id();
@@ -1900,6 +1976,8 @@ private:
         _compress_content.set_visible(_can_choose_compression && !latex);
         _rgb_prediction.set_visible(_can_predict_rgb && !latex);
         _rgb_detail.set_visible(_can_predict_rgb && !latex);
+        _mono_png_1bit.set_visible(_can_keep_mono_png && !latex);
+        _mono_detail.set_visible(_can_keep_mono_png && !latex);
         _downsample_row.set_visible(_can_downsample_rgb && !latex);
         _downsample_detail.set_visible(_can_downsample_rgb && !latex);
         _gray_row.set_visible(_can_downsample_gray && !latex);
@@ -1990,9 +2068,6 @@ private:
         _resolution_preset.set_sensitive(_settings.rasterize);
         _resolution.set_sensitive(_settings.rasterize);
         bool const pdf17 = _settings.version == "PDF-1.7";
-        _description.get_buffer()->set_text(pdf17
-            ? _("Creates PDF 1.7 files that open in Illustrator and in Acrobat and Adobe Reader 8 and later.")
-            : _("Creates PDF 2.0 files. Illustrator 29 can't open them; Acrobat and Adobe Reader open them."));
         Glib::ustring text = _("Compatibility:") + Glib::ustring(" ") + _compatibility.get_active_text() + "\n" +
             _("Text:") + Glib::ustring(" ") + _text.get_active_text() + "\n";
         text += _settings.strokes ? _("Strokes: Convert to outlines\n") : _("Strokes: Keep strokes\n");
@@ -2002,6 +2077,10 @@ private:
         if (_can_predict_rgb && !latex) {
             text += _settings.rgb_prediction ? _("Try lossless optimization for eligible RGB pictures\n")
                                              : _("Use standard compression for lossless RGB pictures\n");
+        }
+        if (_can_keep_mono_png && !latex) {
+            text += _settings.mono_png_1bit ? _("Keep eligible 1-bit monochrome PNGs at full size (lossless Flate).\n")
+                                            : _("Use standard handling for monochrome PNGs.\n");
         }
         if (_can_downsample_rgb && !latex) {
             if (_settings.downsample_rgb == "off") {
@@ -2095,6 +2174,7 @@ private:
     PdfExportSettings _settings;
     PdfExportSettings const _defaults;
     PdfPresets _presets;
+    std::vector<Builtin> _builtins;
     IntentGuidance const _intent;
     Glib::ustring const _accept; ///< What the button says that stores everything.
     bool const _can_embed_thumbnails;
@@ -2102,6 +2182,7 @@ private:
     bool const _fast_web_view_available;
     bool const _can_choose_compression;
     bool const _can_predict_rgb;
+    bool const _can_keep_mono_png;
     bool const _can_downsample_rgb;
     bool const _can_downsample_gray;
     bool const _can_encode_jpeg;
@@ -2130,6 +2211,8 @@ private:
     Gtk::Label _compression_detail;
     Gtk::CheckButton _rgb_prediction;
     Gtk::Label _rgb_detail;
+    Gtk::CheckButton _mono_png_1bit;
+    Gtk::Label _mono_detail;
     Gtk::Box _downsample_row{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::ComboBoxText _downsample_rgb;
     Gtk::Label _downsample_detail;
