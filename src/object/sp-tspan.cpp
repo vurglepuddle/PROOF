@@ -63,8 +63,18 @@ void SPTSpan::build(SPDocument *doc, Inkscape::XML::Node *repr) {
         this->readAttr(SPAttr::SODIPODI_ROLE);
     }
 
-    // We'll intercept "style" to strip "visibility" property (SVG 1.1 fallback for SVG 2 text) then pass it on.
-    this->readAttr(SPAttr::STYLE);
+    // insert_text_fallback() hides a positioned line of overflow for SVG 1.1
+    // readers. Only undo that marker on load. Removing visibility from every
+    // style (including later edits) revealed deliberately hidden text.
+    auto const *overflow = repr->attribute("data-inkscape-overflow");
+    if (text && (text->has_shape_inside() || text->has_inline_size()) &&
+        overflow && !std::strcmp(overflow, "true") && repr->attribute("x") && repr->attribute("y")) {
+        if (auto css = repr->attribute("style");
+            css && Glib::Regex::match_simple(R"(^\s*visibility\s*:\s*hidden\s*;?\s*$)", css)) {
+            repr->removeAttribute("style");
+        }
+        repr->removeAttribute("data-inkscape-overflow");
+    }
 
     SPItem::build(doc, repr);
 }
@@ -86,15 +96,6 @@ void SPTSpan::set(SPAttr key, const gchar* value) {
                 }
                 break;
                 
-            case SPAttr::STYLE:
-                if (value) {
-                    Glib::ustring style(value);
-                    Glib::RefPtr<Glib::Regex> regex = Glib::Regex::create("visibility\\s*:\\s*hidden;*");
-                    Glib::ustring stripped = regex->replace_literal(style, 0, "", static_cast<Glib::Regex::MatchFlags >(0));
-                    Inkscape::XML::Node *repr = getRepr();
-                    repr->setAttributeOrRemoveIfEmpty("style", stripped);
-                }
-                // Fall through
             default:
                 SPItem::set(key, value);
                 break;

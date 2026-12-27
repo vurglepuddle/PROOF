@@ -10,6 +10,7 @@
 
 #include "document.h"
 #include "colors/ink/paint-resolver.h"
+#include "libnrtype/text-paint.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
@@ -25,6 +26,21 @@
 #include "text-editing.h"
 
 namespace Inkscape::Extension::Internal::PdfBuilder {
+
+void check_text_opacity(Text::Layout const &layout, std::string const &id, ExportReport &report)
+{
+    for (auto const &span : layout.spans()) {
+        auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(
+            layout.input_stream()[span.in_input_stream_item]);
+        if (!src || span.line(&layout).hidden || Text::span_paint(*src) != Text::SpanPaint::PartialOpacity) continue;
+        auto const &style = *src->style;
+        if ((style.fill.isNone() || !style.fill_opacity.value) &&
+            (style.stroke.isNone() || !style.stroke_opacity.value)) continue;
+        report.add(id, _("Partial opacity on a text span was ignored. Set fill or stroke opacity instead."),
+                   Severity::Warning, true);
+        break;
+    }
+}
 
 bool is_cut_name(std::string_view name)
 {
@@ -139,6 +155,21 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                 auto const id = std::string(item->getId() ? item->getId() : "(unnamed)");
                 if (export_test_failure("outline", object_id)) throw std::runtime_error("injected outline conversion failure");
                 te_update_layout_now_recursive(item);
+                // A wholly hidden story has no outlines to emit. Its source
+                // is still valid, just as it is for live PDF text.
+                if (auto const *layout = te_get_layout(item); layout && !layout->spans().empty()) {
+                    bool hidden = false;
+                    auto const contributes = [&](auto const &span) {
+                        auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(
+                            layout->input_stream()[span.in_input_stream_item]);
+                        if (!src) return false;
+                        if (Text::span_outlines(*src)) return true;
+                        hidden = true;
+                        return false;
+                    };
+                    if (!std::ranges::any_of(layout->spans(), contributes) && hidden) return;
+                    check_text_opacity(*layout, id, report);
+                }
                 // Glyph paths keep the flags of each run. Painting paths
                 // separately can change the result where stroked runs overlap.
                 bool const stroked = has_stroked_child(item);

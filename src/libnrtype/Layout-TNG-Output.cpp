@@ -20,12 +20,15 @@
 #include <2geom/bezier-curve.h>
 #include <2geom/elliptical-arc.h>
 #include "style-attachments.h"
+#include "text-paint.h"
+#include "text-editing.h"
 #include "display/drawing-text.h"
 #include "helper/geom.h"
 #include "helper/geom-pathstroke.h"
 #include "print.h"
 #include "extension/print.h"
 #include "object/even-stroke.h"
+#include "object/sp-clippath.h"
 #include "livarot/Path.h"
 #include "livarot/path-description.h"
 #include "font-instance.h"
@@ -40,6 +43,44 @@ using Inkscape::Extension::Internal::CairoGlyphRun;
 
 namespace Inkscape {
 namespace Text {
+
+bool span_visible(Layout::InputStreamTextSource const &source)
+{
+    // Visibility is inherited. An explicitly visible child overrides it.
+    return source.style && source.style->visibility.computed == SP_CSS_VISIBILITY_VISIBLE &&
+           source.style->display.computed != SP_CSS_DISPLAY_NONE;
+}
+
+SpanPaint span_paint(Layout::InputStreamTextSource const &source)
+{
+    if (!span_visible(source)) return SpanPaint::Hidden;
+    // Opacity applies to a subtree. A child cannot undo zero on its parent.
+    // Higher ancestors and effects are handled by the item's own drawing tree.
+    auto paint = SpanPaint::Visible;
+    for (auto style = source.style; style; ) {
+        if (!style->opacity.value || style->display.computed == SP_CSS_DISPLAY_NONE) return SpanPaint::Hidden;
+        auto const *node = style->object;
+        if (!node || !node->parent || is_top_level_text_object(node)) break;
+        if (style->opacity.value < SP_SCALE24_MAX) paint = SpanPaint::PartialOpacity;
+        style = node->parent->style;
+    }
+    return paint;
+}
+
+bool span_paints(Layout::InputStreamTextSource const &source)
+{
+    return span_paint(source) != SpanPaint::Hidden;
+}
+
+bool span_outlines(Layout::InputStreamTextSource const &source)
+{
+    if (span_paints(source)) return true;
+    if (!span_visible(source)) return false;
+    for (auto node = source.style->object; node; node = node->parent) {
+        if (is<SPClipPath>(node)) return true;
+    }
+    return false;
+}
 
 /*
  dx array (character widths) and
@@ -468,7 +509,9 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
     if (!span.font || _input_stream[span.in_input_stream_item]->Type() != TEXT_SOURCE || span.line(this).hidden) {
         return {};
     }
-    auto const &style = *static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item])->style;
+    auto const *source = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]);
+    if (!span_paints(*source)) return {};
+    auto const &style = *source->style;
     auto const &lines = style.text_decoration_line;
     double const size = style.font_size.computed;
     if (!(lines.underline || lines.overline || lines.line_through || lines.blink) || size <= 1.0e-32) {
@@ -731,6 +774,10 @@ void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geo
         // The style comes after that: a colour can be that of the marker's line or of the clone, which
         // the parent knows.
         drawing_text->setStyle(style);
+        // Keep every advance and consume every glyph, including a hidden
+        // middle span. Opacity does not remove the geometry of a clip.
+        if (!span_visible(*text_source)) drawing_text->setVisible(false);
+        else if (!span_paints(*text_source)) drawing_text->setOpacity(0);
         // Set item bounds without filter enlargement
         parent->setItemBounds(paintbox);
     }
@@ -739,6 +786,8 @@ void Layout::show(DrawingGroup *parent, StyleAttachments &style_attachments, Geo
 Geom::OptRect Layout::bounds(Geom::Affine const &transform, bool with_stroke, int start, int length) const
 {
     Geom::OptRect bbox;
+    InputStreamItem const *previous = nullptr;
+    bool paints = false;
     for (auto const &glyph : _glyphs) {
         if (glyph.hidden) continue; // To do: This and the next line should represent the same thing, use on or the other.
         if (_characters[glyph.in_character].in_glyph == -1) continue;
@@ -747,6 +796,16 @@ Geom::OptRect Layout::bounds(Geom::Affine const &transform, bool with_stroke, in
             if (start == -1)
                 start = 0;
             if ((int) glyph.in_character > start + length) continue;
+        }
+        // Geometric bounds, including gradient coordinates, keep the whole
+        // layout. Visual bounds only include spans that can leave a mark.
+        if (with_stroke) {
+            auto const *entry = _input_stream[glyph.span(this).in_input_stream_item];
+            if (entry != previous) {
+                previous = entry;
+                paints = entry->Type() == TEXT_SOURCE && span_paints(*static_cast<InputStreamTextSource const *>(entry));
+            }
+            if (!paints) continue;
         }
         // this could be faster
         Geom::Affine glyph_matrix = glyph.transform(*this);
@@ -808,7 +867,7 @@ Geom::Affine glyph_matrix;
             Span const &span = _spans[_characters[glyph.in_character].in_span];
             Geom::PathVector const *pv = span.font->PathVector(glyph.glyph);
             InputStreamTextSource const *text_source = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]);
-            if (pv) {
+            if (pv && span_paints(*text_source)) {
                 glyph_matrix = glyph.transform(*this);
                 Geom::PathVector temp_pv = (*pv) * glyph_matrix;
                 if (!text_source->style->fill.isNone())
@@ -841,6 +900,10 @@ Geom::Affine glyph_matrix;
             char_x = 0.0;
             Glib::ustring::const_iterator text_iter = span.input_stream_first_character;
             InputStreamTextSource const *text_source = static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]);
+            if (!span_paints(*text_source)) {
+                do { ++char_index; } while (char_index < _characters.size() && _characters[char_index].in_span == span_index);
+                continue;
+            }
             glyph_matrix = Geom::Scale(1.0, -1.0) * (Geom::Affine)Geom::Rotate(_glyphs[glyph_index].rotation);
             if (block_progression == LEFT_TO_RIGHT || block_progression == RIGHT_TO_LEFT) {
                 glyph_matrix[4] = span.line(this).baseline_y + span.baseline_shift;
@@ -998,18 +1061,18 @@ void Layout::showGlyphs(CairoRenderContext *ctx, Geom::OptRect const &box) const
             // are see-through showed where two letters touch. Letters turned one by one are runs of their own.
             std::vector<CairoGlyphRun> runs;
             unsigned const this_span = _characters[_glyphs[glyph_index].in_character].in_span;
+            bool const paints = span_paints(*text_source);
             for (; glyph_index < _glyphs.size(); ++glyph_index) {
                 auto const &character = _characters[_glyphs[glyph_index].in_character];
                 if (character.in_span != this_span) break;
-                if (character.in_glyph == -1) continue;
+                if (!paints || character.in_glyph == -1) continue;
                 auto const place = _glyphs[glyph_index].transform(*this);
                 auto const font_matrix = Geom::Scale(1, -1) * place.withoutTranslation();
                 if (runs.empty() || runs.back().font_matrix != font_matrix) runs.push_back({font_matrix, {}});
                 runs.back().glyphs.push_back({_glyphs[glyph_index].glyph, place[4], place[5]});
             }
 
-            // PROOF: the text's own opacity is applied to it as a whole. A part's own isn't, as on the
-            // canvas: SVG has none for a part of a text.
+            if (runs.empty()) continue;
             second_pass |= ctx->renderGlyphtext(span.font->get_font(), runs, text_source->style, pass, box);
         }
     }
@@ -1396,6 +1459,7 @@ Geom::PathVector Layout::convertToCurves(iterator const &from_glyph, iterator co
     for (int glyph_index = std::max(0, from_glyph._glyph_index) ; glyph_index < to_glyph._glyph_index ; glyph_index++) {
         if (_characters[_glyphs[glyph_index].in_character].in_glyph == -1) continue;
         Span const &span = _glyphs[glyph_index].span(this);
+        if (!span_visible(*static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]))) continue;
         Geom::Affine glyph_matrix = _glyphs[glyph_index].transform(*this);
         Geom::PathVector const *pathv = span.font->PathVector(_glyphs[glyph_index].glyph);
         if (pathv) {
@@ -1415,6 +1479,7 @@ Geom::PathVector Layout::convertToSVG(iterator const &from_glyph, iterator const
     for (int glyph_index = std::max(0, from_glyph._glyph_index); glyph_index < to_glyph._glyph_index; glyph_index++) {
         if (_characters[_glyphs[glyph_index].in_character].in_glyph == -1) continue;
         Span const &span = _glyphs[glyph_index].span(this);
+        if (!span_outlines(*static_cast<InputStreamTextSource const *>(_input_stream[span.in_input_stream_item]))) continue;
         Geom::Affine glyph_matrix = _glyphs[glyph_index].transform(*this);
         auto glyph_id = _glyphs[glyph_index].glyph;
         auto &font = span.font;

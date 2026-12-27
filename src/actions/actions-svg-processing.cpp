@@ -350,6 +350,24 @@ void remove_marker_context_paint(Inkscape::XML::Node *repr, Inkscape::XML::Node 
     }
 }
 
+// A display:none subtree has no layout runs. A nested run can get its
+// visibility or opacity from a parent that disappears on flattening.
+// In either case rebuilding the story from glyphs can lose or expose text.
+static bool needs_text_structure(SPObject const &parent)
+{
+    for (auto const &child : parent.children) {
+        if (is<SPString>(&child)) continue;
+        if (child.style && child.style->display.computed == SP_CSS_DISPLAY_NONE) return true;
+        if (child.style && (child.style->visibility.set || child.style->opacity.value < SP_SCALE24_MAX)) {
+            for (auto const &part : child.children) {
+                if (!is<SPString>(&part)) return true;
+            }
+        }
+        if (needs_text_structure(child)) return true;
+    }
+    return false;
+}
+
 /*
  * Recursively insert SVG 1.1 fallback for SVG 2 text (ignored by SVG 2 renderers including ours).
  * Notes:
@@ -376,6 +394,10 @@ void insert_text_fallback(Inkscape::XML::Node *repr, const SPDocument *original_
                 // No SVG 2 text, nothing to do.
                 return;
             }
+
+            // Preserve the original SVG 2 markup in the export copy. An
+            // explicit in-place Unflow command still requests conversion.
+            if (repr != text->getRepr() && needs_text_structure(*text)) return;
 
             // We will keep this text node but replace all children.
             // Text object must be visible for the text calculatons to work
@@ -420,10 +442,7 @@ void insert_text_fallback(Inkscape::XML::Node *repr, const SPDocument *original_
                 // need to check if it breaks anything:
                 // line_tspan->setAttribute("sodipodi:role", "line");
 
-                // Hide overflow tspan (one line of text).
-                if (text->layout.isHidden(it)) {
-                    line_tspan->setAttribute("style", "visibility:hidden");
-                }
+                bool const overflow = text->layout.isHidden(it);
 
                 Geom::Point line_anchor_point = text->layout.characterAnchorPoint(it);
                 double line_x = line_anchor_point[Geom::X];
@@ -540,6 +559,14 @@ void insert_text_fallback(Inkscape::XML::Node *repr, const SPDocument *original_
 
                 // Add line tspan to document
                 repr->appendChild(line_tspan);
+                if (overflow) {
+                    // SVG 1.1 readers need to hide this line. A reflowable
+                    // reader must distinguish it from a deliberately hidden
+                    // span. Mark it after append, which can build an SPTSpan
+                    // immediately in the document being saved.
+                    line_tspan->setAttribute("data-inkscape-overflow", "true");
+                    line_tspan->setAttribute("style", "visibility:hidden");
+                }
                 Inkscape::GC::release(line_tspan);
 
                 // For center and end justified text, we need to remove any spaces and put them

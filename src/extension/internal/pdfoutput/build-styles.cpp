@@ -39,6 +39,7 @@
 #include "document.h"
 #include <glibmm/ustring.h>
 #include "libnrtype/font-instance.h"
+#include "libnrtype/text-paint.h"
 #include "object/sp-paint-server.h"
 #include "spot-ink.h"
 #include "style.h"
@@ -704,7 +705,7 @@ void Document::prepare_overprint(SPDocument &doc, bool native)
         if (layout) {
             for (auto entry : layout->input_stream()) {
                 auto src = dynamic_cast<Text::Layout::InputStreamTextSource const *>(entry);
-                if (!src || !src->source || !src->style || !src->text_length) continue;
+                if (!src || !src->source || !src->text_length || !Text::span_paints(*src)) continue;
                 auto paint = is<SPString>(src->source) ? src->source->parent : src->source;
                 bool unavailable = blocked;
                 for (auto p = paint; p && p != item; p = p->parent) {

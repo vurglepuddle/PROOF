@@ -13,11 +13,13 @@
 #include "build-text.h"
 
 #include "build-drawing.h"
+#include "export-outlines.h"
 
 #include <algorithm>
 #include <cmath>
 
 #include "libnrtype/Layout-TNG.h"
+#include "libnrtype/text-paint.h"
 #include "libnrtype/font-instance.h"
 #include "style.h"
 #include "object/sp-gradient.h"
@@ -64,7 +66,7 @@ bool splits_text(SPItem const &item)
     auto const *layout = te_get_layout(&item);
     return layout && std::ranges::any_of(layout->input_stream(), [layout](auto const *entry) {
         auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(entry);
-        if (!source || !source->style) return false;
+        if (!source || !Text::span_paints(*source)) return false;
         auto const &style = *source->style;
         auto see_through = [](SPIPaint const &paint, double opacity) {
             return !paint.isNone() && (opacity < 1.0 || (paint.isColor() && paint.getColor().getOpacity() < 1.0));
@@ -131,7 +133,8 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
         }
         _dashed = !values.empty();
     }
-    // The opacity of a part of a text by itself (`opacity` on a tspan) isn't applied, as on the canvas.
+    // Transparent runs have already been left out. Partial span group opacity
+    // remains unsupported. Fill and stroke have separate alpha below.
     double const ca = style->fill_opacity.as_double(), CA = style->stroke_opacity.as_double();
     if (ca != last_ca || CA != last_CA) {
         auto gstate = capypdf::GraphicsState();
@@ -296,8 +299,8 @@ void DrawContext::clip_text_layout(Text::Layout const &layout)
 
     auto &input_stream = layout.input_stream();
     for (Layout::Span const &span : layout.spans()) {
-        auto text_source = static_cast<Layout::InputStreamTextSource const *>(input_stream[span.in_input_stream_item]);
-        if (text_source->Type() != Layout::InputStreamItemType::TEXT_SOURCE || span.line(&layout).hidden) {
+        auto text_source = dynamic_cast<Layout::InputStreamTextSource const *>(input_stream[span.in_input_stream_item]);
+        if (!text_source || !Text::span_visible(*text_source) || span.line(&layout).hidden) {
             continue;
         }
         if (!span.font || !tx.try_set_font(span.font)) {
@@ -503,6 +506,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
         return;
     }
 
+    check_text_opacity(layout, _doc.current_object, _doc.report);
     bool const split = splits_text(item);
     auto const frame = frame_of(item);
     auto tx = TextContext(_doc, _ctx, _soft_mask, &item, frame);
@@ -522,7 +526,7 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
     auto paint = [&](unsigned index, int pass) {
         auto const &span = spans[index];
         auto src = dynamic_cast<Layout::InputStreamTextSource const *>(input[span.in_input_stream_item]);
-        if (!src || span.line(&layout).hidden) return;
+        if (!src || span.line(&layout).hidden || !Text::span_paints(*src)) return;
 
         auto style = src->style;
         auto layers = get_paint_layers(style, context_style);

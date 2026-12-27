@@ -753,8 +753,17 @@ Type inside a marker, or in an object whose clone recolours it, can take its col
 keyword when outlining the source text. When it unlinks a clone, the new paths take their
 colours from that instance. The source and the other instances keep their own paints.
 
-`opacity` on a part of a text, not on all of it, does nothing on screen, as SVG has it. It does nothing in print and in outlines
-either now. An effect on a part of a text showed on screen and wasn't printed; it does nothing now. Fill and stroke opacity on a part work.
+An SVG text span with zero opacity or hidden visibility leaves space in
+the line without printing. A child can restore visibility, but cannot
+undo zero opacity on an enclosing span. The same rules apply to
+the span's underline and strikethrough. For text used to clip other
+artwork, a transparent glyph still contributes its silhouette.
+
+Partial opacity on a span can make the letters print darker than
+intended. PROOF ignores that value and warns on export. Use the
+fill and stroke opacity controls for individual runs. Whole-text
+opacity still applies to the entire object. Effects on an individual
+span remain unsupported.
 
 Object to Path keeps gradients and patterns where they were, and leaves underlines undashed when the type has a dash.
 

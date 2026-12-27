@@ -48,8 +48,32 @@ and hanging margins, centred/right trailing spaces, wraps and forced breaks.
 Automatic area-wrap hyphens use generated spans (`proof:automatic-hyphen`):
 they draw in SVG/PDF and are excluded from the native editable story. Native
 saves preserve their insertion cache and explicit empty leading/trailing lines.
-Whole hidden text is laid out on a temporary document for saving, retaining its
-hidden state and contents. Hidden spans within text remain refused.
+When a whole text object is hidden with `display:none`, the Illustrator writer
+lays it out in a temporary document and keeps the hidden state and contents.
+It stops if a span inside the story uses `display:none`, if any letters are
+hidden by `visibility`, or if only part of the story has its own opacity.
+Save an editable SVG in those cases. A child marked `visibility:visible`
+can restore visibility inside a hidden parent.
+
+## Hidden letters and overflowing frames
+
+Letters with `visibility:hidden` or zero opacity still take up space.
+Letters inside `display:none` take up none. In a clipping path an
+invisible letter leaves no cutout, while a transparent letter still
+contributes its outline.
+
+When PROOF adds positioned lines for older SVG readers it marks any
+overflow it has hidden. Enlarging the frame in PROOF can bring back
+those lines without revealing letters the author hid. An older file
+can have a hidden line with no marker. PROOF preserves that visibility
+until you change it.
+
+For a story with a span excluded from layout or nested visibility or
+opacity that could be lost in conversion, SVG export keeps the original
+flowing text. An older reader without SVG 2 text layout may wrap this
+story differently. Use PDF to share the printed layout.
+
+## Fonts and character settings
 
 Fonts that aren't installed, and Illustrator's four Character options: all
 caps, small caps, superscript and subscript. First slice: 2026-10-11.

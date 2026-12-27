@@ -41,6 +41,30 @@ protected:
     }
 };
 
+TEST_F(PdfOutlineTest, TransparentLettersStillClipWhenOutlined)
+{
+    auto doc = document(R"svg(
+      <defs><clipPath id="cutout"><text x="20" y="40" font-size="30"><tspan visibility="hidden">H</tspan><tspan
+        x="90" opacity="0">H</tspan></text></clipPath></defs>
+      <rect width="200" height="200" clip-path="url(#cutout)"/>
+      <text x="10" y="20"><tspan visibility="hidden">Hidden</tspan></text>
+      <text x="10" y="60"><tspan opacity="0">Transparent</tspan></text>
+      )svg");
+    ASSERT_TRUE(doc);
+    Extension::ExportReport report;
+    outline_for_export(doc.get(), true, false, &report);
+    EXPECT_FALSE(report.has_errors());
+    auto clip = cast<SPClipPath>(doc->getObjectById("cutout"));
+    ASSERT_TRUE(clip);
+    auto const parts = clip->getParts({}, Geom::identity());
+    ASSERT_EQ(parts.size(), 1u);
+    EXPECT_FALSE(parts.front().text);
+    auto box = parts.front().path.boundsFast();
+    ASSERT_TRUE(box);
+    EXPECT_GT(box->left(), 80);
+    EXPECT_LT(box->right(), 140);
+}
+
 TEST_F(PdfOutlineTest, TypeOpacityAndEffectsAreAppliedOnce)
 {
     for (auto method : {"object", "stroke", "pdf letters", "pdf strokes"}) {
