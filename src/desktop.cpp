@@ -1447,6 +1447,8 @@ void SPDesktop::setDocument(SPDocument *doc)
         _detachDocument();
     }
 
+    // The display key survives a document swap. Its cached picks point into the old tree.
+    clearNodeCache();
     _selection->setDocument(doc);
     document = doc;
 

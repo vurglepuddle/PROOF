@@ -10,6 +10,7 @@
 #include "display/control/canvas-item-drawing.h"
 #include "display/control/canvas-item-group.h"
 #include "display/drawing.h"
+#include "document-undo.h"
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
@@ -335,6 +336,32 @@ TEST_F(TypeSelectionCues, DirectAnchorSnapHonoursSourceAndStationaryTargetKinds)
     ASSERT_NO_FATAL_FAILURE(drag(symmetric, {263, 122}, {260, 120}, true, false));
 }
 
+TEST_F(TypeSelectionCues, PickingUsesReplacementDocumentBeforeAnyEdit)
+{
+    // A plain SVG has no current layer change to invalidate the cached item lists.
+    constexpr std::string_view svg =
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<rect id='art' x='30' y='30' width='100' height='80'/></svg>";
+    auto first = SPDocument::createNewDocFromMem(svg);
+    auto next = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(first && next);
+    SPDesktop view(first->getNamedView());
+    INKSCAPE.add_desktop(&view);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&view); });
+
+    auto check = [&](SPDocument &drawing) {
+        auto item = drawing.getObjectById("art");
+        ASSERT_TRUE(item);
+        view.getCanvasDrawing()->get_drawing()->update();
+        auto const point = view.d2w(view.doc2dt({70, 60}));
+        EXPECT_EQ(view.getItemAtPoint(point, true), item);
+        EXPECT_EQ(view.getItemAtPoint(point, false), item);
+    };
+    ASSERT_NO_FATAL_FAILURE(check(*first));
+    view.setDocument(next.get());
+    ASSERT_NO_FATAL_FAILURE(check(*next));
+}
+
 TEST_F(TypeSelectionCues, ClipOutlineRespectsForegroundArtwork)
 {
     auto restore = Preferences::get()->temporaryPreferences();
@@ -382,6 +409,66 @@ TEST_F(TypeSelectionCues, ClipOutlineRespectsForegroundArtwork)
     // Neither background art nor the group's own content (under a locked object) covers the clip.
     ASSERT_NO_FATAL_FAILURE(press_at({170, 45}, "base", "upper"));
     ASSERT_NO_FATAL_FAILURE(press_at({203, 48}, "child", "outer"));
+}
+
+TEST_F(TypeSelectionCues, ClipHoverFollowsTheGrabAreaAndDocument)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto prefs = Preferences::get();
+    prefs->setInt("/options/grabsensitivity/value", 8);
+    prefs->setBool("/tools/nodes/pathflash_enabled", false);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs>"
+        "<clipPath id='near'><path d='M100 30 H140 V110 H100 Z'/></clipPath>"
+        "<clipPath id='far'><path d='M220 30 H260 V110 H220 Z'/></clipPath>"
+        "</defs>"
+        "<g id='owner' clip-path='url(#far)'><rect x='110' y='50' width='130' height='30'/></g>"
+        "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(nodes);
+    auto shows_near_outline = [&](double x) {
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        MotionEvent motion;
+        motion.pos = desktop->d2w(desktop->doc2dt({x, 70}));
+        nodes->root_handler(motion);
+        auto const image = render(*controls);
+        int const y = int(desktop->doc2dt({100, 70}).y());
+        return pixel(*image, 99, y) || pixel(*image, 100, y);
+    };
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto owner = doc->getObjectById("owner");
+    ASSERT_TRUE(owner);
+    EXPECT_FALSE(shows_near_outline(100));
+    owner->setAttribute("clip-path", "url(#near)");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Change clip"), "");
+    doc->ensureUpToDate();
+    EXPECT_TRUE(shows_near_outline(100));
+    EXPECT_TRUE(shows_near_outline(101));
+
+    // Widening the grab area can reach an owner outside the previous search region.
+    EXPECT_FALSE(shows_near_outline(20));
+    prefs->setInt("/options/grabsensitivity/value", 90);
+    EXPECT_TRUE(shows_near_outline(20));
+    prefs->setInt("/options/grabsensitivity/value", 8);
+
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_FALSE(shows_near_outline(100));
+    owner = doc->getObjectById("owner");
+    ASSERT_TRUE(owner);
+    // Move into the empty region before the deferred modified notification.
+    owner->setAttribute("transform", "translate(-120 0)");
+    EXPECT_TRUE(shows_near_outline(100));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(shows_near_outline(100));
+    owner->deleteObject();
+    doc->ensureUpToDate();
+    EXPECT_FALSE(shows_near_outline(100));
 }
 
 TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)

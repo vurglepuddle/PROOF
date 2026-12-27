@@ -689,6 +689,8 @@ case "$scope" in
             TypeSelectionCues.PointKnotIncludesRelativeBaselineOffsets \
             TypeSelectionCues.DirectAnchorSnapHonoursSourceAndStationaryTargetKinds \
             TypeSelectionCues.ClipOutlineRespectsForegroundArtwork \
+            TypeSelectionCues.PickingUsesReplacementDocumentBeforeAnyEdit \
+            TypeSelectionCues.ClipHoverFollowsTheGrabAreaAndDocument \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints \
