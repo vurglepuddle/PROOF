@@ -42,6 +42,8 @@ public:
     std::optional<Geometry> geometry(Corner const &corner) const;
     std::optional<double> displayAngle(Corner const &corner, Geom::Affine const &transform) const;
     Geom::PathVector render() const;
+    bool isRoundSegment(Geom::PathVector const &outline, std::size_t path, std::size_t segment,
+                        Geom::Curve const &current) const;
     Geom::PathVector roundedCurves(std::vector<std::size_t> const &selected) const;
     // Preserve intact corners on a normal node edit; bake only damaged ones.
     // A whole-path translation moves the source and retains all parameters.

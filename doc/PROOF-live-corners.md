@@ -35,6 +35,15 @@ The visible SVG `d` contains the expanded outline, including actual split
 anchors and cubic round geometry. There is no Live Path Effect hiding a sharp
 outline. Ordinary node and handle editing continues to work on those anchors.
 
+On a path with a matching live record, select one end of a round
+beside a straight segment. You can pull its Bézier handle away from
+the tangent. The straight side stays in place. The round becomes
+ordinary editable geometry, with both ends independently adjustable when
+both sides are straight. Other intact rounds remain live. Use
+Escape during the drag or Undo after release. Ordinary smooth curves,
+outdated records, shapes with markers or live path effects, and native
+rectangles without a live record keep their existing constraints.
+
 Auxiliary `inkscape:live-corners` data stores the source outline, each corner's
 radius/type/rounding, and an affine frame. The version 1 format is
 `1|source SVG path|path,node,radius,type,rounding[,handle-factor];…|a,b,c,d,e,f`.

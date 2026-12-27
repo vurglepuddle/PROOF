@@ -422,6 +422,122 @@ TEST_F(TypeSelectionCues, LiveCornerDragPreviewsBothEndsAndEscapeRestoresThePath
     }
 }
 
+TEST_F(TypeSelectionCues, LiveRoundHandleDragCancelsOrCommitsItsLastSample)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/tools/nodes/show_handles", true);
+    prefs->setInt("/options/dragtolerance/value", 1);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+        "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'>"
+        "<path id='round' d='M20 20H160 C171.045695 20 180 28.954305 180 40 V120H20Z' "
+        "inkscape:live-corners='1|M20 20H180V120H20Z|0,1,20,0,0;'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto path = cast<SPPath>(doc->getObjectById("round"));
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(path && tool);
+    desktop->getSelection()->set(path);
+    doc->getNamedView()->snap_manager.snapprefs.setSnapEnabledGlobally(false);
+    UI::Node *anchor = nullptr;
+    for (auto point : tool->_selected_nodes->allPoints()) {
+        if (Geom::are_near(point->position(), desktop->doc2dt({160, 20}))) anchor = dynamic_cast<UI::Node *>(point);
+    }
+    ASSERT_TRUE(anchor);
+    tool->_selected_nodes->insert(anchor);
+    UI::ControlPoint *control = anchor->front();
+    ASSERT_TRUE(control->visible());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    auto const start = control->position();
+    auto midpoint = [&] { return (*path->curveForEdit())[0][1].pointAt(.5); };
+    auto const before = midpoint();
+    for (bool cancel : {true, false}) {
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(start);
+        ASSERT_TRUE(control->_eventHandler(tool, press));
+        MotionEvent motion;
+        motion.modifiers = GDK_BUTTON1_MASK;
+        motion.pos = desktop->d2w(desktop->doc2dt({171.045695, 28}));
+        ASSERT_TRUE(control->_eventHandler(tool, motion));
+        if (cancel) {
+            GdkKeymapKey *keys = nullptr;
+            int count = 0;
+            ASSERT_TRUE(gdk_display_map_keyval(gdk_display_get_default(), GDK_KEY_Escape, &keys, &count));
+            auto free_keys = scope_exit([&] { g_free(keys); });
+            ASSERT_GT(count, 0);
+            KeyPressEvent escape;
+            escape.keyval = GDK_KEY_Escape;
+            escape.keycode = keys[0].keycode;
+            escape.group = keys[0].group;
+            ASSERT_TRUE(control->_eventHandler(tool, escape));
+            EXPECT_EQ(control->position(), start);
+            EXPECT_EQ(anchor->type(), UI::NODE_SMOOTH);
+        } else {
+            ButtonReleaseEvent release;
+            release.button = 1;
+            release.modifiers = motion.modifiers;
+            release.pos = motion.pos;
+            ASSERT_TRUE(control->_eventHandler(tool, release));
+            doc->ensureUpToDate();
+            EXPECT_NEAR(midpoint().y() - before.y(), 3, 1e-5); // 3/8 of the handle's 8 px move.
+            EXPECT_FALSE(path->getAttribute(UI::LiveCorners::attribute));
+            auto const first_change = midpoint();
+            auto const once = sp_repr_save_buf(doc->getReprDoc());
+            // The first move makes ordinary geometry. The opposite end must
+            // stay independently editable after there is no live record.
+            UI::Node *second = nullptr;
+            for (auto point : tool->_selected_nodes->allPoints()) {
+                if (Geom::are_near(point->position(), desktop->doc2dt({180, 40}))) {
+                    second = dynamic_cast<UI::Node *>(point);
+                }
+            }
+            ASSERT_TRUE(second);
+            tool->_selected_nodes->clear();
+            tool->_selected_nodes->insert(second);
+            UI::ControlPoint *next = second->back();
+            ASSERT_TRUE(next->visible());
+            auto const other_end = next->position();
+            press.pos = desktop->d2w(other_end);
+            motion.pos = desktop->d2w(other_end + Geom::Point(8, 0));
+            ASSERT_TRUE(next->_eventHandler(tool, press));
+            EXPECT_TRUE(next->_eventHandler(tool, motion));
+            GdkKeymapKey *keys = nullptr;
+            int count = 0;
+            ASSERT_TRUE(gdk_display_map_keyval(gdk_display_get_default(), GDK_KEY_Escape, &keys, &count));
+            auto free_keys = scope_exit([&] { g_free(keys); });
+            ASSERT_GT(count, 0);
+            KeyPressEvent escape;
+            escape.keyval = GDK_KEY_Escape;
+            escape.keycode = keys[0].keycode;
+            escape.group = keys[0].group;
+            ASSERT_TRUE(next->_eventHandler(tool, escape));
+            doc->ensureUpToDate();
+            EXPECT_EQ(next->position(), other_end);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
+            ASSERT_TRUE(next->_eventHandler(tool, press));
+            EXPECT_TRUE(next->_eventHandler(tool, motion));
+            release.pos = motion.pos;
+            EXPECT_TRUE(next->_eventHandler(tool, release));
+            doc->ensureUpToDate();
+            EXPECT_NEAR(midpoint().x() - first_change.x(), 3, 1e-5);
+            EXPECT_NEAR(midpoint().y(), first_change.y(), 1e-5);
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+            doc->ensureUpToDate();
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        }
+        doc->ensureUpToDate();
+        EXPECT_LT(Geom::distance(midpoint(), before), 1e-5);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
 TEST_F(TypeSelectionCues, DirectDragHidesBaselinesUntilReleaseOrCancel)
 {
     auto restore = Preferences::get()->temporaryPreferences();
@@ -1617,6 +1733,76 @@ TEST_F(TypeSelectionCues, LiveCornerMixedPeersKeepTheirChosenCornersOnASecondDra
                 EXPECT_NEAR(corner.radius, 16 + 2 * step, .001);
             }
             EXPECT_EQ(positive, 1u);
+        }
+    }
+}
+
+TEST_F(TypeSelectionCues, HandleMoveLeavesTheTangentOnlyForAnIntactLiveRound)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    // Identical tangent cubics. The stale record specifies a different upper radius.
+    std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200' "
+                      "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'>";
+    for (std::string id : {"ordinary", "stale", "live"}) {
+        svg += "<path id='" + id + "' d='M20 20H160 C171.045695 20 180 28.954305 180 40 "
+               "V100 C180 111.045695 171.045695 120 160 120 H20Z'";
+        if (id != "ordinary") {
+            svg += " inkscape:live-corners='1|M20 20H180V120H20Z|0,1,";
+            svg += id == "live" ? "20" : "21";
+            svg += ",0,0;0,2,20,0,0;'";
+        }
+        svg += "/>";
+    }
+    doc = SPDocument::createNewDocFromMem(std::string_view(svg += "</svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto tool = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(tool);
+    auto &points = *tool->_selected_nodes;
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    for (std::string id : {"ordinary", "stale", "live"}) {
+        SCOPED_TRACE(id);
+        auto path = doc->getObjectById(id.c_str());
+        ASSERT_TRUE(path);
+        desktop->getSelection()->set(path);
+        auto const original = sp_repr_save_buf(doc->getReprDoc());
+        for (bool end : {false, true}) {
+            SCOPED_TRACE(end);
+            UI::Node *first = nullptr, *last = nullptr;
+            for (auto point : points.allPoints()) {
+                auto node = dynamic_cast<UI::Node *>(point);
+                ASSERT_TRUE(node);
+                if (Geom::are_near(node->position(), desktop->doc2dt({160, 20}))) first = node;
+                if (Geom::are_near(node->position(), desktop->doc2dt({180, 40}))) last = node;
+            }
+            ASSERT_TRUE(first && last);
+            auto handle = end ? last->back() : first->front();
+            auto partner = end ? first->front() : last->back();
+            ASSERT_EQ(handle->parent()->type(), UI::NODE_SMOOTH);
+            auto const old = handle->position(), other = partner->position();
+            auto const target = old + (end ? Geom::Point(7, 0) : Geom::Point(0, 7));
+            handle->move(target);
+            EXPECT_EQ(partner->position(), other);
+            EXPECT_TRUE(handle->other()->isDegenerate());
+            if (id != "live") {
+                EXPECT_LT(Geom::distance(handle->position(), old), 1e-6);
+                EXPECT_EQ(handle->parent()->type(), UI::NODE_SMOOTH);
+                continue;
+            }
+            ASSERT_LT(Geom::distance(handle->position(), target), 1e-6);
+            EXPECT_EQ(handle->parent()->type(), UI::NODE_CUSP);
+            points.signal_commit.emit(UI::COMMIT_MOUSE_MOVE);
+            auto model = UI::LiveCorners::Model::read(path->getAttribute(UI::LiveCorners::attribute));
+            ASSERT_TRUE(model);
+            unsigned intact = 0;
+            for (auto const &corner : model->corners) if (corner.radius > 0) ++intact;
+            EXPECT_EQ(intact, 1u);
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+            doc->ensureUpToDate();
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+            EXPECT_FALSE(DocumentUndo::undo(doc.get()));
         }
     }
 }

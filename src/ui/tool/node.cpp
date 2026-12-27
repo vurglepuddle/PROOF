@@ -9,15 +9,19 @@
 
 #include "node.h"
 
+#include <2geom/bezier-curve.h>
 #include <2geom/path-sink.h>
 #include <glib/gi18n.h>
+#include <iterator>
 
 #include "desktop.h"
 #include "display/control/canvas-item-bpath.h"
 #include "display/control/canvas-item-curve.h"
 #include "object/sp-namedview.h"
+#include "object/sp-path.h"
 #include "ui/modifiers.h"
 #include "ui/tool/control-point-selection.h"
+#include "ui/tool/live-corners.h"
 #include "ui/tool/path-manipulator.h"
 #include "ui/tools/node-tool.h"
 #include "ui/widget/events/canvas-event.h"
@@ -200,8 +204,56 @@ void Handle::_update_bspline_handles()
     }
 }
 
+// Only a live round's own control can leave its tangent to a straight side.
+// Use the index of the outgoing cubic even when dragging its second handle.
+bool Handle::_isLiveRound()
+{
+    if (_parent->type() != NODE_SMOOTH || isDegenerate() ||
+        !Node::_is_line_segment(_parent, _parent->nodeAwayFrom(this))) return false;
+    auto &pm = _pm();
+    auto path = cast<SPPath>(pm.item());
+    auto record = path ? path->getAttribute(LiveCorners::attribute) : nullptr;
+    if (!record || path->hasMarkers() || path->hasPathEffectRecursive() || pm._getTransform().isSingular()) return false;
+    auto const model = LiveCorners::Model::read(record);
+    if (!model) return false;
+    auto first = _parent->front() == this ? _parent : _parent->_prev();
+    if (!first || !first->_next()) return false;
+    // A subdivision or another handle edit can precede the path's next update.
+    auto last = first->_next();
+    auto const local = pm._getTransform().inverse();
+    Geom::CubicBezier const current(first->position() * local, first->front()->position() * local,
+                                    last->back()->position() * local, last->position() * local);
+    std::size_t index = 0;
+    for (auto const &nodes : pm._subpaths) {
+        if (nodes.get() == &first->nodeList()) {
+            auto const segment = std::distance(nodes->begin(), NodeList::get_iterator(first));
+            return model->isRoundSegment(pm._spcurve, index, segment, current);
+        }
+        ++index;
+    }
+    return false;
+}
+
+// Moving either handle breaks the live round. Leave both of its handles
+// free, without changing the straight sides or releasing a curved neighbour.
+static void detach_round(Handle &handle)
+{
+    auto const anchor = handle.parent();
+    anchor->setType(NODE_CUSP, false);
+    auto const end = anchor->nodeToward(&handle);
+    if (!end || end->type() != NODE_SMOOTH) return;
+    auto const incoming = end->handleToward(anchor);
+    auto const side = end->nodeAwayFrom(incoming);
+    if (side && incoming->other()->isDegenerate() && side->handleToward(end)->isDegenerate()) {
+        end->setType(NODE_CUSP, false);
+    }
+}
+
 void Handle::move(Geom::Point const &new_pos)
 {
+    if (!_drag_initiated && !Geom::are_near(new_pos, position()) && _isLiveRound()) {
+        detach_round(*this);
+    }
     Handle *other = this->other();
     Node *node_towards = _parent->nodeToward(this); // node in direction of this handle
     Node *node_away = _parent->nodeAwayFrom(this);  // node in the opposite direction
@@ -433,6 +485,10 @@ void Handle::handle_2button_press()
 
 bool Handle::grabbed(MotionEvent const &)
 {
+    // Classify once, while the outline still matches its live record. A cusp
+    // uses free snapping and keeps the opposite handle retracted.
+    _round_drag = _isLiveRound();
+    if (_round_drag) _parent->setType(NODE_CUSP, false);
     _saved_other_pos = other()->position();
     _saved_length = _drag_out ? 0 : length();
     _saved_dir = Geom::unit_vector(_last_drag_origin() - _parent->position());
@@ -552,11 +608,30 @@ void Handle::dragged(Geom::Point &new_pos, MotionEvent const &event)
     if (_pm()._isBSpline() && !no_snap && !confine) {
         new_pos = _last_drag_origin();
     }
+    // ControlPoint calls move() after dragged(). Include this sample in the
+    // preview and in the curve written if the mouse is released immediately.
+    // On a later drag the other end of the same round is already a cusp.
+    if (_round_drag || (_parent->type() == NODE_CUSP && !_drag_out && other()->isDegenerate() &&
+                        !_pm()._isBSpline())) {
+        setPosition(new_pos);
+    }
     _pm().update();
 }
 
 void Handle::ungrabbed(ButtonReleaseEvent const *event)
 {
+    if (_round_drag) {
+        if (!event || position() == _last_drag_origin()) {
+            _round_drag = false;
+            setPosition(_last_drag_origin());
+            other()->setPosition(_saved_other_pos);
+            _parent->setType(NODE_SMOOTH, false);
+            _pm().update();
+            _parent->_selection.restoreTransformHandles();
+            return;
+        }
+        detach_round(*this);
+    }
     // hide the handle if it's less than dragtolerance away from the node
     // however, never do this for cancelled drag / broken grab
     // TODO is this actually a good idea?
@@ -567,6 +642,7 @@ void Handle::ungrabbed(ButtonReleaseEvent const *event)
         auto const dist = _desktop->d2w(_parent->position()) - _desktop->d2w(position());
         if (dist.length() <= drag_tolerance) {
             move(_parent->position());
+            if (_round_drag) _pm().update();
         }
     }
 
@@ -576,6 +652,7 @@ void Handle::ungrabbed(ButtonReleaseEvent const *event)
         _parent->ungrabbed(event);
     }
     _drag_out = false;
+    _round_drag = false;
     Tools::sp_update_helperpath(_desktop);
     _pm()._handleUngrabbed();
 }

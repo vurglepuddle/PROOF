@@ -222,6 +222,18 @@ Model::Rendered Model::build() const
 
 Geom::PathVector Model::render() const { return build().path; }
 
+bool Model::isRoundSegment(Geom::PathVector const &outline, std::size_t path, std::size_t segment,
+                           Geom::Curve const &current) const
+{
+    auto const rendered = build();
+    if (path >= rendered.pieces.size() || segment >= rendered.pieces[path].size() ||
+        segment >= count(rendered.path[path])) return false;
+    auto const corner = rendered.pieces[path][segment].corner;
+    // A stale record or a coincident ordinary curve must never unlock a smooth node.
+    return corner && corners[*corner].style == Style::Round &&
+           same(rendered.path[path][segment], current) && same(rendered.path, outline);
+}
+
 Geom::PathVector Model::roundedCurves(std::vector<std::size_t> const &selected) const
 {
     auto rendered = build();
