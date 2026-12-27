@@ -29,6 +29,18 @@ of 50. Switching filters starts at the first match. An empty list
 still tells you how many findings the full report has. The drawing
 totals and source ink list always cover the full check.
 
+Choose **Find…** or press **Ctrl+F** in the report. Type part of a
+description, object label or ID. A clone also matches the label and
+ID of its source. Find ignores case, treats punctuation literally and
+does not search the words in your artwork. It works within the chosen
+page and category. Their counts still describe the full report.
+
+If your selected finding still matches, it stays selected. Press Enter
+in Find to move to that row or the first match. Press Enter on a row
+to locate the artwork. In Find, Escape clears the text and a second
+Escape closes the field. Closing Find keeps the other filters. A new
+check or an edit to the drawing clears the search.
+
 The inspection is read-only. Editing the document, changing the scale
 or changing a limit clears the old results. Choose **Recheck** to take
 another reading. A new check starts with **All findings** and **All pages**.

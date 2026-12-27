@@ -598,6 +598,33 @@ std::vector<std::string> page_of(std::vector<std::string> const &ids, std::size_
     return {ids.begin() + std::min(start, ids.size()), ids.begin() + std::min(start + 50, ids.size())};
 }
 
+/// The objects named by the rows that are listed now.
+std::vector<std::string> listed(Gtk::ListBox &list)
+{
+    std::vector<std::string> ids;
+    for (int i = 0; auto row = list.get_row_at_index(i); ++i) {
+        auto box = row->get_child();
+        auto title = box ? dynamic_cast<Gtk::Label *>(box->get_first_child()) : nullptr;
+        std::string const text = title ? title->get_text().raw() : std::string();
+        ids.push_back(text.substr(text.rfind('#') + 1));
+    }
+    return ids;
+}
+
+/// A named controller of the window, which keeps its own reference to it.
+GtkEventController *window_controller(Gtk::Window &window, char const *name)
+{
+    auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(window.gobj()));
+    GtkEventController *found = nullptr;
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto item = GTK_EVENT_CONTROLLER(g_list_model_get_item(controllers, i));
+        if (!g_strcmp0(gtk_event_controller_get_name(item), name)) found = item;
+        g_object_unref(item);
+    }
+    g_object_unref(controllers);
+    return found;
+}
+
 TEST(PreflightWindowTest, FindingDetailsKeepFullCloneAndSourceAndClearOnChange)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -782,16 +809,7 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         auto has = [](Glib::ustring const &text, std::size_t number) {
             return text.raw().find(std::to_string(number)) != std::string::npos;
         };
-        auto shown = [list] {
-            std::vector<std::string> ids;
-            for (int i = 0; auto row = list->get_row_at_index(i); ++i) {
-                auto box = row->get_child();
-                auto title = box ? dynamic_cast<Gtk::Label *>(box->get_first_child()) : nullptr;
-                std::string const text = title ? title->get_text().raw() : std::string();
-                ids.push_back(text.substr(text.rfind('#') + 1));
-            }
-            return ids;
-        };
+        auto shown = [list] { return listed(*list); };
         // Enter on a row and the button both have to find the object that the row names.
         auto locate = [&](int index, std::string const &id) {
             SCOPED_TRACE(id);
@@ -967,6 +985,282 @@ TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
         settle();
         EXPECT_EQ(filter->get_active_id(), "all");
         EXPECT_EQ(shown(), page_of(objects(later), 0));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, FindKeepsTheSelectionAndResetsWithTheReport)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true);
+    // A broken clone, an unknown paint, a clone of a named thin line, live text and 70 RGB fills on two artboards.
+    // The label of fill3 has capitals and a separate diaeresis.
+    std::string svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             width="100" height="100" viewBox="0 0 100 100">
+          <defs>
+            <view id="one" viewBox="0 0 100 100"/>
+            <view id="two" viewBox="120 0 100 100"/>
+            <path id="curve" inkscape:label="Quelle" d="M0 0 Q5 12 0 24" fill="none"
+                  stroke="device-cmyk(0 0 0 1)" stroke-width=".1"/>
+          </defs>
+          <use id="gone" xlink:href="#nowhere"/>
+          <rect id="unknown" x="80" y="80" width="8" height="8" fill="url(#nothing)"/>
+          <use id="copy" inkscape:label="Front" xlink:href="#curve" transform="translate(140 70) scale(2 1)"/>
+          <text id="note" x="10" y="90" font-size="8" font-family="sans-serif" fill="#e31">Zebra</text>)svg";
+    for (int i = 0; i < 70; ++i) {
+        int const column = i % 14;
+        int const x = column < 7 ? 5 + 12 * column : 125 + 12 * (column - 7);
+        svg += "<rect id='fill" + std::to_string(i) + "' x='" + std::to_string(x) + "' y='" +
+               std::to_string(5 + 12 * (i / 14)) + "' width='8' height='8' fill='#e31'" +
+               (i == 3 ? " inkscape:label='GRU\u0308SSE [A.C]'/>" : "/>");
+    }
+    svg += "</svg>";
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+
+    // The report itself says what is there to be found.
+    auto const report = Preflight::inspect(*doc);
+    ASSERT_FALSE(report.truncated);
+    auto const all = objects(report);
+    auto where = [&](auto const &test) {
+        std::vector<std::string> ids;
+        for (auto const &f : report.findings) if (test(f)) ids.push_back(f.object);
+        return ids;
+    };
+    auto const fives = where([](auto const &f) { return f.object.starts_with("fill5"); });
+    auto const clones = where([](auto const &f) { return f.source == "curve"; });
+    auto const unknown = std::ranges::find(report.findings, std::string("unknown"), &Preflight::Finding::object);
+    ASSERT_NE(unknown, report.findings.end());
+    auto const reason = Preflight::describe(*unknown);
+    auto const alike = where([&](auto const &f) { return Preflight::describe(f) == reason; });
+    ASSERT_EQ(fives.size(), 11u);
+    ASSERT_FALSE(clones.empty());
+    for (std::string const id : {"fill3", "fill7", "fill55"}) ASSERT_EQ(std::ranges::count(all, id), 1) << id;
+    auto place = [&](std::string const &id) -> std::size_t { return std::ranges::find(all, id) - all.begin(); };
+    ASSERT_LT(place("note"), all.size());
+    auto const early = place("fill7"), late = place("fill55");
+    ASSERT_LT(early, 50u);
+    ASSERT_TRUE(late >= 50 && late < 100) << late;
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        auto expect_unchanged = [&](char const *step) {
+            // Compare the serialized bytes. Locale collation can disagree for
+            // long strings with combining marks in the Windows test profile.
+            auto const now = sp_repr_save_buf(doc->getReprDoc());
+            EXPECT_EQ(xml.raw(), now.raw()) << step;
+        };
+        show_preflight(desktop);
+        settle();
+        expect_unchanged("after opening");
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
+        auto find = dynamic_cast<Gtk::Entry *>(widget("PreflightFind"));
+        auto clear = dynamic_cast<Gtk::Button *>(widget("PreflightFindClear"));
+        auto open = dynamic_cast<Gtk::Button *>(widget("PreflightFindOpen"));
+        auto close_find = dynamic_cast<Gtk::Button *>(widget("PreflightFindClose"));
+        ASSERT_TRUE(open && close_find);
+        auto filter = dynamic_cast<Gtk::ComboBoxText *>(widget("PreflightFilter"));
+        auto page = dynamic_cast<Gtk::DropDown *>(widget("PreflightPageFilter"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("PreflightStatus"));
+        auto range = dynamic_cast<Gtk::Label *>(widget("PreflightRange"));
+        auto next = dynamic_cast<Gtk::Button *>(widget("PreflightNext"));
+        auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        auto details = dynamic_cast<Gtk::MenuButton *>(widget("PreflightDetails"));
+        ASSERT_TRUE(find && clear && filter && page && list && counts && status && range && next && go && recheck);
+        ASSERT_TRUE(details && details->get_popover());
+        auto detail = dynamic_cast<Gtk::TextView *>(UI::find_widget_by_name(
+            *details->get_popover(), "PreflightFindingText", false));
+        ASSERT_TRUE(detail);
+        auto has = [](Glib::ustring const &text, std::size_t number) {
+            return text.raw().find(std::to_string(number)) != std::string::npos;
+        };
+        auto click = [](Gtk::Button *button) { g_signal_emit_by_name(button->gobj(), "clicked"); };
+        auto ctrl_f = [&]() -> bool {
+            auto keys = window_controller(*window, "PreflightFindShortcut");
+            if (!keys) return false;
+            auto shortcut = GTK_SHORTCUT(g_list_model_get_item(G_LIST_MODEL(keys), 0));
+            auto unref = scope_exit([&] { g_object_unref(shortcut); });
+            auto trigger = GTK_KEYVAL_TRIGGER(gtk_shortcut_get_trigger(shortcut));
+            EXPECT_EQ(gtk_keyval_trigger_get_keyval(trigger), guint(GDK_KEY_f));
+            EXPECT_EQ(gtk_keyval_trigger_get_modifiers(trigger), GDK_CONTROL_MASK);
+            bool const handled = gtk_shortcut_action_activate(gtk_shortcut_get_action(shortcut),
+                GtkShortcutActionFlags(0), GTK_WIDGET(window->gobj()), nullptr);
+            settle();
+            return handled;
+        };
+        auto escape = [&] {
+            gboolean handled = FALSE;
+            g_signal_emit_by_name(window_controller(*window, "PreflightEscape"), "key-pressed", GDK_KEY_Escape, 0u,
+                                  GdkModifierType(0), &handled);
+            settle();
+            EXPECT_TRUE(handled);
+        };
+        // The selected row, the details and the button all have to mean the same finding.
+        auto expect_selected = [&](std::string const &id) {
+            SCOPED_TRACE(id);
+            auto row = list->get_selected_row();
+            ASSERT_TRUE(row);
+            EXPECT_EQ(listed(*list).at(row->get_index()), id);
+            EXPECT_TRUE(details->get_sensitive());
+            EXPECT_TRUE(detail->get_buffer()->get_text().find("#" + id) != Glib::ustring::npos);
+            desktop.getSelection()->clear();
+            click(go);
+            EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById(id));
+        };
+        auto expect_none_selected = [&] {
+            EXPECT_FALSE(list->get_selected_row() || go->get_sensitive() || details->get_sensitive());
+            EXPECT_TRUE(detail->get_buffer()->get_text().empty());
+        };
+
+        // Nothing is on show until it is asked for, also in a small window.
+        window->set_default_size(600, 360);
+        settle();
+        EXPECT_FALSE(find->get_mapped() || clear->get_mapped());
+        EXPECT_FALSE(find->list_mnemonic_labels().empty() || find->get_tooltip_text().empty());
+        auto const hint = status->get_text(), totals = counts->get_text();
+        auto const choice = filter->get_active_text();
+        EXPECT_EQ(listed(*list), page_of(all, 0));
+
+        ASSERT_TRUE(open->get_mapped());
+        click(open);
+        settle();
+        ASSERT_TRUE(find->get_mapped() && close_find->get_mapped());
+        find->set_text("fill7");
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        click(close_find);
+        settle();
+        EXPECT_TRUE(find->get_text().empty() && !find->get_mapped());
+        EXPECT_EQ(listed(*list), page_of(all, 0));
+
+        expect_unchanged("after filtering");
+        // Pick a finding on the second page of the list. It stays selected while it matches.
+        click(next);
+        list->select_row(*list->get_row_at_index(int(late - 50)));
+        ASSERT_TRUE(ctrl_f());
+        EXPECT_TRUE(find->get_mapped() && UI::contains_focus(*find));
+        EXPECT_FALSE(clear->get_sensitive());
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill55"));
+        find->set_text("FILL5");
+        settle();
+        EXPECT_EQ(listed(*list), fives);
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill55"));
+        expect_in_view(*list->get_selected_row(), 250, 40);
+        EXPECT_TRUE(UI::contains_focus(*find) && clear->get_sensitive());
+        EXPECT_TRUE(has(range->get_text(), fives.size()) && has(status->get_text(), fives.size()) &&
+                    has(status->get_text(), all.size()));
+        EXPECT_FALSE(next->get_visible());
+        // Without the text it is back among its neighbours, and still in view.
+        click(clear);
+        settle();
+        EXPECT_TRUE(find->get_text().empty() && UI::contains_focus(*find) && !clear->get_sensitive());
+        EXPECT_EQ(listed(*list), page_of(all, 50));
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill55"));
+        expect_in_view(*list->get_selected_row(), 250, 40);
+        EXPECT_EQ(status->get_text(), hint);
+
+        // Text that leaves it out also takes the selection away. Enter goes to the first match.
+        find->set_text("fill7");
+        settle();
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        expect_none_selected();
+        expect_in_view(*filter, 90, 22);
+        expect_in_view(*list->get_row_at_index(0), 250, 40);
+        g_signal_emit_by_name(find->gobj(), "activate");
+        EXPECT_TRUE(UI::contains_focus(*list));
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill7"));
+
+        // The other filters still apply, and their counts remain those of the report.
+        ASSERT_TRUE(page->grab_focus());
+        page->set_selected(1);
+        EXPECT_TRUE(listed(*list).empty() && has(range->get_text(), 0) && has(status->get_text(), all.size()));
+        EXPECT_NE(status->get_text(), _("No findings from these checks."));
+        expect_none_selected();
+        page->set_selected(2);
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        filter->set_active_id("problems");
+        EXPECT_TRUE(listed(*list).empty());
+        page->set_selected(0);
+        filter->set_active_id("all");
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        EXPECT_EQ(filter->get_active_text(), choice);
+        EXPECT_EQ(counts->get_text(), totals);
+
+        // Case and accents fold, the rest is literal. The words in the drawing aren't searched.
+        for (auto const &[text, wanted] : std::vector<std::pair<std::string, std::vector<std::string>>>{
+                 {"grüße", {"fill3"}}, {"[a.c]", {"fill3"}}, {"#FILL3", where([](auto const &f) {
+                     return f.object.starts_with("fill3"); })},
+                 {"quelle", clones}, {"#curve", clones}, {Glib::ustring(reason).uppercase().raw(), alike},
+                 {"fill[37]", {}}, {"f.*7", {}}, {"zebra", {}}}) {
+            SCOPED_TRACE(text);
+            find->set_text(text);
+            EXPECT_EQ(listed(*list), wanted);
+            expect_none_selected();
+        }
+
+        // Escape clears the text, closes the field and only then the window.
+        ASSERT_TRUE(ctrl_f());
+        find->set_text("fill7");
+        list->select_row(*list->get_row_at_index(0));
+        escape();
+        EXPECT_TRUE(find->get_text().empty() && find->get_mapped() && UI::contains_focus(*find));
+        EXPECT_EQ(listed(*list), page_of(all, 0));
+        ASSERT_NO_FATAL_FAILURE(expect_selected("fill7"));
+        escape();
+        EXPECT_FALSE(find->get_mapped());
+        EXPECT_TRUE(window->get_visible());
+        EXPECT_EQ(window->get_focus(), list->get_selected_row());
+
+        expect_unchanged("after go to");
+        // Another check starts without the text, and so does the one after an edit.
+        ASSERT_TRUE(ctrl_f());
+        find->set_text("fill7");
+        click(recheck);
+        settle();
+        EXPECT_TRUE(find->get_text().empty() && !find->get_mapped());
+        EXPECT_EQ(listed(*list), page_of(all, 0));
+        EXPECT_EQ(status->get_text(), hint);
+        expect_none_selected();
+        expect_unchanged("after recheck");
+        ASSERT_TRUE(ctrl_f());
+        find->set_text("fill7");
+        list->select_row(*list->get_row_at_index(0));
+        doc->getObjectById("fill7")->setAttribute("inkscape:label", "Renamed");
+        doc->getObjectById("fill7")->setAttribute("x", "126");
+        doc->ensureUpToDate();
+        settle();
+        EXPECT_TRUE(listed(*list).empty() && range->get_text().empty() && counts->get_text().empty());
+        EXPECT_TRUE(find->get_text().empty() && !find->get_mapped());
+        expect_none_selected();
+        EXPECT_EQ(window->get_focus(), recheck);
+        EXPECT_FALSE(ctrl_f());
+        EXPECT_FALSE(find->get_mapped());
+        click(recheck);
+        settle();
+        EXPECT_EQ(listed(*list), page_of(objects(Preflight::inspect(*doc)), 0));
+        // Names are read again for the new report.
+        ASSERT_TRUE(ctrl_f());
+        find->set_text("renamed");
+        EXPECT_EQ(listed(*list), std::vector<std::string>{"fill7"});
+        escape();
+        escape();
+        EXPECT_TRUE(window->get_visible());
+        escape();
+        // Closing hides the window, so don't use it after this.
+        EXPECT_FALSE(visible_preflight());
     }
     settle();
     EXPECT_FALSE(visible_preflight());

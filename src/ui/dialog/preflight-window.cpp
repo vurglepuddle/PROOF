@@ -172,6 +172,58 @@ Glib::ustring finding_detail(Preflight::Finding const &finding, SPDocument const
     return text;
 }
 
+/// The same for texts that differ only in case or in the way their accents are encoded.
+std::string search_key(Glib::ustring const &text)
+{
+    if (!text.validate()) return text.raw(); // GLib cannot fold it.
+    return text.casefold().normalize(Glib::NormalizeMode::NFC).raw();
+}
+
+/// Shared artwork can have the same long label on thousands of findings.
+/// Keep each ID and name once and search it just once per query.
+struct SearchIndex {
+    struct Name {
+        std::string text;
+        bool matches = false;
+    };
+    std::map<std::string, Name> names;
+    std::vector<std::string> descriptions;
+
+    void build(Preflight::Report const &report, SPDocument const &doc)
+    {
+        auto identify = [&](std::string const &id) {
+            if (id.empty()) return;
+            auto [entry, fresh] = names.try_emplace(id);
+            if (!fresh) return;
+            auto &key = entry->second.text;
+            key = search_key("#" + id);
+            if (auto object = doc.getObjectById(id)) {
+                if (auto label = object->label(); label && *label) {
+                    key += '\0'; // A match cannot span the ID and the label.
+                    key += search_key(label);
+                }
+            }
+        };
+        descriptions.reserve(report.findings.size());
+        for (auto const &f : report.findings) {
+            descriptions.push_back(search_key(Preflight::describe(f)));
+            identify(f.object);
+            if (f.source != f.object) identify(f.source);
+        }
+    }
+
+    void match_names(std::string const &query)
+    {
+        for (auto &[id, name] : names) name.matches = name.text.find(query) != std::string::npos;
+    }
+
+    bool matches(std::size_t i, Preflight::Finding const &f, std::string const &query) const
+    {
+        auto named = [&](std::string const &id) { return !id.empty() && names.at(id).matches; };
+        return descriptions[i].find(query) != std::string::npos || named(f.object) || named(f.source);
+    }
+};
+
 /// Let a screen reader say a text that changes while the focus is elsewhere.
 void announce_preflight([[maybe_unused]] Gtk::Widget &widget, [[maybe_unused]] Glib::ustring const &text)
 {
@@ -301,14 +353,23 @@ private:
     /// Offer the categories of the current report with their counts, starting at all findings.
     void show_filter();
     void show_categories(int active);
-    void apply_filter(Gtk::Widget &control);
+    /// List what passes now, from the first match or from the page of the list with the finding to @a keep.
+    void apply_filter(Gtk::Widget &control, std::optional<std::size_t> keep = {});
+    /// Show the Find field, if there is anything to find.
+    bool open_find();
+    /// Narrow the list to the text in the field. The selected finding stays selected while it matches.
+    void find_changed();
+    /// Escape in the field: clear the text first, then close the field and go to the list.
+    void leave_find();
+    /// Forget the text and everything kept for searching the report.
+    void reset_find();
     /// Document page number, zero for unplaced findings, or none for the full report.
     std::optional<unsigned> page_filter() const;
     /// The chosen category, or none for all findings.
     std::optional<Preflight::Severity> filter() const;
     Glib::ustring report_status() const;
     void check(Preflight::Policy const &policy);
-    void show_page(std::size_t offset);
+    void show_page(std::size_t offset, std::optional<std::size_t> keep = {});
     Preflight::Finding const *finding(Gtk::ListBoxRow *row) const;
     void show_finding(Gtk::ListBoxRow *row);
     SPItem *target(Gtk::ListBoxRow *row) const;
@@ -322,6 +383,8 @@ private:
     static constexpr std::size_t page_size = 50;
     std::size_t _offset = 0; ///< Of the first row, in _shown.
     std::vector<std::size_t> _shown; ///< Places in the report of the findings that pass the filter.
+    std::string _query; ///< The folded text to find. Empty without a report.
+    SearchIndex _index;
     bool _filling = false;
 
     Gtk::Box _root{Gtk::Orientation::VERTICAL, 12};
@@ -357,10 +420,14 @@ private:
     Gtk::MenuButton _details;
     Gtk::TextView _detail_text;
     Gtk::ListBox _list;
+    Gtk::Box _find_box{Gtk::Orientation::HORIZONTAL, 8}; ///< Only takes up room while searching.
+    Gtk::Entry _find;
+    Gtk::Button _clear_find{_("Clear")};
     Gtk::Box _footer{Gtk::Orientation::HORIZONTAL, 8};
 
     std::vector<sigc::scoped_connection> _connections;
     sigc::scoped_connection _pending;
+    sigc::scoped_connection _say; ///< Announces the result of Find after a pause in typing.
     CanvasItemPtr<CanvasItemRect> _cue;
     sigc::scoped_connection _cue_timeout;
 };
@@ -464,7 +531,8 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     auto show = Gtk::make_managed<Gtk::Label>(_("S_how:"), true);
     show->set_mnemonic_widget(_filter);
     _filter.set_name("PreflightFilter");
-    _filter.set_tooltip_text(_("Choose which findings to list. Counts follow the selected page."));
+    _filter.set_tooltip_text(_("Choose which findings to list. Counts follow the selected page. "
+                               "Press Ctrl+F to find text in the findings."));
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_filter.gobj()),
                                    GTK_ACCESSIBLE_RELATION_LABELLED_BY, show->gobj(), nullptr,
                                    GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
@@ -495,6 +563,11 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _filter_box.append(_filter);
     _filter_box.append(_page_label);
     _filter_box.append(_page_filter);
+    auto open = Gtk::make_managed<Gtk::Button>(_("Find…"));
+    open->set_name("PreflightFindOpen");
+    open->set_tooltip_text(_("Find in the report (Ctrl+F)"));
+    open->signal_clicked().connect([this] { open_find(); });
+    _filter_box.append(*open);
     _filter_box.set_valign(Gtk::Align::CENTER);
     _filter_box.set_visible(false);
     _results.append(_status);
@@ -505,6 +578,61 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _list.set_selection_mode(Gtk::SelectionMode::SINGLE);
     _list.set_activate_on_single_click(false);
     _body.append(_list);
+
+    // The field stays in view when scrolling through a long list.
+    auto find = Gtk::make_managed<Gtk::Label>(_("_Find:"), true);
+    find->set_mnemonic_widget(_find);
+    _find.set_name("PreflightFind");
+    _find.set_width_chars(10);
+    _find.set_hexpand();
+    _find.set_placeholder_text(_("Description, name or ID"));
+    _find.set_tooltip_text(_("List only findings with this text in the description or in the name or ID of the object "
+                             "or its source. Press Enter to go to the list. Press Escape to clear the text, and "
+                             "again to close Find."));
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_find.gobj()),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY, find->gobj(), nullptr,
+                                   GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
+    _find.signal_changed().connect([this] { find_changed(); });
+    _find.signal_activate().connect([this] {
+        auto row = _list.get_selected_row();
+        if (!row) row = _list.get_row_at_index(0);
+        if (!row) return;
+        _list.select_row(*row);
+        row->grab_focus();
+    });
+    _clear_find.set_name("PreflightFindClear");
+    _clear_find.set_tooltip_text(_("Clear the text in Find"));
+    _clear_find.set_sensitive(false);
+    _clear_find.signal_clicked().connect([this] {
+        _find.grab_focus(); // The button can't keep the focus once there is nothing to clear.
+        _find.set_text("");
+    });
+    _find_box.append(*find);
+    _find_box.append(_find);
+    _find_box.append(_clear_find);
+    auto close_find = Gtk::make_managed<Gtk::Button>();
+    close_find->set_name("PreflightFindClose");
+    close_find->set_icon_name("window-close-symbolic");
+    close_find->set_tooltip_text(_("Close Find and keep the other filters"));
+    gtk_accessible_update_property(GTK_ACCESSIBLE(close_find->gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                   _("Close Find"), -1);
+    close_find->signal_clicked().connect([this] {
+        _find.set_text("");
+        leave_find();
+    });
+    _find_box.append(*close_find);
+    _find_box.set_visible(false);
+    _root.append(_find_box);
+    // A shortcut also matches the key on keyboard layouts without Latin letters.
+    auto shortcuts = gtk_shortcut_controller_new();
+    gtk_event_controller_set_name(shortcuts, "PreflightFindShortcut");
+    gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(shortcuts), gtk_shortcut_new(
+        gtk_keyval_trigger_new(GDK_KEY_f, GDK_CONTROL_MASK),
+        gtk_callback_action_new([](GtkWidget *, GVariant *, gpointer window) -> gboolean {
+            return static_cast<PreflightWindow *>(window)->open_find();
+        }, this, nullptr)));
+    gtk_widget_add_controller(GTK_WIDGET(gobj()), shortcuts);
+
     // It wraps, as the name of a category mustn't make a small window wider.
     readable(_range);
     _range.set_name("PreflightRange");
@@ -559,6 +687,10 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
             button->popdown();
             return true;
         }
+        if (auto focus = get_focus(); focus && focus->is_ancestor(_find_box)) {
+            leave_find();
+            return true;
+        }
         close();
         return true;
     }, false);
@@ -578,6 +710,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     signal_hide().connect([this] {
         _cue_timeout.disconnect();
         _cue.reset();
+        _say.disconnect();
         _pending.disconnect();
         _connections.clear();
         _report.reset();
@@ -997,7 +1130,8 @@ void PreflightWindow::show_filter()
     bool const useful = _report && !_report->findings.empty();
     // An edit can take the filter away while it has the focus. Recheck is what comes next then.
     auto const focus = get_focus();
-    if (!useful && focus && focus->is_ancestor(_filter_box)) _recheck.grab_focus();
+    if (!useful && focus && (focus->is_ancestor(_filter_box) || focus->is_ancestor(_find_box))) _recheck.grab_focus();
+    if (!useful) reset_find();
     _filling = true;
     _page_filter.remove_all();
     bool const multiple = useful && _report->pages.size() > 1;
@@ -1056,17 +1190,76 @@ std::optional<Preflight::Severity> PreflightWindow::filter() const
     return CATEGORIES[row - 1].severity;
 }
 
-void PreflightWindow::apply_filter(Gtk::Widget &control)
+bool PreflightWindow::open_find()
+{
+    if (!_report || _report->findings.empty()) return false;
+    // Closing a popover restores focus to its button, so do that first.
+    _details.popdown();
+    _saved.popdown();
+    _find_box.set_visible(true);
+    _find.grab_focus();
+    return true;
+}
+
+void PreflightWindow::find_changed()
+{
+    auto const text = _find.get_text();
+    _clear_find.set_sensitive(!text.empty());
+    auto query = search_key(text);
+    if (!_report || query == _query) return;
+    // Any edit replaces the report, so its descriptions and names only have to be read once.
+    if (_index.descriptions.empty()) _index.build(*_report, *_doc);
+    if (!query.empty()) _index.match_names(query);
+    std::optional<std::size_t> keep;
+    if (auto const *selected = finding(_list.get_selected_row())) keep = selected - _report->findings.data();
+    _query = std::move(query);
+    apply_filter(_find, keep);
+}
+
+void PreflightWindow::leave_find()
+{
+    if (!_find.get_text().empty()) {
+        _find.grab_focus();
+        _find.set_text("");
+        return;
+    }
+    auto row = _list.get_selected_row();
+    if (!row) row = _list.get_row_at_index(0);
+    if (row) row->grab_focus();
+    else _filter.grab_focus();
+    _say.disconnect();
+    _find_box.set_visible(false);
+}
+
+void PreflightWindow::reset_find()
+{
+    _say.disconnect();
+    _query.clear();
+    _index = {};
+    _find.set_text("");
+    _find_box.set_visible(false);
+}
+
+void PreflightWindow::apply_filter(Gtk::Widget &control, std::optional<std::size_t> keep)
 {
     if (_filling || !_report) return;
     auto view = _scroll.get_vadjustment();
     auto const place = view->get_value();
-    show_page(0);
+    show_page(0, keep);
     // The focus stays on the filter, so a screen reader wouldn't read the new status by itself.
-    announce_preflight(control, _status.get_text());
+    if (&control == &_find) {
+        // Not after every letter.
+        _say = Glib::signal_timeout().connect([this] {
+            announce_preflight(_find, _status.get_text());
+            return false;
+        }, 600);
+    } else {
+        announce_preflight(control, _status.get_text());
+    }
 
     // The filter scrolls with the results. Stay here if both it and the first result are in view, or else
     // bring the filter to the top with the results below it. The new rows have no place yet, so measure them.
+    // A finding that stayed selected further down is what has to be in view instead.
     graphene_rect_t bar;
     if (!gtk_widget_compute_bounds(GTK_WIDGET(_results.gobj()), GTK_WIDGET(_body.gobj()), &bar)) return;
     auto height = [](Gtk::Widget &widget, int width) {
@@ -1076,12 +1269,20 @@ void PreflightWindow::apply_filter(Gtk::Widget &control)
         return minimum;
     };
     auto const width = _body.get_width();
-    double end = bar.origin.y + height(_results, width) + _body.get_spacing();
-    if (auto first = _list.get_row_at_index(0)) end += height(*first, width);
+    double top = bar.origin.y;
+    double end = top + height(_results, width) + _body.get_spacing();
+    auto const kept = _list.get_selected_row();
+    int const last = kept ? kept->get_index() : 0;
+    for (int i = 0; i <= last; ++i) {
+        auto row = _list.get_row_at_index(i);
+        if (!row) break;
+        if (i) top = end;
+        end += height(*row, width);
+    }
     // The old length would keep a short list from scrolling as far as a longer one needs.
     view->set_upper(std::max<double>(height(_body, width + _body.get_margin_end()), view->get_page_size()));
-    bool const in_view = bar.origin.y >= place && end <= place + view->get_page_size();
-    view->set_value(in_view ? place : bar.origin.y);
+    bool const in_view = top >= place && end <= place + view->get_page_size();
+    view->set_value(in_view ? place : top);
 }
 
 Glib::ustring PreflightWindow::report_status() const
@@ -1090,7 +1291,7 @@ Glib::ustring PreflightWindow::report_status() const
     Glib::ustring const general = r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
                                   r.findings.empty() ? _("No findings from these checks.") :
                                   _("Select a finding and press Enter to locate its object.");
-    if (!filter() && !page_filter()) return general;
+    if (!filter() && !page_filter() && _query.empty()) return general;
     if (!_shown.empty()) {
         return Glib::ustring::compose(_("This filter shows %1 of %2 findings."), _shown.size(), r.findings.size()) +
                " " + general;
@@ -1101,7 +1302,7 @@ Glib::ustring PreflightWindow::report_status() const
     return r.truncated ? none + " " + general : none;
 }
 
-void PreflightWindow::show_page(std::size_t offset)
+void PreflightWindow::show_page(std::size_t offset, std::optional<std::size_t> keep)
 {
     _scroll.get_vadjustment()->set_value(0);
     show_finding(nullptr);
@@ -1113,9 +1314,13 @@ void PreflightWindow::show_page(std::size_t offset)
     _shown.clear();
     for (std::size_t i = 0; _report && i < _report->findings.size(); ++i) {
         auto const &f = _report->findings[i];
-        if ((!page || *page == f.page) && (!category || f.severity == *category)) _shown.push_back(i);
+        if ((!page || *page == f.page) && (!category || f.severity == *category) &&
+            (_query.empty() || _index.matches(i, f, _query))) _shown.push_back(i);
     }
     auto const size = _shown.size();
+    // Without a match for the finding to keep, this is the size.
+    std::size_t const kept = keep ? std::ranges::find(_shown, *keep) - _shown.begin() : size;
+    if (kept < size) offset = kept - kept % page_size;
     _offset = offset < size ? offset : 0;
     auto const end = std::min(size, _offset + page_size);
     _previous.set_visible(size > page_size);
@@ -1123,6 +1328,7 @@ void PreflightWindow::show_page(std::size_t offset)
     _previous.set_sensitive(_offset > 0);
     _next.set_sensitive(end < size);
     auto range = size ? Glib::ustring::compose(_("%1–%2 of %3"), _offset + 1, end, size) : Glib::ustring{};
+    if (!size && !_query.empty()) range = "0";
     if (category) {
         // This never scrolls away, so it also tells which findings are counted.
         if (!size) range = "0";
@@ -1169,6 +1375,8 @@ void PreflightWindow::show_page(std::size_t offset)
         row->set_activatable(!f.object.empty());
         _list.append(*row);
     }
+    // Only now do the rows and _shown agree on which finding is which.
+    if (kept < size) _list.select_row(*_list.get_row_at_index(static_cast<int>(kept - _offset)));
 }
 
 Preflight::Finding const *PreflightWindow::finding(Gtk::ListBoxRow *row) const
