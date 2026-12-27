@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
+#include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/comboboxtext.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
@@ -18,6 +24,7 @@
 #include "document.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
+#include "preflight/report.h"
 #include "preferences.h"
 #include "selection.h"
 #include "ui/dialog/preflight-window.h"
@@ -502,6 +509,207 @@ TEST(PreflightWindowTest, SavedCustomBleedIsAReadOnlyChoice)
         ASSERT_TRUE(document);
         EXPECT_TRUE(document->get_active());
         EXPECT_FALSE(widget("PreflightCustomBleed"));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+/// The objects of a report's findings in order, or only of those with one severity.
+std::vector<std::string> objects(Preflight::Report const &report, std::optional<Preflight::Severity> only = {})
+{
+    std::vector<std::string> ids;
+    for (auto const &finding : report.findings) {
+        if (!only || finding.severity == *only) ids.push_back(finding.object);
+    }
+    return ids;
+}
+
+/// What the list shows at once, starting at a multiple of 50.
+std::vector<std::string> page_of(std::vector<std::string> const &ids, std::size_t start)
+{
+    return {ids.begin() + std::min(start, ids.size()), ids.begin() + std::min(start + 50, ids.size())};
+}
+
+TEST(PreflightWindowTest, FilterKeepsTargetsAndResetsWithTheReport)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setBool("/extensions/org.inkscape.output.pdf.capypdf.usePageBleed", true);
+    // A broken clone, a paint that can't be resolved and 56 RGB fills on two artboards. The named ink has no
+    // finding and is only for the ink list.
+    std::string svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:proof="urn:x-proof:document:1"
+             width="220" height="100" viewBox="0 0 220 100">
+          <defs>
+            <view id="one" viewBox="0 0 100 100"/>
+            <view id="two" viewBox="120 0 100 100"/>
+            <linearGradient id="ink" inkscape:swatch="solid" proof:ink="A" proof:ink-alternate="#ff0000">
+              <stop offset="0" stop-color="#ff0000"/>
+            </linearGradient>
+          </defs>
+          <use id="gone" xlink:href="#nowhere"/>
+          <rect id="unknown" x="80" y="80" width="8" height="8" fill="url(#nothing)"/>
+          <rect id="spot" x="60" y="80" width="8" height="8" fill="url(#ink)"/>)svg";
+    for (int i = 0; i < 56; ++i) {
+        int const column = i % 14;
+        int const x = column < 7 ? 5 + 12 * column : 125 + 12 * (column - 7);
+        svg += "<rect id='fill" + std::to_string(i) + "' x='" + std::to_string(x) + "' y='" +
+               std::to_string(5 + 12 * (i / 14)) + "' width='8' height='8' fill='#e31'/>";
+    }
+    svg += "</svg>";
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+
+    // The report itself says what to expect. These are the categories the rest relies on.
+    using enum Preflight::Severity;
+    auto const report = Preflight::inspect(*doc);
+    ASSERT_FALSE(report.truncated);
+    auto const all = objects(report);
+    auto const problems = objects(report, Problem), warnings = objects(report, Warning);
+    auto const unchecked = objects(report, NotChecked);
+    ASSERT_FALSE(problems.empty());
+    ASSERT_GT(warnings.size(), 51u);
+    ASSERT_EQ(unchecked, std::vector<std::string>{"unknown"});
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto filter = dynamic_cast<Gtk::ComboBoxText *>(widget("PreflightFilter"));
+        auto list = dynamic_cast<Gtk::ListBox *>(widget("PreflightFindings"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("PreflightCounts"));
+        auto summary = dynamic_cast<Gtk::Label *>(widget("PreflightSummary"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("PreflightStatus"));
+        auto range = dynamic_cast<Gtk::Label *>(widget("PreflightRange"));
+        auto inks = dynamic_cast<Gtk::Expander *>(widget("PreflightSpotInks"));
+        auto next = dynamic_cast<Gtk::Button *>(widget("PreflightNext"));
+        auto go = dynamic_cast<Gtk::Button *>(widget("PreflightGo"));
+        auto recheck = dynamic_cast<Gtk::Button *>(widget("PreflightRecheck"));
+        ASSERT_TRUE(filter && list && counts && summary && status && range && inks && next && go && recheck);
+        auto has = [](Glib::ustring const &text, std::size_t number) {
+            return text.raw().find(std::to_string(number)) != std::string::npos;
+        };
+        auto shown = [list] {
+            std::vector<std::string> ids;
+            for (int i = 0; auto row = list->get_row_at_index(i); ++i) {
+                auto box = row->get_child();
+                auto title = box ? dynamic_cast<Gtk::Label *>(box->get_first_child()) : nullptr;
+                std::string const text = title ? title->get_text().raw() : std::string();
+                ids.push_back(text.substr(text.rfind('#') + 1));
+            }
+            return ids;
+        };
+        // Enter on a row and the button both have to find the object that the row names.
+        auto locate = [&](int index, std::string const &id) {
+            SCOPED_TRACE(id);
+            for (bool enter : {true, false}) {
+                auto row = list->get_row_at_index(index);
+                ASSERT_TRUE(row);
+                desktop.getSelection()->clear();
+                list->select_row(*row);
+                EXPECT_TRUE(go->get_sensitive());
+                if (enter) g_signal_emit_by_name(list->gobj(), "row-activated", row->gobj());
+                else g_signal_emit_by_name(go->gobj(), "clicked");
+                ASSERT_TRUE(doc->getObjectById(id));
+                EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById(id));
+            }
+        };
+
+        // Everything is listed at first.
+        EXPECT_TRUE(filter->get_mapped() && !filter->list_mnemonic_labels().empty());
+        EXPECT_EQ(filter->get_active_id(), "all");
+        EXPECT_TRUE(has(filter->get_active_text(), all.size()));
+        EXPECT_EQ(shown(), page_of(all, 0));
+        auto const totals = counts->get_text(), scope = summary->get_text(), ink_title = inks->get_label();
+        auto const hint = status->get_text();
+        for (auto const &[id, wanted] : {std::pair{"problems", problems}, {"warnings", warnings},
+                                         {"unchecked", unchecked}}) {
+            SCOPED_TRACE(id);
+            filter->set_active_id(id);
+            EXPECT_EQ(shown(), page_of(wanted, 0));
+            EXPECT_TRUE(has(filter->get_active_text(), wanted.size()) && has(range->get_text(), wanted.size()));
+            // It also says how many there are in all.
+            EXPECT_TRUE(status->get_text() != hint && has(status->get_text(), wanted.size()) &&
+                        has(status->get_text(), all.size()));
+            EXPECT_EQ(next->get_visible(), wanted.size() > 50);
+            EXPECT_FALSE(go->get_sensitive());
+            EXPECT_TRUE(inks->get_visible());
+            EXPECT_EQ(inks->get_label(), ink_title);
+            EXPECT_EQ(counts->get_text(), totals);
+            EXPECT_EQ(summary->get_text(), scope);
+        }
+        locate(0, unchecked[0]);
+
+        // The second page of a category has targets of its own, and another choice starts at its first result.
+        filter->set_active_id("warnings");
+        locate(0, warnings[0]);
+        g_signal_emit_by_name(next->gobj(), "clicked");
+        EXPECT_EQ(shown(), page_of(warnings, 50));
+        locate(0, warnings[50]);
+        locate(static_cast<int>(warnings.size()) - 51, warnings.back());
+        filter->set_active_id("unchecked");
+        locate(0, unchecked[0]);
+        filter->set_active_id("warnings");
+        EXPECT_EQ(shown(), page_of(warnings, 0));
+        filter->set_active_id("all");
+        EXPECT_EQ(status->get_text(), hint);
+        g_signal_emit_by_name(next->gobj(), "clicked");
+        EXPECT_EQ(shown(), page_of(all, 50));
+        locate(static_cast<int>(all.size()) - 51, all.back());
+
+        // In a small window the filter and the first result are in view together, also from short to long.
+        window->set_default_size(600, 360);
+        settle();
+        for (auto id : {"unchecked", "warnings", "problems", "all"}) {
+            SCOPED_TRACE(id);
+            filter->set_active_id(id);
+            settle();
+            expect_in_view(*filter, 90, 22);
+            auto row = list->get_row_at_index(0);
+            ASSERT_TRUE(row);
+            expect_in_view(*row, 250, 40);
+        }
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+
+        // An edit clears the results and the filter. The next check starts with everything.
+        filter->set_active_id("unchecked");
+        ASSERT_TRUE(filter->grab_focus());
+        doc->getObjectById("unknown")->setAttribute("fill", "#087");
+        doc->ensureUpToDate();
+        settle();
+        EXPECT_TRUE(shown().empty());
+        EXPECT_FALSE(filter->get_mapped() || go->get_sensitive());
+        EXPECT_TRUE(range->get_text().empty() && counts->get_text().empty());
+        EXPECT_EQ(window->get_focus(), recheck);
+        auto const later = Preflight::inspect(*doc);
+        ASSERT_TRUE(objects(later, NotChecked).empty());
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
+        EXPECT_TRUE(filter->get_mapped());
+        EXPECT_EQ(filter->get_active_id(), "all");
+        EXPECT_EQ(shown(), page_of(objects(later), 0));
+
+        // A category without findings doesn't read like a clean report.
+        filter->set_active_id("unchecked");
+        EXPECT_TRUE(shown().empty());
+        EXPECT_TRUE(filter->is_visible() && has(filter->get_active_text(), 0) && has(range->get_text(), 0));
+        EXPECT_TRUE(has(status->get_text(), later.findings.size()));
+        EXPECT_NE(status->get_text(), _("No findings from these checks."));
+        EXPECT_FALSE(next->get_visible() || go->get_sensitive());
+        // Checking again without an edit also goes back to everything.
+        g_signal_emit_by_name(recheck->gobj(), "clicked");
+        settle();
+        EXPECT_EQ(filter->get_active_id(), "all");
+        EXPECT_EQ(shown(), page_of(objects(later), 0));
     }
     settle();
     EXPECT_FALSE(visible_preflight());

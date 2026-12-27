@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,7 +18,9 @@
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/comboboxtext.h>
 #include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/expander.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -49,6 +52,25 @@ char const *severity(Preflight::Severity value)
     switch (value) {
         case Preflight::Severity::Problem: return _("Problem");
         case Preflight::Severity::Warning: return _("Warning");
+        case Preflight::Severity::NotChecked: return _("Not checked");
+    }
+    return "";
+}
+
+// The choices in the filter after All findings, in the order of the report.
+struct Category {
+    char const *id;
+    Preflight::Severity severity;
+};
+constexpr Category CATEGORIES[] = {{"problems", Preflight::Severity::Problem},
+                                   {"warnings", Preflight::Severity::Warning},
+                                   {"unchecked", Preflight::Severity::NotChecked}};
+
+char const *category_name(Preflight::Severity value)
+{
+    switch (value) {
+        case Preflight::Severity::Problem: return _("Problems");
+        case Preflight::Severity::Warning: return _("Warnings");
         case Preflight::Severity::NotChecked: return _("Not checked");
     }
     return "";
@@ -140,6 +162,12 @@ private:
     void changed();
     void bleed_options();
     void show_inks();
+    /// Offer the categories of the current report with their counts, starting at all findings.
+    void show_filter();
+    void apply_filter();
+    /// The chosen category, or none for all findings.
+    std::optional<Preflight::Severity> filter() const;
+    Glib::ustring report_status() const;
     void check(Preflight::Policy const &policy);
     void show_page(std::size_t offset);
     SPItem *target(Gtk::ListBoxRow *row) const;
@@ -151,7 +179,9 @@ private:
     SPDocument *_doc;
     std::optional<Preflight::Report> _report;
     static constexpr std::size_t page_size = 50;
-    std::size_t _offset = 0;
+    std::size_t _offset = 0; ///< Of the first row, in _shown.
+    std::vector<std::size_t> _shown; ///< Places in the report of the findings that pass the filter.
+    bool _filling = false;
 
     Gtk::Box _root{Gtk::Orientation::VERTICAL, 12};
     Gtk::Box _body{Gtk::Orientation::VERTICAL, 12};
@@ -168,6 +198,9 @@ private:
     Gtk::Button _recheck{_("_Recheck"), true}, _close{_("_Close"), true};
     Gtk::Button _previous{_("_Previous"), true}, _next{_("_Next"), true}, _go{_("_Go to object"), true};
     Gtk::ScrolledWindow _scroll;
+    Gtk::Box _results{Gtk::Orientation::HORIZONTAL, 12}; ///< The status and the filter, right above the list.
+    Gtk::Box _filter_box{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::ComboBoxText _filter;
     Gtk::ListBox _list;
     Gtk::Box _footer{Gtk::Orientation::HORIZONTAL, 8};
 
@@ -229,7 +262,6 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _heading.append(_recheck);
     _body.append(_heading);
     _body.append(_summary);
-    _body.append(_status);
     _inks.set_name("PreflightSpotInks");
     _inks.set_use_underline();
     _inks.set_visible(false);
@@ -262,13 +294,40 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     panel->append(*scroll);
     _inks.set_child(*panel);
     _body.append(_inks);
+
+    auto show = Gtk::make_managed<Gtk::Label>(_("S_how:"), true);
+    show->set_mnemonic_widget(_filter);
+    _filter.set_name("PreflightFilter");
+    _filter.set_tooltip_text(_("Choose which findings to list. This doesn't run the check again."));
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_filter.gobj()),
+                                   GTK_ACCESSIBLE_RELATION_LABELLED_BY, show->gobj(), nullptr,
+                                   GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _status.gobj(), nullptr, -1);
+    // Scrolling the page with the wheel must not hide findings when the pointer gets over the closed
+    // filter. Its open list has a surface of its own and still scrolls.
+    auto wheel = Gtk::EventControllerScroll::create();
+    wheel->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+    wheel->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    gtk_event_controller_set_propagation_limit(GTK_EVENT_CONTROLLER(wheel->gobj()), GTK_LIMIT_SAME_NATIVE);
+    wheel->signal_scroll().connect([](double, double) { return true; }, false);
+    _filter.add_controller(wheel);
+    _filter.signal_changed().connect([this] { apply_filter(); });
+    _filter_box.append(*show);
+    _filter_box.append(_filter);
+    _filter_box.set_valign(Gtk::Align::CENTER);
+    _filter_box.set_visible(false);
+    _results.append(_status);
+    _results.append(_filter_box);
+    _body.append(_results);
     _list.set_name("PreflightFindings");
     _list.set_show_separators();
     _list.set_selection_mode(Gtk::SelectionMode::SINGLE);
     _list.set_activate_on_single_click(false);
     _body.append(_list);
-    _range.set_hexpand();
-    _range.set_xalign(0);
+    // It wraps, as the name of a category mustn't make a small window wider.
+    readable(_range);
+    _range.set_name("PreflightRange");
+    _previous.set_name("PreflightPrevious");
+    _next.set_name("PreflightNext");
     _footer.append(_previous);
     _footer.append(_next);
     _footer.append(_range);
@@ -447,10 +506,8 @@ void PreflightWindow::check(Preflight::Policy const &policy)
                                            r.count(Problem), r.count(Warning), r.count(NotChecked)));
     _summary.set_text(Glib::ustring::compose(_("Pages %1    Placements %2    Pictures %3    Text objects %4    Spot paints %5"),
                                             r.pages.size(), r.placements, r.pictures, r.text_objects, r.spot_paints));
-    _status.set_text(r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
-                     r.findings.empty() ? _("No findings from these checks.") :
-                     _("Select a finding and press Enter to locate its object."));
     show_inks();
+    show_filter();
     show_page(0);
 }
 
@@ -478,27 +535,119 @@ void PreflightWindow::show_inks()
     _inks.set_visible(true);
 }
 
+void PreflightWindow::show_filter()
+{
+    bool const useful = _report && !_report->findings.empty();
+    // An edit can take the filter away while it has the focus. Recheck is what comes next then.
+    auto const focus = get_focus();
+    if (!useful && focus && (focus == &_filter || focus->is_ancestor(_filter))) _recheck.grab_focus();
+    _filling = true;
+    _filter.remove_all();
+    if (useful) {
+        // Each choice has its count, so nobody has to try the others to know what is hidden.
+        auto add = [this](char const *id, char const *name, std::size_t count) {
+            _filter.append(id, Glib::ustring::compose(_("%1 (%2)"), name, count));
+        };
+        add("all", _("All findings"), _report->findings.size());
+        for (auto const &category : CATEGORIES) {
+            add(category.id, category_name(category.severity), _report->count(category.severity));
+        }
+        _filter.set_active(0);
+    }
+    _filling = false;
+    _filter_box.set_visible(useful);
+}
+
+std::optional<Preflight::Severity> PreflightWindow::filter() const
+{
+    auto const row = _filter.get_active_row_number();
+    if (row < 1 || row > static_cast<int>(std::size(CATEGORIES))) return {};
+    return CATEGORIES[row - 1].severity;
+}
+
+void PreflightWindow::apply_filter()
+{
+    if (_filling || !_report) return;
+    auto view = _scroll.get_vadjustment();
+    auto const place = view->get_value();
+    show_page(0);
+#if GTK_CHECK_VERSION(4, 14, 0)
+    // The focus stays on the filter, so a screen reader wouldn't read the new status by itself.
+    gtk_accessible_announce(GTK_ACCESSIBLE(_filter.gobj()), _status.get_text().c_str(),
+                            GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+#endif
+
+    // The filter scrolls with the results. Stay here if both it and the first result are in view, or else
+    // bring the filter to the top with the results below it. The new rows have no place yet, so measure them.
+    graphene_rect_t bar;
+    if (!gtk_widget_compute_bounds(GTK_WIDGET(_results.gobj()), GTK_WIDGET(_body.gobj()), &bar)) return;
+    auto height = [](Gtk::Widget &widget, int width) {
+        int minimum, natural;
+        gtk_widget_measure(GTK_WIDGET(widget.gobj()), GTK_ORIENTATION_VERTICAL, width, &minimum, &natural,
+                           nullptr, nullptr);
+        return minimum;
+    };
+    auto const width = _body.get_width();
+    double end = bar.origin.y + height(_results, width) + _body.get_spacing();
+    if (auto first = _list.get_row_at_index(0)) end += height(*first, width);
+    // The old length would keep a short list from scrolling as far as a longer one needs.
+    view->set_upper(std::max<double>(height(_body, width + _body.get_margin_end()), view->get_page_size()));
+    bool const in_view = bar.origin.y >= place && end <= place + view->get_page_size();
+    view->set_value(in_view ? place : bar.origin.y);
+}
+
+Glib::ustring PreflightWindow::report_status() const
+{
+    auto const &r = *_report;
+    Glib::ustring const general = r.truncated ? _("The check reached its limit. Some artwork remains unchecked.") :
+                                  r.findings.empty() ? _("No findings from these checks.") :
+                                  _("Select a finding and press Enter to locate its object.");
+    if (!filter()) return general;
+    if (!_shown.empty()) {
+        return Glib::ustring::compose(_("This filter shows %1 of %2 findings."), _shown.size(), r.findings.size()) +
+               " " + general;
+    }
+    // An empty category is not a clean report, and even less so if the check stopped early.
+    auto const none = Glib::ustring::compose(
+        _("No findings match this filter. The report has %1 in other categories."), r.findings.size());
+    return r.truncated ? none + " " + general : none;
+}
+
 void PreflightWindow::show_page(std::size_t offset)
 {
     _scroll.get_vadjustment()->set_value(0);
     while (auto row = _list.get_row_at_index(0)) _list.remove(*row);
     _go.set_sensitive(false);
-    auto const size = _report ? _report->findings.size() : 0;
+    // Without a report the filter goes back to all findings, so it can't hide any of the next one.
+    if (!_report) show_filter();
+    auto const category = filter();
+    _shown.clear();
+    for (std::size_t i = 0; _report && i < _report->findings.size(); ++i) {
+        if (!category || _report->findings[i].severity == *category) _shown.push_back(i);
+    }
+    auto const size = _shown.size();
     _offset = offset < size ? offset : 0;
     auto const end = std::min(size, _offset + page_size);
     _previous.set_visible(size > page_size);
     _next.set_visible(size > page_size);
     _previous.set_sensitive(_offset > 0);
     _next.set_sensitive(end < size);
-    _range.set_text(size ? Glib::ustring::compose(_("%1–%2 of %3"), _offset + 1, end, size) : Glib::ustring{});
+    auto range = size ? Glib::ustring::compose(_("%1–%2 of %3"), _offset + 1, end, size) : Glib::ustring{};
+    if (category) {
+        // This never scrolls away, so it also tells which findings are counted.
+        if (!size) range = "0";
+        range = Glib::ustring::compose(_("%1: %2"), category_name(*category), range);
+    }
+    _range.set_text(range);
     if (!_report) {
         show_inks();
         _counts.set_text("");
         _summary.set_text("");
         return;
     }
+    _status.set_text(report_status());
     for (auto i = _offset; i < end; ++i) {
-        auto const &f = _report->findings[i];
+        auto const &f = _report->findings[_shown[i]];
         auto row = Gtk::make_managed<Gtk::ListBoxRow>();
         auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 4);
         box->set_margin(10);
@@ -531,8 +680,8 @@ SPItem *PreflightWindow::target(Gtk::ListBoxRow *row) const
 {
     if (!_report || !_desktop || !_doc || _desktop->getDocument() != _doc || !row) return nullptr;
     auto const index = row->get_index();
-    if (index < 0 || _offset + index >= _report->findings.size()) return nullptr;
-    auto const &id = _report->findings[_offset + index].object;
+    if (index < 0 || _offset + index >= _shown.size()) return nullptr;
+    auto const &id = _report->findings[_shown[_offset + index]].object;
     return id.empty() ? nullptr : cast<SPItem>(_doc->getObjectById(id));
 }
 

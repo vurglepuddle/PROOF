@@ -6,9 +6,18 @@ not check. Pick a row and press Enter or use the button to find that
 object on the canvas. A placement of a clone selects the clone. The
 report also records the source inside it.
 
+For a long report, use **Show** above the list to focus on **Problems**,
+**Warnings** or **Not checked**. The counts beside the choices cover
+every page of results. **Previous** and **Next** move through the
+matching findings. Switching filters starts at the first match. If a
+category is empty, the report still tells you how many findings there
+are in the others. The drawing totals and the source ink list always
+cover the full check.
+
 The inspection is read-only. Editing the document, changing the scale
 or changing a limit clears the old results. Choose **Recheck** to take
-another reading. Recheck after replacing a linked file on disk, too.
+another reading. A new check starts with **All findings** selected.
+Recheck after replacing a linked file on disk, too.
 An external change may leave the drawing itself unchanged.
 
 ## Set the final size first
