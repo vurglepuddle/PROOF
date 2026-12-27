@@ -6,6 +6,7 @@
 #include <bitset>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -76,20 +77,28 @@ bool intersects(Geom::Rect const &a, Geom::Rect const &b)
            b.left() < a.right() && b.top() < a.bottom();
 }
 
+struct PictureBounds {
+    Geom::Rect local;
+    Geom::Rect extent;
+    bool oblique;
+};
+
 // SPImage's visual bounds include empty margins. The PDF paints only the
 // fitted raster inside its viewport. Clip in local space before transforming
 // the rectangle, leaving the original pixel spacing for the resolution check.
-Geom::OptRect fitted_picture(SPImage const &image, PictureInspection const &info, Geom::Affine const &matrix)
+std::optional<PictureBounds> fitted_picture(SPImage const &image, PictureInspection const &info,
+                                            Geom::Affine const &matrix)
 {
     if (!info.resolution || !info.issues.empty() || info.model == PictureModel::Unknown) return {};
     auto const viewport = image.geometricBounds();
     auto fitted = image.get_paintbox(info.resolution->width, info.resolution->height, viewport);
-    if (!viewport || !fitted || !finite(*fitted) || fitted->contains(*viewport)) return {};
+    bool const oblique = (matrix[0] != 0 && matrix[1] != 0) || (matrix[2] != 0 && matrix[3] != 0);
+    if (!viewport || !fitted || !finite(*fitted) || (!oblique && fitted->contains(*viewport))) return {};
     fitted.intersectWith(viewport);
     if (!fitted) return {};
     auto const extent = *fitted * matrix;
     if (!finite(extent) || extent.hasZeroArea(0)) return {};
-    return extent;
+    return PictureBounds{*fitted, extent, oblique};
 }
 
 struct Location {
@@ -560,11 +569,17 @@ struct Capture {
             auto const info = inspect_picture(*image, matrix, result.policy.output_scale);
             if (bounds && !where.effects) {
                 if (auto const fitted = fitted_picture(*image, info, matrix)) {
-                    bounds.intersectWith(fitted);
+                    bounds.intersectWith(fitted->extent);
                     if (!bounds || bounds->hasZeroArea(0)) return;
                     if (page_tests + pages.size() > max_page_tests) return stop();
                     page_tests += pages.size();
-                    std::erase_if(pages, [&](unsigned page) { return !intersects(*bounds, sheets[page - 1].media); });
+                    std::erase_if(pages, [&](unsigned page) {
+                        auto const &media = sheets[page - 1].media;
+                        if (!intersects(*bounds, media)) return true;
+                        if (!fitted->oblique) return false;
+                        auto const part = *bounds & media;
+                        return part && !part->contains(fitted->extent) && misses_picture(fitted->local, matrix, *part);
+                    });
                     if (pages.empty()) return;
                 }
             }

@@ -182,6 +182,65 @@ TEST_F(PreflightPicture, RotatedClonesAndClipsUseFittedPictureBounds)
     EXPECT_EQ(low, 1u);
 }
 
+TEST_F(PreflightPicture, RotatedCropsMissEmptyCorners)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <defs>
+          <view id="front" viewBox="0 0 100 100"/>
+          <view id="back" viewBox="100 0 100 100"/>
+        </defs>
+        <image id="crop" width="80" height="50" transform="matrix(.8 .6 -.6 .8 117 82)" preserveAspectRatio="xMidYMid slice"/>
+        <image id="fit" width="80" height="50" transform="matrix(.8 .6 -.6 .8 117 82)" preserveAspectRatio="xMidYMid meet"/>
+        <image id="sliver" width="80" height="50" transform="matrix(.8 .6 -.6 .8 113.49 82)" preserveAspectRatio="xMidYMid slice"/>
+        <image id="outside" width="80" height="50" transform="matrix(.8 .6 -.6 .8 -30 82)" preserveAspectRatio="xMidYMid slice"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    for (auto id : {"crop", "fit", "sliver", "outside"}) {
+        auto const image = doc->getObjectById(id);
+        ASSERT_TRUE(image);
+        image->getRepr()->setAttribute("href", uri);
+    }
+    doc->ensureUpToDate();
+    // At y = 100 the leftmost visible x is 103.5 for both crop and fit,
+    // and 99.99 for the sliver. The last picture reaches only x = -6.
+    for (bool bleed : {false, true}) {
+        SCOPED_TRACE(bleed);
+        Policy policy;
+        policy.include_page_bleed = false;
+        if (bleed) policy.custom_bleed_pt[1] = 3; // Four extra pixels at the right.
+        auto const report = inspect(*doc, policy);
+        EXPECT_EQ(report.pictures, 3u);
+        EXPECT_EQ(report.placements, 3u);
+        if (!bleed) {
+            auto first = std::ranges::find_if(report.findings, [](auto const &row) {
+                return row.rule == Rule::BleedQuestion && row.page == 1;
+            });
+            ASSERT_NE(first, report.findings.end());
+            EXPECT_EQ(first->object, "sliver");
+        }
+        for (auto id : {"crop", "fit", "sliver", "outside"}) {
+            SCOPED_TRACE(id);
+            std::vector<unsigned> rgb, low;
+            for (auto const &row : report.findings) {
+                if (row.object != id) continue;
+                if (row.rule == Rule::RgbImage) rgb.push_back(row.page);
+                if (row.rule != Rule::LowResolution) continue;
+                low.push_back(row.page);
+                ASSERT_TRUE(row.value);
+                EXPECT_NEAR(row.value->low, std::string_view(id) == "fit" ? 4.8 : 3.84, 1e-6);
+            }
+            std::vector<unsigned> expected;
+            if (std::string_view(id) != "outside") {
+                if (bleed || std::string_view(id) == "sliver") expected.push_back(1);
+                expected.push_back(2);
+            }
+            EXPECT_EQ(rgb, expected);
+            EXPECT_EQ(low, expected);
+        }
+    }
+}
+
 TEST_F(PreflightPicture, UncertainPicturesKeepIssuesInEmptyMargins)
 {
     doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(

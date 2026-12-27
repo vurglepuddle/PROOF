@@ -158,6 +158,29 @@ std::optional<Geom::Point> candidate(Geom::Point a, Geom::Point b, Geom::Affine 
 
 } // namespace
 
+bool misses_picture(Geom::Rect const &local_pixels, Geom::Affine const &m, Geom::Rect const &page_part)
+{
+    // A rotated or sheared picture can miss a whole sheet inside a corner
+    // of its bounding box. Enclose that sheet's clipped area in local space
+    // with outward rounding so a thin intersection cannot disappear.
+    try {
+        auto const det = determinant(m);
+        if (!det) return false;
+        auto const dx = Range(page_part.left(), page_part.right()) - m[4];
+        auto const dy = Range(page_part.top(), page_part.bottom()) - m[5];
+        auto const x = (dx * m[3] - dy * m[2]) / *det;
+        auto const y = (dy * m[0] - dx * m[1]) / *det;
+        if (!std::isfinite(x.lower()) || !std::isfinite(x.upper()) ||
+            !std::isfinite(y.lower()) || !std::isfinite(y.upper())) return false;
+        return x.upper() <= local_pixels.left() || x.lower() >= local_pixels.right() ||
+               y.upper() <= local_pixels.top() || y.lower() >= local_pixels.bottom();
+    } catch (std::invalid_argument const &) {
+        return false;
+    } catch (std::runtime_error const &) {
+        return false;
+    }
+}
+
 std::optional<TextTrimGap> text_near_trim(Geom::Rect const &bounds, Geom::Rect const &trim,
                                           double output_scale, double margin_mm)
 {

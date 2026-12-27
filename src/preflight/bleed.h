@@ -22,6 +22,11 @@ struct TextTrimGap {
 std::optional<TextTrimGap> text_near_trim(Geom::Rect const &bounds, Geom::Rect const &trim,
                                           double output_scale, double margin_mm);
 
+/// After testing the page axes, check the two axes of the fitted picture.
+/// Uncertain geometry keeps the placement in the report.
+bool misses_picture(Geom::Rect const &local_pixels, Geom::Affine const &local_to_document_px,
+                    Geom::Rect const &page_part);
+
 /// For an unshared page, find a point on an open trim edge strictly inside
 /// a solid source fill with no later artwork at that point. Only plain
 /// rectangles with strictly disjoint bounds can be ruled out. Supply this
