@@ -50,6 +50,8 @@ Description description(Rule rule)
         case Rule::RgbImage: return {"rgb-image", N_("The picture uses RGB. Check its conversion for print.")};
         case Rule::HighCmykFill: return {"high-cmyk-fill", N_("The highest CMYK mix in this fill is %1. The source colour limit is %2.")};
         case Rule::HighCmykStroke: return {"high-cmyk-stroke", N_("The highest CMYK mix in this stroke is %1. The source colour limit is %2.")};
+        case Rule::HighCmykImage: return {"high-cmyk-image", N_("The highest CMYK mix in a source pixel is %1. The source colour limit is %2.")};
+        case Rule::PictureCmykUnknown: return {"picture-cmyk-unknown", N_("The source CMYK limit could not be checked for this picture. Check the original pixels and the final separations.")};
         case Rule::WhiteOverprint: return {"white-overprint", N_("White is set to overprint. It can disappear on the printed page.")};
         case Rule::InkConflict: return {"ink-conflict", N_("The ink %1 has conflicting full-strength definitions. Compare %2 before printing.")};
         case Rule::SimilarInkNames: return {"similar-ink-names", N_("Similar ink names %1 can produce separate plates. Check the names in Swatches.")};
@@ -179,7 +181,7 @@ std::string describe(Finding const &f)
     if (f.rule == Rule::SimilarInkNames) return Glib::ustring::compose(message, short_list(f.inks)).raw();
     if (f.rule == Rule::InkDefinition) return Glib::ustring::compose(message, short_list(f.definitions)).raw();
     if (f.value) {
-        if (f.rule == Rule::HighCmykFill || f.rule == Rule::HighCmykStroke) {
+        if (f.rule == Rule::HighCmykFill || f.rule == Rule::HighCmykStroke || f.rule == Rule::HighCmykImage) {
             // Show enough digits to distinguish e.g. 300.0001% from a 300% limit.
             auto const amount = f.value->high;
             auto const limit = number(f.value->limit);

@@ -48,7 +48,7 @@ converting layout pixels back to points.
 | Minimum type | 6 pt | The smallest transformed em in the laid-out text |
 | Minimum line | 0.25 pt | Regular stroke width in the printed direction |
 | Text margin | 0 mm (off) | Gap between live text bounds and the nearest trim edge at final size |
-| CMYK limit | 0% (off) | Highest sum of the four process percentages in one source fill, stroke or gradient stop |
+| CMYK limit | 0% (off) | Highest sum of the four process percentages in a source colour or supported picture pixel |
 
 If a print provider specifies a limit, enter it as a whole percentage
 from 1 to 400 in **CMYK limit**. For instance, cyan 90%, magenta 80%,
@@ -57,9 +57,26 @@ colour. A mix of exactly 300% passes this particular check.
 
 PROOF checks the original process values, including CMYK colours with
 a profile. Each supported gradient is reported at its strongest CMYK
-stop. A collapsed ramp uses the last stop. The check ignores RGB
-previews, spot ink alternates, Registration and picture pixels. It
-doesn't reduce a mix according to the opacity of an object.
+stop. A collapsed ramp uses the last stop. For a mesh the check uses
+the original corners, counting each shared corner once. It skips
+extra points created for smoothing. A mixed or unresolved mesh can
+show both an identified high mix and **Not checked** for the rest.
+RGB previews, spot ink alternates and Registration do not contribute
+to a process percentage. Object opacity does not reduce the sum.
+
+For an eligible CMYK picture PROOF adds the four inks at each pixel
+and reports the highest sum in the **original picture**. The strongest
+pixel can fall outside a cropped area or past the trim. Repeated uses
+share one scan per check. The scan reads verified, opaque 8-bit and
+16-bit CMYK samples that PROOF retained alongside a preview. It leaves
+the original picture and its profile alone.
+
+Other known CMYK pictures, clips, masks, effects and scans beyond the
+limits show **Not checked** for this rule. The scan accepts up to
+32,768 pixels per side, 16,777,216 pixels and 16 MiB of retained TIFF
+data per picture. One check allows 33,554,432 pixels and 64 MiB of
+encoded sample text in total. These limits also apply to failed
+attempts. With the CMYK limit off, the report skips this scan.
 
 The final total on the printed sheet can be different. Colour
 conversion, overlapping objects, blending and overprint can all
@@ -217,10 +234,11 @@ means the box extends beyond trim.
 
 `--preflight-cmyk-limit` accepts a whole percentage from 0 to 400.
 The report records `advisory.maximum_cmyk_percent`. At zero the check
-is off. A `high-cmyk-fill` or `high-cmyk-stroke` warning gives the
+is off. A `high-cmyk-fill`, `high-cmyk-stroke` or `high-cmyk-image` warning gives the
 highest source percentage in `measurement.high` and the selected limit
 in `measurement.limit`. A warning alone keeps the strict exit status
-successful.
+successful. A known CMYK picture that cannot be measured gets
+`picture-cmyk-unknown` with severity **Not checked**.
 
 For the other limits use positive
 numbers with a decimal point where needed. The same input and output

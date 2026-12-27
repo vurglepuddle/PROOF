@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <bitset>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -15,6 +17,7 @@
 #include <utility>
 
 #include "bleed.h"
+#include "display/cmyk-tiff-peak.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "object/sp-clippath.h"
@@ -35,6 +38,7 @@
 #include "style.h"
 #include "text.h"
 #include "stroke.h"
+#include "xml/node.h"
 
 namespace Inkscape::Preflight {
 namespace {
@@ -108,9 +112,54 @@ struct Location {
     bool effects = false;
 };
 
+// Scan only opaque retained CMYK samples that SPImage has already verified.
+// Charge both failed and successful attempts. Clones share the source XML
+// but have separate SPImage instances and separate placement checks.
+class PicturePeaks {
+    std::size_t encoded_left = 64u << 20;
+    std::size_t pixels_left = 32u << 20;
+    std::unordered_map<XML::Node const *, std::optional<double>> peaks;
+
+    std::optional<double> scan(XML::Node const &node, PictureResolution const &r)
+    {
+        if (r.width <= 0 || r.height <= 0 || unsigned(r.width) > MAX_CMYK_TIFF_DIMENSION ||
+            unsigned(r.height) > MAX_CMYK_TIFF_DIMENSION) return {};
+        auto const pixels = std::size_t(r.width) * r.height;
+        if (pixels > MAX_CMYK_TIFF_PIXELS || pixels > pixels_left) return {};
+        // RetainedSamples::keep writes this exact prefix. Never open a URL,
+        // decode the display PNG, or allocate from unbounded attribute text.
+        auto data = node.attribute("proof:samples");
+        constexpr std::string_view prefix = "data:image/tiff;base64,";
+        if (!data || std::strncmp(data, prefix.data(), prefix.size()) != 0) return {};
+        data += prefix.size();
+        auto const cap = std::min(encoded_left, (MAX_CMYK_TIFF_BYTES + 2) / 3 * 4);
+        std::size_t length = 0;
+        while (length < cap && data[length]) ++length;
+        encoded_left -= length;
+        if (!length || data[length] || length % 4) return {};
+        pixels_left -= pixels;
+        gsize bytes = 0;
+        std::unique_ptr<guchar, decltype(&g_free)> decoded(g_base64_decode(data, &bytes), g_free);
+        if (!decoded) return {};
+        return cmyk_tiff_peak({reinterpret_cast<char const *>(decoded.get()), bytes}, r.width, r.height);
+    }
+
+public:
+    std::optional<double> maximum(SPImage const &image, PictureInspection const &info)
+    {
+        auto node = image.getRepr();
+        if (!node || !info.resolution || !info.issues.empty() || image.isInMask() ||
+            image.retainedState() != SPImage::RetainedState::CMYK) return {};
+        auto [entry, fresh] = peaks.try_emplace(node);
+        if (fresh) entry->second = scan(*node, *info.resolution);
+        return entry->second;
+    }
+};
+
 struct Capture {
     Report result;
     PaintInspector paints;
+    PicturePeaks picture_peaks;
     TextFrameCache frames;
     std::vector<Sheet> sheets;
     std::size_t items = 0;
@@ -121,7 +170,7 @@ struct Capture {
     bool spot_pages_full = false;
 
     explicit Capture(SPDocument &doc, Policy const &policy)
-        : paints(doc)
+        : paints(doc, policy.maximum_cmyk_percent > 0)
     {
         result.policy = policy;
         // Reading a bare SVG must not enable pages or add a named view.
@@ -302,7 +351,7 @@ struct Capture {
             }
         }
 
-        void picture(PictureInspection const &info)
+        void picture(SPImage const &image, PictureInspection const &info)
         {
             auto &report = capture.result;
             ++report.pictures;
@@ -320,6 +369,15 @@ struct Capture {
                 }
             }
             if (info.model == PictureModel::RGB) add(Rule::RgbImage, Severity::Warning);
+            auto const limit = report.policy.maximum_cmyk_percent;
+            if (limit > 0 && info.model == PictureModel::CMYK) {
+                // The peak is a property of the original picture. It may
+                // lie outside the visible part of a crop or an artboard.
+                auto const peak = where.effects || where.clip || item.getClipObject()
+                    ? std::nullopt : capture.picture_peaks.maximum(image, info);
+                if (!peak) add(Rule::PictureCmykUnknown);
+                else if (*peak > limit) add(Rule::HighCmykImage, Severity::Warning, Measurement{*peak, *peak, limit});
+            }
             if (info.model == PictureModel::Unknown && info.issues.empty()) add(Rule::PictureColour);
             if (info.model == PictureModel::Spot) {
                 ++report.spot_paints;
@@ -610,7 +668,7 @@ struct Capture {
                     if (pages.empty()) return;
                 }
             }
-            target.picture(info);
+            target.picture(*image, info);
         } else if (text) {
             if (!target.text(matrix)) return;
         } else if (auto shape = cast<SPShape>(&item)) {

@@ -3,10 +3,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <2geom/pathvector.h>
 
 #include "colors/color.h"
 #include "colors/spaces/base.h"
 #include "object/sp-linear-gradient.h"
+#include "object/sp-mesh-gradient.h"
 #include "object/sp-radial-gradient.h"
 #include "object/sp-stop.h"
 #include "style.h"
@@ -73,6 +75,51 @@ PaintInspection flat(Ink::InkColour const &paint)
     return {};
 }
 
+bool ink_metadata(SPObject const &object)
+{
+    return object.getAttribute("proof:ink") || object.getAttribute("proof:ink-tint") ||
+           object.getAttribute("proof:ink-alternate");
+}
+
+// Read the actual corner owners once per definition. A stop that supplies a
+// shared edge can have an unused colour. Smoothing creates additional colours
+// that are not source recipes. Neither belongs in the maximum.
+PaintInspection mesh_corners(SPMeshGradient const &owner, Ink::PaintResolver &resolver)
+{
+    SPMeshNodeArray grid;
+    grid.read(&owner);
+    if (!grid.patch_rows() || !grid.patch_columns() || grid.corners.empty()) return {};
+    auto const box = grid.outline_path().boundsExact();
+    if (!box || box->hasZeroArea(0) || !box->dimensions().isFinite()) return {};
+
+    auto result = known(PaintModel::CMYK);
+    bool transparent = true;
+    for (auto const *corner : grid.corners) {
+        if (!corner || !corner->stop || !corner->color) return {};
+        transparent &= corner->color->getOpacity() == 0;
+        auto const &stop = *corner->stop;
+        // Named inks and Registration may have CMYK previews. Mesh ink
+        // separation is unqualified, so never count those as process paint.
+        if (ink_metadata(stop)) {
+            result.incomplete = true;
+            continue;
+        }
+        auto const paint = resolver.gradient_stop(stop);
+        auto const *colour = std::get_if<Ink::InkColour>(&paint.value);
+        if (!colour || (colour->source != Ink::SourceSpace::DeviceCMYK &&
+                        colour->source != Ink::SourceSpace::IccCMYK)) {
+            result.incomplete = true;
+            continue;
+        }
+        auto const amount = flat(*colour).max_process_cmyk_percent;
+        result.max_process_cmyk_percent = std::max(result.max_process_cmyk_percent, amount);
+    }
+    // A transparent corner can still influence an adjacent visible colour.
+    if (transparent) return result.incomplete ? PaintInspection{} : known(PaintModel::None);
+    if (result.incomplete) result.model = PaintModel::Unknown;
+    return result;
+}
+
 } // namespace
 
 PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &source)
@@ -81,8 +128,7 @@ PaintInspection PaintInspector::gradient(SPGradient const &g, SPGradient const &
     auto const *radial = cast<SPRadialGradient>(&g);
     if ((!linear && !radial) || !source.hasStops()) return {};
     for (auto const *owner : {&g, &source}) {
-        if (owner->getAttribute("proof:ink") || owner->getAttribute("proof:ink-tint") ||
-            owner->getAttribute("proof:ink-alternate")) return {};
+        if (ink_metadata(*owner)) return {};
     }
 
     // With no length, both canvas and PDF paint only the final stop, even
@@ -163,6 +209,16 @@ PaintInspection PaintInspector::source_paint(SPObject const &carrier, SPStyle co
     if (paint.isPaintserver()) {
         auto const g = cast<SPGradient>(paint.href->getObject());
         if (!g) return {}; // Patterns need their own content traversal.
+        if (auto const *mesh = cast<SPMeshGradient>(g)) {
+            if (!_check_mesh_cmyk || ink_metadata(*mesh)) return {};
+            auto const *owner = cast<SPMeshGradient>(mesh->getArray());
+            if (!owner || owner->document != mesh->document || ink_metadata(*owner)) return {};
+            auto const tr = mesh->getGradientTransform();
+            if (!std::isfinite(tr.det()) || tr.det() == 0 || !tr.translation().isFinite()) return {};
+            auto [it, inserted] = _gradients.try_emplace(owner);
+            if (inserted) it->second = mesh_corners(*owner, _resolver);
+            return it->second;
+        }
         auto const source = g->getVector();
         if (!g->isSolid() && !(source && source->isSolid())) {
             if (!source) return {};

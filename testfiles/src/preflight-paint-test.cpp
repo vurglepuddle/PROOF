@@ -124,6 +124,62 @@ TEST_F(PreflightPaintTest, SourceCmykPercentUsesOnlyRelevantStops)
     EXPECT_EQ(silent.max_process_cmyk_percent, 0);
 }
 
+TEST_F(PreflightPaintTest, SourceCmykMeshKeepsKnownRecipesWithoutCountingInkPreviews)
+{
+    load(R"svg(<defs>
+      <meshgradient id="mixed"><meshrow><meshpatch>
+        <stop path="l 1,0" proof:ink="Foil" proof:ink-alternate="device-cmyk(1 1 1 1)"
+              stop-color="device-cmyk(1 1 1 1)"/>
+        <stop path="l 0,1" proof:ink="All" stop-color="device-cmyk(1 1 1 1)"/>
+        <stop path="l -1,0" stop-color="#000000 icc-color(Missing, 1, 1, 1, 1)"/>
+        <stop path="l" stop-color="device-cmyk(.75 .75 .75 1)"/>
+      </meshpatch></meshrow></meshgradient>
+      <meshgradient id="clear"><meshrow><meshpatch>
+        <stop path="l 1,0" stop-color="device-cmyk(1 1 1 1)" stop-opacity="0"/>
+        <stop path="l 0,1" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop path="l -1,0" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+        <stop path="l" stop-color="device-cmyk(0 0 0 1)" stop-opacity="0"/>
+      </meshpatch></meshrow></meshgradient>
+      <meshgradient id="partial"><meshrow><meshpatch>
+        <stop path="l 1,0" stop-color="device-cmyk(1 1 1 1)"/>
+      </meshpatch></meshrow></meshgradient>
+      </defs><rect id="paints" fill="url(#mixed)" stroke="url(#clear)"/>
+      <rect id="broken" fill="url(#partial)"/>)svg");
+    PaintInspector inspect(*doc, true);
+    auto const mixed = get(inspect, "paints");
+    EXPECT_TRUE(mixed.incomplete);
+    EXPECT_EQ(mixed.model, PaintModel::Unknown);
+    EXPECT_EQ(mixed.max_process_cmyk_percent, 325);
+    EXPECT_TRUE(mixed.spot_inks.empty());
+    auto const clear = get(inspect, "paints", true);
+    EXPECT_EQ(clear.model, PaintModel::None);
+    EXPECT_EQ(clear.max_process_cmyk_percent, 0);
+    auto const broken = get(inspect, "broken");
+    EXPECT_TRUE(broken.incomplete);
+    EXPECT_EQ(broken.max_process_cmyk_percent, 0);
+}
+
+TEST_F(PreflightPaintTest, SourceCmykMeshUsesTheTaggedCornerNumbers)
+{
+    load(R"svg(<defs><meshgradient id="grid"><meshrow><meshpatch>
+        <stop id="tagged" path="l 1,0"/>
+        <stop path="l 0,1" stop-color="device-cmyk(0 0 0 1)"/>
+        <stop path="l -1,0" stop-color="device-cmyk(0 0 0 1)"/>
+        <stop path="l" stop-color="device-cmyk(0 0 0 1)"/>
+      </meshpatch></meshrow></meshgradient></defs>
+      <rect id="paint" fill="url(#grid)"/>)svg");
+    auto press = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(press);
+    doc->getDocumentCMS().addProfile(press, "Press", Colors::RenderingIntent::RELATIVE_COLORIMETRIC);
+    doc->getObjectById("tagged")->setAttribute("stop-color", "#fff icc-color(Press, 1, .75, 1, 1)");
+    doc->ensureUpToDate();
+    PaintInspector inspect(*doc, true);
+    auto const tagged = get(inspect, "paint");
+    EXPECT_FALSE(tagged.incomplete);
+    EXPECT_EQ(tagged.model, PaintModel::CMYK);
+    EXPECT_NEAR(tagged.max_process_cmyk_percent, 375, 1e-8);
+}
+
 TEST_F(PreflightPaintTest, SpotAlternateAndFallbackAreNotProcessPaint)
 {
     load(R"svg(<defs>

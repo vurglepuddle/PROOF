@@ -224,6 +224,67 @@ TEST_F(PreflightReportTest, SourceCmykIsOptionalAndFlagsOnlyStrongerMixes)
     EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
 }
 
+TEST_F(PreflightReportTest, SourceCmykMeshUsesTheStrongestAuthoredCornerOncePerPaint)
+{
+    // The centre is a transparent 350% corner. The 400% stop colours on
+    // shared edges are ignored by the mesh reader and must not win.
+    load(R"svg(<defs>
+      <meshgradient id="grid" x="8" y="8" gradientUnits="userSpaceOnUse" type="bicubic">
+        <meshrow><meshpatch>
+          <stop path="l 20,0" stop-color="device-cmyk(0 0 0 1)"/>
+          <stop path="l 0,20" stop-color="device-cmyk(1 1 1 0)"/>
+          <stop path="l -20,0" stop-color="device-cmyk(1 1 .75 .75)" stop-opacity="0"/>
+          <stop path="l" stop-color="device-cmyk(0 0 0 1)"/>
+        </meshpatch><meshpatch>
+          <stop path="l 20,0" stop-color="device-cmyk(1 1 1 1)"/>
+          <stop path="l 0,20" stop-color="device-cmyk(0 0 1 1)"/>
+          <stop path="l" stop-color="device-cmyk(0 0 0 1)"/>
+        </meshpatch></meshrow>
+        <meshrow><meshpatch>
+          <stop path="l 0,20" stop-color="device-cmyk(1 1 1 1)"/>
+          <stop path="l -20,0" stop-color="device-cmyk(1 0 1 1)"/>
+          <stop path="l" stop-color="device-cmyk(0 0 0 1)"/>
+        </meshpatch><meshpatch>
+          <stop path="l 0,20" stop-color="device-cmyk(1 1 1 1)"/>
+          <stop path="l" stop-color="device-cmyk(1 0 1 1)"/>
+        </meshpatch></meshrow>
+      </meshgradient>
+      <meshgradient id="alias" xlink:href="#grid" gradientTransform="translate(64 0)"/>
+      </defs>
+      <rect id="face" x="8" y="8" width="40" height="40" fill="url(#grid)" opacity=".1"/>
+      <rect id="line" x="72" y="8" width="40" height="40" fill="none" stroke="url(#alias)" stroke-width="2"/>
+      <rect id="silent" x="8" y="8" width="40" height="40" fill="url(#grid)" fill-opacity="0"/>)svg");
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    Policy policy;
+    auto const off = inspect(*doc, policy);
+    EXPECT_EQ(count(off, Rule::PaintUnknown, "face"), 1u);
+    EXPECT_EQ(count(off, Rule::PaintUnknown, "line"), 1u);
+    EXPECT_EQ(count(off, Rule::HighCmykFill), 0u);
+    EXPECT_EQ(count(off, Rule::HighCmykStroke), 0u);
+
+    policy.maximum_cmyk_percent = 300;
+    auto const report = inspect(*doc, policy);
+    EXPECT_EQ(count(report, Rule::PaintUnknown), 0u);
+    EXPECT_EQ(count(report, Rule::HighCmykFill), 1u);
+    EXPECT_EQ(count(report, Rule::HighCmykStroke), 1u);
+    for (auto const &row : report.findings) {
+        if (row.rule != Rule::HighCmykFill && row.rule != Rule::HighCmykStroke) continue;
+        EXPECT_EQ(row.object, row.rule == Rule::HighCmykFill ? "face" : "line");
+        EXPECT_EQ(row.severity, Severity::Warning);
+        ASSERT_TRUE(row.value);
+        EXPECT_EQ(row.value->low, 350);
+        EXPECT_EQ(row.value->high, 350);
+        EXPECT_EQ(row.value->limit, 300);
+    }
+    policy.maximum_cmyk_percent = 350;
+    auto const exact = inspect(*doc, policy);
+    EXPECT_EQ(count(exact, Rule::HighCmykFill), 0u);
+    EXPECT_EQ(count(exact, Rule::HighCmykStroke), 0u);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+}
+
 TEST_F(PreflightReportTest, SourceCmykChecksOnlyPaintedTextSpans)
 {
     load(R"svg(<g fill="device-cmyk(1 1 1 1)" font-family="sans-serif" font-size="12">

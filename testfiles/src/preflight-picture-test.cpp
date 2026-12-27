@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <string>
@@ -9,9 +10,12 @@
 #include <cairo.h>
 #include <glib/gstdio.h>
 #include <gtest/gtest.h>
+#include <zlib.h>
 
 #include "colors/color.h"
 #include "colors/spaces/enum.h"
+#include "display/cmyk-tiff-peak.h"
+#include "display/gray-profile-tiff.h"
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
 #include "doc-per-case-test.h"
@@ -76,6 +80,110 @@ protected:
     std::unique_ptr<SPDocument> doc;
     std::string png, uri;
 };
+
+TEST_F(PreflightPicture, CmykPeakPreservesRetainedTiffBytes)
+{
+    // Independent copy of the original 2x1 opaque CMYK directory. Use the
+    // same compression level so different zlib builds can choose their stream.
+    auto check = [](std::optional<std::string> const &encoded, std::string_view raw, std::uint8_t depth) {
+        ASSERT_TRUE(encoded);
+        Bytef compressed[64];
+        uLongf size = sizeof(compressed);
+        ASSERT_EQ(compress2(compressed, &size, reinterpret_cast<Bytef const *>(raw.data()), raw.size(), 3), Z_OK);
+        std::uint8_t const header[] = {
+            'I','I',42,0, 8,0,0,0, 11,0,
+             0,1,4,0, 1,0,0,0, 2,0,0,0,
+             1,1,4,0, 1,0,0,0, 1,0,0,0,
+             2,1,3,0, 4,0,0,0, 146,0,0,0,
+             3,1,3,0, 1,0,0,0, 8,0,0,0,
+             6,1,3,0, 1,0,0,0, 5,0,0,0,
+            17,1,4,0, 1,0,0,0, 154,0,0,0,
+            21,1,3,0, 1,0,0,0, 4,0,0,0,
+            22,1,4,0, 1,0,0,0, 1,0,0,0,
+            23,1,4,0, 1,0,0,0, std::uint8_t(size),0,0,0,
+            28,1,3,0, 1,0,0,0, 1,0,0,0,
+            76,1,3,0, 1,0,0,0, 1,0,0,0,
+            0,0,0,0, depth,0,depth,0,depth,0,depth,0
+        };
+        static_assert(sizeof(header) == 154);
+        std::string expected(reinterpret_cast<char const *>(header), sizeof(header));
+        expected.append(reinterpret_cast<char const *>(compressed), size);
+        EXPECT_EQ(*encoded, expected);
+    };
+    check(samples_tiff(2, 1, "ABCDEFGH", 4), "ABCDEFGH", 8);
+    check(device16_tiff(2, 1, "ABCDEFGHIJKLMNOP", 4, 0), "BADCFEHGJILKNMPO", 16);
+}
+
+TEST_F(PreflightPicture, CmykPeakUsesEachFullPrecisionPixel)
+{
+    // Channel maxima occur in different pixels. The peak is on the second row.
+    std::string raw("\xff\xff\0\0\0\0\xff\xff\xff\xff\xff\0\0\0\0\0", 16);
+    auto exact = samples_tiff(2, 2, raw, 4);
+    ASSERT_TRUE(exact);
+    EXPECT_EQ(cmyk_tiff_peak(*exact, 2, 2), 300.);
+    raw[11] = 1;
+    auto over = samples_tiff(2, 2, raw, 4);
+    ASSERT_TRUE(over);
+    EXPECT_EQ(cmyk_tiff_peak(*over, 2, 2), 100. * 766 / 255);
+
+    // The first channel has a reversed PDF Decode. The retained words
+    // already measure ink. One low bit above 300% must survive.
+    std::string words("\0\0\xff\xff\xff\xff\0\0", 8);
+    auto wide = device16_tiff(1, 1, words, 4, 1);
+    ASSERT_TRUE(wide);
+    EXPECT_EQ(cmyk_tiff_peak(*wide, 1, 1), 300.);
+    words.back() = 1;
+    wide = device16_tiff(1, 1, words, 4, 1);
+    ASSERT_TRUE(wide);
+    EXPECT_EQ(cmyk_tiff_peak(*wide, 1, 1), 100. * (3 * 65535 + 1) / 65535);
+    auto paper = samples_tiff(1, 1, std::string(4, '\0'), 4);
+    ASSERT_TRUE(paper);
+    EXPECT_EQ(cmyk_tiff_peak(*paper, 1, 1), 0.);
+}
+
+TEST_F(PreflightPicture, CmykPeakDeclinesMaskedUnsupportedAndCorruptData)
+{
+    auto const gray = samples_tiff(1, 2, "AB", 1);
+    auto const alpha = samples_tiff(1, 2, "ABCDEFGH", 4, "XY");
+    auto const wide_alpha = device16_tiff(1, 2, "ABCDEFGHIJKLMNOP", 4, 0, "WXYZ");
+    ASSERT_TRUE(gray && alpha && wide_alpha);
+    for (auto tiff : {&*gray, &*alpha, &*wide_alpha}) EXPECT_FALSE(cmyk_tiff_peak(*tiff, 1, 2));
+
+    auto const full = samples_tiff(1, 2, std::string(8, '\xff'), 4);
+    ASSERT_TRUE(full);
+    EXPECT_EQ(cmyk_tiff_peak(*full, 1, 2), 400.);
+    EXPECT_FALSE(cmyk_tiff_peak(*full, 2, 1));
+    EXPECT_FALSE(cmyk_tiff_peak(*full, 0, 2));
+    EXPECT_FALSE(cmyk_tiff_peak(*full, MAX_CMYK_TIFF_DIMENSION + 1, 1));
+    EXPECT_FALSE(cmyk_tiff_peak({}, 1, 2));
+    ASSERT_GT(full->size(), 154u);
+    // Keep a valid first row at 400%. A broken trailer still invalidates the scan.
+    auto damaged = *full;
+    damaged.back() ^= 1;
+    EXPECT_FALSE(cmyk_tiff_peak(damaged, 1, 2));
+    damaged.pop_back();
+    --damaged[114]; // StripByteCounts
+    EXPECT_FALSE(cmyk_tiff_peak(damaged, 1, 2));
+    damaged = *full + 'x';
+    ++damaged[114];
+    EXPECT_FALSE(cmyk_tiff_peak(damaged, 1, 2));
+    // Canonical headers for either too many or too few pixels in the stream.
+    damaged = *full;
+    damaged[18] = 2; // ImageWidth
+    EXPECT_FALSE(cmyk_tiff_peak(damaged, 2, 2));
+    damaged = *full;
+    damaged[30] = damaged[102] = 1; // ImageLength and RowsPerStrip
+    EXPECT_FALSE(cmyk_tiff_peak(damaged, 1, 1));
+    auto reject = [&](unsigned offset, char value) {
+        auto changed = *full;
+        changed[offset] = value;
+        EXPECT_FALSE(cmyk_tiff_peak(changed, 1, 2));
+    };
+    reject(54, 7);   // JPEG
+    reject(70, 68);  // TileOffsets instead of StripOffsets
+    reject(126, 2);  // planar
+    reject(138, 2);  // non-CMYK ink set
+}
 
 TEST_F(PreflightPicture, FittedRectanglesAndViewBox)
 {
@@ -309,6 +417,87 @@ TEST_F(PreflightPicture, WorstDirectionAndSingular)
     for (double scale : {0., -1., inf}) {
         EXPECT_TRUE(has(inspect_picture(*image, Geom::identity(), scale), PictureIssue::InvalidPlacement));
     }
+}
+
+TEST_F(PreflightPicture, SourceCmykUsesVerifiedSamplesAtEachPlacement)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+           xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="50">
+        <image id="photo" x="10" width="4" height="2"/>
+        <use id="copy" xlink:href="#photo" x="20" opacity=".1"/>
+        <use id="hidden" xlink:href="#photo" x="30" display="none"/>
+        <use id="outside" xlink:href="#photo" x="200"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto image = cast<SPImage>(doc->getObjectById("photo"));
+    ASSERT_TRUE(image);
+    auto node = image->getRepr();
+    node->setAttribute("href", uri);
+    std::string words(64, '\0');
+    words.replace(56, 6, 6, '\xff');
+    words.back() = 1; // 300% plus one 16-bit step in the last pixel.
+    auto wide = device16_tiff(4, 2, words, 4, 0);
+    ASSERT_TRUE(wide);
+    RetainedSamples::keep(*node, *wide, png);
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(false);
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    Policy policy;
+    policy.minimum_ppi = 1;
+    auto const off = inspect(*doc, policy);
+    EXPECT_EQ(off.pictures, 2u);
+    EXPECT_TRUE(off.findings.empty());
+    policy.maximum_cmyk_percent = 300;
+    auto const report = inspect(*doc, policy);
+    EXPECT_EQ(report.pictures, 2u);
+    ASSERT_EQ(report.findings.size(), 2u);
+    EXPECT_NE(report.findings[0].object, report.findings[1].object);
+    for (auto const &f : report.findings) {
+        EXPECT_TRUE(f.object == "photo" || f.object == "copy");
+        EXPECT_EQ(f.source, "photo");
+        EXPECT_EQ(f.rule, Rule::HighCmykImage);
+        EXPECT_EQ(f.severity, Severity::Warning);
+        ASSERT_TRUE(f.value);
+        EXPECT_DOUBLE_EQ(f.value->high, 100. * (3 * 65535 + 1) / 65535);
+        EXPECT_EQ(f.value->limit, 300.);
+        EXPECT_NE(describe(f).find("300.001"), std::string::npos);
+    }
+    EXPECT_NE(json(report).find("high-cmyk-image"), std::string::npos);
+    EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    std::string pixels(32, '\0');
+    pixels.replace(4, 3, 3, '\xff');
+    auto const safe = samples_tiff(4, 2, pixels, 4);
+    ASSERT_TRUE(safe);
+    RetainedSamples::keep(*node, *safe, png);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(inspect(*doc, policy).findings.empty()); // New check, new source, exactly 300%.
+}
+
+TEST_F(PreflightPicture, SourceCmykDeclinesMaskedSamplesAndStaleBindings)
+{
+    auto image = load(uri);
+    ASSERT_TRUE(image);
+    auto node = image->getRepr();
+    node->removeAttribute("transform");
+    auto const tiff = samples_tiff(4, 2, std::string(32, '\xff'), 4, std::string(8, '\x80'));
+    ASSERT_TRUE(tiff);
+    RetainedSamples::keep(*node, *tiff, png);
+    doc->ensureUpToDate();
+    Policy policy;
+    policy.minimum_ppi = 1;
+    EXPECT_TRUE(inspect(*doc, policy).findings.empty());
+    policy.maximum_cmyk_percent = 300;
+    auto const report = inspect(*doc, policy);
+    ASSERT_EQ(report.findings.size(), 1u);
+    EXPECT_EQ(report.findings.front().rule, Rule::PictureCmykUnknown);
+    EXPECT_EQ(report.findings.front().severity, Severity::NotChecked);
+    node->setAttribute("proof:samples-for", "stale");
+    doc->ensureUpToDate();
+    auto const stale = inspect(*doc, policy);
+    ASSERT_EQ(stale.findings.size(), 1u);
+    EXPECT_EQ(stale.findings.front().rule, Rule::StaleSamples);
 }
 
 TEST_F(PreflightPicture, RegistrationAndMaskArtworkDoNotCountAsNamedSpots)

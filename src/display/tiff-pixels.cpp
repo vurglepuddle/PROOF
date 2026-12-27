@@ -4,7 +4,9 @@
  */
 
 #include "tiff-pixels.h"
+#include "cmyk-tiff-peak.h"
 #include "gray-profile-tiff.h"
+#include "util/scope_exit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -307,6 +309,9 @@ static bool gray_profile_header(std::string_view profile)
     return length == profile.size();
 }
 
+static std::string samples_header(std::uint32_t w, std::uint32_t h, int channels, bool with_alpha, bool wide,
+                                  std::string_view profile, std::size_t strip_bytes);
+
 static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,
                                                  std::string_view alpha, std::string_view profile, bool wide = false)
 {
@@ -337,6 +342,16 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
     }
     z.resize(len);
 
+    auto out = samples_header(w, h, channels, with_alpha, wide, profile, z.size());
+    if (out.empty()) return {};
+    out += z;
+    return out;
+}
+
+static std::string samples_header(std::uint32_t w, std::uint32_t h, int channels, bool with_alpha, bool wide,
+                                  std::string_view profile, std::size_t strip_bytes)
+{
+    std::uint16_t const spp = channels + (with_alpha ? 1 : 0);
     struct Entry
     {
         std::uint16_t tag, type;
@@ -348,7 +363,7 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
                             {258, SHORT, spp, 0},     {259, SHORT, 1, 8}, // Adobe Deflate
                             {262, SHORT, 1, cmyk ? 5u : 1u}, {273, LONG, 1, 0}, // separated, or black at 0
                             {277, SHORT, 1, spp},     {278, LONG, 1, h},
-                            {279, LONG, 1, std::uint32_t(z.size())}, {284, SHORT, 1, 1}};
+                            {279, LONG, 1, std::uint32_t(strip_bytes)}, {284, SHORT, 1, 1}};
     if (cmyk) e.push_back({332, SHORT, 1, 1});                            // InkSet: CMYK
     if (with_alpha) e.push_back({338, SHORT, 1, 2});                      // unassociated alpha
     if (!profile.empty()) e.push_back({TIFFTAG_ICCPROFILE, TIFF_UNDEFINED, std::uint32_t(profile.size()), 0});
@@ -357,7 +372,7 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
     std::uint32_t const after_bits = bits + (spp > 2 ? 2 * spp : 0);
     if (!profile.empty()) e.back().value = after_bits;
     std::uint32_t const strip = after_bits + std::uint32_t(profile.size());
-    if (z.size() > std::numeric_limits<std::uint32_t>::max() - strip) return {};
+    if (strip_bytes > std::numeric_limits<std::uint32_t>::max() - strip) return {};
     // Up to two shorts fit in the entry itself (TIFF 6.0, section 2).
     unsigned const depth = wide ? 16 : 8;
     e[2].value = spp > 2 ? bits : spp == 1 ? depth : depth | (depth << 16);
@@ -388,8 +403,56 @@ static std::optional<std::string> encode_samples(std::uint32_t w, std::uint32_t 
     put32(0);
     if (spp > 2) for (int i = 0; i < spp; ++i) put16(depth);
     out += profile;
-    out += z;
     return out;
+}
+
+std::optional<double> cmyk_tiff_peak(std::string_view data, std::uint32_t expected_width,
+                                     std::uint32_t expected_height)
+{
+    if (!expected_width || !expected_height || expected_width > MAX_CMYK_TIFF_DIMENSION ||
+        expected_height > MAX_CMYK_TIFF_DIMENSION || data.size() > MAX_CMYK_TIFF_BYTES ||
+        std::uint64_t(expected_width) * expected_height > MAX_CMYK_TIFF_PIXELS) return {};
+
+    // Only our own opaque, single-strip CMYK layout. Compare every byte
+    // before the Deflate stream without following offsets in arbitrary TIFFs.
+    static auto const header_bytes = samples_header(1, 1, 4, false, false, {}, 0).size();
+    if (data.size() <= header_bytes) return {};
+    auto const matches = [&](bool wide) {
+        return data.substr(0, header_bytes) == samples_header(expected_width, expected_height, 4, false, wide,
+                                                             {}, data.size() - header_bytes);
+    };
+    bool const wide = !matches(false);
+    if (wide && !matches(true)) return {};
+    data.remove_prefix(header_bytes);
+
+    z_stream stream{};
+    if (inflateInit(&stream) != Z_OK) return {};
+    auto cleanup = scope_exit([&] { inflateEnd(&stream); });
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(data.data()));
+    stream.avail_in = static_cast<uInt>(data.size());
+
+    auto const samples = expected_width * 4;
+    auto const row_bytes = samples * (wide ? 2u : 1u);
+    std::vector<Bytef> row(row_bytes + 1);
+    auto const sample = [&](unsigned i) -> std::uint32_t {
+        // device16_tiff always writes little-endian, already adjusted for Decode.
+        return wide ? row[2 * i] | (std::uint32_t(row[2 * i + 1]) << 8) : row[i];
+    };
+    std::uint32_t peak = 0;
+    for (std::uint32_t y = 0; y < expected_height; ++y) {
+        // Give the final row one extra byte to detect unexpected samples
+        // and require a complete stream, including its checksum.
+        bool const last = y + 1 == expected_height;
+        stream.next_out = row.data();
+        stream.avail_out = row_bytes + (last ? 1u : 0u);
+        auto const status = inflate(&stream, last ? Z_FINISH : Z_NO_FLUSH);
+        if (last ? status != Z_STREAM_END || stream.avail_out != 1 || stream.avail_in
+                 : status != Z_OK || stream.avail_out) return {};
+        for (unsigned i = 0; i < samples; i += 4) {
+            peak = std::max(peak, sample(i) + sample(i + 1) + sample(i + 2) + sample(i + 3));
+        }
+    }
+    return 100.0 * peak / (wide ? 65535 : 255);
 }
 
 std::optional<std::string> samples_tiff(std::uint32_t w, std::uint32_t h, std::string_view colour, int channels,

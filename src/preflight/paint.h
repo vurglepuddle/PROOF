@@ -25,7 +25,7 @@ struct PaintInspection {
     /// Preserve positive evidence on an incomplete ramp. No registration.
     std::vector<Ink::InkId> spot_inks;
     bool spot_inks_truncated = false;
-    /// Largest explicit CMYK recipe in this paint or its stops (0–400%).
+    /// Largest explicit CMYK recipe in this paint, its stops or its mesh corners (0–400%).
     /// Measured before opacity, interpolation or destination conversion.
     double max_process_cmyk_percent = 0;
 };
@@ -35,7 +35,8 @@ struct PaintInspection {
 /// for context-fill and context-stroke.
 class PaintInspector {
 public:
-    explicit PaintInspector(SPDocument &doc) : _resolver(doc) {}
+    explicit PaintInspector(SPDocument &doc, bool check_mesh_cmyk = false)
+        : _resolver(doc), _check_mesh_cmyk(check_mesh_cmyk) {}
     Ink::InkTable const &inks() const { return *_resolver.context().inks; }
     PaintInspection inspect(SPObject const &carrier, SPStyle const &style, bool stroke,
                             SPStyle const *context = nullptr);
@@ -44,6 +45,7 @@ private:
     PaintInspection source_paint(SPObject const &carrier, SPStyle const &style, bool stroke);
     PaintInspection gradient(SPGradient const &gradient, SPGradient const &source);
     Ink::PaintResolver _resolver;
+    bool const _check_mesh_cmyk;
     std::unordered_map<SPGradient const *, PaintInspection> _gradients, _collapsed;
 };
 

@@ -1006,7 +1006,7 @@ InkscapeApplication::InkscapeApplication()
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-type",         '\0', N_("Minimum type size at final size (default 6)"), "PT");
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-line",         '\0', N_("Minimum stroke width at final size (default 0.25)"), "PT");
     gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-text-margin",  '\0', N_("Minimum distance from live text to trim at final size (default 0, off)"), "MM");
-    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-cmyk-limit",   '\0', N_("Warn when a source fill, stroke or gradient stop exceeds this CMYK sum in percent (1 to 400, default 0, off)"), N_("PERCENT"));
+    gapp->add_main_option_entry(T::OptionType::STRING,   "preflight-cmyk-limit",   '\0', N_("Warn when a source colour, gradient stop, mesh corner or supported picture pixel exceeds this CMYK sum in percent (1 to 400, default 0, off)"), N_("PERCENT"));
     gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-strict",       '\0', N_("Exit with an error if print preflight finds problems"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "preflight-trim-only",    '\0', N_("Check a print plan that omits the document bleed"), "");
     gapp->add_main_option_entry(T::OptionType::BOOL,     "query-x",                'X', N_("X coordinate of drawing or object (if specified by --query-id)"),          "");

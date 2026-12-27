@@ -297,8 +297,8 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
                                "Text converted to paths is excluded. Set to 0 to turn off."));
     field(_("CMY_K limit (%)"), "PreflightCmykLimit", _cmyk, 2, 2, policy.maximum_cmyk_percent, 1, 0, 0);
     _cmyk.set_range(0, 400);
-    _cmyk.set_tooltip_text(_("Sum of C, M, Y and K in each source fill, stroke or gradient stop. "
-                             "Excludes pictures, spot inks and the effects of overlapping artwork."));
+    _cmyk.set_tooltip_text(_("Sum of C, M, Y and K in a source colour, gradient stop, mesh corner or supported picture pixel. "
+                             "Excludes spot inks and the effects of overlapping artwork."));
     auto hint = Gtk::make_managed<Gtk::Label>(
         _("Text margin checks the gap to trim. CMYK limit checks individual colours. Set either to 0 to turn it off."));
     readable(*hint);
