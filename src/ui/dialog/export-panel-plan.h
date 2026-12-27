@@ -126,5 +126,38 @@ inline std::vector<File> files(std::vector<Item> const &items, std::vector<Forma
     }
     return out;
 }
+
+// Undo the literal row suffix files() added to an item exported with others. Such a file is called
+// "name-label" or just "label", then the suffix, then "-2" and so on if the name was taken. The number
+// stays in the result so that an item sharing its label does not take over its neighbour's files.
+// Empty if the item's own label does not come right before the suffix of one of these rows.
+inline std::string labelled_stem(std::string const &leaf, Candidate const &item, std::vector<Format> const &formats)
+{
+    auto label = safe_page_filename(item.label);
+    if (label.empty()) label = safe_page_filename(item.id);
+    if (label.empty()) return {};
+    auto cut_number = [](std::string &text) -> std::string {
+        auto const dash = text.rfind('-');
+        if (dash == std::string::npos || dash + 1 == text.size() || text[dash + 1] == '0' ||
+            (dash + 2 == text.size() && text[dash + 1] == '1') ||
+            text.find_first_not_of("0123456789", dash + 1) != std::string::npos) return {};
+        auto number = text.substr(dash);
+        text.resize(dash);
+        return number;
+    };
+    auto labelled = [&](std::string const &text) { return text == label || text.ends_with("-" + label); };
+    for (auto const &format : formats) {
+        if (format.suffix.empty() || !leaf.ends_with(format.extension)) continue;
+        auto stem = leaf.substr(0, leaf.size() - format.extension.size());
+        auto const number = stem.ends_with(format.suffix) ? std::string{} : cut_number(stem);
+        if (!stem.ends_with(format.suffix)) continue;
+        stem.resize(stem.size() - format.suffix.size());
+        // A stem recovered earlier can already have its number before the suffix.
+        auto plain = stem;
+        cut_number(plain);
+        if (labelled(stem) || labelled(plain)) return stem + number;
+    }
+    return {};
+}
 } // namespace Inkscape::UI::Dialog::ExportPlanning
 #endif

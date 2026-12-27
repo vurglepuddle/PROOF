@@ -14,6 +14,7 @@
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
 #include "object/sp-namedview.h"
+#include "object/sp-root.h"
 #include "object/sp-text.h"
 #include "preferences.h"
 #include "type-settings.h"
@@ -943,6 +944,107 @@ public:
         EXPECT_EQ(win->directory(), Glib::filename_to_utf8(folder));
     }
 
+    // Export three objects together at two sizes, then pick one of them. The 1x row used to take the
+    // name of the object's 2x file. Two objects share a label, and both folder and name have a dot.
+    static void reopen_labelled_objects()
+    {
+        auto profile = g_getenv("INKSCAPE_PROFILE_DIR");
+        if (!profile || !g_path_is_absolute(profile)) GTEST_SKIP() << "Use an isolated test profile";
+        auto uuid = g_uuid_string_random();
+        auto folder = Glib::build_filename(profile, std::string("icons.v2-") + uuid);
+        g_free(uuid);
+        ASSERT_EQ(g_mkdir(folder.c_str(), 0700), 0);
+        std::vector<std::string> written;
+        auto cleanup = scope_exit([&] {
+            for (auto const &file : written) g_unlink(file.c_str());
+            g_rmdir(folder.c_str());
+        });
+        auto prefs = Preferences::get();
+        auto restore = prefs->temporaryPreferences();
+        Recipe png{{{".png", ""}, {}}, SP_MODULE_KEY_RASTER_PNG, {}};
+        auto twice = png;
+        twice.row.size.value = 2;
+        twice.row.format.suffix = "@2x";
+        prefs->setString("/dialogs/export-window/rows", encode_rows({png, twice}));
+        prefs->setBool("/dialogs/export-window/open", false);
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+               width="96px" height="48px">
+            <rect id="a" inkscape:label="Arrow" width="16" height="16" fill="red"/>
+            <rect id="b" inkscape:label="Star" x="32" width="16" height="16" fill="green"/>
+            <rect id="c" inkscape:label="Star" x="64" width="16" height="16" fill="blue"/>
+          </svg>)svg"));
+        ASSERT_TRUE(doc);
+        doc->setDocumentFilename(Glib::build_filename(profile, "drawing.svg").c_str());
+        doc->ensureUpToDate();
+        auto a = cast<SPItem>(doc->getObjectById("a"));
+        auto b = cast<SPItem>(doc->getObjectById("b"));
+        auto c = cast<SPItem>(doc->getObjectById("c"));
+        ASSERT_TRUE(a && b && c);
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        for (auto item : {a, b, c}) desktop.getSelection()->add(item);
+        {
+            auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+            auto close = scope_exit([&] { win->close_document(); });
+            win->mode(Mode::Selection);
+            win->_each.set_active(true);
+            win->_name.set_text("set.v2");
+            win->_folder.set_text(Glib::filename_to_utf8(folder));
+            win->present();
+            wait_for_paint();
+            ASSERT_EQ(win->_plan.outputs.size(), 6u);
+            ASSERT_EQ(win->_plan.replacements, 0u);
+            for (auto const &out : win->_plan.outputs) written.push_back(Glib::filename_from_utf8(out.file.filename));
+            win->start(false);
+            ASSERT_TRUE(win->_busy);
+            win->_advance.disconnect();
+            for (unsigned i = 1; i < 6; ++i) ASSERT_TRUE(win->advance());
+            EXPECT_FALSE(win->advance());
+            for (auto const &result : win->_run->results) ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        }
+        auto hinted = [](SPItem *item, char const *leaf) {
+            return Glib::path_get_basename(item->getExportFilename().raw()) == leaf;
+        };
+        ASSERT_TRUE(hinted(a, "set.v2-Arrow@2x.png"));
+        if (hinted(b, "set.v2-Star@2x-2.png")) std::swap(b, c);
+        ASSERT_TRUE(hinted(b, "set.v2-Star@2x.png"));
+        ASSERT_TRUE(hinted(c, "set.v2-Star@2x-2.png"));
+
+        desktop.getSelection()->set(a);
+        auto win = std::make_shared<ExportWindow>(*doc, &desktop);
+        auto close = scope_exit([&] { win->close_document(); });
+        win->mode(Mode::Selection);
+        auto expect = [&](char const *name, unsigned replacements) {
+            SCOPED_TRACE(name);
+            EXPECT_EQ(win->_name.get_text().raw(), std::string(name));
+            EXPECT_EQ(win->directory(), Glib::filename_to_utf8(folder));
+            ASSERT_EQ(win->_plan.outputs.size(), 2u);
+            for (unsigned i = 0; i < 2; ++i) {
+                auto const &out = win->_plan.outputs[i];
+                EXPECT_EQ(Glib::path_get_basename(out.file.filename), std::string(name) + (i ? "@2x.png" : ".png"));
+                ASSERT_TRUE(out.pixels);
+                EXPECT_EQ(out.pixels->width, i ? 32 : 16);
+            }
+            EXPECT_EQ(win->_plan.replacements, replacements);
+        };
+        expect("set.v2-Arrow", 2);
+        // Exporting only the arrow saves its name as the batch name. The others keep theirs.
+        doc->getRoot()->setAttribute("inkscape:export-batch-name", "set.v2-Arrow");
+        desktop.getSelection()->set(b);
+        win->refresh_art();
+        expect("set.v2-Star", 2);
+        // Its 1x file was numbered the same way. The 2x name is new, so neither star loses a file.
+        desktop.getSelection()->set(c);
+        win->refresh_art();
+        expect("set.v2-Star-2", 1);
+        // Two objects go back to the drawing's own name.
+        desktop.getSelection()->add(a);
+        win->refresh_art();
+        EXPECT_EQ(win->_name.get_text(), "set.v2");
+    }
+
     static void use_drawing_defaults()
     {
         auto prefs = Preferences::get();
@@ -1531,6 +1633,13 @@ TEST(ExportWindowPictures, ReopenNamedRows)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::reopen_named_rows();
+}
+
+TEST(ExportWindowPictures, ReopenLabelledObjects)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::reopen_labelled_objects();
 }
 
 TEST(ExportWindowPictures, UseDrawingDefaults)

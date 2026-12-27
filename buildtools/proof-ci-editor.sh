@@ -454,6 +454,7 @@ case "$scope" in
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
             ExportWindow.LegacyPdfRowsKeepTheirPrintDefaults \
             ExportWindow.ExactSizeSurvivesReopen \
+            ExportWindow.LabelledFilesKeepSizesApart \
             ExportWindow.InvalidExactSizeKeepsOtherRows \
             ExportWindow.LaTeXPlansBothNamesPerArtboard \
             ExportWindow.LaTeXCompanionUsesFinalGraphicName \

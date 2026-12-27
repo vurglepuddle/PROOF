@@ -1020,6 +1020,54 @@ TEST_F(ExportWindow, NamesAndOriginalSize)
     EXPECT_EQ(plan_files(in, {png}, 72, folder, "bad").state, State::InvalidName);
 }
 
+// Exporting one item again must not aim a row at the file another size of it was written to.
+TEST_F(ExportWindow, LabelledFilesKeepSizesApart)
+{
+    auto in = boards();
+    in.pages[0].label = "Cover";
+    in.pages[1].label = "COVER";
+    in.pages[2].label = "Side:1. ";
+    auto twice = png;
+    twice.format.suffix = "@2x";
+    twice.size.value = 2;
+    std::vector<Format> const formats{png.format, twice.format};
+    auto leaf = [](PlannedFile const &out) { return Glib::path_get_basename(out.file.filename); };
+    for (std::string name : {"poster.v2", ""}) {
+        SCOPED_TRACE(name);
+        auto const start = name.empty() ? name : name + "-";
+        auto const batch = plan_files(in, {png, twice}, 72, folder, name);
+        ASSERT_EQ(batch.outputs.size(), 6u);
+        // The last file of each page is the one remembered for it.
+        EXPECT_EQ(leaf(batch.outputs[3]), start + "Cover@2x.png");
+        EXPECT_EQ(leaf(batch.outputs[4]), start + "COVER@2x-2.png");
+        EXPECT_EQ(leaf(batch.outputs[5]), start + "Side_1@2x.png");
+        std::vector<std::string> const stems{start + "Cover", start + "COVER-2", start + "Side_1"};
+        for (unsigned i = 0; i < 3; ++i) {
+            auto const &page = in.pages[i];
+            auto const stem = labelled_stem(leaf(batch.outputs[3 + i]), page, formats);
+            EXPECT_EQ(stem, stems[i]);
+            auto one = in;
+            one.pages = {page};
+            auto const again = plan_files(one, {png, twice}, 72, folder, stem);
+            ASSERT_EQ(again.outputs.size(), 2u);
+            EXPECT_EQ(leaf(again.outputs[0]), leaf(batch.outputs[i]));
+            EXPECT_EQ(leaf(again.outputs[1]), stem + "@2x.png");
+            // The name has to stay the same however often the page is exported.
+            EXPECT_EQ(labelled_stem(leaf(again.outputs[1]), page, formats), stem);
+        }
+    }
+    auto const &cover = in.pages[0];
+    // Without the label, or without a row to add it again, the ending belongs to the name.
+    for (auto literal : {"logo@2x.png", "Discover@2x.png", "poster-Cover.png", "poster-Cover@3x.png",
+                         "poster-Cover@2x.jpg", "poster-Cover@2x-final.png", "poster-Cover@2x-1.png",
+                         "poster-Cover@2x-03.png", "@2x.png", ""}) {
+        EXPECT_EQ(labelled_stem(literal, cover, formats), "") << literal;
+    }
+    EXPECT_EQ(labelled_stem("poster-Cover@2x.png", cover, {png.format}), "");
+    EXPECT_EQ(labelled_stem("poster-front@2x.png", {"front", "", {}, {}}, formats), "poster-front");
+    EXPECT_EQ(labelled_stem("poster@2x.png", {}, formats), "");
+}
+
 TEST_F(ExportWindow, NothingTickedAndMissingFolder)
 {
     auto in = boards();

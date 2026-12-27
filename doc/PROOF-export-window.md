@@ -70,6 +70,13 @@ rows reproduce the hinted file in that folder. A different name such as
 or a target without its own filename brings back the drawing name and
 folder. An edit to either field keeps that field under your control.
 
+When you select just one item from a batch, Export also checks its
+label against the remembered filename and the current size rows.
+For example, reopening `icons-Arrow@2x.png` with a matching Arrow
+label and an **@2x** row gives `icons-Arrow`. This keeps the 1x row
+away from the 2x file. Items with the same label keep their numbers.
+Review the proposed files when names, labels or rows have changed.
+
 In a Custom area, both **Export** and **Ctrl+Enter** check all four
 coordinates, including any value you are still typing. An invalid entry
 stays selected for correction. Changing units preserves the full size
@@ -131,6 +138,7 @@ The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.CustomAreaShortcut`,
 `ExportWindowPictures.ExhaustedPresets`,
 `ExportWindowPictures.ReopenNamedRows`,
+`ExportWindowPictures.ReopenLabelledObjects`,
 `ExportWindowPictures.TickedPageResolution`,
 `ExportWindowPictures.DefaultsAndDocumentHints`,
 `ExportWindowPictures.UseDrawingDefaults`,

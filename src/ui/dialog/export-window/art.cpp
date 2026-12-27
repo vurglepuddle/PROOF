@@ -183,6 +183,8 @@ void ExportWindow::hints(SPObject *target)
     auto batch_path = root->getAttribute("inkscape:export-batch-path");
     auto batch_name = root->getAttribute("inkscape:export-batch-name");
     bool const use_folder = target == root || !folder_key(_doc).empty();
+    std::vector<Format> formats;
+    for (auto const &recipe : _formats.recipes()) formats.push_back(recipe.row.format);
     if (target == root) {
         if (batch_path) folder = batch_path;
         if (batch_name) filename = batch_name;
@@ -192,14 +194,21 @@ void ExportWindow::hints(SPObject *target)
         // hint. A literal suffix in an unrelated filename belongs to it.
         auto const destination = !use_folder && dir == "." ? directory() : folder;
         if (destination == batch_path && filename != batch_name) {
-            std::vector<Format> formats;
-            for (auto const &recipe : _formats.recipes()) formats.push_back(recipe.row.format);
             auto outputs = files({Item{}}, formats, _mode, destination, batch_name, [](auto const &) { return false; }, true);
             auto hinted = Glib::build_filename(destination, leaf);
             if (std::any_of(outputs.begin(), outputs.end(), [&](auto const &file) { return file.filename == hinted; })) {
                 filename = batch_name;
             }
         }
+    }
+    if (target != root && batch_path && batch_name && filename != batch_name && _tiles.tiles().size() == 1) {
+        // Items exported together have their label before the suffix, which
+        // the batch name alone cannot explain. Keeping "icons-Arrow@2x" would
+        // aim an unsuffixed 1x row at the 2x file. The label is enough here,
+        // since a later export can have replaced the saved batch name.
+        // Only a single tile has its hint read, so it is the first one.
+        auto stem = labelled_stem(leaf, _tiles.tiles().front().item, formats);
+        if (!stem.empty()) filename = stem;
     }
     if (!_name_edited) _name.set_text(filename);
     if (use_folder && !_folder_edited) _folder.set_text(folder);
