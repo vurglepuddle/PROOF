@@ -11339,6 +11339,43 @@ TEST_F(AiNativeImportTest, JustifiedAreaTypeChecksOnlyInteriorNoBreakSpacesOnStr
     }
 }
 
+TEST_F(AiNativeImportTest, SkewedTypeChecksHiddenSpansBeforeOutlining)
+{
+    auto story = [](std::string const &middle) {
+        return svg_document("<text id='story' x='15' y='40' font-family='Arial' font-size='24' "
+                            "stroke='black' proof:even-stroke='true' transform='skewX(20)'>A" + middle + "C</text>");
+    };
+    struct Case { char const *span, *reason; };
+    for (auto const &[span, reason] : {
+        Case{"<tspan display='none'>B</tspan>", "hidden spans inside type"},
+        Case{"<tspan style='display:none'><tspan display='inline'>B</tspan></tspan>", "hidden spans inside type"},
+        Case{"<tspan opacity='0'><tspan opacity='1'>B</tspan></tspan>", "cannot outline this skewed text safely"},
+        Case{"<tspan opacity='.5'><tspan opacity='1'>B</tspan></tspan>", "cannot outline this skewed text safely"},
+    }) {
+        SCOPED_TRACE(span);
+        auto doc = story(span);
+        ASSERT_TRUE(doc);
+        auto const written = AN::write_records(doc.get());
+        EXPECT_TRUE(written.records.empty());
+        EXPECT_TRUE(std::any_of(written.refused.begin(), written.refused.end(), [&](auto const &why) {
+            return why.find(reason) != std::string::npos;
+        })) << (written.refused.empty() ? "nothing refused" : written.refused.front());
+    }
+
+    // An empty excluded span has no characters to lose. Exercise the actual outline fallback.
+    auto doc = story("<tspan display='none'/>");
+    ASSERT_TRUE(doc);
+    Extension::ExportReport report;
+    auto const written = AN::write_records(doc.get(), AN::RecordsVersion::Modern, &report);
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    ASSERT_EQ(report.findings.size(), 1u);
+    EXPECT_EQ(report.findings.front().object, "story");
+    auto opened = make(written.records);
+    ASSERT_TRUE(opened);
+    EXPECT_TRUE(elements(opened->document->getReprRoot(), "svg:text").empty());
+    EXPECT_FALSE(elements(opened->document->getReprRoot(), "svg:path").empty());
+}
+
 TEST_F(AiNativeImportTest, TypeChecksVisibilityAtTheCharacters)
 {
     for (auto const *body : {

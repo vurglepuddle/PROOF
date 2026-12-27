@@ -1103,25 +1103,32 @@ void Writer::text_object(SPText const *text, bool clipped, bool masked, std::str
     }
     // Neither editable runs nor the skewed-stroke outline fallback can carry
     // SVG visibility. Check the owner of each string before consulting layout.
-    // A child may restore visibility inside a hidden span.
-    auto const hidden_characters = [](auto &&self, SPObject const &node) -> bool {
+    // A child may restore visibility, but cannot restore a subtree excluded
+    // from layout by display:none. Leave whole-object hiding to the scene.
+    bool excluded_text = false;
+    auto const hidden_characters = [&](auto &&self, SPObject const &node, bool excluded) -> bool {
+        if (&node != text && node.style && node.style->display.computed == SP_CSS_DISPLAY_NONE) excluded = true;
         for (auto const &child : node.children) {
             if (auto const *s = cast<SPString>(&child)) {
-                if (!s->string.empty() && node.style && node.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) {
-                    return true;
-                }
-            } else if (self(self, child)) {
+                if (s->string.empty()) continue;
+                if (node.style && node.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE) return true;
+                if (excluded) excluded_text = true;
+            } else if (self(self, child, excluded)) {
                 return true;
             }
         }
         return false;
     };
-    if (hidden_characters(hidden_characters, *text)) {
+    if (hidden_characters(hidden_characters, *text, false)) {
         refuse("characters hidden by visibility (save as SVG to keep them hidden)");
         return;
     }
     auto const affine = text->i2doc_affine() * _to_art;
-    if (shows_even_stroke(*text) && skewed_text_frame(affine)) return outlined_type(text, clipped, own, attach);
+    if (shows_even_stroke(*text) && skewed_text_frame(affine)) {
+        // Unlike TextStories::add, outlining can see only the glyphs that reached layout.
+        if (excluded_text) return refuse("hidden spans inside type");
+        return outlined_type(text, clipped, own, attach);
+    }
     auto const written = _texts.add(text, affine * Geom::Affine(1, 0, 0, -1, _ruler.x(), _ruler.y()));
     for (auto const &why : written.refused) {
         if (written.scaled && text->getId()) refuse(std::string(text->getId()) + ": " + why);
