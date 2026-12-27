@@ -313,6 +313,11 @@ lays it out again in the frame. Two sources:
   in the frame or save as SVG to keep the text. A positioned line
   can be empty. A missing line would make the whole document reopen
   from its PDF preview, losing the hidden text in other frames too.
+  A forced break on the last line stays a forced break even when
+  the line has no characters. An empty wrapped line before more
+  text would split its paragraph on reopening. Save as SVG, or
+  restore the missing text or remove the empty line before saving.
+  Positioned empty lines retain their paragraph's hyphenation setting.
   Paragraph indents are retained as `proof:paragraph-indents` on the positioned
   lines (first-line, start and end, in local text units), then written back to
   paragraph features 1–3. They scale with the text. Each hidden paragraph

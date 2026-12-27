@@ -9487,6 +9487,54 @@ TEST_F(AiNativeImportTest, OversetAreaTypeNeedsALaidOutLine)
     }
 }
 
+TEST_F(AiNativeImportTest, FinalAreaBreaksStayWithTheirOwnStories)
+{
+    // A suffix of only paragraph returns does not reappear as overset text.
+    // Its visible line must keep its forced break on the next save as well.
+    auto doc = svg_document(
+        "<text proof:text-frame='M0 0 H190 V25 H0 Z' proof:text-overflow='&#10;' "
+        "style='font-family:Arial;font-size:12px'><tspan x='10' y='18' proof:line-end='break'>First</tspan></text>"
+        "<text proof:text-frame='M0 30 H190 V55 H0 Z' proof:text-overflow='middle&#10;&#10;' "
+        "style='font-family:Arial;font-size:12px'><tspan x='10' y='48' proof:line-end='break'/></text>"
+        "<text proof:text-frame='M0 60 H190 V85 H0 Z' proof:text-overflow='tail&#10;' "
+        "style='font-family:Arial;font-size:12px'><tspan x='10' y='78' proof:line-end='wrap'>Last</tspan></text>");
+    ASSERT_TRUE(doc);
+    auto written = AN::write_records(doc.get());
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto returned = make(written.records);
+        ASSERT_TRUE(returned);
+        auto const texts = elements(returned->document->getReprRoot(), "svg:text");
+        ASSERT_EQ(texts.size(), 3u);
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            auto const spans = elements(texts[i], "svg:tspan");
+            ASSERT_EQ(spans.size(), 1u);
+            EXPECT_EQ(attr(spans.front(), AN::LINE_END_ATTRIBUTE), i == 2 ? "wrap" : "break");
+        }
+        EXPECT_EQ(attr(texts[0], AN::TEXT_OVERFLOW_ATTRIBUTE), "");
+        EXPECT_EQ(attr(texts[1], AN::TEXT_OVERFLOW_ATTRIBUTE), "middle\n\n");
+        EXPECT_EQ(attr(texts[2], AN::TEXT_OVERFLOW_ATTRIBUTE), "tail\n");
+        if (pass == 0) written = AN::write_records(returned->document.get());
+    }
+}
+
+TEST_F(AiNativeImportTest, EmptyAreaWrapCannotInsertAParagraph)
+{
+    for (auto rest : {"proof:text-overflow='tail&#10;'><tspan x='10' y='20' proof:line-end='wrap'/>",
+                      "><tspan x='10' y='20' proof:line-end='wrap'/><tspan x='10' y='40'>Next</tspan>"}) {
+        SCOPED_TRACE(rest);
+        auto doc = svg_document(std::string("<text proof:text-frame='M0 0 H190 V55 H0 Z' "
+                                            "style='font-family:Arial;font-size:12px' ") + rest + "</text>");
+        ASSERT_TRUE(doc);
+        auto const blocked = AN::write_records(doc.get());
+        EXPECT_TRUE(blocked.records.empty());
+        EXPECT_TRUE(std::any_of(blocked.refused.begin(), blocked.refused.end(), [](auto const &reason) {
+            return reason.find("empty wrapped line") != std::string::npos;
+        }));
+    }
+}
+
 TEST_F(AiNativeImportTest, MalformedParagraphIndentsAreRefused)
 {
     for (auto const *value : {"1 2", "1 2 3 4", "nan 0 0", "0 0 inf", "1x 2 3", "1000001 0 0"}) {
@@ -9528,6 +9576,41 @@ TEST_F(AiNativeImportTest, AreaTrailingSpacesKeepAlignmentAndTypedBreaks)
             EXPECT_EQ(before[i].first, after[i].first);
             EXPECT_NEAR(before[i].second.x(), after[i].second.x(), 0.02);
             EXPECT_NEAR(before[i].second.y(), after[i].second.y(), 0.02);
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, EmptyAreaLinesKeepHyphenationAcrossForcedBreaks)
+{
+    // The first save inherits hyphenation from the frame. Reopening puts it on
+    // the individual lines because the middle paragraph has it switched off.
+    auto doc = svg_document(
+        "<text proof:text-frame='M0 0 H190 V95 H0 Z' proof:hyphenate='true' style='font-family:Arial;font-size:12px'>"
+        "<tspan x='10' y='15' style='text-align:center' proof:line-end='break'>First</tspan>"
+        "<tspan x='10' y='32' style='text-align:center'/>"
+        "<tspan x='10' y='49' proof:hyphenate='false'>Next</tspan>"
+        "<tspan x='10' y='66' style='text-align:justify' proof:text-align-last='center' proof:line-end='break'/>"
+        "<tspan x='10' y='83' style='text-align:justify' proof:text-align-last='center'>Last</tspan></text>");
+    ASSERT_TRUE(doc);
+    auto written = AN::write_records(doc.get());
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto const parsed = AN::read_text_document(written.records, {});
+        ASSERT_TRUE(parsed->stories.at(0)) << parsed->errors.at(0);
+        auto const &lines = parsed->stories[0]->lines;
+        ASSERT_EQ(lines.size(), 5u);
+        for (unsigned i = 0; i < lines.size(); ++i) {
+            EXPECT_EQ(lines[i].hyphenate, i != 2) << i;
+            EXPECT_EQ(lines[i].runs.empty(), i == 1 || i == 3) << i;
+            EXPECT_EQ(lines[i].end, i == 0 || i == 3 ? AN::TextLine::End::Break : AN::TextLine::End::Paragraph) << i;
+        }
+        EXPECT_EQ(lines[1].paragraph_alignment, 2u);
+        EXPECT_EQ(lines[3].justification, 5u);
+        if (pass == 0) {
+            auto reopened = make(written.records);
+            ASSERT_TRUE(reopened);
+            written = AN::write_records(reopened->document.get());
         }
     }
 }

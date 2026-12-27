@@ -828,7 +828,8 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         why.insert("mixed-direction type flowed into a shape");
     }
     if (!why.empty()) return finish();
-    if (lines.empty() && overflow.find_first_not_of('\n') == std::string::npos) {
+    bool const hidden = overflow.find_first_not_of('\n') != std::string::npos;
+    if (lines.empty() && !hidden) {
         if (has_characters) {
             why.insert("nonempty type without a writable layout");
             return finish();
@@ -981,7 +982,15 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     // import's lines say how they ended.
     for (std::size_t i = 0; i < rows.size(); ++i) {
         auto &row = rows[i];
-        if (!row.line) continue;
+        if (!row.line) {
+            // Deleting the last character of a wrapped span can leave its
+            // baseline behind. A return there would split the paragraph.
+            if (area && !flowed && (i + 1 < rows.size() || hidden) && says(row.owner, text, LINE_END_ATTRIBUTE, "wrap")) {
+                why.insert("an empty wrapped line in a text frame (restore its text or remove the empty line)");
+                return finish();
+            }
+            continue;
+        }
         if (row.line->typed_break) {
             row.end = *row.line->typed_break ? End::Break : End::Paragraph;
             continue;
@@ -997,19 +1006,19 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     }
     // The story ends its last paragraph, unless an import's last line ends where its frame
     // stopped showing the rest, which comes after it.
-    bool const hidden = overflow.find_first_not_of('\n') != std::string::npos;
     if (hidden && rows.empty()) {
         // The reader needs a laid-out line for an area story. A positioned
         // empty span counts, but inventing a line would change the story.
         why.insert("a frame with only overset text (restore a line in the frame or save as SVG to keep that text)");
         return finish();
     }
-    if (!rows.empty()) {
+    // An imported frame can end at a forced break, even on a positioned
+    // empty line. Keep that break on the line and the final return after it.
+    bool const final_break = area && !flowed && !rows.empty() && rows.back().end == End::Break;
+    if (!rows.empty() && !final_break) {
         auto &last = rows.back();
         auto const *owner = last.line ? last.line->chars.back().owner : nullptr;
-        last.end = hidden && owner && says(owner, text, LINE_END_ATTRIBUTE, "wrap")    ? End::Wrap
-                 : hidden && owner && says(owner, text, LINE_END_ATTRIBUTE, "break") ? End::Break
-                                                                                       : End::Paragraph;
+        last.end = hidden && owner && says(owner, text, LINE_END_ATTRIBUTE, "wrap") ? End::Wrap : End::Paragraph;
     }
     for (auto const &row : rows) {
         if (row.line && row.line->automatic_hyphen &&
@@ -1244,7 +1253,9 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     auto end_paragraph = [&] {
         auto const *row = *paragraph_start;
         auto const alignment = paragraph_alignment();
-        bool const hyphenate = area && !flowed && row->line && says(row->line->chars.front().owner, text, HYPHENATE_ATTRIBUTE, "true");
+        // An empty positioned line still has a span with paragraph settings.
+        auto const *owner = row->line ? row->line->chars.front().owner : row->owner;
+        bool const hyphenate = area && !flowed && says(owner, text, HYPHENATE_ATTRIBUTE, "true");
         std::string margins;
         if (indents) for (unsigned i = 0; i < 3; ++i) margins += std::format(" /{} {}", i + 1, real((*indents)[i] * horizontal));
         paragraph_runs += std::format(" << /0 << /0 << /0 {} /5 << /0 {} /33 {} /35 {}{}{}{} >> /6 0 >> >> /1 {} >>", utf16(""), alignment,
@@ -1355,14 +1366,14 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
     }
     // Hidden paragraphs inherit the last visible character's features and
     // line's margins. Re-emit those margins after each paragraph reset.
-    if (hidden) {
+    if (hidden || final_break) {
         if (!last_features) last_features = features_of(text);
         if (!last_features) return finish();
         auto const features = dict(*last_features);
         auto const *after = &rows.back();
         if (!paragraph_start) paragraph_start = after;
         indents = last_indents;
-        if (overflow.back() != '\n') overflow += '\n';
+        if (overflow.empty() || overflow.back() != '\n') overflow += '\n';
         for (auto const *at = overflow.c_str(); *at; at = g_utf8_next_char(at)) {
             gunichar const c = g_utf8_get_char(at);
             if (c == '\n') {

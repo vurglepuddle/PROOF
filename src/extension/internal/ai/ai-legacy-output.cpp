@@ -32,7 +32,8 @@ void AiLegacyOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         for (auto const &name : written.refused) list += (list.empty() ? "" : ", ") + name;
         throw std::runtime_error(Glib::ustring::compose(
             _("PROOF can't write these into an Illustrator 7 file yet: %1. "
-              "Nothing was saved; use SVG or the modern Illustrator format, or export one artboard."), list).raw());
+              "Nothing was saved. Save as SVG to keep the editable drawing. "
+              "You can also try the modern Illustrator format or export one artboard."), list).raw());
     }
 
     // Replace the destination only after the standalone records are wholly written.

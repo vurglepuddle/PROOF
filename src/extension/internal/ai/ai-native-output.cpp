@@ -318,7 +318,8 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
         auto const hint = std::any_of(names.begin(), names.end(), [](auto const &n) { return n.starts_with("missing"); })
             ? _(" Relink or Discard the missing picture in the Missing Links window, then try again.") : "";
         throw std::runtime_error(Glib::ustring::compose(_("PROOF can't write these into an Illustrator file yet: %1. "
-                                                          "Nothing was saved; save as SVG or PDF to keep them."),
+                                                          "Nothing was saved. Save as SVG to keep the editable drawing. "
+                                                          "Use PDF for a print copy."),
                                                         list)
                                      .raw() + hint);
     }
