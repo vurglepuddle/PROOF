@@ -95,6 +95,11 @@ bool PdfExportSettings::can_add_page_information(Extension::Output const &output
     return has_flag(output, "pageInformation");
 }
 
+bool PdfExportSettings::can_add_bleed_marks(Extension::Output const &output)
+{
+    return has_flag(output, "bleedMarks");
+}
+
 bool PdfExportSettings::can_choose_compression(Extension::Output const &output)
 {
     return has_flag(output, "compressContent");
@@ -157,6 +162,7 @@ PdfExportSettings PdfExportSettings::load(Extension::Output const &output)
         settings.custom_bleed[i] = PageBleed::points(output.get_param_float(PageBleed::KEYS[i], 0));
     }
     settings.trim_marks = output.get_param_bool("trimMarks", false);
+    settings.bleed_marks = output.get_param_bool("bleedMarks", false);
     settings.trim_mark_offset = TrimMarks::offset(output.get_param_float("trimMarkOffset", TrimMarks::OFFSET));
     settings.trim_mark_weight = TrimMarks::weight(output.get_param_float("trimMarkWeight", TrimMarks::WEIGHT));
     settings.registration_marks = output.get_param_bool("registrationMarks", false);
@@ -191,6 +197,7 @@ void PdfExportSettings::apply(Extension::Output &output) const
         output.set_param_float(PageBleed::KEYS[i], PageBleed::points(custom_bleed[i]));
     }
     output.set_param_bool("trimMarks", trim_marks);
+    if (can_add_bleed_marks(output)) output.set_param_bool("bleedMarks", bleed_marks);
     output.set_param_float("trimMarkOffset", TrimMarks::offset(trim_mark_offset));
     output.set_param_float("trimMarkWeight", TrimMarks::weight(trim_mark_weight));
     output.set_param_bool("registrationMarks", registration_marks);
@@ -233,11 +240,12 @@ bool PdfExportSettings::is_modified(PdfExportSettings const &preset) const
            fast_web_view != preset.fast_web_view || compress_content != preset.compress_content ||
            rgb_prediction != preset.rgb_prediction || downsample_rgb != preset.downsample_rgb ||
            jpeg_rgb != preset.jpeg_rgb ||
-           trim_marks != preset.trim_marks || registration_marks != preset.registration_marks ||
+           trim_marks != preset.trim_marks || bleed_marks != preset.bleed_marks ||
+           registration_marks != preset.registration_marks ||
            colour_bar != preset.colour_bar || page_information != preset.page_information ||
-           ((trim_marks || registration_marks || colour_bar || page_information) &&
+           ((trim_marks || bleed_marks || registration_marks || colour_bar || page_information) &&
             differ(trim_mark_offset, preset.trim_mark_offset)) ||
-           (trim_marks && differ(trim_mark_weight, preset.trim_mark_weight));
+           ((trim_marks || bleed_marks) && differ(trim_mark_weight, preset.trim_mark_weight));
 }
 
 namespace {
@@ -337,6 +345,7 @@ std::optional<PdfExportSettings> read_preset(std::map<std::string, std::string> 
         }
     }
     flag("trimMarks", settings.trim_marks);
+    if (record.contains("bleedMarks")) flag("bleedMarks", settings.bleed_marks);
     number("trimMarkOffset", settings.trim_mark_offset);
     number("trimMarkWeight", settings.trim_mark_weight);
     flag("registrationMarks", settings.registration_marks);
@@ -394,6 +403,7 @@ PdfPresets PdfPresets::load(Extension::Output const &output)
         if (!PdfExportSettings::can_encode_jpeg(output)) settings->jpeg_rgb = "off";
         if (!PdfExportSettings::can_add_colour_bar(output)) settings->colour_bar = false;
         if (!PdfExportSettings::can_add_page_information(output)) settings->page_information = false;
+        if (!PdfExportSettings::can_add_bleed_marks(output)) settings->bleed_marks = false;
         presets._list.push_back({trimmed(name), *settings, path, false});
     }
     return presets;
@@ -466,6 +476,7 @@ void PdfPresets::commit()
             prefs->setDouble(key(PageBleed::KEYS[i]), settings.custom_bleed[i]);
         }
         prefs->setBool(key("trimMarks"), settings.trim_marks);
+        prefs->setBool(key("bleedMarks"), settings.bleed_marks);
         prefs->setDouble(key("trimMarkOffset"), settings.trim_mark_offset);
         prefs->setDouble(key("trimMarkWeight"), settings.trim_mark_weight);
         prefs->setBool(key("registrationMarks"), settings.registration_marks);
@@ -733,6 +744,7 @@ public:
         , _can_encode_jpeg(PdfExportSettings::can_encode_jpeg(output))
         , _can_add_colour_bar(PdfExportSettings::can_add_colour_bar(output))
         , _can_add_page_information(PdfExportSettings::can_add_page_information(output))
+        , _can_add_bleed_marks(PdfExportSettings::can_add_bleed_marks(output))
     {
         set_name("ExportPdfDialog");
         clear_focus_on_close(*this);
@@ -1023,6 +1035,10 @@ public:
         _marks.set_name("PdfTrimMarks");
         _marks.set_label(_("_Trim marks"));
         _marks.set_use_underline();
+        _bleed_marks.set_name("PdfBleedMarks");
+        _bleed_marks.set_label(_("Blee_d marks"));
+        _bleed_marks.set_use_underline();
+        _bleed_marks.set_tooltip_text(_("Mark the outer edge of the included bleed. Pages without bleed get no bleed marks."));
         _registration.set_name("PdfRegistrationMarks");
         _registration.set_label(_("_Registration marks"));
         _registration.set_use_underline();
@@ -1040,12 +1056,14 @@ public:
         kinds->set_column_spacing(18);
         kinds->set_row_spacing(6);
         kinds->attach(_marks, 0, 0);
-        kinds->attach(_registration, 1, 0);
-        kinds->attach(_colour_bar, 0, 1);
-        kinds->attach(_page_information, 1, 1);
+        kinds->attach(_bleed_marks, 1, 0);
+        kinds->attach(_registration, 0, 1);
+        kinds->attach(_colour_bar, 1, 1);
+        kinds->attach(_page_information, 0, 2);
         // Keep GTK's accessible mnemonic labels and allow long translations to wrap.
         // CheckButton::get_child() only returns a custom child.
-        for (auto kind : {&_bleed, &_link_bleed, &_all_marks, &_marks, &_registration, &_colour_bar, &_page_information}) {
+        for (auto kind : {&_bleed, &_link_bleed, &_all_marks, &_marks, &_bleed_marks, &_registration,
+                          &_colour_bar, &_page_information}) {
             for (auto child = kind->get_first_child(); child; child = child->get_next_sibling()) {
                 if (auto text = dynamic_cast<Gtk::Label *>(child)) {
                     text->set_ellipsize(Pango::EllipsizeMode::NONE);
@@ -1070,7 +1088,7 @@ public:
         add_size(_mark_sizes, _("_Offset"), "PdfTrimMarkOffset", _mark_offset);
         _mark_offset.set_range(0, 144);
         _mark_offset.set_increments(1, 10);
-        add_size(_weight_size, _("Trim mark _weight"), "PdfTrimMarkWeight", _mark_weight);
+        add_size(_weight_size, _("Mark _weight"), "PdfTrimMarkWeight", _mark_weight);
         _mark_weight.set_range(0.1, 2);
         _mark_weight.set_increments(0.05, 0.25);
         _weight_size.set_margin_start(12);
@@ -1179,13 +1197,14 @@ public:
             if (_restoring) return;
             // Update the preset and summary only once for the whole change.
             _restoring = true;
-            for (auto mark : {&_marks, &_registration, &_colour_bar, &_page_information}) {
+            for (auto mark : {&_marks, &_bleed_marks, &_registration, &_colour_bar, &_page_information}) {
                 if (mark->get_visible()) mark->set_active(_all_marks.get_active());
             }
             _restoring = false;
             update();
         });
         _marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
+        _bleed_marks.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _registration.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _colour_bar.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
         _page_information.signal_toggled().connect(sigc::mem_fun(*this, &ExportPdfDialog::update));
@@ -1272,6 +1291,7 @@ private:
             _bleed_amounts[i].set_value(settings.custom_bleed[i]);
         }
         _marks.set_active(settings.trim_marks);
+        _bleed_marks.set_active(settings.bleed_marks);
         _registration.set_active(settings.registration_marks);
         _colour_bar.set_active(settings.colour_bar);
         _page_information.set_active(settings.page_information);
@@ -1306,7 +1326,7 @@ private:
         if (_mark_sizes.get_visible() &&
             !accept(_mark_offset, 2, _("Enter an offset from 0 to 144 pt."))) return false;
         if (_weight_size.get_visible() &&
-            !accept(_mark_weight, 2, _("Enter a trim mark weight from 0.1 to 2 pt."))) return false;
+            !accept(_mark_weight, 2, _("Enter a mark weight from 0.1 to 2 pt."))) return false;
         if (_custom_resolution.get_visible() && _resolution.get_sensitive() &&
             !accept(_resolution, 4, _("Enter a resolution from 1 to 10000 ppi in whole numbers."))) return false;
         update();
@@ -1353,6 +1373,7 @@ private:
             .info = _can_add_page_information,
             .downsample_rgb = _can_downsample_rgb,
             .jpeg_rgb = _can_encode_jpeg,
+            .bleed_marks = _can_add_bleed_marks,
         });
         if (!draft) return;
 
@@ -1474,21 +1495,25 @@ private:
                                      "at trim. Bleed does not extend the artwork."));
         }
         _settings.trim_marks = _marks.get_active();
+        _settings.bleed_marks = _bleed_marks.get_active();
         _settings.trim_mark_offset = _mark_offset.get_value();
         _settings.trim_mark_weight = _mark_weight.get_value();
         _settings.registration_marks = _registration.get_active();
         _settings.colour_bar = _colour_bar.get_active();
         _settings.page_information = _page_information.get_active();
         bool const trim = !latex && _settings.trim_marks;
+        bool const bleed_marks = !latex && _settings.bleed_marks;
         bool const registration = !latex && _settings.registration_marks;
         bool const colour_bar = !latex && _settings.colour_bar;
         bool const info = !latex && _settings.page_information;
         _marks.set_visible(!latex);
+        _bleed_marks.set_visible(_can_add_bleed_marks && !latex);
         _registration.set_visible(!latex);
         _colour_bar.set_visible(_can_add_colour_bar && !latex);
         _page_information.set_visible(_can_add_page_information && !latex);
-        bool const any = trim || registration || colour_bar || info;
-        bool const all = trim && registration && (!_can_add_colour_bar || colour_bar) &&
+        bool const any = trim || bleed_marks || registration || colour_bar || info;
+        bool const all = trim && (!_can_add_bleed_marks || bleed_marks) && registration &&
+                         (!_can_add_colour_bar || colour_bar) &&
                          (!_can_add_page_information || info);
         _all_marks.set_visible(!latex);
         // A partial selection starts unchecked, so activating it selects the remaining marks.
@@ -1497,7 +1522,7 @@ private:
         _all_marks.set_inconsistent(any && !all);
         _restoring = false;
         _mark_sizes.set_visible(any);
-        _weight_size.set_visible(trim);
+        _weight_size.set_visible(trim || bleed_marks);
         Glib::ustring marks;
         if (latex) {
             marks = _("A PDF with a LaTeX text overlay has no printer's marks.");
@@ -1505,6 +1530,10 @@ private:
             if (trim) {
                 marks += Glib::ustring::compose(_("Each corner gets two Roman trim marks, %1 pt long and %2 pt thick. "),
                                                 TrimMarks::LENGTH, _settings.trim_mark_weight);
+            }
+            if (bleed_marks) {
+                marks += _("Bleed marks follow the outer edge of the included bleed. "
+                           "A trim line doubles as a bleed mark where the two would overlap. ");
             }
             if (registration) marks += _("Registration targets sit at the middle of each side. ");
             if (colour_bar) marks += _("The bar shows each process ink at full and half strength below the page. ");
@@ -1560,6 +1589,10 @@ private:
             text += "\n" + Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
                                                   _settings.trim_mark_offset, _settings.trim_mark_weight);
         }
+        if (bleed_marks) {
+            text += "\n" + Glib::ustring::compose(_("Bleed marks on pages with bleed, %1 pt offset and %2 pt weight"),
+                                                  _settings.trim_mark_offset, _settings.trim_mark_weight);
+        }
         if (registration) {
             text += "\n" + Glib::ustring::compose(_("Registration marks with %1 pt offset"), _settings.trim_mark_offset);
         }
@@ -1605,6 +1638,7 @@ private:
     bool const _can_encode_jpeg;
     bool const _can_add_colour_bar;
     bool const _can_add_page_information;
+    bool const _can_add_bleed_marks;
     int _base = 0; ///< The row of the preset that the settings come from.
     Glib::ustring _modified_text;
     bool _restoring = false;
@@ -1639,6 +1673,7 @@ private:
     Gtk::Label _bleed_detail;
     Gtk::CheckButton _all_marks;
     Gtk::CheckButton _marks;
+    Gtk::CheckButton _bleed_marks;
     Gtk::CheckButton _registration;
     Gtk::CheckButton _colour_bar;
     Gtk::CheckButton _page_information;

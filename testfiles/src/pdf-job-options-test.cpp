@@ -253,13 +253,15 @@ TEST(PdfJobOptions, MissingOptionsHonourWhatTheWriterDoesWithoutThem)
     Inkscape::UI::Dialog::PdfExportSettings current;
     current.fast_web_view = true; // Saved while the helper was there. Without it this stops the export.
     auto met = JO::preview(R"ps(<< /CompressPages true /DoThumbnails false /Optimize false
-        /OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)] /AddColorBars false /AddPageInfo false >>]
+        /OtherNamespaces [<< /Namespace [(Adobe)(CreativeSuite)(2.0)] /AddColorBars false /AddPageInfo false
+          /AddBleedMarks false >>]
         >> setdistillerparams)ps", current, {});
     ASSERT_TRUE(met.can_apply()) << met.error;
     EXPECT_FALSE(met.settings.fast_web_view);
     EXPECT_TRUE(met.settings.compress_content);
-    EXPECT_FALSE(met.settings.thumbnails || met.settings.colour_bar || met.settings.page_information);
-    EXPECT_EQ(met.choices.size(), 5u);
+    EXPECT_FALSE(met.settings.thumbnails || met.settings.colour_bar || met.settings.page_information ||
+                 met.settings.bleed_marks);
+    EXPECT_EQ(met.choices.size(), 6u);
     EXPECT_EQ(met.skipped, 0u);
     EXPECT_TRUE(met.warnings.empty());
     // The opposite of each still can't be had here.
@@ -460,14 +462,41 @@ TEST(PdfJobOptions, InvalidSamplingRejectsTheEntireDraft)
 
 TEST(PdfJobOptions, RequestedBleedMarksAreReportedAsLeftOut)
 {
+    // An older writer has no option for them.
+    ASSERT_FALSE(complete.bleed_marks);
     auto result = suite("/AddCropMarks true /AddBleedMarks true");
     ASSERT_TRUE(result.can_apply()) << result.error;
     EXPECT_TRUE(result.settings.trim_marks);
+    EXPECT_FALSE(result.settings.bleed_marks);
     EXPECT_EQ(result.choices.size(), 1u);
     EXPECT_EQ(result.skipped, 1u);
     EXPECT_EQ(result.warnings.size(), 1u);
     EXPECT_TRUE(suite("/AddCropMarks true /AddBleedMarks false").warnings.empty());
     EXPECT_FALSE(suite("/AddBleedMarks true").can_apply());
+}
+
+TEST(PdfJobOptions, BleedMarksAreCopiedWhereTheWriterHasThem)
+{
+    auto available = complete;
+    available.bleed_marks = true;
+    for (bool wanted : {true, false}) {
+        SCOPED_TRACE(wanted);
+        Inkscape::UI::Dialog::PdfExportSettings current;
+        current.bleed_marks = !wanted;
+        auto const result = suite(wanted ? "/AddBleedMarks true" : "/AddBleedMarks false", current, available);
+        ASSERT_TRUE(result.can_apply()) << result.error;
+        EXPECT_EQ(result.settings.bleed_marks, wanted);
+        EXPECT_FALSE(result.settings.trim_marks);
+        EXPECT_EQ(result.choices.size(), 1u);
+        EXPECT_EQ(result.skipped, 0u);
+        EXPECT_TRUE(result.warnings.empty());
+        // Neither trim marks nor the same key among the Common settings ask for them.
+        EXPECT_EQ(suite("/AddCropMarks true", current, available).settings.bleed_marks, !wanted);
+        auto const common = JO::preview("<< /DoThumbnails true /AddBleedMarks true >> setdistillerparams", current,
+                                        available);
+        EXPECT_EQ(common.settings.bleed_marks, !wanted);
+        EXPECT_EQ(common.skipped, 1u);
+    }
 }
 
 namespace {
@@ -601,7 +630,7 @@ TEST(PdfJobOptions, PressRequestsKeepTheReadersLimits)
 
 TEST(PdfJobOptions, BadValueDiscardsTheWholeDraft)
 {
-    for (auto bad : {"/MarksOffset -2", "/MarksWeight 8", "/AddRegMarks (true)",
+    for (auto bad : {"/MarksOffset -2", "/MarksWeight 8", "/AddRegMarks (true)", "/AddBleedMarks (true)",
                      "/BleedOffset [1 2 3]", "/BleedOffset [1 2 3 433]", "/BleedOffset [1 (2) 3 4]",
                      "/UseDocumentBleed 0", "/MarksOffset 9999"}) {
         auto result = suite(std::string("/AddCropMarks true ") + bad);

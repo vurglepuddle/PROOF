@@ -248,6 +248,7 @@ std::vector<Recipe> decode_rows(std::string const &data)
         if (count && recipe.id == "org.inkscape.output.pdf.capypdf") {
             recipe.options.emplace("usePageBleed", "true");
             recipe.options.emplace("trimMarks", "false");
+            recipe.options.emplace("bleedMarks", "false");
             recipe.options.emplace("trimMarkOffset", "6");
             recipe.options.emplace("trimMarkWeight", "0.25");
             recipe.options.emplace("registrationMarks", "false");

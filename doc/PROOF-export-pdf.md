@@ -112,8 +112,8 @@ The same keys in a description or another namespace do not count.
 | `DownsampleColorImages`, `ColorImageDownsampleType`, `ColorImageResolution`, `ColorImageDownsampleThreshold` | Turn off RGB reduction or copy a matching bicubic choice |
 | `CompressPages`, `DoThumbnails`, `Optimize` | Text and line art compression, thumbnails, Fast Web View |
 | `IncludeHyperlinks`, `IncludeLayers` | Links and visible layers |
-| `AddCropMarks`, `AddRegMarks`, `AddColorBars`, `AddPageInfo` | Trim marks, registration marks, the CMYK bar and page information |
-| `MarksWeight`, `MarksOffset` | Trim mark weight and the offset shared by the marks |
+| `AddCropMarks`, `AddBleedMarks`, `AddRegMarks`, `AddColorBars`, `AddPageInfo` | Trim and bleed marks, registration marks, the CMYK bar and page information |
+| `MarksWeight`, `MarksOffset` | Trim and bleed mark weight and the offset shared by the marks |
 | `UseDocumentBleed`, `BleedOffset` | Document bleed or the four amounts in points |
 
 Choosing a lower resolution loses detail in the exported copy. An
@@ -130,8 +130,8 @@ LaTeX keeps its own picture rules.
 Document bleed takes precedence. For custom bleed, the reader accepts
 0 to 432 pt per side from the file and puts the top, left, bottom and
 right amounts in the correct fields. The review shows where
-distances were rounded to hundredths of a point. Bleed marks are separate
-from the bleed amounts and remain unavailable.
+distances were rounded to hundredths of a point. Turning on bleed marks
+does not add any bleed to a page.
 
 The reader accepts a literal settings dictionary with the
 [Adobe Common settings](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/pdfcreation/PDF_Create_CommonSettings.html)
@@ -407,9 +407,23 @@ the offset and the trim weight stay with the preset and Export row.
 **Trim marks** in Marks and Bleeds is off by default. It adds two Roman marks at each corner of every
 page, in line with the trim. Each mark is 18 pt long. **Offset** sets the distance from the trim
 (0 to 144 pt, initially 6 pt). A wider bleed on any side moves that side's marks out to the edge of
-the bleed. **Trim mark weight** sets the thickness (0.1 to 2 pt, initially 0.25 pt). Both accept
+the bleed. **Mark weight** sets the thickness (0.1 to 2 pt, initially 0.25 pt). Both accept
 hundredths of a point. Summary shows the chosen sizes. Each PDF row in Export keeps its own sizes,
 including when the marks are turned off.
+
+**Bleed marks** adds 18 pt lines aligned with the outside of the included
+bleed. It starts off. The lines use the same weight as trim marks and
+print on every plate. Choose document bleed or enter your own amounts.
+A page without bleed gets no extra lines or space. If a trim line
+would overlap a bleed line, one line marks both edges. With bleed marks
+alone you see the four sides of the bleed box, including any sides
+that meet the trim.
+
+The offset stays a minimum measured from the trim. Where the page has
+bleed marks, all the marks also clear the bleed by at least 2 pt.
+Check the sheet size if the printer has a tight paper limit.
+`pdf-bleed-marks-smoke.py` checks five artboards, including uneven
+bleed, combinations of marks, the artwork clip and link destinations.
 
 **Registration marks** is independent and also starts off. A circle with a cross through it sits at
 the middle of each side of the trim. The radius is 5 pt, the cross is 14 pt across and the stroke is

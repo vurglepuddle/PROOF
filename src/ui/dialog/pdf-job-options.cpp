@@ -199,10 +199,7 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     flag(suite, "AddRegMarks", _("Registration marks"), settings.registration_marks);
     flag(suite, "AddColorBars", _("CMYK colour bar"), settings.colour_bar, available.bars);
     flag(suite, "AddPageInfo", _("Page information"), settings.page_information, available.info);
-    // The number of skipped settings alone wouldn't show that a requested mark won't print.
-    if (auto const *value = find(suite, "AddBleedMarks"); value && *value == Value(true)) {
-        draft.warnings.emplace_back(_("Bleed marks are unavailable here and will be left out."));
-    }
+    flag(suite, "AddBleedMarks", _("Bleed marks"), settings.bleed_marks, available.bleed_marks);
 
     bool rounded = false;
     auto distance = [&](char const *key, char const *label, double min, double max, double &setting) {
@@ -217,7 +214,7 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
         }
     };
     distance("MarksOffset", _("Printer’s mark offset"), 0, 144, settings.trim_mark_offset);
-    distance("MarksWeight", _("Trim mark weight"), 0.1, 2, settings.trim_mark_weight);
+    distance("MarksWeight", _("Trim and bleed mark weight"), 0.1, 2, settings.trim_mark_weight);
 
     // Adobe stores top, left, bottom, right. PROOF uses clockwise order from the top.
     auto const *use = find(suite, "UseDocumentBleed");

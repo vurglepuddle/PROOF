@@ -68,6 +68,7 @@ PdfExportSettings changed_settings()
     settings.page_bleed = false;
     settings.custom_bleed = {3, 6.5, 9.25, 12};
     settings.trim_marks = true;
+    settings.bleed_marks = true;
     settings.trim_mark_offset = 12.5;
     settings.trim_mark_weight = 0.4;
     settings.registration_marks = true;
@@ -93,6 +94,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.page_bleed, expected.page_bleed);
     EXPECT_EQ(actual.custom_bleed, expected.custom_bleed);
     EXPECT_EQ(actual.trim_marks, expected.trim_marks);
+    EXPECT_EQ(actual.bleed_marks, expected.bleed_marks);
     EXPECT_DOUBLE_EQ(actual.trim_mark_offset, expected.trim_mark_offset);
     EXPECT_DOUBLE_EQ(actual.trim_mark_weight, expected.trim_mark_weight);
     EXPECT_EQ(actual.registration_marks, expected.registration_marks);
@@ -239,9 +241,11 @@ protected:
     /// @arg rgb_prediction - Whether the writer can optimize opaque RGB pictures.
     /// @arg downsample_rgb - Whether the writer can reduce eligible RGB PNGs.
     /// @arg jpeg_rgb - Whether the writer offers JPEG compression.
+    /// @arg bleed_marks - Whether the writer can add bleed marks.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
                               bool page_information = true, bool compression = true, bool fast_web_view = true,
-                              bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true)
+                              bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true,
+                              bool bleed_marks = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -269,6 +273,7 @@ protected:
         if (fast_web_view) xml += "<param name='fastWebView' gui-text='Fast Web View' type='bool'>false</param>";
         if (colour_bar) xml += "<param name='colourBars' gui-text='Colour bar' type='bool'>false</param>";
         if (page_information) xml += "<param name='pageInformation' gui-text='Page information' type='bool'>false</param>";
+        if (bleed_marks) xml += "<param name='bleedMarks' gui-text='Bleed marks' type='bool'>false</param>";
         if (compression) xml += "<param name='compressContent' gui-text='Compression' type='bool'>true</param>";
         if (rgb_prediction) xml += "<param name='predictRgbImages' gui-text='RGB pictures' type='bool'>false</param>";
         if (downsample_rgb) xml += "<param name='downsampleRgb' gui-text='RGB reduction' type='optiongroup'>"
@@ -887,6 +892,7 @@ TEST_F(PdfExportSettingsTest, PresetListAppliesSavedPresetsToTheWriter)
     auto hidden = changed_settings();
     hidden.version = "PDF-1.7";
     hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = hidden.page_information = false;
+    hidden.bleed_marks = false;
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Press A", hidden));
     ASSERT_TRUE(presets.stage("Press B", changed_settings()));
@@ -971,6 +977,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     EXPECT_TRUE(modified(&PdfExportSettings::resolution));
     EXPECT_TRUE(modified(&PdfExportSettings::page_bleed));
     EXPECT_TRUE(modified(&PdfExportSettings::trim_marks));
+    EXPECT_TRUE(modified(&PdfExportSettings::bleed_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::registration_marks));
     EXPECT_TRUE(modified(&PdfExportSettings::colour_bar));
     EXPECT_TRUE(modified(&PdfExportSettings::page_information));
@@ -985,6 +992,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     PdfExportSettings overlay;
     overlay.text = "LaTeX";
     auto chosen = overlay;
+    chosen.bleed_marks = true;
     chosen.thumbnails = true;
     chosen.fast_web_view = true;
     chosen.compress_content = false;
@@ -1018,6 +1026,7 @@ TEST_F(PdfExportSettingsTest, LaTeXPresetIgnoresHiddenMarksAndKeepsThem)
     current.trim_mark_weight = 0.5;
     EXPECT_FALSE(current.is_modified(preset));
     current.trim_marks = current.registration_marks = current.colour_bar = current.page_information = false;
+    current.bleed_marks = false;
     EXPECT_FALSE(current.is_modified(preset));
     EXPECT_FALSE(preset.is_modified(current));
     current.hyperlinks = !preset.hyperlinks;
@@ -1033,17 +1042,18 @@ TEST_F(PdfExportSettingsTest, PresetCountsMarkSizesOnlyWithTheirMarks)
 {
     for (bool trim : {false, true}) {
         for (bool registration : {false, true}) {
-            for (bool bar : {false, true}) {
+            for (auto const &[bar, bleed] : {std::pair{false, false}, {false, true}, {true, false}, {true, true}}) {
                 PdfExportSettings preset;
                 preset.trim_marks = trim;
                 preset.registration_marks = registration;
                 preset.colour_bar = bar;
+                preset.bleed_marks = bleed;
                 auto settings = preset;
                 settings.trim_mark_offset = 12.5;
-                EXPECT_EQ(settings.is_modified(preset), trim || registration || bar);
+                EXPECT_EQ(settings.is_modified(preset), trim || registration || bar || bleed);
                 settings = preset;
                 settings.trim_mark_weight = 0.4;
-                EXPECT_EQ(settings.is_modified(preset), trim);
+                EXPECT_EQ(settings.is_modified(preset), trim || bleed);
                 // What stepping up and down again can leave behind.
                 settings = preset;
                 settings.trim_mark_offset += 1e-9;
@@ -1061,7 +1071,8 @@ TEST_F(PdfExportSettingsTest, PresetMatchesAFreshWriter)
     for (auto name : {"PDFversion", "textToPath", "strokesToPath", "usePageBleed", "trimMarks", "trimMarkOffset",
                       "trimMarkWeight", "registrationMarks", "preserveHyperlinks", "preserveLayers", "embedThumbnails",
                       "colourBars", "pageInformation", "compressContent", "fastWebView", "blurToBitmap", "resolution",
-                      "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages", "downsampleRgb"}) {
+                      "bleedTop", "bleedRight", "bleedBottom", "bleedLeft", "predictRgbImages", "downsampleRgb",
+                      "bleedMarks"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -1086,6 +1097,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsKeepEveryOptionAndTheirNames)
     // The sizes and the resolution do nothing here, but they are part of the preset.
     auto hidden = changed;
     hidden.trim_marks = hidden.registration_marks = hidden.colour_bar = hidden.page_information = false;
+    hidden.bleed_marks = false;
     std::vector<std::pair<Glib::ustring, PdfExportSettings>> const saved = {
         {"Größe A4 / 100% & <\"Beschnitt\">", changed}, {"印刷用 PDF", hidden}, {"%1 ../_x", PdfExportSettings{}}};
 
@@ -1224,7 +1236,7 @@ TEST_F(PdfExportSettingsTest, SavedPresetsThatCannotBeReadAreKept)
         {"preserveLayers", "maybe"}, {"embedThumbnails", "maybe"}, {"colourBars", "maybe"}, {"pageInformation", "maybe"},
         {"compressContent", "maybe"}, {"resolution", "300 dpi"}, {"resolution", "0"}, {"resolution", "99999999999"},
         {"trimMarkOffset", "6,5"}, {"fastWebView", "maybe"}, {"predictRgbImages", "maybe"}, {"downsampleRgb", "72"},
-        {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}},
+        {"trimMarkOffset", "nan"}, {"trimMarkWeight", "-1"}, {"trimMarkWeight", {}}, {"bleedMarks", "maybe"},
         {"name", {}}, {"name", "A\nB"}, {"name", std::string(1000, 'x')}, {"name", "[PROOF Default]"}, {"name", "GOOD"}};
     auto presets = PdfPresets::load(*out);
     ASSERT_TRUE(presets.stage("Good", changed_settings()));
@@ -2520,7 +2532,7 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
     });
     EXPECT_TRUE(accepted);
 
-    // Every warning and both of the other marks, for the longest summary there is.
+    // Every warning and the trim, bleed and registration marks, for a long summary.
     auto opened = changed_settings();
     opened.colour_bar = opened.page_information = false;
     opened.custom_bleed = {}; // Keep the trim-only reminder in this layout check.
@@ -2532,6 +2544,7 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
                 auto bar = control<Gtk::CheckButton>(dialog, "PdfColourBar");
                 auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
                 auto registration = control<Gtk::CheckButton>(dialog, "PdfRegistrationMarks");
+                auto bleed = control<Gtk::CheckButton>(dialog, "PdfBleedMarks");
                 auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
                 auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
                 auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
@@ -2539,7 +2552,7 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
                 auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
                 auto reminder = control<Gtk::Widget>(dialog, "PdfTrimWarning");
                 auto summary = control<Gtk::Label>(dialog, "PdfSummary");
-                ASSERT_TRUE(bar && marks && registration && offset && weight && preset && mode && sections &&
+                ASSERT_TRUE(bar && marks && registration && bleed && offset && weight && preset && mode && sections &&
                             reminder && summary);
                 auto says = [summary](Glib::ustring const &line) {
                     return ("\n" + summary->get_text() + "\n").find("\n" + line + "\n") != Glib::ustring::npos;
@@ -2563,12 +2576,11 @@ TEST_F(PdfExportSettingsTest, ColourBarUsesTheOffsetAloneAndFitsTheWindow)
                 EXPECT_FALSE(bar->get_tooltip_text().empty());
                 EXPECT_FALSE(bar->get_active());
                 bar->set_active(true);
-                EXPECT_TRUE(marks->get_active() && registration->get_active());
+                EXPECT_TRUE(marks->get_active() && registration->get_active() && bleed->get_active());
                 fits();
 
-                // The bar alone keeps the offset. The weight is for trim marks.
-                marks->set_active(false);
-                registration->set_active(false);
+                // The bar alone keeps the offset. The weight is for trim and bleed marks.
+                for (auto mark : {marks, registration, bleed}) mark->set_active(false);
                 EXPECT_TRUE(bar->get_active());
                 EXPECT_TRUE(offset->is_visible() && offset->is_sensitive());
                 EXPECT_FALSE(weight->is_visible());
@@ -2770,6 +2782,57 @@ TEST_F(PdfExportSettingsTest, PageInformationStaysWithItsPresetAndExportRow)
     expect_settings(PdfExportSettings::load(*out), settings);
 }
 
+TEST_F(PdfExportSettingsTest, BleedMarksStayWithTheirPresetAndExportRow)
+{
+    using namespace UI::Dialog::ExportPlanning;
+    auto out = output(), bare = output(true, true, true, true, true, true, true, true, true, false);
+    ASSERT_TRUE(out && bare);
+    EXPECT_TRUE(PdfExportSettings::can_add_bleed_marks(*out));
+    EXPECT_FALSE(PdfExportSettings::can_add_bleed_marks(*bare));
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->remove(PRESETS);
+    auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_FALSE(settings.bleed_marks);
+    settings.bleed_marks = true;
+    // A LaTeX overlay has no marks, but the request is there again with the text.
+    for (auto text : {"LaTeX", "embed"}) {
+        settings.text = text;
+        settings.apply(*out);
+        expect_settings(PdfExportSettings::load(*out), settings);
+    }
+    EXPECT_FALSE(PdfExportSettings::load(*out).trim_marks);
+    EXPECT_NO_THROW(settings.apply(*bare));
+    EXPECT_FALSE(PdfExportSettings::load(*bare).bleed_marks);
+
+    auto presets = PdfPresets::load(*out);
+    ASSERT_TRUE(presets.stage("Old", settings));
+    ASSERT_TRUE(presets.stage("New", settings));
+    presets.commit();
+    prefs->remove(presets.list()[0].path + "/bleedMarks");
+    auto const before = stored_values(PRESETS);
+    for (auto writer : {out, bare}) {
+        auto const saved = PdfPresets::load(*writer);
+        ASSERT_EQ(saved.list().size(), 2u);
+        EXPECT_FALSE(saved.list()[0].settings.bleed_marks);
+        EXPECT_EQ(saved.list()[1].settings.bleed_marks, writer == out);
+    }
+    EXPECT_EQ(stored_values(PRESETS), before);
+
+    Recipe current;
+    current.id = "org.inkscape.output.pdf.capypdf";
+    current.options = read_options(*out);
+    auto old = current;
+    ASSERT_EQ(old.options.erase("bleedMarks"), 1u);
+    auto const rows = decode_rows(encode_rows({old, current}));
+    ASSERT_EQ(rows.size(), 2u);
+    apply_options(*out, rows[0].options);
+    EXPECT_FALSE(PdfExportSettings::load(*out).bleed_marks);
+    apply_options(*out, rows[1].options);
+    expect_settings(PdfExportSettings::load(*out), settings);
+    EXPECT_NO_THROW(apply_options(*bare, rows[1].options));
+}
+
 TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -2788,11 +2851,12 @@ TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
         auto bar = control<Gtk::CheckButton>(dialog, "PdfColourBar");
         auto marks = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
         auto registration = control<Gtk::CheckButton>(dialog, "PdfRegistrationMarks");
+        auto bleed = control<Gtk::CheckButton>(dialog, "PdfBleedMarks");
         auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
         auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
         auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
         auto summary = control<Gtk::Label>(dialog, "PdfSummary");
-        ASSERT_TRUE(sections && info && bar && marks && registration && offset && weight && mode && summary);
+        ASSERT_TRUE(sections && info && bar && marks && registration && bleed && offset && weight && mode && summary);
         sections->select_row(*sections->get_row_at_index(2));
         EXPECT_TRUE(info->get_mapped() && info->is_sensitive() && info->grab_focus());
         EXPECT_TRUE(info->get_use_underline() && info->get_label().find("_") != Glib::ustring::npos);
@@ -2800,13 +2864,13 @@ TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
         EXPECT_FALSE(info->get_active() || offset->is_visible());
         info->set_active(true);
         EXPECT_FALSE(bar->get_active());
-        for (auto option : {marks, registration, bar}) option->set_active(true);
+        for (auto option : {marks, registration, bar, bleed}) option->set_active(true);
         int minimum, natural;
         gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_HORIZONTAL, -1, &minimum, &natural, nullptr, nullptr);
         EXPECT_LE(minimum, 665);
         gtk_widget_measure(GTK_WIDGET(dialog.gobj()), GTK_ORIENTATION_VERTICAL, 665, &minimum, &natural, nullptr, nullptr);
         EXPECT_LE(minimum, 563);
-        for (auto option : {marks, registration, bar}) option->set_active(false);
+        for (auto option : {marks, registration, bar, bleed}) option->set_active(false);
         EXPECT_TRUE(info->get_active() && offset->is_visible());
         EXPECT_FALSE(weight->is_visible());
         offset->set_value(7);
@@ -2830,7 +2894,7 @@ TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     gtk_init();
     Gtk::init_gtkmm_internals();
-    auto out = output(), bare = output(true, true, false, false);
+    auto out = output(), bare = output(true, true, false, false, true, true, true, true, true, false);
     ASSERT_TRUE(out && bare);
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
@@ -2853,11 +2917,17 @@ TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
             auto registration = control<Gtk::CheckButton>(dialog, "PdfRegistrationMarks");
             auto bar = control<Gtk::CheckButton>(dialog, "PdfColourBar");
             auto info = control<Gtk::CheckButton>(dialog, "PdfPageInformation");
+            auto bleed = control<Gtk::CheckButton>(dialog, "PdfBleedMarks");
+            auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
             auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
             auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
             auto summary = control<Gtk::Label>(dialog, "PdfSummary");
-            ASSERT_TRUE(sections && all && trim && registration && bar && info && preset && mode && summary);
+            ASSERT_TRUE(sections && all && trim && registration && bar && info && bleed && weight && preset && mode &&
+                        summary);
             sections->select_row(*sections->get_row_at_index(2));
+            // A writer without the option shows nothing of it.
+            EXPECT_EQ(bleed->is_visible(), full);
+            EXPECT_FALSE(bleed->get_active());
             EXPECT_TRUE(all->get_mapped() && all->grab_focus() && UI::contains_focus(*all));
             EXPECT_TRUE(all->get_use_underline() && all->get_label().find("_") != Glib::ustring::npos);
             EXPECT_FALSE(all->get_tooltip_text().empty());
@@ -2867,15 +2937,18 @@ TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
             EXPECT_TRUE(trim->get_active() && registration->get_active());
             EXPECT_EQ(bar->get_active(), full);
             EXPECT_EQ(info->get_active(), full);
+            EXPECT_EQ(bleed->get_active(), full);
             auto const line = Glib::ustring::compose(_("Registration marks with %1 pt offset"), 11);
             EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
             mode->set_active_id("LaTeX");
-            EXPECT_FALSE(all->get_visible());
+            EXPECT_FALSE(all->get_visible() || bleed->get_visible());
             mode->set_active_id("embed");
             EXPECT_TRUE(all->is_visible() && all->get_active());
+            EXPECT_EQ(bleed->is_visible() && bleed->get_active(), full);
             ASSERT_TRUE(gtk_widget_activate(GTK_WIDGET(all->gobj())));
             EXPECT_FALSE(all->get_active() || all->get_inconsistent());
-            EXPECT_FALSE(trim->get_active() || registration->get_active() || bar->get_active() || info->get_active());
+            EXPECT_FALSE(trim->get_active() || registration->get_active() || bar->get_active() || info->get_active() ||
+                         bleed->get_active());
             EXPECT_TRUE(summary->get_text().find(_("No printer’s marks")) != Glib::ustring::npos);
             preset->set_active_id("default");
             preset->set_active(1);
@@ -2883,11 +2956,22 @@ TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
             all->set_active(true);
             trim->set_active(false);
             EXPECT_TRUE(all->get_inconsistent() && !all->get_active() && registration->get_active());
+            // Trim and bleed marks share the weight, so either of them keeps it.
+            EXPECT_EQ(weight->is_visible(), full);
+            trim->set_active(true);
+            EXPECT_TRUE(all->get_active() && weight->is_visible());
+            if (full) {
+                bleed->set_active(false);
+                EXPECT_TRUE(all->get_inconsistent() && !all->get_active() && weight->is_visible());
+            }
             all->set_active(true);
         });
         EXPECT_EQ(accepted, full);
         auto expected = partial;
-        if (full) expected.registration_marks = expected.colour_bar = expected.page_information = true;
+        if (full) {
+            expected.registration_marks = expected.colour_bar = expected.page_information = true;
+            expected.bleed_marks = true;
+        }
         expect_settings(PdfExportSettings::load(*writer), expected);
     }
 }
@@ -3238,7 +3322,7 @@ TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
     auto prefs = Preferences::get();
     auto restore = prefs->temporaryPreferences();
     for (auto name : {"trimMarks", "trimMarkOffset", "trimMarkWeight", "registrationMarks", "colourBars",
-                      "pageInformation"}) {
+                      "pageInformation", "bleedMarks"}) {
         prefs->remove(std::string("/extensions/org.inkscape.output.pdf.capypdf.") + name);
     }
     Extension::Internal::PdfOutput::init();
@@ -3248,6 +3332,8 @@ TEST_F(PdfExportSettingsTest, FreshWriterHasTrimMarksOff)
     EXPECT_FALSE(out->get_param_bool("registrationMarks"));
     EXPECT_FALSE(out->get_param_bool("colourBars"));
     EXPECT_FALSE(out->get_param_bool("pageInformation"));
+    ASSERT_TRUE(PdfExportSettings::can_add_bleed_marks(*out));
+    EXPECT_FALSE(out->get_param_bool("bleedMarks"));
     EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkOffset"), 6);
     EXPECT_DOUBLE_EQ(out->get_param_float("trimMarkWeight"), 0.25);
 }
@@ -3346,6 +3432,103 @@ TEST(PdfTrimMarksTest, RegistrationMarksClearTheArtworkTrimMarksAndEachOther)
                 for (bool bled : {false, true}) {
                     for (bool trim_marks : {false, true}) check(size, gap, width, bled, trim_marks);
                 }
+            }
+        }
+    }
+}
+
+TEST(PdfTrimMarksTest, BleedMarksFollowUnevenAndSmallBleeds)
+{
+    namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+    double const pt = TrimMarks::PX_PER_PT;
+    auto expect_box = [](Geom::Rect const &actual, Geom::Rect const &expected) {
+        for (auto side : {Geom::X, Geom::Y}) {
+            EXPECT_NEAR(actual[side].min(), expected[side].min(), 1e-9);
+            EXPECT_NEAR(actual[side].max(), expected[side].max(), 1e-9);
+        }
+    };
+    // In CSS pixels, with bleed of 4 above, 12 on the right, 16 below and none on the left.
+    Geom::Rect const trim(240, -16, 320, 48), bleed(240, -20, 332, 64);
+    for (bool trim_marks : {false, true}) {
+        SCOPED_TRACE(trim_marks);
+        TrimMarks::Settings const settings{6, 0.25, trim_marks, false, false, 0, true};
+        // The marks start 6 pt from the trim or 2 pt from the bleed, whichever is further out.
+        expect_box(TrimMarks::sheet(trim, bleed, settings),
+                   Geom::Rect(232 - 24, -24 - 24, 332 + 2 * pt + 24, 64 + 2 * pt + 24));
+        auto const lines = TrimMarks::bleed_lines(trim, bleed, settings);
+        EXPECT_EQ(lines.size(), trim_marks ? 6u : 8u);
+        for (auto const &[from, to] : lines) {
+            EXPECT_NEAR(Geom::distance(from, to), 24, 1e-9);
+            auto const still = from[Geom::X] == to[Geom::X] ? Geom::X : Geom::Y;
+            EXPECT_TRUE(from[still] == bleed[still].min() || from[still] == bleed[still].max());
+            // The trim marks are already there on the side without bleed.
+            EXPECT_FALSE(trim_marks && still == Geom::X && from[still] == trim.left());
+        }
+    }
+
+    // The same bleed on every side, in points. A line beside the trim mark needs more than its own width.
+    struct Small { double bleed, width; bool trim_marks; std::size_t lines; };
+    for (auto const &small : {Small{0, 0.25, false, 0}, Small{0.004, 0.25, false, 0}, Small{0.01, 2, false, 8},
+                              Small{0, 0.25, true, 0}, Small{2, 2, true, 0}, Small{2.01, 2, true, 8}}) {
+        SCOPED_TRACE(testing::Message() << small.bleed << " pt, weight " << small.width
+                                        << (small.trim_marks ? ", trim marks" : ""));
+        auto art = trim;
+        art.expandBy(small.bleed * pt);
+        TrimMarks::Settings settings{6, small.width, small.trim_marks, false, false, 0, true};
+        EXPECT_EQ(TrimMarks::bleed_lines(trim, art, settings).size(), small.lines);
+        if (small.lines) continue;
+        // Without a line to draw the sheet is what it would be without the option.
+        auto const sheet = TrimMarks::sheet(trim, art, settings);
+        settings.bleed = false;
+        expect_box(sheet, small.trim_marks ? TrimMarks::sheet(trim, art, settings) : art);
+    }
+}
+
+TEST(PdfTrimMarksTest, BleedMarksClearTheOtherMarksAndFitTheSheet)
+{
+    namespace TrimMarks = Extension::Internal::PdfBuilder::TrimMarks;
+    using Geom::Point;
+    double const pt = TrimMarks::PX_PER_PT;
+    auto check = [&](Point const &size, double gap, double width, bool trim_marks) {
+        SCOPED_TRACE(testing::Message() << size.x() << " by " << size.y() << " pt, offset " << gap << ", weight "
+                                        << width << (trim_marks ? ", trim marks" : ""));
+        Geom::Rect const trim(Point(-30, 45) * pt, (Point(-30, 45) + size) * pt);
+        // A bleed that is different on each side, with none on the left.
+        Geom::Rect const art(trim.min() - Point(0, 3) * pt, trim.max() + Point(9, 12) * pt);
+        TrimMarks::Settings const settings{gap, width, trim_marks, true, true, 12, true};
+        auto const sheet = TrimMarks::sheet(trim, art, settings);
+        auto stroke = [&](TrimMarks::Line const &line) {
+            Geom::Rect mark(line[0], line[1]);
+            bool const across = line[0].y() == line[1].y();
+            mark.expandBy(across ? 0.0 : width / 2 * pt, across ? width / 2 * pt : 0.0);
+            return mark;
+        };
+        std::vector<Geom::Rect> taken{art};
+        if (trim_marks) {
+            for (auto const &line : TrimMarks::lines(trim, art, settings)) taken.push_back(stroke(line));
+        }
+        // Nothing added from here on may touch what is there already.
+        auto add = [&](Geom::Rect const &mark) {
+            EXPECT_TRUE(sheet.contains(mark));
+            for (auto const &other : taken) EXPECT_FALSE(mark.intersects(other));
+            taken.push_back(mark);
+        };
+        for (auto const &line : TrimMarks::bleed_lines(trim, art, settings)) add(stroke(line));
+        for (auto const &center : TrimMarks::targets(trim, art, settings)) {
+            Geom::Rect target(center, center);
+            target.expandBy(TrimMarks::TARGET_REACH * pt);
+            add(target);
+        }
+        add(TrimMarks::colour_bar(trim, art, settings));
+        // The strip of the page information, without the margin around its text.
+        auto label = TrimMarks::information_strip(trim, art, settings);
+        label.expandBy(-TrimMarks::CLEARANCE * pt);
+        add(label);
+    };
+    for (auto const &size : {Point(300, 200), Point(19, 19), Point(10, 200), Point(200, 10), Point(4, 4), Point(1, 1)}) {
+        for (double gap : {0.0, 6.0, 144.0}) {
+            for (double width : {0.25, 2.0}) {
+                for (bool trim_marks : {false, true}) check(size, gap, width, trim_marks);
             }
         }
     }

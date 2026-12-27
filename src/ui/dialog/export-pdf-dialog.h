@@ -32,6 +32,7 @@ struct PdfExportSettings
     bool page_bleed = true;
     std::array<double, 4> custom_bleed{}; ///< Top, right, bottom and left in points when not using document bleed.
     bool trim_marks = false;
+    bool bleed_marks = false; ///< Corner lines along the outside of the included bleed.
     double trim_mark_offset = 6; ///< In points, shared by all the printer's marks.
     double trim_mark_weight = 0.25;
     bool registration_marks = false;
@@ -52,6 +53,7 @@ struct PdfExportSettings
     static bool offers_fast_web_view(Extension::Output const &output);
     static bool can_add_colour_bar(Extension::Output const &output);
     static bool can_add_page_information(Extension::Output const &output);
+    static bool can_add_bleed_marks(Extension::Output const &output);
     static bool can_choose_compression(Extension::Output const &output);
     static bool can_predict_rgb(Extension::Output const &output);
     static bool can_downsample_rgb(Extension::Output const &output);
