@@ -140,7 +140,8 @@ if [[ $scope == plates ]]; then
            rgb-document-dashed-{outline,outline-opacity,outline-scaled,phase-limits}
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
-           rgb-document-opacity-fill{,-inherited,-joint,-clip,-outline,-outline-joint}
+           rgb-document-opacity-fill{,-inherited,-joint,-clip,-outline,-outline-joint,-outline-group}
+           rgb-document-opacity-fill-clip-outline{,-radial}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
            rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink
            fine-tints{,-radial,-mixed} narrow-positions narrow-reopen
@@ -564,6 +565,9 @@ case "$scope" in
         run_suite test_ai-native-import \
             AiNativeImportTest.OversetAreaTypeNeedsALaidOutLine \
             AiNativeImportTest.HiddenAreaParagraphsKeepTheLastLinesIndents \
+            AiNativeImportTest.FinalAreaBreaksStayWithTheirOwnStories \
+            AiNativeImportTest.EmptyAreaWrapCannotInsertAParagraph \
+            AiNativeImportTest.EmptyAreaLinesKeepHyphenationAcrossForcedBreaks \
             AiNativeImportTest.SolidSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.GradientSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.StrokeDashLimitRoundTripsOrRefuses \
@@ -585,6 +589,8 @@ case "$scope" in
         run_pdf_check colour-key 2
         run_pdf_check cmyk-mask 3
         run_pdf_check mask16 5
+        run_pdf_check mask16 1 --only mask-reprint
+        run_pdf_check mask16 1 --only mask-guards
         run_pdf_check mask16 3 --only icc
         run_pdf_check mask16 2 --only icc-mixed
         run_pdf_check mask16 3 --only calibrated
