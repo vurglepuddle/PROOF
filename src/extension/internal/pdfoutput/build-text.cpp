@@ -608,6 +608,9 @@ void DrawContext::paint_text_layout(Text::Layout const &layout, SPStyle const *c
     auto const frame = frame_of(item);
     auto const &input = layout.input_stream();
     auto const &spans = layout.spans();
+    if (!_soft_mask && spans.size() > 1 && Text::has_curved_text_path(item)) {
+        check_path_decoration_gaps(layout, _doc.current_object, _doc.report);
+    }
     // A gs can change between two otherwise identical spans. Do not inherit
     // the preceding operation's flags, or its forced device coordinates.
     bool const scoped = std::any_of(input.begin(), input.end(), [&](auto entry) {

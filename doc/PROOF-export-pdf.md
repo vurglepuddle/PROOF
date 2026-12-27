@@ -756,8 +756,11 @@ a [simple bend](PROOF-type.md) can retain their solid underline and
 strikethrough. The PDF writer warns if a requested solid line is
 missing on visible path lettering, with live text or text converted
 to paths. A common solid line can continue across a change of letter
-colour at a bend. Check any named objects before printing. A gap
-between independently styled lines can still go undetected.
+colour at a bend. A separate warning identifies a gap between two
+independent solid lines at a simple bend, even when both sides print.
+The check uses the same [limits as Print Preflight](PROOF-preflight.md).
+PROOF leaves the two styles intact. Check the named objects before
+printing.
 
 ## Paint, underlines and effects print as they show (2026-12-25)
 

@@ -58,6 +58,15 @@ void report_missing_path_decoration(std::string const &id, ExportReport &report)
                Severity::Warning, true);
 }
 
+void check_path_decoration_gaps(Text::Layout const &layout, std::string const &id, ExportReport &report)
+{
+    for (unsigned i = 0; i + 1 < layout.spans().size(); ++i) {
+        if (!Text::path_decoration_gap(layout, i)) continue;
+        report.add(id, _("Check the gap at the bend between the separately styled underlines or strikethroughs."), Severity::Warning, true);
+        break;
+    }
+}
+
 bool is_cut_name(std::string_view name)
 {
     static constexpr char const *names[] = {
@@ -246,6 +255,7 @@ void outline(SPObject *object, bool text, bool strokes, ExportReport &report)
                     if (can_paint_outline(item)) {
                         if (!Text::simple_span_opacity(*layout)) check_text_opacity(*layout, id, report);
                         if (Text::has_curved_text_path(*item)) {
+                            check_path_decoration_gaps(*layout, id, report);
                             for (unsigned i = 0; i < layout->spans().size(); ++i) {
                                 if (!Text::missing_path_decoration(*layout, i)) continue;
                                 report_missing_path_decoration(id, report);
