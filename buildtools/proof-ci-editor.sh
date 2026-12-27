@@ -140,7 +140,7 @@ if [[ $scope == plates ]]; then
            rgb-document-dashed-{outline,outline-opacity,outline-scaled,phase-limits}
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
            rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
-           rgb-document-opacity-fill{,-inherited,-joint,-clip}
+           rgb-document-opacity-fill{,-inherited,-joint,-clip,-outline,-outline-joint}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
            rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink
            fine-tints{,-radial,-mixed} narrow-positions narrow-reopen

@@ -482,9 +482,9 @@ static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
  * In the shape's isolated Form the first pass knocks out the backdrop. The
  * second can therefore also use Multiply to show the same two ramps in
  * readers that ignore overprint, without multiplying against artwork below.
- * The object's own opacity applies once to that Form after the geometric
- * clip, both opaque shadings and any opaque outline. A fill alone can
- * have a uniform opacity of its own. Its stops must still be opaque.
+ * A uniform fill opacity applies to the finished pair in an inner Form.
+ * The object's opacity applies once to the entire shape, including its
+ * opaque outline. The gradient stops themselves must stay opaque.
  */
 bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPath::Part> const &clips)
 {
@@ -519,10 +519,14 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
     }
     if (fill_opacity < 1) {
         // A clipped native save puts object opacity on the clipping group
-        // and fill opacity on the path. Don't introduce two translucent
-        // objects there, or a separate fill appearance alongside a stroke.
+        // and fill opacity on the path. Keep these two alphas separate.
         auto const clip = shape.getClipObject();
-        if (outline || (clip && (opacity != 1 || clips.size() != 1 || !single_user_clip(*clip)))) return false;
+        if (clip && (opacity != 1 || clips.size() != 1 || !single_user_clip(*clip))) return false;
+        // PDF can paint an ordinary outline after restoring the inner Form's
+        // alpha. Native writing still refuses separate fill and stroke opacity.
+        if (outline && (clip || !clips.empty() || !style.stroke_dasharray.values.empty() ||
+                        has_print_flags(shape) || shape.getAttribute("proof:overprint-mode") ||
+                        style.isolation.value == SP_CSS_ISOLATION_ISOLATE)) return false;
     }
     if (has_stroke) {
         if (!style.stroke.isColor() || style.stroke.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL ||

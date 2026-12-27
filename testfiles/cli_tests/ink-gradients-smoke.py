@@ -153,6 +153,12 @@ OPACITY_CASES = {
                                                  aspect=.25, backdrop=.25, fill_opacity=.5, inherited=True)),
     'rgb-document-opacity-fill-joint': ([(0, (RED, 1)), (1, '#3366cc')],
                                         dict(mode='RGB', paired=True, opacity=.75, fill_opacity=.5)),
+    'rgb-document-opacity-fill-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                          dict(mode='RGB', paired=True, fill_opacity=.5, outline='#46bfe4')),
+    'rgb-document-opacity-fill-outline-joint': ([(0, '#996633'), (1, (LEAF, .65))],
+                                                dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                     aspect=.25, backdrop=.25, opacity=.75, fill_opacity=.5,
+                                                     outline='#f5b756')),
     'rgb-document-opacity-fill-clip': ([(0, (RED, 1)), (1, '#3366cc')],
                                        dict(mode='RGB', paired=True, fill_opacity=.5, clip=(60, 180))),
     'rgb-document-opacity-boundaries': ([], dict(boundaries=True, opacity_limits=True)),
@@ -267,6 +273,7 @@ def svg(stops, options):
                          f'proof:ink-tint="{tint}"><stop offset="0" style="stop-color:{shown(ink, tint)}"/></linearGradient>')
             squares += f'<rect x="{X0 + i * LENGTH / SAMPLES}" y="100" width="{LENGTH / SAMPLES}" height="20" fill="url(#s{i})"/>'
     alpha = f' opacity="{options["opacity"]}"' if 'opacity' in options else ''
+    fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
     clip = ''
     if limits := options.get('clip'):
         left, right = limits
@@ -291,7 +298,9 @@ def svg(stops, options):
         # Use the CSS name only on the stroke. Keep the reference patch
         # and the expected native stroke channels independent of the name.
         stroke = options.get('outline_css', outline)
-        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{clip}/>'
+        # The solid reference gets the object opacity only. The fill's
+        # separate opacity must never reach either half of the outline.
+        art = (f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{fill}{clip}/>'
                f'<rect y="100" width="12" height="20" fill="{outline}"{alpha}/>')
     elif options.get('text'):
         art = f'<text x="{X0}" y="76" style="font-family:sans-serif;font-size:48px" fill="url(#g)">HMMMH</text>'
@@ -301,12 +310,10 @@ def svg(stops, options):
         move = ' transform="translate(8 10)"' if options.get('box') else ''
         box = ('x="6" y="15" width="100" height="20" transform="scale(2)"' if options.get('box') else
                f'x="{X0}" y="40" width="{LENGTH}" height="40"')
-        fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
         stroke = ' stroke="#46bfe4" stroke-width="0"' if options.get('zero_width') else ''
         art = f'<g fill="url(#g)"{move}{fill}><rect {box}{keyword}{stroke}/></g>'
     else:
         inherited = options.get('inherited')
-        fill = f' fill-opacity="{options["fill_opacity"]}"' if 'fill_opacity' in options else ''
         direct = '' if inherited else fill
         art = f'<rect x="{X0}" y="40" width="{LENGTH}" height="40" fill="url(#g)"{alpha}{clip}{direct}/>'
         if inherited:
@@ -387,7 +394,9 @@ def opacity_limits():
         'stroke-dash-dot': ('opacity=".5" stroke="#3366cc" stroke-linecap="round" stroke-dasharray="0 3"', 1, 1),
         'clip-fade': ('opacity=".5" clip-path="url(#cut)" fill-opacity=".5"', 1, 1),
         'clip-type': ('opacity=".5" clip-path="url(#type)"', 1, 1),
-        'fill-stroke': ('fill-opacity=".5" stroke="#3366cc"', 1, 1),
+        'fill-stroke-clip': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#cut)"', 1, 1),
+        'fill-stroke-dash': ('fill-opacity=".5" stroke="#3366cc" stroke-dasharray="2 1"', 1, 1),
+        'fill-stroke-fade': ('fill-opacity=".5" stroke="#3366cc" stroke-opacity=".6"', 1, 1),
         'fill-fade': ('fill-opacity=".5"', 1, .4),
         'fill-box': ('fill-opacity=".5" clip-path="url(#box)"', 1, 1),
         'object-fade': ('opacity=".5"', 1, .4),
@@ -995,7 +1004,8 @@ def main():
             plates(again, 'again')
 
         ai = home / 'saved.ai'
-        if spread or 'All' in inks or options.get('text') or missing:
+        separate_fill = options.get('outline') and options.get('fill_opacity', 1) < 1
+        if spread or 'All' in inks or options.get('text') or missing or separate_fill:
             r = subprocess.run([str(args.inkscape), str(original), NATIVE, f'--export-filename={ai}'], env=env, capture_output=True,
                                timeout=120, stdin=subprocess.DEVNULL)
             reason = b'Registration in gradients' if 'All' in inks else b'repeating or reflected gradients'
@@ -1003,6 +1013,12 @@ def main():
                 reason = b'gradients on type'
             if missing:
                 reason = b'spot ink stops without a definition'
+            if separate_fill:
+                # The editable writer needs an appearance for this combination.
+                # Still compare the two actual PDFs in an independent viewer.
+                reason = b'separate fill and stroke transparency'
+                proof = looks(pdf, 'proof-first', ghostscript=True)
+                alike(looks(again, 'proof-again', ghostscript=True), proof, 'Ghostscript again')
             expect(reason in r.stdout + r.stderr and not ai.exists(), 'expected refusal', reason.decode())
         else:
             saved = run('save', args.inkscape, original, NATIVE, f'--export-filename={ai}')
