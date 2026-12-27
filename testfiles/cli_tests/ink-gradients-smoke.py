@@ -21,8 +21,8 @@ from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
 
 from PIL import Image
-from pypdf import PdfReader
-from pypdf.generic import ContentStream
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, NameObject, TextStringObject
 
 PROCESS = ('Cyan', 'Magenta', 'Yellow', 'Black')
 NATIVE = '--export-extension=org.inkscape.output.ai.native'
@@ -128,6 +128,7 @@ CASES = {
     'rgb-document-boundaries': ([], dict(boundaries=True)),
     'rgb-document-pair-shared': ([], dict(pair_mode='RGB')),
     'rgb-document-pair-unrelated': ([], dict(pair_mode='CMYK')),
+    'rgb-document-pair-pages': ([], dict(pair_mode='RGB', pair_pages=True)),
 }
 
 
@@ -740,10 +741,16 @@ def main():
             # The second gradient uses the same CMYK-defined ink. Only a second
             # marked pair should allow all the CMYK alternates to be discounted.
             end = '#996633' if mode == 'RGB' else (RED, .65)
+            pages = ''
+            if options.get('pair_pages'):
+                pages = ('<sodipodi:namedview xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" '
+                         'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">'
+                         '<inkscape:page x="0" y="0" width="100" height="40"/>'
+                         '<inkscape:page x="0" y="40" width="100" height="40"/></sodipodi:namedview>')
             original = home / 'same-ink.svg'
             original.write_text(
                 '<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
-                'width="100" height="80" proof:color-mode="RGB"><defs>'
+                f'width="100" height="80" proof:color-mode="RGB">{pages}<defs>'
                 f'<radialGradient id="a">{stop(0, (RED, 1))}{stop(1, "#3366cc")}</radialGradient>'
                 f'<linearGradient id="b">{stop(0, (RED, .2))}{stop(1, end)}</linearGradient></defs>'
                 '<rect width="100" height="40" fill="url(#a)"/>'
@@ -752,14 +759,56 @@ def main():
             opened = home / 'opened.svg'
             log = run('print', args.inkscape, original, f'--export-filename={pdf}')
             expect(b'lost their plates' not in log, 'lost ink plate')
-            run('open', args.inkscape, pdf, f'--export-filename={opened}')
+            run('open', args.inkscape, pdf, *(['--pages=all'] if pages else []), f'--export-filename={opened}')
             root = ElementTree.parse(opened).getroot()
             proof = '{urn:x-proof:document:1}'
             gradients = [g for g in root.iter() if g.tag.endswith('Gradient') and len(g) > 1]
             inks = [g for g in gradients if all(s.get(proof + 'ink') == RED for s in g)]
-            expect(len(inks) == 2 and len(gradients) == (4 if mode == 'RGB' else 3),
+            # An entire drawing Form can be referenced on both PDF pages.
+            count = len(inks) >= 2 and len(gradients) == 2 * len(inks) if pages else (
+                len(inks) == 2 and len(gradients) == (4 if mode == 'RGB' else 3))
+            expect(count,
                    'wrong number of ink and total gradients', len(inks), len(gradients))
             expect(root.get(proof + 'color-mode') == mode, 'expected', mode, 'got', root.get(proof + 'color-mode'))
+            if pages:
+                again = home / 'again.pdf'
+                log = run('reprint', args.inkscape, opened, f'--export-filename={again}')
+                expect(b'lost their plates' not in log, 'lost ink on reprint')
+                for label, path in (('original', pdf), ('reprint', again)):
+                    printed = PdfReader(path).pages
+                    expect(len(printed) == 2 and all('/Group' not in page or
+                           page['/Group'].get('/CS') != '/DeviceCMYK' for page in printed),
+                           label, 'expected two pages without CMYK blending')
+                    run(label + '-plates', args.gs.resolve(), '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
+                        '-sDEVICE=tiffsep', '-r96', f'-sOutputFile={home / (label + "-%d.tif")}', path)
+                    for number, expected in ((1, 250), (2, 25)):
+                        with Image.open(home / f'{label}-{number}({RED}).tif') as image:
+                            ink = 255 - image.convert('L').getpixel((50, 20))
+                        expect(abs(ink - expected) < 10, label, 'spot at page centre', number, ink)
+
+                # A second page that cannot qualify must also disqualify the
+                # first. A page-specific condition need not carry an ICC blob.
+                for reason in ('cmyk-group', 'page-intent', 'no-pair'):
+                    other = home / f'{reason}.pdf'
+                    result = home / f'{reason}.svg'
+                    writer = PdfWriter()
+                    reader = PdfReader(pdf)
+                    writer.add_page(reader.pages[0])
+                    if reason == 'no-pair':
+                        writer.add_blank_page(width=75, height=30)
+                    else:
+                        page = writer.add_page(reader.pages[1])
+                        if reason == 'cmyk-group':
+                            page[NameObject('/Group')] = DictionaryObject({
+                                NameObject('/S'): NameObject('/Transparency'), NameObject('/CS'): NameObject('/DeviceCMYK')})
+                        else:
+                            page[NameObject('/OutputIntents')] = ArrayObject([DictionaryObject({
+                                NameObject('/S'): NameObject('/GTS_PDFX'),
+                                NameObject('/OutputConditionIdentifier'): TextStringObject('Test Press')})])
+                    writer.write(other)
+                    run(reason, args.inkscape, other, '--pages=all', f'--export-filename={result}')
+                    expect(ElementTree.parse(result).getroot().get(proof + 'color-mode') == 'CMYK',
+                           reason, 'should keep ordinary CMYK inference')
             if wrong:
                 raise AssertionError(' | '.join(wrong))
             return

@@ -141,7 +141,7 @@ if [[ $scope == plates ]]; then
     cases=(rgb-document-mixed{,-reverse,-fading,-outline,-outline-named} rgb-document-boundaries
            rgb-document-dashed-{outline,outline-opacity,outline-scaled,phase-limits}
            rgb-document-radial{,-ellipse,-offset,-offset-ellipse,-limits,-outline}
-           rgb-document-pair-{shared,unrelated} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
+           rgb-document-pair-{shared,unrelated,pages} rgb-document-opacity-{linear,radial,outline,clip,clip-outline,boundaries}
            rgb-document-opacity-fill{,-inherited,-joint,-clip,-outline,-outline-joint,-outline-group}
            rgb-document-opacity-fill-clip-outline{,-radial}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}

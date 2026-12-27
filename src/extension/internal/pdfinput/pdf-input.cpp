@@ -866,10 +866,29 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
 
         double color_delta = mod->get_param_float("approximationPrecision", 2.0);
 
+        // Opening the same RGB artwork on several pages should not turn
+        // a spot alternate into a press colour. Require a verified pair
+        // on every selected page. A partial or conflicting set of output
+        // intents can have no shared profile, so check for declarations too.
+        bool const multiple = pages.size() > 1;
+        auto const no_intents = [](Object const &dict) {
+            return dict.isDict() && !dict.getDict()->hasKey("OutputIntents");
+        };
+        bool collect_pairs = !is_importing && !own_profile &&
+                             (!multiple || no_intents(pdf_doc->getXRef()->getCatalog()));
         for (auto p : pages) {
             // And then add each of the pages
             auto gradients = add_builder_page(pdf_doc, builder, doc.get(), p, crop_to, color_delta);
-            if (pages.size() == 1 && !own_profile) rgb_pair_gradients = std::move(gradients);
+            if (!collect_pairs) continue;
+            if (multiple) {
+                auto *page = pdf_doc->getPage(p);
+                if (gradients.empty() || !page || !no_intents(pdf_doc->getXRef()->fetch(page->getRef()))) {
+                    rgb_pair_gradients.clear();
+                    collect_pairs = false;
+                    continue;
+                }
+            }
+            rgb_pair_gradients.merge(gradients);
         }
         cmyk_picture = !(dlg ? mod->get_param_bool("convertColors", false) : convert_colors) && builder->sawCmykPicture();
 

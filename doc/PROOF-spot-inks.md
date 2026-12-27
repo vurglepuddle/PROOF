@@ -423,6 +423,13 @@ PROOF also uses Multiply for the second pass so a viewer that ignores
 overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
+When you open several PDF pages together, PROOF can keep the document
+in RGB if it recognizes this pair on every selected page. The ink’s
+CMYK alternate alone need not change the blend space on reprint.
+A separate CMYK picture, paint or stop still counts. If a selected page
+lacks the pair or the PDF declares an output intent on the document or
+a selected page, PROOF uses the usual colour and profile checks.
+
 The shape can have partial object opacity, including with a geometric
 clip and a solid RGB outline. The PDF applies object opacity once to the completed
 result. The underlying artwork shows through on process and spot plates.
