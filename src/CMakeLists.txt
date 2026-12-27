@@ -244,6 +244,7 @@ add_subdirectory(css)
 add_subdirectory(debug)
 add_subdirectory(display)
 add_subdirectory(extension)
+add_subdirectory(geom-kernel)
 add_subdirectory(helper)
 add_subdirectory(include)
 add_subdirectory(inkgc)
@@ -370,6 +371,8 @@ target_link_libraries(inkscape_base
     PUBLIC
         ${INKSCAPE_LIBS}
         2Geom::2geom
+    PRIVATE
+        proof_gk
 )
 
 # Link inkscape and inkview against inkscape_base

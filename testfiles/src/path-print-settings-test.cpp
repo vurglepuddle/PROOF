@@ -89,6 +89,34 @@ TEST_F(PrintSettingsTest, EveryPathCommandKeepsThem)
     EXPECT_EQ(leaves(), Strings(3, all));
 }
 
+TEST_F(PrintSettingsTest, TypeKeepsTheInkOfItsRuns)
+{
+    for (auto const &[name, run] : std::vector<std::pair<char const *, std::function<void()>>>{
+             {"union", [&] { sel->pathUnion(true); }}, {"difference", [&] { sel->pathDiff(true); }},
+             {"exclusion", [&] { sel->pathSymDiff(true); }}, {"division", [&] { sel->pathCut(true); }},
+             {"cut", [&] { sel->pathSlice(true); }}, {"object to path", [&] { sel->toCurves(true); }},
+             {"fracture", [&] { commit(false); }}, {"flatten", [&] { commit(true); }}}) {
+        SCOPED_TRACE(name);
+        open("<text id='a' x='10' y='60' style='font-family:sans-serif;font-size:50px;fill:#000;stroke:none'>"
+             "<tspan style='fill:#c00;stroke:#00c;stroke-width:2'>I</tspan></text>"
+             "<path id='b' d='M0 45H30V200H0Z' style='fill:#c00;stroke:#00c;stroke-width:2'/>");
+        run();
+        doc->ensureUpToDate();
+        unsigned seen = 0;
+        auto walk = [&](auto &self, SPObject *o) -> void {
+            if (is<SPShape>(o)) {
+                ++seen;
+                if (std::string_view(name) != "cut") EXPECT_EQ(o->style->fill.getColor().toString(), "#cc0000");
+                EXPECT_EQ(o->style->stroke.getColor().toString(), "#0000cc");
+                EXPECT_NEAR(o->style->stroke_width.computed, 2, 1e-9);
+            }
+            for (auto &c : o->children) self(self, &c);
+        };
+        for (auto o : sel->items()) walk(walk, o);
+        EXPECT_GT(seen, 0u);
+    }
+}
+
 TEST_F(PrintSettingsTest, StrokesStayAsWideAsTheyWereShown)
 {
     std::string const style = "' style='fill:red;stroke:#000;stroke-width:3'/>";

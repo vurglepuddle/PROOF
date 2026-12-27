@@ -24,6 +24,7 @@
 #include "selection.h"            // Selection
 #include "selection-chemistry.h"  // SelectionHelper
 #include "path/path-offset.h"
+#include "path/path-unite.h"
 #include "ui/icon-names.h"
 #include "ui/tools/booleans-builder.h"
 
@@ -31,36 +32,63 @@ void
 object_path_union(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathUnion();
+    Inkscape::unite_paths(*selection);
 }
 
 void
 select_path_difference(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathDiff();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::MinusFront);
+}
+
+void
+select_path_minus_back(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::MinusBack);
+}
+
+void
+select_path_divide(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Divide);
+}
+
+void
+select_path_trim(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Trim);
+}
+
+void
+select_path_merge(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Merge);
+}
+
+void
+select_path_crop(InkscapeApplication *app)
+{
+    auto selection = app->get_active_selection();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Crop);
 }
 
 void
 select_path_intersection(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathIntersect();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Intersect);
 }
 
 void
 select_path_exclusion(InkscapeApplication *app)
 {
     auto selection = app->get_active_selection();
-    selection->removeLPESRecursive(true);
-    selection->unlinkRecursive(true);
-    selection->pathSymDiff();
+    Inkscape::combine_paths(*selection, Inkscape::PathCommand::Exclude);
 }
 
 void
@@ -247,9 +275,14 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_path =
 {
     // clang-format offs
     {"app.path-union",               N_("Union"),                    SECTION, N_("Create union of selected paths")},
-    {"app.path-difference",          N_("Difference"),               SECTION, N_("Create difference of selected paths (bottom minus top)")},
-    {"app.path-intersection",        N_("Intersection"),             SECTION, N_("Create intersection of selected paths")},
+    {"app.path-difference",          N_("Difference"),               SECTION, N_("Cut every selected shape in front out of the one at the back")},
+    {"app.path-minus-back",          N_("Minus Back"),               SECTION, N_("Cut every selected shape behind out of the one in front")},
+    {"app.path-intersection",        N_("Intersection"),             SECTION, N_("Keep only the area that all selected shapes share")},
     {"app.path-exclusion",           N_("Exclusion"),                SECTION, N_("Create exclusive OR of selected paths (those parts that belong to only one path)")},
+    {"app.path-divide",              N_("Divide"),                   SECTION, N_("Cut the selected shapes along each other's edges, one path for each area")},
+    {"app.path-trim",                N_("Trim"),                     SECTION, N_("Remove what is hidden behind other selected shapes, and all strokes")},
+    {"app.path-merge",               N_("Merge"),                    SECTION, N_("Trim, and join neighbours that have the same fill")},
+    {"app.path-crop",                N_("Crop"),                     SECTION, N_("Keep what lies inside the selected shape in front, without strokes")},
     {"app.path-division",            N_("Division"),                 SECTION, N_("Cut the bottom path into pieces")},
     {"app.path-cut",                 N_("Cut Path"),                 SECTION, N_("Cut the bottom path's stroke into pieces, removing fill")},
     {"app.path-combine",             N_("Combine"),                  SECTION, N_("Combine several paths into one")},
@@ -281,8 +314,13 @@ void add_actions_path(InkscapeApplication *app)
     // clang-format off
     gapp->add_action(               "path-union",              sigc::bind(sigc::ptr_fun(&object_path_union),         app));
     gapp->add_action(               "path-difference",         sigc::bind(sigc::ptr_fun(&select_path_difference),    app));
+    gapp->add_action(               "path-minus-back",         sigc::bind(sigc::ptr_fun(&select_path_minus_back),    app));
     gapp->add_action(               "path-intersection",       sigc::bind(sigc::ptr_fun(&select_path_intersection),  app));
     gapp->add_action(               "path-exclusion",          sigc::bind(sigc::ptr_fun(&select_path_exclusion),     app));
+    gapp->add_action(               "path-divide",             sigc::bind(sigc::ptr_fun(&select_path_divide),        app));
+    gapp->add_action(               "path-trim",               sigc::bind(sigc::ptr_fun(&select_path_trim),          app));
+    gapp->add_action(               "path-merge",              sigc::bind(sigc::ptr_fun(&select_path_merge),         app));
+    gapp->add_action(               "path-crop",               sigc::bind(sigc::ptr_fun(&select_path_crop),          app));
     gapp->add_action(               "path-division",           sigc::bind(sigc::ptr_fun(&select_path_division),      app));
     gapp->add_action(               "path-cut",                sigc::bind(sigc::ptr_fun(&select_path_cut),           app));
     gapp->add_action(               "path-combine",            sigc::bind(sigc::ptr_fun(&select_path_combine),       app));
