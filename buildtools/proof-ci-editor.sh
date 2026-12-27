@@ -143,7 +143,7 @@ if [[ $scope == plates ]]; then
            rgb-document-opacity-fill{,-inherited,-joint,-clip}
            rgb-document-inherited-{transform,explicit,alpha,zero-width,boundaries}
            rgb-document-inactive-paints missing-stop-ink recoloured-stop-ink
-           fine-tints{,-radial,-mixed} narrow-positions)
+           fine-tints{,-radial,-mixed} narrow-positions narrow-reopen)
     selection=$(IFS='|'; echo "${cases[*]}")
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradients-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
@@ -156,7 +156,7 @@ if [[ $scope == plates ]]; then
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-spot-precision-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --output "$(cygpath -am "$run/tints")" | tr -d '\r' | tee "$run/tints.log"
-    for name in tints forms; do
+    for name in tints forms text tiles tile-masks; do
         grep -Fxq "PASS PDF solid ink $name" "$run/tints.log" || { echo "Missing ink result for $name" >&2; exit 1; }
     done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-clip-smoke.py \
@@ -179,6 +179,12 @@ if [[ $scope == plates ]]; then
     grep -Fxq 'PASS registration four registration targets on five plates' "$run/trim.log"
     grep -Fxq 'PASS combined four registration targets on five plates' "$run/trim.log"
     grep -Fq 'PASS native .ai keeps its page and art without marks' "$run/trim.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-bleed-marks-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --output "$(cygpath -am "$run/bleed-marks")" | tr -d '\r' | tee "$run/bleed-marks.log"
+    for name in default bleed targets combined; do
+        grep -Fxq "PASS PDF bleed marks $name" "$run/bleed-marks.log" || { echo "Missing bleed marks $name" >&2; exit 1; }
+    done
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-colour-bars-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
@@ -203,9 +209,10 @@ if [[ $scope == plates ]]; then
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/spot-pictures-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
-        --output "$(cygpath -am "$run/reprint")" --jobs 1 --only '^spot-(mask|opaque-tint)-reprint$' \
+        --output "$(cygpath -am "$run/reprint")" --jobs 1 --only '^spot-(mask|mask-tint|opaque-tint)-reprint$' \
         | tr -d '\r' | tee "$run/reprint.log"
     grep -Fxq 'PASS spot-mask-reprint' "$run/reprint.log"
+    grep -Fxq 'PASS spot-mask-tint-reprint' "$run/reprint.log"
     grep -Fxq 'PASS spot-opaque-tint-reprint' "$run/reprint.log"
     exit 0
 fi
@@ -289,6 +296,7 @@ case "$scope" in
             PdfJobOptions.InvalidSamplingRejectsTheEntireDraft \
             PdfJobOptions.MissingOrPartialSamplingWarnsWithTheActiveSizeAndThreshold \
             PdfJobOptions.WarnsAboutActiveJpegWithoutCopyingQuality \
+            PdfJobOptions.BleedMarksAreCopiedWhereTheWriterHasThem \
             PdfJobOptions.PressRequestsWarnOncePerGroup \
             PdfJobOptions.UnusedAndLookalikePressSettingsAskForNothing \
             PdfJobOptions.PressRequestsKeepTheReadersLimits \
@@ -301,6 +309,7 @@ case "$scope" in
             PdfExportSettingsTest.TrimMarkSizesAreStagedLimitedAndKeptWithTheMarksOff \
             PdfExportSettingsTest.FreshWriterHasTrimMarksOff \
             PdfExportSettingsTest.RegistrationMarksAreOffByDefaultAndIndependentOfTrimMarks \
+            PdfExportSettingsTest.BleedMarksStayWithTheirPresetAndExportRow \
             PdfExportSettingsTest.ColourBarIsOffByDefaultAndStagedUntilAccepted \
             PdfExportSettingsTest.ColourBarIsOffInPresetsFromBeforeTheOption \
             PdfExportSettingsTest.ColourBarStaysWithItsExportRow \
@@ -335,6 +344,8 @@ case "$scope" in
             PdfExportSettingsTest.ExportRowsKeepTheirLayersChoice \
             PdfTrimMarksTest.RegistrationMarksMoveOutOnlyWhereTrimMarksAreInTheWay \
             PdfTrimMarksTest.RegistrationMarksClearTheArtworkTrimMarksAndEachOther \
+            PdfTrimMarksTest.BleedMarksFollowUnevenAndSmallBleeds \
+            PdfTrimMarksTest.BleedMarksClearTheOtherMarksAndFitTheSheet \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
@@ -536,6 +547,7 @@ case "$scope" in
         run_pdf_check spot16-mask 7 --only resave --interpolation-controls hidden-ink \
             --interpolation-controls tint --interpolation-controls missing-mask
         run_pdf_check spot16-mask 3 --only tinted-reprint
+        run_pdf_check spot16-mask 2 --only precise-resave
         run_pdf_check spot16-mask 2 --only luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
 esac
