@@ -8,7 +8,9 @@
  */
 
 #include "object-renderer.h"
+#include <algorithm>
 #include <cairo.h>
+#include <cmath>
 #include <cairomm/enums.h>
 #include <cairomm/pattern.h>
 #include <cairomm/surface.h>
@@ -17,11 +19,14 @@
 #include <optional>
 #include "colors/color.h"
 #include "display/cairo-utils.h"
+#include "display/drawing-paintserver.h"
 #include "document.h"
 #include "gradient-chemistry.h"
+#include "object/gradient-rendering.h"
 #include "object/sp-gradient.h"
 #include "object/sp-image.h"
 #include "object/sp-marker.h"
+#include "object/sp-mesh-gradient.h"
 #include "object/sp-object.h"
 #include "object/sp-pattern.h"
 #include "object/sp-use.h"
@@ -202,10 +207,95 @@ void draw_gradient(const Cairo::RefPtr<Cairo::Context>& cr, SPGradient* gradient
     }
 }
 
+// A mesh in the list has no single painted object or bounding box. Fit its
+// own control net, including curved edges and tensors, into the tile. Work
+// on a copy so even a reflected preview leaves the editing handles alone.
+static cairo_pattern_t *mesh_preview(SPMeshGradient const &mesh, double width, double height)
+{
+    auto transform = mesh.getGradientTransform();
+    if (!std::isfinite(transform.det()) || transform.det() == 0 || !transform.translation().isFinite()) return nullptr;
+
+    mesh.ensureArray();
+    auto const &nodes = mesh.array.nodes;
+    if (nodes.size() < 4 || nodes.front().size() < 4) return nullptr;
+    for (auto const &row : nodes) {
+        if (row.size() != nodes.front().size()) return nullptr;
+        for (auto const node : row) {
+            if (!node || (node->node_type == MG_NODE_TYPE_CORNER && !node->color)) return nullptr;
+            if ((node->node_type != MG_NODE_TYPE_TENSOR || node->set) && !node->p.isFinite()) return nullptr;
+        }
+    }
+
+    // The editor can rebuild its nodes before the canvas patch cache is
+    // invalidated. Snapshot the current nodes without replacing that cache.
+    SPGradientMesh data{true, mesh.getGradientPatches()};
+    if (data.patches.empty() || data.patches.front().empty()) return nullptr;
+    // Canvas CMYK interpolation can split each patch into 64 smaller
+    // patches. Avoid expanding an already finer-than-pixel grid again.
+    if (data.patches.size() * data.patches.front().size() <= width * height) {
+        data = GradientRendering::canvas_mesh(mesh.document, data);
+    }
+
+    auto each_point = [&](auto visit) {
+        for (auto &row : data.patches) {
+            for (auto &patch : row) {
+                for (unsigned k = 0; k < 4; ++k) {
+                    for (auto &point : patch.points[k]) {
+                        if (!visit(point)) return false;
+                    }
+                    if (patch.tensorIsSet[k] && !visit(patch.tensorpoints[k])) return false;
+                }
+            }
+        }
+        return true;
+    };
+    // Translation cancels on centering. Work relative to the first corner
+    // to avoid passing large page coordinates or a near-singular inverse to Cairo.
+    transform[4] = transform[5] = 0;
+    auto const origin = data.patches.front().front().points[0][0];
+    Geom::Rect box(Geom::Point(0, 0), Geom::Point(0, 0));
+    if (!each_point([&](Geom::Point &p) {
+        p = (p - origin) * transform;
+        if (!p.isFinite()) return false;
+        box.expandTo(p);
+        return true;
+    })) return nullptr;
+    if (box.hasZeroArea(0)) return nullptr;
+    double const scale = std::min(width / box.width(), height / box.height());
+    if (!(scale > 0) || !std::isfinite(scale)) return nullptr;
+    auto const centre = box.midpoint();
+    if (!each_point([&](Geom::Point &p) {
+        p = (p - centre) * scale + Geom::Point(width / 2, height / 2);
+        return p.isFinite();
+    })) return nullptr;
+
+    DrawingMeshGradient drawing(mesh.getSpread(), SP_GRADIENT_UNITS_USERSPACEONUSE, Geom::identity(), &data);
+    return drawing.create_pattern(nullptr, {}, 1.0);
+}
+
 Cairo::RefPtr<Cairo::Surface> draw_gradient(SPGradient* gradient, double width, double height, double device_scale, bool stops) {
     auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, width * device_scale, height * device_scale);
     cairo_surface_set_device_scale(surface->cobj(), device_scale, device_scale);
     auto ctx = Cairo::Context::create(surface);
+
+    if (auto mesh = cast<SPMeshGradient>(gradient)) {
+        ctx->set_source(create_checkerboard_pattern(0xbcbcbcff, 0xf0f0f0ff, 4));
+        ctx->paint();
+        if (auto pattern = mesh_preview(*mesh, width, height)) {
+            if (cairo_pattern_status(pattern) == CAIRO_STATUS_SUCCESS) {
+                cairo_set_source(ctx->cobj(), pattern);
+                ctx->paint();
+            }
+            cairo_pattern_destroy(pattern);
+        }
+        // A one-device-pixel keyline against both light and dark panels.
+        double const pixel = 1.0 / device_scale;
+        ctx->rectangle(pixel / 2, pixel / 2, width - pixel, height - pixel);
+        ctx->set_source_rgb(0.45, 0.45, 0.45);
+        ctx->set_line_width(pixel);
+        ctx->stroke();
+        return surface;
+    }
 
     auto h = stops ? height / 2 : height;
     auto x = 0.5 * device_scale;

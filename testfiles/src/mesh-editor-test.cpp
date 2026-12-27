@@ -4,7 +4,9 @@
  * GTK cases use INKSCAPE_TEST_GUI=1 and dispatch queued frames without opening windows.
  */
 
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "object/sp-stop.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/mesh-editor.h"
+#include "util/object-renderer.h"
 #include "xml/repr.h"
 
 namespace Inkscape::UI::Widget {
@@ -92,6 +95,96 @@ protected:
     SPMeshGradient *first = nullptr;
     SPMeshGradient *second = nullptr;
 };
+
+std::uint32_t sample(Cairo::RefPtr<Cairo::Surface> const &image, int x, int y)
+{
+    auto surface = image->cobj();
+    cairo_surface_flush(surface);
+    auto row = cairo_image_surface_get_data(surface) + y * cairo_image_surface_get_stride(surface);
+    std::uint32_t pixel;
+    std::memcpy(&pixel, row + 4 * x, sizeof(pixel)); // Native-endian ARGB32.
+    return pixel;
+}
+
+TEST_F(MeshPreviewDocumentTest, AllFourPatchesFitAtBothScalesWithoutMovingTheMesh)
+{
+    // Green at top right, red in the middle, blue at bottom left.
+    // Reflection exchanges left and right. The page position is immaterial.
+    std::string const svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><meshgradient id="mesh" x="5000" y="-70" gradientUnits="userSpaceOnUse"
+          gradientTransform="matrix(-1 0 0 1 80 10)">
+        <meshrow><meshpatch>
+          <stop path="l 20,0"/><stop path="l 0,20"/>
+          <stop path="l -20,0" style="stop-color:#ff0000"/><stop path="l 0,-20"/>
+        </meshpatch><meshpatch>
+          <stop path="l 20,0"/><stop path="l 0,20" style="stop-color:#00ff00"/><stop path="l -20,0"/>
+        </meshpatch></meshrow>
+        <meshrow><meshpatch>
+          <stop path="l 0,20"/><stop path="l -20,0"/><stop path="l 0,-20" style="stop-color:#0000ff"/>
+        </meshpatch><meshpatch>
+          <stop path="l 0,20"/><stop path="l -20,0"/>
+        </meshpatch></meshrow>
+      </meshgradient></defs></svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto mesh = cast<SPMeshGradient>(doc->getObjectById("mesh"));
+    ASSERT_TRUE(mesh);
+    auto xml = sp_repr_save_buf(doc->getReprDoc());
+    object_renderer renderer;
+    for (int scale : {1, 2}) {
+        SCOPED_TRACE(scale);
+        auto image = renderer.render(*mesh, 30, 30, scale);
+        ASSERT_TRUE(image);
+        ASSERT_EQ(cairo_image_surface_get_width(image->cobj()), 30 * scale);
+        ASSERT_EQ(cairo_image_surface_get_height(image->cobj()), 30 * scale);
+        auto primary = [&](int x, int y, unsigned shift) {
+            auto pixel = sample(image, x * scale, y * scale);
+            EXPECT_EQ(pixel >> 24, 255u);
+            // Interior samples include the neighbouring corners. Check the
+            // dominant channel and its contrast with both other channels.
+            auto const strongest = (pixel >> shift) & 255;
+            EXPECT_GT(strongest, 155u);
+            for (unsigned channel : {0u, 8u, 16u}) {
+                if (channel == shift) continue;
+                auto const other = (pixel >> channel) & 255;
+                EXPECT_GT(strongest, other + 100u);
+            }
+        };
+        primary(2, 2, 8);
+        primary(15, 15, 16);
+        primary(27, 27, 0);
+        ASSERT_EQ(mesh->array.nodes.size(), 7u);
+        EXPECT_EQ(mesh->array.nodes.front().front()->p, Geom::Point(5000, -70));
+        EXPECT_EQ(mesh->array.nodes.back().back()->p, Geom::Point(5040, -30));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+    }
+}
+
+TEST_F(MeshPreviewDocumentTest, TransparentAndSingularMeshesShowTheCheckerboard)
+{
+    for (auto &row : first->children) {
+        for (auto &patch : row.children) {
+            for (auto &stop : patch.children) {
+                if (is<SPStop>(&stop)) stop.getRepr()->setAttribute("style", "stop-color:red;stop-opacity:0");
+            }
+        }
+    }
+    second->getRepr()->setAttribute("gradientTransform", "scale(0 1)");
+    document->ensureUpToDate();
+    object_renderer renderer;
+    for (auto mesh : {first, second}) {
+        auto image = renderer.render(*mesh, 30, 30, 2);
+        ASSERT_TRUE(image);
+        auto a = sample(image, 4, 4), b = sample(image, 12, 4);
+        EXPECT_EQ(a >> 24, 255u);
+        EXPECT_EQ(b >> 24, 255u);
+        EXPECT_GT(std::abs(int(a & 255) - int(b & 255)), 30);
+        EXPECT_EQ(sample(image, 4, 4), sample(image, 12, 12));
+        EXPECT_NE(sample(image, 0, 4), sample(image, 1, 4));
+        EXPECT_EQ(sample(image, 1, 4), a);
+    }
+}
 
 TEST_F(MeshPreviewDocumentTest, StopChangeNotifiesItsMeshAndDefsSeparately)
 {
@@ -244,6 +337,20 @@ TEST_F(MeshEditorTest, TwoListsRefreshTheirOwnChangedPreview)
     ASSERT_TRUE(frame(dock));
     ASSERT_TRUE(frame(sidebar));
     EXPECT_NE(sidebar.get_preview(first), old_sidebar);
+    EXPECT_EQ(pixels(dock.get_preview(first)), pixels(sidebar.get_preview(first)));
+    EXPECT_EQ(dock.get_preview(second), dock_other);
+    EXPECT_EQ(sidebar.get_preview(second), sidebar_other);
+
+    auto before = pixels(dock.get_preview(first));
+    ASSERT_FALSE(first->array.nodes.empty());
+    ASSERT_FALSE(first->array.nodes.back().empty());
+    auto bottom = first->array.nodes.back().back()->stop;
+    ASSERT_TRUE(bottom);
+    bottom->getRepr()->setAttribute("style", "stop-color:#ff00ff");
+    document->ensureUpToDate();
+    ASSERT_TRUE(frame(dock));
+    ASSERT_TRUE(frame(sidebar));
+    EXPECT_NE(pixels(dock.get_preview(first)), before);
     EXPECT_EQ(pixels(dock.get_preview(first)), pixels(sidebar.get_preview(first)));
     EXPECT_EQ(dock.get_preview(second), dock_other);
     EXPECT_EQ(sidebar.get_preview(second), sidebar_other);
