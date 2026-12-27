@@ -694,6 +694,7 @@ private:
     /// The records have no layers (Illustrator 3, Photoshop's paths exported to Illustrator):
     /// what follows the setup is one layer, as Illustrator opens it.
     bool _layerless = false;
+    bool _proof_creator = false;
     bool _one_layer = false; ///< That layer is open.
     bool _obj_hidden = false;
     bool _legacy_strings = false; ///< FileFormat 1 to 3: names are Windows-1252, not guessed UTF-8.
@@ -849,6 +850,8 @@ void Reader::comment(std::string_view c, bool hidden, std::string_view data)
         Frame f;
         f.kind = FrameKind::Layer;
         open(std::move(f));
+    } else if (_frames.empty() && starts("%Creator:")) {
+        _proof_creator = c == "%Creator: PROOF";
     } else if (_frames.empty() && starts("%HiResBoundingBox:")) {
         if (auto r = four(value("%HiResBoundingBox:"))) _hires = r;
     } else if (_frames.empty() && starts("%BoundingBox:")) {
@@ -2260,7 +2263,10 @@ void Reader::art_dictionary(Obj const &o)
     }
     if (name && !name->empty()) n->name = *name;
     if (auto r = o.text("BBAccumRotation")) {
-        if (auto v = parse_number(*r); v && *v != 0.0) n->box_rotation = *v;
+        // Older saves omit the angle on objects retaining their transform.
+        // Only PROOF's explicit zero asks to cancel that transform's turn.
+        bool const retained = n->kind == Node::Kind::Text || n->kind == Node::Kind::Image || n->kind == Node::Kind::Placed;
+        if (auto v = parse_number(*r); v && (*v != 0.0 || (_proof_creator && retained))) n->box_rotation = *v;
     }
     if (n->placed >= 0 && n->placed < static_cast<int>(_doc.placed.size())) {
         auto &placed = _doc.placed[n->placed];

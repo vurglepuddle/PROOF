@@ -9879,6 +9879,60 @@ TEST_F(AiNativeImportTest, WrittenTypeKeepsGapsInInheritedCharacterLines)
     EXPECT_EQ(saved, painted);
 }
 
+TEST_F(AiNativeImportTest, MiterLimitsDistinguishStrokedTextAppearances)
+{
+    auto read = [](std::string const &limit) {
+        auto const style = "/57 true /63 2 /54 << /0 << /0 0 /1 [1 0] >> >> " + limit;
+        return AN::read_text_document(text_setup(text_document("(V\\r)", 2, "ArialMT", style)), Geom::Point(100, 50));
+    };
+    auto implicit = read("");
+    auto normal = read("/64 4");
+    auto bevelled = read("/64 1");
+    ASSERT_TRUE(implicit && normal && bevelled);
+    ASSERT_TRUE(implicit->stories.at(0) && normal->stories.at(0) && bevelled->stories.at(0));
+    EXPECT_TRUE(AN::same_drawing(*implicit->stories[0], *normal->stories[0]));
+    EXPECT_FALSE(AN::same_drawing(*implicit->stories[0], *bevelled->stories[0]));
+}
+
+TEST_F(AiNativeImportTest, WrittenTypeKeepsMiterLimitsAcrossRepeatedLettersAndSpaces)
+{
+    // The V's sharp join is bevelled at 1 and pointed at 12.5. The third
+    // run explicitly returns to the SVG default, then the first style resumes.
+    auto doc = svg_document(
+        R"(<text xml:space="preserve" x="10" y="40" style="font-family:Arial;font-size:24px;)"
+        R"(fill:none;stroke:#000;stroke-width:3px;stroke-miterlimit:1">V)"
+        R"(<tspan style="stroke-miterlimit:12.5"> V</tspan><tspan style="stroke-miterlimit:4">V&#160;</tspan>V</text>)");
+    ASSERT_TRUE(doc);
+    auto check = [](SPDocument *document) {
+        document->ensureUpToDate();
+        auto const texts = elements(document->getReprRoot(), "svg:text");
+        ASSERT_EQ(texts.size(), 1u);
+        auto const text = cast<SPText>(document->getObjectByRepr(texts[0]));
+        ASSERT_TRUE(text);
+        auto const &layout = text->layout;
+        std::vector<gunichar> chars;
+        std::vector<double> limits;
+        for (auto it = layout.begin(); it != layout.end(); it.nextCharacter()) {
+            SPObject *source = nullptr;
+            Glib::ustring::iterator at;
+            layout.getSourceOfCharacter(it, &source, &at);
+            if (!is<SPString>(source)) continue;
+            auto const style = source->parent->style;
+            ASSERT_FALSE(style->stroke.isNone());
+            chars.push_back(*at);
+            limits.push_back(style->stroke_miterlimit.value);
+        }
+        EXPECT_EQ(chars, (std::vector<gunichar>{'V', ' ', 'V', 'V', 0xa0, 'V'}));
+        EXPECT_EQ(limits, (std::vector<double>{1, 12.5, 12.5, 4, 4, 1}));
+    };
+    check(doc.get());
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto reopened = make(written.records);
+    ASSERT_TRUE(reopened);
+    check(reopened->document.get());
+}
+
 TEST_F(AiNativeImportTest, WrittenTypeInInksNamesTheirArtStylesAndReadsBack)
 {
     auto doc = svg_document(R"(<text id="whole" xml:space="preserve" x="10" y="20" style="font-family:Arial;font-size:16px">Spot</text>)"
@@ -11721,6 +11775,106 @@ void expect_same_box(SPDocument *a, XML::Node *x, SPDocument *b, XML::Node *y)
 }
 
 } // namespace
+
+TEST_F(AiNativeImportTest, WrittenBoxRotationKeepsResetTextAndPictureWithoutMovingEither)
+{
+    auto const png = png_uri(2, 1, {255, 0, 0, 255, 0, 0, 255, 255});
+    auto doc = svg_document(
+        R"x(<g id="pair" transform="translate(30 10) rotate(30)">)x"
+        R"(<text x="2" y="16" style="font-family:Arial;font-size:12px">ABC</text>)"
+        R"(<image x="50" y="5" width="20" height="10" href=")" + png + R"("/></g>)");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const before = set_characters(doc.get(), elements(doc->getReprRoot(), "svg:text").at(0));
+    ASSERT_EQ(before.size(), 3u);
+    auto const picture = elements(doc->getReprRoot(), "svg:image").at(0);
+    auto check = [&](SPDocument *document, bool upright) {
+        document->ensureUpToDate();
+        auto const texts = elements(document->getReprRoot(), "svg:text");
+        auto const images = elements(document->getReprRoot(), "svg:image");
+        ASSERT_EQ(texts.size(), 1u);
+        ASSERT_EQ(images.size(), 1u);
+        for (auto repr : {texts.front(), images.front()}) {
+            auto item = cast<SPItem>(document->getObjectByRepr(repr));
+            ASSERT_TRUE(item);
+            auto const angle = box_rotation({item});
+            ASSERT_TRUE(angle);
+            EXPECT_NEAR(*angle, upright ? 0.0 : M_PI / 6, 1e-5);
+            EXPECT_EQ(bool(repr->attribute(BOX_ANGLE_ATTRIBUTE)), upright);
+        }
+        auto const after = set_characters(document, texts.front());
+        ASSERT_EQ(after.size(), before.size());
+        for (std::size_t i = 0; i < after.size(); ++i) {
+            EXPECT_EQ(after[i].first, before[i].first);
+            EXPECT_TRUE(Geom::are_near(after[i].second, before[i].second, 0.02));
+        }
+        expect_same_box(doc.get(), picture, document, images.front());
+    };
+
+    // Older records have the same rotated geometry with no angle entry.
+    auto const old = AN::write_records(doc.get());
+    ASSERT_TRUE(old.refused.empty()) << old.refused.front();
+    EXPECT_EQ(old.records.find("BBAccumRotation"), std::string::npos);
+    auto original = make(old.records);
+    ASSERT_TRUE(original);
+    check(original->document.get(), false);
+
+    // Test explicit zero independently of the writer. A producer whose
+    // convention is unknown still gets the transform-derived selection box.
+    auto marked = old.records;
+    for (auto const &end : {std::string("2 /TextAntialiasing ,\n;\n\n"), std::string("%AI5_EndRaster\nN\n")}) {
+        auto const pos = marked.find(end);
+        ASSERT_NE(pos, std::string::npos);
+        marked.insert(pos + end.size(), "%_/ArtDictionary :\n%_(0) /String (BBAccumRotation) ,\n%_;\n%_\n");
+    }
+    auto explicit_zero = make(marked);
+    ASSERT_TRUE(explicit_zero);
+    check(explicit_zero->document.get(), true);
+    auto const creator = marked.find("%%Creator: PROOF");
+    ASSERT_NE(creator, std::string::npos);
+    marked.replace(creator, std::string("%%Creator: PROOF").size(), "%%Creator: Example");
+    auto other = make(marked);
+    ASSERT_TRUE(other);
+    check(other->document.get(), false);
+
+    auto const pair = cast<SPItem>(doc->getObjectById("pair"));
+    ASSERT_TRUE(pair);
+    ASSERT_TRUE(reset_box_angle(*pair));
+    check(doc.get(), true);
+    auto written = AN::write_records(doc.get());
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        EXPECT_EQ(occurrences(written.records, "/String (BBAccumRotation) ,"), 2u);
+        auto reopened = make(written.records);
+        ASSERT_TRUE(reopened);
+        check(reopened->document.get(), true);
+        if (!pass) written = AN::write_records(reopened->document.get());
+    }
+}
+
+TEST_F(AiNativeImportTest, WrittenBoxRotationOmitsResetForStretchedOrCroppedPicturesAndLegacyRecords)
+{
+    auto const png = png_uri(2, 1, {255, 0, 0, 255, 0, 0, 255, 255});
+    for (auto mode : {"none", "xMidYMid slice", "xMidYMid meet"}) {
+        SCOPED_TRACE(mode);
+        auto doc = svg_document(
+            R"x(<image id="picture" transform="translate(40 20) rotate(30)" width="20" height="20" )x"
+            R"(preserveAspectRatio=")" + std::string(mode) + R"(" href=")" + png + R"("/>)");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const item = cast<SPItem>(doc->getObjectById("picture"));
+        ASSERT_TRUE(item);
+        ASSERT_TRUE(reset_box_angle(*item));
+        auto const written = AN::write_records(doc.get());
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        // Only 'meet' leaves a direct picture with square pixels.
+        EXPECT_EQ(written.records.find("BBAccumRotation") != std::string::npos, std::string_view(mode) == "xMidYMid meet");
+        auto const legacy = AN::write_records(doc.get(), AN::RecordsVersion::Illustrator7);
+        ASSERT_TRUE(legacy.refused.empty()) << legacy.refused.front();
+        EXPECT_EQ(legacy.records.find("BBAccumRotation"), std::string::npos);
+    }
+}
 
 TEST_F(AiNativeImportTest, PicturesInASpotInkStayInIt)
 {

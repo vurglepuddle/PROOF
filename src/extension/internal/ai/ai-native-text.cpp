@@ -653,6 +653,11 @@ TextStyle style(Value const &own, Value const &defaults, Setup const &setup,
     out.overprint_stroke = find("60") && pick("60").flag();
     out.stroke_width = number("63", 1);
     if (out.stroke_width < 0 || out.stroke_width > 1e6) throw Bad("invalid text stroke width");
+    // A stroked run can override the paragraph's or document's limit. Keep
+    // the normal character default when a record has no usable value.
+    if (auto limit = find("64"); out.stroke && limit && limit->kind == Value::Number) {
+        out.stroke_miterlimit = std::clamp(limit->num(), 1.0, 1e6);
+    }
     // Features beyond the supported style subset must not be silently normalised.
     for (auto const *k : {"2", "3", "10", "14", "17", "19", "21", "22", "23", "24", "25", "26", "28", "29", "30", "31", "32", "33", "34"}) {
         if (find(k)) {
@@ -1504,7 +1509,8 @@ bool same_drawing(PointText const &a, PointText const &b)
         return s.font == t.font && s.design == t.design && s.size == t.size && s.fill == t.fill && s.stroke == t.stroke &&
                s.overprint_fill == t.overprint_fill && s.overprint_stroke == t.overprint_stroke &&
                s.fill_opacity == t.fill_opacity && s.stroke_opacity == t.stroke_opacity &&
-               (!s.stroke || s.stroke_width == t.stroke_width) && s.tracking == t.tracking &&
+               (!s.stroke || (s.stroke_width == t.stroke_width && s.stroke_miterlimit == t.stroke_miterlimit)) &&
+               s.tracking == t.tracking &&
                s.horizontal_scale == t.horizontal_scale && s.vertical_scale == t.vertical_scale &&
                s.baseline_shift == t.baseline_shift && s.kerning == t.kerning && s.ligatures == t.ligatures &&
                s.contextual == t.contextual && s.all_caps == t.all_caps && s.small_caps == t.small_caps &&

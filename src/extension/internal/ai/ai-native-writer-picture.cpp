@@ -411,6 +411,7 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     // its own, so that the next object's cannot be taken for the group's.
     auto with_crop = [&](WrittenPicture out) {
         if (!viewport_clip.empty()) out.records = viewport_clip + std::move(out.records) + (legacy ? "Q\n" : "Q\n9 () XW\n");
+        out.square_pixels = std::abs(a.expansionX() - a.expansionY()) <= 1e-9 * a.expansionX();
         return out;
     };
     if (!link.empty()) {

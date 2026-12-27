@@ -732,6 +732,10 @@ case "$scope" in
     pictures)
         run_suite test_ai-native-import \
             AiNativeImportTest.WrittenBoxRotationKeepsNearMatchingGroupsOnBothSidesOfTolerance \
+            AiNativeImportTest.WrittenBoxRotationKeepsResetTextAndPictureWithoutMovingEither \
+            AiNativeImportTest.WrittenBoxRotationOmitsResetForStretchedOrCroppedPicturesAndLegacyRecords \
+            AiNativeImportTest.MiterLimitsDistinguishStrokedTextAppearances \
+            AiNativeImportTest.WrittenTypeKeepsMiterLimitsAcrossRepeatedLettersAndSpaces \
             AiNativeImportTest.WrittenTypeKeepsGapsInInheritedCharacterLines \
             AiNativeImportTest.TypeChecksVisibilityAtTheCharacters \
             AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \

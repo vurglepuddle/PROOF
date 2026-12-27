@@ -333,7 +333,7 @@ struct Node
     /// Only while the records are read: the object that a drawn look holding type stands
     /// for, kept until the stories of both can be compared. Empty in what read() returns.
     std::vector<Node> typed;
-    std::optional<double> box_rotation; ///< BBAccumRotation (radians), when the box is turned.
+    std::optional<double> box_rotation; ///< BBAccumRotation in radians. Explicit zero can reset a retained transform's box.
     /// Group: an object with several fills or strokes, effects or a brush, read as
     /// its drawn look.
     bool drawn_look = false;

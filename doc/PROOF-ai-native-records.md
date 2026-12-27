@@ -3255,6 +3255,22 @@ leaves pattern and mask definitions and Illustrator 7 output alone.
 them in PROOF, including a second save. A separate check in Illustrator
 is still due.
 
+### Reset boxes and stroked type on reopen (2026-12-27)
+
+A rotated text frame or a picture retains its placement matrix in
+modern records. When the designer explicitly resets its box, PROOF
+can now write a zero angle to override that rotation. It only reads
+zero this way when the creator is PROOF. Older files with no angle
+and files from other writers keep their transform-derived box. This
+covers ordinary live text and direct pictures with square pixels.
+Keep the SVG for masks, crops, stretched pictures and other overrides.
+
+A stroked character run keeps its own miter limit (field 64) when
+reopened. It is a ratio, independent of frame and letter scale.
+Two otherwise identical stroked runs with different limits now
+remain distinct, including across spaces. These checks use PROOF's
+own reader. Illustrator acceptance remains unverified.
+
 ## Object names (2026-10-25)
 
 Illustrator keeps an object's name as an XML id in the `/ArtDictionary` written

@@ -49,6 +49,7 @@ struct TextStyle
     double size = 12;
     std::optional<Color> fill, stroke;
     double fill_opacity = 1, stroke_opacity = 1, stroke_width = 1;
+    double stroke_miterlimit = 4; ///< Dimensionless, independent of the frame and character scales.
     double tracking = 0; ///< Thousandths of an em.
     double horizontal_scale = 1, vertical_scale = 1;
     double baseline_shift = 0; ///< Points above the baseline; below it when negative.

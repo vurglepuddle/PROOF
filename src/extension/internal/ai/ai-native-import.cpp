@@ -488,6 +488,7 @@ public:
     std::size_t path_text = 0; ///< Parameter brackets expanded to editable path distances.
     std::size_t path_options = 0; ///< Source options retained; automatic curve spacing approximated.
     std::vector<XML::Node *> automatic_path_text; ///< Must have a supported live spacing metric after layout.
+    std::vector<XML::Node *> reset_boxes;
     /// Lines of justified area type, and how far each reaches: stretched once laid out (justify).
     std::vector<std::pair<XML::Node *, double>> justified_lines;
     std::size_t paragraph_styled_text = 0; ///< Named paragraph style links expanded inline.
@@ -690,6 +691,10 @@ XML::Node *Builder::node(Node const &n)
     bool const hidden = !n.visible;
     if (hidden) ++_hidden;
     auto *e = made(n);
+    if (e && !_in_tile && !_in_opacity_mask && n.box_rotation && *n.box_rotation == 0.0 &&
+        (n.kind == Node::Kind::Text || n.kind == Node::Kind::Image || n.kind == Node::Kind::Placed)) {
+        reset_boxes.push_back(e);
+    }
     if (e && n.opacity_mask) e = masked(e, *n.opacity_mask, n.opacity_mask_clipped);
     if (hidden) --_hidden;
     return e;
@@ -829,7 +834,7 @@ XML::Node *Builder::text(Node const &n)
     // A run's style, and the font it stands in for when its own isn't installed.
     struct Parts
     {
-        std::array<std::string, 13> css;
+        std::array<std::string, 14> css;
         std::string missing, axes;
         bool same_font(Parts const &o) const { return css[0] == o.css[0] && missing == o.missing && axes == o.axes; }
         void name(XML::Node *element) const
@@ -883,6 +888,7 @@ XML::Node *Builder::text(Node const &n)
             "font-size:" + num(s.size) + ";", "fill:" + color(s.fill, s.fill_pattern, s.fill_ink) + ";",
             "fill-opacity:" + num(s.fill_opacity) + ";", "stroke:" + color(s.stroke, s.stroke_pattern, s.stroke_ink) + ";",
             "stroke-opacity:" + num(s.stroke_opacity) + ";", "stroke-width:" + num(s.stroke_width / character_factor) + ";",
+            s.stroke ? "stroke-miterlimit:" + num(s.stroke_miterlimit) + ";" : std::string(),
             "letter-spacing:" + num(s.set_size() * s.tracking / 1000.0) + ";", ligatures, kerning,
             capitals ? std::string("text-transform:") + (s.all_caps ? "uppercase" : "none") + ";" : std::string(),
             small_capitals ? std::string("font-variant-caps:") + (s.small_caps ? "small-caps" : "normal") + ";" : std::string(),
@@ -2487,6 +2493,11 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
         GC::release(view);
     }
     doc->ensureUpToDate();
+    // Use the final, parsed SVG transform just as Object > Reset Bounding
+    // Box does. Leave the actual text frame and picture matrix untouched.
+    for (auto *node : b.reset_boxes) {
+        if (auto item = cast<SPItem>(doc->getObjectByRepr(node))) reset_box_angle(*item);
+    }
     auto const curved = add_guides(doc.get(), b.guides);
     for (auto *node : b.automatic_path_text) {
         auto const *text = cast<SPText>(doc->getObjectByRepr(node));

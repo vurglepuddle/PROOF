@@ -206,7 +206,7 @@ private:
     void end_group(std::string_view own);
     bool open_clip(SPItem const *item);
     std::string opacity_mask(SPItem const *owner);
-    std::string art_dictionary(std::string const &name, SPItem const *mask_owner, double box_turn = 0);
+    std::string art_dictionary(std::string const &name, SPItem const *mask_owner, std::optional<double> box_turn = {});
     void clear_state();
     std::vector<std::string> path_types(SPShape const *shape, Geom::PathVector const &paths, Geom::Affine const &affine);
     void path_data(Geom::Path const &path, std::string_view types);
@@ -783,7 +783,7 @@ void Writer::shape(SPShape const *s, bool clipped, std::string const &name, SPIt
     // y reversal, which only changes the coordinate system.
     auto const turn = _in_pattern || !_masks.empty() ? 0 : shape_box_rotation(*s, to_document);
     // A clipping group takes the name and mask, but the box belongs to the path.
-    if (!clipped) _body << art_dictionary(name, mask_owner, turn);
+    if (!clipped) _body << art_dictionary(name, mask_owner, turn ? std::optional{turn} : std::nullopt);
     else if (turn != 0) _body << art_dictionary({}, nullptr, turn);
 }
 
@@ -1382,7 +1382,7 @@ std::string Writer::opacity_mask(SPItem const *owner)
  * "Twin" is `Twin_` and fifty digits `_`, which its reader drops (Illustrator 29.2.1's control,
  * 2026-10-24). Illustrator 7 has no such dictionary.
  */
-std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_owner, double box_turn)
+std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_owner, std::optional<double> box_turn)
 {
     if (_legacy) return {};
     std::string out;
@@ -1393,7 +1393,7 @@ std::string Writer::art_dictionary(std::string const &name, SPItem const *mask_o
     }
     // BBAccumRotation is counterclockwise in radians. Document y points
     // down. Rounding to eight places can change a group's shared box.
-    if (box_turn != 0) out += std::format("%_({:.17f}) /String (BBAccumRotation) ,\n", -box_turn);
+    if (box_turn) out += std::format("%_({:.17f}) /String (BBAccumRotation) ,\n", *box_turn ? -*box_turn : 0.0);
     if (mask_owner) out += opacity_mask(mask_owner);
     return out.empty() ? out : "%_/ArtDictionary :\n" + out + "%_;\n%_\n";
 }
@@ -1420,7 +1420,8 @@ void Writer::item(SPItem const *it)
     bool const masked = mask_owner && !_legacy && !_in_pattern && !is<SPUse>(it);
     // Its dictionary, its name and mask, goes straight after it, before a group's own state.
     auto const *attached_mask = masked ? mask_owner : nullptr;
-    auto const attach = [&] { _body << art_dictionary(name, attached_mask); };
+    std::optional<double> box_turn;
+    auto const attach = [&] { _body << art_dictionary(name, attached_mask, box_turn); };
     check_effects(it);
     // Only the object's own: a locked layer's objects aren't each locked.
     bool const hidden = it->isHidden();
@@ -1516,9 +1517,21 @@ void Writer::item(SPItem const *it)
             _body << crop_end;
         } else {
             _body << records;
-            if (!clipped && !records.empty()) attach();
+            if (!clipped && !records.empty()) {
+                // A cropped picture's dictionary belongs to its wrapper.
+                // Non-square pixels can shear the box in the imported frame.
+                if (!_legacy && _masks.empty() && !masked && written.square_pixels && has_upright_box_override(*image)) {
+                    box_turn = 0;
+                }
+                attach();
+            }
         }
     } else if (auto text = cast<SPText>(it)) {
+        // Paths lose their transform. Live type retains it, so an explicitly
+        // upright box is different from an absent angle on a rotated frame.
+        if (!clipped && !masked && !_in_pattern && _masks.empty() && has_upright_box_override(*text)) {
+            box_turn = 0;
+        }
         text_object(text, clipped, masked, own, attach);
     } else if (is<SPFlowtext>(it)) {
         refuse("flowed type (SVG 1.2)");

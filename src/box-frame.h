@@ -46,6 +46,10 @@ std::optional<double> box_rotation(std::vector<SPItem *> const &items);
 /// An upright, sheared or collapsed box has no turn to preserve.
 double shape_box_rotation(SPShape const &shape, Geom::Affine const &to_document);
 
+/// An explicit local turn makes a rotated object's box upright. Unlike an
+/// absent override, this must survive even when the transform is retained.
+bool has_upright_box_override(SPItem const &item);
+
 /// The middle of the box these objects share, in desktop coordinates.
 std::optional<Geom::Point> box_middle(std::vector<SPItem *> const &items, SPItem::BBoxType type);
 

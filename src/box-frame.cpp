@@ -235,6 +235,15 @@ void box_angle_embed(SPItem &item, Geom::Affine const &embedded)
     }
 }
 
+bool has_upright_box_override(SPItem const &item)
+{
+    if (!item.getAttribute(BOX_ANGLE_ATTRIBUTE)) return false;
+    auto const frame = item.i2dt_affine();
+    auto const original = map_angle(0, frame);
+    auto const current = map_angle(local_angle(item), frame);
+    return original && current && std::abs(*original) >= SAME_ANGLE && std::abs(*current) < SAME_ANGLE;
+}
+
 bool reset_box_angle(SPItem &item)
 {
     bool changed = false;

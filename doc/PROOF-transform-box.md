@@ -142,9 +142,13 @@ numeric precision setting.
 
 The angle stays with the artwork inside a clipping group. PROOF omits the
 tag for zero rotation, sheared boxes, pattern and mask definitions, and
-Illustrator 7 records. Explicitly resetting the box on rotated text or a picture
-can still be lost on a native round trip. Keep the PROOF SVG to preserve
-that override. Reopening the new records in Illustrator is unverified.
+Illustrator 7 records.
+
+When you use **Reset Bounding Box** on ordinary rotated text or
+an uncropped picture with square pixels, PROOF can now keep the
+upright box on native save and reopen without moving the artwork.
+Keep the SVG for masks, crops and stretches. Reopening the new
+records in Illustrator is unverified.
 
 ## Rotate in Properties (2026-10-04)
 

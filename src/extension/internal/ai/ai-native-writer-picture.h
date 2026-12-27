@@ -36,6 +36,7 @@ struct WrittenPicture
     std::optional<SpotInk::Ink> ink;
     std::string records;
     std::vector<std::string> refused;
+    bool square_pixels = false; ///< A local box turn survives the switch to pixel coordinates.
 };
 
 /// Illustrator 7 uses opaque raster samples as comment-prefixed hexadecimal lines.
