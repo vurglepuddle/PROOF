@@ -393,6 +393,7 @@ case "$scope" in
             ExportWindow.CloneSelectionPatternUse \
             ExportWindow.CloneSelectionStrokePatternUse \
             ExportWindow.CloneSelectionMarkerUse \
+            ExportWindow.ArtboardPaintDependencies \
             ExportWindow.CloneSelectionPdf \
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
             ExportWindow.LegacyPdfRowsKeepTheirPrintDefaults \

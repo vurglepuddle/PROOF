@@ -365,13 +365,15 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
         copy_doc->getRoot()->cropToObjects(std::move(keep));
         if (!selected_ids.empty() || (follow_paint && extra)) keep_selection_paint(*copy_doc, objects);
     };
-    // A pattern or marker on a PDF sheet can clone a shape on an omitted
+    // A pattern or marker on a sheet can clone a shape on an omitted
     // artboard. Move those sources into definitions before page removal
     // fits the viewport and translates the top-level drawing.
-    auto const writer = page_output ? page_output->get_id() : nullptr;
-    bool const pdf_page = selected_ids.empty() && !pages.empty() && writer &&
-                          std::string_view(writer) == "org.inkscape.output.pdf.capypdf";
-    if (pdf_page && !objects.empty()) crop(true);
+    auto const id = page_output ? page_output->get_id() : nullptr;
+    std::string_view const writer = id ? id : "";
+    bool const page_paint = selected_ids.empty() && !pages.empty() &&
+                            (writer == SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE || writer == SP_MODULE_KEY_OUTPUT_SVG ||
+                             writer == "org.inkscape.output.pdf.capypdf");
+    if (page_paint && !objects.empty()) crop(true);
 
     // Delete any pages not specified, delete all pages if none specified
     auto &pm = copy_doc->getPageManager();
@@ -393,7 +395,7 @@ void prepare_vector(SPDocument *copy_doc, std::vector<std::string> const &select
     }
 
     if (!objects.empty()) {
-        if (!pdf_page) crop(!selected_ids.empty());
+        if (!page_paint) crop(!selected_ids.empty());
         if (pages.empty()) {
             Inkscape::ObjectSet object_set(copy_doc);
             for (auto obj : objects) object_set.add(obj, true);

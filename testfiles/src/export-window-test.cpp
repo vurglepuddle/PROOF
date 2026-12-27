@@ -396,6 +396,94 @@ TEST_F(ExportWindow, Artboards)
     check({"detail", area(-60, 100, 40, 30), {}, {"detail"}, {}}, "c");
 }
 
+TEST_F(ExportWindow, ArtboardPaintDependencies)
+{
+    // Only the second board prints. Its pattern clones a top-level shape,
+    // its marker a child of a layer. Both originals are on the first board.
+    doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="50" viewBox="-10 -8 100 50">
+  <defs>
+    <view id="omit" viewBox="-10 -8 100 50"/>
+    <view id="keep" viewBox="150 -40 100 50"/>
+    <pattern id="tile" patternUnits="userSpaceOnUse" width="25" height="25">
+      <use id="tile-copy" xlink:href="#motif"/>
+    </pattern>
+    <pattern id="alias" xlink:href="#tile"/>
+    <marker id="tip" markerUnits="userSpaceOnUse" refY="15" markerWidth="25" markerHeight="30"
+            viewBox="0 0 25 30" orient="0"><use id="tip-copy" xlink:href="#stamp"/></marker>
+  </defs>
+  <rect id="motif" x="4" y="5" width="14" height="18" fill="red"/>
+  <g inkscape:groupmode="layer">
+    <rect id="stamp" x="4" y="5" width="14" height="18" fill="lime"/>
+    <rect id="unused" x="30" width="25" height="25"/>
+  </g>
+  <g inkscape:groupmode="layer" transform="translate(150 -40)">
+    <rect width="50" height="25" fill="url(#alias)"/>
+    <path d="M50 15H65" stroke="black" stroke-width="4" fill="none" marker-end="url(#tip)"/>
+  </g>
+</svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    Item const item{"keep", Geom::Rect(150, -40, 250, 10), {}, {"keep"}, {}};
+    auto const pixels = [](cairo_surface_t *image) {
+        EXPECT_EQ(placement_rgb(image, 10), 0xff0000u);
+        EXPECT_EQ(placement_rgb(image, 21), 0xffffffu);
+        EXPECT_EQ(placement_rgb(image, 35), 0xff0000u);
+        EXPECT_EQ(placement_rgb(image, 58), 0x000000u);
+        EXPECT_EQ(placement_rgb(image, 75), 0x00ff00u);
+    };
+    std::vector<char const *> writers{SP_MODULE_KEY_OUTPUT_SVG_INKSCAPE, SP_MODULE_KEY_OUTPUT_SVG};
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+    if (Extension::Internal::PdfOutput::supports_pdf17()) {
+        if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+        if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+        writers.push_back("org.inkscape.output.pdf.capypdf");
+    }
+#endif
+    for (auto key : writers) {
+        SCOPED_TRACE(key);
+        auto ext = dynamic_cast<Extension::Output *>(Extension::db.get(key));
+        ASSERT_TRUE(ext);
+        auto const gui = ext->get_gui();
+        auto restore = scope_exit([&] { ext->set_gui(gui); });
+        ext->set_gui(false);
+        auto const suffix = key == "org.inkscape.output.pdf.capypdf"sv ? ".pdf" : ".svg";
+        auto path = Glib::build_filename(folder, std::string(key) + suffix);
+        PlannedFile out{{item, 0, path, false}, suffix, {}, 1, false};
+        auto result = write_file(*doc, out, *ext, Colors::Color(0), Extension::MissingLinkAction::RequirePresent, false);
+        ASSERT_EQ(result.outcome, Outcome::Written) << result.reason;
+        auto data = Glib::file_get_contents(Glib::filename_from_utf8(path));
+#if defined(WITH_CAPYPDF) && defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+        if (suffix == ".pdf"sv) {
+            auto image = Extension::Internal::placed_page_surface(data);
+            ASSERT_TRUE(image);
+            auto cleanup = scope_exit([&] { cairo_surface_destroy(image); });
+            pixels(image);
+            continue;
+        }
+#endif
+        auto file = SPDocument::createNewDocFromMem(data);
+        ASSERT_TRUE(file);
+        file->ensureUpToDate();
+        EXPECT_FALSE(file->getObjectById("unused"));
+        for (auto id : {"tile-copy", "tip-copy"}) {
+            auto use = cast<SPUse>(file->getObjectById(id));
+            EXPECT_TRUE(use && use->get_original()) << id;
+        }
+        auto drawing = std::make_shared<Drawing>();
+        auto const display = SPItem::display_key_new(1);
+        drawing->setRoot(file->getRoot()->invoke_show(*drawing, display, SP_ITEM_SHOW_DISPLAY));
+        auto hide = scope_exit([&] { file->getRoot()->invoke_hide(display); });
+        auto image = UI::Preview::render_preview(file.get(), drawing, 0xffffffff, nullptr,
+                                                 100, 50, Geom::Rect(0, 0, 100, 50));
+        ASSERT_TRUE(image);
+        pixels(image->cobj());
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+}
+
 TEST_F(ExportWindow, ShiftedViewport)
 {
     doc = SPDocument::createNewDocFromMem(R"svg(

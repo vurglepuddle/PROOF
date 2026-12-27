@@ -111,8 +111,11 @@ definition for the clone, including nested placements in either file
 order. The copy preserves colours set by ID in a stylesheet and shapes
 used by a clip, mask, pattern or marker. A motif in the drawing can
 supply a pattern or marker without appearing separately. The original drawing stays unchanged.
-`ExportWindow.CloneSelection*` checks
-the prepared artwork, both SVG formats and a rendered PDF.
+When exporting an artboard, its pattern or marker can also refer to a
+shape on an omitted artboard. Both SVG formats keep those references
+and their required definitions. `ExportWindow.CloneSelection*` and
+`ExportWindow.ArtboardPaintDependencies` check the prepared artwork,
+both SVG formats and a rendered PDF.
 
 The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.StableTileGeometry`,
