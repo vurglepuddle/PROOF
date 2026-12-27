@@ -587,8 +587,10 @@ NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink
         auto member = read(node);
         if (member && member->alternate.isClose(ink->alternate, 1e-3)) {
             moving.push_back({node, member->tint});
-        } else if (record && !recoloured(node)) {
-            return NameUse::PlateRecord; // Another definition would be left behind.
+        } else if ((record || !to.empty()) && !recoloured(node)) {
+            // A free name can repair one of two imported definitions.
+            // Combining plates must not leave the other definition behind.
+            return record ? NameUse::PlateRecord : NameUse::Conflict;
         }
     }
     if (!record && to.empty()) return NameUse::Free;

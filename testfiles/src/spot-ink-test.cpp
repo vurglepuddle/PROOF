@@ -619,6 +619,63 @@ TEST_F(SpotInkTest, NameGuardChecksAllDefinitionsBeforeCombining)
     EXPECT_TRUE(Ink::InkTable::build(*doc)->conflicts().empty());
 }
 
+TEST_F(SpotInkTest, NameGuardRefusesToCombineOnlyPartOfTheSourcePlate)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+           xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+        <defs>
+          <linearGradient id="tint" inkscape:swatch="solid" proof:ink="Old"
+              proof:ink-alternate="device-cmyk(0 1 0 0)" proof:ink-tint=".375">
+            <stop stop-color="device-cmyk(0 .375 0 0)"/>
+          </linearGradient>
+          <linearGradient id="ramp">
+            <stop id="half" proof:ink="Old" proof:ink-alternate="device-cmyk(0 1 0 0)"
+                  proof:ink-tint=".5" stop-color="device-cmyk(0 .5 0 0)"/>
+            <stop offset="1" stop-color="white"/>
+          </linearGradient>
+        </defs>
+        <rect id="art" width="10" height="10" fill="url(#tint)" stroke="url(#ramp)"
+              proof:overprint="fill stroke" proof:overprint-mode="1"/>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const old{"Old", Color(Type::CMYK, {0, 1, 0, 0}), .375};
+    SpotInk::Ink const kept{"Kept", old.alternate};
+    ASSERT_TRUE(ink_swatch(kept));
+    std::string png;
+    auto image = picture({old.name, old.alternate, .625}, png);
+    ASSERT_TRUE(image);
+    EXPECT_EQ(SpotInk::name_use(doc.get(), old, kept.name), SpotInk::NameUse::Same);
+
+    // A conflicting swatch has appeared since the editor offered to combine.
+    SpotInk::Ink const other{"Old", Color(Type::CMYK, {1, 0, 0, 0})};
+    ASSERT_TRUE(ink_swatch(other));
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_EQ(SpotInk::name_use(doc.get(), old, kept.name), SpotInk::NameUse::Conflict);
+    EXPECT_EQ(SpotInk::join(doc.get(), old, kept.name), 0);
+    EXPECT_EQ(SpotInk::join(doc.get(), kept, old.name), 0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+
+    ASSERT_EQ(SpotInk::rename(doc.get(), other, "Separate"), 1);
+    EXPECT_EQ(SpotInk::rename(doc.get(), old, kept.name), 0);
+    ASSERT_EQ(SpotInk::join(doc.get(), old, kept.name), 3);
+    auto const tint = doc->getObjectById("tint");
+    auto const half = doc->getObjectById("half");
+    auto const art = doc->getObjectById("art");
+    ASSERT_TRUE(tint && half && art);
+    EXPECT_STREQ(tint->getAttribute("inkscape:label"), "Kept 37.5%");
+    EXPECT_STREQ(tint->getAttribute("proof:ink-tint"), ".375");
+    EXPECT_STREQ(half->getAttribute("proof:ink"), "Kept");
+    EXPECT_STREQ(half->getAttribute("proof:ink-tint"), ".5");
+    EXPECT_STREQ(art->getAttribute("proof:overprint"), "fill stroke");
+    EXPECT_STREQ(art->getAttribute("proof:overprint-mode"), "1");
+    auto const samples = RetainedSamples::read(*image, png, 3, 1);
+    ASSERT_EQ(samples.state, RetainedSamples::State::Valid);
+    ASSERT_TRUE(samples.ink);
+    EXPECT_EQ(samples.ink->name, kept.name);
+    EXPECT_EQ(samples.ink->tint, .625);
+}
+
 TEST_F(SpotInkTest, NameGuardKeepsSeparateColourModelsAndExistingTints)
 {
     auto const named = Color::parse("red");

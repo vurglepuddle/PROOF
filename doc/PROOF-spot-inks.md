@@ -88,7 +88,9 @@ a refused name, it shows the ink's current name again.
 | Another ink's name, with the same definition | **Combine inks** below the note makes them one ink in one undo step when their print settings permit it |
 
 Combining checks the full range of colours on both plates, using the same
-tolerance as PDF export. If an ink has a separate plate record, renaming
+tolerance as PDF export. When one name covers two conflicting definitions,
+give one of them an unused name before combining the matching inks.
+If an ink has a separate plate record, renaming
 the entire ink to an unused name carries its role, laydown and density with
 it. The editor refuses to combine or split that record, or to move duplicate
 or conflicting records.
