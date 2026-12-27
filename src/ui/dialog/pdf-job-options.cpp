@@ -78,6 +78,10 @@ Preview preview(std::string_view bytes, PdfExportSettings const &current, Capabi
     auto &settings = draft.settings;
     draft.skipped = common.size() + suite.size();
     warn_press_requests(common, draft.warnings);
+    if (available.jpeg_rgb && settings.jpeg_rgb != "off" && settings.text != "LaTeX") {
+        draft.warnings.emplace_back(Glib::ustring::compose(
+            _("Lossy JPEG compression will stay on at quality %1 for eligible RGB PNGs."), settings.jpeg_rgb));
+    }
     if (file->page_device || file->other_namespaces) {
         draft.warnings.emplace_back(_("Page device instructions and other application settings are omitted."));
     }

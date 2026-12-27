@@ -477,6 +477,26 @@ JO::Preview direct(std::string const &entries)
 }
 } // namespace
 
+TEST(PdfJobOptions, WarnsAboutActiveJpegWithoutCopyingQuality)
+{
+    auto capabilities = complete;
+    capabilities.jpeg_rgb = true;
+    Inkscape::UI::Dialog::PdfExportSettings current;
+    constexpr auto data = "<< /DoThumbnails true /ColorImageDict << /QFactor 0.1 >> >> setdistillerparams";
+    EXPECT_TRUE(JO::preview(data, current, capabilities).warnings.empty());
+    current.jpeg_rgb = "80";
+    auto const result = JO::preview(data, current, capabilities);
+    ASSERT_TRUE(result.can_apply());
+    EXPECT_EQ(result.settings.jpeg_rgb, "80");
+    ASSERT_EQ(result.warnings.size(), 1u);
+    EXPECT_NE(result.warnings.front().raw().find("80"), std::string::npos);
+    EXPECT_TRUE(JO::preview(data, current, complete).warnings.empty());
+    current.text = "LaTeX";
+    for (auto const &warning : JO::preview(data, current, capabilities).warnings) {
+        EXPECT_EQ(warning.raw().find("80"), std::string::npos);
+    }
+}
+
 TEST(PdfJobOptions, PressRequestsWarnOncePerGroup)
 {
     auto const disabled = direct("/DoThumbnails true /PDFX1aCheck true /PDFX3Check true /CheckCompliance [/None]");

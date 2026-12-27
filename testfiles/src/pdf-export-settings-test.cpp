@@ -105,6 +105,7 @@ void expect_settings(PdfExportSettings const &actual, PdfExportSettings const &e
     EXPECT_EQ(actual.compress_content, expected.compress_content);
     EXPECT_EQ(actual.rgb_prediction, expected.rgb_prediction);
     EXPECT_EQ(actual.downsample_rgb, expected.downsample_rgb);
+    EXPECT_EQ(actual.jpeg_rgb, expected.jpeg_rgb);
 }
 
 /// Every value in the preferences below a path, as it is stored.
@@ -237,9 +238,10 @@ protected:
     /// @arg fast_web_view - Whether the writer offers linearization.
     /// @arg rgb_prediction - Whether the writer can optimize opaque RGB pictures.
     /// @arg downsample_rgb - Whether the writer can reduce eligible RGB PNGs.
+    /// @arg jpeg_rgb - Whether the writer offers JPEG compression.
     Extension::Output *output(bool pdf17 = true, bool thumbnails = true, bool colour_bar = true,
                               bool page_information = true, bool compression = true, bool fast_web_view = true,
-                              bool rgb_prediction = true, bool downsample_rgb = true)
+                              bool rgb_prediction = true, bool downsample_rgb = true, bool jpeg_rgb = true)
     {
         static unsigned serial = 0;
         auto const id = "org.inkscape.test.pdf-options." + std::to_string(++serial);
@@ -272,6 +274,9 @@ protected:
         if (downsample_rgb) xml += "<param name='downsampleRgb' gui-text='RGB reduction' type='optiongroup'>"
             "<option value='off'>Off</option><option value='96'>96</option>"
             "<option value='150'>150</option><option value='300'>300</option></param>";
+        if (jpeg_rgb) xml += "<param name='jpegRgb' gui-text='JPEG' type='optiongroup'>"
+            "<option value='off'>Off</option><option value='95'>95</option>"
+            "<option value='80'>80</option><option value='60'>60</option></param>";
         xml += "<param name='blurToBitmap' gui-text='Filters' type='bool'>true</param>"
             "<param name='resolution' gui-text='Resolution' type='int' min='1' max='10000'>300</param>"
             "<output><extension>.pdf</extension><mimetype>application/pdf</mimetype>"
@@ -985,6 +990,7 @@ TEST_F(PdfExportSettingsTest, PresetIsModifiedByEachOptionUntilItIsPutBack)
     chosen.compress_content = false;
     chosen.rgb_prediction = true;
     chosen.downsample_rgb = "96";
+    chosen.jpeg_rgb = "80";
     EXPECT_FALSE(chosen.is_modified(overlay));
 }
 
@@ -1399,6 +1405,7 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
         expected.emplace("compressContent", "true");
         expected.emplace("predictRgbImages", "false");
         expected.emplace("downsampleRgb", "off");
+        expected.emplace("jpegRgb", "off");
         EXPECT_EQ(rows[0].options, expected);
         // The row decides, whatever was chosen for another PDF since.
         out->set_param_bool("preserveLayers", !keep);
@@ -1879,7 +1886,7 @@ TEST_F(PdfExportSettingsTest, RgbPredictionIsIndependentAndStagedForStandalonePd
     auto out = output(), bare = output(true, true, true, true, true, true, false);
     ASSERT_TRUE(out && bare);
     auto const enabled = _("Try lossless optimization for eligible RGB pictures\n");
-    auto const standard = _("Use standard compression for RGB pictures\n");
+    auto const standard = _("Use standard compression for lossless RGB pictures\n");
     auto settings = PdfExportSettings::defaults(*out);
     settings.compress_content = false;
     for (auto writer : {bare, out}) {
@@ -1920,11 +1927,18 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsOptInForRowsPresetsAndWriters)
     using namespace UI::Dialog::ExportPlanning;
     auto restore = Preferences::get()->temporaryPreferences();
     Preferences::get()->remove(PRESETS);
-    auto out = output(), bare = output(true, true, true, true, true, true, true, false);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, false, false);
     ASSERT_TRUE(out && bare);
     EXPECT_TRUE(PdfExportSettings::can_downsample_rgb(*out));
     EXPECT_FALSE(PdfExportSettings::can_downsample_rgb(*bare));
+    EXPECT_TRUE(PdfExportSettings::can_encode_jpeg(*out));
+    EXPECT_FALSE(PdfExportSettings::can_encode_jpeg(*bare));
     auto settings = PdfExportSettings::defaults(*out);
+    EXPECT_EQ(settings.jpeg_rgb, "off");
+    auto const defaults = settings;
+    settings.jpeg_rgb = "95";
+    EXPECT_TRUE(settings.has_warnings());
+    EXPECT_TRUE(settings.is_modified(defaults));
     EXPECT_EQ(settings.downsample_rgb, "off");
     settings.downsample_rgb = "300";
     EXPECT_TRUE(settings.has_warnings());
@@ -1936,12 +1950,14 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsOptInForRowsPresetsAndWriters)
     ASSERT_TRUE(presets.stage("New", settings));
     presets.commit();
     Preferences::get()->remove(presets.list()[0].path + "/downsampleRgb");
+    Preferences::get()->remove(presets.list()[0].path + "/jpegRgb");
 
     Recipe recent;
     recent.id = "org.inkscape.output.pdf.capypdf";
     recent.options = read_options(*out);
     auto old = recent;
     ASSERT_EQ(old.options.erase("downsampleRgb"), 1u);
+    ASSERT_EQ(old.options.erase("jpegRgb"), 1u);
     auto rows = decode_rows(encode_rows({old, recent}));
     ASSERT_EQ(rows.size(), 2u);
     for (auto writer : {bare, out}) {
@@ -1950,7 +1966,10 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsOptInForRowsPresetsAndWriters)
         ASSERT_EQ(loaded.list().size(), 2u);
         for (unsigned i : {0u, 1u}) {
             auto expected = settings;
-            if (i == 0 || writer == bare) expected.downsample_rgb = "off";
+            if (i == 0 || writer == bare) {
+                expected.downsample_rgb = "off";
+                expected.jpeg_rgb = "off";
+            }
             expect_settings(loaded.list()[i].settings, expected);
             ASSERT_NO_THROW(apply_options(*writer, rows[i].options));
             expect_settings(PdfExportSettings::load(*writer), expected);
@@ -1958,6 +1977,9 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsOptInForRowsPresetsAndWriters)
     }
     out->set_param_any("downsampleRgb", "150ppi");
     EXPECT_EQ(PdfExportSettings::load(*out).downsample_rgb, "off");
+    settings.jpeg_rgb = "95percent";
+    settings.apply(*out);
+    EXPECT_STREQ(out->get_param_optiongroup("jpegRgb"), "off");
 }
 
 TEST_F(PdfExportSettingsTest, RgbDownsamplingIsStagedForStandalonePdf)
@@ -1967,13 +1989,16 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsStagedForStandalonePdf)
     Gtk::init_gtkmm_internals();
     auto restore = Preferences::get()->temporaryPreferences();
     Preferences::get()->remove(PRESETS);
-    auto out = output(), bare = output(true, true, true, true, true, true, true, false);
+    auto out = output(), bare = output(true, true, true, true, true, true, true, false, false);
     ASSERT_TRUE(out && bare);
     auto settings = PdfExportSettings::defaults(*out);
     settings.apply(*out);
     auto check = [&](Gtk::Dialog &dialog) {
         auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
         auto sampling = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+        auto jpeg = control<Gtk::ComboBoxText>(dialog, "PdfJpegRgb");
+        auto jpeg_detail = control<Gtk::Label>(dialog, "PdfJpegDetail");
+        ASSERT_TRUE(jpeg && jpeg_detail);
         auto detail = control<Gtk::Label>(dialog, "PdfDownsampleDetail");
         auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
         auto preset = control<Gtk::ComboBoxText>(dialog, "PdfPreset");
@@ -1983,6 +2008,14 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsStagedForStandalonePdf)
         ASSERT_TRUE(sampling->get_mapped() && !sampling->list_mnemonic_labels().empty());
         EXPECT_TRUE(detail->is_visible() && !detail->get_text().empty());
         EXPECT_EQ(sampling->get_active_id(), "off");
+        EXPECT_TRUE(jpeg->get_mapped() && !jpeg->list_mnemonic_labels().empty());
+        EXPECT_TRUE(jpeg_detail->is_visible() && !jpeg_detail->get_text().empty());
+        EXPECT_EQ(jpeg->get_active_id(), "off");
+        for (auto quality : {"95", "80", "60"}) {
+            jpeg->set_active_id(quality);
+            EXPECT_EQ(sampling->get_active_id(), "off");
+            EXPECT_TRUE(summary->get_text().find(quality) != Glib::ustring::npos);
+        }
         EXPECT_TRUE(summary->get_text().find(_("RGB PNG downsampling is off.\n")) != Glib::ustring::npos);
         for (auto [size, above] : {std::pair{"96", 144}, std::pair{"150", 225}, std::pair{"300", 450}}) {
             sampling->set_active_id(size);
@@ -1992,27 +2025,36 @@ TEST_F(PdfExportSettingsTest, RgbDownsamplingIsStagedForStandalonePdf)
         EXPECT_EQ(preset->get_active_text(), PdfPresets::modified_label(_("[PROOF Default]")));
         mode->set_active_id("LaTeX");
         EXPECT_FALSE(sampling->is_visible() || detail->is_visible());
+        EXPECT_FALSE(jpeg->is_visible() || jpeg_detail->is_visible());
         EXPECT_TRUE(summary->get_text().find("450") == Glib::ustring::npos);
         mode->set_active_id("embed");
         EXPECT_TRUE(sampling->is_visible());
         EXPECT_EQ(sampling->get_active_id(), "300");
+        EXPECT_EQ(jpeg->get_active_id(), "60");
         preset->set_active_id("default");
         EXPECT_EQ(sampling->get_active_id(), "off");
+        EXPECT_EQ(jpeg->get_active_id(), "off");
+        jpeg->set_active_id("80");
         sampling->set_active_id("150");
+        EXPECT_STREQ(out->get_param_optiongroup("jpegRgb"), "off");
         EXPECT_STREQ(out->get_param_optiongroup("downsampleRgb"), "off");
     };
     EXPECT_FALSE(run_options(*out, "PdfCancel", check));
     expect_settings(PdfExportSettings::load(*out), settings);
     EXPECT_TRUE(run_options(*out, "PdfSave", check));
     settings.downsample_rgb = "150";
+    settings.jpeg_rgb = "80";
     expect_settings(PdfExportSettings::load(*out), settings);
     EXPECT_FALSE(run_options(*bare, "PdfCancel", [](Gtk::Dialog &dialog) {
         auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
         auto sampling = control<Gtk::ComboBoxText>(dialog, "PdfDownsampleRgb");
+        auto jpeg = control<Gtk::ComboBoxText>(dialog, "PdfJpegRgb");
         auto detail = control<Gtk::Label>(dialog, "PdfDownsampleDetail");
         ASSERT_TRUE(sections && sampling && detail);
         sections->select_row(*sections->get_row_at_index(1));
         EXPECT_FALSE(sampling->is_visible() || detail->is_visible());
+        ASSERT_TRUE(jpeg);
+        EXPECT_FALSE(jpeg->is_visible());
     }));
 }
 

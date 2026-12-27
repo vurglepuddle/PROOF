@@ -15,6 +15,7 @@ struct Capabilities {
     bool bars;
     bool info;
     bool downsample_rgb = false;
+    bool jpeg_rgb = false;
 };
 
 struct Preview {

@@ -38,7 +38,8 @@ The command line never opens it.
   for hyperlinks, visible layers, page thumbnails and optional Fast Web
   View. Compression controls how the writer packs drawing commands and
   eligible RGB pictures. A separate option can lower the resolution of
-  eligible RGB PNGs. JPEG quality controls are pending.
+  eligible RGB PNGs. An independent JPEG quality choice can make a
+  smaller preview copy.
   Security explains the absence of passwords and permissions. Summary
   flags warnings.
 - **Output** and **Summary** describe the current document’s PDF output
@@ -279,6 +280,33 @@ rows start with it off. Native Illustrator output and LaTeX overlays
 always skip this step. The choice does not change the resolution of
 rasterized effects. Use `pdf-rgb-downsample-smoke.py` to check sizes,
 image reuse, excluded pictures and the two other writers.
+
+## JPEG quality for RGB PNGs
+
+Use **Compression > JPEG quality for RGB PNGs** for a preview copy
+where smaller photographs matter more than fine detail. It starts
+at **Off**. Even **High (95)** can blur small lettering and sharp edges.
+**Medium (80)** and **Low (60)** trade more detail for compression.
+For flat colours or line art, lossless compression can also produce a
+smaller file. Check the result before sending it to print.
+
+This choice keeps the picture dimensions unless you also choose
+[downsampling](#reduce-picture-resolution). The writer resizes first,
+then encodes the result once, with full colour resolution (4:4:4).
+The same eligibility and work limits apply as for downsampling.
+A JPEG side cannot exceed 65,500 pixels. An encoding failure leaves
+the pixels at the selected size with lossless compression and adds a
+warning. Existing JPEGs keep their compressed bytes. The source
+drawing and linked pictures are never rewritten.
+
+The bundled writer offers these choices when built with JPEG support.
+Saved presets and Export rows remember the quality. Older presets and
+rows with saved settings start with this option off. The Adobe settings
+review warns when an existing JPEG choice will remain active. Native
+Illustrator saves and LaTeX overlays ignore it.
+
+`pdf-rgb-jpeg-smoke.py` checks the actual compression and dimensions
+in the PDF, including repeated placements and retained CMYK samples.
 
 ## Fast Web View
 
