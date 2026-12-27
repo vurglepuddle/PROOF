@@ -891,13 +891,13 @@ proof_capypdf_overlay(capi.cpp
     RasterImage ri;
 };
 namespace capypdf::proof {
-std::string_view rgb8_samples(CapyPDF_RasterImage const *image, int width, int height) {
+std::string_view png8_samples(CapyPDF_RasterImage const *image, int width, int height, bool gray) {
     auto const *raw = std::get_if<RawPixelImage>(&image->ri);
     if(!raw || width <= 0 || height <= 0 || raw->md.w != uint32_t(width) || raw->md.h != uint32_t(height) ||
-       raw->md.cs != CAPY_IMAGE_CS_RGB || raw->md.pixel_depth != 8 ||
+       raw->md.cs != (gray ? CAPY_IMAGE_CS_GRAY : CAPY_IMAGE_CS_RGB) || raw->md.pixel_depth != 8 ||
        raw->md.compression != CAPY_COMPRESSION_NONE || !raw->alpha.empty() ||
        !raw->icc_profile.empty() || !raw->decode.empty() ||
-       raw->pixels.size() != uint64_t(width) * height * 3) return {};
+       raw->pixels.size() != uint64_t(width) * height * (gray ? 1 : 3)) return {};
     return {reinterpret_cast<const char *>(raw->pixels.data()), raw->pixels.size()};
 }
 std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear) {

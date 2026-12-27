@@ -150,8 +150,8 @@ void DrawContext::paint_raster(SPImage const *image)
 
     // Measure the fitted source before clipping. The local PDF context can
     // start at a Form boundary and need not include all parent transforms.
-    auto const plan = [&]() -> std::optional<RgbDownsample> {
-        if (!_doc._rgb_source || image->document != _doc._rgb_source || _soft_mask ||
+    auto const plans = [&]() -> PngPlans {
+        if (!_doc._png_source || image->document != _doc._png_source || _soft_mask ||
             interpolation == CAPY_INTERPOLATION_PIXELATED || image->isInMask() ||
             image->getRepr()->attribute("proof:samples") || image->getRepr()->attribute("proof:ink")) return {};
         // Only ordinary document placements have an unambiguous print size.
@@ -163,11 +163,20 @@ void DrawContext::paint_raster(SPImage const *image)
             if (node != image->document->getRoot()) continue;
             auto const measured = Preflight::measure_picture(*image, image->i2doc_affine());
             if (!measured) return {};
-            if (auto size = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._target_ppi)) {
-                return size;
+            PngPlans result;
+            result.rgb = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._rgb_ppi);
+            if (!result.rgb && _doc._jpeg_quality) {
+                result.rgb = RgbDownsample{img_width, img_height, img_width, img_height};
             }
-            if (_doc._jpeg_quality) return RgbDownsample{img_width, img_height, img_width, img_height};
-            return {};
+            // A retained or calibrated grey preview must never replace its print samples,
+            // even when only part of the metadata remains.
+            auto const *repr = image->getRepr();
+            if (_doc._gray_ppi && !repr->attribute("color-profile") && !repr->attribute("proof:samples-for") &&
+                !repr->attribute("proof:calibrated-gray") && !repr->attribute("proof:ink-alternate") &&
+                !repr->attribute("proof:ink-tint")) {
+                result.gray = plan_rgb_downsample(img_width, img_height, measured->ppi_min, _doc._gray_ppi);
+            }
+            return result;
         }
         return {};
     }();
@@ -210,7 +219,7 @@ void DrawContext::paint_raster(SPImage const *image)
                     decoded = bytes;
                     base64_type = Base64Data::RASTER;
                 } else {
-                    raster_id = _doc.get_image(uri.toNativeFilename(), interpolation, plan);
+                    raster_id = _doc.get_image(uri.toNativeFilename(), interpolation, plans);
                 }
             }
         } catch (Inkscape::BadURIException const &e) {
@@ -276,7 +285,8 @@ void DrawContext::paint_raster(SPImage const *image)
     if (decoded && base64_type == Base64Data::RASTER && !raster_id && !inked) {
         try {
             auto const data = std::string_view(decoded, decoded_len);
-            if (plan) raster_id = _doc.try_process_rgb_png(data, props, *plan);
+            bool const gray = gray_png_header(data);
+            if (auto const &plan = plans.select(gray)) raster_id = _doc.try_process_png(data, props, *plan, gray);
             if (!raster_id) raster_id = _doc.add_own_pixels(data, props);
             if (!raster_id) {
                 // Note this memory image is not cached.

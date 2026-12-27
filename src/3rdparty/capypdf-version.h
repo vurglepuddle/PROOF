@@ -18,7 +18,7 @@ bool set_pdf17(CapyPDF_DocumentProperties *properties);
 void set_raster_profile(CapyPDF_RasterImageBuilder *builder, std::string_view profile);
 std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear);
 // Borrows decoded samples until the owning image is changed or destroyed.
-std::string_view rgb8_samples(CapyPDF_RasterImage const *image, int width, int height);
+std::string_view png8_samples(CapyPDF_RasterImage const *image, int width, int height, bool gray);
 void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile);
 void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description);
 

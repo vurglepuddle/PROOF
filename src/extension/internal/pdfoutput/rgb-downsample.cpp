@@ -68,16 +68,17 @@ struct Axis {
     }
 };
 
+template <int channels>
 void filter_row(Axis const &axis, std::uint8_t const *source, std::int64_t *out)
 {
     for (auto const &k : axis.kernels) {
-        std::array<std::int64_t, 3> rgb{};
-        auto pixel = source + 3 * k.first;
+        std::array<std::int64_t, channels> sums{};
+        auto pixel = source + channels * k.first;
         for (int i = 0; i < k.count; ++i) {
             std::int64_t const weight = axis.weights[k.offset + i];
-            for (int c = 0; c < 3; ++c) rgb[c] += weight * *pixel++;
+            for (int c = 0; c < channels; ++c) sums[c] += weight * *pixel++;
         }
-        for (auto value : rgb) *out++ = value;
+        for (auto value : sums) *out++ = value;
     }
 }
 
@@ -100,7 +101,13 @@ std::optional<RgbDownsample> plan_rgb_downsample(int width, int height, double p
     return result;
 }
 
-bool plain_rgb_png(std::string_view data, RgbDownsample const &plan)
+bool gray_png_header(std::string_view data)
+{
+    return data.size() > 25 && data.starts_with("\x89PNG\r\n\x1a\n") && data.substr(12, 4) == "IHDR" &&
+           data[25] == 0;
+}
+
+static bool plain_png(std::string_view data, RgbDownsample const &plan, int colour_type)
 {
     if (!allowed_size(plan.source_width, plan.source_height) || data.size() > 64 * 1024 * 1024 ||
         !data.starts_with("\x89PNG\r\n\x1a\n")) return false;
@@ -119,10 +126,10 @@ bool plain_rgb_png(std::string_view data, RgbDownsample const &plan)
         auto const body = data.substr(8, size);
         data.remove_prefix(size + 12);
         if (i == 0) {
-            // Only non-interlaced, opaque truecolour with standard compression and filters.
+            // Only non-interlaced, opaque gray or RGB with standard compression and filters.
             if (type != "IHDR" || size != 13 || word(body) != std::uint32_t(plan.source_width) ||
                 word(body.substr(4)) != std::uint32_t(plan.source_height) ||
-                body[8] != 8 || body[9] != 2 || body[10] || body[11] || body[12]) return false;
+                body[8] != 8 || body[9] != colour_type || body[10] || body[11] || body[12]) return false;
         } else if (type == "IDAT") {
             if (!size || after_pixels) return false;
             pixels = true;
@@ -139,17 +146,28 @@ bool plain_rgb_png(std::string_view data, RgbDownsample const &plan)
     return false;
 }
 
-std::optional<std::vector<std::uint8_t>> downsample_rgb8(std::span<std::uint8_t const> source,
-                                                        RgbDownsample const &plan)
+bool plain_rgb_png(std::string_view data, RgbDownsample const &plan)
+{
+    return plain_png(data, plan, 2);
+}
+
+bool plain_gray_png(std::string_view data, RgbDownsample const &plan)
+{
+    return plain_png(data, plan, 0);
+}
+
+template <int channels>
+static std::optional<std::vector<std::uint8_t>> downsample(std::span<std::uint8_t const> source,
+                                                          RgbDownsample const &plan)
 try {
     auto const [sw, sh, w, h] = plan;
     if (!allowed_size(sw, sh) || w <= 0 || w > sw || h <= 0 || h > sh || (w == sw && h == sh) ||
-        source.size() != std::size_t(sw * sh * 3)) return {};
+        source.size() != std::size_t(sw * sh * channels)) return {};
 
     // The next output row can only move forward in the source. Keep just
     // one vertical kernel's worth of filtered rows, never a full-size copy.
     int const rows = std::min(sh, (4 * sh + h - 1) / h);
-    int const stride = 3 * w;
+    int const stride = channels * w;
     if (rows + 1 > MAX_ROW_BYTES / int(sizeof(std::int64_t)) / stride) return {};
     Axis const x(sw, w), y(sh, h);
     std::vector<std::int64_t> ring(rows * stride), sum(stride);
@@ -162,7 +180,7 @@ try {
             int const row = v.first + i;
             auto const line = ring.data() + (row % rows) * stride;
             if (row >= next) {
-                filter_row(x, source.data() + 3 * sw * row, line);
+                filter_row<channels>(x, source.data() + channels * sw * row, line);
                 next = row + 1;
             }
             auto const weight = y.weights[v.offset + i];
@@ -172,7 +190,7 @@ try {
         for (auto const &u : x.kernels) {
             auto const divisor = std::int64_t(u.total) * v.total;
             if (divisor <= 0) return {};
-            for (int c = 0; c < 3; ++c) {
+            for (int c = 0; c < channels; ++c) {
                 auto const rounded = (sum[j++] + divisor / 2) / divisor;
                 *out++ = std::uint8_t(std::clamp<std::int64_t>(rounded, 0, 255));
             }
@@ -181,6 +199,18 @@ try {
     return result;
 } catch (std::bad_alloc const &) {
     return {};
+}
+
+std::optional<std::vector<std::uint8_t>> downsample_rgb8(std::span<std::uint8_t const> source,
+                                                        RgbDownsample const &plan)
+{
+    return downsample<3>(source, plan);
+}
+
+std::optional<std::vector<std::uint8_t>> downsample_gray8(std::span<std::uint8_t const> source,
+                                                         RgbDownsample const &plan)
+{
+    return downsample<1>(source, plan);
 }
 
 } // namespace Inkscape::Extension::Internal::PdfBuilder

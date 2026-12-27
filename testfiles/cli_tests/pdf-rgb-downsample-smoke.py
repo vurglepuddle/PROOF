@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check optional PDF RGB downsampling at the fitted resolution of each placement."""
+"""Check optional PDF RGB and gray downsampling at the fitted resolution of each placement."""
 import argparse
 from base64 import b64encode
+from hashlib import sha256
+from io import BytesIO
 import os
 from pathlib import Path
 import runpy
@@ -15,7 +17,7 @@ from pypdf import PdfReader
 
 
 PNG = runpy.run_path(str(Path(__file__).with_name('pdf-png-depth-smoke.py')))
-CASES = ('placements', 'exclusions', 'choices', 'bypass', 'marker')
+CASES = ('placements', 'exclusions', 'choices', 'bypass', 'marker', 'gray', 'gray-choices', 'gray-bypass')
 SIZE = (300, 150)
 HALF = (150, 75)
 COLOURS = ((207, 34, 59), (21, 156, 90), (48, 63, 193))
@@ -73,6 +75,95 @@ def check_rgb(obj, label, size, raw):
     return data
 
 
+def check_gray(obj, name, size, expected, *, bits=8, profile=None, alpha=None, smooth=None):
+    actual = (obj['/Width'], obj['/Height'])
+    assert actual == size, (name, 'expected', size, 'got', actual)
+    assert obj['/BitsPerComponent'] == bits and obj['/Filter'] == '/FlateDecode', name
+    space = obj['/ColorSpace']
+    if profile:
+        assert space[0] == '/ICCBased' and space[1].get_object()['/N'] == 1, name
+        assert space[1].get_object().get_data() == profile, name
+    else:
+        assert space == '/DeviceGray', (name, space)
+    hint = obj['/Interpolate'].value if '/Interpolate' in obj else None
+    assert hint is smooth, (name, 'interpolation', hint)
+    assert '/Decode' not in obj and '/Mask' not in obj, name
+    assert (obj['/SMask'].get_data() if '/SMask' in obj else None) == alpha, (name, 'coverage')
+    data = obj.get_data()
+    assert len(data) == size[0] * size[1] * bits // 8, name
+    assert data == expected, (name, 'gray samples')
+
+
+def gray_page(export, dll, link, png, gray):
+    def embed(data):
+        return picture('data:image/png;base64,' + b64encode(data).decode('ascii'))
+
+    # All three RGB channels carry exactly the same bytes as the gray PNG.
+    image = Image.frombytes('L', SIZE, gray)
+    rgb = rgb_png(image.convert('RGB').tobytes(), 8)
+    third = (100, 50)
+    cases = {
+        '600ppi': (picture(link), HALF), '300ppi': (picture(link, 96, 48), SIZE),
+        '450ppi': (picture(link, 64, 32), SIZE), '900ppi': (picture(link, 32, 16), third),
+        'slice': (picture(link, 24, 24, preserveAspectRatio='xMidYMid slice'), HALF),
+        'scaled': (picture(link, transform='scale(2)'), SIZE), 'embedded': (embed(png), HALF),
+        'smooth': (picture(link, style='image-rendering:optimizeQuality'), HALF),
+        'masked': (picture(link, mask='url(#fade)'), SIZE),
+        'pixelated': (picture(link, style='image-rendering:pixelated'), SIZE),
+    }
+    # Otherwise identical PNGs with calibration, transparency, deeper samples or Adam7.
+    chunk = PNG['chunk']
+    _, profile = PNG['picture_profiles'](dll)
+    for name, tag, value in [('icc', b'iCCP', b'Gray\0\0' + zlib.compress(profile)),
+                             ('gamma', b'gAMA', struct.pack('>I', 100000)), ('key', b'tRNS', b'\0\x22')]:
+        cases[name] = (embed(png[:33] + chunk(tag, value) + png[33:]), SIZE)
+    alpha = BytesIO()
+    image.putalpha(131)
+    image.save(alpha, format='PNG')
+    cases['alpha'] = (embed(alpha.getvalue()), SIZE)
+    deep = bytes(v for b in gray for v in (b, b ^ 0x5a))
+    w, h = SIZE
+    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    adam = b''.join(b'\0' + gray[y*w+x:(y+1)*w:dx] for x, y0, dx, dy in passes for y in range(y0, h, dy))
+    rows = b''.join(b'\0' + deep[i:i+2*w] for i in range(0, len(deep), 2*w))
+    for name, bits, interlace, data in [('deep', 16, 0, rows), ('adam7', 8, 1, adam)]:
+        header = struct.pack('>IIBBBBB', w, h, bits, 0, 0, 0, interlace)
+        cases[name] = (embed(png[:8] + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(data)) +
+                             chunk(b'IEND', b'')), SIZE)
+    kept = embed(png)
+    samples = Image.new('L', SIZE, 79)
+    tiff = BytesIO()
+    samples.save(tiff, format='TIFF')
+    kept.set('proof:samples', 'data:image/tiff;base64,' + b64encode(tiff.getvalue()).decode('ascii'))
+    kept.set('proof:samples-for', sha256(png).hexdigest()[:16])
+    cases['retained'] = (kept, SIZE)
+
+    small = embed(rgb)
+    small.attrib.update(width='32', height='16')
+    refs = [embed(rgb), small]
+    images = export('gray', refs + [p for p, _ in cases.values()], gray_setting='300')
+    expected = {SIZE: gray}
+    for size, obj in zip((HALF, third), images):
+        assert obj['/ColorSpace'] == '/DeviceRGB' and (obj['/Width'], obj['/Height']) == size, size
+        data = obj.get_data()
+        assert data[::3] == data[1::3] == data[2::3], size
+        expected[size] = data[::3]
+    originals = {'deep': deep, 'retained': samples.tobytes()}
+    masks = {'alpha': bytes([131]) * len(gray), 'key': bytes(0 if b == 34 else 255 for b in gray)}
+    cache = {}
+    for (name, (node, size)), obj in zip(cases.items(), images[len(refs):]):
+        data = originals.get(name, expected[size])
+        hint = {'smooth': True, 'pixelated': False}.get(name)
+        check_gray(obj, name, size, data, bits=16 if name == 'deep' else 8, profile=profile if name == 'icc' else None,
+                   alpha=masks.get(name), smooth=hint)
+        if node.get('href') == link:
+            ref = obj.indirect_reference.idnum
+            assert cache.setdefault((size, hint), ref) == ref, (name, cache, ref)
+    assert len(set(cache.values())) == len(cache) == 5, cache
+    print('PASS gray', len(cases), 'placements and two RGB reference sizes', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
@@ -92,7 +183,7 @@ def main():
     link = (out / 'rgb.png').as_uri()
     embedded = 'data:image/png;base64,' + b64encode(sources[out / 'rgb.png']).decode('ascii')
 
-    def export(label, images, setting='300', *switches):
+    def export(label, images, setting='300', *switches, gray_setting=None):
         env = dict(os.environ, LANG='C', LC_ALL='C', OMP_NUM_THREADS='1',
                    INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                    PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
@@ -106,8 +197,12 @@ def main():
         group = ET.SubElement(prefs, 'group', id='extensions')
         if setting is not None:
             group.set('org.inkscape.output.pdf.capypdf.downsampleRgb', setting)
+        if gray_setting is not None:
+            group.set('org.inkscape.output.pdf.capypdf.downsampleGray', gray_setting)
         ET.ElementTree(prefs).write(Path(env['INKSCAPE_PROFILE_DIR']) / 'preferences.xml', encoding='utf-8')
         svg = ET.Element('svg', xmlns='http://www.w3.org/2000/svg', width='120', height=str(60 * len(images)))
+        if gray_setting is not None:
+            svg.set('xmlns:proof', 'urn:x-proof:document:1')
         if any('mask' in image.attrib for image in images):
             mask = ET.SubElement(ET.SubElement(svg, 'defs'), 'mask', id='fade')
             ET.SubElement(mask, 'rect', width='48', height='24', fill='#888')
@@ -116,20 +211,50 @@ def main():
         source = out / (label + '.svg')
         ET.ElementTree(svg).write(source, encoding='utf-8')
         sources[source] = source.read_bytes()
-        target = out / (label + ('.ai' if label == 'native' else '.pdf'))
+        target = out / (label + ('.ai' if label.endswith('native') else '.pdf'))
         command = [args.inkscape.resolve(), source, *switches, f'--export-filename={target}']
         result = subprocess.run(command, cwd=out, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         log = result.stdout + result.stderr
         (out / (label + '.log')).write_bytes(log)
         assert all(p.read_bytes() == data for p, data in sources.items()), (label, 'source changed')
         assert result.returncode == 0 and b'Error [' not in log, (label, result.returncode, log[-600:])
-        if label == 'native':
+        if label.endswith('native'):
             assert '/Illustrator' in PdfReader(target).pages[0]['/PieceInfo'], label
-        if label == 'latex':
+        if label.endswith('latex'):
             assert target.with_suffix('.pdf_tex').is_file(), label
         found = PNG['painted_images'](target)
         assert len(found) == len(images), (label, 'expected', len(images), 'found', len(found))
         return found
+
+    gray_link = (out / 'gray.png').as_uri()
+    gray_png = sources[out / 'gray.png']
+    if 'gray' in args.only:
+        gray_page(export, args.dll_dir.resolve(), gray_link, gray_png, gray)
+
+    if 'gray-choices' in args.only:
+        # The original gray fixture is the green channel of rgb.png. Capture
+        # both smaller sizes before turning RGB reduction off for the 150 case.
+        expected = {SIZE: gray}
+        for level, size, rgb in [(None, SIZE, '300'), ('off', SIZE, '300'), ('150', (100, 50), 'off'),
+                                 ('96', (50, 25), '300')]:
+            label = 'gray-' + (level or 'default')
+            rows = [picture(gray_link, 50, 25) if level == '96' else picture(gray_link, 64, 32), picture(link)]
+            if level is None:
+                rows.extend([picture(link, 32, 16), picture(link, 16, 8)])
+            mono, colour, *refs = export(label, rows, rgb, gray_setting=level)
+            for obj, target in zip(refs, [(100, 50), (50, 25)]):
+                expected[target] = check_rgb(obj, label, target, raw)[1::3]
+            check_gray(mono, label, size, expected[size])
+            check_rgb(colour, label, SIZE if rgb == 'off' else HALF, raw)
+        print('PASS gray-choices default, off, 150 and 96 independent of RGB', flush=True)
+
+    if 'gray-bypass' in args.only:
+        for label, switch in (('gray-native', '--export-extension=org.inkscape.output.ai.native'),
+                              ('gray-latex', '--export-latex')):
+            node = picture('data:image/png;base64,' + b64encode(gray_png).decode('ascii'))
+            obj, = export(label, [node], 'off', switch, gray_setting='300')
+            check_gray(obj, label, SIZE, gray)
+        print('PASS gray-bypass native AI and LaTeX', flush=True)
 
     if 'placements' in args.only:
         # The same file needs three cached image sizes. A slice clips a 48x24

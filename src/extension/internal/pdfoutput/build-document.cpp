@@ -591,11 +591,11 @@ CapyPDF_ImageId Document::add_picture(capypdf::RasterImage image, capypdf::Image
 #endif
 }
 
-std::optional<CapyPDF_ImageId> Document::try_process_rgb_png(std::string_view data, capypdf::ImagePdfProperties &props,
-                                                           RgbDownsample const &plan)
+std::optional<CapyPDF_ImageId> Document::try_process_png(std::string_view data, capypdf::ImagePdfProperties &props,
+                                                       RgbDownsample const &plan, bool gray)
 {
 #ifdef PROOF_CAPYPDF_RAW_PROFILE
-    if (!plain_rgb_png(data, plan)) return {};
+    if (!(gray ? plain_gray_png(data, plan) : plain_rgb_png(data, plan))) return {};
     auto const pixels = std::size_t(plan.source_width) * plan.source_height;
     if (pixels > _remaining_source_pixels) {
         report.add(current_object, _("The picture was left unchanged because the PDF picture processing limit was reached."),
@@ -611,16 +611,16 @@ std::optional<CapyPDF_ImageId> Document::try_process_rgb_png(std::string_view da
     std::optional<std::vector<std::uint8_t>> reduced;
     {
         Picture image{_gen.load_image_from_memory(data.data(), data.size())};
-        auto raw = capypdf::proof::rgb8_samples(image, plan.source_width, plan.source_height);
+        auto raw = capypdf::proof::png8_samples(image, plan.source_width, plan.source_height, gray);
         if (raw.empty()) return {};
         _remaining_source_pixels -= pixels;
         std::span samples{reinterpret_cast<std::uint8_t const *>(raw.data()), raw.size()};
         if (resize) {
-            reduced = downsample_rgb8(samples, plan);
+            reduced = gray ? downsample_gray8(samples, plan) : downsample_rgb8(samples, plan);
             if (!reduced) return {};
             samples = *reduced;
         }
-        if (_jpeg_quality) {
+        if (!gray && _jpeg_quality) {
             auto jpeg = encode_rgb_jpeg(samples, plan.width, plan.height, _jpeg_quality);
             if (jpeg) {
                 auto photo = _gen.load_image_from_memory(reinterpret_cast<char const *>(jpeg->data()), jpeg->size());
@@ -633,7 +633,7 @@ std::optional<CapyPDF_ImageId> Document::try_process_rgb_png(std::string_view da
     }
     capypdf::RasterImageBuilder builder;
     builder.set_size(plan.width, plan.height);
-    builder.set_colorspace(CAPY_IMAGE_CS_RGB);
+    builder.set_colorspace(gray ? CAPY_IMAGE_CS_GRAY : CAPY_IMAGE_CS_RGB);
     builder.set_pixel_depth(8);
     builder.set_pixel_data(reinterpret_cast<char const *>(reduced->data()), reduced->size());
     auto image = builder.build();
@@ -644,43 +644,52 @@ std::optional<CapyPDF_ImageId> Document::try_process_rgb_png(std::string_view da
 }
 
 std::optional<CapyPDF_ImageId> Document::get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation,
-                                                   std::optional<RgbDownsample> const &plan)
+                                                   PngPlans const &plans)
 {
-    RasterKey const key{filename, interpolation, plan};
-    if (auto const it = _raster_cache.find(key); it != _raster_cache.end()) {
+    // Remember the file's colour type alongside its images so only the applicable
+    // target size affects reuse. An excluded placement always selects the original.
+    auto &link = _raster_cache[filename];
+    RasterKey key{interpolation, plans.select(link.gray)};
+    if (auto const it = link.images.find(key); it != link.images.end()) {
         return it->second;
     }
     capypdf::ImagePdfProperties props;
     props.set_interpolate(interpolation);
-    RasterKey const full{filename, interpolation, std::nullopt};
+    RasterKey const full{interpolation, std::nullopt};
     {
         gchar *data = nullptr;
         gsize len = 0;
         if (g_file_get_contents(filename.c_str(), &data, &len, nullptr)) {
             std::unique_ptr<gchar, decltype(&g_free)> const contents(data, g_free);
             std::string_view const bytes(data, len);
-            if (plan) {
-                if (auto processed = try_process_rgb_png(bytes, props, *plan)) {
-                    _raster_cache.emplace(key, *processed);
+            auto const gray = gray_png_header(bytes);
+            if (!link.images.empty() && gray != link.gray) {
+                throw std::runtime_error(_("The linked picture changed during export. Reload it and export again."));
+            }
+            link.gray = gray;
+            key.second = plans.select(link.gray);
+            if (key.second) {
+                if (auto processed = try_process_png(bytes, props, *key.second, link.gray)) {
+                    link.images.emplace(key, *processed);
                     return processed;
                 }
                 // Excluded pictures share the ordinary full-size XObject.
-                if (auto it = _raster_cache.find(full); it != _raster_cache.end()) {
-                    _raster_cache.emplace(key, it->second);
+                if (auto it = link.images.find(full); it != link.images.end()) {
+                    link.images.emplace(key, it->second);
                     return it->second;
                 }
             }
             if (auto id = add_own_pixels(bytes, props)) {
-                _raster_cache.emplace(full, *id);
-                if (plan) _raster_cache.emplace(key, *id);
+                link.images.emplace(full, *id);
+                if (key.second) link.images.emplace(key, *id);
                 return id;
             }
         }
     }
     auto image = _gen.load_image(filename.c_str());
     auto raster_id = add_picture(std::move(image), props);
-    _raster_cache.emplace(full, raster_id);
-    if (plan) _raster_cache.emplace(key, raster_id);
+    link.images.emplace(full, raster_id);
+    if (key.second) link.images.emplace(key, raster_id);
     return raster_id;
 }
 

@@ -61,6 +61,86 @@ auto const png = "\x89PNG\r\n\x1a\n"
                  "\0\0\0\0IEND\xae\x42\x60\x82"s;
 constexpr RgbDownsample png_plan{2, 1, 1, 1};
 
+// One 8-bit gray row, black then white, with no ancillary chunks.
+auto const gray_png = "\x89PNG\r\n\x1a\n"
+                      "\0\0\0\x0dIHDR\0\0\0\x02\0\0\0\x01\x08\0\0\0\0\xd1\x49\x20\x56"
+                      "\0\0\0\x0eIDAT\x78\x01\x01\x03\0\xfc\xff\0\0\xff\x01\x02\x01\0\xb7\x01\x2e\xf7"
+                      "\0\0\0\0IEND\xae\x42\x60\x82"s;
+
+TEST(PdfGrayDownsample, OnlyPlainOpaqueGray8WithMatchingDimensions)
+{
+    EXPECT_TRUE(gray_png_header(gray_png));
+    EXPECT_FALSE(gray_png_header(png));
+    EXPECT_TRUE(plain_gray_png(gray_png, png_plan));
+    EXPECT_FALSE(plain_gray_png(png, png_plan));
+    EXPECT_FALSE(plain_rgb_png(gray_png, png_plan));
+    EXPECT_FALSE(plain_gray_png(gray_png, {2, 2, 1, 1}));
+    for (int bits : {1, 2, 4, 16}) {
+        auto changed = gray_png;
+        changed[24] = char(bits);
+        EXPECT_FALSE(plain_gray_png(changed, png_plan)) << bits;
+    }
+    for (int type : {2, 3, 4, 6}) {
+        auto changed = gray_png;
+        changed[25] = char(type);
+        EXPECT_FALSE(plain_gray_png(changed, png_plan)) << type;
+    }
+    auto interlaced = gray_png;
+    interlaced[28] = 1;
+    EXPECT_FALSE(plain_gray_png(interlaced, png_plan));
+    auto annotated = gray_png;
+    annotated.insert(33, "\0\0\0\x03tEXtK\0V\xc8\x27\x95\xb8"s);
+    EXPECT_TRUE(plain_gray_png(annotated, png_plan));
+    for (auto tag : {"iCCP", "cHRM", "sRGB", "gAMA", "tRNS", "PLTE", "eXIf", "acTL", "sBIT"}) {
+        auto changed = annotated;
+        changed.replace(37, 4, tag);
+        EXPECT_FALSE(plain_gray_png(changed, png_plan)) << tag;
+    }
+    for (std::size_t n = 0; n < gray_png.size(); ++n) {
+        EXPECT_FALSE(plain_gray_png(std::string_view(gray_png).substr(0, n), png_plan)) << n;
+    }
+}
+
+TEST(PdfGrayDownsample, IndependentPlacementSizesAndRgbOnlyJpeg)
+{
+    PngPlans plans{plan_rgb_downsample(300, 150, 600, 150), plan_rgb_downsample(300, 150, 600, 300)};
+    EXPECT_EQ(plans.select(gray_png_header(gray_png)), (RgbDownsample{300, 150, 150, 75}));
+    EXPECT_EQ(plans.select(gray_png_header(png)), (RgbDownsample{300, 150, 75, 38}));
+    plans.rgb = RgbDownsample{300, 150, 300, 150}; // Full-size RGB JPEG.
+    plans.gray = plan_rgb_downsample(300, 150, 450, 300);
+    EXPECT_FALSE(plans.select(gray_png_header(gray_png)));
+    EXPECT_TRUE(plans.select(gray_png_header(png)));
+    plans.rgb.reset();
+    plans.gray = plan_rgb_downsample(300, 150, 450, 96);
+    EXPECT_FALSE(plans.select(gray_png_header(png)));
+    EXPECT_TRUE(plans.select(gray_png_header(gray_png)));
+}
+
+TEST(PdfGrayDownsample, OneChannelMatchesBicubicRgbAndRejectsWrongLayouts)
+{
+    Bytes gray, rgb;
+    for (int i = 0; i < 17 * 13; ++i) {
+        auto const value = std::uint8_t(37 * i + 13 * i * i);
+        gray.push_back(value);
+        rgb.insert(rgb.end(), {0, value, 255});
+    }
+    RgbDownsample const size{17, 13, 7, 5};
+    auto const reduced = downsample_gray8(gray, size);
+    auto const reference = downsample_rgb8(rgb, size);
+    ASSERT_TRUE(reduced && reference);
+    ASSERT_EQ(reduced->size(), 7u * 5);
+    ASSERT_EQ(reference->size(), 3 * reduced->size());
+    for (std::size_t i = 0; i < reduced->size(); ++i) {
+        EXPECT_EQ((*reduced)[i], (*reference)[3 * i + 1]) << i;
+    }
+    EXPECT_FALSE(downsample_gray8(rgb, size));
+    EXPECT_FALSE(downsample_rgb8(gray, size));
+    EXPECT_FALSE(downsample_gray8(gray, {17, 13, 17, 13}));
+    EXPECT_FALSE(downsample_gray8(gray, {17, 13, 18, 5}));
+    gray.pop_back();
+    EXPECT_FALSE(downsample_gray8(gray, size));
+}
+
 TEST(PdfRgbDownsample, OnlyPlainOpaqueUntaggedPngWithMatchingDimensions)
 {
     EXPECT_TRUE(plain_rgb_png(png, png_plan));

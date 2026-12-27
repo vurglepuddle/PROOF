@@ -188,10 +188,11 @@ public:
     void set_layers(bool enabled) { _layers = enabled; }
     /// Whether each page gets a small picture of itself (/Thumb).
     void set_thumbnails(bool enabled) { _thumbnails = enabled; }
-    void set_rgb_picture_options(SPDocument const &source, int target_ppi, int jpeg_quality)
+    void set_png_picture_options(SPDocument const &source, int rgb_ppi, int gray_ppi, int jpeg_quality)
     {
-        _rgb_source = &source;
-        _target_ppi = target_ppi;
+        _png_source = &source;
+        _rgb_ppi = rgb_ppi;
+        _gray_ppi = gray_ppi;
         _jpeg_quality = jpeg_quality;
     }
     void set_printer_marks(bool trim, bool bleed, bool registration, bool colour_bar,
@@ -236,7 +237,7 @@ public:
                                                  PaintFrame const &frame = {});
 
     std::optional<CapyPDF_ImageId> get_image(std::string const &filename, CapyPDF_Image_Interpolation interpolation,
-                                            std::optional<RgbDownsample> const &plan = {});
+                                            PngPlans const &plans = {});
     /// PROOF: the picture in `data` as a PDF image when CapyPDF's own reader would get it wrong
     /// (a Photoshop file; a TIFF of CMYK or with transparency); nothing otherwise. `samples`:
     /// a TIFF the .ai import kept for print (proof:samples), with no profile, read here whatever
@@ -346,17 +347,22 @@ private:
     std::map<MaskCacheKey, CapyPDF_TransparencyGroupId> _mask_cache;
     std::map<std::string, CapyPDF_PatternId> _pattern_cache;
     std::map<std::string, CapyPDF_FontId> _font_cache;
-    std::optional<CapyPDF_ImageId> try_process_rgb_png(std::string_view data, capypdf::ImagePdfProperties &props,
-                                                      RgbDownsample const &plan);
-    SPDocument const *_rgb_source = nullptr;
-    int _target_ppi = 0;
+    std::optional<CapyPDF_ImageId> try_process_png(std::string_view data, capypdf::ImagePdfProperties &props,
+                                                  RgbDownsample const &plan, bool gray);
+    SPDocument const *_png_source = nullptr;
+    int _rgb_ppi = 0;
+    int _gray_ppi = 0;
     int _jpeg_quality = 0;
     // Limit extra work even for a link placed at many different output sizes.
     std::size_t _remaining_source_pixels = 64 * 1024 * 1024;
     // A full-size JPEG has a plan. Keep the original separate for excluded
     // placements of the same link. Quality is fixed throughout one export.
-    using RasterKey = std::tuple<std::string, CapyPDF_Image_Interpolation, std::optional<RgbDownsample>>;
-    std::map<RasterKey, CapyPDF_ImageId> _raster_cache;
+    using RasterKey = std::pair<CapyPDF_Image_Interpolation, std::optional<RgbDownsample>>;
+    struct LinkedRaster {
+        bool gray = false;
+        std::map<RasterKey, CapyPDF_ImageId> images;
+    };
+    std::map<std::string, LinkedRaster> _raster_cache;
     void remember_picture(CapyPDF_ImageId image, std::string_view profile);
     std::map<std::string, std::string, std::less<>> _picture_profiles;
     std::map<int, std::string> _picture_warnings;

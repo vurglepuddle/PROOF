@@ -339,14 +339,17 @@ void PdfOutput::write_pdf(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     auto pdf = PdfBuilder::Document(filename, opt);
 #ifdef PROOF_CAPYPDF_PDF17
     if (standalone) {
-        std::string_view const choice = mod->get_param_optiongroup("downsampleRgb");
-        int const target = choice == "300" ? 300 : choice == "150" ? 150 : choice == "96" ? 96 : 0;
+        auto const target = [](std::string_view choice) {
+            return choice == "300" ? 300 : choice == "150" ? 150 : choice == "96" ? 96 : 0;
+        };
+        int const rgb = target(mod->get_param_optiongroup("downsampleRgb"));
+        int const gray = target(mod->get_param_optiongroup("downsampleGray", "off"));
         int quality = 0;
 #ifdef HAVE_JPEG
         std::string_view const jpeg = mod->get_param_optiongroup("jpegRgb");
         quality = jpeg == "95" ? 95 : jpeg == "80" ? 80 : jpeg == "60" ? 60 : 0;
 #endif
-        if (target || quality) pdf.set_rgb_picture_options(*doc, target, quality);
+        if (rgb || gray || quality) pdf.set_png_picture_options(*doc, rgb, gray, quality);
     }
 #endif
     if (pdf_export) {
@@ -525,6 +528,12 @@ void PdfOutput::init()
             "<param name='compressContent' gui-text='" N_("Compress text and line art") "' type='bool'>true</param>\n"
             "<param name='predictRgbImages' gui-text='" N_("Optimize RGB pictures without losing detail") "' type='bool'>false</param>\n"
             "<param name='downsampleRgb' gui-text='" N_("Bicubic downsampling for RGB PNG pictures") "' type='optiongroup' appearance='combo'>\n"
+                "<option value='off'>" N_("Off") "</option>\n"
+                "<option value='300'>" N_("300 ppi for pictures above 450 ppi") "</option>\n"
+                "<option value='150'>" N_("150 ppi for pictures above 225 ppi") "</option>\n"
+                "<option value='96'>" N_("96 ppi for pictures above 144 ppi") "</option>\n"
+            "</param>\n"
+            "<param name='downsampleGray' gui-text='" N_("Bicubic downsampling for grayscale PNG pictures") "' type='optiongroup' appearance='combo'>\n"
                 "<option value='off'>" N_("Off") "</option>\n"
                 "<option value='300'>" N_("300 ppi for pictures above 450 ppi") "</option>\n"
                 "<option value='150'>" N_("150 ppi for pictures above 225 ppi") "</option>\n"
