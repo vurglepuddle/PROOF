@@ -13,6 +13,9 @@ and return at the new position. Escape brings them back at the start.
 The line-length diamond on point and inline text now looks like a small
 corner anchor and keeps the larger area for grabbing it. The Text tool
 shares this control. Text frames and text on a path keep their own handles.
+If the first span supplies a missing baseline position, the diamond
+follows that line, including on rotated or vertical text. A position
+set explicitly on the parent text object still takes precedence.
 With no editable path nodes, Tab and Shift+Tab step through objects in
 the same order as the Selection tool. This lets you move between text
 objects while the cyan baseline follows the selection. With path nodes,

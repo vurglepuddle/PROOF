@@ -2247,6 +2247,14 @@ TextKnotHolderEntityInlineSize::knot_get() const
 
     Geom::Point p(text->attributes.firstXY());
 
+    // A first tspan can supply the baseline coordinate omitted by <text>.
+    // Keep the root's line-length origin, including any explicit zero.
+    auto const axis = text->is_horizontal() ? Geom::Y : Geom::X;
+    auto const origin = axis == Geom::Y ? text->attributes.getFirstYLength() : text->attributes.getFirstXLength();
+    if (!origin && text->layout.outputExists()) {
+        p[axis] = text->layout.chunkAnchorPoint(text->layout.begin())[axis];
+    }
+
     if (text->has_inline_size()) {
         // SVG 2 'inline-size'
 

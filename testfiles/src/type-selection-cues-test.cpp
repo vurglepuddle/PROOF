@@ -2,6 +2,7 @@
 // Render actual Direct Selection controls to memory. No window or pointer input.
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <gtest/gtest.h>
 #include <gtkmm/init.h>
 
@@ -73,6 +74,12 @@ protected:
             "<text id='inline' x='20' y='40' style='inline-size:120px'>Line</text>"
             "<text id='shear' x='20' y='40' transform='matrix(1 .5 0 1 8 5)'>Slanted</text>"
             "<text id='vertical' x='20' y='40' transform='matrix(0 1 -1 0 140 0)'>Vertical</text>"
+            "<text id='child-y' x='20'><tspan y='80'>Alpha</tspan></text>"
+            "<text id='wrapped-child-y' x='20' style='inline-size:120px;white-space:pre-wrap' "
+            "transform='matrix(0 1 -1 0 200 10)'><tspan y='80'>Alpha Beta Gamma</tspan></text>"
+            "<text id='vertical-child-x' y='20' style='writing-mode:vertical-rl;inline-size:120px'>"
+            "<tspan x='180'>Alpha</tspan></text>"
+            "<text id='explicit-zero' x='20' y='0'><tspan y='80'>Alpha</tspan></text>"
             "</g>"
             "<text id='first' x='20' y='120' font-size='20'>First</text>"
             "<text id='hidden' display='none'>Hidden</text>"
@@ -94,6 +101,27 @@ protected:
         INKSCAPE.add_desktop(desktop.get());
         desktop->setTool("/tools/nodes");
         controls = desktop->getCanvasControls();
+    }
+
+    void selectInlineKnot(char const *id, SPKnot *&knot)
+    {
+        auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
+        ASSERT_TRUE(nodes);
+        auto item = cast<SPItem>(doc->getObjectById(id));
+        ASSERT_TRUE(item);
+        desktop->getSelection()->set(item);
+        auto const it = nodes->_shape_editors.find(item);
+        ASSERT_NE(it, nodes->_shape_editors.end());
+        auto const &holder = it->second->knotholder;
+        ASSERT_TRUE(holder);
+        // All holders also install two normally hidden filter controls.
+        knot = nullptr;
+        for (auto entity : holder->entity) {
+            if (entity->knot->ctrl->get_name() != "CanvasItemCtrl:Knot:Text:inlinesize") continue;
+            ASSERT_FALSE(knot);
+            knot = entity->knot;
+        }
+        ASSERT_TRUE(knot);
     }
 
     void TearDown() override
@@ -272,28 +300,40 @@ TEST_F(TypeSelectionCues, TabCyclesTypeAndKeepsPathNodeSelection)
     EXPECT_EQ(selection->single(), path);
 }
 
+TEST_F(TypeSelectionCues, InlineKnotTracksFirstPositionedSpan)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    activate();
+    auto check = [&](char const *id, Geom::Point sample, double y, std::optional<double> x = {}) {
+        SCOPED_TRACE(id);
+        SPKnot *knot = nullptr;
+        ASSERT_NO_FATAL_FAILURE(selectInlineKnot(id, knot));
+        auto const expected = desktop->doc2dt({x.value_or(0), y});
+        EXPECT_NEAR(knot->pos.y(), expected.y(), 1e-5);
+        if (x) EXPECT_NEAR(knot->pos.x(), expected.x(), 1e-5);
+        auto const p = desktop->doc2dt(sample);
+        for (int scale : {1, 2}) {
+            auto const image = render(*controls, scale);
+            EXPECT_EQ(pixel(*image, int(p.x() * scale), int(p.y() * scale)), cyan);
+        }
+    };
+    // Point type has a font-dependent width. Its first line fixes the diamond's Y.
+    check("child-y", {35, 80}, 80);
+    // Quarter-turn maps the first line's (140,80) handle to (120,150).
+    check("wrapped-child-y", {120, 45}, 150, 120);
+    check("vertical-child-x", {180, 35}, 140, 180);
+    // A positioned span must not replace an explicit origin, including zero.
+    check("explicit-zero", {35, 80}, 0);
+    check("point", {35, 40}, 40);
+}
+
 TEST_F(TypeSelectionCues, InlineKnotMatchesCornerAndKeepsShaperHitArea)
 {
     auto restore = Preferences::get()->temporaryPreferences();
     activate();
-    auto nodes = dynamic_cast<UI::Tools::NodeTool *>(desktop->getTool());
-    ASSERT_TRUE(nodes);
     for (auto id : {"point", "inline"}) {
-        auto item = cast<SPItem>(doc->getObjectById(id));
-        ASSERT_TRUE(item);
-        desktop->getSelection()->set(item);
-        auto const it = nodes->_shape_editors.find(item);
-        ASSERT_NE(it, nodes->_shape_editors.end());
-        auto const &holder = it->second->knotholder;
-        ASSERT_TRUE(holder);
-        // All holders also install two normally hidden filter controls.
         SPKnot *knot = nullptr;
-        for (auto entity : holder->entity) {
-            if (entity->knot->ctrl->get_name() != "CanvasItemCtrl:Knot:Text:inlinesize") continue;
-            ASSERT_FALSE(knot);
-            knot = entity->knot;
-        }
-        ASSERT_TRUE(knot);
+        ASSERT_NO_FATAL_FAILURE(selectInlineKnot(id, knot));
         auto &ctrl = *knot->ctrl;
         ASSERT_TRUE(ctrl.is_visible());
         ASSERT_TRUE(ctrl.is_pickable());
