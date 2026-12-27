@@ -16,9 +16,11 @@
 #include <glibmm/i18n.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/init.h>
+#include <gtkmm/label.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/popover.h>
 #include <gtkmm/scale.h>
@@ -26,7 +28,7 @@
 #include <gtest/gtest.h>
 
 #include "colors/color.h"
-#include "colors/ink/ink-table.h"
+#include "colors/ink/ink-source.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
 #include "desktop.h"
@@ -47,7 +49,7 @@
 #include "object/sp-stop.h"
 #include "preferences.h"
 #include "selection.h"
-#include "spot-ink.h"
+#include "spot-ink-name.h"
 #include "ui/dialog/ai-palette.h"
 #include "ui/dialog/global-palettes.h"
 #include "extension/init.h"
@@ -63,6 +65,7 @@
 #include "ui/widget/ink-inspector.h"
 #include "ui/widget/ink-property-grid.h"
 #include "ui/widget/ink-tint.h"
+#include "ui/widget/swatch-editor.h"
 #include "util/scope_exit.h"
 #include "xml/repr.h"
 
@@ -138,6 +141,11 @@ class SpotInkTest : public DocPerCaseTest
 protected:
     void SetUp() override { doc = SPDocument::createNewDocFromMem(EMPTY_SVG); }
     std::unique_ptr<SPDocument> doc;
+
+    SPGradient *ink_swatch(SpotInk::Ink const &ink)
+    {
+        return cast<SPGradient>(doc->getObjectById(SpotInk::ensure(doc.get(), ink)));
+    }
 
     XML::Node *picture(SpotInk::Ink const &ink, std::string &png, char const *href = "xlink:href")
     {
@@ -474,6 +482,342 @@ TEST_F(SpotInkTest, RenamingKeepsRoundedLabelsAndPercentNames)
     check("Navy 50%");
     sp_rename_swatch(half, "Navy 50%"); // Only its suffix was removed.
     check("Navy 50%");
+}
+
+TEST_F(SpotInkTest, TypingThroughAnotherInksNameLeavesThatInkAlone)
+{
+    SpotInk::Ink const blue{"Blue", Color(Type::CMYK, {1, .5, 0, 0})};
+    SpotInk::Ink const half{blue.name, blue.alternate, .5};
+    // With the same definition the other ink once followed every further key. With one of its own it didn't,
+    // but the plate had two definitions for as long as the names were the same.
+    for (auto const &alternate : {blue.alternate, Color(Type::CMYK, {0, 1, 1, 0})}) {
+        SCOPED_TRACE(alternate.toString());
+        doc = SPDocument::createNewDocFromMem(EMPTY_SVG);
+        SpotInk::Ink const red{"Red", alternate};
+        auto const full = ink_swatch(blue);
+        auto const tint = ink_swatch(half);
+        auto const other = ink_swatch(red);
+        ASSERT_TRUE(full && tint && other);
+        auto gradient = doc->getReprDoc()->createElement("svg:linearGradient");
+        auto stop = doc->getReprDoc()->createElement("svg:stop");
+        gradient->appendChild(stop);
+        doc->getDefs()->getRepr()->appendChild(gradient);
+        SpotInk::write(stop, red);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+        DocumentUndo::clearUndo(doc.get());
+        auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+
+        std::string typed, name = "Blue";
+        for (char key : "Red Foil"s) {
+            typed += key;
+            SCOPED_TRACE(typed);
+            sp_rename_swatch(tint, typed + " 50%");
+            if (typed != "Red") name = typed; // At the other ink's name it keeps "Re".
+            EXPECT_STREQ(full->getAttribute("proof:ink"), name.c_str());
+            EXPECT_STREQ(tint->getAttribute("proof:ink"), name.c_str());
+            EXPECT_EQ(full->getAttribute("inkscape:label"), name);
+            EXPECT_EQ(tint->getAttribute("inkscape:label"), name + " 50%");
+            EXPECT_STREQ(other->getAttribute("proof:ink"), "Red");
+            EXPECT_STREQ(other->getAttribute("inkscape:label"), "Red");
+            EXPECT_STREQ(stop->attribute("proof:ink"), "Red");
+        }
+        EXPECT_EQ(name, "Red Foil");
+        DocumentUndo::done(doc.get(), RC_("Undo", "Rename swatch"), "");
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        GC::release(stop);
+        GC::release(gradient);
+    }
+}
+
+TEST_F(SpotInkTest, RenamingRefusesOnlyExactReservedAndBlankNames)
+{
+    using Use = SpotInk::NameUse;
+    SpotInk::Ink ink{"Blue", Color(Type::CMYK, {1, .5, 0, 0})};
+    auto const swatch = ink_swatch(ink);
+    ASSERT_TRUE(swatch && ink_swatch({"Foil", Color(Type::CMYK, {0, 0, 0, .5})}));
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    std::pair<char const *, Use> const refused[]{
+        {"", Use::Blank},
+        {"  ", Use::Blank},
+        {"\t\n", Use::Blank},
+        {"\xc2\xa0\xe2\x80\x83", Use::Blank}, // No-break and em space.
+        {"\xe2\x80\x8b", Use::Blank},         // Zero-width space.
+        {"All", Use::EveryPlate},
+        {"[Registration]", Use::EveryPlate},
+        {"None", Use::NoPlate},
+        {"Cyan", Use::Process},
+        {"Magenta", Use::Process},
+        {"Yellow", Use::Process},
+        {"Black", Use::Process},
+        {"Foil", Use::Conflict},
+    };
+    for (auto const &[name, use] : refused) {
+        SCOPED_TRACE(name);
+        EXPECT_TRUE(SpotInk::name_use(doc.get(), ink, name) == use);
+        EXPECT_EQ(SpotInk::rename(doc.get(), ink, name), 0);
+        sp_rename_swatch(swatch, name);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    }
+    // Plates are told apart by their exact names, and most of these are only passed through.
+    for (std::string const name : {"all", "ALL", " All", "All ", "none", "black", "Black ", "Blackcurrant",
+                                   "Process Black", "Registration", "foil", "Foil ", " Foil", "Foil 50%",
+                                   "\xc3\x89" "clat", "E\xcc\x81" "clat", "\xc2\xa0x"}) {
+        SCOPED_TRACE(name);
+        EXPECT_TRUE(SpotInk::name_use(doc.get(), ink, name) == Use::Free);
+        EXPECT_EQ(SpotInk::rename(doc.get(), ink, name), 1);
+        EXPECT_STREQ(swatch->getAttribute("proof:ink"), name.c_str());
+        ink.name = name;
+    }
+}
+
+TEST_F(SpotInkTest, NameGuardRejectsInvalidBytesBeforeWriting)
+{
+    SpotInk::Ink const blue{"Blue", Color(Type::CMYK, {1, .5, 0, 0})};
+    ASSERT_TRUE(ink_swatch(blue));
+    auto process = sp_document_default_gradient_vector(doc.get(), blue.alternate, 1, true);
+    ASSERT_TRUE(process);
+    process->setSwatch();
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    for (auto const &name : {"A\0B"s, "A\tB"s, "A\nB"s, "A\x7f"s, "A\xc3"s, "A\xff"s}) {
+        SCOPED_TRACE(name);
+        EXPECT_FALSE(Ink::Detail::valid_ink_name(name));
+        EXPECT_EQ(SpotInk::name_use(doc.get(), blue, name), SpotInk::NameUse::Invalid);
+        EXPECT_EQ(SpotInk::rename(doc.get(), blue, name), 0);
+        EXPECT_FALSE(SpotInk::make_spot(doc.get(), process->getRepr(), name));
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+}
+
+TEST_F(SpotInkTest, NameGuardChecksAllDefinitionsBeforeCombining)
+{
+    // Each of A's two definitions agrees with the selected swatch. Only
+    // the lower one conflicts with C, so comparing one pair would fail.
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs>
+          <linearGradient proof:ink="A" proof:ink-alternate="device-cmyk(.5 0 0 0)"/>
+          <linearGradient proof:ink="A" proof:ink-alternate="device-cmyk(.49993 0 0 0)" proof:ink-tint=".4"/>
+          <linearGradient proof:ink="B" proof:ink-alternate="device-cmyk(.5005 0 0 0)"/>
+          <linearGradient proof:ink="C" proof:ink-alternate="device-cmyk(.50007 0 0 0)"/>
+          <linearGradient proof:ink="D" proof:ink-alternate="device-cmyk(.50002 0 0 0)"/>
+        </defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const a{"A", Color(Type::CMYK, {.5, 0, 0, 0})};
+    ASSERT_TRUE(Ink::InkTable::build(*doc)->conflicts().empty());
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    for (auto name : {"B", "C"}) {
+        EXPECT_EQ(SpotInk::name_use(doc.get(), a, name), SpotInk::NameUse::Conflict);
+        EXPECT_EQ(SpotInk::join(doc.get(), a, name), 0);
+        EXPECT_EQ(SpotInk::rename(doc.get(), a, name), 0);
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    EXPECT_EQ(SpotInk::name_use(doc.get(), a, "D"), SpotInk::NameUse::Same);
+    EXPECT_EQ(SpotInk::join(doc.get(), a, "D"), 2);
+    EXPECT_TRUE(Ink::InkTable::build(*doc)->conflicts().empty());
+}
+
+TEST_F(SpotInkTest, NameGuardKeepsSeparateColourModelsAndExistingTints)
+{
+    auto const named = Color::parse("red");
+    ASSERT_TRUE(named);
+    SpotInk::Ink const numbered{"Numbers", Color(Type::RGB, {1, 0, 0}), .5};
+    auto const half = ink_swatch(numbered);
+    ASSERT_TRUE(half && ink_swatch({"Keyword", *named}));
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_EQ(SpotInk::name_use(doc.get(), numbered, "Keyword"), SpotInk::NameUse::Conflict);
+    EXPECT_EQ(SpotInk::join(doc.get(), numbered, "Keyword"), 0);
+    EXPECT_FALSE(SpotInk::make_spot(doc.get(), half->getRepr(), numbered.name));
+    EXPECT_FALSE(SpotInk::make_spot(doc.get(), half->getRepr(), "Other"));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+}
+
+TEST_F(SpotInkTest, NameGuardMovesThePlateRecordAndUndoesItWithTheInk)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Die" alternate="device-cmyk(0 1 0 0)" role="Cut" laydown="OpaqueIgnore" density=".375"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    SpotInk::Ink const die{"Die", Color(Type::CMYK, {0, 1, 0, 0})};
+    auto const full = ink_swatch(die);
+    auto const half = ink_swatch({die.name, die.alternate, .5});
+    ASSERT_TRUE(full && half);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    auto check = [&](char const *name, char const *absent) {
+        auto const table = Ink::InkTable::build(*doc);
+        auto const id = table->find(name);
+        ASSERT_TRUE(id);
+        EXPECT_FALSE(table->find(absent));
+        EXPECT_TRUE(table->conflicts().empty());
+        auto const &plate = table->inks()[*id];
+        EXPECT_EQ(plate.role, Ink::InkRole::Cut);
+        EXPECT_EQ(plate.laydown, Ink::InkLaydown::OpaqueIgnore);
+        EXPECT_EQ(plate.neutral_density, .375);
+        EXPECT_STREQ(full->getAttribute("proof:ink"), name);
+        EXPECT_STREQ(half->getAttribute("proof:ink"), name);
+    };
+    sp_rename_swatch(half, "Knife 50%");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Rename swatch"), "");
+    check("Knife", "Die");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    check("Die", "Knife");
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    check("Knife", "Die");
+}
+
+TEST_F(SpotInkTest, NameGuardRefusesToCombineOrSplitPlateRecords)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1">
+        <defs><proof:inks>
+          <proof:ink name="Declared" alternate="#ff0000" role="White"/>
+          <proof:ink name="Cut" alternate="#ff0000" role="Cut"/>
+          <proof:ink name="Split" alternate="#ff0000" role="Cut"/>
+          <proof:ink name="Twin" alternate="#ff0000" role="Cut"/>
+          <proof:ink name="Twin" alternate="#ff0000" role="White"/>
+          <proof:ink name="Mismatch" alternate="#0000ff" role="Varnish"/>
+        </proof:inks></defs>
+      </svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    Color const red(Type::RGB, {1, 0, 0});
+    for (auto name : {"Plain", "Cut", "Split", "Twin", "Mismatch"}) ASSERT_TRUE(ink_swatch({name, red}));
+    ASSERT_TRUE(ink_swatch({"Split", Color(Type::RGB, {0, 1, 0})}));
+    auto process = sp_document_default_gradient_vector(doc.get(), red, 1, true);
+    ASSERT_TRUE(process);
+    process->setSwatch();
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+    auto refuse = [&](SpotInk::Ink const &ink, std::string const &name) {
+        EXPECT_EQ(SpotInk::name_use(doc.get(), ink, name), SpotInk::NameUse::PlateRecord);
+        EXPECT_EQ(SpotInk::rename(doc.get(), ink, name), 0);
+        EXPECT_EQ(SpotInk::join(doc.get(), ink, name), 0);
+    };
+    refuse({"Plain", red}, "Declared");
+    refuse({"Cut", red}, "Plain");
+    for (auto name : {"Split", "Twin", "Mismatch"}) refuse({name, red}, "New");
+    EXPECT_FALSE(SpotInk::make_spot(doc.get(), process->getRepr(), "Declared"));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+}
+
+TEST_F(SpotInkTest, RegistrationKeepsItsNameAndImportedNamesCanBeRepaired)
+{
+    using Use = SpotInk::NameUse;
+    Color const key(Type::CMYK, {0, 0, 0, 1});
+    SpotInk::Ink const all{"All", Color(Type::CMYK, {1, 1, 1, 1})};
+    SpotInk::Ink const half{all.name, all.alternate, .5};
+    auto const registration = ink_swatch(all);
+    auto const tint = ink_swatch(half);
+    ASSERT_TRUE(registration && tint);
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    // Its own label is no new name. One key more or less in that would take the marks off every other plate.
+    for (auto label : {"[Registration]", "[Registration]x", "[Registration", "All", "Marks"}) {
+        SCOPED_TRACE(label);
+        sp_rename_swatch(registration, label);
+        sp_rename_swatch(tint, std::string(label) + " 50%");
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    }
+    EXPECT_EQ(SpotInk::name_from_label(registration->getRepr(), "[Registration]"), "All");
+    EXPECT_EQ(SpotInk::name_from_label(tint->getRepr(), "[Registration] 50%"), "All");
+    EXPECT_TRUE(SpotInk::name_use(doc.get(), all, "All") == Use::Free);
+    EXPECT_TRUE(SpotInk::name_use(doc.get(), all, "Marks") == Use::Fixed);
+
+    // A file can hold names that can't be typed here. They stay until they are changed, and can be.
+    int count = 0;
+    for (auto broken : {"None", "Black", " ", "[Registration]"}) {
+        SCOPED_TRACE(broken);
+        auto const swatch = ink_swatch({broken, key});
+        ASSERT_TRUE(swatch);
+        EXPECT_TRUE(SpotInk::name_use(doc.get(), {broken, key}, broken) == Use::Free);
+        EXPECT_STREQ(swatch->getAttribute("proof:ink"), broken);
+        auto const repaired = "Repaired " + std::to_string(++count);
+        sp_rename_swatch(swatch, repaired);
+        EXPECT_STREQ(swatch->getAttribute("proof:ink"), repaired.c_str());
+    }
+    // So can one of two definitions under a single name. Back again is a new conflict.
+    auto const first = ink_swatch({"Twin", key});
+    auto const second = ink_swatch({"Twin", all.alternate});
+    ASSERT_TRUE(first && second && first != second);
+    sp_rename_swatch(second, "Twin 2");
+    EXPECT_STREQ(first->getAttribute("proof:ink"), "Twin");
+    EXPECT_STREQ(second->getAttribute("proof:ink"), "Twin 2");
+    sp_rename_swatch(second, "Twin");
+    EXPECT_STREQ(second->getAttribute("proof:ink"), "Twin 2");
+}
+
+TEST_F(SpotInkTest, InksOfOneDefinitionCombineOnlyOnPurpose)
+{
+    using Use = SpotInk::NameUse;
+    Color const red(Type::CMYK, {0, .93, .79, 0});
+    SpotInk::Ink const old{"PANTONE 185 CV", red};
+    SpotInk::Ink const half{old.name, red, .5};
+    SpotInk::Ink const now{"PANTONE 185 C", red};
+    auto const full = ink_swatch(old);
+    auto const tint = ink_swatch(half);
+    auto const kept = ink_swatch(now);
+    ASSERT_TRUE(full && tint && kept && ink_swatch({"CutContour", Color(Type::CMYK, {1, 0, 0, 0})}));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Import"), "");
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc()).raw();
+
+    EXPECT_TRUE(SpotInk::name_use(doc.get(), old, now.name) == Use::Same);
+    EXPECT_EQ(SpotInk::rename(doc.get(), old, now.name), 0);
+    for (auto name : {"CutContour", "New", "Black", "", "PANTONE 185 CV"}) {
+        EXPECT_EQ(SpotInk::join(doc.get(), old, name), 0) << name;
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+
+    EXPECT_EQ(SpotInk::join(doc.get(), old, now.name), 2);
+    for (auto swatch : {full, tint, kept}) EXPECT_STREQ(swatch->getAttribute("proof:ink"), "PANTONE 185 C");
+    EXPECT_STREQ(full->getAttribute("inkscape:label"), "PANTONE 185 C");
+    EXPECT_STREQ(tint->getAttribute("inkscape:label"), "PANTONE 185 C 50%");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Combine spot inks"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(SpotInkTest, MakingASpotNeedsANameWithoutAnotherPlate)
+{
+    Color const grey(Type::CMYK, {0, 0, 0, .2});
+    auto const swatch = sp_document_default_gradient_vector(doc.get(), grey, 1, true);
+    ASSERT_TRUE(swatch);
+    swatch->setSwatch();
+    ASSERT_TRUE(ink_swatch({"Foil", Color(Type::CMYK, {0, 0, 0, .5})}));
+    auto const varnish = ink_swatch({"Varnish", grey});
+    ASSERT_TRUE(varnish);
+    auto const before = sp_repr_save_buf(doc->getReprDoc()).raw();
+    for (auto name : {"", " ", "All", "[Registration]", "None", "Cyan", "Magenta", "Yellow", "Black", "Foil"}) {
+        SCOPED_TRACE(name);
+        EXPECT_FALSE(SpotInk::make_spot(doc.get(), swatch->getRepr(), name));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), before);
+    }
+    ASSERT_TRUE(SpotInk::make_spot(doc.get(), swatch->getRepr(), "foil"));
+    SpotInk::make_process(swatch->getRepr());
+
+    // Another swatch of an ink with this very definition. The ink's own swatch stays as it was.
+    std::string const label = varnish->getAttribute("inkscape:label");
+    std::string const alternate = varnish->getAttribute("proof:ink-alternate");
+    ASSERT_TRUE(SpotInk::make_spot(doc.get(), swatch->getRepr(), "Varnish"));
+    EXPECT_STREQ(swatch->getAttribute("proof:ink"), "Varnish");
+    EXPECT_EQ(varnish->getAttribute("inkscape:label"), label);
+    EXPECT_EQ(varnish->getAttribute("proof:ink-alternate"), alternate);
+
+    // An unreadable definition is no ink to run into. Turning the switch on repairs the swatch.
+    swatch->setAttribute("proof:ink", "Lost");
+    swatch->setAttribute("proof:ink-alternate", "not-a-colour");
+    ASSERT_FALSE(SpotInk::read(swatch->getRepr()));
+    ASSERT_TRUE(SpotInk::make_spot(doc.get(), swatch->getRepr(), "Lost"));
+    auto const ink = SpotInk::read(swatch->getRepr());
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "Lost");
+    EXPECT_TRUE(ink->alternate.isClose(grey, 1e-6));
 }
 
 TEST_F(SpotInkTest, StopsAndPicturesFollowTheirInk)
@@ -1680,6 +2024,124 @@ T *part(Gtk::Widget &dialog, char const *name)
 }
 
 } // namespace
+
+TEST_F(SpotInkTest, SwatchEditorExplainsANameItRefuses)
+{
+    using namespace Inkscape::UI::Widget;
+    if (auto why = widgets_unavailable()) GTEST_SKIP() << why;
+
+    SpotInk::Ink const blue{"Blue", Color(Type::CMYK, {1, .5, 0, 0})};
+    auto const mine = ink_swatch(blue);
+    auto const twin = ink_swatch({"Red", blue.alternate});
+    ASSERT_TRUE(mine && twin && ink_swatch({"Foil", Color(Type::CMYK, {0, 0, 0, .5})}));
+    auto const process = sp_document_default_gradient_vector(doc.get(), Color(Type::CMYK, {0, 0, 0, 1}), 1, true);
+    ASSERT_TRUE(process);
+    process->setSwatch();
+    process->setLabel("Black");
+
+    SwatchEditor editor(Type::HSL, "/swatch-editor");
+    // What the panels do with a label.
+    editor.signal_label_changed().connect([](SPGradient *swatch, Glib::ustring const &label) {
+        sp_rename_swatch(swatch, label);
+    });
+    editor.set_document(doc.get());
+    editor.select_vector(mine);
+    auto const note = part<Gtk::Label>(editor, "SwatchNameNote");
+    auto const join = part<Gtk::Button>(editor, "SwatchJoinInks");
+    auto const spot = part<Gtk::CheckButton>(editor, "SwatchSpotInk");
+    ASSERT_TRUE(note && join && spot);
+    Gtk::Entry *entry = nullptr; // In the grid that also has the box with the note.
+    for (auto child = note->get_parent()->get_parent()->get_first_child(); child; child = child->get_next_sibling()) {
+        if (auto found = dynamic_cast<Gtk::Entry *>(child)) entry = found;
+    }
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->get_text().raw(), "Blue");
+    auto leave = [&] {
+        bool found = false;
+        auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(entry->gobj()));
+        for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+            auto controller = g_list_model_get_item(controllers, i);
+            if (GTK_IS_EVENT_CONTROLLER_FOCUS(controller) &&
+                g_strcmp0(gtk_event_controller_get_name(GTK_EVENT_CONTROLLER(controller)), "SwatchNameFocus") == 0) {
+                g_signal_emit_by_name(controller, "leave");
+                found = true;
+            }
+            g_object_unref(controller);
+        }
+        g_object_unref(controllers);
+        EXPECT_TRUE(found);
+    };
+    auto const check = [&](char const *ink, bool noted, bool can_join) {
+        EXPECT_STREQ(mine->getAttribute("proof:ink"), ink);
+        EXPECT_EQ(note->get_visible(), noted);
+        EXPECT_EQ(note->get_text().empty(), !noted);
+        EXPECT_EQ(join->get_visible(), can_join);
+        EXPECT_EQ(entry->has_css_class("error"), noted);
+        // The note says what the ink is called while the field shows something else.
+        if (noted) EXPECT_NE(note->get_text().raw().find(ink), std::string::npos);
+    };
+    check("Blue", false, false);
+    entry->set_text("");
+    EXPECT_TRUE(entry->get_text().empty());
+    leave();
+    EXPECT_EQ(entry->get_text().raw(), "Blue");
+    entry->select_region(0, -1);
+    entry->set_text("Red");
+    check("Blue", true, true);
+    EXPECT_EQ(entry->get_text().raw(), "Red") << "typing goes on from here";
+    entry->set_text("Reddish");
+    check("Reddish", false, false);
+    for (auto name : {"Foil", "Black", "None", "All", " "}) {
+        SCOPED_TRACE(name);
+        entry->set_text(name);
+        check("Reddish", true, false);
+    }
+    // Another swatch comes with its own name, and without the note.
+    editor.select_vector(twin);
+    EXPECT_FALSE(note->get_visible());
+    EXPECT_EQ(entry->get_text().raw(), "Red");
+    EXPECT_STREQ(twin->getAttribute("proof:ink"), "Red");
+    editor.select_vector(mine);
+    EXPECT_EQ(entry->get_text().raw(), "Reddish");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Rename swatch"), "");
+
+    entry->set_text("Red");
+    check("Reddish", true, true);
+    // Undo of another edit does not discard the pending name.
+    doc->getReprRoot()->setAttribute("width", "101");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Resize page"), "");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(entry->get_text().raw(), "Red");
+    check("Reddish", true, true);
+    leave();
+    EXPECT_EQ(entry->get_text().raw(), "Reddish");
+    EXPECT_TRUE(join->get_visible());
+    g_signal_emit_by_name(join->gobj(), "clicked");
+    check("Red", false, false);
+    EXPECT_EQ(entry->get_text().raw(), "Red");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(entry->get_text().raw(), "Reddish");
+    EXPECT_STREQ(mine->getAttribute("proof:ink"), "Reddish");
+    EXPECT_STREQ(twin->getAttribute("proof:ink"), "Red");
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_EQ(entry->get_text().raw(), "Red");
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(entry->get_text().raw(), "Reddish");
+
+    // The switch goes back off, until the swatch has a name for its plate.
+    editor.select_vector(process);
+    spot->set_active(true);
+    EXPECT_FALSE(spot->get_active());
+    EXPECT_FALSE(SpotInk::read(process->getRepr()));
+    EXPECT_TRUE(note->get_visible());
+    EXPECT_FALSE(join->get_visible());
+    entry->set_text("Key plate");
+    EXPECT_FALSE(note->get_visible());
+    EXPECT_STREQ(process->getAttribute("inkscape:label"), "Key plate");
+    spot->set_active(true);
+    EXPECT_TRUE(spot->get_active());
+    EXPECT_STREQ(process->getAttribute("proof:ink"), "Key plate");
+}
 
 TEST_F(SpotInkTest, TintDialogSyncsSliderAndNumber)
 {

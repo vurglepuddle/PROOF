@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <glibmm/ustring.h>
 #include "colors/cms/profile.h"
 #include "colors/document-cms.h"
@@ -108,7 +107,14 @@ bool AlternateColour::operator==(AlternateColour const &other) const
     return same_space(*this, other) && solid == other.solid;
 }
 
-static bool conflicting(std::vector<Definition> const &seen)
+bool Detail::valid_ink_name(std::string_view name)
+{
+    return !name.empty() && name.size() <= G_MAXSSIZE &&
+           g_utf8_validate(name.data(), static_cast<gssize>(name.size()), nullptr) &&
+           std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
+
+bool Detail::conflicting_definitions(std::span<Definition const> seen)
 {
     if (seen.size() < 2) return false;
     auto const &first = seen.front().alternate;
@@ -176,8 +182,7 @@ InkTable::InkTable(SPDocument const &doc)
         auto const carrier = id && *id ? std::string(id) : std::string(node.name()) + " #" + std::to_string(index);
         auto problem = [&](char const *reason) { _problems.push_back({carrier, reason}); };
         if (!name || !*name) return problem("Spot ink name is empty.");
-        if (!g_utf8_validate(name, -1, nullptr) || std::any_of(name, name + std::strlen(name),
-                [](unsigned char c) { return c < 32 || c == 127; })) return problem("Invalid ink name.");
+        if (!Detail::valid_ink_name(name)) return problem("Invalid ink name.");
         if (std::string_view(name) == "All" || std::string_view(name) == "None") return;
         auto &row = rows[name];
         row.ink.name = name;
@@ -231,7 +236,7 @@ InkTable::InkTable(SPDocument const &doc)
     auto append = [&](Row &row) {
         auto id = static_cast<InkId>(_inks.size());
         similar[search_key(row.ink.name)].push_back(id);
-        if (conflicting(row.definitions)) _conflicts.push_back({id, std::move(row.definitions)});
+        if (Detail::conflicting_definitions(row.definitions)) _conflicts.push_back({id, std::move(row.definitions)});
         _inks.push_back(std::move(row.ink));
     };
     for (auto name : {"Cyan", "Magenta", "Yellow", "Black"}) {

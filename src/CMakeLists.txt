@@ -180,6 +180,7 @@ target_sources(inkscape_base PRIVATE
   snapper.h
   flat-ink-tint.h
   spot-ink.h
+  spot-ink-name.h
   streq.h
   strneq.h
   style-enums.h

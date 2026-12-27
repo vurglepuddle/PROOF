@@ -26,7 +26,7 @@
 #include "color-picker-panel.h"
 #include "edit-operation.h"
 #include "resizing-separator.h"
-#include "spot-ink.h"
+#include "spot-ink-name.h"
 #include "object/sp-gradient.h"
 #include "ui/filtered-store.h"
 
@@ -74,6 +74,13 @@ private:
     // PROOF: spot-ink switch and description for the selected swatch.
     void update_spot_ui(SPGradient* swatch);
     void toggle_spot();
+    // PROOF: names an ink can't be given, and the note below the name field that says why.
+    bool check_label(SPGradient* swatch, const Glib::ustring& label);
+    void refuse_name(SpotInk::NameUse use, const std::string& name, const std::optional<SpotInk::Ink>& ink);
+    void clear_name_note();
+    void mark_label(bool wrong);
+    void show_label(SPGradient* swatch);
+    void join_inks();
     // PROOF: another tint for the one paint shown.
     std::optional<SpotInk::Ink> tint_ink() const;
     std::optional<SpotInk::Ink> update_tint();
@@ -114,6 +121,13 @@ private:
     Gtk::Box _spot_box;
     Gtk::CheckButton _spot_toggle;
     Gtk::Label _spot_info;
+    Gtk::Label _name_note;
+    Gtk::Button _join;
+    std::string _noted_ink; ///< The ink's name when the note was shown; empty for a swatch in no ink.
+    std::string _join_name; ///< The ink that _join combines the swatch's ink with.
+    std::string _model_label; ///< Last document label, independent of a name still being typed.
+    sigc::scoped_connection _label_undo;
+    sigc::scoped_connection _label_leave; ///< Ends before the widgets do: they lose the focus then.
     Gtk::Button *_tint = nullptr;
     // Both are set or neither is. They are cleared as soon as one of them is released.
     SPItem *_tint_item = nullptr;

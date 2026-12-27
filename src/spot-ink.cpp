@@ -2,7 +2,7 @@
 /** @file
  * Spot (named) inks, stored in the document as PROOF swatches. See spot-ink.h.
  */
-#include "spot-ink.h"
+#include "spot-ink-name.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,6 +11,7 @@
 #include <vector>
 #include <glib.h>
 
+#include "colors/ink/ink-source.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
 #include "colors/spaces/lab.h"
@@ -352,12 +353,15 @@ std::string name_from_label(XML::Node const *swatch, std::string const &label)
     if (!ink || label == ink->name) {
         return label;
     }
+    auto name = label;
     for (auto const &suffix : {tint_suffix(ink->tint), label_suffix(swatch, ink->name, ink->tint)}) {
         if (label.ends_with(suffix)) {
-            return label.substr(0, label.size() - suffix.size());
+            name.resize(label.size() - suffix.size());
+            break;
         }
     }
-    return label;
+    // "[Registration]" on Registration's own swatch is the ink All, and no ink of that name.
+    return name == shown_name(ink->name) ? ink->name : name;
 }
 
 Colors::Color alternate_for(Colors::Color const &shown, double tint)
@@ -412,19 +416,12 @@ struct Member {
     double tint;
 };
 
-std::vector<Member> family(SPDocument *doc, Ink const &ink, bool include_recoloured = false)
+template <typename Visit>
+void visit_nodes(SPDocument *doc, Visit visit)
 {
-    // Read tints before editing. Updating a swatch also writes its first stop,
-    // which can temporarily disagree with that stop's old ink definition.
-    std::vector<Member> members;
     auto const root = doc->getReprRoot();
     for (auto node = root; node;) {
-        if (node->attribute(ATTR_INK)) {
-            auto const member = include_recoloured ? named(node) : read(node);
-            if (member && member->name == ink.name && member->alternate.isClose(ink.alternate, 1e-3)) {
-                members.push_back({node, member->tint});
-            }
-        }
+        if (node->type() == XML::NodeType::ELEMENT_NODE) visit(node);
         if (node->firstChild()) {
             node = node->firstChild();
         } else {
@@ -432,6 +429,21 @@ std::vector<Member> family(SPDocument *doc, Ink const &ink, bool include_recolou
             node = node == root ? nullptr : node->next();
         }
     }
+}
+
+std::vector<Member> family(SPDocument *doc, Ink const &ink, bool include_recoloured = false)
+{
+    // Read tints before editing. Updating a swatch also writes its first stop,
+    // which can temporarily disagree with that stop's old ink definition.
+    std::vector<Member> members;
+    visit_nodes(doc, [&](XML::Node *node) {
+        auto const name = node->attribute(ATTR_INK);
+        if (!name || name != ink.name) return;
+        auto const member = include_recoloured ? named(node) : read(node);
+        if (member && member->alternate.isClose(ink.alternate, 1e-3)) {
+            members.push_back({node, member->tint});
+        }
+    });
     return members;
 }
 
@@ -495,13 +507,132 @@ int redefine(SPDocument *doc, Ink const &ink, Colors::Color const &new_alternate
     return changed;
 }
 
-int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
+namespace {
+
+/// Whether a name has nothing to see: it is empty, or all spaces and invisible characters.
+bool is_blank(std::string const &name)
 {
-    if (new_name.empty()) {
-        return 0;
+    for (auto p = name.c_str(); *p; p = g_utf8_next_char(p)) {
+        auto const c = g_utf8_get_char(p);
+        auto const type = g_unichar_type(c);
+        if (!g_unichar_isspace(c) && type != G_UNICODE_CONTROL && type != G_UNICODE_FORMAT) {
+            return false;
+        }
     }
+    return true;
+}
+
+/// The colour of a swatch's first stop, if it can be read.
+std::optional<Colors::Color> swatch_colour(XML::Node const *swatch)
+{
+    if (!swatch) return {};
+    for (auto child = swatch->firstChild(); child; child = child->next()) {
+        if (is_element(child, "svg:stop")) {
+            auto const shown = own_stop_color(child);
+            return shown ? Colors::Color::parse(*shown) : std::nullopt;
+        }
+    }
+    return {};
+}
+
+// An explicit plate record is keyed by name, independently of the swatches.
+// It may follow one complete family to a free name. Never assign its role,
+// laydown or density to another family as a side effect of combining names.
+struct NameEdit {
+    XML::Node *record = nullptr;
+    std::vector<Member> moving;
+
+    NameUse check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch,
+                  bool prepare = false);
+};
+
+NameUse NameEdit::check(SPDocument *doc, std::string const &name, Ink const *ink, XML::Node const *swatch, bool prepare)
+{
+    namespace Table = Inkscape::Ink;
+    if (ink && !name.empty() && ink->name == name) return NameUse::Free;
+    if (ink && ink->name == "All") return NameUse::Fixed;
+    if (!Table::Detail::valid_ink_name(name)) {
+        return std::all_of(name.begin(), name.end(), [](unsigned char c) { return g_ascii_isspace(c); })
+                   ? NameUse::Blank : NameUse::Invalid;
+    }
+    if (is_blank(name)) return NameUse::Blank;
+    if (name == "All" || name == shown_name("All")) return NameUse::EveryPlate;
+    if (name == "None") return NameUse::NoPlate;
+    if (name == "Cyan" || name == "Magenta" || name == "Yellow" || name == "Black") return NameUse::Process;
+
+    // A keypress normally proposes a free name. Read only names on that
+    // path, without rebuilding every definition or accessing picture data.
+    std::vector<XML::Node *> from, to;
+    bool ambiguous = false;
+    visit_nodes(doc, [&](XML::Node *node) {
+        if (node == swatch) return; // A process swatch can replace its own unreadable ink label.
+        bool const entry = is_element(node, "proof:ink") && node->parent() && is_element(node->parent(), "proof:inks");
+        auto const current = node->attribute(entry ? "name" : ATTR_INK);
+        if (!current) return;
+        if (current == name) {
+            if (entry) ambiguous = true;
+            else if (!is_element(node, "svg:stop") || !recoloured(node)) to.push_back(node);
+        } else if (ink && current == ink->name) {
+            if (entry) {
+                if (record) ambiguous = true;
+                record = node;
+            } else {
+                from.push_back(node);
+            }
+        }
+    });
+    if (ambiguous || (record && !to.empty())) return NameUse::PlateRecord;
+    if (!prepare && !record && to.empty()) return NameUse::Free;
+    for (auto node : from) {
+        auto member = read(node);
+        if (member && member->alternate.isClose(ink->alternate, 1e-3)) {
+            moving.push_back({node, member->tint});
+        } else if (record && !recoloured(node)) {
+            return NameUse::PlateRecord; // Another definition would be left behind.
+        }
+    }
+    if (!record && to.empty()) return NameUse::Free;
+
+    // Check the complete span of the definitions that would share a plate.
+    // Comparing only each one with the selected swatch misses opposite deviations.
+    Table::Detail::Sources sources;
+    std::vector<Table::Definition> definitions;
+    auto add = [&](char const *text) {
+        auto colour = text ? Table::Detail::original(*doc, text) : std::nullopt;
+        auto alt = colour && colour->getOpacity() == 1 ? sources.components(*colour) : std::nullopt;
+        if (!alt) return false;
+        definitions.push_back({{}, *alt, {}});
+        return true;
+    };
+    if (record && (moving.empty() || !add(record->attribute("alternate")))) return NameUse::PlateRecord;
+    for (auto const &member : moving) {
+        if (!add(member.node->attribute(ATTR_ALTERNATE))) return record ? NameUse::PlateRecord : NameUse::Conflict;
+    }
+    auto const alternate = ink ? std::optional(ink->alternate) : swatch_colour(swatch);
+    if (!alternate || (moving.empty() && !add(alternate->toString(false).c_str()))) return NameUse::Conflict;
+    for (auto node : to) {
+        // The editor must also treat these as one family after the join.
+        // E.g. CSS names and RGB triples can export the same plate numbers.
+        auto const member = read(node);
+        if (!member || !member->alternate.isClose(*alternate, 1e-3) || !add(node->attribute(ATTR_ALTERNATE))) {
+            return NameUse::Conflict;
+        }
+    }
+    if (Table::Detail::conflicting_definitions(definitions)) return record ? NameUse::PlateRecord : NameUse::Conflict;
+    return record ? NameUse::Free : NameUse::Same;
+}
+
+/// Validate and collect the complete edit before touching the XML.
+int put_name(SPDocument *doc, Ink const &ink, std::string const &new_name, NameUse required)
+{
+    NameEdit edit;
+    if (edit.check(doc, new_name, &ink, nullptr, true) != required || edit.moving.empty()) return 0;
     int changed = 0;
-    for (auto [member, tint] : family(doc, ink)) {
+    if (edit.record) {
+        edit.record->setAttribute("name", new_name);
+        ++changed;
+    }
+    for (auto [member, tint] : edit.moving) {
         member->setAttribute(ATTR_INK, new_name);
         if (!is_element(member, "svg:stop") && !is_element(member, "svg:image")) {
             member->setAttribute("inkscape:label", shown_name(new_name) + label_suffix(member, ink.name, tint));
@@ -511,26 +642,52 @@ int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
     return changed;
 }
 
+} // namespace
+
+NameUse name_use(SPDocument *doc, Ink const &ink, std::string const &new_name)
+{
+    return NameEdit{}.check(doc, new_name, &ink, nullptr);
+}
+
+NameUse name_use(SPDocument *doc, XML::Node const *swatch, std::string const &name)
+{
+    auto const own = read(swatch);
+    if (own && own->name == name) {
+        return NameUse::Free;
+    }
+    return NameEdit{}.check(doc, name, nullptr, swatch);
+}
+
+int rename(SPDocument *doc, Ink const &ink, std::string const &new_name)
+{
+    // The panel renames with each key typed. Passing through another ink's name must not take that
+    // ink along with the next key.
+    return put_name(doc, ink, new_name, NameUse::Free);
+}
+
+int join(SPDocument *doc, Ink const &ink, std::string const &name)
+{
+    return put_name(doc, ink, name, NameUse::Same);
+}
+
 bool make_spot(SPDocument *doc, XML::Node *swatch, std::string const &name)
 {
-    if (!swatch || name.empty()) {
+    // Undo can restore an ink between a panel refresh and the click. A
+    // second activation must not replace a tint with a new full-strength ink.
+    if (!swatch || read(swatch)) return false;
+    auto const color = swatch_colour(swatch);
+    if (!color) {
         return false;
     }
-    for (auto child = swatch->firstChild(); child; child = child->next()) {
-        if (is_element(child, "svg:stop")) {
-            auto const shown = own_stop_color(child);
-            auto const color = shown ? Colors::Color::parse(*shown) : std::nullopt;
-            if (!color) {
-                return false;
-            }
-            swatch->setAttribute(ATTR_INK, name);
-            swatch->setAttribute(ATTR_ALTERNATE, color->toString(false));
-            swatch->removeAttribute(ATTR_TINT);
-            swatch->setAttribute("inkscape:label", name);
-            return true;
-        }
+    // One more swatch of an ink with the same definition is fine: no other swatch changes.
+    if (auto const use = name_use(doc, swatch, name); use != NameUse::Free && use != NameUse::Same) {
+        return false;
     }
-    return false;
+    swatch->setAttribute(ATTR_INK, name);
+    swatch->setAttribute(ATTR_ALTERNATE, color->toString(false));
+    swatch->removeAttribute(ATTR_TINT);
+    swatch->setAttribute("inkscape:label", name);
+    return true;
 }
 
 int make_process(SPDocument *doc, Ink const &ink)

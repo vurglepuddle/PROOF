@@ -52,8 +52,8 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   and the others are RGB. See "PDF plates" below.
 - **Classic gradients can print in spot inks.** One ink can fade to paper or
   another tint of itself. In CMYK it can also blend into a different ink or
-  a process colour. In RGB an opaque linear or radial fill can
-  mix one ink with process colour. Other mixed RGB gradients print in
+  a process colour. In RGB a linear or radial fill with opaque stops
+  can mix one ink with process colour. Other mixed RGB gradients print in
   process colour and the export report names the inks that lost their
   plates. This fallback also applies above 32 channels in one ramp,
   counting the process plates it uses, or if a spot bears a process
@@ -67,6 +67,47 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
   the ink, goes to its plate, and is saved in it in `.ai`. See "Pictures in an ink".
 
 An ink named `None` cannot have a plate. Accents and non-Latin names are supported.
+
+## Names an ink can be given
+
+An ink's plate goes by its exact name, and the name field renames the ink with
+each key. Some names would move artwork to another plate, so the ink doesn't
+take them. The field keeps what you typed, and a note below it gives the reason
+and the ink's current name. You can type on: "Black" is refused on the way to
+"Blackcurrant", and the rest of the word is accepted. If you leave the field at
+a refused name, it shows the ink's current name again.
+
+| Name typed | What happens |
+|---|---|
+| Only spaces or invisible characters | Refused |
+| Invalid UTF-8 or ASCII control characters | Refused |
+| `All`, `[Registration]` | Refused. `All` prints on every plate, and an ink called `[Registration]` would only look as if it did |
+| `None` | Refused |
+| `Cyan`, `Magenta`, `Yellow`, `Black` | Refused. These are process plates |
+| Another ink's name, with a different definition | Refused |
+| Another ink's name, with the same definition | **Combine inks** below the note makes them one ink in one undo step when their print settings permit it |
+
+Combining checks the full range of colours on both plates, using the same
+tolerance as PDF export. If an ink has a separate plate record, renaming
+the entire ink to an unused name carries its role, laydown and density with
+it. The editor refuses to combine or split that record, or to move duplicate
+or conflicting records.
+
+Only exact names count. `black`, `Black ` with a space and `BLACK` are names
+like any other. **Spot ink** checks a swatch's name in the same way before it
+turns the swatch into an ink, except that a swatch with the name and
+definition of an existing ink joins it at once when neither has a separate
+plate record.
+
+Registration keeps its name. Any other name would take its artwork off all
+plates but one.
+
+Opening a file changes no names. An imported ink with one of these names keeps
+it until you type another, and so does each of two inks with one name and
+different definitions.
+
+A half-typed name that was accepted stays if you stop there. Use **Undo** to
+get the earlier name back.
 
 ## Change one tint
 
@@ -347,8 +388,8 @@ spot's own definition. The same rules apply to the PDF page in a native
 that PDF can therefore give a Lab ink a CMYK alternate. The modern native
 records keep the Lab definition.
 
-In an RGB document, a plain shape filled with an opaque Classic linear
-or radial gradient can have one named ink beside process colour.
+In an RGB document, a plain shape filled with a Classic linear or radial
+gradient with opaque stops can have one named ink beside process colour.
 The radial gradient needs a positive radius. Its point focus can move
 up to 99.9% of the radius from the centre, measured before any gradient
 transform. This includes gradients stretched into ellipses. Beyond that
@@ -363,9 +404,13 @@ overprint can show both ramps. The shape has its own isolated group.
 Artwork below it does not take part in that multiplication.
 
 The shape can have partial object opacity, including with a geometric
-clip and a solid RGB outline. With an outline, the fill and stroke must
-both be opaque. The PDF applies object opacity once to the completed
+clip and a solid RGB outline. The PDF applies object opacity once to the completed
 result. The underlying artwork shows through on process and spot plates.
+
+For PDF export, an unclipped shape with an opaque, undashed RGB outline
+can also have a uniform fill opacity. At 50% fill opacity and 75% object
+opacity, the gradient prints at 37.5% coverage and the outline at 75%.
+The editable `.ai` writer still refuses separate fill and stroke transparency.
 
 A fill without a stroke can also use a uniform fill opacity, including
 a value inherited from a plain parent. PROOF applies that opacity once
@@ -501,6 +546,9 @@ or Lab ink keeps the whole family from converting.
 **Undo** restores the whole ink in one step. Turning the switch on again
 creates a full-strength ink from the selected swatch alone. Editing the
 colour of a single gradient stop still releases just that stop.
+
+If the swatch still has a name an ink can't be given, such as `[Registration]`,
+the switch stays off until you rename it.
 
 The `test_spot-ink` cases cover the whole edit, undo and redo, saving and
 reopening, the picture samples and the result when a picture cannot be used.

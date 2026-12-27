@@ -8,7 +8,9 @@
 #include <giomm/file.h>
 #include <glib/gi18n.h>
 #include <glibmm/main.h>
+#include <gtk/gtk.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/eventcontrollerfocus.h>
 #include <gtkmm/filterlistmodel.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -137,6 +139,35 @@ Glib::ustring tint_refusal(FlatInkTint::Result result)
     return _("The tint of this fill or stroke cannot be changed.");
 }
 
+/// Why an ink can't have a name, with %1 for the name, or nothing when it can.
+Glib::ustring name_refusal(SpotInk::NameUse use)
+{
+    using Use = SpotInk::NameUse;
+    switch (use) {
+        case Use::Free:
+            break;
+        case Use::Blank:
+            return _("An ink needs a name you can see.");
+        case Use::Invalid:
+            return _("Use valid text without control characters for an ink name.");
+        case Use::EveryPlate:
+            return _("“%1” is kept for Registration, which prints on every plate.");
+        case Use::NoPlate:
+            return _("“%1” cannot have a plate in a PDF.");
+        case Use::Process:
+            return _("“%1” is a process plate.");
+        case Use::Same:
+            return _("“%1” is already an ink with the same colour. Combine the two inks or type another name.");
+        case Use::Conflict:
+            return _("“%1” already has a different ink definition.");
+        case Use::PlateRecord:
+            return _("This change would split or combine a plate with separate print settings. Keep the plates distinct.");
+        case Use::Fixed:
+            return _("Registration prints on every plate and keeps its name.");
+    }
+    return {};
+}
+
 } // namespace
 
 SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
@@ -175,7 +206,24 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
     // Tint… goes under the switch, not beside it. The switch is for the ink everywhere in the document,
     // and a narrow panel has no room for both and the description.
     _tint = make_tint_button({});
+    // Directly below the name: why the ink didn't take the one typed, and the one case with a choice.
+    _name_note.set_name("SwatchNameNote");
+    _name_note.set_xalign(0);
+    _name_note.set_wrap();
+    _name_note.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    _name_note.set_max_width_chars(32);
+    _name_note.set_visible(false);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_label.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   _name_note.gobj(), nullptr, -1);
+    _join.set_name("SwatchJoinInks");
+    _join.set_label(_("Combine inks"));
+    _join.set_tooltip_text(_("Put everything in this ink on the plate of the ink with the name you typed."));
+    _join.set_halign(Gtk::Align::START);
+    _join.set_visible(false);
+    _join.signal_clicked().connect([this] { join_inks(); });
     auto rows = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 4);
+    rows->append(_name_note);
+    rows->append(_join);
     rows->append(_spot_box);
     rows->append(*_tint);
     if (auto grid = dynamic_cast<Gtk::Grid *>(_label.get_parent())) {
@@ -217,9 +265,24 @@ SwatchEditor::SwatchEditor(Colors::Space::Type space, Glib::ustring prefs_path):
         if (_update.pending() || !_document) return;
         // edit swatch label
         if (auto swatch = get_selected_vector()) {
-            _signal_label_changed.emit(swatch, _label.get_text());
+            // PROOF: a name the ink can't have stays in the field only, so that typing can go on through it.
+            auto const label = _label.get_text();
+            if (check_label(swatch, label)) {
+                _signal_label_changed.emit(swatch, label);
+                if (get_selected_vector() == swatch) _model_label = swatch->defaultLabel();
+            }
         }
     });
+    // PROOF: once the user leaves the field it shows the ink's own name again. The note stays.
+    auto focus = Gtk::EventControllerFocus::create();
+    focus->set_name("SwatchNameFocus");
+    _label_leave = focus->signal_leave().connect([this] {
+        // An empty field can be a step in replacing selected text. Only
+        // restore the saved name when the user has left the entry.
+        if (auto swatch = get_selected_vector()) show_label(swatch);
+        mark_label(false);
+    });
+    _label.add_controller(focus);
     _import_btn.signal_clicked().connect([this]() {
         // read color palette and create swatches
         import_swatches();
@@ -310,6 +373,7 @@ void SwatchEditor::build_grid() {
         // fire selection changed
         if (auto item = std::dynamic_pointer_cast<ListItem>(_selection_model->get_selected_item())) {
             if (auto swatch = cast<SPGradient>(_document->getObjectById(item->id))) {
+                if (_cur_swatch_id != item->id) clear_name_note();
                 _cur_swatch_id = item->id;
                 _signal_changed.emit(swatch, EditOperation::Change, nullptr);
             }
@@ -361,10 +425,22 @@ void SwatchEditor::set_document(SPDocument* document) {
     set_tint_target(nullptr, _tint_fill, nullptr);
     _document = document;
     _cur_swatch_id.clear();
+    clear_name_note();
     _rsrc_changed.disconnect();
     _defs_changed.disconnect();
+    _label_undo.disconnect();
 
     if (!_document) return;
+
+    _label_undo = _document->connectReconstructionFinish([this] {
+        // Combining inks returns focus to the entry. Even then, undo or
+        // redo of its label must be visible. Leave unrelated typing alone.
+        auto swatch = get_selected_vector();
+        if (swatch && _document->isSeeking() && _model_label != swatch->defaultLabel()) {
+            clear_name_note();
+            show_label(swatch);
+        }
+    });
 
     _rsrc_changed = _document->connectResourcesChanged("gradient", [this]() {
         schedule_update();
@@ -382,7 +458,10 @@ void SwatchEditor::set_document(SPDocument* document) {
 }
 
 void SwatchEditor::select_vector(SPGradient* vector) {
-    _cur_swatch_id = vector && vector->getId() ? vector->getId() : "";
+    std::string const id = vector && vector->getId() ? vector->getId() : "";
+    bool const other = id != _cur_swatch_id;
+    _cur_swatch_id = id;
+    if (other || !vector) clear_name_note();
 
     Color color(0x000000ff);
     if (vector && vector->hasStops()) {
@@ -392,12 +471,14 @@ void SwatchEditor::select_vector(SPGradient* vector) {
 
     if (vector) {
         // update if we are not editing the name
-        if (!contains_focus(_label)) {
-            _label.set_text(vector->defaultLabel());
+        // PROOF: or if it is another swatch's, which the next key would give to this one
+        if (other || !contains_focus(_label)) {
+            show_label(vector);
             _label.set_sensitive();
         }
     }
     else {
+        auto scoped(_update.block());
         _label.set_text({});
         _label.set_sensitive(false);
     }
@@ -416,6 +497,8 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
     auto const solid = swatch && swatch->isSolid();
     _spot_box.set_sensitive(solid);
     auto ink = solid ? Inkscape::SpotInk::read(swatch->getRepr()) : std::nullopt;
+    // Undo can have given the ink another name than the note says it has.
+    if (_name_note.get_visible() && (ink ? ink->name : std::string()) != _noted_ink) clear_name_note();
     _spot_toggle.set_active(ink.has_value());
     if (!ink) {
         _spot_info.set_text({});
@@ -432,6 +515,104 @@ void SwatchEditor::update_spot_ui(SPGradient* swatch) {
                                                        ink->alternate.toString(false)));
 }
 
+/// Whether the ink of this swatch can take the name in a label being typed. If not, the note says why.
+bool SwatchEditor::check_label(SPGradient* swatch, const Glib::ustring& label) {
+    auto const ink = SpotInk::read(swatch->getRepr());
+    // Any swatch in no ink can have any label. An empty one changes nothing, and often a new name follows.
+    if (ink && !label.empty()) {
+        auto const name = SpotInk::name_from_label(swatch->getRepr(), label.raw());
+        auto const use = SpotInk::name_use(_document, *ink, name);
+        if (use != SpotInk::NameUse::Free) {
+            refuse_name(use, name, ink);
+            return false;
+        }
+    }
+    clear_name_note();
+    return true;
+}
+
+/// Say why a name can't be had, and what the ink is called now or, without one, what to do.
+void SwatchEditor::refuse_name(SpotInk::NameUse use, const std::string& name, const std::optional<SpotInk::Ink>& ink) {
+    auto text = Glib::ustring::compose(name_refusal(use), name);
+    if (!ink) {
+        text += Glib::ustring(" ") + _("Rename the swatch, then turn on Spot ink.");
+    } else if (use != SpotInk::NameUse::Fixed) {
+        text += Glib::ustring(" ") + Glib::ustring::compose(_("This ink is still called “%1”."), ink->name);
+    }
+    _name_note.set_text(text);
+    _name_note.set_visible();
+    _noted_ink = ink ? ink->name : std::string();
+    bool const same = use == SpotInk::NameUse::Same;
+    _join_name = same ? name : std::string();
+    _join.set_visible(same);
+    mark_label(true);
+#if GTK_CHECK_VERSION(4, 14, 0)
+    // The focus stays where it is, so a screen reader wouldn't read the note by itself. A blank name is
+    // often only the moment before a new one is typed over it.
+    if (use != SpotInk::NameUse::Blank && _label.get_mapped()) {
+        gtk_accessible_announce(GTK_ACCESSIBLE(_label.gobj()), text.c_str(),
+                                GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM);
+    }
+#endif
+}
+
+void SwatchEditor::clear_name_note() {
+    _name_note.set_visible(false);
+    _name_note.set_text({});
+    _join.set_visible(false);
+    _join_name.clear();
+    _noted_ink.clear();
+    mark_label(false);
+}
+
+/// Mark the name field for the eye and for screen readers.
+void SwatchEditor::mark_label(bool wrong) {
+    if (wrong) {
+        _label.add_css_class("error");
+    } else {
+        _label.remove_css_class("error");
+    }
+    gtk_accessible_update_state(GTK_ACCESSIBLE(_label.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                wrong ? GTK_ACCESSIBLE_INVALID_TRUE : GTK_ACCESSIBLE_INVALID_FALSE, -1);
+}
+
+/// Show the label a swatch has. That is no renaming.
+void SwatchEditor::show_label(SPGradient* swatch) {
+    auto scoped(_update.block());
+    _model_label = swatch->defaultLabel();
+    if (_label.get_text().raw() != _model_label) _label.set_text(_model_label);
+}
+
+/// Rename the ink to that of another with the same definition, which typing the name alone doesn't do.
+void SwatchEditor::join_inks() {
+    auto swatch = _document ? get_selected_vector() : nullptr;
+    auto const ink = swatch ? SpotInk::read(swatch->getRepr()) : std::nullopt;
+    if (!ink || _join_name.empty()) return;
+
+    // Either ink may have changed since the note was shown.
+    if (ink->name != _noted_ink) {
+        clear_name_note();
+        show_label(swatch);
+        return;
+    }
+    auto const name = _join_name;
+    auto const use = SpotInk::name_use(_document, *ink, name);
+    if (use != SpotInk::NameUse::Same) {
+        clear_name_note();
+        if (use != SpotInk::NameUse::Free) refuse_name(use, name, ink);
+        return;
+    }
+    // The button goes away with the note. Leave the keyboard focus in the field it belongs to.
+    if (_label.get_mapped()) _label.grab_focus();
+    if (SpotInk::join(_document, *ink, name)) {
+        DocumentUndo::done(_document, RC_("Undo", "Combine spot inks"), "");
+    }
+    clear_name_note();
+    show_label(swatch);
+    update_spot_ui(swatch);
+    update_tint();
+}
+
 void SwatchEditor::toggle_spot() {
     if (_update.pending() || !_document) return;
     auto swatch = get_selected_vector();
@@ -439,9 +620,16 @@ void SwatchEditor::toggle_spot() {
 
     if (_spot_toggle.get_active()) {
         auto name = _label.get_text().raw();
-        if (name.empty()) name = swatch->getId() ? swatch->getId() : "Spot";
+        auto use = SpotInk::name_use(_document, swatch->getRepr(), name);
+        if (use == SpotInk::NameUse::Blank) {
+            name = swatch->getId() ? swatch->getId() : "Spot";
+            use = SpotInk::name_use(_document, swatch->getRepr(), name);
+        }
         if (Inkscape::SpotInk::make_spot(_document, swatch->getRepr(), name)) {
+            clear_name_note();
             DocumentUndo::done(_document, RC_("Undo", "Make swatch a spot ink"), "");
+        } else if (use != SpotInk::NameUse::Free && use != SpotInk::NameUse::Same) {
+            refuse_name(use, name, {});
         }
     } else if (auto ink = Inkscape::SpotInk::read(swatch->getRepr())) {
         if (Inkscape::SpotInk::make_process(_document, *ink)) {

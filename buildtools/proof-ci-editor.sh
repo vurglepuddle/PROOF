@@ -507,6 +507,18 @@ case "$scope" in
             SpotInkTest.RenamingRenamesTheInkAndKeepsTintLabels \
             SpotInkTest.RenamingKeepsFractionalTintLabels \
             SpotInkTest.RenamingKeepsRoundedLabelsAndPercentNames \
+            SpotInkTest.NameGuardRejectsInvalidBytesBeforeWriting \
+            SpotInkTest.NameGuardChecksAllDefinitionsBeforeCombining \
+            SpotInkTest.NameGuardKeepsSeparateColourModelsAndExistingTints \
+            SpotInkTest.NameGuardMovesThePlateRecordAndUndoesItWithTheInk \
+            SpotInkTest.NameGuardRefusesToCombineOrSplitPlateRecords \
+            SpotInkTest.InksOfOneDefinitionCombineOnlyOnPurpose \
+            SpotInkTest.MakingASpotNeedsANameWithoutAnotherPlate \
+            SpotInkTest.RegistrationKeepsItsNameAndImportedNamesCanBeRepaired \
+            SpotInkTest.TypingThroughAnotherInksNameLeavesThatInkAlone \
+            SpotInkTest.RenamingRefusesOnlyExactReservedAndBlankNames \
+            SpotInkTest.SwatchEditorExplainsANameItRefuses \
+            SpotInkTest.SwitchingOnAgainTakesOnlyThisSwatchAndKeepsItsOpacity \
             SpotInkTest.TintDialogSyncsSliderAndNumber \
             SpotInkTest.InspectorShowsStopTintIndependentlyOfOpacity
         run_suite test_flat-ink-tint \

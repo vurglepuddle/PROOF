@@ -9,6 +9,10 @@
 namespace Inkscape::Colors::CMS { class Profile; }
 namespace Inkscape::Ink::Detail {
 
+// The editor and the output checks must agree before two names become one.
+bool valid_ink_name(std::string_view name);
+bool conflicting_definitions(std::span<Definition const> definitions);
+
 // Main-thread scratch space only. A profile can be several MB.
 struct Sources {
     std::map<std::shared_ptr<Colors::CMS::Profile>, ProfileRef> profiles;
