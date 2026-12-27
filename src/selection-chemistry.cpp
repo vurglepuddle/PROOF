@@ -52,6 +52,7 @@
 #include "live_effects/lpeobject.h"
 #include "message-stack.h"
 #include "object/box3d.h"
+#include "object/clip-transform.h"
 #include "object/object-set.h"
 #include "object/persp3d.h"
 #include "object/sp-clippath.h"
@@ -3924,6 +3925,24 @@ void ObjectSet::chameleonFill()
     addList(items_to_select);
 }
 
+/**
+ * From the coordinates a clip's shapes are placed in to those of the item it clips, as
+ * SPClipPath::update_view draws them: the clip's own transform, then the item's box if the clip
+ * is measured in it.
+ */
+static Geom::Affine clip_to_item(SPClipPath const &clip, SPItem const &item)
+{
+    auto tr = Inkscape::clip_transform(clip);
+    if (clip.clippath_units()) {
+        // As drawn, an item without a box leaves the clip in its own units. A box without an area
+        // lets nothing show, and would flatten the released shapes for good: they keep theirs too.
+        if (auto const box = item.geometricBounds(); box && !box->hasZeroArea()) {
+            tr *= Geom::Scale(box->dimensions()) * Geom::Translate(box->min());
+        }
+    }
+    return tr;
+}
+
 void ObjectSet::unsetMask(const bool apply_clip_path,
                           const bool delete_helper_group,
                           const bool remove_original)
@@ -3943,7 +3962,7 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     doc->ensureUpToDate();
 
     gchar const *attributeName = apply_clip_path ? "clip-path" : "mask";
-    std::map<SPObject*,SPItem*> referenced_objects;
+    std::map<SPObject *, std::pair<SPItem *, Geom::Affine>> referenced_objects;
 
     auto items_vec = items_vector();
     clear();
@@ -3952,22 +3971,28 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     auto items_to_select = items_vec;
 
     // SPObject* refers to a group containing the clipped path or mask itself,
-    // whereas SPItem* refers to the item being clipped or masked
+    // whereas SPItem* refers to the item being clipped or masked. The transform goes
+    // from the one's coordinates to the other's.
     for (auto i : items_vec) {
         if (remove_original) {
             // remember referenced mask/clippath, so orphaned masks can be moved back to document
             SPItem *item = i;
             SPObject *obj_ref = nullptr;
+            Geom::Affine to_item;
 
             if (apply_clip_path) {
-                obj_ref = item->getClipObject();
+                if (auto clip = item->getClipObject()) {
+                    obj_ref = clip;
+                    // Now, while the clip still exists: it is deleted below if nothing else uses it.
+                    to_item = clip_to_item(*clip, *item);
+                }
             } else {
                 obj_ref = item->getMaskObject();
             }
 
             // collect distinct mask object (and associate with item to apply transform)
             if (obj_ref) {
-                referenced_objects[obj_ref] = item;
+                referenced_objects[obj_ref] = {item, to_item};
             }
         }
 
@@ -3988,6 +4013,7 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
     // restore mask objects into a document
     for (auto & referenced_object : referenced_objects) {
         SPObject *obj = referenced_object.first; // Group containing the clipped paths or masks
+        auto const &[item, to_item] = referenced_object.second;
         std::vector<Inkscape::XML::Node *> items_to_move;
         for (auto& child: obj->children) {
             // Collect all clipped paths and masks within a single group
@@ -4010,8 +4036,8 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
         }
 
         // remember parent and position of the item to which the clippath/mask was applied
-        Inkscape::XML::Node *parent = (referenced_object.second)->getRepr()->parent();
-        Inkscape::XML::Node *ref_repr = referenced_object.second->getRepr();
+        Inkscape::XML::Node *parent = item->getRepr()->parent();
+        Inkscape::XML::Node *ref_repr = item->getRepr();
 
         // Iterate through all clipped paths / masks
         for (auto const repr : items_to_move | std::views::reverse) {
@@ -4025,7 +4051,7 @@ void ObjectSet::unsetMask(const bool apply_clip_path,
             items_to_select.push_back(mask_item);
 
             // transform mask, so it is moved the same spot where mask was applied
-            mask_item->doWriteTransform(mask_item->transform * referenced_object.second->transform);
+            mask_item->doWriteTransform(mask_item->transform * to_item * item->transform);
         }
     }
 

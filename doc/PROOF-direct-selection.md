@@ -95,6 +95,10 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     so the Selection tool's picks in groups follow the clip too.
   - The document keeps SVG's form, a `<clipPath>` in `<defs>`: only the path
     there changes. Clipping paths in `objectBoundingBox` units are not picked.
+  - **Object > Clip > Release Clip** places the restored shape using
+    the clipping path's transform. For a mask measured in fractions of
+    a box, the object's geometric bounds set that box. If there is no
+    usable area, the restored shape keeps the mask's own units.
 - **No box around selected anchors:** Inkscape's transformation handles for
   selected nodes (scale, then rotate and skew) are not part of Direct Selection.
   While they showed, a click on a selected anchor switched their mode where it

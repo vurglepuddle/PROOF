@@ -11,6 +11,10 @@
  */
 #include <gtest/gtest.h>
 #include <doc-per-case-test.h>
+#include <colors/color.h>
+#include <document-undo.h>
+#include <style.h>
+#include <src/object/sp-clippath.h>
 #include <src/object/sp-factory.h>
 #include <src/object/sp-marker.h>
 #include <src/object/sp-rect.h>
@@ -728,4 +732,173 @@ TEST_F(ObjectSetTest, LookupsLeaveOutWhatClonesShow)
     doc->ensureUpToDate();
     EXPECT_FALSE(is<SPUse>(doc->getObjectById("u")));
     EXPECT_TRUE(doc->getObjectById("v"));
+}
+
+namespace {
+
+/// Where an outline's corners are.
+std::vector<Geom::Point> corners(Geom::PathVector const &outline)
+{
+    std::vector<Geom::Point> out;
+    for (auto const &path : outline) {
+        for (auto const &curve : path) out.push_back(curve.initialPoint());
+    }
+    return out;
+}
+
+void expect_corners(std::vector<Geom::Point> const &now, std::vector<Geom::Point> const &was)
+{
+    ASSERT_FALSE(was.empty());
+    ASSERT_EQ(now.size(), was.size());
+    for (std::size_t i = 0; i < was.size(); ++i) {
+        EXPECT_NEAR(now[i].x(), was[i].x(), 1e-3) << i;
+        EXPECT_NEAR(now[i].y(), was[i].y(), 1e-3) << i;
+    }
+}
+
+/// What a clip lets through of an item, in the document.
+std::vector<Geom::Point> clip_corners(SPItem const &item)
+{
+    auto const clip = item.getClipObject();
+    return clip ? corners(clip->getPathVector(item.geometricBounds(), item.i2doc_affine())) : std::vector<Geom::Point>{};
+}
+
+/// The one path a release put in the selection with its item, or null.
+SPPath *released_path(ObjectSet &chosen, SPItem const *item)
+{
+    SPPath *path = nullptr;
+    for (auto other : chosen.items()) {
+        if (other != item) path = cast<SPPath>(other);
+    }
+    return chosen.size() == 2 ? path : nullptr;
+}
+
+std::string const svg_start = "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='300'>";
+// A frame of its own for the item, in a group with another: the order of all of them matters.
+std::string const in_group = "<g transform='translate(30 20) scale(2 1)'>";
+std::string const item_start = " id='item' transform='translate(40 10) rotate(90) scale(1 2)' ";
+
+} // namespace
+
+// A clip draws its shapes through its own transform and, where it is measured in the item's box,
+// through that. Released, they have to be where they were drawn.
+TEST_F(ObjectSetTest, ReleasedClipStaysWhereItWasDrawn)
+{
+    struct Case
+    {
+        char const *name, *clip, *shape;
+        Geom::Point start; ///< Where the shape's first corner is in the document, worked out by hand.
+    };
+    for (auto const &c : {
+             Case{"user space", "clipPathUnits='userSpaceOnUse' transform='translate(9 4) rotate(90) scale(2 .5)'",
+                  "transform='translate(3 8) skewX(20)' d='M0 0H20V6L5 14Z'", {70, 35}},
+             Case{"object box", "clipPathUnits='objectBoundingBox' transform='translate(.1 .2) rotate(90) scale(.5 .4)'",
+                  "transform='translate(.1 .05) skewX(20)' d='M0 0H1V.4L.3 .8Z'", {50, 44.8}},
+             Case{"no transform of its own", "clipPathUnits='userSpaceOnUse'",
+                  "transform='translate(3 8) skewX(20)' d='M0 0H20V6L5 14Z'", {78, 33}}}) {
+        for (bool shared : {false, true}) {
+            SCOPED_TRACE(std::string(c.name) + (shared ? ", shared" : ""));
+            auto doc = SPDocument::createNewDocFromMem(
+                svg_start + "<defs><clipPath id='clip' " + c.clip + "><path fill='#336699' " + c.shape + "/></clipPath></defs>" +
+                in_group + "<rect" + item_start + "x='10' y='5' width='60' height='40' clip-path='url(#clip)'/></g>" +
+                (shared ? "<rect id='other' transform='rotate(10)' x='200' y='50' width='30' height='70' clip-path='url(#clip)'/>" : "") +
+                "</svg>");
+            ASSERT_TRUE(doc);
+            DocumentUndo::setUndoSensitive(doc.get(), true);
+            DocumentUndo::done(doc.get(), RC_("Undo", "Prepare clip"), "");
+            doc->ensureUpToDate();
+            auto item = cast<SPItem>(doc->getObjectById("item"));
+            ASSERT_TRUE(item && item->getClipObject());
+            auto const drawn = clip_corners(*item);
+            ASSERT_FALSE(drawn.empty());
+            EXPECT_NEAR(drawn[0].x(), c.start.x(), 1e-3);
+            EXPECT_NEAR(drawn[0].y(), c.start.y(), 1e-3);
+            auto const paint = item->getClipObject()->firstChild()->style->fill.getColor().toString();
+            auto const other = cast<SPItem>(doc->getObjectById("other"));
+            auto const other_drawn = other ? clip_corners(*other) : std::vector<Geom::Point>{};
+
+            ObjectSet chosen(doc.get());
+            chosen.add(item);
+            chosen.unsetMask(true, true, true);
+            DocumentUndo::done(doc.get(), RC_("Undo", "Release clipping path"), "");
+            doc->ensureUpToDate();
+            EXPECT_FALSE(item->getClipObject());
+            auto const path = released_path(chosen, item);
+            ASSERT_TRUE(path && path->curve());
+            EXPECT_EQ(path->parent, item->parent);
+            expect_corners(corners(*path->curve() * path->i2doc_affine()), drawn);
+            ASSERT_TRUE(path->style->fill.isColor());
+            EXPECT_EQ(path->style->fill.getColor().toString(), paint);
+            // Only a clip that nothing else uses goes, and what else uses it is clipped as before.
+            EXPECT_EQ(bool(doc->getObjectById("clip")), shared);
+            if (shared) {
+                ASSERT_TRUE(other);
+                expect_corners(clip_corners(*other), other_drawn);
+            }
+
+            chosen.clear();
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+            doc->ensureUpToDate();
+            item = cast<SPItem>(doc->getObjectById("item"));
+            ASSERT_TRUE(item && item->getClipObject());
+            expect_corners(clip_corners(*item), drawn);
+        }
+    }
+}
+
+// Neither an item without a box nor one whose box has no area gives a clip measured in it a size.
+// The shape keeps the clip's own units, and isn't flattened.
+TEST_F(ObjectSetTest, ReleasedClipOfAnItemWithoutAnAreaKeepsItsShape)
+{
+    for (std::string const &body : {"<g" + item_start + "clip-path='url(#clip)'/>",
+                                    "<path" + item_start + "d='M10 5H70' clip-path='url(#clip)'/>"}) {
+        SCOPED_TRACE(body);
+        auto doc = SPDocument::createNewDocFromMem(
+            svg_start + "<defs><clipPath id='clip' clipPathUnits='objectBoundingBox' transform='translate(.1 .2) rotate(90) scale(.5 .4)'>"
+            "<path transform='translate(.1 .05)' d='M0 0H1V.4L.3 .8Z'/></clipPath></defs>" + in_group + body + "</g></svg>");
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const item = cast<SPItem>(doc->getObjectById("item"));
+        ASSERT_TRUE(item && item->getClipObject());
+        // The same clip with no box to be measured in.
+        auto const own = corners(item->getClipObject()->getPathVector({}, item->i2doc_affine()));
+        ObjectSet chosen(doc.get());
+        chosen.add(item);
+        chosen.unsetMask(true, true, true);
+        doc->ensureUpToDate();
+        auto const path = released_path(chosen, item);
+        ASSERT_TRUE(path && path->curve());
+        expect_corners(corners(*path->curve() * path->i2doc_affine()), own);
+        auto const box = path->documentGeometricBounds();
+        ASSERT_TRUE(box);
+        EXPECT_FALSE(box->hasZeroArea());
+    }
+}
+
+// Releasing an opacity mask places its shapes by the item's transform only, and leaves the clip.
+TEST_F(ObjectSetTest, ReleasedMaskIgnoresTheClip)
+{
+    auto doc = SPDocument::createNewDocFromMem(
+        svg_start + "<defs><clipPath id='clip' transform='translate(9 4) scale(2 .5)'><path d='M0 0H20V6L5 14Z'/></clipPath>"
+        "<mask id='mask' maskUnits='userSpaceOnUse' x='0' y='0' width='99' height='99'>"
+        "<path fill='white' transform='translate(3 8)' d='M0 0H20V6L5 14Z'/></mask></defs>" +
+        in_group + "<rect" + item_start + "x='10' y='5' width='60' height='40' clip-path='url(#clip)' mask='url(#mask)'/></g></svg>");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item && item->getClipObject() && item->getMaskObject());
+    auto const clipped = clip_corners(*item);
+    ObjectSet chosen(doc.get());
+    chosen.add(item);
+    chosen.unsetMask(false, true, true);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(item->getMaskObject());
+    ASSERT_TRUE(item->getClipObject());
+    expect_corners(clip_corners(*item), clipped);
+    auto const path = released_path(chosen, item);
+    ASSERT_TRUE(path && path->curve());
+    auto const now = corners(*path->curve() * path->i2doc_affine());
+    ASSERT_FALSE(now.empty());
+    EXPECT_NEAR(now[0].x(), 78, 1e-3);
+    EXPECT_NEAR(now[0].y(), 33, 1e-3);
 }
