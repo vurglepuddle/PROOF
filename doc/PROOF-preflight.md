@@ -199,7 +199,7 @@ receive ink. Inspect a finished PDF before approving its separations.
   names the text object and source run if an underline or strike with
   solid paint has no geometry along a curved or multi-segment path.
   Check for rotated characters, a discontinuity or a very tight bend.
-  A line can still have a gap between differently styled runs. The
+  A line can still have a gap between independently styled lines. The
   check skips wholly cropped runs, clipping silhouettes, masks and
   lines whose visibility depends on a gradient or pattern.
 - **Warnings** include RGB paint or pictures, white overprint, a font

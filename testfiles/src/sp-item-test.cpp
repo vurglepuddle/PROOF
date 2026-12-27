@@ -248,6 +248,65 @@ TEST_F(SPItemTest, PathLinesMeetAtASingleBend)
     EXPECT_TRUE(lines("rotated").under.empty());
 }
 
+TEST_F(SPItemTest, InheritedLinesMeetAcrossAColourChangeAtABend)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"""(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="100" font-size="24" text-anchor="middle">
+        <defs>
+            <path id="bend" d="M20 76 L160 25 L300 76"/>
+            <path id="reverse" d="M300 76 L160 25 L20 76"/>
+        </defs>
+        <text id="whole" text-decoration="underline line-through"><textPath
+            xlink:href="#bend" startOffset="50%">HHHHHH</textPath></text>
+        <text id="split" text-decoration="underline line-through"><textPath
+            xlink:href="#bend" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan></textPath></text>
+        <text id="back" text-decoration="underline line-through"><textPath
+            xlink:href="#reverse" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan></textPath></text>
+        <text id="separate"><textPath xlink:href="#bend" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan
+            style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        <text id="hidden" text-decoration="line-through"><textPath xlink:href="#bend"
+            startOffset="50%">HHH<tspan visibility="hidden">HHH</tspan></textPath></text>
+        </svg>)"""));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const layout = [&](char const *id) -> Text::Layout const & {
+        return cast<SPText>(doc->getObjectById(id))->layout;
+    };
+    // Equal advances put the colour change at x=160. A pair of square ends
+    // overlaps on the inside of the turn and leaves a gap on the outside.
+    auto const whole = layout("whole").decoration(0);
+    auto const meet = [](Geom::PathVector const &left, Geom::PathVector const &right) {
+        auto const l = left.boundsExact(), r = right.boundsExact();
+        ASSERT_TRUE(l && r);
+        EXPECT_NEAR(l->right(), 160, 1e-6);
+        EXPECT_NEAR(r->left(), 160, 1e-6);
+    };
+    for (auto id : {"split", "back"}) {
+        SCOPED_TRACE(id);
+        auto const &text = layout(id);
+        ASSERT_EQ(text.spans().size(), 2u);
+        bool const reverse = id == "back"sv;
+        auto const left = text.decoration(reverse ? 1 : 0);
+        auto const right = text.decoration(reverse ? 0 : 1);
+        meet(left.under, right.under);
+        meet(left.over, right.over);
+        if (!reverse) {
+            ASSERT_EQ(whole.over.size(), 1u);
+            ASSERT_FALSE(left.over.empty() || right.over.empty());
+            auto const joint = whole.over.front()[0].finalPoint();
+            EXPECT_LT(Geom::distance(left.over.front()[0].finalPoint(), joint), 1e-6);
+            EXPECT_LT(Geom::distance(right.over.front().initialPoint(), joint), 1e-6);
+        }
+    }
+    // Different lines and hidden neighbours retain independent flat caps.
+    for (auto id : {"separate", "hidden"}) {
+        auto const end = layout(id).decoration(0).over.boundsExact();
+        ASSERT_TRUE(end);
+        EXPECT_LT(end->right(), 160);
+    }
+}
+
 // What a clip lets through is what the canvas shows, whatever the clip is made of.
 TEST_F(SPItemTest, ClipLetsThroughWhatShows)
 {

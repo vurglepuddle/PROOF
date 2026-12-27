@@ -206,6 +206,12 @@ if [[ $scope == plates ]]; then
         --pdftoppm "$prefix/bin/pdftoppm.exe" --path-decoration-only \
         --output "$(cygpath -am "$run/path-decoration")" | tr -d '\r' | tee "$run/path-decoration.log"
     grep -Fq '20/20 checks passed.' "$run/path-decoration.log"
+    python -sPB testfiles/cli_tests/path-decoration-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --gs "$prefix/bin/gswin64c.exe" \
+        --only corner corner-split raised lowered --output "$(cygpath -am "$run/path-bend")" \
+        | tr -d '\r' | tee "$run/path-bend.log"
+    grep -Fq 'PASS 4 path decoration controls on screen, in outlines, PDF and PS' "$run/path-bend.log"
     for mode in live outline; do
         options=()
         if [[ $mode == outline ]]; then options+=(--outline); fi

@@ -655,10 +655,89 @@ bool single_numeric_shift(SPStyle const &style)
     return false;
 }
 
+enum class BendPart { Whole, Incoming, Outgoing };
+
+struct SplitBend
+{
+    Geom::Path base;
+    BendPart part;
+};
+
+// When only the letter paint changes at the bend, each span still owns
+// its own outline. Give the two outlines the same edge at the miter.
+std::optional<SplitBend> split_bend(Layout const &layout, std::vector<Layout::Character> const &characters,
+                                    unsigned index, Geom::Path const &path)
+{
+    auto const joint = path[0].finalPoint();
+    auto const length = Geom::distance(path.initialPoint(), joint);
+    auto const &spans = layout.spans();
+    auto const &span = spans[index];
+    // Layout stores advances and positions as floats.
+    double const tolerance = std::min(1e-4, span.font_size * 1e-5);
+    bool const incoming = Geom::are_near(span.x_end, length, tolerance);
+    if (incoming && index + 1 >= spans.size()) return {};
+    if (!incoming && (!index || !Geom::are_near(span.x_start, length, tolerance))) return {};
+    auto const &first = spans[incoming ? index : index - 1];
+    auto const &last = spans[incoming ? index + 1 : index];
+    if (first.in_chunk != last.in_chunk || first.font != last.font || first.font_size != last.font_size ||
+        first.line_height.getTypoAscent() != last.line_height.getTypoAscent() ||
+        first.line_height.getTypoDescent() != last.line_height.getTypoDescent() ||
+        !Geom::are_near(first.x_end, length, tolerance) || !Geom::are_near(last.x_start, length, tolerance) ||
+        !(first.x_start >= 0 && first.x_start < length && last.x_end > length &&
+          last.x_end <= length + Geom::distance(joint, path.finalPoint()))) return {};
+
+    auto const source = [&](Layout::Span const &s) {
+        return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[s.in_input_stream_item]);
+    };
+    auto const a = source(first), b = source(last);
+    if (!a || !b || !a->style || !b->style || a->style->font_size.computed != b->style->font_size.computed ||
+        !a->style->text_decoration.style_td ||
+        a->style->text_decoration.style_td != b->style->text_decoration.style_td) return {};
+    auto const &request = a->style->text_decoration_line;
+    // Recheck both sides symmetrically. A clipped, shifted or rotated run
+    // must never extend the flat cap of an otherwise eligible neighbour.
+    auto const eligible = [&](Layout::Span const &s, Layout::InputStreamTextSource const &src, Geom::Point axis) {
+        auto const &line = src.style->text_decoration_line;
+        auto const &pattern = src.style->text_decoration_style;
+        if (s.direction != Layout::LEFT_TO_RIGHT || s.block_progression != Layout::TOP_TO_BOTTOM ||
+            s.y_offset || s.baseline_shift || src.position_shift || src.style->baseline_shift.computed ||
+            span_paint(src) != SpanPaint::Visible || pattern.isdouble || pattern.dotted || pattern.dashed ||
+            pattern.wavy || line.overline || line.blink || line.underline != request.underline ||
+            line.line_through != request.line_through) return false;
+        auto const glyphs = glyphs_of_span(layout, s);
+        if (glyphs.empty() || glyphs.size() > 4096) return false;
+        double x = s.x_start;
+        for (auto const &g : glyphs) {
+            auto const &c = characters[g.in_character];
+            if (g.hidden || !(g.advance > 0) || g.vertical_scale != 1 ||
+                c.in_glyph != &g - layout.glyphs().data() ||
+                !Geom::are_near(double(s.x_start) + c.x, x, tolerance) ||
+                !Geom::are_near(Geom::Point(std::cos(g.rotation), std::sin(g.rotation)), axis, 1e-6) ||
+                !Geom::are_near(g.transform(layout).translation(), joint + axis * (x - length), tolerance)) return false;
+            x += g.advance;
+        }
+        return Geom::are_near(x, s.x_end, tolerance);
+    };
+    auto const u = path[0].unitTangentAt(1), v = path[1].unitTangentAt(0);
+    if (Geom::are_near(u, v, 1e-7) || !eligible(first, *a, u) || !eligible(last, *b, v)) return {};
+    auto const left = Layout::decorationStyle(*a->style), right = Layout::decorationStyle(*b->style);
+    if (!left->fill.isColor() || !right->fill.isColor() || left->fill.getColor() != right->fill.getColor() ||
+        !left->stroke.isNone() || !right->stroke.isNone() || left->fill.getColor().getOpacity() != 1 ||
+        right->fill.getColor().getOpacity() != 1 ||
+        left->fill_opacity.value != SP_SCALE24_MAX || right->fill_opacity.value != SP_SCALE24_MAX) return {};
+
+    Geom::Path base{joint + u * (first.x_start - length)};
+    base.appendNew<Geom::LineSegment>(joint);
+    base.appendNew<Geom::LineSegment>(joint + v * (last.x_end - length));
+    return SplitBend{std::move(base), incoming ? BendPart::Incoming : BendPart::Outgoing};
+}
+
 // One open bend formed by two straight segments. The miter projects to
 // one unit on both normals, so the edges meet at their exact offsets.
-void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width)
+void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width,
+                     BendPart part = BendPart::Whole)
 {
+    if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
     auto const joint = base[0].finalPoint();
     auto const incoming = joint - base.initialPoint();
     auto const outgoing = base.finalPoint() - joint;
@@ -689,8 +768,11 @@ void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offse
             if (!(left > 0 && right > 0 && std::isfinite(left + right))) return;
         }
     }
-    Geom::Path line{a[0]};
-    for (auto const &point : {a[1], a[2], b[2], b[1], b[0]}) line.appendNew<Geom::LineSegment>(point);
+    int const begin = part == BendPart::Outgoing ? 1 : 0;
+    int const end = part == BendPart::Incoming ? 1 : 2;
+    Geom::Path line{a[begin]};
+    for (int i = begin + 1; i <= end; ++i) line.appendNew<Geom::LineSegment>(a[i]);
+    for (int i = end; i >= begin; --i) line.appendNew<Geom::LineSegment>(b[i]);
     line.close();
     out.push_back(std::move(line));
 }
@@ -861,15 +943,16 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
         if (!base) return {};
         // A glyph straddling the join follows its chord. A shifted miter
         // would move farther than the glyph along that normal.
-        bool const two_lines = !loop && !shift && segments == 2 && base->size() == 2 &&
+        bool const two_lines = !loop && !shift && segments == 2 &&
                                commands[1]->getType() == descr_lineto && commands[2]->getType() == descr_lineto;
+        auto const split = two_lines ? split_bend(*this, _characters, span_index, path) : std::nullopt;
+        auto const draw = [&](Geom::PathVector &out, double offset, double width) {
+            if (split) add_corner_line(out, split->base, offset, width, split->part);
+            if (out.empty()) add_curved_line(out, *base, offset, width, loop, two_lines && base->size() == 2);
+        };
         Decoration result;
-        if (lines.underline) {
-            add_curved_line(result.under, *base, shift + data.underline_position * em, underline * em, loop, two_lines);
-        }
-        if (lines.line_through) {
-            add_curved_line(result.over, *base, shift - data.line_through_position * em, through * em, loop, two_lines);
-        }
+        if (lines.underline) draw(result.under, shift + data.underline_position * em, underline * em);
+        if (lines.line_through) draw(result.over, shift - data.line_through_position * em, through * em);
         return result;
     }
 

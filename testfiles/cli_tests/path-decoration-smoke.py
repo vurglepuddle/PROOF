@@ -71,6 +71,11 @@ CASES = {
     'ellipse-cropped': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="104"'), 1),
     'ellipse-hidden': (run_text(path='ellipse', start='0', extra='proof:path-start="0" proof:path-end="4"'), 0),
     'corner': (run_text(path='corner'), 1),
+    # Equal advances put the change of letter colour exactly at the bend.
+    # Both runs inherit one red strike. The unbroken reference sits above.
+    'corner-split': (run_text('HHHHHH', path='corner', line='line-through') +
+                     run_text('HHH<tspan fill="#06c">HHH</tspan>', path='corner', line='line-through',
+                              attrs=f'transform="translate(0 {H // 2})"'), -1),
     'cusp': (run_text(path='cusp'), 0),
     'separate': (run_text(path='separate'), 0),
     'auto': (run_text(path='ellipse', extra='proof:path-spacing="auto"'), 0),
@@ -167,9 +172,29 @@ def check_loop(name, side, x, y):
     assert np.diff(s).max() < 1, f'gap along the curve of {np.diff(s).max():.2f}px'
 
 
+def check_split_corner(rgb, red):
+    whole, split = np.split(red, 2)
+    middle = W * SCALE // 2
+    tip = slice(middle - 4 * SCALE, middle + 4 * SCALE)
+    second = rgb[H * SCALE // 2:, middle:]
+    assert (second[:, :, 2] - second[:, :, 0] > 100).sum() > 200, 'missing blue letters'
+    for line in (whole, split):
+        y, x = np.nonzero(line)
+        assert len(x) > 200 and x.min() < 130 * SCALE and x.max() > 190 * SCALE, 'short strike'
+        distance = baseline((x + .5) / SCALE, 'corner') - (y + .5) / SCALE
+        assert distance.min() > 3 and distance.max() < 13, (distance.min(), distance.max())
+        assert line[:, tip].any(axis=0).all(), 'gap at the bend'
+    # Compare both edges at every column across the apex. Allow two sampled
+    # pixels for rasterisation of the shared edge between separate outlines.
+    for step in (1, -1):
+        delta = whole[::step, tip].argmax(axis=0) - split[::step, tip].argmax(axis=0)
+        assert np.max(np.abs(delta)) <= 2, f'strike edge moved by {np.max(np.abs(delta))} samples'
+
+
 def check(row, name):
     rgb = np.asarray(row.convert('RGB'), dtype=np.int16)
-    y, x = np.nonzero(rgb[:, :, 0] - rgb[:, :, 1] > 100)
+    red = rgb[:, :, 0] - rgb[:, :, 1] > 100
+    y, x = np.nonzero(red)
     black = (rgb[:, :, 0] < 120).sum()
     assert (black > 0) == (not name.endswith('hidden')), f'{black} text pixels'
     side = CASES[name][1]
@@ -182,6 +207,8 @@ def check(row, name):
     x, y = (x + .5) / SCALE, (y + .5) / SCALE
     if name.startswith('loop-'):
         check_loop(name, side, x, y)
+    elif name == 'corner-split':
+        check_split_corner(rgb, red)
     elif name == 'ordinary':
         assert y.min() > 70 and y.max() < 78
     else:

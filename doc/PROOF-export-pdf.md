@@ -755,8 +755,9 @@ A single numeric shift on a regular curve and an unshifted run on
 a [simple bend](PROOF-type.md) can retain their solid underline and
 strikethrough. The PDF writer warns if a requested solid line is
 missing on visible path lettering, with live text or text converted
-to paths. Check any named objects before printing. A gap between
-separately styled runs can still go undetected.
+to paths. A common solid line can continue across a change of letter
+colour at a bend. Check any named objects before printing. A gap
+between independently styled lines can still go undetected.
 
 ## Paint, underlines and effects print as they show (2026-12-25)
 
