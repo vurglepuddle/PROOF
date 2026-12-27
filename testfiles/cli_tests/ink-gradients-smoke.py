@@ -636,7 +636,12 @@ def main():
                 stops = [(c_float(x).value, colour) for x, colour in stops]
                 actual = [(c_float(x).value, ink, tint) for x, ink, tint in actual]
             want = [(offset, *(colour if colour != CYAN else (None, 1))) for offset, colour, *_ in stops]
-            expect(actual == want, 'reopened stops', actual, 'expected', want)
+            # Poppler can parse a decimal a few double precision steps away
+            # from Python. Keep exact offsets, ink IDs and both PDF arrays.
+            same = len(actual) == len(want) and all(
+                a[:2] == b[:2] and isclose(a[2], b[2], rel_tol=2e-15, abs_tol=0)
+                for a, b in zip(actual, want))
+            expect(same, 'reopened stops', actual, 'expected', want)
 
             mixed = not one_ink(stops)
             names = ['/' + stops[0][1][0]] + (['/Cyan'] if mixed else [])
