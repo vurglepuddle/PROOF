@@ -214,6 +214,7 @@ NodeTool::NodeTool(SPDesktop *desktop)
             // button release without moving anything or starting a new pick.
             if (_direct_press) _direct_press.emplace().fixed = true;
             _clip_targets.clear();
+            _clip_content_targets.clear();
             _clip_centres.clear();
             previous = doc;
         }
@@ -225,7 +226,8 @@ NodeTool::NodeTool(SPDesktop *desktop)
             // Undo can put the original rectangle back in a clip without
             // touching the selected owner. Discard released manipulators
             // before looking up replacement objects by address.
-            if (!_clip_targets.empty() && !_direct_press && !_multipath->isReplacingItem() &&
+            if ((!_clip_targets.empty() || !_clip_content_targets.empty()) &&
+                !_direct_press && !_multipath->isReplacingItem() &&
                 !_desktop->getCanvas()->get_grabbed_canvas_item()) {
                 if (doc->isSeeking()) _multipath->cleanup();
                 selection_changed(_desktop->getSelection());
@@ -428,6 +430,25 @@ static bool editable_clip_owner(SPDesktop &desktop, SPItem const &item)
            item.style->visibility.computed == SP_CSS_VISIBILITY_VISIBLE;
 }
 
+// Expose ordinary controls without selecting children of the selected
+// owner or also picking up its clip and opacity mask from toolbar toggles.
+static void clip_contents(SPDesktop &desktop, SPItem &item, std::set<ShapeRecord> &shapes, bool &skipped)
+{
+    if (!item.style || item.isLocked() || desktop.itemIsHidden(&item) || desktop.layerManager().isLayer(&item) ||
+        item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE || item.transform.isSingular()) {
+        skipped = true;
+    } else if (is<SPGroup>(&item)) {
+        for (auto &child : item.children) {
+            if (auto content = cast<SPItem>(&child)) clip_contents(desktop, *content, shapes, skipped);
+        }
+    } else if (auto const shape = cast<SPShape>(&item);
+               (shape && shape->curve() && shape->curve()->curveCount()) || is<SPText>(&item)) {
+        gather_items(nullptr, nullptr, &item, SHAPE_ROLE_NORMAL, shapes);
+    } else {
+        skipped = true;
+    }
+}
+
 void NodeTool::selection_changed(Inkscape::Selection *sel)
 {
     // Replacing a primitive at commit temporarily releases it from Selection.
@@ -436,17 +457,25 @@ void NodeTool::selection_changed(Inkscape::Selection *sel)
     std::set<ShapeRecord> shapes;
 
     // A clipping path stays picked while the object it is on stays selected.
-    std::erase_if(_clip_targets, [sel](auto const &item) {
+    auto const gone = [sel](auto const &item) {
         return !item || !sel->includes(item.get()) || !item->getClipObject();
-    });
-    std::unordered_set<SPItem *> picked;
+    };
+    std::erase_if(_clip_targets, gone);
+    std::erase_if(_clip_content_targets, gone);
+    std::unordered_set<SPItem *> picked, contents;
     for (auto const &item : _clip_targets) picked.insert(item.get());
+    for (auto const &item : _clip_content_targets) contents.insert(item.get());
 
     for (auto item : sel->items()) {
         if (item && picked.contains(item)) {
             if (editable_clip_owner(*_desktop, *item)) {
                 gather_items(this, item, item->getClipObject(), SHAPE_ROLE_CLIPPING_PATH, shapes);
             }
+        } else if (item && contents.contains(item)) {
+            // An empty set is valid after locking the last editable child.
+            // Only an explicit command should show a message or switch tools.
+            bool skipped = false;
+            clip_contents(*_desktop, *item, shapes, skipped);
         } else if (item) {
             gather_items(this, nullptr, item, SHAPE_ROLE_NORMAL, shapes);
         }
@@ -962,25 +991,6 @@ static bool editable_clip_shapes(SPObject &parent)
     return found;
 }
 
-// Expose ordinary controls without selecting children of the selected
-// owner or also picking up its clip and opacity mask from toolbar toggles.
-static void clip_contents(SPDesktop &desktop, SPItem &item, std::set<ShapeRecord> &shapes, bool &skipped)
-{
-    if (!item.style || item.isLocked() || desktop.itemIsHidden(&item) || desktop.layerManager().isLayer(&item) ||
-        item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE || item.transform.isSingular()) {
-        skipped = true;
-    } else if (is<SPGroup>(&item)) {
-        for (auto &child : item.children) {
-            if (auto content = cast<SPItem>(&child)) clip_contents(desktop, *content, shapes, skipped);
-        }
-    } else if (auto const shape = cast<SPShape>(&item);
-               (shape && shape->curve() && shape->curve()->curveCount()) || is<SPText>(&item)) {
-        gather_items(nullptr, nullptr, &item, SHAPE_ROLE_NORMAL, shapes);
-    } else {
-        skipped = true;
-    }
-}
-
 bool NodeTool::clipAction(SPDesktop *desktop, ClipAction action)
 {
     if (!desktop || !desktop->getDocument() || !desktop->getTool() || !desktop->getSelection() ||
@@ -1062,7 +1072,10 @@ bool NodeTool::clipAction(SPDesktop *desktop, ClipAction action)
 
     nodes->_clip_hover.reset();
     nodes->_clip_targets.clear();
+    nodes->_clip_content_targets.clear();
     if (contents) {
+        nodes->_clip_content_targets.reserve(targets.size());
+        for (auto item : targets) nodes->_clip_content_targets.emplace_back(item);
         nodes->_showShapes(shapes);
     } else {
         nodes->_clip_targets.reserve(targets.size());
@@ -1190,6 +1203,9 @@ bool NodeTool::_pressClip(ButtonPressEvent const &event)
     }
     if (!add) {
         _clip_targets.clear();
+        _clip_content_targets.clear();
+    } else {
+        std::erase_if(_clip_content_targets, [clipped](auto const &owner) { return owner.get() == clipped; });
     }
     _clip_targets.emplace_back(clipped);
     if (add) {
@@ -1239,6 +1255,7 @@ void NodeTool::_hoverClip(Geom::Point const &window_point, SPItem *over_item)
 void NodeTool::_moveClipShapes(DirectPress const &press, Geom::Point const &step)
 {
     for (auto const &[shape, dt2u] : press.clip_shapes) {
+        if (!shape || shape->document != _desktop->getDocument() || !is<SPClipPath>(shape->parent)) continue;
         shape->doWriteTransform(shape->transform * Geom::Translate(step * dt2u), nullptr, false);
     }
 }

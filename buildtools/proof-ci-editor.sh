@@ -115,6 +115,7 @@ fi
 
 case "$scope" in
     inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues
+                        test_object-set test_box-frame test_text-baselines
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
@@ -695,6 +696,24 @@ case "$scope" in
             MeshDropperTest.SmallMovementsKeepMeshClickProtection \
             MeshDropperTest.ColorGesturesStillSample \
             MeshDropperTest.ReverseClickKeepsTheSelectionAndDropsAColor
+        run_suite test_box-frame \
+            BoxFrameTest.TransformedClipOutlineUsesTheDefinitionFrame \
+            BoxFrameTest.ClippingPathsArePickedByTheirOutline
+        run_suite test_text-baselines \
+            TextBaselines.LegacyFlowedTypeWraps \
+            TextBaselines.LegacyFlowedTypeCloneFrameAndReflow \
+            TextBaselines.LegacyFlowedTypeCloneExclusion
+        run_suite test_object-set \
+            ObjectSetTest.ReleasedClipStaysWhereItWasDrawn \
+            ObjectSetTest.ReleasedClipOfAnItemWithoutAnAreaKeepsItsShape \
+            ObjectSetTest.ClipCommandsClearOnlyTheGeometricCopy \
+            ObjectSetTest.ClipCommandsReleaseAnImportedOutlineWithoutInheritedPaint \
+            ObjectSetTest.ClipCommandsKeepInternalClipsAndGroupsPainted \
+            ObjectSetTest.ClipCommandsReleaseEverySharedPlacement \
+            ObjectSetTest.InternalReleaseKeepsOneSharedTemplate \
+            ObjectSetTest.ReleasedMaskIgnoresTheClip \
+            ObjectSetTest.ReleasedMaskUsesEachOwnersContentUnits \
+            ObjectSetTest.ReleasedMaskLeavesInternalOrStrokedTemplatesAlone
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
             TypeSelectionCues.InlineKnotTracksFirstPositionedSpan \
@@ -703,6 +722,15 @@ case "$scope" in
             TypeSelectionCues.ClipOutlineRespectsForegroundArtwork \
             TypeSelectionCues.PickingUsesReplacementDocumentBeforeAnyEdit \
             TypeSelectionCues.ClipHoverFollowsTheGrabAreaAndDocument \
+            TypeSelectionCues.TransformedClipAnchorAndCentreMoveInDocumentUnits \
+            TypeSelectionCues.TransformedClipGroupFollowsCentreUndo \
+            TypeSelectionCues.ClipCommandsSwitchControlsWithoutChangingArtwork \
+            TypeSelectionCues.ClipCentrePressCannotCrossDocuments \
+            TypeSelectionCues.ClipCommandsRespectLayerSharedPathsAndInvalidSelection \
+            TypeSelectionCues.ClipRectangleCornerFollowsUndoAndRedo \
+            TypeSelectionCues.ClipContentsFollowLocksAndUndo \
+            TypeSelectionCues.ClipCentreMovesASharedPathOnce \
+            TypeSelectionCues.ClipCentreLeavesALockedOrHiddenOwnerAlone \
             TypeSelectionCues.InlineKnotMatchesCornerAndKeepsShaperHitArea
         run_suite test_sp-gradient \
             GradientRenderingTest.ReferenceFieldMatchesProductionSamplesIncludingPerceptualCmykEndpoints \

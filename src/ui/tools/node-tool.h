@@ -105,7 +105,7 @@ private:
         bool fixed = false;        ///< The press only picked or put down; a drag moves nothing.
         /// Clipping path shapes that move alone, each with the linear part of its clipped
         /// object's desktop-to-user transform.
-        std::vector<std::pair<SPItem *, Geom::Affine>> clip_shapes;
+        std::vector<std::pair<SPWeakPtr<SPItem>, Geom::Affine>> clip_shapes;
     };
     std::optional<DirectPress> _direct_press;
 
@@ -115,6 +115,9 @@ private:
      * instead of their own.
      */
     std::vector<SPWeakPtr<SPItem>> _clip_targets;
+    // Explicit Edit Contents keeps the owners selected. The children can
+    // change identity on conversion and Undo, so resolve them on refresh.
+    std::vector<SPWeakPtr<SPItem>> _clip_content_targets;
     CanvasItemPtr<CanvasItemBpath> _clip_hover;                ///< The outline under the pointer.
     std::vector<CanvasItemPtr<CanvasItemCtrl>> _clip_centres; ///< A drag moves the clipping paths alone.
     std::unique_ptr<ClipHoverCache> _clip_cache;

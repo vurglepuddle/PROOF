@@ -29,8 +29,12 @@ partial text opacity from an unsupported combination.
 
 **Inks** checks fitted mesh copies, whole-mesh previews, Eyedropper
 gestures, protected styles, changes through linked meshes and the
-line-length handle on positioned text. The widget
-cases dispatch events directly, with no pointer or keyboard input.
+line-length handle on positioned text. Direct Selection checks cover
+foreground picks, transformed clipping paths, shared placements,
+document replacement and Undo in the mask and its contents. Separate
+examples check release positions and legacy text frames made with a
+clone. The widget cases dispatch events directly, with no pointer or
+keyboard input.
 **Pictures** checks independent smoothing on pictures and masks.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes

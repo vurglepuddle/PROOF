@@ -100,11 +100,15 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     Both switch to Direct Selection and leave the owner selected.
     The toolbar preferences stay as you set them. The commands require
     visible, unlocked owners with editable outlines on the current layer.
-    Locked, hidden or unsupported content has no handles.
+    Locked, hidden or unsupported content has no handles. Locking a
+    child while editing removes its handles. Unlock it to show them
+    again. Undoing a shape conversion reconnects the handles to the
+    restored shape.
   - **Edit > Select Object > Clipping Masks** picks the editable
     outer clipping paths on this layer. It skips sublayers and nested
     masks. A shared path appears once. Editing it changes all its uses.
-    To edit a specific placement, select that object on its own.
+    Selecting one object lets you choose the editing position and
+    scale. The definition stays shared.
   - Direct Selection follows the clipping path's translation, scale
     and rotation. When you Shift-select two uses of the same outline,
     a centre drag moves the definition once and follows the centre you

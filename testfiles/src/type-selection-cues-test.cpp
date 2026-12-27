@@ -829,6 +829,88 @@ TEST_F(TypeSelectionCues, ClipRectangleCornerFollowsUndoAndRedo)
     check(true, {36, 40});
 }
 
+TEST_F(TypeSelectionCues, ClipContentsFollowLocksAndUndo)
+{
+    using UI::Tools::NodeTool;
+    auto restore = Preferences::get()->temporaryPreferences();
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<defs><clipPath id='clip'><path d='M0 0 H200 V120 H0 Z'/></clipPath></defs>"
+        "<g id='owner' clip-path='url(#clip)'><rect id='art' x='20' y='30' width='80' height='60'/>"
+        "<path d='M120 30 H160 V70 Z'/></g></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    auto owner = cast<SPItem>(doc->getObjectById("owner"));
+    auto art = cast<SPItem>(doc->getObjectById("art"));
+    ASSERT_TRUE(nodes && owner && art);
+    auto const anchor_at = [&](Geom::Point at) -> UI::Node * {
+        for (auto point : nodes->_selected_nodes->allPoints()) {
+            auto node = dynamic_cast<UI::Node *>(point);
+            if (node && Geom::distance(node->position(), desktop->doc2dt(at)) < 1e-6) return node;
+        }
+        return nullptr;
+    };
+    Geom::Point const corner(20, 30), moved(34, 42);
+    desktop->getSelection()->set(owner);
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), NodeTool::ClipAction::EditContents));
+    ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+
+    // Locking one child, as from the Objects panel, takes away only its own anchors.
+    art->setLocked(true);
+    doc->ensureUpToDate();
+    EXPECT_FALSE(anchor_at(corner));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+    auto second = cast<SPItem>(owner->lastChild());
+    ASSERT_TRUE(second && second != art);
+    second->setLocked(true);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+    second->setLocked(false);
+    art->setLocked(false);
+    doc->ensureUpToDate();
+    ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+
+    // Dragging the anchor itself keeps the group selected. A press through the tool would pick
+    // the rectangle instead, so make the drag's move and commit directly.
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    ASSERT_TRUE(NodeTool::clipAction(desktop.get(), NodeTool::ClipAction::EditContents));
+    auto anchor = anchor_at(corner);
+    ASSERT_TRUE(anchor);
+    nodes->_selected_nodes->clear();
+    nodes->_selected_nodes->insert(anchor);
+    nodes->_selected_nodes->transform(Geom::Translate(desktop->doc2dt(moved) - desktop->doc2dt(corner)));
+    nodes->_selected_nodes->signal_commit.emit(UI::COMMIT_MOUSE_MOVE);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(is<SPPath>(doc->getObjectById("art")));
+    ASSERT_TRUE(anchor_at(moved));
+    ASSERT_EQ(desktop->getSelection()->single(), owner);
+
+    // Undo puts a new rectangle in the group. The anchors must belong to it, not to the removed path.
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    auto const restored = doc->getObjectById("art");
+    ASSERT_TRUE(is<SPRect>(restored));
+    EXPECT_EQ(desktop->getSelection()->single(), owner);
+    EXPECT_FALSE(anchor_at(moved));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+    anchor = anchor_at(corner);
+    ASSERT_TRUE(anchor);
+    EXPECT_EQ(anchor->nodeList().subpathList().pm().item(), restored);
+
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    auto const converted = doc->getObjectById("art");
+    ASSERT_TRUE(is<SPPath>(converted));
+    anchor = anchor_at(moved);
+    ASSERT_TRUE(anchor);
+    EXPECT_EQ(anchor->nodeList().subpathList().pm().item(), converted);
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 7u);
+    desktop->getSelection()->clear();
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+}
+
 TEST_F(TypeSelectionCues, ClipCentreMovesASharedPathOnce)
 {
     using UI::Tools::NodeTool;
