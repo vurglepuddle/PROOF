@@ -69,8 +69,8 @@ private:
     UI::Widget::PopoverBin _popoverbin;
     std::unique_ptr<UI::Widget::FillStrokeControls> _paint_controls;
     SPDesktop *_desktop = nullptr;
-    std::array<Glib::RefPtr<Gio::SimpleAction>, 4> _paint_actions;
-    std::array<sigc::scoped_connection, 4> _paint_activated;
+    std::array<Glib::RefPtr<Gio::SimpleAction>, 6> _paint_actions;
+    std::array<sigc::scoped_connection, 6> _paint_activated;
     sigc::scoped_connection _focus_changed, _tool_changed, _desktop_destroyed;
 
     std::unique_ptr<ButtonLayout> _button_layout;

@@ -4,6 +4,7 @@
  * GTK needs a display; opt in with INKSCAPE_TEST_GUI=1. These tests open no windows.
  */
 
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -26,12 +27,20 @@
 #include "document-undo.h"
 #include "extension/init.h"
 #include "inkscape.h"
+#include "object/sp-item.h"
+#include "object/sp-linear-gradient.h"
 #include "object/sp-namedview.h"
 #include "object/sp-object.h"
+#include "object/sp-radial-gradient.h"
+#include "object/sp-stop.h"
+#include "spot-ink.h"
 #include "preferences.h"
 #include "selection.h"
 #include "style.h"
+#include "text-editing.h"
+#include "ui/tools/text-tool.h"
 #include "ui/widget/dash-selector.h"
+#include "ui/widget/fill-stroke-controls.h"
 #include "ui/widget/generic/spin-button.h"
 #include "ui/widget/gtk-registry.h"
 #include "ui/widget/ink-property-grid.h"
@@ -751,6 +760,431 @@ TEST_F(StrokeStyleTest, StatusLastSetColorChangesOnlyItsOwnPaint)
     };
     check(false, {0.8765, 0.0432, 0.6543, 0.1098});
     check(true, {0.1234, 0.2345, 0.3456, 0.0567});
+}
+
+/// What a command for one paint of an object leaves alone: the other paint, the opacities and the width.
+std::vector<Glib::ustring> apart_from(SPObject &object, bool fill)
+{
+    auto &style = *object.style;
+    return {style.getFillOrStroke(!fill)->get_value(), style.fill_opacity.get_value(), style.stroke_opacity.get_value(),
+            style.stroke_width.get_value(), style.opacity.get_value()};
+}
+
+/// Offsets and colors of the gradient used for this paint, if any.
+std::vector<std::pair<double, uint32_t>> gradient_stops(SPObject &object, bool fill)
+{
+    std::vector<std::pair<double, uint32_t>> stops;
+    auto const &paint = *object.style->getFillOrStroke(fill);
+    if (auto gradient = paint.isPaintserver() ? cast<SPGradient>(paint.href->getObject()) : nullptr) {
+        gradient->ensureVector();
+        for (auto const &stop : gradient->vector.stops) {
+            stops.emplace_back(stop.offset, stop.color ? stop.color->toRGBA() : 0);
+        }
+    }
+    return stops;
+}
+
+std::string gradient_art(std::string const &color)
+{
+    return "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+        "xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape' width='100' height='100'><defs>"
+        "<linearGradient id='ramp'><stop offset='0' stop-color='" + color + "'/>"
+        "<stop offset='0.25' stop-color='#ffff00' stop-opacity='0.5'/><stop offset='1' stop-color='#0000ff'/></linearGradient>"
+        "<linearGradient id='glow'><stop offset='0' stop-color='#ffffff'/><stop offset='1' stop-color='" + color + "'/></linearGradient>"
+        "<linearGradient id='solid' inkscape:swatch='solid'><stop offset='0' stop-color='#808080'/></linearGradient>"
+        "<linearGradient id='placed' xlink:href='#ramp' gradientUnits='userSpaceOnUse' x1='0' y1='5' x2='20' y2='5'/>"
+        "<radialGradient id='around' xlink:href='#glow' gradientUnits='userSpaceOnUse' cx='10' cy='5' fx='10' fy='5' r='10'/></defs>"
+        "<rect id='source' width='20' height='10' style='fill:url(#placed);stroke:url(#around);stroke-width:2'/>"
+        "<rect id='swatch' y='20' width='20' height='10' style='fill:url(#solid);stroke:url(#solid)'/>"
+        "<rect id='bare' y='40' width='20' height='10' style='fill:none;stroke:none'/>"
+        "<rect id='target' x='50' y='50' width='40' height='30' style='fill:#123456;fill-opacity:0.6;"
+        "stroke:#654321;stroke-opacity:0.4;stroke-width:4;opacity:0.7'/></svg>";
+}
+
+TEST_F(StrokeStyleTest, PaintControlsRestoreLastSolidColorOfEachTarget)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><linearGradient id='ramp'>"
+        "<stop offset='0' stop-color='#ff0000'/><stop offset='1' stop-color='#0000ff'/></linearGradient></defs>"
+        "<rect id='source' width='20' height='10' style='fill:device-cmyk(0.1234 0.2345 0.3456 0.0567);"
+        "stroke:device-cmyk(0.8765 0.0432 0.6543 0.1098);stroke-width:2'/>"
+        "<rect id='bare' y='20' width='20' height='10' style='fill:none;stroke:none'/>"
+        "<rect id='different' y='40' width='20' height='10' style='fill:#00ff00;stroke:#ff00ff'/>"
+        "<rect id='target' x='50' y='50' width='40' height='30' style='fill:none;fill-opacity:0.6;"
+        "stroke:url(#ramp);stroke-opacity:0.4;stroke-width:3.25;opacity:0.7'/></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto selection = desktop.getSelection();
+    auto source = doc->getObjectById("source");
+    auto target = doc->getObjectById("target");
+    ASSERT_TRUE(source && target);
+
+    // Both colors are seen once, then None replaces them and a mixed selection follows.
+    selection->set(source);
+    pump();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    controls.execute(Command::None);
+    controls.execute(Command::ToggleTarget);
+    controls.execute(Command::None);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(source->style->fill.isNone() && source->style->stroke.isNone());
+    selection->set(doc->getObjectById("bare"));
+    selection->add(doc->getObjectById("different"));
+    selection->set(target);
+    pump();
+
+    auto const cleared = sp_repr_save_buf(doc->getReprDoc());
+    auto const check = [&](bool fill, std::vector<double> const &expected) {
+        SCOPED_TRACE(fill ? "fill" : "stroke");
+        auto const kept = apart_from(*target, fill);
+        controls.execute(Command::Color);
+        doc->ensureUpToDate();
+        auto const &paint = *target->style->getFillOrStroke(fill);
+        ASSERT_TRUE(paint.isColor());
+        ASSERT_EQ(paint.getColor().size(), expected.size());
+        for (unsigned i = 0; i < expected.size(); ++i) EXPECT_NEAR(paint.getColor()[i], expected[i], 1e-6);
+        EXPECT_EQ(apart_from(*target, fill), kept);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), cleared);
+    };
+    check(false, {0.8765, 0.0432, 0.6543, 0.1098});
+    controls.execute(Command::ToggleTarget);
+    check(true, {0.1234, 0.2345, 0.3456, 0.0567});
+
+    // Only the two None steps are left.
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(StrokeStyleTest, PaintControlsFitLastGradientOfEachTargetToNewShape)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto selection = desktop.getSelection();
+    auto source = doc->getObjectById("source");
+    auto target = cast<SPItem>(doc->getObjectById("target"));
+    ASSERT_TRUE(source && target);
+    auto const ramp = gradient_stops(*source, true), glow = gradient_stops(*source, false);
+    ASSERT_EQ(ramp.size(), 3u);
+    ASSERT_EQ(glow.size(), 2u);
+    auto const geometry = [&](char const *id) { return cast<SPGradient>(doc->getObjectById(id))->getGradientGeom(); };
+    auto const placed = geometry("placed"), around = geometry("around");
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    selection->set(source);
+    selection->set(doc->getObjectById("swatch")); // A gradient element, but a solid paint.
+    selection->add(doc->getObjectById("bare"));
+    selection->set(doc->getObjectById("bare"));
+    selection->set(target);
+    pump();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before); // Remembering edits nothing.
+
+    auto const check = [&](bool fill, std::vector<std::pair<double, uint32_t>> const &expected) {
+        SCOPED_TRACE(fill ? "fill" : "stroke");
+        auto const kept = apart_from(*target, fill);
+        controls.execute(Command::Gradient);
+        doc->ensureUpToDate();
+        ASSERT_EQ(gradient_stops(*target, fill), expected);
+        EXPECT_EQ(apart_from(*target, fill), kept);
+        EXPECT_EQ(geometry("placed"), placed); // The first shape keeps its own placement.
+        EXPECT_EQ(geometry("around"), around);
+
+        // Compare in the shape's coordinates, whichever gradientUnits the new gradient has.
+        auto const box = target->geometricBounds(), painted = target->visualBounds();
+        ASSERT_TRUE(box && painted);
+        auto server = target->style->getFillOrStroke(fill)->href->getObject();
+        if (fill) {
+            auto linear = cast<SPLinearGradient>(server);
+            ASSERT_TRUE(linear);
+            auto const place = linear->get_gs2d_matrix(Geom::identity(), *box);
+            auto const from = Geom::Point(linear->x1.computed, linear->y1.computed) * place;
+            auto const to = Geom::Point(linear->x2.computed, linear->y2.computed) * place;
+            auto reach = *painted;
+            reach.expandBy(0.01);
+            EXPECT_TRUE(reach.contains(from) && reach.contains(to));
+            EXPECT_NEAR(Geom::distance((from + to) / 2, box->midpoint()), 0, 1e-3);
+            EXPECT_GE(Geom::distance(from, to), box->width() / 2);
+        } else {
+            auto radial = cast<SPRadialGradient>(server);
+            ASSERT_TRUE(radial);
+            auto const place = radial->get_gs2d_matrix(Geom::identity(), *box);
+            auto const center = Geom::Point(radial->cx.computed, radial->cy.computed) * place;
+            EXPECT_NEAR(Geom::distance(center, box->midpoint()), 0, 1e-3);
+            EXPECT_GT(radial->r.computed, 0);
+        }
+
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before); // New definitions go too.
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    };
+    check(true, ramp);
+    controls.execute(Command::ToggleTarget);
+    check(false, glow);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsRestoreTheSwatchButNeverReuseADeletedId)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    sp_repr_css_set_property(desktop.current, "fill", "#00ff44");
+    auto *bare = doc->getObjectById("bare");
+    auto *swatch = doc->getObjectById("solid");
+    ASSERT_TRUE(bare && swatch);
+    auto *selection = desktop.getSelection();
+    selection->set(doc->getObjectById("swatch"));
+    selection->clear(); // Showing defaults mustn't substitute an unrelated solid.
+    auto *css = sp_repr_css_attr_new();
+    sp_repr_css_set_property(css, "stroke", "#ff0088");
+    sp_desktop_set_style(&desktop, css);
+    sp_repr_css_attr_unref(css);
+    selection->set(bare);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    controls.execute(Command::Color);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(bare->style->fill.isPaintserver());
+    EXPECT_EQ(bare->style->fill.href->getObject(), swatch);
+    EXPECT_TRUE(bare->style->stroke.isNone());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    pump();
+    ASSERT_TRUE(bare->style->fill.isNone());
+    auto *old = swatch->getRepr();
+    auto *replacement = old->duplicate(doc->getReprDoc());
+    auto *parent = old->parent();
+    parent->removeChild(old);
+    parent->appendChild(replacement);
+    GC::release(replacement);
+    doc->ensureUpToDate();
+    ASSERT_TRUE(doc->getObjectById("solid"));
+    ASSERT_EQ(doc->getObjectById("solid")->getRepr(), replacement);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    controls.execute(Command::Color);
+    doc->ensureUpToDate();
+    EXPECT_TRUE(bare->style->fill.isNone());
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsRecoverACollectedGradientWithItsInk)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+           xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+           xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" width="120" height="120">
+        <defs><linearGradient id="ramp" inkscape:collect="always" spreadMethod="reflect">
+          <stop offset="0" style="stop-color:device-cmyk(0.35 0 0 0);stop-opacity:0.625"
+                proof:ink="Sky" proof:ink-alternate="device-cmyk(1 0 0 0)" proof:ink-tint="0.35"
+                proof:gradient-midpoint="0.25"/>
+          <stop offset="0.5" stop-color="red"/><stop offset="0.5" stop-color="blue"/>
+          <stop offset="1" stop-color="white"/>
+        </linearGradient></defs>
+        <rect id="a" width="20" height="20" style="fill:url(#ramp);fill-opacity:0.42;stroke:#123456"/>
+        <g id="group" style="fill:none"><rect width="5" height="5" sodipodi:insensitive="1"/></g>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto *item = doc->getObjectById("a");
+    ASSERT_TRUE(item);
+    desktop.getSelection()->set(item);
+    auto const before = gradient_stops(*item, true);
+    ASSERT_EQ(before.size(), 4u);
+    auto const kept = apart_from(*item, true);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    controls.execute(Command::None);
+    pump();
+    ASSERT_FALSE(doc->getObjectById("ramp"));
+    auto const cleared = sp_repr_save_buf(doc->getReprDoc());
+    desktop.getSelection()->set(doc->getObjectById("group"));
+    controls.execute(Command::Gradient);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), cleared);
+    desktop.getSelection()->set(item);
+    controls.execute(Command::Gradient);
+    doc->ensureUpToDate();
+    EXPECT_EQ(gradient_stops(*item, true), before);
+    EXPECT_EQ(apart_from(*item, true), kept);
+    ASSERT_TRUE(item->style->fill.isPaintserver());
+    auto *gradient = cast<SPGradient>(item->style->fill.href->getObject());
+    ASSERT_TRUE(gradient);
+    EXPECT_EQ(gradient->fetchSpread(), SP_GRADIENT_SPREAD_REFLECT);
+    auto *stop = gradient->getVector()->getFirstStop();
+    ASSERT_TRUE(stop);
+    EXPECT_STREQ(stop->getRepr()->attribute("proof:gradient-midpoint"), "0.25");
+    auto const ink = SpotInk::read(stop->getRepr());
+    ASSERT_TRUE(ink);
+    EXPECT_EQ(ink->name, "Sky");
+    EXPECT_DOUBLE_EQ(ink->tint, 0.35);
+    EXPECT_NEAR(stop->getColor().getOpacity(), 0.625, 1e-7);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), cleared);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
+        <defs><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="25" cy="25" r="30">
+          <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+        </radialGradient></defs>
+        <path id="h" d="M10 25H80" style="stroke:url(#r);stroke-width:4;fill:none"/>
+        <path id="v" d="M120 25V85" style="stroke:url(#r);stroke-width:6;fill:none"/>
+        <rect id="rect" x="10" y="50" width="70" height="30" style="fill:#ffeedd;stroke:url(#r);stroke-width:3"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto *selection = desktop.getSelection();
+    for (auto const *id : {"h", "v", "rect"}) selection->add(doc->getObjectById(id));
+    doc->ensureUpToDate();
+    auto const stops = gradient_stops(*doc->getObjectById("h"), false);
+    ASSERT_EQ(stops.size(), 2u);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    controls.execute(Command::ToggleTarget);
+    controls.execute(Command::None);
+    doc->ensureUpToDate();
+    pump();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    controls.execute(Command::Gradient);
+    doc->ensureUpToDate();
+    for (auto *item : selection->items_vector()) {
+        SCOPED_TRACE(item->getId());
+        ASSERT_EQ(gradient_stops(*item, false), stops);
+        auto *placed = cast<SPRadialGradient>(item->style->stroke.href->getObject());
+        ASSERT_TRUE(placed);
+        auto const box = item->visualBounds();
+        ASSERT_TRUE(box);
+        EXPECT_NEAR(placed->r.computed, box->width() / 2, 1e-5);
+        EXPECT_NEAR(placed->r.computed * placed->gradientTransform[3], box->height() / 2, 1e-4);
+        EXPECT_TRUE(std::isfinite(placed->gradientTransform.det()));
+    }
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/options/autoscrolldistance/value", -1000);
+    auto svg = gradient_art("#ff0000");
+    svg.insert(svg.find("</svg>"), "<text id='type' x='1' y='25' style='fill:none;stroke:none'>ABCD</text>");
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto *type = cast<SPItem>(doc->getObjectById("type"));
+    ASSERT_TRUE(type);
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    desktop.getSelection()->set(doc->getObjectById("source"));
+    desktop.getSelection()->set(doc->getObjectById("swatch"));
+    desktop.getSelection()->set(type);
+    desktop.setTool("/tools/text");
+    auto reset = scope_exit([&] { desktop.setTool(""); });
+    auto *tool = dynamic_cast<UI::Tools::TextTool *>(desktop.getTool());
+    ASSERT_TRUE(tool && tool->textItem() == type);
+    auto const *layout = te_get_layout(type);
+    ASSERT_TRUE(layout);
+    tool->text_sel_start = layout->charIndexToIterator(1);
+    tool->text_sel_end = layout->charIndexToIterator(3);
+    desktop.emit_text_cursor_moved(tool);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    controls.execute(Command::Color);
+    controls.execute(Command::Gradient);
+    doc->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_TRUE(type->style->fill.isNone());
+}
+
+TEST_F(StrokeStyleTest, PaintControlsForgetGradientsOfReplacedDocument)
+{
+    using Command = FillStrokeControls::Command;
+    auto restore = Preferences::get()->temporaryPreferences();
+    // The same ids with other colors: a remembered id would find the wrong gradient.
+    auto first = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    auto next = SPDocument::createNewDocFromMem(gradient_art("#008000"));
+    ASSERT_TRUE(first && next);
+    first->ensureUpToDate();
+    next->ensureUpToDate();
+    SPDesktop desktop(first->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    desktop.getSelection()->set(first->getObjectById("source"));
+    pump();
+    desktop.getSelection()->clear();
+    desktop.setDocument(next.get());
+    pump();
+    first.reset(); // As when a file is opened in its place: nothing may still point into it.
+
+    auto source = next->getObjectById("source");
+    auto target = next->getObjectById("target");
+    ASSERT_TRUE(source && target);
+    DocumentUndo::setUndoSensitive(next.get(), true);
+    DocumentUndo::clearUndo(next.get());
+    DocumentUndo::clearRedo(next.get());
+    auto const before = sp_repr_save_buf(next->getReprDoc());
+    desktop.getSelection()->set(target);
+    controls.execute(Command::Gradient);
+    next->ensureUpToDate();
+    EXPECT_EQ(sp_repr_save_buf(next->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(next.get()));
+
+    // The new document's own gradient is remembered as usual.
+    desktop.getSelection()->set(source);
+    desktop.getSelection()->set(target);
+    controls.execute(Command::Gradient);
+    next->ensureUpToDate();
+    auto const own = gradient_stops(*source, true);
+    ASSERT_EQ(own.size(), 3u);
+    EXPECT_EQ(gradient_stops(*target, true), own);
 }
 
 TEST_F(StrokeStyleTest, PaintAttributeRefreshAndUntouchedEntriesPreserveDocumentAndUndo)

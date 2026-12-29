@@ -211,8 +211,8 @@ ToolToolbar::ToolToolbar(InkscapeWindow *window)
     _paint_controls = std::make_unique<UI::Widget::FillStrokeControls>();
     append(*_paint_controls);
     using Command = UI::Widget::FillStrokeControls::Command;
-    constexpr std::array names{"paint-toggle-target", "paint-swap", "paint-defaults", "paint-none"};
-    constexpr std::array commands{Command::ToggleTarget, Command::Swap, Command::Defaults, Command::None};
+    constexpr std::array names{"paint-toggle-target", "paint-swap", "paint-defaults", "paint-color", "paint-gradient", "paint-none"};
+    constexpr std::array commands{Command::ToggleTarget, Command::Swap, Command::Defaults, Command::Color, Command::Gradient, Command::None};
     for (std::size_t i = 0; i < names.size(); ++i) {
         _paint_actions[i] = Gio::SimpleAction::create(names[i]);
         _paint_activated[i] = _paint_actions[i]->signal_activate().connect([this, command = commands[i]](auto const &) {
@@ -226,6 +226,8 @@ ToolToolbar::ToolToolbar(InkscapeWindow *window)
         {"win.paint-toggle-target", N_("Switch fill/stroke target"), N_("Color"), N_("Activate the other paint target")},
         {"win.paint-swap", N_("Swap fill and stroke"), N_("Color"), N_("Swap the selected paints or the drawing defaults")},
         {"win.paint-defaults", N_("Default fill and stroke"), N_("Color"), N_("Set white fill and black stroke")},
+        {"win.paint-color", N_("Last solid color"), N_("Color"), N_("Apply the last solid color of the active fill or stroke target")},
+        {"win.paint-gradient", N_("Last gradient"), N_("Color"), N_("Apply the last gradient of the active fill or stroke target")},
         {"win.paint-none", N_("No paint"), N_("Color"), N_("Remove paint from the active fill or stroke target")}
     });
 

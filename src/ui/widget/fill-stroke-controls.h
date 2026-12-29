@@ -3,6 +3,7 @@
 #define INKSCAPE_UI_WIDGET_FILL_STROKE_CONTROLS_H
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
@@ -22,7 +23,7 @@ public:
     FillStrokeControls();
     ~FillStrokeControls() override;
     void setDesktop(SPDesktop *desktop);
-    enum class Command { ToggleTarget, Swap, Defaults, None };
+    enum class Command { ToggleTarget, Swap, Defaults, None, Color, Gradient };
     void execute(Command command);
 
 private:
@@ -32,7 +33,7 @@ private:
         uint32_t rgba = 0xffffffff;
         std::vector<std::pair<double, uint32_t>> stops;
     };
-    void refresh();
+    void refresh(bool remember_fill = false, bool remember_stroke = false);
     void bindSelection();
     void closePopovers();
     void setActive(bool fill);
@@ -47,11 +48,15 @@ private:
     enum class Glyph { Defaults, Swap, Color, Gradient, None };
     void drawGlyph(Cairo::RefPtr<Cairo::Context> const &cr, Glyph glyph);
     void setNone();
+    void updateCommands();
+    void restorePaint(bool gradient);
     void setDefaults();
     void swapPaint();
     void applyStyle(char const *fill, char const *stroke);
 
     SPDesktop *_desktop = nullptr;
+    struct History;
+    std::unique_ptr<History> _history;
     bool _fill_active = true;
     unsigned _context = 0;
     bool _showing = false; // an open editor shows another paint: what it emits meanwhile isn't an edit
@@ -65,7 +70,7 @@ private:
     std::array<Small, 5> _small; // in Glyph order
     std::array<Preview, 2> _preview;
     std::optional<PaintPopoverManager::Registration> _fill_registration, _stroke_registration;
-    sigc::scoped_connection _selection_changed, _selection_modified;
+    sigc::scoped_connection _selection_changed, _selection_modified, _tool_changed, _text_cursor;
     sigc::scoped_connection _document_changed, _desktop_destroyed, _style_changed, _stop_selected, _stop_refresh;
 };
 } // namespace Inkscape::UI::Widget

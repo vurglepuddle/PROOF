@@ -17,10 +17,50 @@ tested 1080-pixel desktop, the fill target centre moved from y989 to y625.
 
 ## Commands and paint application
 
-The small buttons provide default paints, swap and None. Under the Illustrator
-keymap, X switches targets, Shift+X swaps fill/stroke, D applies white fill and
-black stroke, and / removes the active paint. These shortcuts require canvas
-focus and are disabled while the Text tool is active or an entry has focus.
+The small buttons above and below the tiles work on the active paint.
+With the Illustrator keymap, focus the canvas and use these shortcuts.
+
+| Key | What it does |
+| --- | --- |
+| `X` | Switch between Fill and Stroke |
+| `Shift+X` | Swap the two paints |
+| `D` | Apply white fill and black stroke |
+| `,` | Color restores the last solid paint for this target |
+| `.` | Gradient fits this target's last linear or radial gradient to the selection |
+| `/` | None clears the active paint |
+
+For example, select a shape with a gradient fill, then a plain rectangle.
+With Fill in front, press period to apply the gradient to the rectangle.
+Press comma to restore its solid colour. The outline and separate opacity
+settings stay in place. Each change takes one Undo.
+
+These shortcuts are disabled while the Text tool is active or an entry
+has focus. The shifted `<` and `>` commands still resize. Existing custom
+keymaps keep their bindings until updated.
+
+### What the controls remember
+
+The two targets keep separate histories for this document and view.
+Mixed selections and None leave the saved paints in place. Changing only
+a drawing default stroke leaves the fill history alone. A solid swatch
+keeps its identity. Deleting the swatch and reusing its name or ID
+cannot redirect Color to a different ink.
+
+A gradient keeps the stop sequence, opacities, midpoints, spread and
+named tints. Each selected object gets its own placement even when the
+original gradient disappeared after its last use was removed. A gradient
+or swatch needs a selection. Color can also set a plain drawing default.
+Changing documents clears the histories. The two commands leave selected
+letters, selected gradient or mesh stops, locked objects and mesh paint
+alone. Use the paint editor for those edits.
+
+The seven `StrokeStyleTest.PaintControls*` cases in `test_stroke-style`
+exercise these commands with synthetic documents and no desktop input.
+The live sidebar check separately covers clicking the buttons and using the
+current Illustrator keymap.
+
+### Defaults and swap
+
 In a CMYK document, D uses zero-ink white and K-only black. Default stroke width
 is 1 pt, whatever the document's unit, and default paint opacity is 100%.
 Shift+X belongs to this swap alone: with nothing selected it swaps the drawing
@@ -218,10 +258,9 @@ application the owner chose (`Illustrator_reference/color_flip.png`):
   right, two curved arrows chasing each other.
 - **Under the tiles**, Illustrator's three 8 px squares, 2 px apart:
   **Color** (white), **Gradient** (a white-to-black ramp) and **None** (white
-  crossed out in red). None does what `/` does. Color and Gradient are drawn
-  faint and can't be clicked yet: in Illustrator they give the active target
-  its last solid colour (`,`) and its last gradient (`.`), which PROOF doesn't
-  remember yet (todo). Their tooltips say so.
+  crossed out in red). None does what `/` does. Color and Gradient were
+  placeholders in this October build. They now recall paints as described
+  under [Commands and paint application](#commands-and-paint-application).
 
 The whole control is 30 px wide, the tile pair's width, and 58 px high; the
 tiles are unchanged. Tooltips, accessible names and the actions (D, Shift+X,
@@ -231,7 +270,7 @@ Checked on the installed build at 1920 x 1080, 100%: the tools column stays
 42 px wide, the control lies within x 6 to 34. The paint live checks pass:
 layout 7/7, defaults 7/7, selection 13/13 and controls 27/27; the controls check
 now also clicks None, swap and the default paints and compares each with its
-key, and clicks Color and Gradient, which change nothing.
+key. At the time, clicking Color and Gradient left the object unchanged.
 
 **Square tiles** (2026-10-20, the same day). The tiles had 3 px rounded
 corners. The owner: "yes, let's make them square, rounded corners look weird,

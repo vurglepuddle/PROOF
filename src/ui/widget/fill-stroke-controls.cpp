@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <format>
 #include <glibmm/main.h>
 #include <glibmm/i18n.h>
 #include <gtkmm/cssprovider.h>
@@ -12,19 +13,37 @@
 
 #include "desktop.h"
 #include "desktop-style.h"
+#include "colors/document-cms.h"
 #include "colors/document-colors.h"
+#include "colors/spaces/cms.h"
+#include "document.h"
 #include "document-undo.h"
+#include "gradient-chemistry.h"
+#include "gradient-drag.h"
+#include "object/sp-defs.h"
 #include "object/sp-gradient.h"
 #include "object/sp-item-group.h"
+#include "object/sp-linear-gradient.h"
+#include "object/sp-mesh-gradient.h"
+#include "object/sp-radial-gradient.h"
+#include "object/sp-stop.h"
+#include "object/weakptr.h"
 #include "selection.h"
+#include "spot-ink.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
 #include "ui/controller.h"
 #include "ui/icon-names.h"
+#include "ui/tools/tool-base.h"
+#include "ui/tools/text-tool.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/selection-paint.h"
 #include "util/scope_exit.h"
 #include "util/units.h"
+#include "xml/document.h"
+#include "xml/href-attribute-helper.h"
+#include "xml/node.h"
+#include "xml/sp-css-attr.h"
 
 namespace Inkscape::UI::Widget {
 namespace {
@@ -52,7 +71,139 @@ void rgba(Cairo::RefPtr<Cairo::Context> const &cr, uint32_t c)
     cr->set_source_rgba((c >> 24) / 255.0, ((c >> 16) & 255) / 255.0,
                         ((c >> 8) & 255) / 255.0, (c & 255) / 255.0);
 }
+
+// Object-level commands must not repaint an entire text story or gradient
+// when the user is editing a range of letters or a stop.
+bool editing_part(SPDesktop *desktop)
+{
+    auto *tool = desktop->getTool();
+    if (auto *text = dynamic_cast<Tools::TextTool *>(tool);
+        text && text->textItem() && text->text_sel_start != text->text_sel_end) return true;
+    auto *drag = tool ? tool->get_drag() : nullptr;
+    return drag && drag->hasSelection();
+}
+
+bool valid_space(SPDocument *doc, Colors::Color const &color)
+{
+    auto const space = color.getSpace();
+    return space && (space->getType() != Colors::Space::Type::CMS ||
+                     doc->getDocumentCMS().getSpace(space->getName()) == space);
+}
+
+struct Ramp
+{
+    struct Stop {
+        float offset;
+        Colors::Color color;
+        std::string midpoint;
+        std::optional<SpotInk::Ink> ink;
+    };
+    bool radial;
+    SPGradientSpread spread;
+    std::string method;
+    std::vector<Stop> stops;
+
+    static std::optional<Ramp> capture(SPGradient &paint, SPGradient &vector)
+    {
+        if (!is<SPLinearGradient>(&paint) && !is<SPRadialGradient>(&paint)) return {};
+        auto const method = vector.getRepr()->attribute("proof:gradient-method");
+        Ramp ramp{is<SPRadialGradient>(&paint), paint.fetchSpread(), method ? method : "", {}};
+        for (auto *stop = vector.getFirstStop(); stop; stop = stop->getNextStop()) {
+            auto *node = stop->getRepr();
+            auto const midpoint = node->attribute("proof:gradient-midpoint");
+            auto ink = SpotInk::read(node);
+            if ((node->attribute("proof:ink") && !ink) || !std::isfinite(stop->offset)) return {};
+            ramp.stops.push_back({stop->offset, stop->getColor(), midpoint ? midpoint : "", std::move(ink)});
+        }
+        if (ramp.stops.size() < 2) return {};
+        return ramp;
+    }
+
+    bool valid(SPDocument *doc) const
+    {
+        return std::all_of(stops.begin(), stops.end(), [doc](auto const &stop) {
+            return valid_space(doc, stop.color) && (!stop.ink || !SpotInk::conflicts(doc, *stop.ink));
+        });
+    }
+
+    // The previous vector may have been collected when None removed its last
+    // user. Recreate its colours here, without reviving its old id or position.
+    void apply(SPDocument *doc, std::vector<SPItem *> const &items, bool fill) const
+    {
+        auto *xml = doc->getReprDoc();
+        auto *defs = doc->getDefs()->getRepr();
+        auto *vector = xml->createElement("svg:linearGradient");
+        auto const id = doc->generate_unique_id("linearGradient");
+        vector->setAttribute("id", id);
+        vector->setAttribute("inkscape:collect", "always");
+        if (!method.empty()) vector->setAttribute("proof:gradient-method", method);
+        for (auto const &stop : stops) {
+            auto *node = xml->createElement("svg:stop");
+            node->setAttribute("offset", std::format("{}", stop.offset));
+            node->setAttribute("style", std::format("stop-color:{};stop-opacity:{:.10g}",
+                                                   stop.color.toString(false), stop.color.getOpacity()));
+            if (!stop.midpoint.empty()) node->setAttribute("proof:gradient-midpoint", stop.midpoint);
+            if (stop.ink) SpotInk::write(node, *stop.ink, SpotInk::TintMatch::Precise);
+            vector->appendChild(node);
+            GC::release(node);
+        }
+        defs->appendChild(vector);
+        GC::release(vector);
+        for (auto *item : items) {
+            auto *node = xml->createElement(radial ? "svg:radialGradient" : "svg:linearGradient");
+            node->setAttribute("inkscape:collect", "always");
+            setHrefAttribute(*node, "#" + id);
+            if (spread == SP_GRADIENT_SPREAD_REFLECT) node->setAttribute("spreadMethod", "reflect");
+            if (spread == SP_GRADIENT_SPREAD_REPEAT) node->setAttribute("spreadMethod", "repeat");
+            defs->appendChild(node);
+            GC::release(node);
+            auto *placed = cast<SPGradient>(doc->getObjectByRepr(node));
+            // Measure the bounds with the stroke present. An unpainted line
+            // alone can have zero width and make a radial fit singular.
+            node->setAttribute("gradientUnits", "userSpaceOnUse");
+            sp_style_set_property_url(item, fill ? "fill" : "stroke", placed, true);
+            doc->ensureUpToDate();
+            auto const box = item->visualBounds();
+            if (box && box->width() > 0 && box->height() > 0) sp_gradient_reset_to_userspace(placed, item);
+        }
+    }
+};
 } // namespace
+
+struct FillStrokeControls::History
+{
+    struct Target {
+        std::optional<Colors::Color> solid;
+        SPWeakPtr<SPGradient> swatch;
+        std::optional<Ramp> ramp;
+        bool using_solid = false;
+        bool using_ramp = false;
+
+        void remember(SPGradient &paint)
+        {
+            auto *vector = paint.getVector();
+            if (vector->isSolid()) {
+                // A spot colour must still follow its swatch, never its screen RGB.
+                swatch = vector;
+                solid.reset();
+                using_solid = true;
+            } else if (auto value = Ramp::capture(paint, *vector)) {
+                ramp = std::move(value);
+                using_ramp = true;
+            }
+        }
+
+        bool has_solid(SPDocument *doc, bool selected) const
+        {
+            if (solid) return valid_space(doc, *solid);
+            if (!selected || !swatch || swatch->document != doc || !swatch->isSolid()) return false;
+            auto const id = swatch->getRepr()->attribute("id");
+            return id && doc->getObjectById(id) == swatch.get();
+        }
+    };
+
+    std::array<Target, 2> targets;
+};
 
 FillStrokeControls::FillStrokeControls() : Gtk::Box(Gtk::Orientation::VERTICAL, 3)
 {
@@ -117,10 +268,8 @@ FillStrokeControls::FillStrokeControls() : Gtk::Box(Gtk::Orientation::VERTICAL, 
     Place const places[] = {
         {Glyph::Defaults, 0, 0, glyph, N_("Default fill and stroke (D)"), N_("Default fill and stroke")},
         {Glyph::Swap, tile + overlap - glyph, 0, glyph, N_("Swap fill and stroke (Shift+X)"), N_("Swap fill and stroke")},
-        // Illustrator's , and . : the last solid colour and the last gradient of the active
-        // target. Not remembered yet (todo.md), so not offered yet.
-        {Glyph::Color, 0, below, kind, N_("Color: the active target's last solid color (not available yet)"), N_("Color")},
-        {Glyph::Gradient, kind, below, kind, N_("Gradient: the active target's last gradient (not available yet)"), N_("Gradient")},
+        {Glyph::Color, 0, below, kind, N_("Apply the last solid color to the active fill or stroke (,)"), N_("Last solid color")},
+        {Glyph::Gradient, kind, below, kind, N_("Fit the last gradient to the active fill or stroke (.)"), N_("Last gradient")},
         {Glyph::None, 2 * kind, below, kind, N_("None: no paint on the active target (/)"), N_("None")},
     };
     for (auto const &place : places) {
@@ -136,6 +285,8 @@ FillStrokeControls::FillStrokeControls() : Gtk::Box(Gtk::Orientation::VERTICAL, 
     }
     _small[static_cast<int>(Glyph::Color)].button.set_sensitive(false);
     _small[static_cast<int>(Glyph::Gradient)].button.set_sensitive(false);
+    _small[static_cast<int>(Glyph::Color)].button.signal_clicked().connect([this] { restorePaint(false); });
+    _small[static_cast<int>(Glyph::Gradient)].button.signal_clicked().connect([this] { restorePaint(true); });
     _small[static_cast<int>(Glyph::Defaults)].button.signal_clicked().connect(sigc::mem_fun(*this, &FillStrokeControls::setDefaults));
     _small[static_cast<int>(Glyph::Swap)].button.signal_clicked().connect(sigc::mem_fun(*this, &FillStrokeControls::swapPaint));
     _small[static_cast<int>(Glyph::None)].button.signal_clicked().connect(sigc::mem_fun(*this, &FillStrokeControls::setNone));
@@ -158,8 +309,11 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
     _document_changed.disconnect();
     _desktop_destroyed.disconnect();
     _style_changed.disconnect();
+    _tool_changed.disconnect();
+    _text_cursor.disconnect();
     _stop_selected.disconnect();
     _stop_refresh.disconnect();
+    _history.reset();
     _desktop = desktop;
     set_sensitive(_desktop != nullptr);
     if (!_desktop) return;
@@ -168,8 +322,10 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
         closePopovers();
         bindSelection();
     });
-    _style_changed = _desktop->connectSetStyle([this](auto, auto) {
-        if (_desktop->getSelection()->isEmpty()) refresh();
+    _tool_changed = _desktop->connectEventContextChanged([this](auto, auto) { updateCommands(); });
+    _text_cursor = _desktop->connect_text_cursor_moved([this](auto) { updateCommands(); });
+    _style_changed = _desktop->connectSetStyle([this](SPCSSAttr const *css, bool) {
+        if (css && _desktop->getSelection()->isEmpty()) refresh(css->attribute("fill"), css->attribute("stroke"));
         return false; // Let the canvas/tool handle the style change.
     });
     // A gradient or mesh point picked (or dropped) by a tool: its colour is what the tiles show and
@@ -188,6 +344,7 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
 
 void FillStrokeControls::bindSelection()
 {
+    _history = std::make_unique<History>();
     _selection_changed.disconnect();
     _selection_modified.disconnect();
     auto selection = _desktop->getSelection();
@@ -195,7 +352,7 @@ void FillStrokeControls::bindSelection()
     _selection_modified = selection->connectModified([this](auto, unsigned flags) {
         if (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) refresh();
     });
-    refresh();
+    refresh(true, true);
 }
 
 void FillStrokeControls::closePopovers()
@@ -220,6 +377,7 @@ void FillStrokeControls::setActive(bool fill)
     if (_fill_active == fill) return;
     closePopovers();
     _fill_active = fill;
+    updateCommands();
     // The active target is in front, just like the two paint controls in Illustrator.
     auto &button = fill ? _fill : _stroke;
     // Reorder within the same parent. Unparenting on the first press cancels
@@ -254,10 +412,17 @@ bool FillStrokeControls::queryStyle(SPStyle &style, bool fill) const
     return result == QUERY_STYLE_SINGLE || result == QUERY_STYLE_MULTIPLE_SAME;
 }
 
-void FillStrokeControls::refresh()
+void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
 {
-    if (!_desktop) return;
+    if (!_desktop || !_history) return;
+    // Deselecting shows the drawing defaults. Only an explicit change to
+    // those defaults should replace the last colour seen on a selected object.
+    bool const whole = !editing_part(_desktop);
+    bool const selected = !_desktop->getSelection()->isEmpty();
     for (bool fill : {true, false}) {
+        bool const remember = whole && (selected || (fill ? remember_fill : remember_stroke));
+        auto &target = _history->targets[fill ? 0 : 1];
+        target.using_solid = target.using_ramp = false;
         auto &preview = _preview[fill ? 0 : 1];
         preview.stops.clear();
         SPStyle style(_desktop->getDocument());
@@ -269,11 +434,17 @@ void FillStrokeControls::refresh()
             if (paint.isNone()) {
                 preview.kind = Preview::Kind::None;
             } else if (paint.isColor()) {
+                if (remember) {
+                    target.solid = paint.getColor();
+                    target.swatch.reset();
+                    target.using_solid = true;
+                }
                 preview.kind = Preview::Kind::Solid;
                 preview.rgba = paint.getColor().toRGBA(opacity);
             } else if (paint.isPaintserver() && is<SPGradient>(paint.href->getObject())) {
                 preview.kind = Preview::Kind::Gradient;
                 auto gradient = cast<SPGradient>(paint.href->getObject());
+                if (remember) target.remember(*gradient);
                 gradient->ensureVector();
                 for (auto const &stop : gradient->vector.stops) {
                     if (stop.color) preview.stops.emplace_back(stop.offset, stop.color->toRGBA(opacity));
@@ -285,6 +456,7 @@ void FillStrokeControls::refresh()
     }
     _fill_preview.queue_draw();
     _stroke_preview.queue_draw();
+    updateCommands();
 }
 
 void FillStrokeControls::setupPaint(bool fill)
@@ -413,7 +585,6 @@ void FillStrokeControls::drawGlyph(Cairo::RefPtr<Cairo::Context> const &cr, Glyp
     auto const foreground = get_color();
     auto ink = [&] { cr->set_source_rgba(foreground.get_red(), foreground.get_green(), foreground.get_blue(), 1); };
     auto paper = [&] { cr->set_source_rgb(0.98, 0.98, 0.98); };
-    // Not offered yet: drawn faint.
     bool const faint = !_small[static_cast<int>(which)].button.get_sensitive();
     if (faint) cr->push_group();
     cr->set_line_width(1);
@@ -479,6 +650,80 @@ void FillStrokeControls::drawGlyph(Cairo::RefPtr<Cairo::Context> const &cr, Glyp
         cr->pop_group_to_source();
         cr->paint_with_alpha(0.35);
     }
+}
+
+void FillStrokeControls::updateCommands()
+{
+    if (!_desktop || !_history) return;
+    auto const &target = _history->targets[_fill_active ? 0 : 1];
+    bool const selected = !_desktop->getSelection()->isEmpty();
+    bool const enabled = !editing_part(_desktop);
+    auto set = [this](Glyph glyph, bool available) {
+        auto &small = _small[static_cast<int>(glyph)];
+        small.button.set_sensitive(available);
+        small.area.queue_draw();
+    };
+    set(Glyph::Color, enabled && target.has_solid(_desktop->getDocument(), selected));
+    set(Glyph::Gradient, enabled && selected && target.ramp.has_value());
+}
+
+void FillStrokeControls::restorePaint(bool gradient)
+{
+    if (!_desktop || !_history || editing_part(_desktop)) return;
+    closePopovers();
+    auto *doc = _desktop->getDocument();
+    bool const fill = _fill_active;
+    // Applying paint triggers selection updates. Keep the chosen value stable
+    // until every selected item has received it.
+    auto const target = _history->targets[fill ? 0 : 1];
+    auto const items = _desktop->getSelection()->items_vector();
+    if (gradient) {
+        if (target.using_ramp || items.empty() || !target.ramp || !target.ramp->valid(doc)) return;
+        for (auto *item : items) {
+            auto const box = item->visualBounds();
+            if (!box || !std::isfinite(box->width()) || !std::isfinite(box->height())) return;
+            if (box->width() > 0 && box->height() > 0) continue;
+            // A horizontal or vertical line has no area after clearing the
+            // stroke. Its retained pen supplies the missing dimension.
+            auto const &style = *item->style;
+            if (fill || !style.stroke.isNone() || style.stroke_extensions.hairline ||
+                !(box->maxExtent() > 0) || !(style.stroke_width.computed > 0)) return;
+        }
+    } else if (target.using_solid || !target.has_solid(doc, !items.empty())) {
+        return;
+    }
+
+    // Changing a group's paint also reaches its descendants. Don't silently
+    // replace a mesh or change a locked child through these shortcuts.
+    auto allowed = [fill](auto const &self, SPItem *item) -> bool {
+        if (!item || item->isLocked()) return false;
+        auto *paint = item->style->getFillOrStroke(fill);
+        if (paint->isPaintserver() && is<SPMeshGradient>(paint->href->getObject())) return false;
+        if (auto *group = cast<SPGroup>(item)) {
+            for (auto &child : group->children) {
+                if (auto *placed = cast<SPItem>(&child); placed && !self(self, placed)) return false;
+            }
+        }
+        return true;
+    };
+    for (auto *item : items) if (!allowed(allowed, item)) return;
+
+    if (gradient) {
+        target.ramp->apply(doc, items, fill);
+    } else if (target.swatch) {
+        for (auto *item : items) sp_style_set_property_url(item, fill ? "fill" : "stroke", target.swatch.get(), true);
+    } else {
+        auto *css = sp_repr_css_attr_new();
+        sp_repr_css_set_property(css, fill ? "fill" : "stroke", target.solid->toString(false).c_str());
+        sp_desktop_set_style(_desktop, css);
+        sp_repr_css_attr_unref(css);
+        remember_default_paint(_desktop, fill);
+    }
+    if (!items.empty()) {
+        DocumentUndo::done(doc, gradient ? RC_("Undo", "Apply last gradient") : RC_("Undo", "Apply last solid color"),
+                           INKSCAPE_ICON("dialog-fill-and-stroke"));
+    }
+    refresh();
 }
 
 void FillStrokeControls::setNone()
@@ -557,6 +802,8 @@ void FillStrokeControls::execute(Command command)
         case Command::Swap: swapPaint(); break;
         case Command::Defaults: setDefaults(); break;
         case Command::None: setNone(); break;
+        case Command::Color: restorePaint(false); break;
+        case Command::Gradient: restorePaint(true); break;
     }
 }
 } // namespace Inkscape::UI::Widget

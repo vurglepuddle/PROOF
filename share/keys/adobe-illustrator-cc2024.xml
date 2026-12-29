@@ -123,6 +123,8 @@
     <bind gaction="win.paint-toggle-target"                keys="x" />
     <bind gaction="win.paint-swap"                         keys="&lt;Shift&gt;x" />
     <bind gaction="win.paint-defaults"                     keys="d" />
+    <bind gaction="win.paint-color"                        keys="comma" />
+    <bind gaction="win.paint-gradient"                     keys="period" />
     <bind gaction="win.paint-none"                         keys="slash" />
     <bind gaction="app.cut"                                keys="&lt;Primary&gt;x, F2" />
     <bind gaction="app.copy"                               keys="&lt;Primary&gt;c, F3"/>
@@ -187,10 +189,10 @@
     <!-- Object Transform -->
     <bind gaction="app.transform-reapply"                  keys="&lt;Primary&gt;d" />
     <bind gaction="app.transform-scale(2.0)"               keys="&lt;primary&gt;period, &lt;primary&gt;greater" />
-    <bind gaction="app.transform-grow-step(1.0)"           keys="period, 		      greater" /> <!-- uses preference step value -->
+    <bind gaction="app.transform-grow-step(1.0)"           keys="greater" /> <!-- uses preference step value; plain period is paint-gradient -->
     <bind gaction="app.transform-grow-screen(2.0)"         keys="&lt;alt&gt;period, &lt;alt&gt;greater" />
     <bind gaction="app.transform-scale(0.5)"               keys="&lt;primary&gt;comma, &lt;primary&gt;less" />
-    <bind gaction="app.transform-grow-step(-1.0)"          keys="comma, less" />  <!-- shrink -->
+    <bind gaction="app.transform-grow-step(-1.0)"          keys="less" />  <!-- shrink; plain comma is paint-color -->
     <bind gaction="app.transform-grow-screen(-2.0)"        keys="&lt;alt&gt;comma, &lt;alt&gt;less" />  <!-- shrink -->
 
     <!-- Path -->

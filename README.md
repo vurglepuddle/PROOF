@@ -95,7 +95,9 @@ its separations against the printer’s requirements before production.
   Properties follows the selection. Stroke and Layers can dock alongside it.
 - **Color.** Keep CMYK numbers through editing and copy/paste. Set the
   rendering intent and black-point compensation. Load `.ase`, `.acb` and
-  `.ai` palettes.
+  `.ai` palettes. With the [Illustrator keymap](doc/PROOF-fill-stroke-controls.md),
+  press `X` to switch between Fill and Stroke. Press `,` to restore that
+  target's last solid color or `.` to fit its last gradient to a selection.
 - **Spot plates.** Supported Classic gradients keep their spot plates in
   PDF and on the PDF page of a native Illustrator file, including some
   linear and radial fills mixing one spot with RGB under a solid or

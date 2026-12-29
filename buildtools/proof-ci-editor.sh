@@ -680,6 +680,13 @@ case "$scope" in
             CmykPickerTest.ProfileChoicesKeepExactFilesAndMissingPreferences
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_stroke-style \
             StrokeStyleTest.StatusLastSetColorChangesOnlyItsOwnPaint \
+            StrokeStyleTest.PaintControlsRestoreLastSolidColorOfEachTarget \
+            StrokeStyleTest.PaintControlsFitLastGradientOfEachTargetToNewShape \
+            StrokeStyleTest.PaintControlsRestoreTheSwatchButNeverReuseADeletedId \
+            StrokeStyleTest.PaintControlsRecoverACollectedGradientWithItsInk \
+            StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
+            StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
+            StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
             StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
             StrokeStyleTest.WidthEditReportsChangedCloneSpacingOnItsOwnDesktop \
