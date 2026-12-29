@@ -4,6 +4,8 @@ target_sources(inkscape_base PRIVATE
   dir-util.cpp
   file.cpp
   file-export-cmd.cpp
+  ink-plates.cpp
+  ink-plates.h
   link-policy.cpp
   recent-files.cpp
   resource.cpp

@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
 
@@ -356,11 +356,235 @@ def shaded_control(filename):
     writer.write(filename)
 
 
+def path_probes():
+    # Six plate amounts, in C M Y K S T order. Probe the fill and both halves of each stroke.
+    return {
+        'fill': (40, '261000'), 'following ordinary': (120, '001000'),
+        'stroke only outside': (174, '260100'), 'stroke only inside': (182, '001100'),
+        'stroke only centre': (200, '001000'), 'fill only centre': (280, '261000'),
+        'fill only stroke': (262, '000100'), 'both inside': (342, '261100'),
+        'mode zero': (440, '001000'), 'spot over process': (520, '260010'),
+        'process over spot': (600, '001010'), 'named zero': (680, '000001'),
+        'omitted spot': (760, '000011'), 'clone': (840, '261000'),
+    }
+
+
+def sampled_planes(out, inkscape, gs, env, run, check):
+    names = ('Cyan', 'Magenta', 'Yellow', 'Black', 'SpotS', 'SpotT')
+
+    def read_planes(folder, size, dpi, expected, status='complete'):
+        root = ET.parse(folder / 'plates.xml').getroot()
+        assert root.tag == 'plates' and root.get('status') == status, root.attrib
+        assert (int(root.get('width')), int(root.get('height'))) == size and float(root.get('dpi')) == dpi
+        records = root.findall('plate')
+        assert [record.get('name') for record in records] == list(expected), root.attrib
+        assert root.find('unknown').get('file') == 'unknown.tif'
+        images = {}
+        for i, record in enumerate(records):
+            assert record.get('index') == str(i) and record.get('file') == f'plate-{i}.tif'
+            with Image.open(folder / record.get('file')) as image:
+                assert image.size == size and image.tag_v2[262] == 0
+                assert tuple(round(x, 3) for x in image.info['dpi']) == (dpi, dpi)
+                images[record.get('name')] = image.convert('L')
+        with Image.open(folder / 'unknown.tif') as image:
+            assert image.size == size and image.tag_v2[262] == 1
+            unknown = image.convert('L')
+        if status == 'complete':
+            assert not unknown.getbbox(), unknown.getbbox()
+        return images, unknown
+
+    def compare(label, svg, size, dpi, expected, page=1):
+        doc = out / (label + '.svg')
+        doc.write_text(svg, encoding='utf-8')
+        folder = out / ('plates-' + label)
+        pdf = out / (label + '.pdf')
+        run(label, inkscape, doc, f'--actions=export-page:{page};export-dpi:{dpi};export-ink-plates:{folder};'
+                                  f'export-filename:{pdf};export-do')
+        images, _ = read_planes(folder, size, dpi, expected)
+        run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
+            f'-r{dpi}', f'-sOutputFile={out / label}.tif', pdf)
+        for name, plane in images.items():
+            with Image.open(out / f'{label}({name}).tif') as reference:
+                assert reference.size == size
+                other = reference.convert('L')
+                delta = ImageChops.difference(plane, other)
+                if label != 'flat' or name.startswith('Spot'):
+                    assert delta.getextrema()[1] <= 1, (name, delta.getbbox(), delta.getextrema())
+                    continue
+                # Ghostscript includes the far pixel on aligned stroke edges.
+                # Require the adjacent values to agree in both directions.
+                # A new line across blank paper would fail this comparison.
+                for a, b in ((plane, other), (other, plane)):
+                    low = ImageChops.subtract(b.filter(ImageFilter.MinFilter(3)), a)
+                    high = ImageChops.subtract(a, b.filter(ImageFilter.MaxFilter(3)))
+                    assert max(low.getextrema()[1], high.getextrema()[1]) <= 1, (name, delta.getbbox())
+        check(label + ' plates versus PDF', True, list(images))
+        return images
+
+    def refuse(label, svg, actions):
+        result = subprocess.run([inkscape, svg, '--actions=' + actions], env=env, capture_output=True, timeout=60)
+        (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
+        assert result.returncode == 1 and b'export-ink-plates' in result.stdout + result.stderr, result
+
+    planes = compare('flat', control(), (880, 80), 96, names)
+    for label, (x, code) in path_probes().items():
+        actual = [255 - planes[name].getpixel((x, 40)) for name in names]
+        expected = [{'0': 0, '1': 255, '2': 51, '6': 153}[c] for c in code]
+        assert actual == expected, (label, actual, expected)
+    check('flat ink centres', True, len(path_probes()))
+
+    def scene(content, attributes=''):
+        return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
+                'xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK" '
+                f'width="300" height="144" viewBox="0 0 150 72" {attributes}>{content}</svg>')
+
+    clipped = scene("""
+        <defs>
+          <clipPath id="cut" clipPathUnits="objectBoundingBox">
+            <path clip-rule="evenodd" d="M0 0H1V1H0Z M.25 .25H.75V.75H.25Z"/>
+          </clipPath>
+        </defs>
+        <rect width="150" height="72" fill="device-cmyk(.2 .6 0 0)"/>
+        <g opacity=".5" transform="translate(32 12)">
+          <rect width="72" height="48" fill="device-cmyk(0 0 0 1)"/>
+          <rect x="24" width="72" height="48" fill="device-cmyk(0 0 1 0)" clip-path="url(#cut)"/>
+        </g>
+        <path d="M12 4H144" stroke="device-cmyk(0 1 0 0)" stroke-width="4" stroke-dasharray="8 4"/>
+        <rect x="120" y="52" width="20" height="16" fill="device-cmyk(1 0 0 0)"/>
+        """)
+    partial = scene("""
+        <rect width="150" height="72" fill="device-cmyk(0 0 0 .4)"/>
+        <g opacity=".5">
+          <rect x="12" y="16" width="28" height="24" fill="device-cmyk(1 0 0 0)" proof:overprint="fill"/>
+        </g>
+        <g proof:knockout="true">
+          <rect x="60" y="16" width="28" height="24" fill="device-cmyk(0 1 0 0)"/>
+        </g>
+        <rect x="108" y="16" width="28" height="24" fill="#00ff00"/>
+        <rect display="none" width="150" height="72" fill="#ff0000"/>
+        """)
+
+    compare('clipped', clipped, (600, 288), 192, names[:4])
+    doc = out / 'partial.svg'
+    doc.write_text(partial, encoding='utf-8')
+    folder = out / 'not-all'
+    refuse('not-all', doc, f'export-ink-plates:{folder}')
+    _, unknown = read_planes(folder, (300, 144), 96, names[:4], 'partial')
+    on = [(44, 51), (156, 44), (240, 40), (255, 45), (256, 45)]
+    off = [(6, 6), (107, 44), (199, 40), (281, 41), (280, 100)]
+    assert all(unknown.getpixel(p) == 255 for p in on) and all(unknown.getpixel(p) == 0 for p in off)
+    check('partial samples identify affected regions', True, unknown.getbbox())
+
+    sheet = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+ xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:proof="urn:x-proof:document:1"
+ width="128" height="72" viewBox="0 0 64 36" proof:color-mode="CMYK">
+ <sodipodi:namedview>
+ <inkscape:page x="0" y="0" width="64" height="36"/>
+ <inkscape:page x="80" y="8" width="40" height="24"/>
+ </sodipodi:namedview>
+ <rect width="64" height="36" fill="device-cmyk(1 0 0 0)"/>
+ <rect x="84" y="12" width="24" height="12" fill="device-cmyk(0 .2 0 .4)"/>
+ </svg>"""
+    page = compare('sheet', sheet, (80, 48), 96, names[:4], page=2)
+    assert page['Cyan'].getextrema() == (255, 255)
+    assert ImageOps.invert(page['Black']).getbbox() == (8, 8, 56, 32)
+
+    def compare_partial(label, svg, size, expected):
+        doc = out / (label + '.svg')
+        doc.write_text(svg, encoding='utf-8')
+        folder = out / label
+        pdf = out / (label + '.pdf')
+        refuse(label, doc, f'export-ink-plates:{folder};export-filename:{pdf};export-do')
+        planes, mask = read_planes(folder, size, 96, expected, 'partial')
+        run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
+            '-r96', f'-sOutputFile={out / label}.tif', pdf)
+        for name, plane in planes.items():
+            with Image.open(out / f'{label}({name}).tif') as ref:
+                assessed = ImageChops.subtract(ImageChops.difference(plane, ref.convert('L')), mask)
+                assert assessed.getextrema()[1] <= 1, (label, name, assessed.getbbox(), assessed.getextrema())
+        return planes, mask
+
+    # None, a bad Registration alternate and a stop-only ink can fall back
+    # to preview colour in the PDF. A valid spot inside a translucent group
+    # and ordinary Registration remain measurable.
+    boundaries = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:proof="urn:x-proof:document:1"
+     width="480" height="96" proof:color-mode="CMYK">
+<defs>
+<rect id="original" width="30" height="30" fill="device-cmyk(1 0 0 0)"/>
+<symbol id="symbol" viewBox="0 0 10 10"><rect width="8" height="8" fill="device-cmyk(0 1 0 0)"/></symbol>
+<linearGradient id="none" inkscape:swatch="solid" proof:ink="None" proof:ink-tint="1"
+  proof:ink-alternate="device-cmyk(0 0 0 1)">
+  <stop stop-color="device-cmyk(0 0 0 1)"/></linearGradient>
+<linearGradient id="all" inkscape:swatch="solid" proof:ink="All" proof:ink-tint="1"
+  proof:ink-alternate="device-cmyk(0 0 0 1)">
+  <stop stop-color="device-cmyk(0 0 0 1)"/></linearGradient>
+<linearGradient id="stop" inkscape:swatch="solid">
+  <stop stop-color="device-cmyk(0 0 0 1)" proof:ink="SpotS" proof:ink-tint="1"
+  proof:ink-alternate="device-cmyk(0 0 0 1)"/></linearGradient>
+<linearGradient id="valid" inkscape:swatch="solid" proof:ink="RealInk" proof:ink-tint="1"
+  proof:ink-alternate="device-cmyk(1 0 0 0)">
+  <stop stop-color="device-cmyk(1 0 0 0)"/>
+</linearGradient>
+<linearGradient id="reg" inkscape:swatch="solid" proof:ink="All" proof:ink-tint="1"
+  proof:ink-alternate="device-cmyk(1 1 1 1)">
+  <stop stop-color="device-cmyk(1 1 1 1)"/>
+</linearGradient>
+</defs>
+<rect width="480" height="96" fill="device-cmyk(0 0 .2 0)"/>
+<rect x="10" y="10" width="40" height="60" visibility="hidden" fill="device-cmyk(0 0 0 1)"/>
+<rect x="70" y="10" width="40" height="60" fill="rgba(0,0,0,0)"/>
+<rect x="130" y="10" width="40" height="60" fill="url(#none)"/>
+<rect x="190" y="10" width="40" height="60" fill="url(#all)"/>
+<rect x="250" y="10" width="40" height="60" fill="url(#stop)"/>
+<use xlink:href="#original" x="310" y="20"/>
+<use xlink:href="#symbol" x="370" y="10" width="60" height="60"/>
+<g opacity=".5"><rect x="430" y="10" width="40" height="48" fill="url(#valid)"/></g>
+<rect x="430" y="65" width="40" height="20" fill="url(#reg)"/>
+</svg>"""
+    planes, mask = compare_partial('boundaries', boundaries, (480, 96), (*names[:4], 'RealInk'))
+    assert [x for x in (30, 90, 150, 210, 270, 325, 388, 450) if mask.getpixel((x, 35))] == [150, 210, 270]
+    assert mask.histogram()[255] == 3 * 40 * 60
+    assert abs(planes['RealInk'].getpixel((450, 35)) - 128) <= 1
+    assert all(plane.getpixel((450, 75)) == 0 for plane in planes.values())
+    check('swatch qualification, visibility and clones', True, mask.getbbox())
+
+    # The two transparent wrappers are the only operations whose overprint
+    # the PDF writer reports as unsupported. Compare every other pixel.
+    svg, cells = nested(False)
+    _, mask = compare_partial('instances', svg, (80 * len(cells), 80), names[:4])
+    assert [name for i, name in enumerate(cells) if mask.getpixel((80*i + 40, 40))] == ['faded', 'wrapped']
+    assert mask.histogram()[255] == 2 * 40 * 40
+    check('nested overprint and two excluded wrappers', True, len(cells))
+
+    folder = out / 'plates-flat'
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    refuse('overwrite', out / 'flat.svg', f'export-overwrite:1;export-ink-plates:{folder}')
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    refuse('too-large', out / 'flat.svg', f'export-dpi:10000;export-ink-plates:{out / "huge"}')
+    refuse('multi-page', out / 'flat.svg', f'export-page:1-2;export-ink-plates:{out / "range"}')
+    rgb = out / 'rgb.svg'
+    rgb.write_text(clipped.replace('proof:color-mode="CMYK"', 'proof:color-mode="RGB"'), encoding='utf-8')
+    refuse('rgb', rgb, f'export-ink-plates:{out / "rgb"}')
+    assert all(not (out / n).exists() for n in ('huge', 'range', 'rgb'))
+    check('refuse overwrite, size, page ranges and RGB', True, 'no existing files changed')
+
+    # Ink labels are data. The output paths never use these strings.
+    escaped = out / 'names.svg'
+    escaped.write_text(control().replace('proof:ink="SpotS"', 'proof:ink="Été &amp; A/B"'), encoding='utf-8')
+    folder = out / 'étude'
+    run('names', inkscape, escaped, f'--actions=export-ink-plates:{folder}')
+    images, _ = read_planes(folder, (880, 80), 96, (*names[:4], 'SpotT', 'Été & A/B'))
+    assert images['Été & A/B'].getpixel((520, 40)) == 0
+    assert set(p.name for p in folder.iterdir()) == {'plates.xml', 'unknown.tif', *(f'plate-{i}.tif' for i in range(6))}
+    check('ink names stay in the manifest', True, list(images))
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend', 'samples'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -383,6 +607,9 @@ def main():
     def check(label, ok, value):
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
+
+    if args.only in (None, 'samples'):
+        sampled_planes(out, args.inkscape, args.gs, env, run, check)
 
     if args.only == 'form-blend':
         form_blend_control(out, args.inkscape, run, check)
@@ -461,16 +688,7 @@ def main():
         svg.write_text(control(), encoding='utf-8')
         on, off = (True, 1), (False, 1)
         expected = [off, on, off, off, on, on, off, on, on, (True, 0), on, off, on, off, on, on, off, on, on]
-        # Six plate amounts, in C M Y K S T order. Probe the fill and both halves of each stroke.
-        probes = {
-            'fill': (40, '261000'), 'following ordinary': (120, '001000'),
-            'stroke only outside': (174, '260100'), 'stroke only inside': (182, '001100'),
-            'stroke only centre': (200, '001000'), 'fill only centre': (280, '261000'),
-            'fill only stroke': (262, '000100'), 'both inside': (342, '261100'),
-            'mode zero': (440, '001000'), 'spot over process': (520, '260010'),
-            'process over spot': (600, '001010'), 'named zero': (680, '000001'),
-            'omitted spot': (760, '000011'), 'clone': (840, '261000'),
-        }
+        probes = path_probes()
         for kind in ('pdf', 'ai'):
             target = out / ('paths.' + kind)
             extra = ['--export-extension=org.inkscape.output.ai.native'] if kind == 'ai' else []

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+#include <2geom/pathvector.h>
+#include <cairo.h>
+#include "display/ink/ink-compositor.h"
+
+class SPDocument;
+
+namespace Inkscape::Ink {
+
+struct PlatePen {
+    double width, miter_limit, dash_offset;
+    std::vector<double> dashes;
+    cairo_line_cap_t cap;
+    cairo_line_join_t join;
+};
+
+struct PlatePath {
+    std::shared_ptr<Geom::PathVector const> path;
+    Geom::Affine to_document;
+    bool evenodd = false;
+    std::optional<PlatePen> pen;
+
+    void append(cairo_t *cr) const;
+};
+
+struct PlatePaint {
+    PlatePath shape;
+    Paint ink;
+    bool overprint;
+    unsigned mode;
+    Geom::OptRect bounds; // conservative document bounds, absent disables tile culling
+};
+
+struct EndGroup {};
+struct BeginClip { PlatePath outline; };
+struct EndClip {};
+struct UnknownArea { Geom::OptRect bounds; };
+using PlateOp = std::variant<PlatePaint, GroupSpec, EndGroup, BeginClip, EndClip, UnknownArea>;
+
+// Capture only on the main thread. The resulting operations own their geometry
+// and paint. The spot order here also determines the names of the output planes.
+struct PlateScene {
+    Geom::Rect area;
+    std::vector<PlateOp> ops;
+    std::vector<InkId> spots;
+    std::vector<std::string> names;
+
+    static PlateScene capture(SPDocument &document, unsigned page);
+};
+
+} // namespace Inkscape::Ink

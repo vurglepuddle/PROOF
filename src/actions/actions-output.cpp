@@ -10,6 +10,13 @@
 
 #include "actions-output.h"
 
+#include <charconv>
+#include <filesystem>
+#include "colors/ink/plate-scene.h"
+#include "display/ink/plate-renderer.h"
+#include "io/file-export-status.h"
+#include "io/ink-plates.h"
+
 #include <giomm.h>  // Not <gtkmm.h>! To eventually allow a headless version!
 #include <glibmm/i18n.h>
 #include <glibmm/variant.h>
@@ -237,6 +244,51 @@ export_png_antialias(const Glib::VariantBase&  value, InkscapeApplication *app)
     app->file_export()->export_png_antialias = i.get();
 }
 
+// Headless comparison with the plates of an independently rendered PDF.
+// This action never writes over a prior export, even with export-overwrite.
+static void export_ink_plates(Glib::VariantBase const &value, InkscapeApplication *app)
+{
+    namespace Ink = Inkscape::Ink;
+    namespace IO = Inkscape::IO;
+    auto fail = [](Glib::ustring const &message) {
+        IO::export_exit_status = EXIT_FAILURE;
+        show_output("export-ink-plates: " + message);
+    };
+    try {
+        auto *doc = app->get_active_document();
+        if (!doc) return fail(_("Open a CMYK document first."));
+        auto const folder = Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(value).get();
+        if (folder.empty()) return fail(_("Choose a new folder for the ink samples."));
+        auto const &cmd = *app->file_export();
+        unsigned page = 1;
+        if (!cmd.export_page.empty()) {
+            auto const &s = cmd.export_page.raw();
+            auto const [end, error] = std::from_chars(s.data(), s.data() + s.size(), page);
+            if (error != std::errc{} || end != s.data() + s.size() || !page) {
+                return fail(_("Choose a single page number for ink samples."));
+            }
+        }
+        auto const dpi = cmd.export_dpi == 0 ? 96 : cmd.export_dpi;
+        auto const scene = Ink::PlateScene::capture(*doc, page);
+        auto const tile = Ink::render_plates(scene, dpi);
+        if (tile.status == Ink::RenderStatus::LimitExceeded) {
+            return fail(_("The ink sample exceeds the size, ink or group limit. Try a lower resolution."));
+        }
+        if (tile.status == Ink::RenderStatus::InvalidScene) {
+            return fail(_("Cannot sample this page. Check the geometry and resolution."));
+        }
+        std::string error;
+        auto const path = std::u8string(folder.raw().begin(), folder.raw().end());
+        if (!IO::write_ink_plates(path, tile, scene.names, dpi, error)) return fail(error);
+        if (tile.status == Ink::RenderStatus::CompleteWithUnknown) {
+            return fail(_("Partial ink samples. White pixels in unknown.tif mark areas that could not be assessed."));
+        }
+        show_output(_("Wrote the ink samples and plates.xml."), false);
+    } catch (std::exception const &e) {
+        fail(e.what());
+    }
+}
+
 void
 export_do(InkscapeApplication *app)
 {
@@ -288,6 +340,7 @@ std::vector<std::vector<Glib::ustring>> raw_data_output =
     {"app.export-png-compression",    N_("Export PNG Compression"),    SECTION, N_("Set compression level for PNG export")               },
     {"app.export-png-antialias",      N_("Export PNG Antialiasing"),   SECTION, N_("Set antialiasing level for PNG export")              },
 
+    {"app.export-ink-plates",         N_("Sample Ink Plates"),         SECTION, N_("Write diagnostic TIFFs of one CMYK page to a new folder") },
     {"app.export-do",                 N_("Do Export"),                 SECTION, N_("Do export")                                          }
     // clang-format on
 };
@@ -295,6 +348,7 @@ std::vector<std::vector<Glib::ustring>> raw_data_output =
 std::vector<std::vector<Glib::ustring>> hint_data_output =
 {
     // clang-format off
+    {"app.export-ink-plates",         N_("Enter the path of a new folder for the plate samples")      },
     {"app.export-type",               N_("Enter string for the file type")                               },
     {"app.export-filename",           N_("Enter string for the file name")                               },
     {"app.export-overwrite",          N_("Enter 1/0 for Yes/No to overwrite exported file")              },
@@ -376,6 +430,7 @@ add_actions_output(InkscapeApplication* app)
     gapp->add_action_with_parameter( "export-png-antialias",     Int,    sigc::bind(sigc::ptr_fun(&export_png_antialias),     app));
 
     // Extra
+    gapp->add_action_with_parameter( "export-ink-plates",        String, sigc::bind(sigc::ptr_fun(&export_ink_plates),   app));
     gapp->add_action(                "export-do",                        sigc::bind(sigc::ptr_fun(&export_do),           app));
     // clang-format on
 #else

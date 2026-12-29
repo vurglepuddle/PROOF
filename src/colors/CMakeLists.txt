@@ -7,6 +7,8 @@ set(colors_SRC
 	document-colors.cpp
 	ink/ink-table.cpp
 	ink/paint-resolver.cpp
+	ink/plate-scene.cpp
+	ink/plate-scene.h
 	ink/ink-table.h
 	ink/ink-source.h
 	ink/paint-resolver.h

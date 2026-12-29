@@ -45,3 +45,52 @@ Each line describes one pixel, its paints and groups and its expected six
 tints. The reference keeps straight colours and alpha separately. The
 Windows inks job compares 10,000 generated examples within 0.00001 per
 plate. Output from a PDF interpreter needs a separate comparison.
+
+## Sampling one page
+
+In a command line, give `export-ink-plates` the name of a new folder in an
+existing directory. This example selects page two at 192 pixels per inch.
+
+```
+inkscape drawing.svg --actions="export-page:2;export-dpi:192;export-ink-plates:sample"
+```
+
+The defaults are page one and 96 pixels per inch. A range, an RGB document,
+an invalid CMYK setup and a folder that already exists are refused. The
+action ignores `export-overwrite`. For a second run, choose a different folder.
+
+Read `plates.xml` first. It lists the size, resolution, plate numbers and
+ink names. Each numbered TIFF is an eight-bit tint plane. It looks black
+at full ink and white at zero ink. File names do not depend on ink names.
+A failed write can leave files without a manifest. Discard those results.
+
+* `complete` means every sampled pixel on that page was assessed by this
+  model. Thin marks can fall between samples.
+* `partial` means some pixels could not be assessed. The command exits
+  with status 1. Display `unknown.tif` over the result and exclude every
+  white pixel from measurements. This mask has the opposite polarity from
+  an ink plane.
+
+The scene copies paint and geometry on the document thread. The renderer
+can work from that copy after the document closes. It draws clipped
+coverage into 256-pixel tiles, including strokes and dashes, then combines
+the tints with the same plate rules as the single-pixel tests. Page output
+also counts against the memory limit. Each side is limited to 16,384 pixels.
+
+The first supported cases are ordinary paths with solid CMYK, qualified
+spot inks and Registration. They include group opacity, clips, instances,
+and flat overprint that the modern PDF writer can preserve. A `None`
+swatch or malformed Registration can fall back to its preview colour in
+PDF, so the sampler excludes these areas. It also excludes conversions,
+blends other than Normal, authored knockout groups, masks, gradients,
+patterns, images and text. Some exclusions use a conservative bounding
+box or the whole page where reliable bounds are missing.
+
+`pdf-overprint-smoke.py --only samples` compares these TIFFs with the
+separations Ghostscript produces from PROOF's PDF. The comparisons include
+the two spot plates, a translucent group, an object-relative clip, a
+second page, transformed clones, and areas that must remain unassessed.
+For straight strokes in the first chart the two rasterizers can place a
+boundary one pixel apart. That comparison checks the neighbourhood in
+both directions. Elsewhere the assessed samples must agree within one
+eight-bit step.

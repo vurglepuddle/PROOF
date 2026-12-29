@@ -2,11 +2,18 @@
 #include <array>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <sstream>
 #include <gtest/gtest.h>
 
 #include "display/ink/ink-compositor.h"
+#include "display/ink/plate-renderer.h"
+#include "colors/ink/plate-scene.h"
+#include "doc-per-case-test.h"
+#include "document-undo.h"
+#include "object/sp-object.h"
+#include "xml/repr.h"
 
 namespace Inkscape::Ink {
 namespace {
@@ -182,6 +189,48 @@ TEST(InkCompositorTest, InvalidOrExcessiveWorkNeverReturnsAPartialTile)
     InkCompositor closed(1, 1);
     closed.pop_group();
     check(std::move(closed), invalid);
+}
+
+struct PlateSceneTest : DocPerCaseTest {};
+
+TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
+{
+    std::string_view const markup = R"svg(<svg width="272" height="56"
+      xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+      <defs><clipPath id="c"><rect x="246" y="8" width="20" height="36"/></clipPath></defs>
+      <path id="p" d="M0 0H272V56H0Z" fill="device-cmyk(.25 0 0 0)" clip-path="url(#c)"/>
+    </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(markup);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const path = doc->getObjectById("p")->getRepr();
+    path->setAttribute("fill", "device-cmyk(.75 0 0 0)");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Change cyan"), "");
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const edited = PlateScene::capture(*doc, 1);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    auto const original = PlateScene::capture(*doc, 1);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    doc.reset();
+
+    auto future = std::async(std::launch::async, [&] { return render_plates(edited, 96); });
+    auto first = render_plates(original, 96);
+    auto second = future.get();
+    ASSERT_EQ(first.status, RenderStatus::Complete);
+    ASSERT_EQ(second.status, RenderStatus::Complete);
+    ASSERT_EQ(first.data.size(), 4u * 272 * 56);
+    ASSERT_EQ(second.data.size(), first.data.size());
+    // Both sides of the tile boundary and both boundaries of the clip.
+    for (unsigned x : {245, 246, 255, 256, 265, 266}) {
+        bool const visible = x >= 246 && x < 266;
+        EXPECT_NEAR(first.data[272 * 20 + x], visible ? .25 : 0, 1e-5);
+        EXPECT_NEAR(second.data[272 * 20 + x], visible ? .75 : 0, 1e-5);
+    }
 }
 
 // testfiles/cli_tests/ink-reference.py independently evaluates straight
