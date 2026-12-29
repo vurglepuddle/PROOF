@@ -153,8 +153,9 @@ full turn.
 
 One numeric baseline shift can raise or lower a whole run on a
 smooth path. Both edges of the line follow the letters. On an open
-path of two straight segments, an unshifted run can cross the bend
-if the turn is at most 90° and there is room for both edges to meet.
+path of up to 32 straight segments, an unshifted run can cross one
+bend if the turn is at most 90° and there is room for both edges
+to meet. Extra bends outside the lettering do not interrupt the line.
 A change of letter colour exactly at the bend can keep a single
 inherited, opaque line continuous. Both sides must have matching
 metrics and plain upright lettering. Separately styled lines keep

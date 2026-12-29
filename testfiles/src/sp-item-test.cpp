@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -353,6 +354,92 @@ TEST_F(SPItemTest, FractionalBendKeepsBothIndependentLines)
         EXPECT_EQ(layout.decoration(i).over.size(), 1u) << span.x_start << " to " << span.x_end;
     }
     EXPECT_TRUE(Text::path_decoration_gap(layout, 0));
+}
+
+TEST_F(SPItemTest, DecorationsUseOnlyTheOccupiedBend)
+{
+    // Fractional lengths throughout. The text reaches neither of the
+    // other bends. On the short middle leg it crosses two at once.
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="160" font-size="24" text-anchor="middle">
+        <defs>
+            <path id="forward" d="M10 77 L54 66 L160 25 L266 66 L310 77"/>
+            <path id="reverse" d="M310 77 L266 66 L160 25 L54 66 L10 77"/>
+            <path id="two" d="M20 76 L150 25 H170 L300 76"/>
+        </defs>
+        <text id="separate"><textPath xlink:href="#forward" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan
+            style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        <text id="inside"><textPath xlink:href="#forward" startOffset="50%"><tspan
+            style="text-decoration:underline #c00">HHH</tspan><tspan
+            style="text-decoration:underline #06c">HHH</tspan></textPath></text>
+        <text id="back"><textPath xlink:href="#reverse" startOffset="50%"><tspan
+            style="text-decoration:underline #c00">HHH</tspan><tspan
+            style="text-decoration:underline #06c">HHH</tspan></textPath></text>
+        <text id="shared" text-decoration="underline line-through"><textPath
+            xlink:href="#forward" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan></textPath></text>
+        <text id="multiple" text-decoration="line-through"><textPath
+            xlink:href="#two" startOffset="50%">HHHHHH</textPath></text>
+        </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const layout = [&](char const *id) -> Text::Layout const & {
+        return cast<SPText>(doc->getObjectById(id))->layout;
+    };
+    EXPECT_TRUE(Text::path_decoration_gap(layout("separate"), 0));
+    EXPECT_TRUE(Text::path_decoration_gap(layout("back"), 0));
+    EXPECT_FALSE(Text::path_decoration_gap(layout("inside"), 0));
+    EXPECT_FALSE(Text::path_decoration_gap(layout("shared"), 0));
+    auto const left = layout("shared").decoration(0);
+    auto const right = layout("shared").decoration(1);
+    auto const joined = [](Geom::PathVector const &a, Geom::PathVector const &b) {
+        auto const first = a.boundsExact(), second = b.boundsExact();
+        ASSERT_TRUE(first && second);
+        EXPECT_NEAR(first->right(), 160, 1e-6);
+        EXPECT_NEAR(second->left(), 160, 1e-6);
+    };
+    joined(left.under, right.under);
+    joined(left.over, right.over);
+    EXPECT_TRUE(Text::missing_path_decoration(layout("multiple"), 0));
+}
+
+TEST_F(SPItemTest, DecorationBendsAllowLargeCoordinatesAndRedundantNodes)
+{
+    struct Example {
+        std::string d;
+        double middle;
+    };
+    for (auto const &example : std::array{
+             Example{"M5010 77 L5054 66 L5160 25 L5266 66 L5310 77", 5160},
+             Example{"M10 77 L5054 66 L5160 25 L5266 66 L10310 77", 5160},
+             Example{"M40 85 L80 85 L140 40 L160 25 L180 40 L240 85 L280 85", 160},
+             Example{"M40 85 L80 85 L80 85 L160 25 L240 85 L280 85", 160}}) {
+        SCOPED_TRACE(example.d);
+        std::string const svg = R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+            width="11000" height="100" font-size="24" text-anchor="middle">
+            <defs><path id="p" d=")" + example.d + R"("/></defs>
+            <text id="gap"><textPath xlink:href="#p" startOffset="50%"><tspan
+                style="text-decoration:line-through #c00">HHH</tspan><tspan
+                style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+            <text id="whole" text-decoration="underline"><textPath
+                xlink:href="#p" startOffset="50%">HHHHHH</textPath></text>
+            <text id="shared" text-decoration="line-through"><textPath
+                xlink:href="#p" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan></textPath></text>
+            </svg>)";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        auto const layout = [&](char const *id) -> Text::Layout const & {
+            return cast<SPText>(doc->getObjectById(id))->layout;
+        };
+        EXPECT_TRUE(Text::path_decoration_gap(layout("gap"), 0));
+        EXPECT_EQ(layout("whole").decoration(0).under.size(), 1u);
+        auto const left = layout("shared").decoration(0).over.boundsExact();
+        auto const right = layout("shared").decoration(1).over.boundsExact();
+        ASSERT_TRUE(left && right);
+        EXPECT_NEAR(left->right(), example.middle, 1e-6);
+        EXPECT_NEAR(right->left(), example.middle, 1e-6);
+    }
 }
 
 TEST_F(SPItemTest, IndependentLineGapsRequireTwoVisibleRuns)

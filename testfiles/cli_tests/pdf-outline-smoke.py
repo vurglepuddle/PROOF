@@ -103,11 +103,13 @@ def main():
         # its struck letters and also uses the grouped span paint path.
         source = out / 'path-decoration.svg'
         source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-          xmlns:proof="urn:x-proof:document:1" width="320" height="1000" font-size="24" font-family="sans-serif">
+          xmlns:proof="urn:x-proof:document:1" width="320" height="1300" font-size="24" font-family="sans-serif">
           <defs>
             <path id="bend" d="M20 76 L160 25 L300 76"/>
             <!-- A fractional leg length must not shorten either strike at the join. -->
             <path id="fractional" d="M-42 104 L160 25 L362 104"/>
+            <!-- The two occupied legs have another bend beyond each end of the text. -->
+            <path id="poly" d="M40 85 L80 85 L160 25 L240 85 L280 85"/>
             <path id="break" d="M20 76 L150 25 M170 25 L300 76"/>
             <path id="smooth" d="M20 76 C100 8 220 8 300 76"/>
             <clipPath id="clip"><text id="silhouette" text-anchor="middle" text-decoration="underline"><textPath
@@ -137,6 +139,13 @@ def main():
           <text id="inside" text-anchor="middle" transform="translate(0 900)"><textPath xlink:href="#bend"
             startOffset="50%"><tspan style="text-decoration:underline #f00">HHH</tspan><tspan
             style="text-decoration:underline #00f">HHH</tspan></textPath></text>
+          <text id="poly-gap" text-anchor="middle" transform="translate(0 1000)"><textPath xlink:href="#poly"
+            startOffset="50%"><tspan id="poly-start" style="text-decoration:line-through #f00">HHH</tspan><tspan
+            style="text-decoration:line-through #00f">HHH</tspan></textPath></text>
+          <text id="poly-whole" text-anchor="middle" transform="translate(0 1100)" style="text-decoration:line-through #f00">
+            <textPath xlink:href="#poly" startOffset="50%">HHHHHH</textPath></text>
+          <text id="poly-shared" text-anchor="middle" transform="translate(0 1200)" style="text-decoration:line-through #f00">
+            <textPath xlink:href="#poly" startOffset="50%">HHH<tspan fill="#333">HHH</tspan></textPath></text>
         </svg>''', encoding='utf-8')
         digest = hashlib.sha256(source.read_bytes()).digest()
         result = run('path-preflight', [args.inkscape.resolve(), '--preflight=print', source],
@@ -147,8 +156,8 @@ def main():
             ('broken', 'broken-underline', 'warning', 1), ('tilted', 'tilted-strike', 'warning', 1)], str(rows))
         gaps = [(f['object'], f['source'], f['severity'], f['page'])
                 for f in json.loads(result.stdout)['findings'] if f['rule'] == 'text-path-decoration-gap']
-        check('path-decoration: only the outside join has a gap',
-              gaps == [('gap', 'gap-start', 'warning', 1)], str(gaps))
+        check('path-decoration: only the two outside joins have a gap',
+              sorted(gaps) == [('gap', 'gap-start', 'warning', 1), ('poly-gap', 'poly-start', 'warning', 1)], str(gaps))
         for label, paths in (('path-live', False), ('path-outlined', True)):
             pdf = export(label, source, False, text=paths)
             log = (out / (label + '.log')).read_text(encoding='utf-8', errors='replace')
@@ -156,34 +165,42 @@ def main():
             check(label + ': one warning for the two affected objects', len(warnings) == 1 and
                   warnings[0].startswith(('Warning [broken, tilted]:', 'Warning [tilted, broken]:')), str(warnings))
             joins = [line for line in log.splitlines() if 'Check the gap at the bend' in line]
-            check(label + ': one warning for the outside join',
-                  len(joins) == 1 and joins[0].startswith('Warning [gap]:'), str(joins))
+            check(label + ': one warning names both outside joins',
+                  len(joins) == 1 and joins[0].startswith(('Warning [gap, poly-gap]:', 'Warning [poly-gap, gap]:')), str(joins))
             ops = operators(PdfReader(pdf, strict=True))
             check(label + ': expected text mode', (b'BT' in ops) != paths)
             # Keep the warning tied to what this writer actually left off the page.
             # Once the missing lines are supported the findings must change too.
             image = render(label + '-render', pdf)
+
+            def stripe(row):
+                top, bottom = [round(image.height * i / 13) for i in (row, row + 1)]
+                return image.crop((0, top, image.width, bottom))
+
             for row, story in enumerate(('corner', 'raised', 'regular', 'broken', 'tilted')):
-                top, bottom = [round(image.height * i / 10) for i in (row, row + 1)]
-                region = image.crop((0, top, image.width, bottom))
+                region = stripe(row)
                 colors = region.getcolors(region.width * region.height)
                 letters = sum(n for n, rgb in colors if max(rgb) < 205)
                 red = sum(n for n, (r, g, b) in colors if r > max(g, b) + 60)
                 check(f'{label}: visible letters and expected decoration on {story}',
                       letters > 200 and (red > 60 if row < 3 else red == 0),
                       f'letters={letters}, red={red}')
-            # Both colours print. There is a visible break between the
-            # independent strokes on the outside of the same bend.
-            stripe = image.crop((0, round(image.height * .8), image.width, round(image.height * .9)))
-            red_x, blue_x = [], []
-            for i, (r, g, b) in enumerate(stripe.getdata()):
-                if r > max(g, b) + 60:
-                    red_x.append(i % stripe.width)
-                if b > max(r, g) + 60:
-                    blue_x.append(i % stripe.width)
-            check(label + ': a visible gap separates the two painted halves',
-                  bool(red_x and blue_x and max(red_x) + 1 < min(blue_x)),
-                  f'last red={max(red_x, default=None)}, first blue={min(blue_x, default=None)}')
+            for row, story in ((8, 'gap'), (10, 'poly-gap'), (11, 'poly-whole'), (12, 'poly-shared')):
+                region = stripe(row)
+                red_x, blue_x = set(), set()
+                for i, (r, g, b) in enumerate(region.getdata()):
+                    if r > max(g, b) + 60:
+                        red_x.add(i % region.width)
+                    if b > max(r, g) + 60:
+                        blue_x.add(i % region.width)
+                if story.endswith('gap'):
+                    check(f'{label}: a visible gap separates both colours on {story}',
+                          bool(red_x and blue_x and max(red_x) + 1 < min(blue_x)),
+                          f'last red={max(red_x, default=None)}, first blue={min(blue_x, default=None)}')
+                else:
+                    middle = region.width // 2
+                    missing = sorted(set(range(middle - 12, middle + 12)) - red_x)
+                    check(f'{label}: continuous strike across {story}', not missing, f'missing columns={missing}')
         check('path-decoration: source unchanged', hashlib.sha256(source.read_bytes()).digest() == digest)
         finish()
 

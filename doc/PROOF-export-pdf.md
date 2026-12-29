@@ -758,6 +758,7 @@ missing on visible path lettering, with live text or text converted
 to paths. A common solid line can continue across a change of letter
 colour at a bend. A separate warning identifies a gap between two
 independent solid lines at a simple bend, even when both sides print.
+Both checks allow extra bends beyond the ends of the lettering.
 The check uses the same [limits as Print Preflight](PROOF-preflight.md).
 PROOF leaves the two styles intact. Check the named objects before
 printing.
