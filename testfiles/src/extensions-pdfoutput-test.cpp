@@ -525,6 +525,83 @@ TEST(MissingLinkSaveTest, DiscardProtectsClipsMasksAndUnmatchableCopies)
     EXPECT_FALSE(doc->getObjectById("content"));
 }
 
+TEST(MissingLinkSaveTest, LinkedPicturesAreListedInOrderWithoutTouchingTheDocument)
+{
+    using namespace Inkscape;
+    using Ids = std::vector<std::string>;
+    if (!Application::exists()) Application::create(false);
+    auto *dir = g_dir_make_tmp("proof-links-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    std::string const folder = dir, present = folder + "/present.png", replacement = folder + "/replacement.png";
+    g_free(dir);
+    auto cleanup = scope_exit([&] {
+        g_remove(present.c_str());
+        g_remove(replacement.c_str());
+        g_rmdir(folder.c_str());
+    });
+    std::string const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    gsize size = 0;
+    auto *bytes = g_base64_decode(png.c_str(), &size);
+    for (auto const &file : {present, replacement}) {
+        ASSERT_TRUE(g_file_set_contents(file.c_str(), reinterpret_cast<char *>(bytes), size, nullptr));
+    }
+    g_free(bytes);
+    auto *uri = g_filename_to_uri(present.c_str(), nullptr, nullptr);
+    ASSERT_TRUE(uri);
+    std::string const link = uri, box = "width='20' height='20' preserveAspectRatio='none' ";
+    g_free(uri);
+    auto doc = SPDocument::createNewDocFromMem("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>"
+        "<defs><mask id='mask'><image id='inmask' " + box + "href='" + link + ".missing'/></mask></defs>"
+        "<g><image id='healthy' " + box + "href='" + link + "'/></g>"
+        "<image id='embedded' " + box + "href='data:image/png;base64," + png + "'/>"
+        "<image id='uppercase' " + box + "href='DATA:image/png;base64," + png + "'/>"
+        "<image id='empty' " + box + "href=''/><image id='absent' " + box + "/>"
+        "<image id='lost' " + box + "href='" + link + ".lost'/>"
+        "<image id='again' " + box + "href='" + link + "'/><use id='use' href='#healthy'/></svg>");
+    ASSERT_TRUE(doc);
+    // A clone has no id of its own, and shares the node of the picture it shows.
+    auto const ids = [](std::vector<SPImage *> const &images) {
+        Ids out;
+        for (auto *image : images) {
+            auto const *id = image->getRepr()->attribute("id");
+            out.push_back(std::string(image->cloned ? "clone of " : "") + (id ? id : ""));
+        }
+        return out;
+    };
+    Ids const all{"inmask", "healthy", "lost", "again", "clone of healthy"}, unresolved{"inmask", "lost"}, resolved{"inmask"};
+    EXPECT_TRUE(sp_images_linked(nullptr).empty());
+    EXPECT_EQ(ids(sp_images_missing(doc.get())), unresolved);
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Prepare links"), "");
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    EXPECT_EQ(ids(sp_images_linked(doc.get())), all);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+
+    // A resolved link keeps its place in the list; only the missing ones change.
+    ASSERT_EQ(sp_images_relink(cast<SPImage>(doc->getObjectById("lost")), replacement), 1u);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Relink pictures that can't be found"), "");
+    EXPECT_EQ(ids(sp_images_linked(doc.get())), all);
+    EXPECT_EQ(ids(sp_images_missing(doc.get())), resolved);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(ids(sp_images_linked(doc.get())), all);
+    EXPECT_EQ(ids(sp_images_missing(doc.get())), unresolved);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_EQ(ids(sp_images_linked(doc.get())), all);
+    EXPECT_EQ(ids(sp_images_missing(doc.get())), resolved);
+
+    // Listing doesn't look for the file of a link that has just changed; asking what is missing does.
+    auto *healthy = cast<SPImage>(doc->getObjectById("healthy"));
+    ASSERT_TRUE(healthy);
+    healthy->getRepr()->setAttribute("href", (link + ".moved").c_str());
+    EXPECT_EQ(ids(sp_images_linked(doc.get())), all);
+    EXPECT_FALSE(healthy->missing);
+    EXPECT_EQ(ids(sp_images_missing(doc.get())), (Ids{"inmask", "healthy", "clone of healthy"}));
+    EXPECT_TRUE(healthy->missing);
+}
+
 TEST(PrepressColorTest, LabFallbacksAndEmptyNamesAreFindings)
 {
     using namespace Inkscape;

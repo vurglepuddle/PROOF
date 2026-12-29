@@ -34,6 +34,8 @@ may offer fewer controls.
    For [mesh fills](doc/PROOF-mesh-objects.md#copy-a-mesh-fill), select
    shapes without meshes, turn on **Copy mesh fills** in the Eyedropper
    toolbar and click inside a mesh. Each shape gets an editable copy.
+   Use **File > [Links](doc/PROOF-links.md)** to find a placed picture,
+   filter for missing files or replace just one placement.
 3. **Check the drawing at print size.** Open **File > [Print Preflight](doc/PROOF-preflight.md)**.
    Review missing or changed links, effective picture resolution, small
    type, thin lines, RGB paint, conflicting ink names and exposed trim

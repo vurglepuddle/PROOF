@@ -45,7 +45,9 @@ numeric entry and cancelling a preview if either shape goes away
 or its outline changes.
 **Pictures** checks independent smoothing on pictures and masks. Its native
 save checks include four-decimal CMYK channels through SVG and two native
-saves, with profile, preview and rendering intent controls.
+saves, with profile, preview and rendering intent controls. The Links panel
+checks use a simulated file chooser to cover selection, relinking, Undo
+and switching documents without desktop input.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes
 with isolated blends and a separate overprinting fill on a second print.

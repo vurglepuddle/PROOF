@@ -113,6 +113,14 @@ private:
 void sp_embed_image(Inkscape::XML::Node *imgnode, Inkscape::Pixbuf *pb);
 void sp_embed_svg(Inkscape::XML::Node *image_node, std::string const &fn);
 
+/**
+ * PROOF: every linked picture of `document`, found or missing, in its order: each placement of
+ * a file on its own, with those in its definitions and clones.
+ *
+ * This opens no file and brings nothing up to date. A link that has just changed is listed at
+ * once, but its linkMissing() is only right after the document's next update.
+ */
+std::vector<SPImage *> sp_images_linked(SPDocument *document);
 /// PROOF: the linked pictures of `document` whose files can't be found or read, in its order.
 std::vector<SPImage *> sp_images_missing(SPDocument *document);
 /**

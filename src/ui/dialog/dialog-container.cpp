@@ -31,6 +31,7 @@
 #include "ui/dialog/font-collections-manager.h"
 #include "ui/dialog/icon-preview.h"
 #include "ui/dialog/inkscape-preferences.h"
+#include "ui/dialog/links.h"
 #include "ui/dialog/livepatheffect-editor.h"
 #include "ui/dialog/object-attributes.h"
 #include "ui/dialog/stroke-panel.h"
@@ -121,6 +122,7 @@ std::unique_ptr<DialogBase> DialogContainer::dialog_factory(Glib::ustring const 
     else if (dialog_type == "LivePathEffect")     return std::make_unique<LivePathEffectEditor>();
     else if (dialog_type == "ObjectProperties")   return std::make_unique<ObjectAttributes>();
     else if (dialog_type == "Stroke")             return std::make_unique<StrokePanel>();
+    else if (dialog_type == "Links")              return std::make_unique<LinksPanel>();
     else if (dialog_type == "Objects")            return std::make_unique<ObjectsPanel>();
     else if (dialog_type == "Preferences")        return std::make_unique<InkscapePreferences>();
     else if (dialog_type == "Selectors")          return std::make_unique<SelectorsDialog>();

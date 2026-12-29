@@ -162,6 +162,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/font-collections-manager.cpp
 	dialog/font-substitution.cpp
 	dialog/link-missing.cpp
+	dialog/links.cpp
 	dialog/global-palettes.cpp
 	dialog/grid-arrange-tab.cpp
 	dialog/guides.cpp
@@ -422,6 +423,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/font-collections-manager.h
 	dialog/font-substitution.h
 	dialog/link-missing.h
+	dialog/links.h
 	dialog/global-palettes.h
 	dialog/grid-arrange-tab.h
 	dialog/guides.h

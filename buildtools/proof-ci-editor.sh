@@ -118,7 +118,7 @@ case "$scope" in
                         test_object-set test_box-frame test_text-baselines
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
-    pictures)  targets=(inkscape inkscape_com test_ai-native-import
+    pictures)  targets=(inkscape inkscape_com test_ai-native-import test_links-panel
                         colors-spaces-cmyk-test colors-spaces-cms-test test_colors_document-cms) ;;
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
@@ -852,6 +852,10 @@ case "$scope" in
             TransformStrokeTest.ClonedMaskKeepsUnsupportedResourcesUneven
         ;;
     pictures)
+        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_links-panel \
+            LinksPanelTest.ListSelectFilterCancelRelinkAndUndo \
+            LinksPanelTest.SwitchingDocumentsDuringRelinkCannotRetargetIt \
+            LinksPanelTest.DeletingTheChosenPictureCannotReplaceTheNextRow
         run_suite colors-spaces-cmyk-test ColorsSpacesCmyk.FourDecimalProcessChannels
         run_suite colors-spaces-cms-test \
             ColorsSpacesCms.FourDecimalProcessChannels ColorsSpacesCms.printColor \

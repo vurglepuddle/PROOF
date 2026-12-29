@@ -1,4 +1,4 @@
-# PROOF linked pictures that can't be found
+# Linked pictures in PROOF
 
 A document can link to a picture file instead of holding it. When the file is
 gone, the document still opens, says so, and offers to link the picture again.
@@ -8,7 +8,26 @@ How such links are read from `.ai` files is described in
 [PROOF-ai-native-records.md](PROOF-ai-native-records.md). This document is
 about the editor.
 
-## What works now
+## Find a linked picture
+
+Open **File > Links** to dock the Links panel. Each placement has its own
+number, file name and status. Embedded pictures are left out. The status
+comes from the last time PROOF loaded that picture. Opening this list
+neither searches disks nor contacts a server.
+
+- Select a row to see its path. Double-click the row, press Enter or use
+  **Go to Link** to select and frame the picture. Selecting a picture on
+  the canvas also selects its row. **Missing only** filters the list.
+- **Relink…** replaces just that placement. Other placements of the same
+  file keep their links. A clone follows its original, so go to the
+  original to change it. Hidden, locked and definition-only pictures are
+  listed for reference.
+- Cancel leaves the document alone. Switching documents or deleting the
+  target while choosing a file cancels the replacement. One Undo restores
+  the link and placement. Use **File > Missing Links…** to look for a
+  group of missing files in one folder.
+
+## When a file is missing
 
 - **What shows in the picture's place.** Illustrator keeps a small picture of
   every linked file inside the document (512 pixels at most on its longer
@@ -45,16 +64,13 @@ about the editor.
   reshapes a picture's box when its file changes to one of another shape; what
   stands in for a missing file no longer counts as one.)
 
-Not yet:
-
-- **A panel of all links**, missing or not, like Illustrator's Links panel.
-  Properties > Change replaces one picture's file.
-- **A warning on export or print** while pictures are missing. What stands in
-  is what is printed: the small picture, at its low resolution.
-- **Linked files that aren't pictures** (Photoshop, PDF, Illustrator). A
-  document from Illustrator that shows one still opens from its PDF page.
-- **Taking the picture from an `.ai` file's own PDF page**, which holds it at
-  full size.
+Check [Print Preflight](PROOF-preflight.md) before printing. The canvas
+preview cannot guarantee a picture in the output. The save and export
+dialogs offer to resolve missing links. Continuing to PDF with a missing
+link can leave a blank space even when the preview looks complete. The
+Links panel does not recover a full-size picture from an Illustrator
+file's PDF page or extend the [native writer](PROOF-ai-interchange.md)
+to linked PDF or Illustrator pages.
 
 ## Links on other computers (2026-10-21)
 
@@ -120,6 +136,7 @@ picture held in the document.
 | What shows for a missing file, `linkedFile`, `relink` | `src/object/sp-image.cpp` |
 | The missing pictures of a document, relinking from one folder | `sp_images_missing`, `sp_images_relink` in the same file |
 | The Missing Links window | `src/ui/dialog/link-missing.cpp` |
+| The dockable Links panel | `src/ui/dialog/links.cpp`, `sp_images_linked` in `src/object/sp-image.cpp` |
 | When a document opens | `src/ui/dialog/font-substitution.cpp` (`checkFontSubstitutions`) |
 | The highlight | `src/display/control/font-highlight.h` (`link_highlight_shape`) |
 | The menu entry | `win.document-missing-links` in `src/actions/actions-file-window.cpp` |
@@ -134,9 +151,17 @@ opening and from the menu, what shows for a missing picture with and without a
 kept picture, the highlight, Relink through the system's file window with the
 second picture found in the same folder, the saved file, and Undo.
 
-Unit tests:
+The three GTK cases in `test_links-panel` use a scripted file choice.
+They check selection, filtering, clones, independent replacements, cancel,
+Undo and Redo, document changes and deletion during a choice. They send
+no desktop input. Run them with `INKSCAPE_TEST_GUI=1`.
 
-- `test_ai-native-reader`: `APlacedPreviewIsPassedOverByItsCount`,
+Other targeted checks cover link handling in the reader, importer and exporter.
+
+- `test_extensions-pdfoutput` checks document order, repeated placements,
+  masks, missing and embedded pictures and unchanged XML during enumeration
+  in `MissingLinkSaveTest.LinkedPicturesAreListedInOrderWithoutTouchingTheDocument`.
+- `test_ai-native-reader` covers `APlacedPreviewIsPassedOverByItsCount`,
   `PlacedPictureKeepsThePictureTheDocumentHasOfIt`.
 - `test_ai-native-import`:
   `ALinkedPictureThatIsGoneKeepsItsLinkAndShowsWhatTheDocumentKeepsOfIt`,

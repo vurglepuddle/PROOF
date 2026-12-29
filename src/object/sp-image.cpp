@@ -607,9 +607,15 @@ gchar* SPImage::description() const {
     return ret;
 }
 
+/// Whether an address is a link, and not empty or a picture the document holds itself.
+static bool is_link(char const *href)
+{
+    return href && *href && g_ascii_strncasecmp(href, "data:", 5) != 0;
+}
+
 bool SPImage::linkMissing() const
 {
-    return missing && href && *href && g_ascii_strncasecmp(href, "data:", 5) != 0;
+    return missing && is_link(href);
 }
 
 int SPImage::pdfPage() const
@@ -624,7 +630,7 @@ int SPImage::pdfPage() const
 
 std::string SPImage::linkedFile() const
 {
-    if (!href || !*href || g_ascii_strncasecmp(href, "data:", 5) == 0) {
+    if (!is_link(href)) {
         return {};
     }
     try {
@@ -662,16 +668,14 @@ void SPImage::relink(std::string const &file)
     }
 }
 
-std::vector<SPImage *> sp_images_missing(SPDocument *document)
+/// The pictures under `root` that `wanted` picks, in document order. Only walks the tree.
+template <typename Wanted>
+static std::vector<SPImage *> images_in_order(SPObject *root, Wanted const &wanted)
 {
     std::vector<SPImage *> out;
-    if (!document || !document->getRoot()) {
-        return out;
-    }
-    document->ensureUpToDate();
     auto visit = [&](auto const &self, SPObject *object) -> void {
         if (auto *image = cast<SPImage>(object)) {
-            if (image->linkMissing()) {
+            if (wanted(*image)) {
                 out.push_back(image);
             }
             return;
@@ -680,8 +684,26 @@ std::vector<SPImage *> sp_images_missing(SPDocument *document)
             self(self, &child);
         }
     };
-    visit(visit, document->getRoot());
+    visit(visit, root);
     return out;
+}
+
+std::vector<SPImage *> sp_images_linked(SPDocument *document)
+{
+    if (!document || !document->getRoot()) {
+        return {};
+    }
+    // Not brought up to date first: that would open the file of every link that has changed.
+    return images_in_order(document->getRoot(), [](SPImage const &image) { return is_link(image.href); });
+}
+
+std::vector<SPImage *> sp_images_missing(SPDocument *document)
+{
+    if (!document || !document->getRoot()) {
+        return {};
+    }
+    document->ensureUpToDate();
+    return images_in_order(document->getRoot(), [](SPImage const &image) { return image.linkMissing(); });
 }
 
 unsigned sp_images_relink(SPImage *image, std::string const &file)

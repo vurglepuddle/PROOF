@@ -80,6 +80,7 @@ set(TEST_SOURCES
     preflight-stroke-test
     preflight-text-test
     preflight-window-test
+    links-panel-test
     export-window-test
     pdf-job-options-test
     export-window-show-test
