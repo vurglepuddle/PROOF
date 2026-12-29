@@ -2,7 +2,10 @@
 #ifndef INKSCAPE_DISPLAY_INK_COMPOSITOR_H
 #define INKSCAPE_DISPLAY_INK_COMPOSITOR_H
 
+#include <array>
 #include <cstddef>
+#include <functional>
+#include <optional>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -39,7 +42,12 @@ struct GroupSpec {
     double opacity = 1;
 };
 
-// One tile in the document's DeviceCMYK space. Normal blend, flat paints.
+// Varying process paint is evaluated once per covered pixel in tile
+// coordinates. A missing result excludes that pixel from measurements.
+using ProcessTints = std::array<double, FirstSpot>;
+using ProcessSampler = std::function<std::optional<ProcessTints>(std::size_t x, std::size_t y)>;
+
+// One tile in the document's DeviceCMYK space. Normal blend.
 // The caller qualifies the output space and supplies shape after clipping.
 // Unsupported content must be marked with paint_unknown(), never approximated
 // from its RGB appearance. No live document, drawing or style references.
@@ -52,6 +60,8 @@ public:
     void pop_group(InkCoverage mask = {});
     void paint(InkColour const &colour, InkCoverage shape = {}, double opacity = 1,
                bool overprint = false, unsigned mode = 1);
+    // Ordinary knockout only. Overprint needs explicit colourant membership.
+    void paint_process(ProcessSampler const &sampler, InkCoverage shape = {}, double opacity = 1);
     void paint_unknown(InkCoverage shape = {});
     RenderStatus status() const { return _tile.status; }
     InkTile finish() &&;
@@ -73,7 +83,7 @@ private:
     double sample(InkCoverage coverage, std::size_t pixel) const;
     double initial(Frame const &frame, std::size_t offset) const;
     void composite(InkCoverage coverage, double opacity, std::span<double const> values,
-                   ColourantSet const *painted, Frame const *child);
+                   ColourantSet const *painted, Frame const *child, ProcessSampler const *sampler = nullptr);
 };
 
 } // namespace Inkscape::Ink

@@ -9,12 +9,16 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include "colors/spaces/base.h"
 #include "display/cairo-utils.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/overprint.h"
 #include "object/even-stroke.h"
 #include "object/fillable-path.h"
+#include "object/gradient-perceptual.h"
+#include "object/gradient-rendering.h"
 #include "object/paint-visibility.h"
+#include "object/sp-gradient.h"
 #include "object/sp-clippath.h"
 #include "object/sp-item-group.h"
 #include "object/sp-marker.h"
@@ -75,6 +79,67 @@ Geom::OptRect paint_bounds(PlatePath const &outline)
         box->expandBy(0.5 * pen->width * std::max(1.5, pen->miter_limit));
     }
     return *box * outline.to_document;
+}
+
+// Each placement gets its own transform, never a reference to the server.
+// The PDF writer may convert stops, lift named inks or sample a different
+// interpolation. Admit a classic process ramp only if its printed operands
+// and the original press numbers agree.
+std::optional<Geom::Affine> gradient_placement(SPShape const &shape, bool stroke, InkGradient const &ramp)
+{
+    auto const server = stroke ? shape.style->getStrokePaintServer() : shape.style->getFillPaintServer();
+    auto const gradient = cast<SPGradient>(server);
+    if (!gradient || ramp.process != SourceSpace::DeviceCMYK || !ramp.spots.empty() ||
+        ramp.stops.size() < 2 || ramp.perceptual || PerceptualGradient::enabled(gradient) ||
+        ramp.spread != SP_GRADIENT_SPREAD_PAD) return {};
+
+    auto const &g = ramp.geometry;
+    if (!std::ranges::all_of(g, [](double x) { return std::isfinite(x); })) return {};
+    if (ramp.radial) {
+        // Only a point focus inside the circle, without the writer's clamp.
+        if (g.size() != 6 || !(g[2] > 0) || g[5] != 0 ||
+            std::hypot(g[3] - g[0], g[4] - g[1]) > .999 * g[2]) return {};
+    } else if (g.size() != 4 || (g[0] == g[2] && g[1] == g[3])) {
+        return {};
+    }
+
+    auto const box = shape.geometricBounds();
+    if (!box || !box->isFinite()) return {};
+    auto matrix = gradient->gradientTransform;
+    if (ramp.object_bbox) {
+        if (box->hasZeroArea(0)) return {};
+        matrix *= Geom::Affine(box->width(), 0, 0, box->height(), box->left(), box->top());
+    }
+    if (matrix.isSingular()) return {};
+    matrix *= shape.i2doc_affine();
+    if (matrix.isSingular()) return {};
+    auto const inverse = matrix.inverse();
+    for (unsigned i = 0; i < 6; ++i) if (!std::isfinite(inverse[i])) return {};
+
+    std::vector<double> midpoints;
+    auto const printed = GradientRendering::pdf_vector(gradient, &midpoints);
+    auto const lead = std::size_t(ramp.stops.front().offset > 0);
+    auto const tail = std::size_t(ramp.stops.back().offset < 1);
+    if (printed.stops.size() != lead + ramp.stops.size() + tail ||
+        printed.stops.size() != midpoints.size()) return {};
+    for (std::size_t i = 0; i < printed.stops.size(); ++i) {
+        auto const &stop = printed.stops[i];
+        auto const &src = ramp.stops[std::clamp(i, lead, lead + ramp.stops.size() - 1) - lead];
+        if (src.alpha != 1 || src.colour.source != SourceSpace::DeviceCMYK || src.colour.n_process != 4 ||
+            !stop.color || stop.color->getOpacity() != 1 ||
+            stop.color->getSpace()->getComponentType() != Colors::Space::Type::CMYK ||
+            stop.color->getSpace() != printed.stops.front().color->getSpace()) return {};
+        if (i >= lead && i < printed.stops.size() - tail &&
+            (src.offset != stop.offset || src.midpoint != midpoints[i])) return {};
+        // Leave discontinuities to the hard-stop checks. PDF can introduce
+        // a narrow interval at one end of the axis.
+        if (i && stop.offset <= printed.stops[i - 1].offset) return {};
+        for (unsigned c = 0; c < FirstSpot; ++c) {
+            auto const tint = src.colour.process[c];
+            if (!(tint >= 0 && tint <= 1) || std::abs((*stop.color)[c] - tint) > 1e-9) return {};
+        }
+    }
+    return inverse;
 }
 
 struct Capture {
@@ -140,7 +205,10 @@ struct Capture {
                 for (auto const &spot : ink->spots) spots.insert(spot.ink);
             }
             auto const bounds = paint_bounds(outline);
-            scene.ops.emplace_back(PlatePaint{std::move(outline), std::move(paint), op, mode, bounds});
+            std::optional<Geom::Affine> to_gradient;
+            auto const *ramp = std::get_if<std::shared_ptr<InkGradient const>>(&paint.value);
+            if (!op && ramp && *ramp) to_gradient = gradient_placement(shape, stroke, **ramp);
+            scene.ops.emplace_back(PlatePaint{std::move(outline), std::move(paint), op, mode, bounds, to_gradient});
         }
     }
 

@@ -178,6 +178,11 @@ if [[ $scope == plates ]]; then
         --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/visibility")" | tr -d '\r' | tee "$run/visibility.log"
     grep -Fxq 'PASS 20 visibility and alpha probes each on canvas, PDF and PostScript' "$run/visibility.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ink-gradient-plates-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/process-ramps")" \
+        | tr -d '\r' | tee "$run/process-ramps.log"
+    grep -Fxq 'PASS CMYK gradient plates' "$run/process-ramps.log"
     for name in placements shaded form-blend samples; do
         expected_checks=6
         if [[ $name == form-blend ]]; then expected_checks=8; fi
@@ -684,6 +689,7 @@ case "$scope" in
             InkCompositorTest.PaddedCoverageAndGroupMask \
             InkCompositorTest.UnassessedPaintIsLocalAndVisible \
             InkCompositorTest.InvalidOrExcessiveWorkNeverReturnsAPartialTile \
+            InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.IndependentStraightColourReference \
             PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_preferences \

@@ -36,6 +36,7 @@ struct PlatePaint {
     bool overprint;
     unsigned mode;
     Geom::OptRect bounds; // conservative document bounds, absent disables tile culling
+    std::optional<Geom::Affine> to_gradient; // per use, even for a shared gradient
 };
 
 struct EndGroup {};

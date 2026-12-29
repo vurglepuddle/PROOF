@@ -5,6 +5,7 @@
 #include <cmath>
 #include <memory>
 #include "colors/ink/plate-scene.h"
+#include "object/gradient-perceptual.h"
 
 namespace Inkscape::Ink {
 namespace {
@@ -42,6 +43,41 @@ void draw(cairo_t *cr, PlatePath const &path, Geom::Affine const &to_tile)
     } else {
         cairo_fill(cr);
     }
+}
+
+// Intersect a ray from the focus with the expanding circle. The capture
+// step requires a zero focal radius and a focus inside the outer circle.
+std::optional<ProcessTints> sample_gradient(InkGradient const &ramp, Geom::Point const &point)
+{
+    auto const &g = ramp.geometry;
+    double t;
+    if (ramp.radial) {
+        auto const focus = Geom::Point(g[3], g[4]);
+        auto const d = Geom::Point(g[0], g[1]) - focus;
+        auto const q = point - focus;
+        auto const a = g[2] * g[2] - Geom::dot(d, d);
+        auto const b = Geom::dot(q, d);
+        auto const c = Geom::dot(q, q);
+        auto const root = std::sqrt(b * b + a * c);
+        t = b > 0 ? c / (root + b) : (root - b) / a;
+    } else {
+        auto const from = Geom::Point(g[0], g[1]);
+        auto const d = Geom::Point(g[2], g[3]) - from;
+        t = Geom::dot(point - from, d) / Geom::dot(d, d);
+    }
+    if (!std::isfinite(t)) return {};
+    auto const &stops = ramp.stops;
+    if (t <= stops.front().offset) return stops.front().colour.process;
+    if (t >= stops.back().offset) return stops.back().colour.process;
+    auto const after = std::ranges::upper_bound(stops, t, {}, &InkGradient::Stop::offset);
+    auto const &first = *(after - 1);
+    auto const u = (t - first.offset) / (after->offset - first.offset);
+    auto const amount = PerceptualGradient::blend_at(first.midpoint, u);
+    ProcessTints ink;
+    for (unsigned i = 0; i < FirstSpot; ++i) {
+        ink[i] = std::lerp(first.colour.process[i], after->colour.process[i], amount);
+    }
+    return ink;
 }
 
 // Reuse one A8 surface per tile. Cairo computes only the shape after clipping.
@@ -104,8 +140,17 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
             cairo_surface_flush(surface.get());
             if (cairo_surface_status(surface.get()) != CAIRO_STATUS_SUCCESS) return failure(RenderStatus::InvalidScene);
             auto const *ink = paint ? std::get_if<InkColour>(&paint->ink.value) : nullptr;
-            if (ink) canvas.paint(*ink, coverage, paint->ink.alpha, paint->overprint, paint->mode);
-            else canvas.paint_unknown(coverage);
+            if (ink) {
+                canvas.paint(*ink, coverage, paint->ink.alpha, paint->overprint, paint->mode);
+            } else if (paint && paint->to_gradient) {
+                auto const &ramp = *std::get<std::shared_ptr<InkGradient const>>(paint->ink.value);
+                auto const matrix = to_tile.inverse() * *paint->to_gradient;
+                canvas.paint_process([&](std::size_t x, std::size_t y) {
+                    return sample_gradient(ramp, Geom::Point(x + .5, y + .5) * matrix);
+                }, coverage, paint->ink.alpha);
+            } else {
+                canvas.paint_unknown(coverage);
+            }
         }
         if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) return failure(RenderStatus::InvalidScene);
         if (canvas.status() == RenderStatus::LimitExceeded || canvas.status() == RenderStatus::InvalidScene) {

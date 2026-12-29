@@ -63,6 +63,33 @@ void expect_pixel(InkTile const &tile, Tints expected, std::size_t pixel = 0)
     }
 }
 
+TEST(InkCompositorTest, VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples)
+{
+    InkCompositor page(2, 2, spots);
+    page.paint(spot(V, .8));
+    std::array<std::uint8_t, 5> coverage{255, 0, 255, 255, 255};
+    unsigned calls = 0;
+    page.paint_process([&](std::size_t x, std::size_t y) {
+        ++calls;
+        return ProcessTints{double(x), 0, double(y), .2};
+    }, {1, coverage, 3}, .5);
+    auto const tile = std::move(page).finish();
+    EXPECT_EQ(calls, 3u);
+    expect_pixel(tile, {0, 0, 0, .1, 0, .4}, 0);
+    expect_pixel(tile, {0, 0, 0, 0, 0, .8}, 1);
+    expect_pixel(tile, {0, 0, .5, .1, 0, .4}, 2);
+    expect_pixel(tile, {.5, 0, .5, .1, 0, .4}, 3);
+
+    InkCompositor invalid(3, 1);
+    invalid.paint_process([](std::size_t x, std::size_t) -> std::optional<ProcessTints> {
+        if (x == 0) return {};
+        return ProcessTints{0, x == 1 ? std::numeric_limits<double>::quiet_NaN() : 1., 0, 0};
+    });
+    auto const partial = std::move(invalid).finish();
+    EXPECT_EQ(partial.status, RenderStatus::CompleteWithUnknown);
+    EXPECT_EQ(partial.unknown, (std::vector<std::uint8_t>{255, 255, 0}));
+}
+
 TEST(InkCompositorTest, OverprintRespectsZerosAndMembership)
 {
     auto check = [](InkColour const &paint, bool op, unsigned mode, Tints expected) {

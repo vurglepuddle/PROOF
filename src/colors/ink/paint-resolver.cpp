@@ -300,7 +300,7 @@ struct PaintResolver::State {
         ramp->radial = is<SPRadialGradient>(&g);
         ramp->object_bbox = g.getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX;
         ramp->geometry = g.getGradientGeom();
-        ramp->spread = g.getSpread();
+        ramp->spread = g.fetchSpread();
         for (unsigned i = 0; i < 6; ++i) ramp->transform[i] = g.gradientTransform[i];
         if (auto method = source->getAttribute("proof:gradient-method")) {
             if (std::string_view(method) == "oklab") ramp->perceptual = true;

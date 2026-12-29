@@ -82,9 +82,17 @@ spot inks and Registration. They include group opacity, clips, instances,
 and flat overprint that the modern PDF writer can preserve. A `None`
 swatch or malformed Registration can fall back to its preview colour in
 PDF, so the sampler excludes these areas. It also excludes conversions,
-blends other than Normal, authored knockout groups, masks, gradients,
-patterns, images and text. Some exclusions use a conservative bounding
-box or the whole page where reliable bounds are missing.
+blends other than Normal, authored knockout groups, masks, patterns,
+images and text. Some exclusions use a conservative bounding box or the
+whole page where reliable bounds are missing.
+
+Classic linear and radial gradients can be sampled when all stops are
+opaque process CMYK and their printed numbers agree. Each use of a
+gradient has its own placement, even when it shares stops with other
+objects. The sampler includes the flat ends and the curve on each side of
+a gradient midpoint. It excludes hard stops, overprinting gradients,
+repeating or reflected ramps, perceptual mixing and radial gradients with
+a focal radius or a focus that needs moving.
 
 `pdf-overprint-smoke.py --only samples` compares these TIFFs with the
 separations Ghostscript produces from PROOF's PDF. The comparisons include
@@ -94,3 +102,10 @@ For straight strokes in the first chart the two rasterizers can place a
 boundary one pixel apart. That comparison checks the neighbourhood in
 both directions. Elsewhere the assessed samples must agree within one
 eight-bit step.
+
+`ink-gradient-plates-smoke.py` compares object-relative and transformed
+gradients, a dashed stroke, opacity and an off-centre focus. It probes
+both sides of a tile boundary. All expected tints are checked within half
+an eight-bit step plus float noise. Two points inside curved intervals
+differ by four steps in Ghostscript. For these intervals the test also
+evaluates the PDF functions directly, to a tolerance of 0.000001.

@@ -165,12 +165,20 @@ void InkCompositor::paint(InkColour const &colour, InkCoverage shape, double opa
     if (!painted->skip) composite(shape, opacity, values, painted, nullptr);
 }
 
+void InkCompositor::paint_process(ProcessSampler const &sampler, InkCoverage shape, double opacity)
+{
+    if (!valid(shape)) return;
+    if (!sampler || !unit(opacity)) return paint_unknown(shape);
+    composite(shape, opacity, {}, nullptr, nullptr, &sampler);
+}
+
 // Normal blend in subtractive space. Store P, the premultiplied tint including
 // the backdrop, and the group's own shape and alpha. Unpainted channels in
 // compatible overprint take their blend value from the applicable backdrop.
 void InkCompositor::composite(InkCoverage coverage, double opacity, std::span<double const> values,
-                              ColourantSet const *painted, Frame const *child)
+                              ColourantSet const *painted, Frame const *child, ProcessSampler const *sampler)
 {
+    std::array<double, FirstSpot + spot_limit> varying{}; // spot tints stay zero
     auto &dst = _frames.back();
     auto const shape = _pixels * _tile.plates.size();
     auto const alpha = shape + _pixels;
@@ -184,6 +192,16 @@ void InkCompositor::composite(InkCoverage coverage, double opacity, std::span<do
         auto const amount = sample(coverage, i);
         auto const f = child ? child->planes[shape + i] : amount;
         if (f == 0) continue;
+        if (sampler) {
+            auto const tints = (*sampler)(i % _tile.width, i / _tile.width);
+            if (!tints || !std::ranges::all_of(*tints, unit)) {
+                _tile.unknown[i] = 255;
+                _tile.status = RenderStatus::CompleteWithUnknown;
+                continue;
+            }
+            std::copy(tints->begin(), tints->end(), varying.begin());
+            values = varying;
+        }
         auto const q = child ? opacity * amount : opacity;
         auto const a = child ? child->planes[alpha + i] : f;
         auto const source_alpha = q * a;
