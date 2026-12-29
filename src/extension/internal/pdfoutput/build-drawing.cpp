@@ -18,6 +18,7 @@
 #include "build-text.h"
 #include "object/sp-anchor.h"
 #include "object/even-stroke.h"
+#include "object/fillable-path.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
 #include "object/sp-image.h"
@@ -436,6 +437,17 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
 
     bool evenodd = style->fill_rule.computed == SP_WIND_RULE_EVENODD;
     auto pen = uses_even_stroke(style) ? pen_space(*shape) : Geom::identity();
+    // PDF interpreters can rasterize a filled line as a device hairline,
+    // including through the gaps of a dashed stroke. Filter only the fill.
+    std::optional<Geom::PathVector> filled;
+    if (!fill_done && !style->fill.isNone() && !std::ranges::all_of(*shape->curve(), can_fill_subpath)) {
+        filled.emplace();
+        for (auto const &path : *shape->curve()) {
+            if (can_fill_subpath(path)) filled->push_back(path);
+        }
+        if (filled->empty()) fill_done = true;
+        else if (!pen.isIdentity()) *filled *= pen;
+    }
     auto draw = [&](DrawContext &to, bool stroke) {
         if (!pen.isIdentity()) {
             to.save_state();
@@ -446,7 +458,7 @@ void DrawContext::paint_shape(SPShape const *shape, SPStyle const *context_style
         if (stroke && !style->stroke_miterlimit.set) {
             to._ctx.cmd_M(style->stroke_miterlimit.value);
         }
-        bool const closed = to.set_shape(shape);
+        bool const closed = !stroke && filled ? to.set_shape_pathvector(*filled) : to.set_shape(shape);
         if (stroke) {
             closed ? to._ctx.cmd_s() : to._ctx.cmd_S();
         } else {

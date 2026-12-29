@@ -867,11 +867,17 @@ TEST_F(PreflightReportTest, UnpaintedLinesAndHiddenThinSegments)
 {
     load(R"svg(<defs><clipPath id="lower"><rect x="0" y="20" width="40" height="50"/></clipPath></defs>
       <path id="straight" d="M10 20H90 M12 40H64Z" stroke="device-cmyk(0 0 0 1)"/>
+      <path id="axes" d="M10 20H35H90 M50 10V20V30Z M5 5L30 60" fill="red"/>
+      <path id="curve" d="M10 40Q40 0 70 40" fill="red"/>
+      <path id="both" d="M10 20H90 M30 30V60H60" fill="red"/>
       <path id="loop" d="M40 10L80 30H40L80 10Z" fill="blue"/>
       <path id="clipped" transform="scale(4 1)" d="M5 5H20V80" fill="none" stroke="black"
             stroke-width=".2" clip-path="url(#lower)"/>)svg");
     auto const report = inspect(*doc);
     EXPECT_EQ(count(report, Rule::RgbFill, "straight"), 0u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "axes"), 0u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "curve"), 1u);
+    EXPECT_EQ(count(report, Rule::RgbFill, "both"), 1u);
     EXPECT_EQ(count(report, Rule::RgbFill, "loop"), 1u);
     EXPECT_EQ(count(report, Rule::ThinStroke), 0u);
     EXPECT_EQ(count(report, Rule::StrokeUnknown, "clipped"), 1u);

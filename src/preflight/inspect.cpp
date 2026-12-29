@@ -22,6 +22,7 @@
 #include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
+#include "object/fillable-path.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
@@ -729,13 +730,7 @@ struct Capture {
             if (!target.text(matrix)) return;
         } else if (auto shape = cast<SPShape>(&item)) {
             if (!shape->curve() || shape->curve()->empty()) return;
-            // SVG implicitly closes each subpath for the fill. A single
-            // straight segment closes back over itself and paints no area.
-            // Signed area zero alone would wrongly exclude a figure eight.
-            auto const &paths = *shape->curve();
-            bool const can_fill = std::any_of(paths.begin(), paths.end(), [](auto const &p) {
-                return p.size_open() > 1 || (p.size_open() && !p.front().isLineSegment());
-            });
+            bool const can_fill = std::ranges::any_of(*shape->curve(), can_fill_subpath);
             target.paint(item, *item.style, matrix, nullptr, can_fill && !clip_excludes_fill);
             if (shape->hasMarkers()) target.add(Rule::Marker);
         } else if (is<SPUse>(&item)) {

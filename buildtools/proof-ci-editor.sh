@@ -166,6 +166,13 @@ if [[ $scope == plates ]]; then
     for name in "${cases[@]}"; do
         grep -Fxq "PASS $name" "$run/cases.log" || { echo "Missing result for $name" >&2; exit 1; }
     done
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-line-fill-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/line-fill")" \
+        | tr -d '\r' | tee "$run/line-fill.log"
+    for kind in pdf ai; do
+        grep -Fxq "PASS $kind line fills, dash gaps, compound path, arch and both lobes" "$run/line-fill.log"
+    done
     for name in placements shaded form-blend; do
         expected_checks=6
         if [[ $name == form-blend ]]; then expected_checks=8; fi

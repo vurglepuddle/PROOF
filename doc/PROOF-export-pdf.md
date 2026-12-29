@@ -689,6 +689,17 @@ The `--clone-display-only` case in `pdf-outline-smoke.py` renders
 three PDFs with live text, outlined text and outlined strokes. It
 checks both empty and painted areas.
 
+## Lines through the gaps in dashed strokes
+
+A PDF viewer can draw a device hairline for a filled path with no area.
+For a dashed stroke that line could print in the gap between two dashes.
+PROOF omits single straight segments and horizontal or vertical subpaths
+from the fill. It still draws their strokes. A shared path can contain a
+line as well as an open curve or a closed shape. The other parts retain
+their fills, including both lobes of a figure eight. Preflight applies the
+same test. `pdf-line-fill-smoke.py` checks the path operators and all four
+process plates in PDF and in the PDF page of an Illustrator copy.
+
 ## Clips and masks print as they show (2026-12-25)
 
 What shows through a clip or a mask is now the same on screen, in a PDF, in EPS and PostScript, and from

@@ -131,6 +131,7 @@ target_sources(inkscape_base PRIVATE
   stroke-plan.h
   stroke-measure.h
   even-stroke.h
+  fillable-path.h
   sp-line.h
   sp-linear-gradient.h
   sp-lpe-item.h
