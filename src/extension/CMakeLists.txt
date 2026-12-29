@@ -265,6 +265,7 @@ if(WITH_POPPLER)
         internal/pdfinput/pdf-parser.h
         internal/pdfinput/svg-builder.h
         internal/pdfinput/ai-native-open.h
+        internal/pdfinput/ai-offboard.h
         internal/pdfinput/rgb-overprint.h
         internal/pdfinput/ai-native-foreign.h
         internal/pdfinput/ai-private-data.h

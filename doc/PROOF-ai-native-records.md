@@ -274,6 +274,19 @@ identity: small details, low-contrast changes and differences below the sampled
 resolution can escape them. An artboard over a limit is weighed once more from
 larger pictures, for lines thinner than a pixel; see the 2026-10-10 trial below.
 
+When the artboards match, the comparison still says nothing about the
+artwork beyond their trim edges. On native open PROOF checks individual
+painted bounds against the union of the artboards. If some art can extend
+outside, it records a note and shows one notice with **Zoom Drawing** as
+the way to review it. Bleed can legitimately trigger this notice.
+
+Spaces between pages are outside the checked area. Separate objects and
+the filled subpaths of an ordinary compound path can sit on different
+pages without occupying the gap. The check allows 1/256 point at rounded
+edges. Transparent image borders, complex clips and masks can give
+conservative bounds. A notice changes neither the page comparison nor the
+saved drawing. A wholly unchecked opening keeps its own warning instead.
+
 A PostScript `.ai` (Illustrator 8 and older) has no PDF page, so it can't be
 weighed at all: it opens from its records alone, with a note that its art
 wasn't checked against a page, and the corpus checker counts it apart as

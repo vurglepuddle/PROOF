@@ -916,6 +916,11 @@ case "$scope" in
             AiNativeImportTest.SkewedTypeChecksHiddenSpansBeforeOutlining \
             AiNativeImportTest.TypeOutsideTheWrittenSubsetIsRefusedByName \
             AiNativeImportTest.NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf \
+            AiNativeImportTest.OffboardNoticeOnlyForVisiblePrintableArtwork \
+            AiNativeImportTest.OffboardNoticeUsesTheUnionOfArtboards \
+            AiNativeImportTest.OffboardNoticeRequiresMatchingPages \
+            AiNativeImportTest.EveryArtboardMustMatch \
+            AiNativeImportTest.ImportedOverlappingArtboardsRemainSeparate \
             AiNativeImportTest.OversetAreaTypeNeedsALaidOutLine \
             AiNativeImportTest.ParagraphIndentLimitsApplyToWrittenValues \
             AiNativeImportTest.WrittenTabRulersKeepDistinctStopsAndValidIntervals \

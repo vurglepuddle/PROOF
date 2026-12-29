@@ -34,6 +34,7 @@
 #include "document.h"
 #include "extension/internal/ai/ai-native-fonts.h"
 #include "extension/internal/pdfinput/ai-native-open.h"
+#include "extension/internal/pdfinput/ai-offboard.h"
 #include "inkscape-window.h"
 #include "inkscape.h"
 #include "link-missing.h"
@@ -457,7 +458,8 @@ void checkFontSubstitutions(SPDesktop *desktop)
     // PROOF: and so are the linked pictures whose files can't be found, first, as there.
     // Before them, that an Illustrator file without a preview couldn't be checked.
     bool const unchecked = openedUnchecked(doc);
-    if (!show_substituted && missing.empty() && !missingLinksToShow(doc) && !unchecked) {
+    bool const offboard = AiNative::take_offboard_notice(*doc);
+    if (!show_substituted && missing.empty() && !missingLinksToShow(doc) && !unchecked && !offboard) {
         return;
     }
     bool const show_missing = !missing.empty();
@@ -467,7 +469,7 @@ void checkFontSubstitutions(SPDesktop *desktop)
     // of the screen. It is shown once the window is there.
     auto const serial = doc->serial();
     auto tries = std::make_shared<int>(0);
-    Glib::signal_idle().connect([desktop, serial, show_substituted, show_missing, unchecked, tries] {
+    Glib::signal_idle().connect([desktop, serial, show_substituted, show_missing, unchecked, offboard, tries] {
         // The window and the document it was opened for, while both are still there.
         auto const shown = [desktop, serial]() -> SPDocument * {
             auto const &desktops = INKSCAPE.get_desktops();
@@ -502,10 +504,14 @@ void checkFontSubstitutions(SPDesktop *desktop)
         std::vector<SPItem *> list;
         Glib::ustring msg;
         if (show_substituted) std::tie(list, msg) = getFontReplacedItems(document);
-        if (msg.empty() && !(show_missing && !AiNative::missing_fonts(document).empty())) {
-            return false;
+        if (!msg.empty() || (show_missing && !AiNative::missing_fonts(document).empty())) {
+            MissingFonts(desktop, std::move(list), msg, true).run();
         }
-        MissingFonts(desktop, std::move(list), msg, true).run();
+        // Show this after any modal dialogs, while the same drawing is still in view.
+        if (offboard && shown()) {
+            desktop->showNotice(_("The PDF check didn't cover artwork outside the artboards.\n"
+                                  "Use Zoom Drawing to review it before printing."));
+        }
         return false;
     });
 }

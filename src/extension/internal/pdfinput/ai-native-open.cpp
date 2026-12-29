@@ -49,6 +49,7 @@
 #include <2geom/rect.h>
 #include <2geom/transforms.h>
 
+#include "ai-offboard.h"
 #include "ai-picture-interpolation.h"
 #include "ai-private-data.h"
 #include "colors/document-colors.h"
@@ -63,12 +64,17 @@
 #include "extension/internal/ai/ai-native-reader.h"
 #include "io/resource.h"
 #include "io/sys.h"
+#include "object/fillable-path.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
+#include "object/sp-item-group.h"
 #include "object/sp-page.h"
 #include "object/sp-root.h"
+#include "object/sp-shape.h"
 #include "page-manager.h"
 #include "poppler-transition-api.h"
 #include "rgb-overprint.h"
+#include "style.h"
 #include "svg/css-ostringstream.h"
 #include "xml/node.h"
 #include "xml/repr.h"
@@ -667,6 +673,85 @@ bool any_non_printing(SPDocument *doc)
 }
 
 #ifdef HAVE_POPPLER_CAIRO
+/// The PDF check covers the union of the trim rectangles. A single bounding box would
+/// hide artwork in a gap. Testing one board at a time would flag art across a shared edge.
+bool extends_beyond_artboards(SPRoot const &root, std::vector<Geom::Rect> const &boards)
+{
+    // Cairo regions operate on integers. Allow one grid unit (1/256 pt) for rounding
+    // on board edges. Bound extreme path coordinates before converting them to integers.
+    auto const area = [](Geom::Rect const &r, int margin = 0) {
+        auto const edge = [](double v) { return int(std::round(std::clamp(v, -3e6, 3e6) * 256)); };
+        int const x = edge(r.left()), y = edge(r.top());
+        return cairo_rectangle_int_t{x - margin, y - margin,
+                                     std::max(1, edge(r.right()) - x) + 2 * margin,
+                                     std::max(1, edge(r.bottom()) - y) + 2 * margin};
+    };
+    std::unique_ptr<cairo_region_t, decltype(&cairo_region_destroy)> covered(cairo_region_create(), cairo_region_destroy);
+    for (auto const &board : boards) {
+        auto const rect = area(board, 1);
+        if (cairo_region_union_rectangle(covered.get(), &rect) != CAIRO_STATUS_SUCCESS) return false;
+    }
+
+    // Check individual painted items. A layer can have children on separate boards
+    // with nothing in between. A clipped group's limits still apply to every child.
+    auto const outside = [&](auto const &self, SPItem const &item, Geom::OptRect limit) -> bool {
+        if (!item.style || paint_hidden(item) || !item.style->opacity.value) return false;
+        auto const print = item.getRepr()->attribute(AiNative::LAYER_PRINT_ATTRIBUTE);
+        if (print && std::string_view(print) == "false") return false;
+        bool const group = is<SPGroup>(&item);
+        bool skip_stroke = false;
+        auto const shape = cast<SPShape>(&item);
+        if (shape) {
+            auto const &style = *shape->style;
+            if (!shape->curve() || shape->curve()->empty()) return false;
+            auto const paints = [](SPIPaint const &p) {
+                return !p.isNone() && (!p.isColor() || p.getColor().getOpacity() > 0);
+            };
+            bool const stroke = paints(style.stroke) && style.stroke_opacity.value &&
+                                (style.stroke_width.computed > 0 || style.stroke_extensions.hairline);
+            if (!stroke && (!paints(style.fill) || !style.fill_opacity.value ||
+                            !std::ranges::any_of(*shape->curve(), can_fill_subpath))) return false;
+            skip_stroke = !stroke && !style.stroke.isNone();
+        }
+        if (!group || item.getClipObject() || item.getMaskObject() || is<SPRoot>(&item)) {
+            auto const tr = i2anc_affine(&item, &root);
+            auto bounds = item.visualBounds(tr);
+            if (skip_stroke) bounds.intersectWith(item.geometricBounds(tr));
+            if (limit) bounds.intersectWith(*limit);
+            if (!bounds || !bounds->isFinite() || bounds->hasZeroArea(0)) return false;
+            auto const rect = area(*bounds);
+            if (cairo_region_contains_rectangle(covered.get(), &rect) == CAIRO_REGION_OVERLAP_IN) return false;
+            // A compound fill can span a gap with no subpath in it. Strokes, markers
+            // and filters can reach beyond a subpath, so keep their visual bounds.
+            if (shape && shape->curve()->size() > 1 && shape->style->stroke.isNone() &&
+                !shape->hasMarkers() && !item.isFiltered()) {
+                for (auto const &path : *shape->curve()) {
+                    if (!can_fill_subpath(path)) continue;
+                    auto part = path.boundsExact();
+                    if (!part) return true;
+                    *part *= tr;
+                    if (!part->isFinite()) return true;
+                    part.intersectWith(*bounds);
+                    if (!part || part->hasZeroArea(0)) continue;
+                    auto const box = area(*part);
+                    if (cairo_region_contains_rectangle(covered.get(), &box) != CAIRO_REGION_OVERLAP_IN) return true;
+                }
+                return false;
+            }
+            if (!group) return true;
+            limit = bounds;
+        }
+        for (auto const &child : item.children) {
+            if (auto part = cast<SPItem>(&child); part && self(self, *part, limit)) return true;
+        }
+        return false;
+    };
+    for (auto const &child : root.children) {
+        if (auto part = cast<SPItem>(&child); part && outside(outside, *part, {})) return true;
+    }
+    return false;
+}
+
 /// The page's trim box at `scale` pixels a point, into a w x h picture.
 Picture draw_page(PopplerPage *page, PDFRectangle const &crop, PDFRectangle const &trim, double scale, int w, int h)
 {
@@ -1509,6 +1594,10 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         result.notes.push_back("about " + percent(most_unweighed) + " of " +
                                (boards.size() > 1 ? "artboard " + std::to_string(most_unweighed_board + 1) : "the artboard") +
                                " is " + what + ", and wasn't compared with the page");
+    }
+    if (!result.differing && extends_beyond_artboards(*doc->getRoot(), boards)) {
+        result.notes.emplace_back("some artwork may extend beyond the artboards, where it wasn't checked against the PDF pages");
+        AiNative::queue_offboard_notice(*doc);
     }
     for (auto &n : built->notes) result.notes.push_back(std::move(n));
     result.document = std::move(built->document);

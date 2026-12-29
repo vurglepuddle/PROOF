@@ -71,6 +71,7 @@
 #include <PDFDoc.h>
 #include "extension/internal/pdfinput/poppler-transition-api.h"
 #include "extension/internal/pdfinput/ai-native-open.h"
+#include "extension/internal/pdfinput/ai-offboard.h"
 #include "extension/internal/pdfinput/rgb-overprint.h"
 #endif
 #if defined(WITH_POPPLER) && defined(WITH_CAPYPDF)
@@ -6141,6 +6142,78 @@ TEST_F(AiNativeImportTest, MatchingPdfAcceptedAndStaleRecordsRefused)
     auto diagnostic = Extension::Internal::open_ai_native(bad, reason, Extension::Internal::AiKeepDiffering::All);
     ASSERT_TRUE(diagnostic);
     EXPECT_GT(diagnostic->differences[0].lightness, 0.1);
+}
+
+TEST_F(AiNativeImportTest, OffboardNoticeOnlyForVisiblePrintableArtwork)
+{
+    using namespace Extension::Internal;
+    std::string const page = "0 g 10 20 80 40 re f";
+    std::string const on = layer("0 g\n" + rect);
+    std::string const beside = "0 g\n210 20 m 210 60 L 240 60 L 240 20 L h f\n";
+    std::string const crossing = "0 g\n190 20 m 190 60 L 210 60 L 210 20 L h f\n";
+    auto const check = [&](std::string const &extra, std::string const &visible, bool expected) {
+        SCOPED_TRACE(extra);
+        std::string reason;
+        auto opened = open_ai_native(fixture(records(on + extra, boards(1)), {page + visible}), reason);
+        ASSERT_TRUE(opened) << reason;
+        ASSERT_EQ(opened->differences.size(), 1u);
+        EXPECT_EQ(std::count_if(opened->notes.begin(), opened->notes.end(), [](auto const &note) {
+            return note.find("beyond the artboards") != std::string::npos;
+        }), expected ? 1 : 0);
+        auto &doc = *opened->document;
+        EXPECT_FALSE(doc.getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
+        EXPECT_FALSE(doc.isModifiedSinceSave());
+        EXPECT_EQ(AN::take_offboard_notice(doc), expected);
+        EXPECT_FALSE(AN::take_offboard_notice(doc));
+        EXPECT_FALSE(doc.isModifiedSinceSave());
+    };
+    check("", "", false);
+    check(layer(beside + beside), "", true);
+    check(layer(crossing), " 190 20 10 40 re f", true);
+    check(layer("q\n180 10 m 200 10 L 200 80 L 180 80 L h W n\n" + crossing + "Q\n"), " 190 20 10 40 re f", false);
+    check(layer(beside, "0 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb") +
+          layer(beside, "1 1 1 0 0 0 0 0 79 128 255 0 50 0 Lb"), "", false);
+}
+
+TEST_F(AiNativeImportTest, OffboardNoticeUsesTheUnionOfArtboards)
+{
+    using namespace Extension::Internal;
+    std::string const art = "0 g\n" + rect + "230 20 m 230 60 L 310 60 L 310 20 L h f\n";
+    std::string const page = "0 g 10 20 80 40 re f";
+    std::string reason;
+    for (bool const gap : {false, true}) {
+        SCOPED_TRACE(gap);
+        auto const paths = art + (gap ? "205 20 m 205 60 L 215 60 L 215 20 L h f\n" : "");
+        for (bool const compound : {false, true}) {
+            SCOPED_TRACE(compound);
+            auto const src = records(layer(compound ? "*u\n" + paths + "*U\n" : paths), boards(2));
+            auto opened = open_ai_native(fixture(src, {page, page}), reason);
+            ASSERT_TRUE(opened) << reason;
+            EXPECT_EQ(AN::take_offboard_notice(*opened->document), gap);
+        }
+    }
+    auto adjacent = boards(2);
+    adjacent.replace(adjacent.find("220 100"), 7, "200 100");
+    adjacent.replace(adjacent.find("420 0"), 5, "400 0");
+    auto const across = records(layer("0 g\n190 20 m 190 60 L 210 60 L 210 20 L h f\n"), adjacent);
+    auto opened = open_ai_native(fixture(across, {"0 g 190 20 10 40 re f", "0 g 0 20 10 40 re f"}), reason);
+    ASSERT_TRUE(opened) << reason;
+    EXPECT_FALSE(AN::take_offboard_notice(*opened->document));
+}
+
+TEST_F(AiNativeImportTest, OffboardNoticeRequiresMatchingPages)
+{
+    using namespace Extension::Internal;
+    auto const src = records(layer("0 g\n" + rect + "210 20 m 210 60 L 240 60 L 240 20 L h f\n"), boards(1));
+    std::string reason;
+    auto offered = open_ai_native(fixture(src, {"0 g 110 20 80 40 re f"}), reason, AiKeepDiffering::First);
+    ASSERT_TRUE(offered) << reason;
+    ASSERT_TRUE(offered->differing);
+    EXPECT_FALSE(AN::take_offboard_notice(*offered->document));
+    auto unchecked = open_ai_native(warning_fixture(src, {tiled_warning_page}), reason);
+    ASSERT_TRUE(unchecked) << reason;
+    ASSERT_TRUE(unchecked->document->getReprRoot()->attribute(AI_UNCHECKED_ATTRIBUTE));
+    EXPECT_FALSE(AN::take_offboard_notice(*unchecked->document));
 }
 
 TEST_F(AiNativeImportTest, PaintedClippingPathSurvives)
