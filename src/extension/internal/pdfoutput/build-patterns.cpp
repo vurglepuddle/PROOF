@@ -454,15 +454,13 @@ static bool ordinary_outline_dashes(SPShape const &shape)
     return std::isfinite(total) && std::isfinite(total * scale);
 }
 
-// A clipped shape saved as native artwork reopens with its opacity on
-// the clipping group. Its one opaque child paints into an empty backdrop
-// just as before. The group's clip and opacity still apply to the result
-// once. Don't infer this equivalence for a group with any other children.
-static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
+// One opaque child completes the two shadings before its group applies
+// opacity. With a sibling, the backdrop for the pair could be different.
+static bool single_shape_opacity(SPGroup const &group, SPShape const &shape, bool in_parent)
 {
     auto const style = group.style;
     auto const clip = group.getClipObject();
-    if (!style || !clip || group.isLayer() || group.cloned ||
+    if (!style || group.isLayer() || group.cloned ||
         group.firstChild() != &shape || group.lastChild() != &shape ||
         shape.style->opacity.as_double() != 1 || shape.getClipObject() ||
         !(style->opacity.as_double() > 0 && style->opacity.as_double() < 1) ||
@@ -470,6 +468,18 @@ static bool single_clipped_shape(SPGroup const &group, SPShape const &shape)
         group.getMaskObject() || group.isFiltered() || has_print_flags(group)) {
         return false;
     }
+    if (!clip) {
+        // A plain opacity group is qualified only for a fill in the
+        // child's own Form. An inherited paint can share the parent stream.
+        auto const &paint = *shape.style;
+        return !in_parent && !paint.fill.isDerived() &&
+               paint.fill.paintOrigin == SP_CSS_PAINT_ORIGIN_NORMAL &&
+               paint.fill_opacity.as_double() == 1 && paint.stroke.isNone() &&
+               paint.isolation.value != SP_CSS_ISOLATION_ISOLATE && !has_print_flags(shape) &&
+               !shape.getAttribute("proof:overprint-mode") && !group.getAttribute("proof:overprint-mode");
+    }
+    // A clipped shape can reopen from native artwork with opacity on
+    // the clipping group and its outline on the child.
     // The native clip is a single path in user space. As on a directly
     // clipped shape, verify the resolved geometry before registering ink.
     if (!single_user_clip(*clip)) return false;
@@ -560,7 +570,7 @@ bool DrawContext::paint_rgb_ink_fill(SPShape const &shape, std::vector<SPClipPat
         auto group = cast<SPGroup>(parent);
         if (!group || group->tag() != tag_of<SPGroup> || blocked_parent(*group) ||
             (fill_opacity < 1 && group->getClipObject()) ||
-            (is_isolated(group) && !single_clipped_shape(*group, shape))) return false;
+            (is_isolated(group) && !single_shape_opacity(*group, shape, in_parent))) return false;
         parent = parent->parent;
     }
     auto const root = cast<SPRoot>(parent);

@@ -476,6 +476,14 @@ coordinates. An inherited fill opacity still applies once. The checks in
 `ink-gradients-smoke.py --only '^rgb-document-inherited-'` use transformed
 shapes, a radial fill over other artwork and examples that must warn.
 
+To fade a mixed gradient as a group, put one shape in an ordinary group
+and set opacity on the group. Give the shape its own gradient, no stroke
+and full object and fill opacity. PROOF prints the spot and RGB shadings
+together and applies the group opacity once. The spot plate survives
+PDF and native Illustrator reopen. A second child, even a hidden one,
+an inherited gradient, a second opacity or a translucent layer still
+uses the process fallback with a warning.
+
 On reopening a native Illustrator copy, a single path can carry the
 fill and outline inside a clipping group that carries the opacity.
 PROOF accepts this arrangement for a single geometric clip in user space

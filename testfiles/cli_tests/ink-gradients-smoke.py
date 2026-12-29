@@ -136,6 +136,11 @@ CASES = {
 # or stops. These additional controls run only when requested with --only.
 OPACITY_CASES = {
     'rgb-document-opacity-linear': ([(0, (RED, 1)), (1, '#3366cc')], dict(mode='RGB', paired=True, opacity=.5)),
+    'rgb-document-opacity-group': ([(0, (RED, 1)), (1, '#3366cc')],
+                                   dict(mode='RGB', paired=True, opacity=.5, opacity_group=True, box=True)),
+    'rgb-document-opacity-group-radial': ([(0, '#996633'), (1, (LEAF, .65))],
+                                          dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                               aspect=.25, backdrop=.25, opacity=.5, opacity_group=True)),
     'rgb-document-opacity-radial': ([(0, '#996633'), (1, (LEAF, .65))],
                                     dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                          aspect=.25, backdrop=.25, opacity=.5)),
@@ -329,6 +334,12 @@ def svg(stops, options):
                f'x="{X0}" y="40" width="{LENGTH}" height="40"')
         stroke = ' stroke="#46bfe4" stroke-width="0"' if options.get('zero_width') else ''
         art = f'<g fill="url(#g)"{move}{fill}><rect {box}{keyword}{stroke}/></g>'
+    elif options.get('opacity_group'):
+        # Move the box gradient with its path. Keep the radial test in
+        # page coordinates so its off-centre focus matches the reference.
+        dx, dy = (8, 39) if options.get('box') else (0, 0)
+        art = (f'<g transform="translate({dx} {dy})"{alpha}>'
+               f'<path d="M{X0 - dx} {40 - dy}h{LENGTH}v40h-{LENGTH}Z" fill="url(#g)"/></g>')
     else:
         inherited = options.get('inherited')
         direct = '' if inherited else fill
@@ -382,7 +393,8 @@ def boundaries(cases=None):
         'clip-faded': ('clip-path="url(#clip)" fill-opacity=".5" opacity=".5"', ''),
         'clip-nested-fill-outline': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#nested)"', ''),
         'clip-masked-outline': ('fill-opacity=".5" stroke="#3366cc" clip-path="url(#clip)" mask="url(#partial)"', ''),
-        'group': ('', 'opacity=".5"'),
+        # The group's opacity alone is supported: rgb-document-opacity-group.
+        'faded-group': ('fill-opacity=".5"', 'opacity=".5"'),
         'isolate': ('', 'style="isolation:isolate"'),
     }
     cmyk = Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc'
@@ -433,6 +445,14 @@ def opacity_limits():
         'group-fill': ('cut', '', 'fill-opacity=".5"', ''),
         'blended': ('cut', 'style="mix-blend-mode:multiply"', '', ''),
         'group-type': ('type', '', '', ''),
+        # Without a clip the group may hold only one opaque path with a fill alone.
+        'open-sibling': ('', '', '', '<path d="M2 2h8v8H2Z" display="none"/>'),
+        'open-two-opacities': ('', '', 'opacity=".5"', ''),
+        'open-outline': ('', '', 'stroke="#3366cc"', ''),
+        'open-layer': ('', 'inkscape:groupmode="layer"', '', ''),
+        'open-inherited-alpha': ('', 'fill-opacity=".5"', '', ''),
+        'open-flag': ('', 'proof:overprint="fill"', '', ''),
+        'open-nested': ('', '', '', ''),
     }
     defs = ('<clipPath id="cut"><rect width="10" height="14"/></clipPath>'
             '<clipPath id="box" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>'
@@ -445,9 +465,13 @@ def opacity_limits():
         item = f'<rect width="14" height="14" fill="url(#g{i})" {attrs}/>'
         if name in groups:
             clip, effects, _, sibling = groups[name]
-            item = f'<g opacity=".5" clip-path="url(#{clip})" {effects}>{item}{sibling}</g>'
+            clip = f'clip-path="url(#{clip})"' if clip else ''
+            item = f'<g opacity=".5" {clip} {effects}>{item}{sibling}</g>'
+            if name == 'open-nested':
+                item = f'<g opacity=".5">{item}</g>'
         art += f'<g transform="translate({i * 20 + 2} 2)">{item}</g>'
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
@@ -484,6 +508,10 @@ def inherited_limits():
         'masked': ('mask="url(#mask)"', '', 1),
         'isolated': ('style="isolation:isolate"', '', 1),
         'translucent': ('opacity=".5"', '', 1),
+        'keyword-translucent': ('opacity=".5"', 'fill="inherit"', 1),
+        # The hidden clone below gives this child a Form of its own.
+        # Its gradient still comes from the group.
+        'linked-translucent': ('opacity=".5"', 'id="linked"', 1),
         'blended': ('style="mix-blend-mode:multiply"', '', 1),
     }
     defs = '<mask id="mask"><rect width="8" height="14" fill="white"/></mask>'
@@ -493,7 +521,9 @@ def inherited_limits():
         defs += f'<linearGradient id="g{i}">{ink}{stop(1, "#3366cc", opacity=last)}</linearGradient>'
         art += (f'<g transform="translate({i * 20 + 2} 2)" fill="url(#g{i})" {parent}>'
                 f'<rect width="14" height="14" {attrs}/></g>')
+    art += '<use xlink:href="#linked" display="none"/>'
     return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink" '
             f'width="{20 * len(cases)}" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
@@ -1031,6 +1061,41 @@ def main():
             return [(round(float(s.get('offset', 0)), 3), s.get('proof:ink'), round(float(s.get('proof:ink-tint', 1)), 3) if 'proof:ink' in s else None,
                      round(float(s.get('proof:gradient-midpoint', 0.5)), 3)) for s in best]
 
+        def check_opacity_group(path):
+            """The group alone keeps the opacity, and its only path has the mixed gradient itself."""
+            ns, proof = '{http://www.w3.org/2000/svg}', '{urn:x-proof:document:1}'
+            tree = ElementTree.parse(path)
+
+            def look(node):
+                css = (part.split(':', 1) for part in node.get('style', '').split(';') if ':' in part)
+                return {**node.attrib, **{key.strip(): value.strip() for key, value in css}}
+
+            # Loose artwork reopens in a layer, which is a <g> too.
+            groups = [g for g in tree.iter(ns + 'g')
+                      if '{http://www.inkscape.org/namespaces/inkscape}groupmode' not in g.attrib]
+            found = [[child.tag for child in g] for g in groups]
+            if found != [[ns + 'path']]:
+                expect(False, 'native artwork is not one group with one path', found)
+                return
+            group, shape = look(groups[0]), look(groups[0][0])
+            expect(isclose(float(group.get('opacity', 1)), options['opacity'], abs_tol=1e-4) and 'fill' not in group,
+                   'native group lost its opacity or gained a fill', group)
+            expect(float(shape.get('opacity', 1)) == float(shape.get('fill-opacity', 1)) == 1 and
+                   shape.get('stroke', 'none') == 'none', 'native path is not an opaque fill alone', shape)
+            plain = {'clip-path': 'none', 'mask': 'none', 'filter': 'none', 'mix-blend-mode': 'normal', 'isolation': 'auto'}
+            for node in (group, shape):
+                expect(all(node.get(key, value) == value for key, value in plain.items()) and
+                       not any(key.startswith((proof + 'overprint', proof + 'knockout')) for key in node),
+                       'native group or path gained an effect', node)
+            # Follow this path's paint. kept() takes the first mixed gradient in the file.
+            ids = {node.get('id'): node for node in tree.iter()}
+            server = re.match(r'url\(["\']?#([^"\')]+)', shape.get('fill', ''))
+            vector = ids.get(server[1]) if server else None
+            if vector is not None and vector.find(ns + 'stop') is None:
+                vector = ids.get(vector.get('{http://www.w3.org/1999/xlink}href', '#')[1:])
+            inks = [s.get(proof + 'ink') for s in vector.findall(ns + 'stop')] if vector is not None else []
+            expect(inks == [s[1] for s in want], 'native path does not have the mixed gradient', inks)
+
         original = home / 'original.svg'
         original.write_text(svg(stops, options), encoding='utf-8')
         first = looks(original, 'screen')
@@ -1104,6 +1169,8 @@ def main():
             if 'clip' in options:
                 expect(sum('clip-path' in n.attrib for n in ElementTree.parse(back).iter()) == 1,
                        'native gradient lost its editable clip')
+            if options.get('opacity_group'):
+                check_opacity_group(back)
             if outline := options.get('outline'):
                 # A split path could print the right plates but lose the
                 # editable outline on the native gradient object.
