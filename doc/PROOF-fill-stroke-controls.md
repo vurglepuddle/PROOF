@@ -33,6 +33,11 @@ and stroke width. A popup editing session has its own Undo tag. Native CMYK/ICC
 colours retain their colour space and channels when loaded into the editor;
 opening, closing or reopening it does not repaint the selection.
 
+In the status bar, **Last Set Color** on the stroke restores the stroke
+colour and leaves the fill alone. The fill menu restores the fill.
+Both keep the stroke width and the separate opacity settings. One Undo
+restores the previous paint.
+
 With no selection, solid and None choices update the creation tools' current
 style caches. Newly drawn shapes use that paint without changing existing
 artwork. Tools configured to use a fixed style retain their existing preference.

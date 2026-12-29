@@ -679,6 +679,7 @@ case "$scope" in
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_cmyk-picker \
             CmykPickerTest.ProfileChoicesKeepExactFilesAndMissingPreferences
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_stroke-style \
+            StrokeStyleTest.StatusLastSetColorChangesOnlyItsOwnPaint \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
             StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
             StrokeStyleTest.WidthEditReportsChangedCloneSpacingOnItsOwnDesktop \

@@ -345,7 +345,7 @@ void SelectedStyle::on_stroke_opaque() {
     sp_repr_css_set_property (css, "stroke-opacity", "1");
     sp_desktop_set_style (_desktop, css, true);
     sp_repr_css_attr_unref (css);
-    DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Make fill opaque"), INKSCAPE_ICON("dialog-fill-and-stroke"));
+    DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Make stroke opaque"), INKSCAPE_ICON("dialog-fill-and-stroke"));
 }
 
 void SelectedStyle::on_fill_lastused() {
@@ -360,7 +360,7 @@ void SelectedStyle::on_fill_lastused() {
 void SelectedStyle::on_stroke_lastused() {
     SPCSSAttr *css = sp_repr_css_attr_new ();
     auto color = sp_desktop_get_color(_desktop, false);
-    sp_repr_css_set_property_string(css, "fill", color ? color->toString() : "none");
+    sp_repr_css_set_property_string(css, "stroke", color ? color->toString() : "none");
     sp_desktop_set_style (_desktop, css);
     sp_repr_css_attr_unref (css);
     DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Apply last set color to stroke"), INKSCAPE_ICON("dialog-fill-and-stroke"));

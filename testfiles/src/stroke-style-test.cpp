@@ -689,6 +689,70 @@ TEST_F(StrokeStyleTest, StatusWidthClearsStaleMeasurementsAndGesturesOnDeselectA
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
+TEST_F(StrokeStyleTest, StatusLastSetColorChangesOnlyItsOwnPaint)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect id="box" x="10" y="10" width="40" height="30"
+          style="fill:#123456;fill-opacity:0.6;stroke:#abcdef;stroke-opacity:0.4;stroke-width:3.25;opacity:0.7"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    struct PaintStatus : SelectedStyle {
+        using SelectedStyle::on_fill_lastused;
+        using SelectedStyle::on_stroke_lastused;
+    } status;
+    status.setDesktop(&desktop);
+    auto detach = scope_exit([&] { status.setDesktop(nullptr); });
+    auto box = doc->getObjectById("box");
+    ASSERT_TRUE(box);
+
+    // Remember two colors as the last ones set, without applying them to anything.
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property(css, "fill", "device-cmyk(0.1234 0.2345 0.3456 0.0567)");
+    sp_repr_css_set_property(css, "stroke", "device-cmyk(0.8765 0.0432 0.6543 0.1098)");
+    sp_desktop_set_style(&desktop, css, false);
+    sp_repr_css_attr_unref(css);
+    desktop.getSelection()->set(box);
+    pump();
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const others = [&] {
+        auto const &style = *box->style;
+        return std::vector<Glib::ustring>{style.fill_opacity.get_value(), style.stroke_opacity.get_value(),
+                                          style.stroke_width.get_value(), style.opacity.get_value()};
+    };
+    auto const untouched = others();
+    auto const check = [&](bool fill, std::vector<double> const &expected) {
+        SCOPED_TRACE(fill ? "fill" : "stroke");
+        auto const paint = [&](bool of_fill) { return box->style->getFillOrStroke(of_fill); };
+        auto const other_paint = paint(!fill)->get_value();
+        if (fill) status.on_fill_lastused();
+        else status.on_stroke_lastused();
+        doc->ensureUpToDate();
+        ASSERT_TRUE(paint(fill)->isColor());
+        auto const &color = paint(fill)->getColor();
+        ASSERT_EQ(color.size(), expected.size());
+        for (unsigned i = 0; i < expected.size(); ++i) EXPECT_NEAR(color[i], expected[i], 1e-6);
+        EXPECT_EQ(paint(!fill)->get_value(), other_paint);
+        EXPECT_EQ(others(), untouched);
+
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get())); // A single undo step covers the whole change.
+    };
+    check(false, {0.8765, 0.0432, 0.6543, 0.1098});
+    check(true, {0.1234, 0.2345, 0.3456, 0.0567});
+}
+
 TEST_F(StrokeStyleTest, PaintAttributeRefreshAndUntouchedEntriesPreserveDocumentAndUndo)
 {
     // Marker controls create a shared ColorNotebook that expects an active desktop.
