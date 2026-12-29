@@ -178,7 +178,7 @@ bool local_file(std::string const &path, char const *base)
 }
 
 std::optional<Issue> linked_source(SPImage const &image, std::string_view loaded, Prefix &buffer,
-                                   std::string_view &source)
+                                   std::string_view &source, bool &bytes_changed)
 {
     auto const uri = image.getURI();
     if (!uri.hasScheme("file") || uri.getFragment() || uri.getQuery()) return Issue::BlockedLink;
@@ -196,29 +196,38 @@ std::optional<Issue> linked_source(SPImage const &image, std::string_view loaded
     if (!g_file_test(path.c_str(), G_FILE_TEST_IS_REGULAR) || stat.st_size <= 0) return Issue::Unreadable;
     if (image.linkMissing() || !image.pixbuf) return Issue::Unreadable;
     auto const &original = image.pixbuf->originalPath();
-    if ((!original.empty() && original != path) ||
-        (image.pixbuf->modificationTime() && image.pixbuf->modificationTime() != stat.st_mtime) ||
-        (!loaded.empty() && loaded.size() != std::uint64_t(stat.st_size))) return Issue::ChangedLink;
+    bool const metadata_changed = (!original.empty() && original != path) ||
+        (image.pixbuf->modificationTime() && image.pixbuf->modificationTime() != stat.st_mtime);
+    bool const retained = image.getRepr()->attribute("proof:samples") && !loaded.empty();
+    if (metadata_changed && !retained) return Issue::ChangedLink;
+    auto mismatch = [&] {
+        bytes_changed = true;
+        return Issue::ChangedLink;
+    };
+    if (!loaded.empty() && loaded.size() != std::uint64_t(stat.st_size)) return mismatch();
 
     std::unique_ptr<FILE, decltype(&std::fclose)> file(g_fopen(path.c_str(), "rb"), &std::fclose);
     if (!file) return Issue::Unreadable;
     auto const n = std::fread(buffer.data(), 1, buffer.size(), file.get());
     if (std::ferror(file.get()) || !n) return Issue::Unreadable;
     source = {reinterpret_cast<char const *>(buffer.data()), n};
-    if (!loaded.empty() && !loaded.starts_with(source)) return Issue::ChangedLink;
+    if (!loaded.empty() && !loaded.starts_with(source)) return mismatch();
 
     // Only the exact same display bytes can vouch for the retained TIFF.
     // Compare in bounded chunks and decline very large linked sources.
-    if (image.getRepr()->attribute("proof:samples") && !loaded.empty()) {
-        if (loaded.size() > (16u << 20)) return Issue::UnassessedContent;
+    if (retained) {
+        if (loaded.size() > (16u << 20)) return metadata_changed ? Issue::ChangedLink : Issue::UnassessedContent;
         source = loaded.substr(0, n);
         loaded.remove_prefix(n);
         while (!loaded.empty()) {
             auto const count = std::min(loaded.size(), buffer.size());
             if (std::fread(buffer.data(), 1, count, file.get()) != count) return Issue::Unreadable;
-            if (loaded.compare(0, count, reinterpret_cast<char const *>(buffer.data()), count)) return Issue::ChangedLink;
+            if (loaded.compare(0, count, reinterpret_cast<char const *>(buffer.data()), count)) return mismatch();
             loaded.remove_prefix(count);
         }
+        if (std::fgetc(file.get()) != EOF) return mismatch();
+        if (std::ferror(file.get())) return Issue::Unreadable;
+        if (metadata_changed) return Issue::ChangedLink;
     }
     return {};
 }
@@ -265,12 +274,17 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
     std::string_view source;
     if (result.linked) {
         try {
-            if (auto issue = linked_source(image, loaded, buffer, source)) {
+            bool bytes_changed = false;
+            if (auto issue = linked_source(image, loaded, buffer, source, bytes_changed)) {
                 result.issues.push_back(*issue);
-                // The file may have disappeared since loading. A cached
-                // display cannot establish the binding for a missing file.
-                if (*issue == Issue::MissingLink && state != State::Absent &&
-                    state != State::Stale && state != State::Unreadable) {
+                // PDF export checks the bytes on disk. Only a previously
+                // verified binding can be invalidated by a byte difference.
+                // A new modification time alone proves no such change.
+                bool const verified = state == State::Gray || state == State::RGB ||
+                                      state == State::CMYK || state == State::Spot;
+                if ((bytes_changed && verified) ||
+                    (*issue == Issue::MissingLink && state != State::Absent &&
+                     state != State::Stale && state != State::Unreadable)) {
                     result.issues.push_back(Issue::StaleSamples);
                 }
                 return result;

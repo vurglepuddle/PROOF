@@ -175,7 +175,13 @@ receive ink. Inspect a finished PDF before approving its separations.
 - **Problems** include missing pictures, stale or unreadable retained
   samples, broken clones, confirmed missing fonts, missing glyphs,
   overset text and invalid page sizes.
-  An imported text frame can have hidden text after its visible lines.
+- **Linked pictures** can change after opening. A changed timestamp
+  prompts a link warning. If the linked file's bytes have changed,
+  previously verified print samples are also reported as stale, even
+  when the replacement has the same dimensions. The comparison reads
+  up to 16 MiB per linked source. Refresh the link and check again.
+- **Overset text** can include hidden text after the visible lines of
+  an imported frame.
   The check looks for that text even in a completely empty frame.
   A frame with no visible bounds can still be found by object. For
   a directly selected imported frame, **Go to object** can zoom to

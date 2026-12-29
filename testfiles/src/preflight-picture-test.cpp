@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -46,15 +48,26 @@ bool has(PictureInspection const &result, PictureIssue issue)
 
 class PreflightPicture : public DocPerCaseTest {
 protected:
-    void SetUp() override
+    static std::string picture_png(double red = 0)
     {
         auto surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 4, 2);
+        auto cr = cairo_create(surface);
+        cairo_set_source_rgb(cr, red, 0, 0);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        std::string bytes;
         auto status = cairo_surface_write_to_png_stream(surface, [](void *out, unsigned char const *data, unsigned size) {
             static_cast<std::string *>(out)->append(reinterpret_cast<char const *>(data), size);
             return CAIRO_STATUS_SUCCESS;
-        }, &png);
+        }, &bytes);
         cairo_surface_destroy(surface);
-        ASSERT_EQ(status, CAIRO_STATUS_SUCCESS);
+        EXPECT_EQ(status, CAIRO_STATUS_SUCCESS);
+        return bytes;
+    }
+
+    void SetUp() override
+    {
+        png = picture_png();
         uri = data_uri("png", png);
     }
 
@@ -688,12 +701,58 @@ TEST_F(PreflightPicture, LinkedFileAndCachedPreview)
     ASSERT_TRUE(g_file_set_contents(path.c_str(), "replaced", -1, nullptr));
     EXPECT_TRUE(has(inspect(), PictureIssue::ChangedLink));
     EXPECT_FALSE(inspect().resolution);
-    ASSERT_TRUE(g_file_set_contents(path.c_str(), png.data(), png.size(), nullptr));
+    EXPECT_FALSE(has(inspect(), PictureIssue::StaleSamples));
+
+    // Two valid PNGs with the same size and first 16 KiB. Even a late
+    // difference in a comment changes the exact bytes bound to the TIFF.
+    auto annotated = [&](char end) {
+        std::string note("tEXtComment\0", 12);
+        note.append(17000, 'a');
+        note.push_back(end);
+        auto word = [](std::uint32_t n) {
+            n = g_htonl(n);
+            return std::string(reinterpret_cast<char const *>(&n), 4);
+        };
+        auto const crc = crc32(0, reinterpret_cast<Bytef const *>(note.data()), note.size());
+        return std::string(png).insert(png.size() - 12, word(note.size() - 4) + note + word(crc));
+    };
+    auto const first = annotated('x');
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), first.data(), first.size(), nullptr));
+    image = load(link);
+    ASSERT_TRUE(image);
     auto const gray = samples_tiff(4, 2, "12345678", 1);
     ASSERT_TRUE(gray);
-    RetainedSamples::keep(*image->getRepr(), *gray, png);
+    RetainedSamples::keep(*image->getRepr(), *gray, first);
     doc->ensureUpToDate();
     ASSERT_EQ(inspect().model, PictureModel::Gray);
+
+    std::filesystem::path const file(std::u8string(path.begin(), path.end()));
+    auto const stamp = std::filesystem::last_write_time(file);
+    std::filesystem::last_write_time(file, stamp + std::chrono::seconds(10));
+    auto const touched = inspect();
+    EXPECT_TRUE(has(touched, PictureIssue::ChangedLink));
+    EXPECT_FALSE(has(touched, PictureIssue::StaleSamples));
+
+    auto const second = annotated('y');
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), second.data(), second.size(), nullptr));
+    std::filesystem::last_write_time(file, stamp);
+    auto const same_size = inspect();
+    EXPECT_TRUE(has(same_size, PictureIssue::ChangedLink));
+    EXPECT_TRUE(has(same_size, PictureIssue::StaleSamples));
+
+    // Same dimensions and a different display PNG, without refreshing.
+    auto const replacement = picture_png(1);
+    ASSERT_NE(replacement, png);
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), replacement.data(), replacement.size(), nullptr));
+    std::filesystem::last_write_time(file, stamp + std::chrono::seconds(20));
+    auto const changed = inspect();
+    EXPECT_TRUE(has(changed, PictureIssue::ChangedLink));
+    EXPECT_TRUE(has(changed, PictureIssue::StaleSamples));
+    EXPECT_EQ(changed.model, PictureModel::Unknown);
+    EXPECT_FALSE(changed.resolution);
+    std::filesystem::last_write_time(file, stamp);
+    EXPECT_TRUE(has(inspect(), PictureIssue::StaleSamples));
+
     ASSERT_EQ(g_remove(path.c_str()), 0);
     EXPECT_TRUE(has(inspect(), PictureIssue::MissingLink));
     EXPECT_TRUE(has(inspect(), PictureIssue::StaleSamples));
