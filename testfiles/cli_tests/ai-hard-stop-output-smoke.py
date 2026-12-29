@@ -237,7 +237,8 @@ def main():
     run('save', exe, source, f'--export-filename={ai}', '--export-extension=org.inkscape.output.ai.native')
     records = records_of(ai)
     (out / 'control-records.ps').write_text(records, encoding='latin-1')
-    definitions = re.findall(r'^\((PROOF_G\d+)\) ([01]) (\d+) Bd\n\[\n((?:.*%_Bs\n)+)BD$', records, re.M)
+    definition = re.compile(r'^\((PROOF_G\d+)\) ([01]) (\d+) Bd\n\[\n((?:.*%_Bs\n)+)BD$', re.M)
+    definitions = definition.findall(records)
     # "c m y k r g b 2 50 ramp %_Bs": the ramp point, then the blue.
     ramps = {name: (kind, [line.split()[-2] + ' ' + line.split()[-5] for line in body.splitlines()])
              for name, kind, count, body in definitions}
@@ -293,6 +294,12 @@ def main():
           and b'gradient hard stops (Illustrator 7)' in p.stderr)
     again = out / 'again.ai'
     run('again', exe, ai, f'--export-filename={again}', '--export-extension=org.inkscape.output.ai.native')
+    # A rendered comparison alone cannot detect the loss of an identical stop.
+    for label, defs in [('first', definitions), ('second', definition.findall(records_of(again)))]:
+        repeated_ends = sorted(kind for _, kind, count, body in defs
+                               if count == '3' and body.count(' 100 %_Bs\n') == 2)
+        check(label + ' write keeps both matching stops at 100% in each shape',
+              repeated_ends == ['0', '1'], repeated_ends)
     repeated, log = png('again', again)
     results = compare(original, repeated)
     check('second write retains hard edges and reopens natively', 'opens from its PDF page' not in log

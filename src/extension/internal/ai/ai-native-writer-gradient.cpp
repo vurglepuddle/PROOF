@@ -603,9 +603,10 @@ WrittenGradient write_gradient(SPShape const *shape, Geom::Affine const &item_to
         bool const same_ink = inks[index - 1] && inks[index]
             ? inks[index - 1]->name == inks[index]->name && inks[index - 1]->tint == inks[index]->tint
             : !inks[index - 1] && !inks[index];
-        // Color equality tolerates small differences. Losing even one opacity step
-        // here changes the padding over the entire area beyond the gradient.
-        if (!same_ink || *a.color != *b.color || (!legacy && a.color->getOpacity() != b.color->getOpacity())) {
+        // Color equality tolerates small differences. Two such channels can round
+        // to different process numbers. A change in any channel, including opacity,
+        // affects the entire area beyond the gradient.
+        if (!same_ink || *a.color != *b.color || (!legacy && a.color->getValues() != b.color->getValues())) {
             return refused("gradient stops of different colours at its end");
         }
     }

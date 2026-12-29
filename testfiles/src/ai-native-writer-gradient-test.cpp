@@ -1478,6 +1478,20 @@ TEST_F(AiNativeWriterGradientTest, EndpointColourOrOpacityChangesAreRefused)
             expect_refusal(AN::write_gradient(shape(doc.get()), Geom::identity(), "End"),
                            "gradient stops of different colours at its end");
         }
+        // The same screen colour within Color's tolerance, on opposite sides
+        // of the native record's rounding boundary (0.1234 vs 0.1235).
+        for (bool identical : {false, true}) {
+            auto const cyan = identical ? "0.1234495" : "0.1234505";
+            auto doc = document(std::string(tag) == "linearGradient" ? geometry :
+                                R"(gradientUnits="userSpaceOnUse" cx="100" cy="100" r="60")",
+                                std::format(R"x(<stop offset="0" style="stop-color:device-cmyk(1 0 0 0)"/>
+                                 <stop offset="1" style="stop-color:device-cmyk(0.1234495 0 0 0)"/>
+                                 <stop offset="1" style="stop-color:device-cmyk({} 0 0 0)"/>)x", cyan), {}, {}, tag);
+            ASSERT_TRUE(doc);
+            auto const result = AN::write_gradient(shape(doc.get()), Geom::identity(), "End");
+            if (identical) EXPECT_TRUE(result.refused.empty());
+            else expect_refusal(result, "gradient stops of different colours at its end");
+        }
     }
 }
 

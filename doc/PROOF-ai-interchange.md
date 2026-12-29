@@ -127,7 +127,10 @@ explicit refusals include:
   Illustrator extends a gradient beyond its end with the first stop at 100%.
   SVG uses the last. When opening native artwork PROOF keeps repeats that
   match the first in colour, ink, tint and opacity. It reports and skips
-  differing repeats. Equal positions inside the ramp still make hard edges.
+  differing repeats. On native save even a small channel change at the
+  last stop can round to a different printed value, so only matching
+  paint and opacity qualify. Equal positions inside the ramp still
+  make hard edges.
 - Bicubic or otherwise unsupported meshes, moved tensor points, mixed
   corner models, mesh strokes and mesh paint inside patterns or mask art.
   With translucent corners, folded, degenerate or unproved non-overlapping
