@@ -268,9 +268,7 @@ def main():
             check(f"{name}: page 2's transparency group", form["/Group"]["/CS"] == "/DeviceCMYK")
             check(f"{name}: shared font copied once", spot_forms and
                   form["/Resources"]["/Font"].raw_get("/F1") == spot_forms[0]["/Resources"]["/Font"].raw_get("/F1"))
-        check(f"{name}: no stand-in left", not any(b"7700001.000000" in f.get_data() or b"7700002.000000" in f.get_data()
-                                                or b"7700003.000000" in f.get_data()
-                                                for f in all_forms))
+        check(f"{name}: no stand-in left", all(b"/PROOFStandIn" not in f.get_data() for f in all_forms))
         raw = target.read_bytes()
         check(f"{name}: an update appended", raw.count(b"startxref") == 2 and raw.rstrip().endswith(b"%%EOF"))
         stem = out / f"printed-{version.replace('.', '')}"

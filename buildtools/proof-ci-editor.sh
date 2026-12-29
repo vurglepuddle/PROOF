@@ -983,7 +983,13 @@ case "$scope" in
         run_pdf_check device16-fallback 1
         run_pdf_check calibrated-grey 2 --only-wide
         run_pdf_check calibrated-grey 1 --reprint-icc
-        run_pdf_check spot16 5
+        run_pdf_check spot16 6
+        placed=$(mktemp -d "$build/placed.XXXXXXXX")
+        PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/placed-page-export-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --pdftoppm "$prefix/bin/pdftoppm.exe" --native-only --output "$(cygpath -am "$placed/result")" \
+            | tr -d '\r' | tee "$placed/cases.log"
+        grep -Fq '7/7 checks passed.' "$placed/cases.log"
         run_pdf_check spot16-mask 15 --interpolation-controls
         run_pdf_check spot16-mask 7 --only resave --interpolation-controls hidden-ink \
             --interpolation-controls tint --interpolation-controls missing-mask

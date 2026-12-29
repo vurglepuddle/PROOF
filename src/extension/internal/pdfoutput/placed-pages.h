@@ -4,9 +4,8 @@
  *
  * Illustrator prints a placed page as the page itself. CapyPDF, which writes PROOF's PDFs, draws
  * only what it makes and can't take a page from another PDF. So the export draws a stand-in
- * where each placed page goes: a form that names itself in a path drawn with nothing, where no
- * page draws ("7700001.000000 7700001.000000 1.000000 1.000000 re n" for the first), its box
- * the page's crop box. Once CapyPDF has written the file, the stand-ins are replaced by their
+ * where each placed page goes. This Form has the page's crop box and an empty marked-content
+ * sequence with a unique tag. Once CapyPDF has written the file, the stand-ins are replaced by their
  * pages in an update appended to it (a PDF's incremental update, with cross-references of the
  * kind the file has): each page's content
  * becomes its form's content, and its resources are copied from its file with every object

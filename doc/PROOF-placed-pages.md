@@ -27,8 +27,9 @@ goes, and replaces it once the file is written
 
 1. The stand-in is a form with the page's crop box, one per file and selected page, drawn
    at every placement with the matrix that puts the crop box on the picture's
-   box. It names itself with a path drawn with nothing where no page draws
-   (`7700001 7700001 1 1 re n`).
+   box. An empty marked-content sequence identifies this temporary Form.
+   The first tag is `/PROOFStandIn1`. Placed pages and spot pictures share
+   one sequence of tags, independent of how the writer spells coordinates.
 2. Once CapyPDF has written the file, Poppler reads it back and finds each
    stand-in. Each placed file's page resources are copied with every object
    they use, once across all selected pages from that file, renumbered past the file's own,

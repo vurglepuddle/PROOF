@@ -522,13 +522,15 @@ std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> Document::plac
 
 CapyPDF_TransparencyGroupId Document::stand_in(Geom::Rect const &box, std::string &marker)
 {
-    // It names itself, to be found and replaced once the file is written: a path drawn with
-    // nothing, where no page draws (CapyPDF's C++ side has no marked content).
-    double const name = 7'700'000.0 + double(_placed.size() + _ink_pictures.size() + 1);
-    marker = std::format("{:f} {:f} {:f} {:f} re", name, name, 1.0, 1.0);
+    // Give the temporary Form a unique marked-content tag. A rectangle
+    // used to identify it by the exact spelling of its four coordinates.
+    auto const tag = "PROOFStandIn" + std::to_string(_placed.size() + _ink_pictures.size() + 1);
+    marker = "/" + tag;
     GroupContext form(*this, box, false, false);
-    form._ctx.cmd_re(name, name, 1.0, 1.0);
-    form._ctx.cmd_n();
+    if (auto ec = capy_dc_cmd_BMC(form._ctx, tag.c_str())) {
+        throw capypdf::PdfException(capy_error_message(ec));
+    }
+    form._ctx.cmd_EMC();
     return _gen.add_transparency_group(form._ctx);
 }
 

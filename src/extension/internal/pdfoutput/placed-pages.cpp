@@ -21,6 +21,7 @@
 #include <memory>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string_view>
 #include <tuple>
 #include <glib/gstdio.h>
@@ -232,16 +233,25 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         auto const length = o.getStream()->getDict()->lookup("Length");
         if (length.isInt() && length.getInt() > 4096) continue;
         auto const content = decoded(o);
-        for (auto const &p : pages) {
-            if (content.find(p.marker) != std::string::npos) stand_ins[p.marker] = {num, entry->gen};
-        }
-        for (auto const &p : pictures) {
-            if (content.find(p.marker) != std::string::npos) stand_ins[p.marker] = {num, entry->gen};
+        // Only the entire empty marked-content sequence identifies a
+        // placeholder. A partial match in ordinary artwork is insufficient.
+        if (content.find("/PROOFStandIn") == std::string::npos) continue;
+        std::istringstream tokens(content);
+        std::string marker, begin, end, extra;
+        if (!(tokens >> marker >> begin >> end) || !marker.starts_with("/PROOFStandIn") ||
+            begin != "BMC" || end != "EMC" || (tokens >> extra)) continue;
+        if (!stand_ins.emplace(marker, Ref{num, entry->gen}).second) {
+            error = "duplicate placeholder for a placed page or spot picture";
+            return false;
         }
     }
     for (auto const &p : pictures) {
-        if (!stand_ins.count(p.marker) || !plates.count(p.ink)) {
-            error = "the place or the plate of a picture in a spot ink wasn't found in the PDF";
+        if (!stand_ins.count(p.marker)) {
+            error = "the place of a picture in a spot ink wasn't found in the PDF";
+            return false;
+        }
+        if (!plates.count(p.ink)) {
+            error = "the plate of a picture in a spot ink wasn't found in the PDF";
             return false;
         }
     }

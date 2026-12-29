@@ -159,7 +159,7 @@ def main():
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--gs', type=Path, help='also check the five separated plates with Ghostscript')
-    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'near-full'))
+    parser.add_argument('--only', choices=('import', 'print', 'roundtrip', 'native', 'near-full', 'mixed'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -174,8 +174,10 @@ def main():
         command = [args.inkscape.resolve(), out / src, *options, '--export-filename=' + str(out / dst)]
         run = subprocess.run(command, cwd=out, env=env, capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
         (out / (dst + '.log')).write_bytes(run.stdout + run.stderr)
-        run.check_returncode()
-        return (run.stdout + run.stderr).decode(errors='replace')
+        log = (run.stdout + run.stderr).decode(errors='replace')
+        if run.returncode:
+            raise RuntimeError(f'{src} to {dst} exited with {run.returncode}: {log[-1600:]}')
+        return log
 
     if args.only != 'near-full':
         generate(out / 'source.pdf', ROWS)
@@ -202,6 +204,22 @@ def main():
         assert 'opens from its PDF page' not in log, log[-1000:]
         check_svg(out / 'native.svg', ROWS, editable=True)
         print('PASS full-depth AI page, one grouped warning and rounded editable spot samples', flush=True)
+    if args.only in (None, 'mixed'):
+        # The same document uses placeholders for 16-bit spot pictures
+        # and for a placed vector PDF. The references must stay distinct.
+        placed = runpy.run_path(str(Path(__file__).with_name('placed-page-export-smoke.py')))
+        (out / 'vector.pdf').write_bytes(placed['spot_pdf']())
+        body, end, rest = (out / 'working.svg').read_text(encoding='utf-8').rpartition('</svg>')
+        assert end
+        link = ('<image xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="20" '
+                'xlink:href="vector.pdf" preserveAspectRatio="none"/>')
+        (out / 'mixed.svg').write_text(body + link + end + rest, encoding='utf-8')
+        export('mixed.svg', 'mixed.pdf')
+        check_pdf(out / 'mixed.pdf', ROWS)
+        forms = placed['forms'](PdfReader(out / 'mixed.pdf', strict=True))
+        assert sum(placed['SPOT_CONTENT'] in form.get_data() for form in forms) == 1
+        assert all(b'/PROOFStandIn' not in form.get_data() for form in forms)
+        print('PASS placed vector page and spot pictures have distinct references', flush=True)
     if args.only in (None, 'near-full'):
         generate(out / 'near.pdf', NEAR)
         export('near.pdf', 'near.svg')
