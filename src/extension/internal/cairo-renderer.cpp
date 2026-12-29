@@ -640,12 +640,12 @@ void CairoRenderer::renderItem(CairoRenderContext *ctx, SPItem const *item, SPIt
     }
     auto *state = ctx->getCurrentState();
     SPStyle* style = item->style;
-    auto group = cast<SPGroup>(item);
+    bool const container = is<SPGroup>(item) || is<SPUse>(item);
     // PROOF: a clip needs no layer, in which nothing would blend with what is under it.
     applyClipPath(ctx, state->clip_path);
     bool const blend = style->mix_blend_mode.set && style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL;
     ctx->setStateNeedsLayer(state->mask || state->opacity != 1.0 || blend ||
-                            (group && style->isolation.set && style->isolation.value == SP_CSS_ISOLATION_ISOLATE));
+                            (container && style->isolation.value == SP_CSS_ISOLATION_ISOLATE));
     // Draw item on a temporary surface so a mask, a blend mode or opacity can be applied to it.
     if (state->need_layer) {
         ctx->setStateMergeOpacity(false);

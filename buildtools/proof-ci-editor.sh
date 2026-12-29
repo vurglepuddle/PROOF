@@ -183,6 +183,11 @@ if [[ $scope == plates ]]; then
         --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/process-ramps")" \
         | tr -d '\r' | tee "$run/process-ramps.log"
     grep -Fxq 'PASS CMYK gradient plates' "$run/process-ramps.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/blend-export-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
+        --clones --output "$(cygpath -am "$run/clone-blend")" | tr -d '\r' | tee "$run/clone-blend.log"
+    grep -Fq '6/6 checks passed.' "$run/clone-blend.log"
     for name in placements shaded form-blend samples; do
         expected_checks=6
         if [[ $name == form-blend ]]; then expected_checks=8; fi

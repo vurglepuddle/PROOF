@@ -103,8 +103,8 @@ bool DrawContext::should_rasterize(SPObject const &object, bool recursive)
  */
 bool is_isolated(SPItem const *item)
 {
-    if (!is<SPGroup>(item)) {
-        // A shape, a clone, text or a picture has nothing in it that looks under itself.
+    if (!is<SPGroup>(item) && !is<SPUse>(item)) {
+        // A clone can contain a whole group whose children blend with the backdrop.
         return true;
     }
     auto const *style = item->style;
@@ -299,6 +299,19 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
     }
 }
 
+// A paint server on a container supplies paint to descendants. It cannot
+// make the backdrop disappear, including when a clone sets context-fill.
+// Keep ordinary containers in the current stream. Poppler's Cairo backend
+// starts even a non-isolated Form on empty paper. A layer inside a layer
+// needs a separate Form because their marked content cannot nest.
+static bool inline_container(SPItem const *item, int open_layers)
+{
+    if (is<SPUse>(item)) return !is_isolated(item);
+    auto const group = cast<SPGroup>(item);
+    return group && !is<SPAnchor>(item) && !is<SPSymbol>(item) && !is<SPMarker>(item) &&
+           !is_isolated(item) && !(group->isLayer() && open_layers > 0);
+}
+
 void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_style)
 {
     // Render children in the group
@@ -314,26 +327,10 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                 std::vector<SPObject *> links;
                 child_item->getLinkedRecursive(links, SPObject::LinkedObjectNature::DEPENDENT);
 
-                // Try not creating groups for *every* shape if they don't need them.
-                // An isolated form around a flat swatch or clone would lose its backdrop.
-                if (_doc._direct.contains(child_item) ||
-                    (!is<SPGroup>(child_item) && !masked && links.empty() && !style_needs_group(child_item->style))) {
-                    // Paint the child-shape directly
+                if (_doc._direct.contains(child_item) || inline_container(child_item, _open_layers) ||
+                    (!is<SPGroup>(child_item) && !is<SPUse>(child_item) && !masked &&
+                     links.empty() && !style_needs_group(child_item->style))) {
                     paint_item(child_item, to_parent(*child_item), context_style);
-
-                } else if (is<SPGroup>(child_item) && !is<SPAnchor>(child_item) && !is<SPSymbol>(child_item) &&
-                           !is<SPMarker>(child_item) && !masked && links.empty() && !is_isolated(child_item) &&
-                           !style_needs_group(child_item->style) &&
-                           !(cast<SPGroup>(child_item)->isLayer() && _open_layers > 0)) {
-                    // PROOF: a group with nothing of its own to apply (a layer, a plain or clipped group)
-                    // is drawn where it is, as Illustrator's pages draw one. A non-isolated transparency
-                    // group of its own is the same in PDF, but Poppler's Cairo backend, which PROOF's
-                    // check of an .ai against its page and its PDF import draw with, starts every group
-                    // from nothing: a Multiply in it came out flat over the colours under it. A layer in
-                    // a layer keeps a group of its own: its marked content may not nest in the other's.
-                    if (!paint_hidden(*child_item)) {
-                        paint_item(child_item, to_parent(*child_item), context_style);
-                    }
                 } else {
                     paint_grouped(*child_item, context_style);
                 }
@@ -367,7 +364,7 @@ void DrawContext::paint_item_clone(SPUse const *use, SPStyle const *context_styl
     for (auto &child_obj : use->children) {
         if (auto child_item = cast<SPItem>(&child_obj)) {
             // Consume the SPUse object as the context style
-            if (_doc._direct.contains(child_item)) {
+            if (_doc._direct.contains(child_item) || inline_container(child_item, _open_layers)) {
                 paint_item(child_item, to_parent(*child_item) * Geom::Translate(use->x.computed, use->y.computed), use->style);
             } else {
                 paint_grouped(*child_item, use->style, Geom::Translate(use->x.computed, use->y.computed));

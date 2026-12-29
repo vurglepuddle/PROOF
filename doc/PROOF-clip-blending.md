@@ -62,10 +62,17 @@ for the groups it applies to.
 
 ## The exported PDF
 
-The exporter writes every group as a transparency group, and marked each one
-isolated. Such a group starts from nothing, whatever lies under it on the page.
-It now marks a group isolated only when the canvas isolates it (`is_isolated`,
-the list above). Shapes, clones, text and pictures are written as before.
+The modern PDF writer checks `is_isolated` for groups and clones. Plain
+groups, clones and their contents can draw in the enclosing PDF stream.
+This also helps readers that start a non-isolated Form on blank paper.
+A nested layer still has its own Form for its marked content.
+
+An unused gradient on a clone once isolated a group whose children all
+had their own colours. Conversely, a clone with `isolation:isolate` and
+a flat fill could let its children blend with the backdrop. The clone
+now keeps its own clipping and position, passes its context colours to
+the original's contents, and isolates those contents when requested.
+The Cairo writer also respects explicit isolation on the clone.
 
 ## Opening a PDF again
 
@@ -75,10 +82,10 @@ including overlapping shapes and text. The same applies when importing
 by layers or by PDF objects. A single painted shape can still need a
 wrapper to keep its own blend separate from the group's.
 
-This covers the blend on the call to an isolated group outside masks
-with knockout turned off. A group with Normal blend at full opacity
-can still lose an explicit isolation boundary. Non-isolated groups and
-knockout groups have the limitations below.
+This covers isolated groups outside masks with knockout turned off.
+A subsequent isolated group with Normal blend at full opacity also
+keeps its boundary over preceding artwork. The outer wrapper of the
+page needs no isolation from the blank page underneath.
 
 ## What to know
 
@@ -86,8 +93,6 @@ knockout groups have the limitations below.
   clipped group on its own. A document with a blend inside a clipped group
   shows and prints from PROOF as in Illustrator, and shows in a browser as
   PROOF showed it before.
-- **A clone of a group** (`<use>`) is still written to the PDF as an isolated
-  group. A blend inside a cloned group prints flat. Not done.
 - **Knockout groups are still drawn as ordinary groups.** The `.ai` import
   says how many a document has.
 - **A group with opacity below 1 that isn't isolated in Illustrator** is
@@ -106,3 +111,9 @@ or isolation, and clipped groups with no blend, are as before.
 PDF and read at its middle and at a corner: 32 checks. On the build before this
 change 8 of them fail: the cases the table above marks flat.
 `tools\run-focused-suites.ps1` in the workspace runs both.
+
+`blend-export-smoke.py --clones` adds a separate sheet for clones. It
+checks the PDF isolation flags and Multiply operations, then samples
+the canvas, PostScript and three PDF renderers. The sheet covers a
+visible source, clones of clones, an inherited colour, a redundant
+gradient, clipping, opacity and explicit isolation.
