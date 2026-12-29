@@ -22,6 +22,7 @@
 #include <cstring>
 #include <string>
 #include <giomm/error.h>
+#include <giomm/file.h>
 #include <glib/gstdio.h>
 #include <glibmm/convert.h>
 #include <glibmm/i18n.h>
@@ -151,6 +152,7 @@ void SPImage::release() {
     }
 
     pixbuf.reset();
+    _replacement.reset();
 
     if (this->color_profile) {
         g_free (this->color_profile);
@@ -165,6 +167,7 @@ void SPImage::release() {
 void SPImage::set(SPAttr key, const gchar* value) {
     switch (key) {
         case SPAttr::XLINK_HREF:
+            _replacement.reset();
             g_free (this->href);
             this->href = (value) ? g_strdup (value) : nullptr;
             this->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_IMAGE_HREF_MODIFIED_FLAG);
@@ -268,6 +271,15 @@ void show_black_plate(Inkscape::Pixbuf &original, Inkscape::RasterPixels const &
 
 } // namespace
 
+// A CMYK picture's numbers are the document's own, and show through its
+// profile (Illustrator's "Preserve Numbers").
+static std::shared_ptr<Inkscape::Colors::CMS::Profile> picture_cmyk(SPDocument *doc)
+{
+    auto space = Inkscape::Colors::DocumentColors::assignedSpace(doc);
+    return space && space->getComponentType() == Inkscape::Colors::Space::Type::CMYK
+               ? space->getProfile() : nullptr;
+}
+
 void SPImage::update(SPCtx *ctx, unsigned int flags) {
     SPItem::update(ctx, flags);
 
@@ -281,16 +293,13 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                 svgdpi = g_ascii_strtod(getRepr()->attribute("inkscape:svg-dpi"), nullptr);
             }
             dpi = svgdpi;
-            // PROOF: a CMYK picture's numbers are the document's own, and show through its profile
-            // (Illustrator's "Preserve Numbers").
-            std::shared_ptr<Inkscape::Colors::CMS::Profile> cmyk;
-            if (auto space = Inkscape::Colors::DocumentColors::assignedSpace(document);
-                space && space->getComponentType() == Inkscape::Colors::Space::Type::CMYK) {
-                cmyk = space->getProfile();
+            auto const cmyk = picture_cmyk(document);
+            pb = _replacement.release();
+            if (!pb) {
+                pb = readImage(Inkscape::getHrefAttribute(*getRepr()).second,
+                               getRepr()->attribute("sodipodi:absref"),
+                               document->getDocumentBase(), svgdpi, cmyk, pdfPage());
             }
-            pb = readImage(Inkscape::getHrefAttribute(*getRepr()).second,
-                           getRepr()->attribute("sodipodi:absref"),
-                           document->getDocumentBase(), svgdpi, cmyk, pdfPage());
             if (!pb) {
                 missing = true;
                 // PROOF: what the document keeps of the picture stands in for it.
@@ -443,7 +452,9 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
 
     double proportion_pixbuf = this->pixbuf->height() / (double)this->pixbuf->width();
     double proportion_image = this->height.computed / (double)this->width.computed;
-    if (this->prev_width &&
+    // Undo and Redo already restore the authored box. A size adjustment
+    // during display update would rewrite it outside the undo transaction.
+    if (this->prev_width && !document->isSeeking() &&
         (this->prev_width != this->pixbuf->width() || this->prev_height != this->pixbuf->height())) {
         if (std::abs(this->prev_width - this->pixbuf->width()) > std::abs(this->prev_height - this->pixbuf->height())) {
             proportion_pixbuf = this->pixbuf->width() / (double)this->pixbuf->height();
@@ -645,6 +656,44 @@ std::string SPImage::linkedFile() const
         return absref;
     }
     return href;
+}
+
+SPImage::RelinkResult SPImage::relinkChecked(std::string const &file)
+{
+    if (!document || cloned || !is_link(href) || retainedState() == RetainedState::Pending) {
+        return RelinkResult::Failed;
+    }
+    // Match relative links as well. An absref fallback isn't the actual link.
+    auto const chosen = Gio::File::create_for_path(file);
+    bool refresh = false;
+    try {
+        auto const uri = getURI();
+        refresh = uri.hasScheme("file") && chosen->equal(Gio::File::create_for_path(uri.toNativeFilename()));
+    } catch (...) {
+        // A malformed address can still be replaced.
+    }
+    // A readable header needn't produce a usable picture. Decode the chosen
+    // file alone, without falling back to the old preview or absolute path.
+    std::unique_ptr<Inkscape::Pixbuf> loaded(readImage(chosen->get_uri().c_str(), nullptr, document->getDocumentBase(),
+                                                     dpi, picture_cmyk(document), pdfPage()));
+    if (!loaded) return RelinkResult::Failed;
+    // A replacement fits the existing box. Don't let the automatic resize
+    // for a changed file rewrite its dimensions, even through a clone.
+    for (auto *linked : sp_images_linked(document)) {
+        if (linked->getRepr() != getRepr()) continue;
+        linked->prev_width = linked->prev_height = 0;
+        if (refresh) {
+            // Setting the same href wouldn't invalidate the image.
+            linked->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_IMAGE_HREF_MODIFIED_FLAG);
+        }
+    }
+    if (!refresh) relink(file);
+    // The normal update still applies colour management and retained samples.
+    // Changing href again before that update invalidates this result in set().
+    _replacement = std::move(loaded);
+    document->ensureUpToDate();
+    _replacement.reset();
+    return refresh ? RelinkResult::Refreshed : RelinkResult::Replaced;
 }
 
 void SPImage::relink(std::string const &file)

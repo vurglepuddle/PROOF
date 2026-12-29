@@ -22,6 +22,10 @@ neither searches disks nor contacts a server.
   file keep their links. A clone follows its original, so go to the
   original to change it. Hidden, locked and definition-only pictures are
   listed for reference.
+- Relinking fits a different picture inside the existing box. If a file
+  was restored at its original address, choose that same file to reload
+  this placement and its clones. Its link, preview, dimensions and Undo
+  history stay intact. A picture PROOF cannot decode leaves the old one in place.
 - Cancel leaves the document alone. Switching documents or deleting the
   target while choosing a file cancels the replacement. One Undo restores
   the link and placement. Use **File > Missing Links…** to look for a
@@ -151,9 +155,10 @@ opening and from the menu, what shows for a missing picture with and without a
 kept picture, the highlight, Relink through the system's file window with the
 second picture found in the same folder, the saved file, and Undo.
 
-The three GTK cases in `test_links-panel` use a scripted file choice.
-They check selection, filtering, clones, independent replacements, cancel,
-Undo and Redo, document changes and deletion during a choice. They send
+The seven GTK cases in `test_links-panel` use a scripted file choice.
+They check selection before loading finishes, filtering, cloned groups,
+independent replacements, cancel, refresh, failed decoding, different
+proportions, Undo and Redo, document changes and deletion during a choice. They send
 no desktop input. Run them with `INKSCAPE_TEST_GUI=1`.
 
 Other targeted checks cover link handling in the reader, importer and exporter.

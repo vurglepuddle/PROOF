@@ -49,6 +49,7 @@ private:
     Gtk::Button _go, _relink;
     std::vector<Entry> _entries;
     unsigned _generation = 0;
+    bool _unreadable = false;
     sigc::scoped_connection _modified, _committed, _pending;
 };
 

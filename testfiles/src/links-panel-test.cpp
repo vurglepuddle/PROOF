@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <string>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib/gstdio.h>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
@@ -242,6 +243,205 @@ TEST_F(LinksPanelTest, DeletingTheChosenPictureCannotReplaceTheNextRow)
     pump();
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
     EXPECT_TRUE(list->get_row_at_index(5));
+}
+
+TEST_F(LinksPanelTest, SelectNewPlacementBeforeTheListUpdates)
+{
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    LinksPanel panel([&](auto, auto const &) { return replacement; });
+    panel.setDesktop(&desktop);
+    auto detach = scope_exit([&] { panel.setDesktop(nullptr); });
+    pump();
+
+    auto *original = cast<SPImage>(doc->getObjectById("a"));
+    auto const before = original->linkedFile();
+    auto *repr = original->getRepr()->duplicate(doc->getReprDoc());
+    repr->setAttribute("id", "new");
+    doc->getReprRoot()->appendChild(repr);
+    GC::release(repr);
+    auto *placed = cast<SPImage>(doc->getObjectById("new"));
+    ASSERT_TRUE(placed);
+    desktop.getSelection()->set(placed);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Duplicate picture"), "");
+    pump();
+    auto *list = child<Gtk::ListBox>(panel);
+    ASSERT_TRUE(list && list->get_row_at_index(6));
+    EXPECT_EQ(list->get_selected_row(), list->get_row_at_index(6));
+    auto *relink = dynamic_cast<Gtk::Button *>(panel.get_last_child()->get_last_child());
+    ASSERT_TRUE(relink && relink->get_sensitive());
+    g_signal_emit_by_name(relink->gobj(), "clicked");
+    pump();
+    EXPECT_EQ(original->linkedFile(), before);
+    EXPECT_NE(placed->linkedFile(), before);
+
+    // A canvas selection outside the filter mustn't silently target another row.
+    auto *missing = child<Gtk::CheckButton>(panel);
+    ASSERT_TRUE(missing);
+    missing->set_active(true);
+    ASSERT_TRUE(relink->get_sensitive());
+    desktop.getSelection()->set(original);
+    pump();
+    EXPECT_FALSE(list->get_selected_row());
+    EXPECT_FALSE(relink->get_sensitive());
+
+    auto *next = original->getRepr()->duplicate(doc->getReprDoc());
+    next->setAttribute("id", "filtered");
+    doc->getReprRoot()->appendChild(next);
+    GC::release(next);
+    desktop.getSelection()->set(doc->getObjectById("filtered"));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Duplicate picture"), "");
+    pump();
+    EXPECT_FALSE(list->get_selected_row());
+    EXPECT_FALSE(relink->get_sensitive());
+}
+
+TEST_F(LinksPanelTest, OriginalLocationReloadsAndFailedDecodePreservesLinkAndUndo)
+{
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    std::string answer = source + ".lost";
+    LinksPanel panel([&](auto, auto const &) { return answer; });
+    panel.setDesktop(&desktop);
+    auto detach = scope_exit([&] { panel.setDesktop(nullptr); });
+    pump();
+    auto *list = child<Gtk::ListBox>(panel);
+    auto *relink = dynamic_cast<Gtk::Button *>(panel.get_last_child()->get_last_child());
+    ASSERT_TRUE(list && list->get_row_at_index(1) && relink);
+    list->select_row(*list->get_row_at_index(1));
+    auto *picture = cast<SPImage>(doc->getObjectById("b"));
+    ASSERT_TRUE(picture && picture->linkMissing());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    gchar *bytes = nullptr;
+    gsize size = 0;
+    ASSERT_TRUE(g_file_get_contents(source.c_str(), &bytes, &size, nullptr));
+    auto const wrong = folder + "/wrong.svg";
+    auto const recovered = answer;
+    auto cleanup = scope_exit([&] {
+        g_free(bytes);
+        g_remove(recovered.c_str());
+        g_remove(wrong.c_str());
+    });
+    ASSERT_TRUE(g_file_set_contents(recovered.c_str(), bytes, size, nullptr));
+    auto click = [&] { g_signal_emit_by_name(relink->gobj(), "clicked"); pump(); };
+    click();
+    EXPECT_FALSE(picture->linkMissing());
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+
+    // The header describes a PNG. Loading it as an SVG will fail in the editor.
+    ASSERT_TRUE(g_file_set_contents(wrong.c_str(), bytes, size, nullptr));
+    answer = wrong;
+    list->select_row(*list->get_row_at_index(0));
+    auto *healthy = cast<SPImage>(doc->getObjectById("a"));
+    ASSERT_TRUE(healthy && !healthy->linkMissing());
+    click();
+    EXPECT_FALSE(healthy->linkMissing());
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    // A failed decode cannot consume an earlier Redo, either.
+    answer = replacement;
+    click();
+    auto const changed = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_NE(changed, before);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    pump();
+    answer = wrong;
+    click();
+    ASSERT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    pump();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), changed);
+}
+
+TEST_F(LinksPanelTest, DifferentProportionsKeepThePlacementThroughUndoRedoAndRefresh)
+{
+    auto *wide = gdk_pixbuf_new(GDK_COLORSPACE_RGB, false, 8, 2, 1);
+    ASSERT_TRUE(wide);
+    auto release = scope_exit([&] { g_object_unref(wide); });
+    gdk_pixbuf_fill(wide, 0x3366ccff);
+    ASSERT_TRUE(gdk_pixbuf_save(wide, replacement.c_str(), "png", nullptr, nullptr));
+    auto *other = doc->getObjectById("c");
+    ASSERT_TRUE(other);
+    other->getRepr()->setAttribute("width", "40");
+    doc->ensureUpToDate();
+    DocumentUndo::done(doc.get(), RC_("Undo", "Size picture"), "");
+
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto answer = replacement;
+    LinksPanel panel([&](auto, auto const &) { return answer; });
+    panel.setDesktop(&desktop);
+    auto detach = scope_exit([&] { panel.setDesktop(nullptr); });
+    pump();
+    auto *list = child<Gtk::ListBox>(panel);
+    auto *relink = dynamic_cast<Gtk::Button *>(panel.get_last_child()->get_last_child());
+    ASSERT_TRUE(list && relink);
+    auto click = [&](int index) {
+        list->select_row(*list->get_row_at_index(index));
+        g_signal_emit_by_name(relink->gobj(), "clicked");
+        pump();
+    };
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    for (int index : {0, 2}) {
+        auto *item = index ? other : doc->getObjectById("a"); // a has a clone
+        auto *node = item->getRepr();
+        auto const original = cast<SPImage>(item)->linkedFile();
+        click(index);
+        ASSERT_NE(cast<SPImage>(item)->linkedFile(), original);
+        EXPECT_STREQ(node->attribute("width"), index ? "40" : "20");
+        EXPECT_STREQ(node->attribute("height"), "20");
+        auto const after = sp_repr_save_buf(doc->getReprDoc());
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        pump();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        pump();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), after);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        pump();
+    }
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    ASSERT_TRUE(gdk_pixbuf_save(wide, source.c_str(), "png", nullptr, nullptr));
+    answer = source;
+    click(0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
+TEST_F(LinksPanelTest, GoToSecondPictureInClonedGroupKeepsItsRow)
+{
+    svg.insert(svg.find("<image id='a'"), "<g id='pair'>");
+    svg.insert(svg.find("<image id='c'"), "</g>");
+    svg.insert(svg.find("</svg>"), "<use id='pairCopy' href='#pair'/>");
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    LinksPanel panel;
+    panel.setDesktop(&desktop);
+    auto detach = scope_exit([&] { panel.setDesktop(nullptr); });
+    pump();
+    auto *list = child<Gtk::ListBox>(panel);
+    auto *go = dynamic_cast<Gtk::Button *>(panel.get_last_child()->get_first_child());
+    auto *relink = dynamic_cast<Gtk::Button *>(panel.get_last_child()->get_last_child());
+    ASSERT_TRUE(list && go && relink && list->get_row_at_index(7));
+    list->select_row(*list->get_row_at_index(7));
+    ASSERT_TRUE(go->get_sensitive());
+    g_signal_emit_by_name(go->gobj(), "clicked");
+    pump();
+    EXPECT_EQ(desktop.getSelection()->singleItem(), doc->getObjectById("pairCopy"));
+    EXPECT_EQ(list->get_selected_row(), list->get_row_at_index(7));
+    EXPECT_FALSE(relink->get_sensitive());
 }
 
 } // namespace

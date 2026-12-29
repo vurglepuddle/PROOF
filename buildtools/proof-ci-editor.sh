@@ -855,7 +855,11 @@ case "$scope" in
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_links-panel \
             LinksPanelTest.ListSelectFilterCancelRelinkAndUndo \
             LinksPanelTest.SwitchingDocumentsDuringRelinkCannotRetargetIt \
-            LinksPanelTest.DeletingTheChosenPictureCannotReplaceTheNextRow
+            LinksPanelTest.DeletingTheChosenPictureCannotReplaceTheNextRow \
+            LinksPanelTest.SelectNewPlacementBeforeTheListUpdates \
+            LinksPanelTest.OriginalLocationReloadsAndFailedDecodePreservesLinkAndUndo \
+            LinksPanelTest.DifferentProportionsKeepThePlacementThroughUndoRedoAndRefresh \
+            LinksPanelTest.GoToSecondPictureInClonedGroupKeepsItsRow
         run_suite colors-spaces-cmyk-test ColorsSpacesCmyk.FourDecimalProcessChannels
         run_suite colors-spaces-cms-test \
             ColorsSpacesCms.FourDecimalProcessChannels ColorsSpacesCms.printColor \

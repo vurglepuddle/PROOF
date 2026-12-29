@@ -119,7 +119,7 @@ LinksPanel::LinksPanel(PickFile pick)
     append(_actions);
 
     _missing.signal_toggled().connect([this] { filter(selected()); });
-    _list.signal_row_selected().connect([this](auto) { describe(); });
+    _list.signal_row_selected().connect([this](auto) { _unreadable = false; describe(); });
     _list.signal_row_activated().connect([this](auto *row) { _list.select_row(*row); locate(); });
     _go.signal_clicked().connect(sigc::mem_fun(*this, &LinksPanel::locate));
     _relink.signal_clicked().connect(sigc::mem_fun(*this, &LinksPanel::relink));
@@ -154,7 +154,11 @@ void LinksPanel::update()
     auto const pictures = sp_images_linked(getDocument());
     if (!std::equal(_entries.begin(), _entries.end(), pictures.begin(), pictures.end(),
                     [](auto const &entry, auto *picture) { return entry.matches(picture); })) {
+        // If the canvas selected a filtered-out picture, keep Relink off
+        // when the loader finishes and rebuilds the rows.
+        bool const cleared = !_entries.empty() && !_list.get_selected_row();
         rebuild(pictures, selected(false));
+        if (cleared) _list.unselect_all();
     } else {
         describe();
     }
@@ -231,8 +235,12 @@ void LinksPanel::describe()
         detail = picture->linkedFile();
         if (!item) detail = Glib::ustring::compose(_("Hidden, locked or in a definition\n%1"), detail);
         else if (picture->cloned) detail = Glib::ustring::compose(_("Relink the original to change this clone\n%1"), detail);
+        if (_unreadable) {
+            detail = Glib::ustring::compose(_("This file could not be read as a picture. The link is unchanged.\n%1"), detail);
+        }
     } else if (!_entries.empty() && _missing.get_active()) {
-        detail = _("No missing pictures");
+        detail = std::any_of(_entries.begin(), _entries.end(), [](auto const &e) { return e.missing && !e.loading; })
+                     ? _("Select a missing picture") : _("No missing pictures");
     }
     if (_detail.get_text() != detail) {
         _detail.set_text(detail);
@@ -244,11 +252,22 @@ void LinksPanel::selectionChanged(Selection *selection)
 {
     auto *item = selection ? selection->singleItem() : nullptr;
     if (!item || (!is<SPImage>(item) && !is<SPUse>(item))) return;
-    for (std::size_t i = 0; i < _entries.size(); ++i) {
-        if (placement(_entries[i].picture.get()) != item) continue;
-        auto *row = _list.get_row_at_index(i);
-        if (row && row->get_visible()) _list.select_row(*row);
-        break;
+    // Several picture rows can belong to the same cloned group.
+    if (placement(selected(false)) == item) return;
+    auto follow = [&] {
+        for (std::size_t i = 0; i < _entries.size(); ++i) {
+            if (placement(_entries[i].picture.get()) != item) continue;
+            auto *row = _list.get_row_at_index(i);
+            if (row && row->get_visible()) _list.select_row(*row);
+            else _list.unselect_all();
+            return true;
+        }
+        return false;
+    };
+    // A newly placed or duplicated image can be selected before the idle refresh.
+    if (!follow()) {
+        update();
+        follow();
     }
 }
 
@@ -275,16 +294,17 @@ void LinksPanel::relink()
         (std::string const &file) {
             if (generation != _generation || !ref || ref.get() != selected() || placement(ref.get()) != ref.get() ||
                 pending(*ref) || ref->linkedFile() != old || file.empty()) return;
-            if (!gdk_pixbuf_get_file_info(file.c_str(), nullptr, nullptr)) {
-                _detail.set_text(_("This file could not be read as a picture. The link is unchanged."));
-                return;
-            }
             // Consent applies to the file chosen by the user. Leave missing
             // siblings to the separate Missing Links dialog and its folder search.
-            IO::trust_link_share(file);
-            ref->relink(file);
-            getDocument()->ensureUpToDate();
-            DocumentUndo::done(getDocument(), RC_("Undo", "Relink picture"), INKSCAPE_ICON("shape-image"));
+            _unreadable = !gdk_pixbuf_get_file_info(file.c_str(), nullptr, nullptr);
+            if (!_unreadable) {
+                IO::trust_link_share(file);
+                auto const result = ref->relinkChecked(file);
+                _unreadable = result == SPImage::RelinkResult::Failed;
+                if (result == SPImage::RelinkResult::Replaced) {
+                    DocumentUndo::done(getDocument(), RC_("Undo", "Relink picture"), INKSCAPE_ICON("shape-image"));
+                }
+            }
             update();
         }, *this);
     auto pick = _pick;
