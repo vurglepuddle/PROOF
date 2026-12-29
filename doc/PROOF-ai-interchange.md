@@ -152,6 +152,13 @@ when the colour comes from a solid swatch or the current colour. A named
 spot ink with a Lab definition keeps that definition. The PDF page can
 also retain Lab on ordinary flat process fills and strokes.
 
+The flat colour case in `pdf-prepress-colors-smoke.py` checks the paint
+used to draw a path and two text runs. All five Lab colours reach both
+the direct PDF and the PDF page in the Illustrator file. Opening the
+editable records gives a path and live text with the five corresponding
+sRGB colours. Printing that copy uses profiled RGB. An unchanged first
+PDF page alone cannot establish an editable Lab round trip.
+
 Classic gradients blend in the document's mode; a CMYK document's canvas uses
 profile-converted CMYK samples. CMYK meshes similarly blend their channels
 before display conversion. The native records keep supported stops in their

@@ -5,8 +5,132 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 from pypdf import PdfReader
-from pypdf.generic import IndirectObject, StreamObject
+from pypdf.generic import ContentStream, IndirectObject, StreamObject
+
+SVG = '{http://www.w3.org/2000/svg}'
+PROOF = '{urn:x-proof:document:1}'
+# What the flat case paints, in the order its reopened copy is read: the shape, then type A and B.
+FLAT_LAB = (('shape', 'fill', (55, 20, -30)), ('shape', 'stroke', (65, -12, 31)), ('type', 'fill', (50, 0, 0)),
+            ('type', 'fill', (70, 10, 20)), ('type', 'stroke', (60, -5, 10)))
+# Independent D50 Lab to sRGB transforms with Little CMS 2.16 and 2.19.1 agree to the byte.
+FLAT_RGB = ((146, 121, 184), (151, 163, 101), (119, 119, 119), (199, 164, 135), (141, 147, 127))
+
+
+def page_paints(pdf):
+    """Collect paints used on paths and text, including the Forms the page actually invokes."""
+    reader = PdfReader(pdf, strict=True)
+    page, = reader.pages
+    painted = set()
+
+    def scan(content, resources, state):
+        stack = []
+        for args, operator in content.operations:
+            op = operator.decode('ascii')
+            role = 'stroke' if op.isupper() else 'fill'
+            if op == 'q':
+                stack.append(state.copy())
+            elif op == 'Q':
+                state = stack.pop()
+            elif op == 'Tr':
+                state['mode'] = int(args[0])
+            elif op in ('cs', 'CS'):
+                name, = args
+                if not name.startswith('/Device'):
+                    space = resources['/ColorSpace'][name]
+                    name = space[0] if isinstance(space, list) else space
+                    if name == '/ICCBased':
+                        profile = space[1].get_object()
+                        if profile.get('/N') == 3 and profile.get_data()[16:20] == b'RGB ':
+                            name = '/ICCBasedRGB'
+                state[role] = name[1:], ()
+            elif op.lower() in ('g', 'rg', 'k', 'sc', 'scn'):
+                kind = {'g': 'DeviceGray', 'rg': 'DeviceRGB', 'k': 'DeviceCMYK'}.get(op.lower(), state[role][0])
+                values = tuple(round(float(v) * 255, 2) if kind in ('DeviceRGB', 'ICCBasedRGB') else
+                               round(float(v), 5) for v in args)
+                state[role] = kind, values
+            elif op in ('Tj', 'TJ', "'", '"'):
+                for part in {0: ('fill',), 1: ('stroke',), 2: ('fill', 'stroke')}.get(state['mode'] % 4, ()):
+                    painted.add(('type', part) + state[part])
+            elif op in ('f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'S', 's'):
+                if op[0] in 'fFBb':
+                    painted.add(('shape', 'fill') + state['fill'])
+                if op[0] in 'SsBb':
+                    painted.add(('shape', 'stroke') + state['stroke'])
+            elif op == 'Do':
+                form = resources['/XObject'][args[0]]
+                if form['/Subtype'] == '/Form':
+                    scan(ContentStream(form, reader), form.get('/Resources', resources).get_object(), state.copy())
+
+    black = 'DeviceGray', (0.0,)
+    scan(page.get_contents(), page['/Resources'], dict(fill=black, stroke=black, mode=0))
+    return painted
+
+
+def look(pdf):
+    try:
+        return page_paints(pdf)
+    except Exception as error:  # A failed check with its reason, so that the rest still run.
+        return f'could not be read: {error!r}'
+
+
+def paint(element, inherited):
+    style = dict(part.split(':', 1) for part in element.get('style', '').split(';') if ':' in part)
+    own = {key: style.get(key, element.get(key)) for key in ('fill', 'stroke', 'stroke-width')}
+    return {**inherited, **{key: value.strip() for key, value in own.items() if value}}
+
+
+def type_runs(element, inherited):
+    """The characters of a text element, piece by piece, each with the paint it is shown in."""
+    own = paint(element, inherited)
+    if (element.text or '').strip():
+        yield element.text.strip(), own
+    for child in element:
+        yield from type_runs(child, own)
+        if (child.tail or '').strip():
+            yield child.tail.strip(), own
+
+
+def levels(look, role):
+    match = re.fullmatch(r'#([0-9a-fA-F]{6})', look.get(role, ''))
+    width = re.match(r'[\d.]+', look.get('stroke-width', ''))
+    if not match or role == 'stroke' and not (width and float(width[0]) > 0):
+        return None
+    return tuple(bytes.fromhex(match[1]))
+
+
+def flat_round_trip(run, check, pdf, ai, out):
+    """Both pages keep Lab; the native records come back as editable RGB, and print as that RGB."""
+    lab = {(where, role, 'Lab', numbers) for where, role, numbers in FLAT_LAB}
+    for label, path in (('PDF', pdf), ('native .ai page', ai)):
+        painted = look(path)
+        check(f'flat: {label} paints exactly the five Lab colours', painted == lab, painted)
+
+    svg, again = out / 'flat-native.svg', out / 'flat-native.pdf'
+    opened = run('flat-native-open', ai, svg)
+    data = svg.read_bytes() if svg.is_file() else b'<svg/>'
+    root = ET.fromstring(data)
+    paths, types = list(root.iter(SVG + 'path')), list(root.iter(SVG + 'text'))
+    # Only the native importer names the composer. The PDF page would open with neither sign.
+    check('flat: .ai reopens from its own records', opened.returncode == 0 and svg.is_file() and
+          b'opens from its PDF page' not in opened.stdout + opened.stderr and
+          len(types) == 1 and types[0].get(PROOF + 'ai-text-composer') and not list(root.iter(SVG + 'image')))
+    shapes = [paint(path, {}) for path in paths]
+    runs = [run for element in types for run in type_runs(element, {})]
+    shape = [levels(shapes[0], role) for role in ('fill', 'stroke')] if len(shapes) == 1 and paths[0].get('d') else [None]
+    check('flat: reopened shape is one path with an RGB fill and stroke', all(shape), shapes)
+    letters = ([levels(runs[0][1], 'fill'), levels(runs[1][1], 'fill'), levels(runs[1][1], 'stroke')]
+               if [words for words, _ in runs] == ['A', 'B'] and runs[0][1].get('stroke', 'none') == 'none' else [None])
+    check('flat: reopened type is editable runs A and B in RGB, with only B stroked', all(letters), runs)
+    check('flat: reopened SVG holds no Lab', svg.is_file() and b'lab(' not in data.lower())
+
+    rgb = shape + letters if all(shape + letters) else []
+    printed = run('flat-native-print', svg, again)
+    painted = look(again)
+    check('flat: reopened file prints its five colours in profiled RGB', printed.returncode == 0 and rgb and painted ==
+          {(where, role, 'ICCBasedRGB', numbers) for (where, role, _), numbers in zip(FLAT_LAB, rgb)}, painted)
+    check('flat: editable colours match the five D50 to sRGB conversions', tuple(rgb) == FLAT_RGB, rgb)
 
 
 def serialized(pdf):
@@ -38,9 +162,19 @@ def main():
         env[name] = str(folder)
     checks = []
 
-    def check(name, value):
+    def check(name, value, evidence=None):
         checks.append(dict(name=name, passed=bool(value)))
         print(('PASS ' if value else 'FAIL ') + name, flush=True)
+        if evidence is not None:
+            checks[-1]['evidence'] = evidence
+            if not value:
+                print(f'     {evidence}', flush=True)
+
+    def run(label, source, target, *extra):
+        result = subprocess.run([str(args.inkscape.resolve()), str(source), f'--export-filename={target}', *extra],
+                                env=env, capture_output=True, timeout=240)
+        (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
+        return result
 
     head = ('<svg xmlns="http://www.w3.org/2000/svg" '
             'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
@@ -77,9 +211,7 @@ def main():
     for label, body in cases.items():
         source, pdf = out / (label + '.svg'), out / (label + '.pdf')
         source.write_text(head + body + '</svg>', encoding='utf-8')
-        result = subprocess.run([str(args.inkscape.resolve()), str(source), f'--export-filename={pdf}'],
-                                env=env, capture_output=True, timeout=240)
-        (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
+        result = run(label, source, pdf)
         text = result.stderr.decode('utf-8', 'replace')
         check(label + ': PDF written', result.returncode == 0 and pdf.is_file())
         if not pdf.is_file():
@@ -104,10 +236,7 @@ def main():
             previous = b'previous destination'
             if label == 'empty':
                 ai.write_bytes(previous)
-            saved = subprocess.run([str(args.inkscape.resolve()), str(source), f'--export-filename={ai}',
-                                    '--export-extension=org.inkscape.output.ai.native'], env=env,
-                                   capture_output=True, timeout=240)
-            (out / (label + '-ai.log')).write_bytes(saved.stdout + saved.stderr)
+            saved = run(label + '-ai', source, ai, '--export-extension=org.inkscape.output.ai.native')
             if label == 'flat':
                 check('native page: Lab space retained', saved.returncode == 0 and ai.is_file() and b'/Lab' in serialized(ai))
                 warning = b'Editable Illustrator artwork stores process Lab fills and strokes as RGB.'
@@ -128,6 +257,7 @@ def main():
                                ((70, 10, 20), 'scn'), ((60, -5, 10), 'SCN')):
                 operands = ' '.join(f'{v:.6f}' for v in values)
                 check(f'flat: {operands} {op}', (operands + ' ' + op).encode() in data)
+            flat_round_trip(run, check, pdf, ai, out)
         if label in ('gradient', 'radial', 'mesh', 'filtered'):
             check(label + ': RGB fallback named on object', 'Warning [target]: Lab colour was converted to RGB.' in text)
         if label == 'empty':
@@ -135,7 +265,7 @@ def main():
         if label == 'name':
             check('name: UTF-8 and PDF delimiter bytes escaped',
                   b'/Separation /Encre#20#c3#a9#20#5b#25#2f#23#5d#28#29' in data)
-    (out / 'summary.json').write_text(json.dumps(checks, indent=2), encoding='utf-8')
+    (out / 'summary.json').write_text(json.dumps(checks, indent=2, default=sorted), encoding='utf-8')
     raise SystemExit(0 if all(c['passed'] for c in checks) else 1)
 
 
