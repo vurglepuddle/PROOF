@@ -38,6 +38,7 @@
 #include "display/drawing-group.h"
 #include "libnrtype/Layout-TNG.h"
 #include "path/path-boolop.h"
+#include "path/unite-geometry.h"
 
 SPClipPath::SPClipPath()
 {
@@ -343,6 +344,8 @@ void SPClipPath::removeTransformsRecursively(SPObject const *root)
 namespace {
 
 using Part = SPClipPath::Part;
+using Inkscape::Unite::ClipOp;
+using Inkscape::Unite::clip_boolean;
 
 FillRule rule(Part const &part)
 {
@@ -355,22 +358,44 @@ Part common(std::vector<Part> const &parts)
     auto result = parts.front();
     for (std::size_t i = 1; i < parts.size() && !result.path.empty(); ++i) {
         if (parts[i].path.empty()) return {};
-        result = {sp_pathvector_boolop(result.path, parts[i].path, bool_op_inters, rule(result), rule(parts[i]))};
+        auto const &other = parts[i];
+        if (auto path = clip_boolean(result.path, result.evenodd, other.path, other.evenodd, ClipOp::Intersection)) {
+            result = {std::move(*path)};
+        } else {
+            result = {sp_pathvector_boolop(result.path, other.path, bool_op_inters, rule(result), rule(other))};
+        }
     }
     return result;
+}
+
+// Give holes opposite winding before combining paths with different rules.
+void use_nonzero(Part &part)
+{
+    if (!part.evenodd) return;
+    if (auto paths = clip_boolean(part.path, true, {}, false, ClipOp::Union)) {
+        part.path = std::move(*paths);
+    } else {
+        flatten(part.path, fill_oddEven);
+    }
+    part.evenodd = false;
 }
 
 /// Everything within either of two shapes that may overlap.
 Part joined(Part a, Part b)
 {
+    // The older polygon grid can erase a narrow hole without changing either
+    // outside bound, especially before applying the clipped item's transform.
+    if (auto path = clip_boolean(a.path, a.evenodd, b.path, b.evenodd, ClipOp::Union)) {
+        return {std::move(*path)};
+    }
     auto const box = *a.path.boundsExact() | *b.path.boundsExact();
     Part result{sp_pathvector_boolop(a.path, b.path, bool_op_union, rule(a), rule(b))};
     auto const got = result.path.boundsExact();
     auto const slack = 1e-3 * box.maxExtent();
     if (got && Geom::are_near(got->min(), box.min(), slack) && Geom::are_near(got->max(), box.max(), slack)) return result;
     // A part of it got lost. Both in one path can leave a hole, but keeps the rest of the artwork.
-    if (a.evenodd) flatten(a.path, fill_oddEven);
-    if (b.evenodd) flatten(b.path, fill_oddEven);
+    use_nonzero(a);
+    use_nonzero(b);
     a.path.insert(a.path.end(), b.path.begin(), b.path.end());
     return {std::move(a.path)};
 }
@@ -397,7 +422,7 @@ Part together(std::vector<Part> shapes)
     }
     Part result;
     for (auto &shape : apart) {
-        if (shape.evenodd) flatten(shape.path, fill_oddEven);
+        use_nonzero(shape);
         result.path.insert(result.path.end(), shape.path.begin(), shape.path.end());
     }
     return result;
@@ -479,7 +504,7 @@ std::vector<SPClipPath::Part> SPClipPath::getParts(Geom::OptRect const &bbox, Ge
 Geom::PathVector SPClipPath::getPathVector(Geom::OptRect const &bbox, Geom::Affine const &transform) const
 {
     auto result = common(getParts(bbox, transform));
-    if (result.evenodd) flatten(result.path, fill_oddEven);
+    use_nonzero(result);
     return std::move(result.path);
 }
 

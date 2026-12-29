@@ -573,6 +573,59 @@ bool attempt(Plan &plan, UniteReport &report, std::shared_ptr<GK::InputSet const
 }
 }
 
+std::optional<Geom::PathVector> clip_boolean(Geom::PathVector const &a, bool evenodd_a,
+                                             Geom::PathVector const &b, bool evenodd_b, ClipOp op)
+{
+    // One export can repeat a clip many times. Limit the work per pair and
+    // leave large or unsupported definitions to the existing clip builder.
+    size_t remaining = 128;
+    GK::InputSet input;
+    auto add = [&](Geom::PathVector const &paths, bool evenodd) {
+        Leaf leaf;
+        for (auto const &path : paths) {
+            if (path.empty()) continue; // A moveto alone covers no area.
+            if (path.size_default() > remaining) return false;
+            remaining -= path.size_default();
+            leaf.paths.push_back(path);
+        }
+        auto &operand = input.operands.emplace_back();
+        operand.rule = evenodd ? GK::FillRule::EvenOdd : GK::FillRule::NonZero;
+        return read(leaf, operand);
+    };
+    if (!add(a, evenodd_a) || !add(b, evenodd_b)) return {};
+    GK::Limits limits;
+    limits.bytes = limits.output_bytes = 32u << 20;
+    limits.candidates = limits.pairs = limits.intervals = limits.closure = 1u << 18;
+    limits.roots = limits.cuts = limits.maps = limits.probes = 1u << 18;
+    limits.queue = limits.edges = 1u << 16;
+    auto const operation = op == ClipOp::Union ? GK::BoolOp::Union : GK::BoolOp::Intersection;
+    auto const answer = GK::boolean(input, operation, {}, limits, {});
+    if (!answer.result) return {};
+
+    // Keep the oriented contours, including holes, in local coordinates.
+    // Do not quantize a narrow gap to the SVG writer's decimal precision.
+    Geom::PathVector result;
+    for (auto const &contour : boundary(*answer.result.value)) {
+        if (contour.commands.empty() || contour.commands.back().end != contour.start) return {};
+        Geom::Path path(contour.start);
+        for (auto const &c : contour.commands) {
+            if (auto q = std::get_if<Point>(&c.controls)) {
+                path.appendNew<Geom::QuadraticBezier>(*q, c.end);
+            } else if (auto h = std::get_if<Handles>(&c.controls)) {
+                path.appendNew<Geom::CubicBezier>((*h)[0], (*h)[1], c.end);
+            } else if (auto r = std::get_if<GK::ArcTo>(&c.controls)) {
+                path.appendNew<Geom::EllipticalArc>(r->rx, r->ry, Geom::rad_from_deg(r->degrees),
+                                                    r->large_arc, r->sweep, c.end);
+            } else {
+                path.appendNew<Geom::LineSegment>(c.end);
+            }
+        }
+        path.close();
+        result.push_back(std::move(path));
+    }
+    return result;
+}
+
 void exact(Plan &plan, UniteReport &report, Clock::time_point until, bool account_for_rounding)
 {
     Deadline deadline(until);

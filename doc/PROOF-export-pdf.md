@@ -710,6 +710,14 @@ Print. Until then a clip made of anything but one plain shape could print differ
 Shape Builder all ask it. Overlapping shapes are joined into one outline, so a clip stays a clip in the file
 and needs no transparency.
 
+A small hole can become visible when the clipped object is stretched. To preserve
+those holes, PROOF first tries the same geometry engine used for Unite when it
+joins overlapping children, combines different fill rules or intersects
+clip outlines. It keeps the curves and
+the direction of the holes in the clip's own coordinates. A pair with more than
+128 segments, an unsupported curve or an inconclusive calculation uses the
+older polygon operation. That fallback can still lose very fine detail.
+
 An SVG `transform` on a `clipPath` applies to all its children, after their own transforms.
 With `objectBoundingBox` the result is then sized to the clipped object. The canvas, bounding
 box and printed outline use that same order. The native writer also applies the definition's
@@ -722,10 +730,10 @@ For a box-relative second clip its reference box encloses the children in the
 first definition's own coordinates. A child excluded by `display:none`
 does not enlarge this box, even if it is a group. A transparent shape
 still contributes geometry. Moving a clipped object carries both clips
-with it. The native writer refuses this combination. The sixteen rows in
+with it. The native writer refuses this combination. The 23 cases in
 `clip-definition-intersection-smoke.py` compare canvas, SVG reload, PDF and
 PostScript with exact rectangles, including an empty result, a pair of
-siblings, a CSS reference and invalid references.
+siblings, a CSS reference, invalid references and a narrow hole stretched 4096 times.
 
 A nested SVG has its own viewport. A picture larger than that rectangle
 is clipped on screen, in PDF and in PostScript. Following the

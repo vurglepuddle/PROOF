@@ -53,6 +53,11 @@ struct Plan {
 };
 void exact(Plan &, UniteReport &, Clock::time_point until, bool account_for_rounding);
 bool older(Plan &);
+/// Combine two clip regions with their own fill rules. A successful result
+/// uses nonzero winding and may be empty. Failure leaves the caller its fallback.
+enum class ClipOp { Union, Intersection };
+std::optional<Geom::PathVector> clip_boolean(Geom::PathVector const &a, bool evenodd_a,
+                                             Geom::PathVector const &b, bool evenodd_b, ClipOp op);
 // The last piece carries on the name of the shape that gives the paint. For Union and
 // Exclusion that is the piece that holds the front shape's edge, so another Union finds
 // the same one again. For the others it is the largest. With several paints, the pieces

@@ -15,6 +15,9 @@ OWNER = '<rect x="8" y="8" width="96" height="48" clip-path="url(#{})"/>'
 RECT = '<rect x="8" y="8" width="72" height="48"/>'
 NEAR = '<rect x="8" y="8" width="64" height="40"/>'
 HIDDEN = '<rect x="104" y="8" width="64" height="40" display="none"/>'
+# The two subpaths turn the same way, so this hole depends on clip-rule.
+RING = '<path clip-rule="evenodd" d="M16 8 H80 V48 H16 Z M32 16 H64 V40 H32 Z"/>'
+BRIDGE = '<path d="M52 24 V32 H72 V24 Z"/>'
 DEFS = """
 <clipPath id="right"><rect x="40" y="16" width="48" height="24"/></clipPath>
 <clipPath id="lower" clip-path="url(#right)"><rect y="24" width="100" height="32"/></clipPath>
@@ -51,6 +54,33 @@ CASES = (
     # Visibility preserves the geometric box. Only the visible child reaches the artwork.
     ('mid', '', '<g visibility="hidden"><rect x="8" y="8" width="64" height="40" visibility="visible"/></g>'
                 '<rect x="104" y="8" width="64" height="40" visibility="hidden"/>', [(48, 8, 72, 48)]),
+    # After intersecting the ring with [40, 88] x [16, 40], the bridge must
+    # cover part of the hole as well as overlap the surviving right strip.
+    ('right', '', RING + BRIDGE, [(64, 16, 80, 40), (52, 24, 72, 32)]),
+    ('right', '', '<g transform="translate(112 0) scale(-1 1)">' + BRIDGE + RING + '</g>',
+     [(40, 16, 48, 40), (80, 16, 88, 40), (40, 24, 60, 32)]),
+    # A shared edge, with opposite winding.
+    ('right', '', '<path d="M8 16 H56 V40 H8 Z"/><path d="M56 16 V40 H96 V16 Z"/>',
+     [(40, 16, 88, 40)]),
+    # Intersect the second child BEFORE joining it to the ring.
+    ('right', '', RING + '<path clip-path="url(#lower)" d="M48 12 H76 V32 H48 Z"/>',
+     [(64, 16, 80, 40), (48, 24, 76, 32)]),
+    # Two page pixels are less than a Livarot grid step in the owner's
+    # local coordinates. The other child fills only the top of the hole.
+    ('narrow', 'transform="scale(0.000244140625 1)"',
+     '<path clip-rule="evenodd" d="M8 8H96V56H8Z M32 20H34V52H32Z"/>'
+     '<path transform="translate(80 0) scale(-1 1)" d="M32 16H56V32H32Z"/>',
+     [(8, 8, 96, 32), (8, 32, 32, 52), (34, 32, 96, 52), (8, 52, 96, 56)]),
+    # Disjoint siblings with different fill rules need a common winding.
+    ('narrow', 'transform="scale(0.000244140625 1)"',
+     '<path clip-rule="evenodd" d="M8 8H88V56H8Z M32 20H34V52H32Z"/>'
+     '<path d="M92 8H98V14H92Z"/>',
+     [(8, 8, 88, 20), (8, 20, 32, 52), (34, 20, 88, 52), (8, 52, 88, 56), (92, 8, 98, 14)]),
+    # The empty final subpath must not change the result of the union.
+    ('narrow', 'transform="scale(0.000244140625 1)"',
+     '<path clip-rule="evenodd" d="M8 8H96V56H8Z M32 20H34V52H32Z M0 0"/>'
+     '<path d="M24 16H48V32H24Z"/>',
+     [(8, 8, 96, 32), (8, 32, 32, 52), (34, 32, 96, 52), (8, 52, 96, 56)]),
 )
 
 
@@ -60,10 +90,15 @@ def scene(cases):
         name = f"outer{row}"
         target = name if ref == 'self' else ref
         link = 'style="clip-path:url(#right)"' if ref == 'css' else f'clip-path="url(#{target})"'
+        owner = OWNER.format(name)
+        if ref == 'narrow':
+            link = ''
+            owner = (f'<rect width="0.02734375" height="64" transform="scale(4096 1)" '
+                     f'clip-path="url(#{name})"/>')
         definitions.append(f'<clipPath id="{name}" {link} {attrs}>{content}</clipPath>')
         if ref == 'cycle':
             definitions.append(f'<clipPath id="cycle" clip-path="url(#{name})">{RECT}</clipPath>')
-        items.append(f'<g transform="translate(0 {row * HEIGHT})">{OWNER.format(name)}</g>')
+        items.append(f'<g transform="translate(0 {row * HEIGHT})">{owner}</g>')
     # Forward references are deliberate.
     return (f'{SVG} width="{WIDTH}" height="{len(cases) * HEIGHT}"><defs>{"".join(definitions)}'
             f'{DEFS}</defs>{"".join(items)}</svg>')
