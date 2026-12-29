@@ -590,6 +590,26 @@
         </section>
       </submenu>
       <section>
+        <submenu>
+          <attribute name="label" translatable="yes">Solid Spot Color Preview</attribute>
+          <section>
+            <item>
+              <attribute name="label" translatable="yes">Normal</attribute>
+              <attribute name="action">win.canvas-spot-preview</attribute>
+              <attribute name="target" type="i">0</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">Ink Definition</attribute>
+              <attribute name="action">win.canvas-spot-preview</attribute>
+              <attribute name="target" type="i">1</attribute>
+            </item>
+            <item>
+              <attribute name="label" translatable="yes">Process CMYK</attribute>
+              <attribute name="action">win.canvas-spot-preview</attribute>
+              <attribute name="target" type="i">2</attribute>
+            </item>
+          </section>
+        </submenu>
         <item>
           <attribute name="label" translatable="yes">Gray Scale</attribute>
           <attribute name="action">win.canvas-color-mode</attribute>

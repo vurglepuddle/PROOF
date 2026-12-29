@@ -2,7 +2,12 @@
 /** @file
  * PROOF spot inks: swatch storage, tint display and palette spot flags.
  */
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include <algorithm>
+#include <array>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +18,7 @@
 #include <vector>
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <glibmm/i18n.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
@@ -27,12 +33,20 @@
 #include <gtkmm/window.h>
 #include <gtest/gtest.h>
 
+#include "colors/cms/profile.h"
 #include "colors/color.h"
+#include "colors/document-colors.h"
+#include "colors/ink/plate-scene.h"
+#include "colors/spaces/cms.h"
 #include "colors/ink/ink-source.h"
 #include "colors/spaces/base.h"
 #include "colors/spaces/enum.h"
 #include "desktop.h"
+#include "display/drawing-context.h"
+#include "display/drawing-surface.h"
+#include "display/drawing.h"
 #include "display/gray-profile-tiff.h"
+#include "display/ink/plate-renderer.h"
 #include "display/retained-samples.h"
 #include "display/tiff-pixels.h"
 #include "doc-per-case-test.h"
@@ -46,6 +60,7 @@
 #include "object/sp-gradient.h"
 #include "object/sp-item.h"
 #include "object/sp-namedview.h"
+#include "object/sp-root.h"
 #include "object/sp-stop.h"
 #include "preferences.h"
 #include "selection.h"
@@ -53,6 +68,11 @@
 #include "ui/dialog/ai-palette.h"
 #include "ui/dialog/global-palettes.h"
 #include "extension/init.h"
+#ifdef WITH_CAPYPDF
+#include "extension/db.h"
+#include "extension/internal/pdfoutput/pdf-output.h"
+#include "extension/output.h"
+#endif
 #include "inkscape.h"
 #include "ui/themes.h"
 #include "ui/util.h"
@@ -172,6 +192,226 @@ protected:
 };
 
 } // namespace
+
+namespace {
+
+struct SpotView {
+    explicit SpotView(SPDocument &doc) : root(doc.getRoot()), key(SPItem::display_key_new(1))
+    {
+        drawing.setRoot(root->invoke_show(drawing, key, SP_ITEM_SHOW_DISPLAY));
+        drawing.setCacheBudget(2u << 20);
+    }
+    ~SpotView() { root->invoke_hide(key); }
+
+    static constexpr int width = 160, height = 56;
+    using Page = std::array<std::uint32_t, width * height>;
+
+    Page render()
+    {
+        auto const rect = Geom::IntRect::from_xywh(0, 0, width, height);
+        drawing.update();
+        Page page{};
+        auto surface = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char *>(page.data()),
+                                                           CAIRO_FORMAT_ARGB32, width, height, 4 * width);
+        {
+            DrawingSurface ds(surface, rect.min());
+            DrawingContext dc(ds);
+            drawing.render(dc, rect);
+        }
+        cairo_surface_flush(surface);
+        cairo_surface_destroy(surface);
+        return page;
+    }
+
+    static std::uint32_t sample(Page const &page, int x) { return page[10 * width + x]; }
+    Drawing drawing;
+    SPRoot *root;
+    unsigned key;
+};
+
+constexpr auto PREVIEW_DEMO = R"svg(
+<svg width="160" height="56" xmlns="http://www.w3.org/2000/svg"
+  xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:proof="urn:x-proof:document:1"
+  xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" proof:color-mode="CMYK">
+  <defs>
+    <linearGradient id="full" inkscape:swatch="solid" proof:ink="Violet"
+        proof:ink-alternate="lab(55 80 -35)" proof:ink-tint="1">
+      <stop stop-color="lab(55 80 -35)"/>
+    </linearGradient>
+    <linearGradient id="half" inkscape:swatch="solid" proof:ink="Violet"
+        proof:ink-alternate="lab(55 80 -35)" proof:ink-tint=".5">
+      <stop stop-color="lab(77.5 40 -17.5)"/>
+    </linearGradient>
+    <mask id="veil" maskUnits="userSpaceOnUse" x="100" y="0" width="20" height="20">
+      <rect x="100" width="20" height="20" fill="url(#full)"/>
+    </mask>
+    <linearGradient id="ordinary">
+      <stop offset="0" stop-color="lab(55 80 -35)"/>
+      <stop offset="1" stop-color="device-cmyk(0 .7 0 0)"/>
+    </linearGradient>
+  </defs>
+  <rect width="160" height="56" fill="device-cmyk(0 0 0 0)"/>
+  <rect id="patch" width="20" height="20" fill="url(#full)"/>
+  <rect x="20" width="20" height="20" fill="url(#half)"/>
+  <path d="M42 10h16" fill="none" stroke="url(#half)" stroke-width="10"/>
+  <rect x="60" width="20" height="20" fill="url(#full)" fill-opacity=".5"/>
+  <use x="80" xlink:href="#patch"/>
+  <rect x="100" width="20" height="20" fill="device-cmyk(0 0 0 1)" mask="url(#veil)"/>
+  <rect x="120" width="20" height="20" fill="device-cmyk(.1 .6 0 .2)"/>
+  <rect x="140" width="20" height="20" fill="url(#ordinary)"/>
+  <text x="2" y="48" font-size="24" fill="url(#full)">Ink</text>
+</svg>)svg"sv;
+
+} // namespace
+
+TEST_F(SpotInkTest, SolidSpotViewsCompareDefinitionAndPressWithoutEditing)
+{
+    doc = SPDocument::createNewDocFromMem(PREVIEW_DEMO);
+    auto other = SPDocument::createNewDocFromMem(PREVIEW_DEMO);
+    ASSERT_TRUE(doc && other);
+    auto const profile = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(profile);
+    ASSERT_TRUE(Colors::DocumentColors::assign(doc.get(), Type::CMYK, profile,
+                                               Colors::RenderingIntent::RELATIVE_COLORIMETRIC).empty());
+    doc->ensureUpToDate();
+    other->ensureUpToDate();
+    auto patch = doc->getObjectById("patch")->getRepr();
+    patch->setAttribute("data-probe", "ready");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Mark a test swatch"), "");
+    doc->setModifiedSinceSave(false);
+    SpotView first(*doc), second(*doc), unrelated(*other);
+    auto const normal = first.render();
+    auto const separate = unrelated.render();
+    EXPECT_TRUE(second.render() == normal);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const other_before = sp_repr_save_buf(other->getReprDoc());
+    auto const plates = Ink::render_plates(Ink::PlateScene::capture(*doc, 1), 96);
+    ASSERT_EQ(plates.plates.size(), 5u);
+    auto const spot = 4 * SpotView::width * SpotView::height + 10 * SpotView::width;
+    ASSERT_GT(plates.data.size(), spot + 30);
+    EXPECT_FLOAT_EQ(plates.data[spot + 10], 1);
+    EXPECT_FLOAT_EQ(plates.data[spot + 30], .5);
+
+    // Write a synthetic file per mode when a PDF comparison requests it.
+    // Use a fresh directory, never an existing file or a desktop dialog.
+    auto record = [&](char const *name, SpotView::Page const &page) {
+#ifdef WITH_CAPYPDF
+        auto const out = g_getenv("PROOF_SPOT_PREVIEW_OUTPUT");
+        if (!out || !*out) return;
+        if (std::string_view(name) == "normal") {
+            ASSERT_EQ(g_mkdir(out, 0700), 0);
+        }
+        if (!Extension::db.get("org.inkscape.output.pdf.capypdf")) Extension::Internal::PdfOutput::init();
+        auto pdf = dynamic_cast<Extension::Output *>(Extension::db.get("org.inkscape.output.pdf.capypdf"));
+        ASSERT_TRUE(pdf);
+        pdf->set_gui(false);
+        auto const path = std::string(out) + "/" + name;
+        auto copy = page;
+        auto const surface = cairo_image_surface_create_for_data(reinterpret_cast<unsigned char *>(copy.data()),
+            CAIRO_FORMAT_ARGB32, SpotView::width, SpotView::height, 4 * SpotView::width);
+        auto const result = cairo_surface_write_to_png(surface, (path + ".png").c_str());
+        cairo_surface_destroy(surface);
+        ASSERT_EQ(result, CAIRO_STATUS_SUCCESS);
+        ASSERT_NO_THROW(pdf->save(doc.get(), (path + ".pdf").c_str()));
+#endif
+    };
+    ASSERT_NO_FATAL_FAILURE(record("normal", normal));
+    first.drawing.snapshot();
+    first.drawing.setSpotPreview(SpotPreview::Definition);
+    EXPECT_EQ(first.drawing.spotPreview(*first.drawing.root()), SpotPreview::Definition);
+    first.drawing.unsnapshot();
+    auto const direct = first.render();
+    ASSERT_NO_FATAL_FAILURE(record("definition", direct));
+    EXPECT_TRUE(second.render() == normal);
+    first.drawing.setSpotPreview(SpotPreview::Process);
+    auto const process = first.render();
+    ASSERT_NO_FATAL_FAILURE(record("process", process));
+    EXPECT_TRUE(second.render() == normal);
+    EXPECT_TRUE(unrelated.render() == separate);
+    auto const source = Color::parse("lab(55 80 -35)");
+    auto const tint = Color::parse("lab(77.5 40 -17.5)");
+    auto const press = Colors::DocumentColors::assignedSpace(doc.get());
+    ASSERT_TRUE(source && tint && press);
+    auto const converted = source->converted(press);
+    ASSERT_TRUE(converted);
+    Color const half(press, {(*converted)[0] / 2, (*converted)[1] / 2,
+                             (*converted)[2] / 2, (*converted)[3] / 2});
+    auto check = [&](auto const &page, int x, Color const &expected) {
+        auto const target = expected.toRGBA();
+        auto const shown = SpotView::sample(page, x);
+        for (unsigned shift : {0, 8, 16}) {
+            EXPECT_NEAR(int((shown >> shift) & 255), int((target >> (shift + 8)) & 255), 1)
+                << "x " << x << ", channel " << shift;
+        }
+    };
+    check(direct, 10, *source);
+    check(direct, 30, *tint);
+    check(process, 10, *converted);
+    check(process, 30, half);
+    EXPECT_NE(SpotView::sample(direct, 10), SpotView::sample(process, 10));
+    for (auto const &page : {&direct, &process}) {
+        EXPECT_EQ(SpotView::sample(*page, 50), SpotView::sample(*page, 30)); // stroke
+        EXPECT_EQ(SpotView::sample(*page, 90), SpotView::sample(*page, 10)); // clone
+        for (int x : {110, 130, 150}) {
+            EXPECT_EQ(SpotView::sample(*page, x), SpotView::sample(normal, x)); // mask, process, gradient
+        }
+        for (unsigned shift : {0, 8, 16}) {
+            auto component = [&](int x) { return (SpotView::sample(*page, x) >> shift) & 255; };
+            auto const paper = ((*page)[40 * SpotView::width + 145] >> shift) & 255;
+            EXPECT_NEAR(component(70), (component(10) + paper) / 2., 1.5);
+        }
+    }
+    // Text shares the comparison. Ignore exact glyph metrics and hinting.
+    auto const text = 24 * SpotView::width;
+    EXPECT_FALSE(std::equal(direct.begin() + text, direct.end(), process.begin() + text));
+    auto const again = Ink::render_plates(Ink::PlateScene::capture(*doc, 1), 96);
+    EXPECT_TRUE(again.plates == plates.plates && again.data == plates.data && again.unknown == plates.unknown);
+    first.drawing.setSpotPreview(SpotPreview::Normal);
+    EXPECT_TRUE(first.render() == normal);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_EQ(sp_repr_save_buf(other->getReprDoc()), other_before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_FALSE(patch->attribute("data-probe"));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(SpotInkTest, SolidSpotViewsKeepAnRgbDefinitionInACmykDocument)
+{
+    doc = SPDocument::createNewDocFromMem(R"svg(
+<svg width="160" height="56" xmlns="http://www.w3.org/2000/svg"
+     xmlns:proof="urn:x-proof:document:1" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+  <defs>
+    <linearGradient id="green" inkscape:swatch="solid" proof:ink="Leaf"
+        proof:ink-alternate="#00ff00" proof:ink-tint="1">
+      <stop stop-color="#00ff00"/>
+    </linearGradient>
+  </defs>
+  <rect width="20" height="20" fill="url(#green)"/>
+</svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    auto const profile = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(profile);
+    ASSERT_TRUE(Colors::DocumentColors::assign(doc.get(), Type::CMYK, profile,
+                                               Colors::RenderingIntent::RELATIVE_COLORIMETRIC).empty());
+    doc->ensureUpToDate();
+    SpotView view(*doc);
+    view.drawing.setSpotPreview(SpotPreview::Definition);
+    EXPECT_EQ(SpotView::sample(view.render(), 10), 0xff00ff00u);
+    view.drawing.setSpotPreview(SpotPreview::Process);
+    auto const green = SpotView::sample(view.render(), 10);
+    EXPECT_NE(green, 0xff00ff00u);
+
+    // A normal swatch edit must refresh both comparisons in an existing view.
+    auto const ink = SpotInk::read(doc->getObjectById("green")->getRepr());
+    ASSERT_TRUE(ink);
+    ASSERT_EQ(SpotInk::redefine(doc.get(), *ink, Color(Type::RGB, {0, 0, 1})), 1);
+    doc->ensureUpToDate();
+    EXPECT_NE(SpotView::sample(view.render(), 10), green);
+    view.drawing.setSpotPreview(SpotPreview::Definition);
+    EXPECT_EQ(SpotView::sample(view.render(), 10), 0xff0000ffu);
+}
 
 TEST(SpotInkIdTest, ReadableStems)
 {

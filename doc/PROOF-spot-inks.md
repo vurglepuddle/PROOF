@@ -68,6 +68,43 @@ PROOF document, not flattened colours. First slice: 2026-10-02.
 
 An ink named `None` cannot have a plate. Accents and non-Latin names are supported.
 
+## Compare a solid spot with process CMYK
+
+Choose **View > Solid Spot Color Preview**. The choice belongs to one
+view of the drawing. The window title identifies either comparison.
+Use **Normal** to go back to the usual canvas.
+
+- **Ink Definition** shows the Lab or RGB colour of the ink at the
+  chosen tint.
+- **Process CMYK** converts the full ink to CMYK, then scales all four
+  channels by the tint. A half tint uses half the solid's cyan, magenta,
+  yellow and black. This can look different from converting the Lab
+  colour of the half tint.
+
+Use **View > Duplicate Window** to see the same drawing twice. Choose
+**Ink Definition** in one view and **Process CMYK** in the other. A saturated
+colour that the process inks can't reproduce may look duller in the
+second view. Normal artwork in a CMYK document can already look close
+to that view.
+
+The comparison uses the document's CMYK profile when assigned, otherwise
+the working CMYK setup. With no press profile the device conversion is an
+approximation. The result is a simulation. The ink supplier may recommend
+a different process recipe.
+
+This option applies to solid Lab and RGB spot swatches on fills and
+strokes, including copies and type. CMYK definitions already have process
+values. Gradients, patterns, pictures, masks and Registration keep their
+usual rendering. The swatches, Undo history and exported plates stay
+unchanged. Converting an ink in the swatch editor is a separate edit.
+
+The `SolidSpotViewsCompareDefinitionAndPressWithoutEditing` case in
+`test_spot-ink` renders two views and another document. For the PDF
+comparison, build that target beside the editor and run
+`testfiles/cli_tests/spot-swatch-view-smoke.py` with `--inkscape`,
+`--dll-dir`, `--data-dir`, `--gs` and a fresh `--output` directory.
+It compares every pixel on all five separations in the three modes.
+
 ## Names an ink can be given
 
 An ink's plate goes by its exact name, and the name field renames the ink with

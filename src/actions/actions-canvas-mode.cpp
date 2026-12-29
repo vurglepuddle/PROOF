@@ -22,12 +22,14 @@
 #include "desktop.h"
 #include "inkscape-application.h"
 #include "inkscape-window.h"
+#include "message-stack.h"
 
 #include "display/rendermode.h"
 #include "display/drawing.h"  // Setting gray scale parameters.
 #include "display/control/canvas-item-drawing.h"
 
 #include "ui/widget/canvas.h"
+#include "ui/widget/desktop-widget.h"
 
 // TODO: Use action state rather than set variable in Canvas (via Desktop).
 // TODO: Move functions from Desktop to Canvas.
@@ -189,6 +191,28 @@ canvas_color_mode_gray(InkscapeWindow *win)
     dt->getCanvasDrawing()->get_drawing()->setGrayscaleMatrix(grayscale_value_matrix);
 }
 
+// A comparison in just this view. Do not change the document colour
+// mode, swatches, proofing preferences or the definition of another view.
+static void canvas_spot_preview(int value, InkscapeWindow *win)
+{
+    using Mode = Inkscape::SpotPreview;
+    if (value < int(Mode::Normal) || value > int(Mode::Process)) return;
+    auto action = std::dynamic_pointer_cast<Gio::SimpleAction>(win->lookup_action("canvas-spot-preview"));
+    auto desktop = win->get_desktop();
+    auto canvas = desktop ? desktop->getCanvasDrawing() : nullptr;
+    if (!action || !canvas || !canvas->get_drawing()) return;
+    auto const mode = static_cast<Mode>(value);
+    canvas->get_drawing()->setSpotPreview(mode);
+    action->change_state(value);
+    if (auto widget = desktop->getDesktopWidget()) widget->desktopChangedTitle(desktop);
+    auto const message = mode == Mode::Definition
+        ? _("Showing solid spot fills and strokes in their ink colors. Export stays unchanged.")
+        : mode == Mode::Process
+        ? _("Simulating solid spot fills and strokes in process CMYK. Export stays unchanged.")
+        : _("Normal spot color view restored.");
+    desktop->messageStack()->flash(Inkscape::NORMAL_MESSAGE, message);
+}
+
 /**
  * Toggle Gray scale on/off.
  */
@@ -270,6 +294,9 @@ std::vector<std::vector<Glib::ustring>> raw_data_canvas_mode =
     {"win.canvas-split-mode(1)",                N_("Split Mode: Split"),                SECTION,    N_("Render part of the canvas in outline mode")        },
     {"win.canvas-split-mode(2)",                N_("Split Mode: X-Ray"),                SECTION,    N_("Render a circular area in outline mode")           },
 
+    {"win.canvas-spot-preview(0)",              N_("Normal Spot Colors"),              SECTION,    N_("Restore the normal canvas colors")                  },
+    {"win.canvas-spot-preview(1)",              N_("Spot Ink Definitions"),           SECTION,    N_("Compare solid spot fills and strokes in their ink colors") },
+    {"win.canvas-spot-preview(2)",              N_("Spot Colors as Process CMYK"),    SECTION,    N_("Simulate process tints of solid spot fills and strokes on screen") },
     {"win.canvas-color-mode",                   N_("Color Mode"),                       SECTION,    N_("Toggle between normal and grayscale modes")        },
     {"win.canvas-color-manage",                 N_("Color Managed Mode"),               SECTION,    N_("Toggle between normal and color managed modes")    }
     // clang-format on
@@ -283,6 +310,7 @@ add_actions_canvas_mode(InkscapeWindow* win)
     win->add_action(               "canvas-display-mode-cycle",           sigc::bind(sigc::ptr_fun(&canvas_display_mode_cycle),          win));
     win->add_action(               "canvas-display-mode-toggle",          sigc::bind(sigc::ptr_fun(&canvas_display_mode_toggle),         win));
     win->add_action_radio_integer ("canvas-split-mode",                   sigc::bind(sigc::ptr_fun(&canvas_split_mode),                  win), (int)Inkscape::SplitMode::NORMAL);
+    win->add_action_radio_integer ("canvas-spot-preview",                sigc::bind(sigc::ptr_fun(&canvas_spot_preview),               win), int(Inkscape::SpotPreview::Normal));
     win->add_action_bool(          "canvas-color-mode",                   sigc::bind(sigc::ptr_fun(&canvas_color_mode_toggle),           win));
     win->add_action_bool(          "canvas-color-manage",                 sigc::bind(sigc::ptr_fun(&canvas_color_manage_toggle),         win), false);
     // clang-format on

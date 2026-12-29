@@ -21,6 +21,7 @@
 #include <sigc++/scoped_connection.h>
 #include "drawing-paintserver.h"
 #include "initlock.h"
+#include "ink/spot-preview.h"
 
 class SPPaintServer;
 class SPPattern;
@@ -74,6 +75,7 @@ struct NRStyleData
         PaintType type = PaintType::NONE;
         std::optional<Colors::Color> color;
         std::unique_ptr<DrawingPaintServer> server;
+        std::unique_ptr<SpotPreviewColors> spot;
         float opacity = 1.0;
 
         void clear();
@@ -125,10 +127,12 @@ public:
     void applyTextDecorationFill(DrawingContext &dc, CairoPatternUniqPtr const &cp) const;
     void applyTextDecorationStroke(DrawingContext &dc, CairoPatternUniqPtr const &cp) const;
     void invalidate();
+    void invalidate(SpotPreview mode) { _spot_preview = mode; invalidate(); }
 
    NRStyleData data;
 
 private:
+    SpotPreview _spot_preview = SpotPreview::Normal;
     struct CachedPattern
     {
         InitLock inited;

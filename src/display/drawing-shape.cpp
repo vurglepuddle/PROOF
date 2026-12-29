@@ -130,7 +130,7 @@ unsigned DrawingShape::_updateItem(Geom::IntRect const &area, UpdateContext cons
 
     // clear Cairo data to force update
     if (flags & STATE_RENDER) {
-        _nrstyle.invalidate();
+        _nrstyle.invalidate(_drawing.spotPreview(*this));
     }
 
     auto calc_curve_bbox = [&, this] () -> Geom::OptIntRect {

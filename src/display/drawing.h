@@ -25,6 +25,7 @@
 
 #include "colors/color.h"
 #include "display/drawing-item.h"
+#include "display/ink/spot-preview.h"
 #include "display/rendermode.h"
 #include "nr-filter-colormatrix.h"
 #include "util/funclog.h"
@@ -47,6 +48,8 @@ public:
 
     void setRenderMode(RenderMode);
     void setColorMode(ColorMode);
+    void setSpotPreview(SpotPreview mode);
+    SpotPreview spotPreview(DrawingItem const &item) const;
     void setOutlineOverlay(bool);
     void setGrayscaleMatrix(double[20]);
     void setOutlineColor(Colors::Color);
@@ -107,6 +110,7 @@ private:
 
     RenderMode _rendermode = RenderMode::NORMAL;
     ColorMode _colormode = ColorMode::NORMAL;
+    SpotPreview _spot_preview = SpotPreview::Normal;
     bool _outlineoverlay = false;
     Filters::FilterColorMatrix::ColorMatrixMatrix _grayscale_matrix;
     Colors::Color _outline_color;

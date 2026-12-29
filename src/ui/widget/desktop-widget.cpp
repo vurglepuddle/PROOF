@@ -37,6 +37,8 @@
 #include "actions/actions-view-mode.h"
 #include "colors/document-cms.h"
 #include "colors/document-colors.h"
+#include "display/control/canvas-item-drawing.h"
+#include "display/drawing.h"
 #include "colors/spaces/enum.h"
 #include "conn-avoid-ref.h"
 #include "document.h"
@@ -256,6 +258,13 @@ SPDesktopWidget::SPDesktopWidget(InkscapeWindow *inkscape_window)
     apply_ctrlbar_settings();
 }
 
+static Inkscape::SpotPreview spot_preview_mode(SPDesktop const &desktop)
+{
+    auto const canvas = desktop.getCanvasDrawing();
+    auto const drawing = canvas ? canvas->get_drawing() : nullptr;
+    return drawing && drawing->root() ? drawing->spotPreview(*drawing->root()) : Inkscape::SpotPreview::Normal;
+}
+
 void SPDesktopWidget::addDesktop(SPDesktop *desktop, int pos)
 {
     desktop->setDesktopWidget(this);
@@ -350,6 +359,9 @@ void SPDesktopWidget::switchDesktop(SPDesktop *desktop)
         }
         if (auto action = dynamic_cast<Gio::SimpleAction *>(_window->lookup_action("canvas-display-mode").get())) {
             action->set_state(Glib::Variant<int>::create((int)_desktop->getCanvas()->get_render_mode()));
+        }
+        if (auto action = dynamic_cast<Gio::SimpleAction *>(_window->lookup_action("canvas-spot-preview").get())) {
+            action->set_state(Glib::Variant<int>::create(static_cast<int>(spot_preview_mode(*_desktop))));
         }
         if (auto action = dynamic_cast<Gio::SimpleAction *>(_window->lookup_action("canvas-color-mode").get())) {
             action->set_state(Glib::Variant<bool>::create(_desktop->getCanvas()->get_color_mode() == Inkscape::ColorMode::GRAYSCALE));
@@ -460,6 +472,13 @@ void SPDesktopWidget::_updateTitle()
             modes.emplace_back(N_("enhance thin lines"));
         } else if (render_mode == Inkscape::RenderMode::OUTLINE_OVERLAY) {
             modes.emplace_back(N_("outline overlay"));
+        }
+
+        auto const spot = spot_preview_mode(*_desktop);
+        if (spot == Inkscape::SpotPreview::Definition) {
+            modes.emplace_back(_("solid spots by ink definition"));
+        } else if (spot == Inkscape::SpotPreview::Process) {
+            modes.emplace_back(_("solid spots as process CMYK"));
         }
 
         if (color_mode == Inkscape::ColorMode::GRAYSCALE) {

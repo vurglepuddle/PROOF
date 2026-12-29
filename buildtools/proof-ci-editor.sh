@@ -836,6 +836,8 @@ case "$scope" in
             GradientRenderingTest.AssignStopInkRefusesAmbiguityAndConflictsWithoutWrites
         # The widget case constructs Object Attributes without desktop input.
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_spot-ink \
+            SpotInkTest.SolidSpotViewsCompareDefinitionAndPressWithoutEditing \
+            SpotInkTest.SolidSpotViewsKeepAnRgbDefinitionInACmykDocument \
             SpotInkTest.AssignPictureInkKeepsSamplesAndUndoesOnce \
             SpotInkTest.OpaqueGray16TakesAPictureInkWithoutLosingLevels \
             SpotInkTest.AssignPictureInkRejectsInvalidInputBeforeEditing \

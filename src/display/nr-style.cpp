@@ -13,14 +13,20 @@
 #include "display/nr-style.h"
 #include "style.h"
 
+#include "colors/document-colors.h"
 #include "colors/manager.h"
+#include "colors/spaces/base.h"
+#include "colors/spaces/cms.h"
 #include "display/cairo-utils.h"
 #include "display/drawing-context.h"
 #include "display/drawing-pattern.h"
 #include "display/drawing-surface.h"
 #include "display/stroke-transform.h"
 
+#include "object/sp-gradient.h"
 #include "object/sp-paint-server.h"
+#include "object/sp-stop.h"
+#include "spot-ink.h"
 
 namespace Inkscape {
 
@@ -37,8 +43,52 @@ StrokeTransformStyle stroke_style(SPStyle const &style)
     };
 }
 
+// Resolve both looks while the swatch and its colour spaces are available
+// on the document thread. Keep normal output on the original paint server.
+static std::unique_ptr<SpotPreviewColors> spot_preview(SPPaintServer *ps)
+{
+    using Type = Colors::Space::Type;
+    auto const swatch = cast<SPGradient>(ps);
+    if (!swatch || !swatch->getAttribute("proof:ink") || !swatch->isSolid() || !swatch->document) return {};
+    auto const ink = SpotInk::read(swatch->getRepr());
+    if (!ink || ink->name == "All" || ink->name == "None" || ink->name == "Cyan" ||
+        ink->name == "Magenta" || ink->name == "Yellow" || ink->name == "Black" ||
+        ink->alternate.getOpacity() != 1) return {};
+    auto const model = ink->alternate.getSpace()->getComponentType();
+    if (model != Type::LAB && model != Type::RGB) return {}; // CMYK already has process values.
+    auto const stop = swatch->getFirstStop();
+    if (!stop || !SpotInk::shows(*ink, stop->getColor())) return {};
+
+    auto const doc = swatch->document;
+    // In a CMYK document interpret() would convert an RGB definition to
+    // the press space before we even show its original colour.
+    bool const cmyk = Colors::DocumentColors::mode(doc) == Type::CMYK;
+    auto const source = [doc, cmyk](Colors::Color const &value) {
+        return cmyk ? value : Colors::DocumentColors::interpret(doc, value);
+    };
+    auto const shown = source(SpotInk::display_color(ink->alternate, ink->tint)).converted(Type::RGB);
+    std::shared_ptr<Colors::Space::AnySpace> press;
+    if (cmyk) press = Colors::DocumentColors::assignedSpace(doc);
+    if (!press) press = Colors::Manager::get().find(Type::CMYK);
+    if (!shown || !press) return {};
+    // A process tint scales the four separations of the solid. Converting
+    // the already tinted Lab colour would give a different recipe.
+    auto const full = source(ink->alternate).converted(press);
+    if (!full || full->getValues().size() < 4) return {};
+    auto amounts = full->getValues();
+    amounts.resize(4);
+    for (auto &value : amounts) value *= ink->tint;
+    auto const process = Colors::Color(press, std::move(amounts)).converted(Type::RGB);
+    if (!process) return {};
+    auto const rgb = [](Colors::Color const &color) {
+        return SpotPreviewColors::RGB{color[0], color[1], color[2]};
+    };
+    return std::make_unique<SpotPreviewColors>(SpotPreviewColors{rgb(*shown), rgb(*process), stop->getColor().getOpacity()});
+}
+
 void NRStyleData::Paint::clear()
 {
+    spot.reset();
     server.reset();
     type = PaintType::NONE;
 }
@@ -56,6 +106,7 @@ void NRStyleData::Paint::set(SPPaintServer *ps)
     if (ps) {
         type = PaintType::SERVER;
         server = create_drawing_paintserver(ps);
+        spot = spot_preview(ps);
     }
 }
 
@@ -284,7 +335,11 @@ auto NRStyle::preparePaint(Inkscape::DrawingContext &dc, Inkscape::RenderContext
         // Handle remaining non-DrawingPattern cases.
         switch (paint.type) {
             case NRStyleData::PaintType::SERVER:
-                if (paint.server) {
+                if (paint.spot && _spot_preview != SpotPreview::Normal) {
+                    auto const &rgb = _spot_preview == SpotPreview::Definition ? paint.spot->definition : paint.spot->process;
+                    cp.pattern = CairoPatternUniqPtr(cairo_pattern_create_rgba(rgb[0], rgb[1], rgb[2],
+                                                                               paint.spot->opacity * paint.opacity));
+                } else if (paint.server) {
                     cp.pattern = CairoPatternUniqPtr(paint.server->create_pattern(dc.raw(), paintbox, paint.opacity));
                     ink_cairo_pattern_set_dither(cp.pattern.get(), rc.dithering && paint.server->ditherable());
                 } else {

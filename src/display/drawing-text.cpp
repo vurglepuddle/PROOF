@@ -271,7 +271,7 @@ unsigned DrawingText::_updateItem(Geom::IntRect const &area, UpdateContext const
     // Stroke after changing only the pen. A drag supplies its own pen.
     if (_even_pen && !_stroke) _stroke.emplace().transform = Geom::Scale(ctx.ctm.descrim() * _pen_scale);
 
-    _nrstyle.invalidate();
+    _nrstyle.invalidate(_drawing.spotPreview(*this));
     auto const state = DrawingGroup::_updateItem(area, ctx, flags, reset);
     // PROOF: a double or wavy line can reach below the letters' own box.
     for (auto const *lines : {&_under, &_over}) {

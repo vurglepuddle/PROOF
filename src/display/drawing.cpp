@@ -89,6 +89,34 @@ void Drawing::setColorMode(ColorMode mode)
     });
 }
 
+void Drawing::setSpotPreview(SpotPreview mode)
+{
+    if (mode == _spot_preview) return;
+    // Remember the view's choice immediately for the title and tab switch.
+    // Render threads only read the copies in NRStyle. Change those at the
+    // next drawing update, after any pending snapshot has finished.
+    _spot_preview = mode;
+    defer([this] {
+        if (_root) {
+            _root->_markForRendering();
+            _root->_markForUpdate(DrawingItem::STATE_ALL, true);
+            _clearCache();
+        }
+    });
+}
+
+SpotPreview Drawing::spotPreview(DrawingItem const &item) const
+{
+    if (_spot_preview == SpotPreview::Normal) return _spot_preview;
+    // Do not change mask luminosity or bake the comparison into a tile.
+    for (auto p = &item; p; p = p->_parent) {
+        using Kind = DrawingItem::ChildType;
+        if (p->_child_type == Kind::MASK || p->_child_type == Kind::CLIP ||
+            p->_child_type == Kind::FILL || p->_child_type == Kind::STROKE) return SpotPreview::Normal;
+    }
+    return _spot_preview;
+}
+
 void Drawing::setOutlineOverlay(bool outlineoverlay)
 {
     defer([=, this] {

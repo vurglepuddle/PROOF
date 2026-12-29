@@ -31,6 +31,9 @@ may offer fewer controls.
    its linked tints. Searching the list keeps the current paint active.
    To join compatible inks under one name, use **Combine inks**.
    Typing a name alone keeps the inks separate.
+   To compare a Lab or RGB spot with its CMYK simulation, use
+   **View > [Solid Spot Color Preview](doc/PROOF-spot-inks.md#compare-a-solid-spot-with-process-cmyk)**.
+   The choice affects this view only.
    For [mesh fills](doc/PROOF-mesh-objects.md#copy-a-mesh-fill), select
    shapes without meshes, turn on **Copy mesh fills** in the Eyedropper
    toolbar and click inside a mesh. Each shape gets an editable copy.
