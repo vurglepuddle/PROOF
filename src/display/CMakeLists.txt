@@ -13,6 +13,8 @@ target_sources(inkscape_base PRIVATE
     drawing-surface.cpp
     drawing-text.cpp
     drawing.cpp
+    ink/ink-compositor.cpp
+    ink/ink-compositor.h
     nr-3dutils.cpp
     nr-filter-blend.cpp
     nr-filter-colormatrix.cpp

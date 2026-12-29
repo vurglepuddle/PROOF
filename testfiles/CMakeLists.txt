@@ -72,6 +72,7 @@ set(TEST_SOURCES
     path-print-settings-test
     flat-ink-tint-test
     spot-ink-test
+    ink-compositor-test
     ink-model-test
     preflight-bleed-test
     preflight-paint-test

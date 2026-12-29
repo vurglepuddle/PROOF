@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <array>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <gtest/gtest.h>
+
+#include "display/ink/ink-compositor.h"
+
+namespace Inkscape::Ink {
+namespace {
+
+constexpr InkId S = FirstSpot + 7;
+constexpr InkId V = FirstSpot + 2;
+constexpr std::array spots{S, V};
+
+InkColour process(double c, double m, double y, double k)
+{
+    InkColour colour;
+    colour.source = SourceSpace::DeviceCMYK;
+    colour.process = {c, m, y, k};
+    colour.n_process = 4;
+    return colour;
+}
+
+InkColour spot(InkId ink, double tint)
+{
+    InkColour colour;
+    colour.source = SourceSpace::Separation;
+    colour.spots.push_back({ink, tint});
+    return colour;
+}
+
+InkColour registration(double tint)
+{
+    InkColour colour;
+    colour.source = SourceSpace::All;
+    colour.tint_all = tint;
+    return colour;
+}
+
+using Tints = std::array<double, 6>;
+
+void expect_pixel(InkTile const &tile, Tints expected, std::size_t pixel = 0)
+{
+    ASSERT_EQ(tile.status, RenderStatus::Complete);
+    EXPECT_EQ(tile.plates, (std::vector<InkId>{Cyan, Magenta, Yellow, Black, S, V}));
+    auto const n = tile.width * tile.height;
+    ASSERT_LT(pixel, n);
+    ASSERT_EQ(tile.unknown.size(), n);
+    ASSERT_EQ(tile.data.size(), expected.size() * n);
+    EXPECT_EQ(tile.unknown[pixel], 0);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(tile.data[n * i + pixel], expected[i], 1e-5) << "plate " << i << ", pixel " << pixel;
+    }
+}
+
+TEST(InkCompositorTest, OverprintRespectsZerosAndMembership)
+{
+    auto check = [](InkColour const &paint, bool op, unsigned mode, Tints expected) {
+        InkCompositor page(1, 1, spots);
+        page.paint(process(.2, .6, 0, 0));
+        page.paint(spot(S, 1), {}, 1, true);
+        page.paint(paint, {}, 1, op, mode);
+        expect_pixel(std::move(page).finish(), expected);
+    };
+    auto yellow = process(0, 0, 1, 0);
+    check(yellow, true, 1, {.2, .6, 1, 0, 1, 0});
+    check(yellow, true, 0, {0, 0, 1, 0, 1, 0});
+    check(yellow, false, 1, {0, 0, 1, 0, 0, 0});
+    check(spot(S, 0), true, 1, {.2, .6, 0, 0, 0, 0});
+    check(spot(S, 0), false, 1, {});
+    check(process(0, 0, 0, 0), true, 1, {.2, .6, 0, 0, 1, 0});
+    check(spot(V, .4), true, 0, {.2, .6, 0, 0, 1, .4});
+    check(registration(.5), true, 1, {.5, .5, .5, .5, .5, .5});
+    check({}, false, 0, {.2, .6, 0, 0, 1, 0});
+    InkColour named;
+    named.source = SourceSpace::Separation;
+    named.named_process = 1u << Cyan;
+    check(named, true, 1, {0, .6, 0, 0, 1, 0});
+}
+
+TEST(InkCompositorTest, KnockoutUsesShapeAndTheOriginalBackdrop)
+{
+    auto group = [](bool knockout, double shape, double opacity, double mask) {
+        InkCompositor page(1, 1, spots);
+        page.paint(process(0, 0, 0, .4));
+        page.push_group({.knockout = knockout});
+        page.paint(spot(S, .8));
+        page.paint(spot(V, 1), {shape}, opacity, true);
+        page.pop_group({mask});
+        return std::move(page).finish();
+    };
+    expect_pixel(group(true, 1, .5, .5), {0, 0, 0, .4, 0, .25});
+    expect_pixel(group(false, 1, .5, .5), {0, 0, 0, .2, .4, .25});
+    // Same source alpha, different coverage.
+    expect_pixel(group(true, .5, .5, 1), {0, 0, 0, .2, .4, .25});
+    expect_pixel(group(true, 1, .25, 1), {0, 0, 0, .4, 0, .25});
+    expect_pixel(group(true, 1, 0, 1), {0, 0, 0, .4, 0, 0});
+}
+
+TEST(InkCompositorTest, IsolationAndNestedKnockout)
+{
+    for (auto isolated : {false, true}) {
+        InkCompositor page(1, 1, spots);
+        page.paint(process(0, 0, 0, .4));
+        page.push_group({.knockout = true});
+        page.paint(spot(V, .8));
+        page.push_group({.isolated = isolated, .opacity = .5});
+        page.paint(spot(S, 1), {}, 1, true);
+        page.pop_group();
+        page.pop_group();
+        expect_pixel(std::move(page).finish(), {0, 0, 0, isolated ? .2 : .4, .5, 0});
+    }
+}
+
+TEST(InkCompositorTest, PaddedCoverageAndGroupMask)
+{
+    InkCompositor page(2, 2, spots);
+    constexpr std::array<std::uint8_t, 6> coverage{255, 0, 100, 0, 85, 255};
+    constexpr std::array<std::uint8_t, 4> mask{255, 255, 255, 0};
+    page.paint(spot(S, 1));
+    page.push_group({.isolated = true, .opacity = .6});
+    page.paint(process(1, 0, 0, 0), {1, coverage, 4});
+    page.pop_group({1, mask, 2});
+    auto const tile = std::move(page).finish();
+    expect_pixel(tile, {.6, 0, 0, 0, .4, 0}, 0);
+    expect_pixel(tile, {0, 0, 0, 0, 1, 0}, 1);
+    expect_pixel(tile, {.2, 0, 0, 0, .8, 0}, 2);
+    expect_pixel(tile, {0, 0, 0, 0, 1, 0}, 3);
+}
+
+TEST(InkCompositorTest, UnassessedPaintIsLocalAndVisible)
+{
+    InkCompositor page(4, 1, spots);
+    constexpr std::array<std::uint8_t, 4> left{1, 0, 0, 0}, middle{0, 255, 0, 0}, right{0, 0, 27, 0};
+    page.paint(process(.2, 0, 0, 0));
+    page.paint(spot(FirstSpot, .5), {1, left, 4});
+    auto icc = process(1, 0, 0, 0);
+    icc.source = SourceSpace::IccCMYK;
+    page.paint(icc, {1, middle, 4}, 1, true);
+    page.paint(process(0, std::numeric_limits<double>::quiet_NaN(), 0, 0), {1, right, 4});
+    page.paint_unknown({0});
+    auto const tile = std::move(page).finish();
+    ASSERT_EQ(tile.status, RenderStatus::CompleteWithUnknown);
+    EXPECT_EQ(tile.unknown, (std::vector<std::uint8_t>{255, 255, 255, 0}));
+    ASSERT_EQ(tile.data.size(), 24u);
+    EXPECT_NEAR(tile.data[3], .2, 1e-5);
+}
+
+TEST(InkCompositorTest, InvalidOrExcessiveWorkNeverReturnsAPartialTile)
+{
+    auto check = [](InkCompositor &&page, RenderStatus expected) {
+        auto tile = std::move(page).finish();
+        EXPECT_EQ(tile.status, expected);
+        EXPECT_TRUE(tile.data.empty());
+        EXPECT_TRUE(tile.unknown.empty());
+    };
+    constexpr auto invalid = RenderStatus::InvalidScene;
+    constexpr auto limit = RenderStatus::LimitExceeded;
+    check(InkCompositor(0, 1), invalid);
+    check(InkCompositor(1, 1, std::array{S, S}), invalid);
+    check(InkCompositor(1, 1, std::array{Black}), invalid);
+    check(InkCompositor(1, 1, spots, {.max_spots = 1}), limit);
+    check(InkCompositor(2, std::numeric_limits<std::size_t>::max()), limit);
+    InkCompositor bytes(2, 1, {}, {.max_scratch_bytes = 50});
+    ASSERT_EQ(bytes.status(), RenderStatus::Complete);
+    bytes.push_group({});
+    check(std::move(bytes), limit);
+    InkCompositor depth(1, 1, {}, {.max_group_depth = 1});
+    depth.push_group({});
+    depth.push_group({});
+    check(std::move(depth), limit);
+    InkCompositor stride(1, 2);
+    constexpr std::array<std::uint8_t, 2> a8{1, 1};
+    stride.paint(spot(S, .6), {1, a8, 3});
+    check(std::move(stride), invalid);
+    InkCompositor open(1, 1);
+    open.push_group({});
+    check(std::move(open), invalid);
+    InkCompositor closed(1, 1);
+    closed.pop_group();
+    check(std::move(closed), invalid);
+}
+
+// testfiles/cli_tests/ink-reference.py independently evaluates straight
+// colors. One text line is a whole reproducer, including the expected tints.
+TEST(InkCompositorTest, IndependentStraightColourReference)
+{
+    auto const *path = std::getenv("PROOF_INK_REFERENCE");
+    if (!path) GTEST_SKIP() << "Generate cases with ink-reference.py first.";
+    std::ifstream input(path);
+    ASSERT_TRUE(input);
+    std::string line;
+    unsigned count = 0;
+    while (std::getline(input, line)) {
+        ++count;
+        SCOPED_TRACE(::testing::Message() << "case " << count << ' ' << line);
+        InkCompositor page(1, 1, spots);
+        std::istringstream row(line);
+        char op;
+        while (row >> op && op != '=') {
+            if (op == 'P') {
+                unsigned kind, mode;
+                bool overprint;
+                double f, q;
+                Tints values;
+                ASSERT_TRUE(row >> kind >> overprint >> mode >> f >> q);
+                for (auto &v : values) ASSERT_TRUE(row >> v);
+                InkColour paint;
+                switch (kind) {
+                    case 0: paint = process(values[0], values[1], values[2], values[3]); break;
+                    case 1: paint = spot(S, values[4]); break;
+                    case 2: paint = spot(V, values[5]); break;
+                    case 3: paint = registration(values[0]); break;
+                    case 4: break;
+                    default: FAIL() << "Bad paint kind";
+                }
+                page.paint(paint, {f}, q, overprint, mode);
+            } else if (op == 'G') {
+                GroupSpec group;
+                double mask;
+                ASSERT_TRUE(row >> group.isolated >> group.knockout >> group.opacity >> mask);
+                group.opacity *= mask;
+                page.push_group(group);
+            } else if (op == 'E') {
+                page.pop_group();
+            } else {
+                FAIL() << "Unknown operator " << op;
+            }
+        }
+        ASSERT_TRUE(row);
+        Tints expected;
+        for (auto &v : expected) ASSERT_TRUE(row >> v);
+        EXPECT_FALSE(row >> op);
+        expect_pixel(std::move(page).finish(), expected);
+        if (HasFailure()) return;
+    }
+    EXPECT_TRUE(input.eof());
+    EXPECT_GE(count, 2u);
+}
+
+} // namespace
+} // namespace Inkscape::Ink

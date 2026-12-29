@@ -114,7 +114,7 @@ PY
 fi
 
 case "$scope" in
-    inks)      targets=(test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues test_live-corners
+    inks)      targets=(test_ink-compositor test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues test_live-corners
                         test_object-set test_box-frame test_text-baselines
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
@@ -661,6 +661,17 @@ case "$scope" in
         run_pdf_check custom-bleed 5 --only shifted --pdftocairo "$prefix/bin/pdftocairo.exe"
         ;;
     inks)
+        cases=$(mktemp "./ink-reference.XXXXXXXX")
+        python -sPB ../../testfiles/cli_tests/ink-reference.py --output "$cases" --count 10000
+        [[ $(wc -l < "$cases") -eq 10000 ]]
+        PROOF_INK_REFERENCE="$(cygpath -am "$cases")" run_suite test_ink-compositor \
+            InkCompositorTest.OverprintRespectsZerosAndMembership \
+            InkCompositorTest.KnockoutUsesShapeAndTheOriginalBackdrop \
+            InkCompositorTest.IsolationAndNestedKnockout \
+            InkCompositorTest.PaddedCoverageAndGroupMask \
+            InkCompositorTest.UnassessedPaintIsLocalAndVisible \
+            InkCompositorTest.InvalidOrExcessiveWorkNeverReturnsAPartialTile \
+            InkCompositorTest.IndependentStraightColourReference
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_preferences \
             DisplayUnits.MissingAndInvalidChoicesKeepExistingDefaults \
             DisplayUnits.SavedRulersAndPageDimensionsOverrideGeneral \
