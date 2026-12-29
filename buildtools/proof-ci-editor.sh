@@ -864,6 +864,8 @@ case "$scope" in
             ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSDefsTest.loadDocument \
             ColorDocumentCMSDefsTest.FourDecimalCmykStopKeepsProfileOnReload
         run_suite test_ai-native-import \
+            AiNativeImportTest.EndpointPaddingUsesIllustratorsFirstEndStop \
+            AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
             AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \
             AiNativeImportTest.LabSpotTintAndRegistration \

@@ -1347,6 +1347,62 @@ TEST_F(AiNativeImportTest, EndpointPaddingUsesIllustratorsFirstEndStop)
     EXPECT_NEAR((*color)[0], .25, .001);
 }
 
+TEST_F(AiNativeImportTest, InteriorAndMatchingEndStopsSurviveNativeResave)
+{
+    // The pair at 50% is a hard edge. At 100% the first stop supplies
+    // Illustrator's padding. Only an identical repeat is safe in SVG.
+    std::string const art = layer("0 g\n10 20 m 90 20 L 90 60 L 10 60 L h\nBb\n"
+                                  "0 (G) 10 20 0 80 1 0 0 1 0 0 Bg\nf\n0 BB\n");
+    std::string const black = "0 0 0 1 1 50 100 Bs\n";
+    for (bool radial : {false, true}) {
+        SCOPED_TRACE(radial ? "radial" : "linear");
+        std::string const yellow = "0 0 1 0 1 50 100 Bs\n";
+        for (auto const &extra : {black, yellow, yellow + yellow,
+                                  std::string("0 0 0 1 1 0.5 6 50 100 Bs\n")}) {
+            SCOPED_TRACE(extra);
+            std::vector<std::string> stops = {"0 0 0 0 1 50 0 Bs\n", "1 0 0 0 1 50 50 Bs\n",
+                                              "0 1 0 0 1 50 50 Bs\n", black, extra};
+            if (!radial) std::reverse(stops.begin(), stops.end());
+            std::string setup = "%AI5_BeginGradient: (G)\n(G) ";
+            setup += radial ? "1 " : "0 ";
+            setup += extra == yellow + yellow ? "6 Bd\n[\n" : "5 Bd\n[\n";
+            for (auto const &stop : stops) setup += stop;
+            setup += "BD\n%AI5_EndGradient\n";
+            auto b = make(records(art, setup));
+            ASSERT_TRUE(b);
+            if (extra == black) {
+                EXPECT_TRUE(b->notes.empty());
+            } else {
+                ASSERT_EQ(b->notes.size(), 1u);
+                auto const message = extra == yellow + yellow ? "2 unused gradient stops at 100% were left out"
+                                                              : "1 unused gradient stop at 100% was left out";
+                EXPECT_NE(b->notes.front().find(message), std::string::npos);
+            }
+            auto const expected = extra == black ? 5u : 4u;
+            EXPECT_EQ(elements(b->document->getDefs()->getRepr(), "svg:stop").size(), expected);
+            auto const written = AN::write_records(b->document.get());
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            std::string error;
+            auto const reopened = AN::read(written.records, error);
+            ASSERT_TRUE(reopened) << error;
+            ASSERT_EQ(reopened->gradients.size(), 1u);
+            auto const &gradient = reopened->gradients.front();
+            EXPECT_EQ(gradient.radial, radial);
+            EXPECT_EQ(gradient.stops.size(), expected);
+            if (gradient.stops.size() != expected) continue;
+            EXPECT_EQ(gradient.stops[1].offset, 0.5);
+            EXPECT_EQ(gradient.stops[1].color, AN::Color::cmyk(1, 0, 0, 0));
+            EXPECT_EQ(gradient.stops[2].offset, 0.5);
+            EXPECT_EQ(gradient.stops[2].color, AN::Color::cmyk(0, 1, 0, 0));
+            for (unsigned i = 3; i < expected; ++i) {
+                EXPECT_EQ(gradient.stops[i].offset, 1);
+                EXPECT_EQ(gradient.stops[i].color, AN::Color::cmyk(0, 0, 0, 1));
+                EXPECT_EQ(gradient.stops[i].opacity, 1);
+            }
+        }
+    }
+}
+
 TEST_F(AiNativeImportTest, GradientMidpointUsesPowerCurve)
 {
     std::string setup = "%AI5_BeginGradient: (G)\n(G) 0 2 Bd\n[\n1 0 50 100 Bs\n0 0 80 0 Bs\nBD\n%AI5_EndGradient\n";

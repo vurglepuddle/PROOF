@@ -1786,15 +1786,19 @@ std::string Builder::gradient_vector(int index)
     if (!g.name.empty()) vec->setAttribute("inkscape:label", g.name);
     bool const perceptual = g.options == std::vector<double>{1, 0};
     if (perceptual) vec->setAttribute("proof:gradient-method", "oklab");
-    auto const &stops = g.stops;
-    for (std::size_t i = 0; i < stops.size(); ++i) {
-        auto const &a = stops[i];
-        // Past its end Illustrator extends a gradient with the first of its stops there, where SVG
-        // takes the last, and the others never show (Illustrator 29.2.1, linear and radial,
-        // 2026-10-22; six gradients of the owner's have two at 100).
-        if (i > 0 && stops[i - 1].offset >= 1.0 && a.offset >= 1.0) {
-            ++unused_gradient_end_stops;
-            continue;
+    GradientStop const *padding = nullptr;
+    for (auto const &a : g.stops) {
+        // Illustrator extends with the first stop at 100% and SVG with the last
+        // (29.2.1, linear and radial, 2026-10-22). Keep matching stops editable.
+        // Compare with the first even after skipping one or more different stops.
+        if (a.offset >= 1.0) {
+            if (!padding) {
+                padding = &a;
+            } else if (a.color != padding->color || a.opacity != padding->opacity ||
+                       a.ink != padding->ink || a.tint != padding->tint) {
+                ++unused_gradient_end_stops;
+                continue;
+            }
         }
         StopPaint const pa{a.color, a.ink, a.tint};
         add_stop(vec, a.offset, pa, a.opacity);

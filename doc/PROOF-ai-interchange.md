@@ -123,7 +123,11 @@ explicit refusals include:
   unsupported ICC spaces. Supported sRGB-tagged stops keep their RGB numbers;
   this is not arbitrary ICC-gradient support.
 - Repeating gradients, unsupported radial-stroke geometry, reversed paint order,
-  unsupported endpoint hard stops, and unknown extended gradient settings.
+  conflicting stops at 100% and unknown extended gradient settings.
+  Illustrator extends a gradient beyond its end with the first stop at 100%.
+  SVG uses the last. When opening native artwork PROOF keeps repeats that
+  match the first in colour, ink, tint and opacity. It reports and skips
+  differing repeats. Equal positions inside the ramp still make hard edges.
 - Bicubic or otherwise unsupported meshes, moved tensor points, mixed
   corner models, mesh strokes and mesh paint inside patterns or mask art.
   With translucent corners, folded, degenerate or unproved non-overlapping
