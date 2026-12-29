@@ -47,7 +47,8 @@ void draw(cairo_t *cr, PlatePath const &path, Geom::Affine const &to_tile)
 
 // Intersect a ray from the focus with the expanding circle. The capture
 // step requires a zero focal radius and a focus inside the outer circle.
-std::optional<ProcessTints> sample_gradient(InkGradient const &ramp, Geom::Point const &point)
+std::optional<double> sample_gradient(InkGradient const &ramp, Geom::Point const &point,
+                                      std::span<InkId const> plates, std::span<double> tints)
 {
     auto const &g = ramp.geometry;
     double t;
@@ -67,17 +68,26 @@ std::optional<ProcessTints> sample_gradient(InkGradient const &ramp, Geom::Point
     }
     if (!std::isfinite(t)) return {};
     auto const &stops = ramp.stops;
-    if (t <= stops.front().offset) return stops.front().colour.process;
-    if (t >= stops.back().offset) return stops.back().colour.process;
     auto const after = std::ranges::upper_bound(stops, t, {}, &InkGradient::Stop::offset);
-    auto const &first = *(after - 1);
-    auto const u = (t - first.offset) / (after->offset - first.offset);
-    auto const amount = PerceptualGradient::blend_at(first.midpoint, u);
-    ProcessTints ink;
+    auto const &first = after == stops.begin() ? stops.front() : *(after - 1);
+    auto const &last = after == stops.end() ? stops.back() : *after;
+    auto const amount = &first == &last ? 0. : PerceptualGradient::blend_at(
+        first.midpoint, (t - first.offset) / (last.offset - first.offset));
     for (unsigned i = 0; i < FirstSpot; ++i) {
-        ink[i] = std::lerp(first.colour.process[i], after->colour.process[i], amount);
+        tints[i] = std::lerp(first.colour.process[i], last.colour.process[i], amount);
     }
-    return ink;
+    // At most two different spots contribute. Interpolate straight tints
+    // (including a zero on the opposite stop) separately from opacity.
+    auto add = [&](InkColour const &colour, double weight) {
+        for (auto const &[id, tint] : colour.spots) {
+            auto const it = std::ranges::find(plates, id);
+            if (it == plates.end()) return false;
+            tints[it - plates.begin()] += weight * tint;
+        }
+        return true;
+    };
+    if (!add(first.colour, 1 - amount) || !add(last.colour, amount)) return {};
+    return std::lerp(first.alpha, last.alpha, amount);
 }
 
 // Reuse one A8 surface per tile. Cairo computes only the shape after clipping.
@@ -145,8 +155,8 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
             } else if (paint && paint->to_gradient) {
                 auto const &ramp = *std::get<std::shared_ptr<InkGradient const>>(paint->ink.value);
                 auto const matrix = to_tile.inverse() * *paint->to_gradient;
-                canvas.paint_process([&](std::size_t x, std::size_t y) {
-                    return sample_gradient(ramp, Geom::Point(x + .5, y + .5) * matrix);
+                canvas.paint_samples([&](std::size_t x, std::size_t y, auto plates, auto tints) {
+                    return sample_gradient(ramp, Geom::Point(x + .5, y + .5) * matrix, plates, tints);
                 }, coverage, paint->ink.alpha);
             } else {
                 canvas.paint_unknown(coverage);

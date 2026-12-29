@@ -20,8 +20,8 @@ even at low opacity. Each sibling sees the group's initial backdrop. In
 an isolated group this backdrop is empty. Non-isolated groups remove the
 initial backdrop's contribution before applying their opacity in the parent.
 
-`src/display/ink/ink-compositor.cpp` implements those rules for flat paint
-in Normal blend mode. Callers supply the coverage of a shape after clipping
+`src/display/ink/ink-compositor.cpp` implements those rules in Normal blend
+mode for flat paint and varying tints. Callers supply the coverage of a shape after clipping
 and, where available, the values of a group mask. The calculations use
 premultiplied tints. `painted_colourants()` selects the channels replaced
 by each operation.
@@ -86,11 +86,16 @@ blends other than Normal, authored knockout groups, masks, patterns,
 images and text. Some exclusions use a conservative bounding box or the
 whole page where reliable bounds are missing.
 
-Classic linear and radial gradients can be sampled when all stops are
-opaque process CMYK and their printed numbers agree. Each use of a
-gradient has its own placement, even when it shares stops with other
-objects. The sampler includes the flat ends and the curve on each side of
-a gradient midpoint. It excludes hard stops, overprinting gradients,
+Classic linear and radial gradients can mix process CMYK, spot inks and
+paper when the printed values agree with the original stops. Each use
+has its own placement, even when it shares stops with other objects.
+The sampler matches inks by name. It interpolates the straight tints and
+stop opacity separately before applying fill or stroke opacity. It
+includes the flat ends and the curve on each side of a gradient midpoint.
+
+Conflicting definitions, spot names reserved for process plates, a mix
+with RGB and a process component too small to be emitted in a DeviceN
+shading leave the area unknown. So do hard stops, overprinting gradients,
 repeating or reflected ramps, perceptual mixing and radial gradients with
 a focal radius or a focus that needs moving.
 
@@ -104,7 +109,9 @@ both directions. Elsewhere the assessed samples must agree within one
 eight-bit step.
 
 `ink-gradient-plates-smoke.py` compares object-relative and transformed
-gradients, a dashed stroke, opacity and an off-centre focus. It probes
+gradients, a dashed stroke, opacity and an off-centre focus. A second
+chart puts two spots in reverse plate order and checks their transitions
+to paper, other inks and CMYK over a black tint. The test probes
 both sides of a tile boundary. All expected tints are checked within half
 an eight-bit step plus float noise. Two points inside curved intervals
 differ by four steps in Ghostscript. For these intervals the test also

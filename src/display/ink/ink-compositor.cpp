@@ -168,6 +168,19 @@ void InkCompositor::paint(InkColour const &colour, InkCoverage shape, double opa
 void InkCompositor::paint_process(ProcessSampler const &sampler, InkCoverage shape, double opacity)
 {
     if (!valid(shape)) return;
+    if (!sampler) return paint_unknown(shape);
+    paint_samples([&](std::size_t x, std::size_t y, std::span<InkId const>,
+                      std::span<double> out) -> std::optional<double> {
+        auto const values = sampler(x, y);
+        if (!values) return {};
+        std::copy(values->begin(), values->end(), out.begin());
+        return 1.;
+    }, shape, opacity);
+}
+
+void InkCompositor::paint_samples(InkSampler const &sampler, InkCoverage shape, double opacity)
+{
+    if (!valid(shape)) return;
     if (!sampler || !unit(opacity)) return paint_unknown(shape);
     composite(shape, opacity, {}, nullptr, nullptr, &sampler);
 }
@@ -176,9 +189,9 @@ void InkCompositor::paint_process(ProcessSampler const &sampler, InkCoverage sha
 // the backdrop, and the group's own shape and alpha. Unpainted channels in
 // compatible overprint take their blend value from the applicable backdrop.
 void InkCompositor::composite(InkCoverage coverage, double opacity, std::span<double const> values,
-                              ColourantSet const *painted, Frame const *child, ProcessSampler const *sampler)
+                              ColourantSet const *painted, Frame const *child, InkSampler const *sampler)
 {
-    std::array<double, FirstSpot + spot_limit> varying{}; // spot tints stay zero
+    std::array<double, FirstSpot + spot_limit> varying{};
     auto &dst = _frames.back();
     auto const shape = _pixels * _tile.plates.size();
     auto const alpha = shape + _pixels;
@@ -192,17 +205,19 @@ void InkCompositor::composite(InkCoverage coverage, double opacity, std::span<do
         auto const amount = sample(coverage, i);
         auto const f = child ? child->planes[shape + i] : amount;
         if (f == 0) continue;
+        auto q = child ? opacity * amount : opacity;
         if (sampler) {
-            auto const tints = (*sampler)(i % _tile.width, i / _tile.width);
-            if (!tints || !std::ranges::all_of(*tints, unit)) {
+            auto const tints = std::span(varying).first(_tile.plates.size());
+            std::ranges::fill(tints, 0.);
+            auto const alpha_here = (*sampler)(i % _tile.width, i / _tile.width, _tile.plates, tints);
+            if (!alpha_here || !unit(*alpha_here) || !std::ranges::all_of(tints, unit)) {
                 _tile.unknown[i] = 255;
                 _tile.status = RenderStatus::CompleteWithUnknown;
                 continue;
             }
-            std::copy(tints->begin(), tints->end(), varying.begin());
-            values = varying;
+            values = tints;
+            q *= *alpha_here;
         }
-        auto const q = child ? opacity * amount : opacity;
         auto const a = child ? child->planes[alpha + i] : f;
         auto const source_alpha = q * a;
         // Even a transparent source can knock out its sibling at full shape.

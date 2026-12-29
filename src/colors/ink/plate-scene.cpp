@@ -81,15 +81,90 @@ Geom::OptRect paint_bounds(PlatePath const &outline)
     return *box * outline.to_document;
 }
 
+// The PDF operand lists may have implicit caps. Compare all of their values
+// with the end stops and compare the original offsets and midpoints exactly.
+// A repeated offset can introduce a narrow interval in the PDF.
+bool match_stops(InkGradient const &ramp, auto const &printed, auto matches)
+{
+    auto const lead = std::size_t(ramp.stops.front().offset > 0);
+    auto const end = lead + ramp.stops.size();
+    if (printed.size() != end + std::size_t(ramp.stops.back().offset < 1)) return false;
+    for (std::size_t i = 0; i < printed.size(); ++i) {
+        auto const &src = ramp.stops[std::clamp(i, lead, end - 1) - lead];
+        auto const offset = i < lead ? 0. : i == end ? 1. : src.offset;
+        if (printed[i].offset != offset || (i && offset <= printed[i - 1].offset) ||
+            !(src.alpha >= 0 && src.alpha <= 1) || !matches(src, i, i >= lead && i < end)) return false;
+    }
+    return true;
+}
+
+bool matching_process(SPGradient const *gradient, InkGradient const &ramp)
+{
+    std::vector<double> midpoints;
+    auto const printed = GradientRendering::pdf_vector(gradient, &midpoints);
+    if (printed.stops.size() != midpoints.size()) return false;
+    return match_stops(ramp, printed.stops, [&](auto const &src, std::size_t i, bool original) {
+        auto const &stop = printed.stops[i];
+        if (src.colour.source != SourceSpace::DeviceCMYK || src.colour.n_process != 4 ||
+            !stop.color || stop.color->getOpacity() != src.alpha ||
+            stop.color->getSpace()->getComponentType() != Colors::Space::Type::CMYK ||
+            stop.color->getSpace() != printed.stops.front().color->getSpace() ||
+            (original && src.midpoint != midpoints[i])) return false;
+        for (unsigned c = 0; c < FirstSpot; ++c) {
+            auto const tint = src.colour.process[c];
+            if (!(tint >= 0 && tint <= 1 && std::abs((*stop.color)[c] - tint) <= 1e-9)) return false;
+        }
+        return true;
+    });
+}
+
+bool matching_inks(SPGradient const *gradient, InkGradient const &ramp, InkTable const &table)
+{
+    auto const printed = GradientRendering::ink_ramp(gradient);
+    if (!printed || !printed->cmyk || printed->inks.size() != ramp.spots.size()) return false;
+    // PDF uses encounter order. The scene uses the table's IDs, which may
+    // include other inks and must never be interpreted as component indices.
+    std::vector<InkId> ids;
+    for (auto const &ink : printed->inks) {
+        auto const id = table.find(ink.name);
+        if (!id || *id < FirstSpot || ink.name == "All" || ink.name == "None" ||
+            ink.alternate.getOpacity() != 1 ||
+            !std::binary_search(ramp.spots.begin(), ramp.spots.end(), *id) ||
+            std::ranges::find(table.conflicts(), *id, &InkConflict::ink) != table.conflicts().end()) return false;
+        ids.push_back(*id);
+    }
+    auto const used = printed->process_used();
+    return match_stops(ramp, printed->stops, [&](auto const &src, std::size_t i, bool original) {
+        auto const &stop = printed->stops[i];
+        auto const &colour = src.colour;
+        bool const spot = colour.source == SourceSpace::Separation;
+        if (spot ? colour.spots.size() != 1 || colour.named_process
+                 : colour.source != SourceSpace::DeviceCMYK || colour.n_process != 4) return false;
+        if (stop.tints.size() != ids.size() || stop.opacity != src.alpha ||
+            (original && stop.midpoint != src.midpoint)) return false;
+        for (std::size_t j = 0; j < ids.size(); ++j) {
+            auto const tint = spot && colour.spots.front().ink == ids[j] ? colour.spots.front().tint : 0.;
+            if (!(tint >= 0 && tint <= 1 && std::abs(tint - stop.tints[j]) <= 1e-9)) return false;
+        }
+        for (unsigned c = 0; c < FirstSpot; ++c) {
+            auto const tint = colour.process[c];
+            if ((!used[c] && tint != 0) ||
+                !(tint >= 0 && tint <= 1 && std::abs(tint - stop.process[c]) <= 1e-9)) return false;
+        }
+        return true;
+    });
+}
+
 // Each placement gets its own transform, never a reference to the server.
 // The PDF writer may convert stops, lift named inks or sample a different
-// interpolation. Admit a classic process ramp only if its printed operands
+// interpolation. Admit a Classic ramp only if its printed operands
 // and the original press numbers agree.
-std::optional<Geom::Affine> gradient_placement(SPShape const &shape, bool stroke, InkGradient const &ramp)
+std::optional<Geom::Affine> gradient_placement(SPShape const &shape, bool stroke, InkGradient const &ramp,
+                                                InkTable const &table)
 {
     auto const server = stroke ? shape.style->getStrokePaintServer() : shape.style->getFillPaintServer();
     auto const gradient = cast<SPGradient>(server);
-    if (!gradient || ramp.process != SourceSpace::DeviceCMYK || !ramp.spots.empty() ||
+    if (!gradient || (ramp.process && ramp.process != SourceSpace::DeviceCMYK) ||
         ramp.stops.size() < 2 || ramp.perceptual || PerceptualGradient::enabled(gradient) ||
         ramp.spread != SP_GRADIENT_SPREAD_PAD) return {};
 
@@ -116,28 +191,8 @@ std::optional<Geom::Affine> gradient_placement(SPShape const &shape, bool stroke
     auto const inverse = matrix.inverse();
     for (unsigned i = 0; i < 6; ++i) if (!std::isfinite(inverse[i])) return {};
 
-    std::vector<double> midpoints;
-    auto const printed = GradientRendering::pdf_vector(gradient, &midpoints);
-    auto const lead = std::size_t(ramp.stops.front().offset > 0);
-    auto const tail = std::size_t(ramp.stops.back().offset < 1);
-    if (printed.stops.size() != lead + ramp.stops.size() + tail ||
-        printed.stops.size() != midpoints.size()) return {};
-    for (std::size_t i = 0; i < printed.stops.size(); ++i) {
-        auto const &stop = printed.stops[i];
-        auto const &src = ramp.stops[std::clamp(i, lead, lead + ramp.stops.size() - 1) - lead];
-        if (src.alpha != 1 || src.colour.source != SourceSpace::DeviceCMYK || src.colour.n_process != 4 ||
-            !stop.color || stop.color->getOpacity() != 1 ||
-            stop.color->getSpace()->getComponentType() != Colors::Space::Type::CMYK ||
-            stop.color->getSpace() != printed.stops.front().color->getSpace()) return {};
-        if (i >= lead && i < printed.stops.size() - tail &&
-            (src.offset != stop.offset || src.midpoint != midpoints[i])) return {};
-        // Leave discontinuities to the hard-stop checks. PDF can introduce
-        // a narrow interval at one end of the axis.
-        if (i && stop.offset <= printed.stops[i - 1].offset) return {};
-        for (unsigned c = 0; c < FirstSpot; ++c) {
-            auto const tint = src.colour.process[c];
-            if (!(tint >= 0 && tint <= 1) || std::abs((*stop.color)[c] - tint) > 1e-9) return {};
-        }
+    if (ramp.spots.empty() ? !matching_process(gradient, ramp) : !matching_inks(gradient, ramp, table)) {
+        return {};
     }
     return inverse;
 }
@@ -207,7 +262,10 @@ struct Capture {
             auto const bounds = paint_bounds(outline);
             std::optional<Geom::Affine> to_gradient;
             auto const *ramp = std::get_if<std::shared_ptr<InkGradient const>>(&paint.value);
-            if (!op && ramp && *ramp) to_gradient = gradient_placement(shape, stroke, **ramp);
+            if (!op && ramp && *ramp) {
+                to_gradient = gradient_placement(shape, stroke, **ramp, *resolver.context().inks);
+                if (to_gradient) spots.insert((*ramp)->spots.begin(), (*ramp)->spots.end());
+            }
             scene.ops.emplace_back(PlatePaint{std::move(outline), std::move(paint), op, mode, bounds, to_gradient});
         }
     }

@@ -47,6 +47,12 @@ struct GroupSpec {
 using ProcessTints = std::array<double, FirstSpot>;
 using ProcessSampler = std::function<std::optional<ProcessTints>(std::size_t x, std::size_t y)>;
 
+// Set straight tints in the order of the supplied plate IDs. The span starts
+// at zero for every sample. Return intrinsic opacity (separate from shape)
+// or no value if even one channel is unknown.
+using InkSampler = std::function<std::optional<double>(std::size_t x, std::size_t y,
+                                                        std::span<InkId const>, std::span<double>)>;
+
 // One tile in the document's DeviceCMYK space. Normal blend.
 // The caller qualifies the output space and supplies shape after clipping.
 // Unsupported content must be marked with paint_unknown(), never approximated
@@ -61,6 +67,7 @@ public:
     void paint(InkColour const &colour, InkCoverage shape = {}, double opacity = 1,
                bool overprint = false, unsigned mode = 1);
     // Ordinary knockout only. Overprint needs explicit colourant membership.
+    void paint_samples(InkSampler const &sampler, InkCoverage shape = {}, double opacity = 1);
     void paint_process(ProcessSampler const &sampler, InkCoverage shape = {}, double opacity = 1);
     void paint_unknown(InkCoverage shape = {});
     RenderStatus status() const { return _tile.status; }
@@ -83,7 +90,7 @@ private:
     double sample(InkCoverage coverage, std::size_t pixel) const;
     double initial(Frame const &frame, std::size_t offset) const;
     void composite(InkCoverage coverage, double opacity, std::span<double const> values,
-                   ColourantSet const *painted, Frame const *child, ProcessSampler const *sampler = nullptr);
+                   ColourantSet const *painted, Frame const *child, InkSampler const *sampler = nullptr);
 };
 
 } // namespace Inkscape::Ink

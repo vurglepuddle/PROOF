@@ -90,6 +90,43 @@ TEST(InkCompositorTest, VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples)
     EXPECT_EQ(partial.unknown, (std::vector<std::uint8_t>{255, 255, 0}));
 }
 
+TEST(InkCompositorTest, SampledSpotTintsAndOpacityAreIndependentOfShape)
+{
+    InkCompositor page(3, 1, spots);
+    page.paint(spot(V, .8));
+    page.push_group({false, true, 1});
+    page.paint(process(.2, .4, 0, 0));
+    page.paint_samples([](std::size_t x, std::size_t, std::span<InkId const> ids,
+                          std::span<double> out) -> std::optional<double> {
+        EXPECT_EQ(ids[4], S);
+        EXPECT_EQ(ids[5], V);
+        if (x == 0) {
+            out[4] = .6;
+            out[5] = .4;
+            return .5;
+        }
+        if (x == 1) out[Black] = 1;
+        return x == 1 ? 1. : 0.;
+    }, {}, .5);
+    page.pop_group();
+    auto const tile = std::move(page).finish();
+    expect_pixel(tile, {0, 0, 0, 0, .15, .7}, 0);
+    expect_pixel(tile, {0, 0, 0, .5, 0, .4}, 1); // no tints carried from the previous pixel
+    expect_pixel(tile, {0, 0, 0, 0, 0, .8}, 2); // even zero opacity knocks out the sibling
+
+    InkCompositor invalid(4, 1, spots);
+    invalid.paint_samples([](std::size_t x, std::size_t, std::span<InkId const>,
+                             std::span<double> out) -> std::optional<double> {
+        if (x == 0) out[5] = 1.01;
+        if (x == 1) return std::numeric_limits<double>::quiet_NaN();
+        if (x == 2) return -.1;
+        return 1.;
+    });
+    auto const partial = std::move(invalid).finish();
+    EXPECT_EQ(partial.status, RenderStatus::CompleteWithUnknown);
+    EXPECT_EQ(partial.unknown, (std::vector<std::uint8_t>{255, 255, 255, 0}));
+}
+
 TEST(InkCompositorTest, OverprintRespectsZerosAndMembership)
 {
     auto check = [](InkColour const &paint, bool op, unsigned mode, Tints expected) {

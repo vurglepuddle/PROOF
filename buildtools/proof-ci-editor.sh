@@ -183,6 +183,7 @@ if [[ $scope == plates ]]; then
         --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/process-ramps")" \
         | tr -d '\r' | tee "$run/process-ramps.log"
     grep -Fxq 'PASS CMYK gradient plates' "$run/process-ramps.log"
+    grep -Fxq 'PASS spot gradient plates and changing opacity' "$run/process-ramps.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/blend-export-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
@@ -695,6 +696,7 @@ case "$scope" in
             InkCompositorTest.UnassessedPaintIsLocalAndVisible \
             InkCompositorTest.InvalidOrExcessiveWorkNeverReturnsAPartialTile \
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
+            InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \
             PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_preferences \

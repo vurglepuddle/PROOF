@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Sample synthetic CMYK gradients and compare the supported marks with PDF separations.
 
-Every paint on the first sheet must be sampled. Its inks are worked out by hand
-from the SVG geometry, then compared with Ghostscript's plates of the exported
-PDF. Every gradient on the second sheet must be left unknown, and nothing else.
+Derive expected ink levels from the chart geometry and check the sampled
+plates and Ghostscript's separations from the PDF. Only the gradients on
+the refusal sheet should be marked unknown.
 """
 import argparse
 from bisect import bisect_right
@@ -96,22 +96,118 @@ CASES = {
     'paper': {(172, 48): PAPER, (440, 216): PAPER},
 }
 
+# First paint Orchid, then Aqua. Their appearance order on the page is
+# deliberately the reverse of the scene's plate order. Tints interpolate
+# before the opacity mask reveals any of the 20% black underneath.
+SPOT_INKS = INKS + ('Aqua', 'Orchid')
+ORCHID = 'proof:ink="Orchid" proof:ink-alternate="device-cmyk(0 1 0 0)"'
+AQUA = 'proof:ink="Aqua" proof:ink-alternate="device-cmyk(1 0 0 0)" proof:ink-tint=".8"'
+LEFT = f'<stop offset="0" stop-color="device-cmyk(0 1 0 0)" {ORCHID}/>'
+RIGHT = f'<stop offset="1" stop-color="device-cmyk(.8 0 0 0)" {AQUA}/>'
+START = '<stop offset="0" stop-color="device-cmyk(0 0 0 0)"/>'
+END = '<stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>'
+MIX = 'stop-color="device-cmyk(.2 0 .6 .4)"'
+SPOT_DEFS = f"""
+  <linearGradient id="single">{LEFT}<stop offset="1" stop-color="device-cmyk(0 0 0 0)"
+      {ORCHID} proof:ink-tint="0"/></linearGradient>
+  <linearGradient id="pair">{LEFT}{RIGHT}</linearGradient>
+  <linearGradient id="mixed"><stop offset="0" stop-color="device-cmyk(.8 0 0 0)" {AQUA}/>
+    <stop offset="1" {MIX}/></linearGradient>
+  <linearGradient id="paper"><stop offset="0" stop-color="device-cmyk(0 .4 0 0)"
+      {ORCHID} proof:ink-tint=".4"/>{END}</linearGradient>
+  <linearGradient id="from-paper">{START}{RIGHT}</linearGradient>
+  <linearGradient id="fading"><stop offset="0" stop-color="device-cmyk(0 1 0 0)"
+      {ORCHID} stop-opacity=".2"/>{RIGHT}</linearGradient>
+  <linearGradient id="fade"><stop offset="0" {MIX}/>
+    <stop offset="1" stop-color="device-cmyk(0 0 0 0)" stop-opacity=".2"/></linearGradient>
+  <linearGradient id="process-alpha">
+    <stop offset="0" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset="1" stop-color="device-cmyk(0 .8 0 .4)" stop-opacity=".5"/>
+  </linearGradient>
+  <radialGradient id="radial" xlink:href="#pair"/>
+  <linearGradient id="capped">
+    <stop offset=".25" {MIX}/>
+    <stop offset=".50" stop-color="device-cmyk(0 1 0 0)" {ORCHID}/>
+    <stop offset=".75" stop-color="device-cmyk(.8 0 0 0)" {AQUA}/>
+  </linearGradient>"""
+
+
+def pair(t, alpha=1):
+    return 0, 0, 0, .2 * (1 - alpha), .8 * t * alpha, (1 - t) * alpha
+
+
+def capped(t):
+    p, a = max(0, min(1, 2 - 4*t)), max(0, min(1, 4*t - 2))
+    return .2*p, 0, .6*p, .4*p, .8*a, 1 - p - a
+
+
+def process_alpha(t):
+    alpha = 1 - .5 * t
+    return (1 - t)*alpha, .8*t*alpha, 0, .4*t*alpha + .2*(1 - alpha), 0, 0
+
+
+def fading_process(t):
+    alpha = 1 - .8 * t
+    p = (1 - t) * alpha
+    return .2*p, 0, .6*p, .4*p + .2*(1 - alpha), 0, 0
+
+
+SPOT_ROWS = (
+    ('single', '', lambda t: (0, 0, 0, 0, 0, 1 - t)),
+    ('pair', '', pair),
+    ('mixed', '', lambda t: (.2*t, 0, .6*t, .4*t, .8*(1 - t), 0)),
+    ('paper', '', lambda t: (0, 0, 0, 0, 0, .4*(1 - t))),
+    ('from-paper', '', lambda t: (0, 0, 0, 0, .8*t, 0)),
+    ('fading', '', lambda t: pair(t, .2 + .8*t)),
+    ('fade', '', fading_process),
+    ('radial', '', lambda t: pair(abs(2*t - 1))),
+    ('fading', 'fill-opacity=".5"', lambda t: pair(t, .5*(.2 + .8*t))),
+    ('capped', '', capped),
+    ('process-alpha', '', process_alpha),
+)
+SPOT_SIZE = 352, 32 * len(SPOT_ROWS)
+SPOT_CHART = svg(*SPOT_SIZE, SPOT_DEFS,
+                 f'<rect width="352" height="{SPOT_SIZE[1]}" fill="device-cmyk(0 0 0 .2)"/>'
+                 + ''.join(f'<rect x="16.5" y="{32*i+4}.5" width="320" height="24" fill="url(#{gid})" {attr}/>'
+                           for i, (gid, attr, _) in enumerate(SPOT_ROWS)))
+SPOT_CASES = {f'{gid} {attr}'.strip(): {(x, 32*i + 16): fn((x-16)/320)
+                                         for x in (48, 96, 136, 176, 216, 255, 256, 304)}
+              for i, (gid, attr, fn) in enumerate(SPOT_ROWS)}
+
+
 EXCLUDED = {
     'reflect through href': 'fill="url(#reflect)"',
-    'stop opacity': 'fill="url(#fade)"',
+    'hard stop': 'fill="url(#hard)"',
+    'process name': 'fill="url(#reserved)"',
+    'negative tint': 'fill="url(#negative)"',
+    'conflicting definitions': 'fill="url(#conflict)"',
+    'omitted process channel': 'fill="url(#tiny)"',
+    'mixed with RGB': 'fill="url(#rgb-pair)"',
+    'spot overprint': 'fill="url(#pair)" proof:overprint="fill"',
     'RGB stops': 'fill="url(#rgb)"',
     'overprint': 'fill="url(#ramp)" proof:overprint="fill"',
     'focal radius': 'fill="url(#ring)"',
     'perceptual': 'fill="url(#oklab)"',
 }
-REFUSED_SIZE = (370, 80)
-REFUSED = svg(*REFUSED_SIZE, RAMP + """
+REFUSED_SIZE = (60 * len(EXCLUDED) + 10, 80)
+REFUSED = svg(*REFUSED_SIZE, RAMP + f"""
   <linearGradient id="mirror" xlink:href="#ramp" spreadMethod="reflect"/>
   <linearGradient id="reflect" xlink:href="#mirror" x2=".25"/>
-  <linearGradient id="fade">
-    <stop offset="0" stop-color="device-cmyk(1 0 0 0)"/>
-    <stop offset="1" stop-color="device-cmyk(0 .8 0 .4)" stop-opacity=".5"/>
+  <linearGradient id="hard">
+    <stop offset=".5" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset=".5" stop-color="device-cmyk(0 .8 0 .4)"/>
   </linearGradient>
+  <linearGradient id="reserved"><stop offset="0" stop-color="device-cmyk(1 0 0 0)"
+      proof:ink="Cyan" proof:ink-alternate="device-cmyk(1 0 0 0)"/>{RIGHT}</linearGradient>
+  <linearGradient id="negative"><stop offset="0" stop-color="device-cmyk(0 0 0 0)"
+      {ORCHID} proof:ink-tint="-.2"/>{RIGHT}</linearGradient>
+  <linearGradient id="conflict">
+    <stop offset="0" stop-color="device-cmyk(1 0 0 0)" proof:ink="Amber" proof:ink-alternate="device-cmyk(1 0 0 0)"/>
+    <stop offset="1" stop-color="device-cmyk(0 1 0 0)" proof:ink="Amber" proof:ink-alternate="device-cmyk(0 1 0 0)"/>
+  </linearGradient>
+  <linearGradient id="tiny">{LEFT}<stop offset="1" stop-color="device-cmyk(0 0 .0000005 0)"/></linearGradient>
+  <linearGradient id="rgb-pair">{LEFT}<stop offset="1" stop-color="#0044ff"/></linearGradient>
+  <linearGradient id="pair">{LEFT}{RIGHT}</linearGradient>
   <linearGradient id="rgb"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient>
   <radialGradient id="ring" xlink:href="#ramp" fr=".1"/>
   <linearGradient id="oklab" proof:gradient-method="oklab">
@@ -120,16 +216,16 @@ REFUSED = svg(*REFUSED_SIZE, RAMP + """
   </linearGradient>""",
               ''.join(f'<rect x="{60*i + 10}" y="10" width="40" height="30" {paint}/>'
                       for i, paint in enumerate(EXCLUDED.values()))
-              + '<rect y="48" width="370" height="20" fill="device-cmyk(.2 .6 0 0)"/>')
+              + f'<rect y="48" width="{REFUSED_SIZE[0]}" height="20" fill="device-cmyk(.2 .6 0 0)"/>')
 
 
-def read_planes(folder, size):
+def read_planes(folder, size, names=INKS):
     path = folder / 'plates.xml'
     if not path.is_file():
         raise SystemExit(f'FAIL no {path}. See the logs in {folder.parent}')
     root = ET.parse(path).getroot()
     files = {plate.get('name'): plate.get('file') for plate in root.findall('plate')}
-    assert tuple(files) == INKS, files
+    assert tuple(files) == names and len(root.findall('plate')) == len(names), files
 
     def plane(name):
         with Image.open(folder / name) as image:
@@ -202,41 +298,47 @@ def main():
         if problems:
             failed.append(label)
 
-    # Partial plates are still read below, to name the paints that were not sampled.
-    source, pdf, folder = out / 'chart.svg', out / 'chart.pdf', out / 'chart-plates'
-    source.write_text(CHART, encoding='utf-8')
-    code = run('chart', args.inkscape, source,
-               f'--actions=export-dpi:96;export-ink-plates:{folder};export-filename:{pdf};export-do')
-    planes, unknown, status = read_planes(folder, CHART_SIZE)
-    got = (code, status, unknown.getbbox())
-    check('chart sampled in full', [] if got == (0, 'complete', None) else [f'exit, status, unknown area: {got}'])
+    def compare(tag, drawing, size, names, cases):
+        # Partial plates are still read below, to name the paints that were not sampled.
+        source, pdf, folder = out / f'{tag}.svg', out / f'{tag}.pdf', out / f'{tag}-plates'
+        source.write_text(drawing, encoding='utf-8')
+        code = run(tag, args.inkscape, source,
+                   f'--actions=export-dpi:96;export-ink-plates:{folder};export-filename:{pdf};export-do')
+        planes, unknown, status = read_planes(folder, size, names)
+        got = (code, status, unknown.getbbox())
+        check(f'{tag} sampled in full', [] if got == (0, 'complete', None) else [f'exit, status, unknown area: {got}'])
 
-    check_midpoints(pdf)
-    if run('chart-pdf', args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep', f'-r{96*PDF_SCALE}',
-           f'-sOutputFile={out / "chart.tif"}', pdf):
-        raise SystemExit(f'FAIL Ghostscript. See {out / "chart-pdf.log"}')
-    separations = []
-    for ink in INKS:
-        with Image.open(out / f'chart({ink}).tif') as image:
-            assert image.size == tuple(n * PDF_SCALE for n in CHART_SIZE), (ink, image.size)
-            separations.append(image.convert('L'))
+        if tag == 'chart':
+            check_midpoints(pdf)
+        if run(tag + '-pdf', args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep', f'-r{96*PDF_SCALE}',
+               f'-sOutputFile={out / (tag + ".tif")}', pdf):
+            raise SystemExit(f'FAIL Ghostscript. See {out / (tag + "-pdf.log")}')
+        separations = []
+        for ink in names:
+            with Image.open(out / f'{tag}({ink}).tif') as image:
+                assert image.size == tuple(n * PDF_SCALE for n in size), (ink, image.size)
+                separations.append(image.convert('L'))
 
-    for label, probes in CASES.items():
-        problems, furthest = [], 0
-        for point, inks in probes.items():
-            centre = tuple(n * PDF_SCALE + PDF_SCALE // 2 for n in point)
-            sampled, printed = amounts(planes, point), amounts(separations, centre)
-            gap = max(abs(a - b) for a, b in zip(sampled, printed))
-            furthest = max(furthest, gap)
-            hidden = unknown.getpixel(point) != 0
-            # On the two curved intervals tiffsep differs from the PDF power
-            # function by up to 4.25 levels at 1x, 3x and 5x. Check that
-            # function above as well as the sampler's half-step limit here.
-            pdf_levels = 5 if label == MIDPOINT_ROW and point[0] in (155, 245) else 1
-            if hidden or gap > pdf_levels or any(abs(a - 255 * v) > ROUNDING for a, v in zip(sampled, inks)):
-                problems.append(f'{point} expected {[round(255 * v, 1) for v in inks]}, '
-                                f'sampled {"unknown" if hidden else sampled}, PDF {printed}')
-        check(label, problems, f'({len(probes)} points, at most {furthest} levels from the PDF)')
+        for label, probes in cases.items():
+            problems, furthest = [], 0
+            for point, inks in probes.items():
+                centre = tuple(n * PDF_SCALE + PDF_SCALE // 2 for n in point)
+                sampled, printed = amounts(planes, point), amounts(separations, centre)
+                gap = max(abs(a - b) for a, b in zip(sampled, printed))
+                furthest = max(furthest, gap)
+                hidden = unknown.getpixel(point) != 0
+                assert len(sampled) == len(printed) == len(inks), (label, point)
+                # On the two curved intervals tiffsep differs from the PDF power
+                # function by up to 4.25 levels at 1x, 3x and 5x. Check that
+                # function above as well as the sampler's half-step limit here.
+                pdf_levels = 5 if label == MIDPOINT_ROW and point[0] in (155, 245) else 1
+                if hidden or gap > pdf_levels or any(abs(a - 255 * v) > ROUNDING for a, v in zip(sampled, inks)):
+                    problems.append(f'{point} expected {[round(255 * v, 1) for v in inks]}, '
+                                    f'sampled {"unknown" if hidden else sampled}, PDF {printed}')
+            check(label, problems, f'({len(probes)} points, largest gap from the PDF {furthest}/255)')
+
+    compare('chart', CHART, CHART_SIZE, INKS, CASES)
+    compare('spots', SPOT_CHART, SPOT_SIZE, SPOT_INKS, SPOT_CASES)
 
     source, folder = out / 'refused.svg', out / 'refused-plates'
     source.write_text(REFUSED, encoding='utf-8')
@@ -261,6 +363,7 @@ def main():
     if failed:
         raise SystemExit(f'FAIL {len(failed)}: ' + ', '.join(failed))
     print('PASS CMYK gradient plates')
+    print('PASS spot gradient plates and changing opacity')
 
 
 if __name__ == '__main__':
