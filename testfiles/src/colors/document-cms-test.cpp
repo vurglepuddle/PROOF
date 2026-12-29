@@ -24,6 +24,8 @@
 #include "object/sp-stop.h"
 #include "preferences.h"
 #include "style.h"
+#include "swop-reference.h"
+#include "xml/repr.h"
 
 static std::string icc_dir = INKSCAPE_TESTS_DIR "/data/colors/";
 static std::string svg_objs_file = INKSCAPE_TESTS_DIR "/data/colors/cms-in-objs.svg";
@@ -362,7 +364,7 @@ TEST_F(ColorDocumentCMSObjsTest, applyConversion)
     EXPECT_EQ(color.toString(), "#ff0000 icc-color(grb, 0, 1, 0)");
 
     // Converting from one icc profile to another is possible
-    EXPECT_EQ(color.converted(rcm)->toString(), "#ed1d24 icc-color(cmyk-rcm, 0, 0.998, 1, 0)");
+    EXPECT_EQ(color.converted(rcm)->toString(), "#ed1d24 icc-color(cmyk-rcm, 0, 0.9983, 1, 0)");
     // Same icc profile should keep the same cmyk values, but
     // because the render intent is different the RGB changes
     EXPECT_EQ(color.converted(acm)->toString(), "#cf2c2d icc-color(cmyk-acm, 0, 1, 1, 0)");
@@ -388,6 +390,32 @@ class ColorDocumentCMSDefsTest : public ColorDocumentCMSObjsTest
     }
 };
 
+TEST_F(ColorDocumentCMSDefsTest, FourDecimalCmykStopKeepsProfileOnReload)
+{
+    auto const space = doc->getDocumentCMS().getSpace("Artifex-CMYK-SWOP-Profile");
+    ASSERT_TRUE(space && space->hasValidCmsProfile());
+    auto *stop = cast<SPStop>(doc->getObjectById("stop2212"));
+    ASSERT_TRUE(stop);
+    stop->setColor(Color(space, {0.1234, 0.0004, 0.9999, 0.5001, 0.75}));
+    for (int pass = 1; pass <= 2; ++pass) {
+        SCOPED_TRACE(pass);
+        auto const svg = sp_repr_save_buf(doc->getReprDoc());
+        doc = SPDocument::createNewDocFromMem(svg.raw(), svg_defs_file);
+        ASSERT_TRUE(doc);
+        stop = cast<SPStop>(doc->getObjectById("stop2212"));
+        ASSERT_TRUE(stop);
+        auto const color = stop->getColor();
+        ASSERT_TRUE(color.getSpace()->hasValidCmsProfile());
+        EXPECT_EQ(color.getSpace()->getName(), space->getName());
+        EXPECT_DOUBLE_EQ(color[0], 0.1234);
+        EXPECT_DOUBLE_EQ(color[1], 0.0004);
+        EXPECT_DOUBLE_EQ(color[2], 0.9999);
+        EXPECT_DOUBLE_EQ(color[3], 0.5001);
+        EXPECT_NEAR(color.getOpacity(), 0.75, 1e-6);
+        stop->setColor(color);
+    }
+}
+
 TEST_F(ColorDocumentCMSDefsTest, loadDocument)
 {
     auto &tracker = doc->getDocumentCMS();
@@ -406,7 +434,7 @@ TEST_F(ColorDocumentCMSDefsTest, loadDocument)
     auto color = stop->getColor();
 
     // Test the expected values actually return
-    std::string expected = "#2c292a icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)";
+    auto const expected = SwopReference::black() + " icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)";
     EXPECT_TRUE(tracker.parse(expected)->getSpace()->hasValidCmsProfile());
     EXPECT_EQ(tracker.parse(expected)->toString(), expected);
     EXPECT_EQ(color.toString(), expected);

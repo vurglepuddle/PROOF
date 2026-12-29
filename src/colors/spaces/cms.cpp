@@ -141,6 +141,8 @@ std::string CMS::toString(std::vector<double> const &values, bool /*opacity*/) c
 
     // RGBA Hex fallback plus icc-color section
     auto oo = IccColorPrinter(_profile_size, getName());
+    // Match device-cmyk when the same inks have an assigned press profile.
+    if (_profile_type == Type::CMYK && _profile_size == 4) oo.precision(4);
 
     // When an icc color was parsed, but there is no profile
     if (!hasValidCmsProfile()) {

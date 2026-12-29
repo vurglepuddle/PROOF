@@ -609,7 +609,7 @@ TEST_F(AiNativeImportTest, ABentMeshPatchIsCutAtItsAnchorsWithTheSharesIllustrat
     ASSERT_TRUE(color);
     auto const v = color->getValues();
     ASSERT_GE(v.size(), 4u);
-    // Stop colours are written to three decimals.
+    // CMYK stops retain four decimals. Allow for the interpolated mesh coordinates too.
     EXPECT_NEAR(v[0], share, 1e-3);
     EXPECT_NEAR(v[3], 1 - share, 1e-3);
     EXPECT_TRUE(std::any_of(b->notes.begin(), b->notes.end(), [](std::string const &s) {
@@ -1251,6 +1251,33 @@ TEST_F(AiNativeImportTest, ProcessChannelsAndBlackOnlyGray)
     ASSERT_EQ(again.size(), 2u);
     EXPECT_EQ(reopened->getObjectByRepr(again[0])->style->fill.getColor().getValues(), a.getValues());
     EXPECT_EQ(reopened->getObjectByRepr(again[1])->style->fill.getColor().getValues(), g.getValues());
+}
+
+TEST_F(AiNativeImportTest, FourDecimalCmykSurvivesSvgAndTwoNativeSaves)
+{
+    std::string const paint = "0.1234 0.0004 0.9999 0.5001 k\n";
+    // A CMYK drawing can assign a press profile. RGB drawings keep device CMYK.
+    for (bool cmyk : {false, true}) {
+        SCOPED_TRACE(cmyk ? "CMYK document" : "RGB document");
+        auto src = records(layer(paint + rect), {}, cmyk);
+        for (int pass = 1; pass <= 2; ++pass) {
+            SCOPED_TRACE(pass);
+            auto built = make(src);
+            ASSERT_TRUE(built);
+            auto doc = SPDocument::createNewDocFromMem(sp_repr_save_buf(built->document->getReprDoc()).raw());
+            ASSERT_TRUE(doc);
+            doc->ensureUpToDate();
+            auto const paths = elements(doc->getReprRoot(), "svg:path");
+            ASSERT_EQ(paths.size(), 1u);
+            auto const &color = doc->getObjectByRepr(paths.front())->style->fill.getColor();
+            EXPECT_EQ(color.getSpace()->getComponentType(), Type::CMYK);
+            EXPECT_EQ(color.getValues(), (std::vector<double>{0.1234, 0.0004, 0.9999, 0.5001}));
+            auto const written = AN::write_records(doc.get());
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            EXPECT_NE(written.records.find("\n" + paint), std::string::npos);
+            src = written.records;
+        }
+    }
 }
 
 TEST_F(AiNativeImportTest, LabSpotTintAndRegistration)

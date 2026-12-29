@@ -14,6 +14,7 @@
 #include "colors/manager.h"
 #include "colors/parser.h"
 #include "colors/spaces/cms.h"
+#include "swop-reference.h"
 
 using namespace Inkscape::Colors;
 
@@ -91,10 +92,12 @@ TEST(ColorsSpacesCms, realColor)
     auto cmyk = std::make_shared<CMS>(cmyk_profile);
     auto color = Color(cmyk, {0, 0, 0, 1});
 
-    EXPECT_EQ(color.toString(), "#2c292a icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)");
-    EXPECT_EQ(color.toRGBA(), 0x2c292aff);
-    EXPECT_EQ(color.toRGBA(0.5), 0x2c292a80);
-    EXPECT_EQ(color.converted(Space::Type::RGB)->toString(), "#2c292a");
+    auto const black = SwopReference::black();
+    auto const rgb = SwopReference::chromaticBlackPoint() ? 0x2b292a00u : 0x2c292a00u;
+    EXPECT_EQ(color.toString(), black + " icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)");
+    EXPECT_EQ(color.toRGBA(), rgb | 0xffu);
+    EXPECT_EQ(color.toRGBA(0.5), rgb | 0x80u);
+    EXPECT_EQ(color.converted(Space::Type::RGB)->toString(), black);
     EXPECT_FALSE(color.hasOpacity());
     EXPECT_EQ(color.getOpacity(), 1.0);
 
@@ -102,14 +105,15 @@ TEST(ColorsSpacesCms, realColor)
     // Opacity isn't stored in the icc-color string, because it's not supported.
     EXPECT_TRUE(color.hasOpacity());
     EXPECT_EQ(color.getOpacity(), 0.5);
-    EXPECT_EQ(color.toString(), "#2c292a icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)");
-    EXPECT_EQ(color.toRGBA(), 0x2c292a80);
-    EXPECT_EQ(color.toRGBA(0.5), 0x2c292a40);
-    EXPECT_EQ(color.converted(Space::Type::RGB)->toString(), "#2c292a80");
+    EXPECT_EQ(color.toString(), black + " icc-color(Artifex-CMYK-SWOP-Profile, 0, 0, 0, 1)");
+    EXPECT_EQ(color.toRGBA(), rgb | 0x80u);
+    EXPECT_EQ(color.toRGBA(0.5), rgb | 0x40u);
+    EXPECT_EQ(color.converted(Space::Type::RGB)->toString(), black + "80");
 
     color = Color(0x2c292aff);
     EXPECT_TRUE(color.convert(cmyk));
-    EXPECT_EQ(color.toString(), "#1f1b1c icc-color(Artifex-CMYK-SWOP-Profile, 0.688, 0.694, 0.648, 0.866)");
+    std::string const preview = SwopReference::chromaticBlackPoint() ? "#1e1b1c" : "#1f1b1c";
+    EXPECT_EQ(color.toString(), preview + " icc-color(Artifex-CMYK-SWOP-Profile, 0.6876, 0.694, 0.6476, 0.8657)");
 }
 
 TEST(ColorsSpacesCms, renderingIntent)
@@ -119,12 +123,13 @@ TEST(ColorsSpacesCms, renderingIntent)
 
     auto color1 = Color(cmyk, {0, 0, 0, 1});
     auto color2 = Color(cmyk, {0.5, 0, 0, 0});
+    auto const black = SwopReference::black();
     EXPECT_EQ(cmyk->getIntent(), RenderingIntent::UNKNOWN);
 
     cmyk->setIntent(RenderingIntent::PERCEPTUAL);
     EXPECT_EQ(cmyk->getIntent(), RenderingIntent::PERCEPTUAL);
-    EXPECT_EQ(color1.toString(), "#2c292a icc-color(vals, 0, 0, 0, 1)");
-    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), "#2c292a");
+    EXPECT_EQ(color1.toString(), black + " icc-color(vals, 0, 0, 0, 1)");
+    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), black);
     EXPECT_EQ(color2.toString(), "#70d0f6 icc-color(vals, 0.5, 0, 0, 0)");
 
     cmyk->setIntent(RenderingIntent::RELATIVE_COLORIMETRIC);
@@ -135,8 +140,8 @@ TEST(ColorsSpacesCms, renderingIntent)
 
     cmyk->setIntent(RenderingIntent::SATURATION);
     EXPECT_EQ(cmyk->getIntent(), RenderingIntent::SATURATION);
-    EXPECT_EQ(color1.toString(), "#2c292a icc-color(vals, 0, 0, 0, 1)");
-    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), "#2c292a");
+    EXPECT_EQ(color1.toString(), black + " icc-color(vals, 0, 0, 0, 1)");
+    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), black);
     EXPECT_EQ(color2.toString(), "#70d0f6 icc-color(vals, 0.5, 0, 0, 0)");
 
     cmyk->setIntent(RenderingIntent::ABSOLUTE_COLORIMETRIC);
@@ -154,15 +159,30 @@ TEST(ColorsSpacesCms, renderingIntent)
     // These should be the same as PERCEPTUAL
     cmyk->setIntent(RenderingIntent::UNKNOWN);
     EXPECT_EQ(cmyk->getIntent(), RenderingIntent::UNKNOWN);
-    EXPECT_EQ(color1.toString(), "#2c292a icc-color(vals, 0, 0, 0, 1)");
-    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), "#2c292a");
+    EXPECT_EQ(color1.toString(), black + " icc-color(vals, 0, 0, 0, 1)");
+    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), black);
     EXPECT_EQ(color2.toString(), "#70d0f6 icc-color(vals, 0.5, 0, 0, 0)");
 
     cmyk->setIntent(RenderingIntent::AUTO);
     EXPECT_EQ(cmyk->getIntent(), RenderingIntent::AUTO);
-    EXPECT_EQ(color1.toString(), "#2c292a icc-color(vals, 0, 0, 0, 1)");
-    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), "#2c292a");
+    EXPECT_EQ(color1.toString(), black + " icc-color(vals, 0, 0, 0, 1)");
+    EXPECT_EQ(color1.converted(Space::Type::RGB)->toString(), black);
     EXPECT_EQ(color2.toString(), "#70d0f6 icc-color(vals, 0.5, 0, 0, 0)");
+}
+
+TEST(ColorsSpacesCms, FourDecimalProcessChannels)
+{
+    auto const profile = Inkscape::Colors::CMS::Profile::create_from_uri(cmyk_icc);
+    ASSERT_TRUE(profile);
+    CMS const space(profile, "press");
+    // The RGB fallback can vary with the colour engine. Check the actual ink amounts.
+    auto const output = space.toString({0.1234, 0.0004, 0.9999, 0.5001});
+    EXPECT_TRUE(output.ends_with(" icc-color(press, 0.1234, 0.0004, 0.9999, 0.5001)")) << output;
+
+    // Channel count alone cannot identify a CMYK profile.
+    CMS const unknown(4, Space::Type::NONE);
+    EXPECT_EQ(unknown.toString({0, 0.5001, 1, 0.1234, 0.0004, 0.9999, 0.5001}),
+              "#0080ff icc-color(test-profile, 0.123, 0, 1, 0.5)");
 }
 
 TEST(ColorsSpacesCms, printColor)

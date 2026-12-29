@@ -390,9 +390,9 @@ def main():
               {k: len(v) for k, v in found.items()})
 
     # Written again from the reopened copy: the same records, but for the RGB paints (the hidden
-    # layer's too), which the writer converts through the profile the document now has. Numbers
-    # agree to 0.0005: PROOF's colour text keeps three decimals (colors/printer.h), and a turned
-    # picture's matrix comes back from SVG with ten digits.
+    # layer's too), which the writer converts through the profile the document now has. Keep the
+    # existing 0.0005 tolerance across record types. CMYK now retains four decimal places, and
+    # a turned picture's matrix comes back from SVG with ten digits.
     again, again_svg, third = out / 'again.ai', out / 'again.svg', out / 'third.ai'
     run('again', exe, reopened, legacy, f'--export-filename={again}')
     body = lambda data: re.sub(rb'^%%(Title|CreationDate):[^\n]*\n', b'', data, flags=re.M).split(b'\n')

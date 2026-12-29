@@ -25,6 +25,7 @@ namespace Inkscape::Colors::Space {
 std::string DeviceCMYK::toString(std::vector<double> const &values, bool opacity) const
 {
     auto os = CssFuncPrinter(4, "device-cmyk");
+    os.precision(4); // Keep Illustrator's process amounts through an SVG round trip.
     os << values;
     if (opacity && values.size() == 5)
         os << values[4];

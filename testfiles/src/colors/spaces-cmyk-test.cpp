@@ -80,6 +80,13 @@ TEST(ColorsSpacesCmyk, components)
     ASSERT_EQ(c[3].id, "k");
 }
 
+TEST(ColorsSpacesCmyk, FourDecimalProcessChannels)
+{
+    Color const paint(CMYK, {0.1234, 0.0004, 0.9999, 0.5001, 0.8});
+    EXPECT_EQ(paint.toString(false), "device-cmyk(0.1234 0.0004 0.9999 0.5001)");
+    EXPECT_EQ(paint.toString(), "device-cmyk(0.1234 0.0004 0.9999 0.5001 / 80%)");
+}
+
 TEST_F(ColorsSpacesCmykProtected, overInk)
 {
     ASSERT_TRUE(overInk({1.0, 1.0, 1.0, 0.21}));

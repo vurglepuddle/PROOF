@@ -118,7 +118,8 @@ case "$scope" in
                         test_object-set test_box-frame test_text-baselines
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
-    pictures)  targets=(inkscape inkscape_com test_ai-native-import) ;;
+    pictures)  targets=(inkscape inkscape_com test_ai-native-import
+                        colors-spaces-cmyk-test colors-spaces-cms-test test_colors_document-cms) ;;
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
                         test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
@@ -850,7 +851,17 @@ case "$scope" in
             TransformStrokeTest.ClonedMaskKeepsUnsupportedResourcesUneven
         ;;
     pictures)
+        run_suite colors-spaces-cmyk-test ColorsSpacesCmyk.FourDecimalProcessChannels
+        run_suite colors-spaces-cms-test \
+            ColorsSpacesCms.FourDecimalProcessChannels ColorsSpacesCms.printColor \
+            ColorsSpacesCms.realColor ColorsSpacesCms.renderingIntent
+        run_suite test_colors_document-cms \
+            ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSDefsTest.loadDocument \
+            ColorDocumentCMSDefsTest.FourDecimalCmykStopKeepsProfileOnReload
         run_suite test_ai-native-import \
+            AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
+            AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \
+            AiNativeImportTest.LabSpotTintAndRegistration \
             AiNativeImportTest.WrittenBoxRotationKeepsNearMatchingGroupsOnBothSidesOfTolerance \
             AiNativeImportTest.WrittenBoxRotationKeepsResetTextAndPictureWithoutMovingEither \
             AiNativeImportTest.WrittenBoxRotationOmitsResetForStretchedOrCroppedPicturesAndLegacyRecords \

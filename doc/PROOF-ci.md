@@ -43,7 +43,9 @@ after retracting a handle. The grouped
 popup checks open a local window on an isolated desktop. They cover
 numeric entry and cancelling a preview if either shape goes away
 or its outline changes.
-**Pictures** checks independent smoothing on pictures and masks.
+**Pictures** checks independent smoothing on pictures and masks. Its native
+save checks include four-decimal CMYK channels through SVG and two native
+saves, with profile, preview and rendering intent controls.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes
 with isolated blends and a separate overprinting fill on a second print.

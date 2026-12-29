@@ -201,9 +201,9 @@ tests require `INKSCAPE_TEST_GUI=1`; the optional
 `INKSCAPE_COLOR_SETTINGS_SNAPSHOT` path captures the actual settings widget.
 
 Related regression suites cover ColorSet, XML colors, spot inks and PDF output.
-The existing document-CMS suite has a known toolchain-dependent one-level RGB
-fallback mismatch (`#2b292a` versus `#2c292a`); see the
-[picker investigation](PROOF-cmyk-picker.md) for the unchanged-code control.
+The [picker investigation](PROOF-cmyk-picker.md) recorded a one-level RGB
+fallback mismatch. The [Little CMS comparison](#black-point-in-the-swop-test-profile)
+below explains the difference and the current test expectations.
 
 On the Windows workspace build, 50 focused checks pass and AI interchange
 passes 19/19 smoke checks. The wider CMS suite passes 12/13 with only that known
@@ -260,21 +260,29 @@ Check: `ColorCmsProfile.dumpDataKeepsTheBytesItCameFrom` (a transform parses
 the profile, then its dump must be the file's bytes, from a file and from
 data).
 
-### Why three colour tests fail by one level
+### Black point in the SWOP test profile
 
+With 100% K in `testfiles/data/colors/default_cmyk.icc`, a perceptual
+transform to sRGB gives red 43.758 (`#2c292a`) in Little CMS 2.16
+and 42.874 (`#2b292a`) in 2.19.1. The measured Lab black point has
+the same lightness in both. Its a* and b* change from zero to 0.766
+and 0.328. Relative colorimetric without compensation gives `#373535`
+in both. The print channels stay the same.
+
+Little CMS [removed black point neutralization in 2.18](https://github.com/mm2/Little-CMS/commit/bb60a46e9c50e9d3d18cf6dd81869240e4ebe618)
+and [restored it for 2.20](https://github.com/mm2/Little-CMS/commit/6a5a89058cc0ef7e700c849d71a447e17fd07086).
 `ColorsSpacesCms.realColor`, `ColorsSpacesCms.renderingIntent` and
-`ColorDocumentCMSDefsTest.loadDocument` expect 100% black in the test CMYK
-profile (`testfiles/data/colors/default_cmyk.icc`, which converts as US Web
-Coated SWOP does) to show as `#2c292a`, and this toolchain gives `#2b292a`.
-They failed so before this change too (built and run without it,
-2026-10-21), and in every note of them since the first, 2026-10-03; they are
-not in the focused suites.
-The cause is lcms, not PROOF: the toolchain's lcms 2.19 converts that black,
-perceptual, to red 42.87 (doubles and 16 bits alike), which rounds to 43
-(`2b`); lcms 2.16 gives 44 (`2c`). Upstream recorded the expectation in
-January 2024 (`1f6e0b4c0b`), when 2.16 was current. Which lcms release
-changed it is not established. The values are correct for the lcms in use;
-the expectations could follow it once that change is known.
+`ColorDocumentCMSDefsTest.loadDocument` now check the exact fallback for
+the linked library. This accounts for the difference recorded in October
+without changing any conversion in the editor.
+
+### CMYK channel precision on save
+
+PROOF writes up to four decimal places per normalized process channel
+in `device-cmyk` and in `icc-color` for CMYK profiles. For example, 0.04%
+magenta stays `0.0004` through SVG and two native saves. Three decimals
+used to round it to zero. RGB and unrecognized profile types retain their
+existing formatting. This cannot recover values rounded by an earlier save.
 
 ## CMYK paint without a CMYK profile of its own (2026-10-20)
 
