@@ -483,6 +483,41 @@ proof_capypdf_overlay(drawcontext.cpp
     [==[#include <drawcontext.hpp>]==]
     [==[#include <drawcontext.hpp>
 #include <charconv>]==])
+# Paths and their transforms need the same precision as dash lengths.
+# A small clip in local coordinates can cover a whole page after scaling.
+proof_capypdf_overlay(drawcontext.cpp
+    [==[void write_matrix(ObjectFormatter &fmt, const PdfMatrix &gm) {]==]
+    [==[bool append_pdf_number(std::string &cmd, double value) {
+    if(!std::isfinite(value)) return false;
+    char buf[350]; // Shortest fixed spelling, even for a subnormal double.
+    const auto [end, ec] = std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed);
+    if(ec != std::errc{}) return false;
+    cmd.append(buf, end);
+    cmd += ' ';
+    return true;
+}
+
+void write_matrix(ObjectFormatter &fmt, const PdfMatrix &gm) {]==])
+
+function(proof_capypdf_geometry op format values)
+    proof_capypdf_overlay(drawcontext.cpp
+        "    auto cmd = std::format(\"${format} ${op}\\n\", ${values});"
+        "    std::string cmd;
+    for(double value : {${values}}) {
+        if(!append_pdf_number(cmd, value)) {
+            RETERR(Unreachable);
+        }
+    }
+    cmd += \"${op}\\n\";")
+endfunction()
+proof_capypdf_geometry(m "{:f} {:f}" "x, y")
+proof_capypdf_geometry(l "{:f} {:f}" "x, y")
+proof_capypdf_geometry(re "{:f} {:f} {:f} {:f}" "x, y, w, h")
+proof_capypdf_geometry(v "{:f} {:f} {:f} {:f}" "x2, y2, x3, y3")
+proof_capypdf_geometry(y "{:f} {:f} {:f} {:f}" "x1, y1, x3, y3")
+proof_capypdf_geometry(c "{:f} {:f} {:f} {:f} {:f} {:f}" "x1, y1, x2, y2, x3, y3")
+proof_capypdf_geometry(cm "{:f} {:f} {:f} {:f} {:f} {:f}" "m1, m2, m3, m4, m5, m6")
+
 proof_capypdf_overlay(drawcontext.cpp
     [==[    auto app = std::back_inserter<std::string>(cmd);
     cmd += "[ ";
@@ -490,23 +525,14 @@ proof_capypdf_overlay(drawcontext.cpp
         std::format_to(app, "{:f} ", dash_array[i]);
     }
     std::format_to(app, "] {} d\n", phase);]==]
-    [==[    auto number = [&cmd](double value) {
-        if(!std::isfinite(value)) return false;
-        char buf[350]; // Room for the shortest fixed spelling even for a subnormal double.
-        const auto [end, ec] = std::to_chars(buf, buf + sizeof buf, value, std::chars_format::fixed);
-        if(ec != std::errc{}) return false;
-        cmd.append(buf, end);
-        cmd += ' ';
-        return true;
-    };
-    cmd += "[ ";
+    [==[    cmd += "[ ";
     for(size_t i = 0; i < dash_array_length; ++i) {
-        if(!number(dash_array[i])) {
+        if(!append_pdf_number(cmd, dash_array[i])) {
             RETERR(Unreachable);
         }
     }
     cmd += "] ";
-    if(!number(phase)) {
+    if(!append_pdf_number(cmd, phase)) {
         RETERR(Unreachable);
     }
     cmd += "d\n";]==])

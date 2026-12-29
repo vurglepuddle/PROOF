@@ -81,6 +81,13 @@ CASES = (
      '<path clip-rule="evenodd" d="M8 8H96V56H8Z M32 20H34V52H32Z M0 0"/>'
      '<path d="M24 16H48V32H24Z"/>',
      [(8, 8, 96, 32), (8, 32, 32, 52), (34, 32, 96, 52), (8, 52, 96, 56)]),
+    # Six fixed decimals in a PDF path turn this two-pixel hole into one.
+    ('minute', 'transform="scale(0.00000095367431640625 1)"',
+     '<path clip-rule="evenodd" d="M8 8H96V56H8Z M32 20H34V52H32Z"/>'
+     '<path d="M24 16H48V32H24Z"/>',
+     [(8, 8, 96, 32), (8, 32, 32, 52), (34, 32, 96, 52), (8, 52, 96, 56)]),
+    # The same precision matters in the transformation matrix.
+    ('matrix', '', RECT, [(8, 8, 80, 56)]),
 )
 
 
@@ -91,10 +98,15 @@ def scene(cases):
         target = name if ref == 'self' else ref
         link = 'style="clip-path:url(#right)"' if ref == 'css' else f'clip-path="url(#{target})"'
         owner = OWNER.format(name)
-        if ref == 'narrow':
+        if ref in ('narrow', 'minute'):
             link = ''
-            owner = (f'<rect width="0.02734375" height="64" transform="scale(4096 1)" '
+            scale = 4096 if ref == 'narrow' else 1048576
+            owner = (f'<rect width="{WIDTH / scale}" height="64" transform="scale({scale} 1)" '
                      f'clip-path="url(#{name})"/>')
+        if ref == 'matrix':
+            link = ''
+            owner = ('<g transform="scale(1048576 1)"><g transform="scale(0.00000095367431640625 1)">'
+                     + owner + '</g></g>')
         definitions.append(f'<clipPath id="{name}" {link} {attrs}>{content}</clipPath>')
         if ref == 'cycle':
             definitions.append(f'<clipPath id="cycle" clip-path="url(#{name})">{RECT}</clipPath>')

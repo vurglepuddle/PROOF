@@ -730,10 +730,13 @@ For a box-relative second clip its reference box encloses the children in the
 first definition's own coordinates. A child excluded by `display:none`
 does not enlarge this box, even if it is a group. A transparent shape
 still contributes geometry. Moving a clipped object carries both clips
-with it. The native writer refuses this combination. The 23 cases in
+with it. The native writer refuses this combination. The 25 cases in
 `clip-definition-intersection-smoke.py` compare canvas, SVG reload, PDF and
 PostScript with exact rectangles, including an empty result, a pair of
-siblings, a CSS reference, invalid references and a narrow hole stretched 4096 times.
+siblings, a CSS reference, invalid references and a narrow hole stretched
+4096 times. At a scale of 1,048,576, even rounding a path or matrix to
+six decimal places moves a visible edge. PROOF writes both as fixed
+decimals with enough digits to recover the original values.
 
 A nested SVG has its own viewport. A picture larger than that rectangle
 is clipped on screen, in PDF and in PostScript. Following the

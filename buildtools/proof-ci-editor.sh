@@ -275,7 +275,7 @@ if [[ $scope == plates ]]; then
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
         --output "$(cygpath -am "$run/clip-boxes")" | tr -d '\r' | tee "$run/clip-boxes.log"
-    grep -Fxq 'PASS 23 clip intersections on canvas, SVG reload, PDF and PostScript plus native refusal' "$run/clip-boxes.log"
+    grep -Fxq 'PASS 25 clip intersections on canvas, SVG reload, PDF and PostScript plus native refusal' "$run/clip-boxes.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-trim-plates-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" \
         --data-dir "$INKSCAPE_DATADIR" --gs "$prefix/bin/gswin64c.exe" \
