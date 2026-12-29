@@ -25,6 +25,7 @@
 #include "style.h"
 #include "util/uri.h"
 
+#include "paint-visibility.h"
 #include "sp-item.h"
 #include "clip-transform.h"
 #include "sp-item-group.h"
@@ -435,7 +436,7 @@ Part together(std::vector<Part> shapes)
  */
 void collect(SPItem const &item, Geom::Affine const &tr, std::vector<Part> limits, std::vector<std::vector<Part>> &shapes)
 {
-    if (item.isHidden()) return;
+    if (Inkscape::paint_hidden(item)) return;
     if (auto clip = item.getClipObject()) {
         for (auto &part : clip->getParts(item.geometricBounds(), tr)) limits.push_back(std::move(part));
     }

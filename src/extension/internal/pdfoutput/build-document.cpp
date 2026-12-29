@@ -40,6 +40,7 @@
 #include "object/stroke-measure.h"
 #include "object/nested-root.h"
 #include "object/sp-flowtext.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-marker.h"
@@ -133,7 +134,7 @@ static void include_text_joins(Geom::OptRect &box, SPObject const &object, Geom:
         frame = symbol->c2p * frame;
     }
     for (auto const &child : object.children) {
-        if (auto leaf = cast<SPItem>(&child); leaf && !leaf->isHidden()) {
+        if (auto leaf = cast<SPItem>(&child); leaf && !paint_hidden(*leaf)) {
             include_text_joins(box, *leaf, to_parent(*leaf) * frame);
         }
     }
@@ -155,7 +156,7 @@ Geom::OptRect form_bounds(SPItem const *item)
 std::optional<CapyPDF_TransparencyGroupId>
 Document::item_to_transparency_group(SPItem const *item, SPStyle const *context_style)
 {
-    if (item->isHidden()) {
+    if (paint_hidden(*item)) {
         return {};
     }
 

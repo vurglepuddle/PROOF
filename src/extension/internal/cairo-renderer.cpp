@@ -62,6 +62,7 @@
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-hatch-path.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
 #include "object/sp-item-group.h"
 #include "object/sp-item.h"
@@ -613,7 +614,7 @@ bool CairoRenderer::_shouldRasterize(CairoRenderContext *ctx, SPItem const *item
 void CairoRenderer::_doRender(SPItem const *item, CairoRenderContext *ctx, SPItem const *origin, SPPage const *page)
 {
     // Check item's visibility
-    if (item->isHidden() || has_hidder_filter(item)) {
+    if (Inkscape::paint_hidden(*item) || has_hidder_filter(item)) {
         return;
     }
 

@@ -137,7 +137,8 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
     }
     // Transparent runs have already been left out. Span opacity belongs to
     // the enclosing group. Fill and stroke have separate alpha below.
-    double const ca = style->fill_opacity.as_double(), CA = style->stroke_opacity.as_double();
+    double const ca = layer_opacity(*style, false, context_style);
+    double const CA = layer_opacity(*style, true, context_style);
     if (ca != last_ca || CA != last_CA) {
         auto gstate = capypdf::GraphicsState();
         gstate.set_ca(ca);

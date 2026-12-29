@@ -103,6 +103,8 @@ std::string get_id(SPObject const *obj);
 Geom::OptRect form_bounds(SPItem const *item);
 /// The paint of a fill or stroke, which a marker or a clone can take from what it is drawn for.
 SPIPaint const &layer_paint(SPStyle const &style, bool stroke, SPStyle const *context_style);
+/// Per-operation opacity, including the alpha channel of a flat paint.
+double layer_opacity(SPStyle const &style, bool stroke, SPStyle const *context_style);
 bool style_has_gradient_transparency(SPStyle const *style);
 bool style_needs_group(SPStyle const *style);
 bool gradient_has_transparency(SPPaintServer const *paint);

@@ -21,6 +21,7 @@
 #include "object/fillable-path.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-marker.h"
@@ -167,7 +168,7 @@ void DrawContext::paint_item_impl(SPItem const *item, Geom::Affine const &tr, SP
 {
     // Directly painted shapes, images and text must honour visibility just as
     // item_to_transparency_group does. Hidden native objects remain editable.
-    if (item->isHidden()) return;
+    if (paint_hidden(*item)) return;
     auto const viewport = nested_viewport(*item);
     if (viewport && viewport->hasZeroArea(0)) return;
     auto const rasterize = should_rasterize(*item);
@@ -330,7 +331,7 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                     // check of an .ai against its page and its PDF import draw with, starts every group
                     // from nothing: a Multiply in it came out flat over the colours under it. A layer in
                     // a layer keeps a group of its own: its marked content may not nest in the other's.
-                    if (!child_item->isHidden()) {
+                    if (!paint_hidden(*child_item)) {
                         paint_item(child_item, to_parent(*child_item), context_style);
                     }
                 } else {
@@ -539,7 +540,7 @@ ItemContext::ItemContext(Document &doc, SPItem const *item)
 
 bool ItemContext::is_valid() const
 {
-    return !_item->isHidden();
+    return !paint_hidden(*_item);
 }
 
 void ItemContext::paint()

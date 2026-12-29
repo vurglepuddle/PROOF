@@ -32,6 +32,7 @@
 #include "colors/spaces/lab.h"
 #include "object/sp-gradient.h"
 #include "object/sp-root.h"
+#include "object/paint-visibility.h"
 #include "object/sp-shape.h"
 #include "object/sp-marker.h"
 #include "object/sp-symbol.h"
@@ -398,11 +399,12 @@ bool inherits_dashes(SPStyle const *style)
 }
 
 /**
- * PROOF: whether a gradient, pattern or hatch paints nothing at all: one with no stops, no size
- * or no art. The canvas draws nothing then either.
+ * A transparent solid colour or a paint server with no stops, size or art
+ * leaves no mark. Keep markers and the other paint operation independent.
  */
 static bool empty_paint(SPIPaint const &paint)
 {
+    if (paint.isColor()) return paint.getColor().getOpacity() == 0.0;
     if (!paint.isPaintserver()) return false;
     auto const *server = paint.href->getObject();
     if (!server->isValid()) return true;
@@ -528,6 +530,15 @@ SPIPaint const &layer_paint(SPStyle const &style, bool stroke, SPStyle const *co
     return own;
 }
 
+double layer_opacity(SPStyle const &style, bool stroke, SPStyle const *context_style)
+{
+    auto const &paint = layer_paint(style, stroke, context_style);
+    double const alpha = stroke ? style.stroke_opacity.as_double() : style.fill_opacity.as_double();
+    // A colour's PDF operands have no alpha channel. A fading gradient
+    // supplies its stop alphas through a separate luminosity mask.
+    return paint.isColor() ? alpha * paint.getColor().getOpacity() : alpha;
+}
+
 /**
  * PROOF: Gives one fill or stroke its opacity, in a graphics state of its own. One whose gradient fades
  * is painted through a mask of itself, which must not reach what else the object is painted with.
@@ -542,7 +553,7 @@ bool DrawContext::begin_layer(SPStyle const &style, bool stroke, SPStyle const *
 {
     if (_soft_mask) return false; // The opacity is in its grey.
     auto const &ink = layer_paint(style, stroke, context_style);
-    double const opacity = stroke ? style.stroke_opacity.as_double() : style.fill_opacity.as_double();
+    double const opacity = layer_opacity(style, stroke, context_style);
     capypdf::GraphicsState state;
     if (frame.cover && ink.isPaintserver() && gradient_has_transparency(ink.href->getObject())) {
         GroupContext mask(_doc, frame.cover, true);
@@ -645,7 +656,7 @@ void Document::prepare_overprint(SPDocument &doc, bool native)
     }
     std::optional<PaintResolver> resolver;
     auto visit = [&](auto &self, SPItem const *item, bool blocked, SPUse const *owner) -> void {
-        if (item->isHidden()) return;
+        if (paint_hidden(*item)) return;
         auto const use = cast<SPUse>(item);
         if (use && !owner) owner = use;
         auto target = use ? use->child : nullptr;

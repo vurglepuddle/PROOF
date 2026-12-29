@@ -12980,6 +12980,11 @@ TEST_F(AiNativeImportTest, NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf)
     output->set_gui(false);
     auto const picture = png_uri(1, 1, {255, 0, 0, 255});
     auto doc = svg_document("<rect x='10' y='10' width='20' height='20' fill='#008000'/>"
+        "<defs><clipPath id='cut'><rect width='200' height='100' visibility='hidden'/>"
+        "<rect x='80' y='30' width='20' height='20'/></clipPath></defs>"
+        "<g visibility='hidden'><path d='M0 0H200V100H0Z' fill='#999900'/>"
+        "<image width='200' height='100' href='" + picture + "'/>"
+        "<rect width='200' height='100' fill='#000099' visibility='visible' clip-path='url(#cut)'/></g>"
         "<rect width='200' height='100' style='display:none;fill:#0000ff'/>"
         "<image width='200' height='100' href='" + picture + "' style='display:none'/>"
         "<text x='5' y='70' style='font-family:Arial;font-size:48px;display:none'>Hidden</text>");
@@ -13001,8 +13006,14 @@ TEST_F(AiNativeImportTest, NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf)
     EXPECT_LT(opened->differences[0].lightness, 0.002);
     EXPECT_LT(opened->differences[0].colour, 0.002);
     auto const images = elements(opened->document->getReprRoot(), "svg:image");
-    ASSERT_EQ(images.size(), 1u); // Hidden artwork remains editable in the native model.
-    EXPECT_NE(attr(images[0], "style").find("display:none"), std::string::npos);
+    ASSERT_EQ(images.size(), 2u); // Both kinds of hidden artwork remain editable.
+    for (auto *image : images) {
+        EXPECT_NE(attr(image, "style").find("display:none"), std::string::npos);
+    }
+    auto const paths = elements(opened->document->getReprRoot(), "svg:path");
+    EXPECT_EQ(std::count_if(paths.begin(), paths.end(), [](auto *path) {
+        return attr(path, "style").find("display:none") != std::string::npos;
+    }), 2);
     EXPECT_EQ(elements(opened->document->getReprRoot(), "svg:text").size(), 1u);
 }
 

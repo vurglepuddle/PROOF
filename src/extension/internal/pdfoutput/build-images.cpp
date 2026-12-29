@@ -28,6 +28,7 @@
 #include "extension/internal/gray-picture-report.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
 #include "object/sp-gradient.h"
 #include "object/sp-marker.h"
@@ -402,7 +403,7 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
         auto const previous = _doc.current_object;
         auto restore = scope_exit([&] { _doc.current_object = previous; });
         if (auto *painted = cast<SPItem>(object)) {
-            if (painted->isHidden()) return;
+            if (paint_hidden(*painted)) return;
             _doc.current_object = get_id(painted);
             SPIPaint const *paints[] = {&painted->style->fill, &painted->style->stroke};
             for (auto const *paint : paints) {

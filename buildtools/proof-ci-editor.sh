@@ -173,6 +173,11 @@ if [[ $scope == plates ]]; then
     for kind in pdf ai; do
         grep -Fxq "PASS $kind line fills, dash gaps, compound path, arch and both lobes" "$run/line-fill.log"
     done
+    python -sPB testfiles/cli_tests/paint-visibility-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
+        --output "$(cygpath -am "$run/visibility")" | tr -d '\r' | tee "$run/visibility.log"
+    grep -Fxq 'PASS 20 visibility and alpha probes each on canvas, PDF and PostScript' "$run/visibility.log"
     for name in placements shaded form-blend; do
         expected_checks=6
         if [[ $name == form-blend ]]; then expected_checks=8; fi

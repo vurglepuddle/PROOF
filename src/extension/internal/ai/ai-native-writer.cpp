@@ -50,6 +50,7 @@
 #include "object/clip-transform.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
+#include "object/paint-visibility.h"
 #include "object/sp-image.h"
 #include "object/sp-item-group.h"
 #include "object/sp-marker.h"
@@ -718,7 +719,7 @@ bool Writer::open_clip(SPItem const *item)
     }
     std::vector<SPShape const *> shapes;
     for (auto const &child : clip->children) {
-        if (auto item = cast<SPItem>(&child); item && item->isHidden()) continue;
+        if (auto item = cast<SPItem>(&child); item && paint_hidden(*item)) continue;
         if (auto s = cast<SPShape>(&child)) {
             shapes.push_back(s);
         } else if (is<SPItem>(&child)) {
@@ -1268,7 +1269,7 @@ bool white_backdrop(SPMask const *mask, SPItem const *first, SPItem const *owner
     };
     auto const *rect = cast<SPRect>(first);
     if (!rect || !is_value(mask, "proof:ai-mask-clipping", "false") || !is_value(first, "proof:mask-backdrop", "white") ||
-        first->getClipObject() || first->getMaskObject() || first->isHidden()) {
+        first->getClipObject() || first->getMaskObject() || paint_hidden(*first)) {
         return false;
     }
     auto const *style = first->style;
@@ -1424,7 +1425,7 @@ void Writer::item(SPItem const *it)
     auto const attach = [&] { _body << art_dictionary(name, attached_mask, box_turn); };
     check_effects(it);
     // Only the object's own: a locked layer's objects aren't each locked.
-    bool const hidden = it->isHidden();
+    bool const hidden = paint_hidden(*it);
     bool const locked = it->getAttribute("sodipodi:insensitive") != nullptr;
     if (hidden) {
         if (_legacy) {

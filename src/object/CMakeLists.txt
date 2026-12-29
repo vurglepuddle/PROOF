@@ -127,6 +127,7 @@ target_sources(inkscape_base PRIVATE
   sp-image.h
   sp-item-group.h
   sp-item-transform.h
+  paint-visibility.h
   sp-item.h
   stroke-plan.h
   stroke-measure.h

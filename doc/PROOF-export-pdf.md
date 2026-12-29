@@ -969,6 +969,25 @@ transparent and opaque stops. The `fine-coverage` controls read the
 function endpoints as well as the reopened stops, since these
 differences can be invisible in an eight-bit preview.
 
+## Which artwork paints
+
+A shape or image with computed `visibility:hidden` or `collapse` contributes
+no paint to the page. A hidden shape in a clip contributes no clipping
+area. A group or clone can still contain a child with `visibility:visible`.
+The editor keeps hidden geometry for sizing, including the coordinate
+system of a clip on a group. `display:none` still excludes the whole tree.
+
+Flat fill and stroke colours can have their own alpha channel. The modern
+writer multiplies that alpha by the corresponding fill or stroke opacity.
+For example, black at 40% alpha and 50% fill opacity covers 20% of white
+paper. A second, independent stroke can still cover the fill. Group opacity
+applies to the result. A transparent operation leaves the other paint and
+the markers alone. The same rule applies to live text.
+
+`paint-visibility-smoke.py` checks the canvas rendering, PDF and PostScript.
+`NativeSaveKeepsIndividuallyHiddenArtworkOutOfItsPdf` checks that the private
+Illustrator records keep hidden images and paths editable on reopen.
+
 ## Found, open: type comes into Illustrator as outlines
 
 Illustrator opens a CapyPDF PDF's text as paths, not type; the same drawing from the Cairo writer
