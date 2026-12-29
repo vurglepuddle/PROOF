@@ -9,6 +9,7 @@
 
 #include "display/ink/ink-compositor.h"
 #include "display/ink/plate-renderer.h"
+#include "display/retained-samples.h"
 #include "colors/ink/plate-scene.h"
 #include "doc-per-case-test.h"
 #include "document-undo.h"
@@ -295,6 +296,56 @@ TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
         EXPECT_NEAR(first.data[272 * 20 + x], visible ? .25 : 0, 1e-5);
         EXPECT_NEAR(second.data[272 * 20 + x], visible ? .75 : 0, 1e-5);
     }
+}
+
+TEST_F(PlateSceneTest, BoundPicturesRemainUsableAfterTheDocumentCloses)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg width="16" height="6" xmlns="http://www.w3.org/2000/svg"
+             xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+          <image id="photo" x="2" y="2" width="2" height="1"/>
+          <use xlink:href="#photo" x="8"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto photo = doc->getObjectById("photo")->getRepr();
+    auto surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 2, 1);
+    std::string png;
+    auto const result = cairo_surface_write_to_png_stream(surface, [](void *out, unsigned char const *p, unsigned n) {
+        static_cast<std::string *>(out)->append(reinterpret_cast<char const *>(p), n);
+        return CAIRO_STATUS_SUCCESS;
+    }, &png);
+    cairo_surface_destroy(surface);
+    ASSERT_EQ(result, CAIRO_STATUS_SUCCESS);
+    auto const encoded = g_base64_encode(reinterpret_cast<guchar const *>(png.data()), png.size());
+    photo->setAttribute("xlink:href", std::string("data:image/png;base64,") + encoded);
+    g_free(encoded);
+    auto const tiff = samples_tiff(2, 1, std::string_view("\xff\0\0\0\0\xff\0\0", 8), 4, "\xff\x80");
+    ASSERT_TRUE(tiff);
+    RetainedSamples::keep(*photo, *tiff, png);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const valid = PlateScene::capture(*doc, 1);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    photo->setAttribute("proof:samples-for", "stale");
+    auto const stale = PlateScene::capture(*doc, 1);
+    doc.reset();
+
+    auto job = std::async(std::launch::async, [&] { return render_plates(valid, 96); });
+    auto const changed = render_plates(stale, 96);
+    auto const enlarged = render_plates(valid, 192);
+    auto const page = job.get();
+    ASSERT_EQ(page.status, RenderStatus::Complete);
+    ASSERT_EQ(changed.status, RenderStatus::CompleteWithUnknown);
+    ASSERT_EQ(enlarged.status, RenderStatus::CompleteWithUnknown);
+    for (unsigned x : {2, 10}) {
+        auto const i = 2 * 16 + x;
+        EXPECT_FLOAT_EQ(page.data[i], 1);
+        EXPECT_FLOAT_EQ(page.data[16 * 6 + i + 1], 128.f / 255);
+        EXPECT_EQ(changed.unknown[i], 255);
+        EXPECT_EQ(enlarged.unknown[4 * 32 + x * 2], 255);
+    }
+    EXPECT_EQ(changed.unknown[2 * 16 + 7], 0);
+    EXPECT_EQ(enlarged.unknown[4 * 32 + 14], 0);
 }
 
 // testfiles/cli_tests/ink-reference.py independently evaluates straight

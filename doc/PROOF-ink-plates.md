@@ -83,8 +83,8 @@ and flat overprint that the modern PDF writer can preserve. A `None`
 swatch or malformed Registration can fall back to its preview colour in
 PDF, so the sampler excludes these areas. It also excludes conversions,
 blends other than Normal, authored knockout groups, masks, patterns,
-images and text. Some exclusions use a conservative bounding box or the
-whole page where reliable bounds are missing.
+unsupported pictures and text. Some exclusions use a conservative
+bounding box or the whole page where reliable bounds are missing.
 
 Classic linear and radial gradients can mix process CMYK, spot inks and
 paper when the printed values agree with the original stops. Each use
@@ -98,6 +98,27 @@ with RGB and a process component too small to be emitted in a DeviceN
 shading leave the area unknown. So do hard stops, overprinting gradients,
 repeating or reflected ramps, perceptual mixing and radial gradients with
 a focal radius or a focus that needs moving.
+
+For embedded pictures, the sampler reads CMYK TIFFs directly. A preview
+can also carry verified CMYK, plain grey or spot samples in a separate
+TIFF. PROOF checks that TIFF's binding to the preview before taking the
+print values. A grey spot sample controls the amount of the named ink,
+with black at the picture's assigned tint. Colour and transparency keep
+their 8-bit or 16-bit precision until the final measurement.
+
+Picture placement follows the PDF crop and fitting rules. At automatic
+quality, use a resolution that puts one image pixel on one output pixel
+with their edges aligned. Right-angle rotation and reflection are fine.
+Explicit nearest-neighbour sampling also allows scaling. A smooth
+resample, an unverified link or a conversion such as calibrated grey
+leaves a gap in the readings. The checker limits each embedded source
+to 16 MiB, each retained TIFF's data URI to 24 MiB and additional
+decoded colour and alpha to 128 MiB per scene. It checks the budget
+before decoding, allowing for ten bytes per pixel.
+
+`ink-picture-plates-smoke.py` compares a synthetic sheet to the original
+samples and the PDF, including two forms of cropping, a rotated copy
+and an image spanning a tile boundary. A second sheet checks exclusions.
 
 `pdf-overprint-smoke.py --only samples` compares these TIFFs with the
 separations Ghostscript produces from PROOF's PDF. The comparisons include

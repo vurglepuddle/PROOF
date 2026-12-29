@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include "colors/ink/plate-scene.h"
 #include "object/gradient-perceptual.h"
@@ -90,6 +91,59 @@ std::optional<double> sample_gradient(InkGradient const &ramp, Geom::Point const
     return std::lerp(first.alpha, last.alpha, amount);
 }
 
+// With automatic interpolation a one-to-one, pixel-aligned placement has
+// unambiguous centres. Accept quarter turns and reflections on that grid.
+bool aligned(Geom::Affine const &matrix)
+{
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!std::isfinite(matrix[i]) || std::abs(matrix[i] - std::round(matrix[i])) > 1e-9) return false;
+    }
+    auto const a = std::abs(std::round(matrix[0])), b = std::abs(std::round(matrix[1]));
+    auto const c = std::abs(std::round(matrix[2])), d = std::abs(std::round(matrix[3]));
+    return a + b == 1 && c + d == 1 && a + c == 1;
+}
+
+void paint_picture(InkCompositor &canvas, PlatePicture const &picture, Geom::Affine const &to_tile,
+                   InkCoverage coverage)
+{
+    auto const placement = picture.pixels_to_document * to_tile;
+    if (!picture.pixels || placement.isSingular() || (!picture.nearest && !aligned(placement))) {
+        return canvas.paint_unknown(coverage);
+    }
+    auto const tile_to_pixels = placement.inverse();
+    auto const &pixels = *picture.pixels;
+    auto channel = [&](auto const &data, std::size_t i) {
+        if (pixels.bits == 8) return data[i] / 255.;
+        // Decoded words are native-endian. The byte vector promises no alignment.
+        std::uint16_t v;
+        std::memcpy(&v, data.data() + 2 * i, sizeof(v));
+        return v / 65535.;
+    };
+    canvas.paint_samples([&](std::size_t x, std::size_t y, std::span<InkId const> plates,
+                             std::span<double> tints) -> std::optional<double> {
+        auto const point = Geom::Point(x + .5, y + .5) * tile_to_pixels;
+        if (!point.isFinite()) return {};
+        // Edge pixels may be only partially covered. Shape from Cairo
+        // accounts for that fraction, so extend the nearest sample here.
+        auto const col = std::size_t(std::clamp(point.x(), 0., pixels.width - 1.));
+        auto const row = std::size_t(std::clamp(point.y(), 0., pixels.height - 1.));
+        auto const i = row * pixels.width + col;
+        if (pixels.model == RasterPixels::Model::CMYK) {
+            for (unsigned c = 0; c < FirstSpot; ++c) tints[c] = channel(pixels.colour, 4 * i + c);
+        } else {
+            auto const ink = 1 - channel(pixels.colour, i);
+            if (picture.spot) {
+                auto const plate = std::ranges::find(plates, picture.spot->ink);
+                if (plate == plates.end()) return {};
+                tints[plate - plates.begin()] = ink * picture.spot->tint;
+            } else {
+                tints[Black] = ink;
+            }
+        }
+        return pixels.alpha.empty() ? 1. : channel(pixels.alpha, i);
+    }, coverage);
+}
+
 // Reuse one A8 surface per tile. Cairo computes only the shape after clipping.
 // Constant opacity, mask values and colourant membership belong to the compositor.
 InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine const &to_tile,
@@ -128,7 +182,8 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
             cairo_restore(cr);
         } else {
             auto const *paint = std::get_if<PlatePaint>(&op);
-            auto const &bounds = paint ? paint->bounds : std::get<UnknownArea>(op).bounds;
+            auto const *picture = std::get_if<PlatePicture>(&op);
+            auto const &bounds = paint ? paint->bounds : picture ? picture->bounds : std::get<UnknownArea>(op).bounds;
             if (bounds && bounds->isFinite() && !tile_area.intersects(*bounds)) continue;
             // Clear the entire surface, even outside a clip that has just changed.
             cairo_surface_flush(surface.get());
@@ -136,6 +191,8 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
             cairo_surface_mark_dirty(surface.get());
             if (paint) {
                 draw(cr, paint->shape, to_tile);
+            } else if (picture) {
+                draw(cr, picture->shape, to_tile);
             } else {
                 if (bounds && bounds->isFinite()) {
                     auto affected = *bounds * to_tile;
@@ -150,7 +207,9 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
             cairo_surface_flush(surface.get());
             if (cairo_surface_status(surface.get()) != CAIRO_STATUS_SUCCESS) return failure(RenderStatus::InvalidScene);
             auto const *ink = paint ? std::get_if<InkColour>(&paint->ink.value) : nullptr;
-            if (ink) {
+            if (picture) {
+                paint_picture(canvas, *picture, to_tile, coverage);
+            } else if (ink) {
                 canvas.paint(*ink, coverage, paint->ink.alpha, paint->overprint, paint->mode);
             } else if (paint && paint->to_gradient) {
                 auto const &ramp = *std::get<std::shared_ptr<InkGradient const>>(paint->ink.value);

@@ -9,8 +9,10 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include "colors/spaces/base.h"
 #include "display/cairo-utils.h"
+#include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/overprint.h"
 #include "object/even-stroke.h"
@@ -20,6 +22,7 @@
 #include "object/paint-visibility.h"
 #include "object/sp-gradient.h"
 #include "object/sp-clippath.h"
+#include "object/sp-image.h"
 #include "object/sp-item-group.h"
 #include "object/sp-marker.h"
 #include "object/sp-page.h"
@@ -29,6 +32,9 @@
 #include "object/sp-use.h"
 #include "page-manager.h"
 #include "style.h"
+#include "util/uri.h"
+#include "xml/href-attribute-helper.h"
+#include "xml/node.h"
 
 namespace Inkscape::Ink {
 
@@ -210,6 +216,92 @@ struct Capture {
         scene.ops.emplace_back(UnknownArea{item.visualBounds(item.i2doc_affine())});
     }
 
+    // Bound the extra decoded storage independently of the page and tile
+    // buffers. Only embedded samples already verified at load time qualify.
+    std::size_t picture_budget = 128u << 20;
+
+    void picture(SPImage const &image)
+    {
+        using Model = RasterPixels::Model;
+        using State = SPImage::RetainedState;
+        auto const node = image.getRepr();
+        auto const href = node ? getHrefAttribute(*node).second : nullptr;
+        auto const flags = PaintResolver::instance_overprint(image);
+        if (!href || !image.pixbuf || image.missing || image.color_profile ||
+            std::get<1>(extract_uri_data(href)) != Base64Data::RASTER ||
+            !flags.unknown.empty() || flags.fill || flags.stroke) return unknown(image);
+        auto const rendering = image.style->image_rendering.computed;
+        bool const nearest = rendering == SP_CSS_IMAGE_RENDERING_PIXELATED ||
+                             rendering == SP_CSS_IMAGE_RENDERING_CRISPEDGES ||
+                             rendering == SP_CSS_IMAGE_RENDERING_OPTIMIZESPEED;
+        if (!nearest && rendering != SP_CSS_IMAGE_RENDERING_AUTO) return unknown(image);
+
+        // Match the PDF's fitted rectangle and clip to its viewport. In
+        // particular, slice must keep the pixel spacing of the uncropped image.
+        auto const w = image.pixbuf->width(), h = image.pixbuf->height();
+        auto const viewport = image.bbox(Geom::identity(), SPItem::GEOMETRIC_BBOX);
+        if (!viewport || w <= 0 || h <= 0) return unknown(image);
+        auto const fitted = image.get_paintbox(w, h, viewport);
+        if (!fitted || !fitted->isFinite() || fitted->hasZeroArea(0)) return unknown(image);
+        auto const area = Geom::intersect(*viewport, *fitted);
+        if (!area || area->hasZeroArea(0)) return;
+        auto const tr = image.i2doc_affine();
+        auto const pixels_to_doc = Geom::Scale(fitted->width() / w, fitted->height() / h) *
+                                   Geom::Translate(fitted->min()) * tr;
+        if (pixels_to_doc.isSingular()) return unknown(image);
+        for (unsigned i = 0; i < 6; ++i) if (!std::isfinite(pixels_to_doc[i])) return unknown(image);
+
+        gsize length = 0;
+        std::string type;
+        auto const raw = image.pixbuf->getMimeData(length, type);
+        if (!raw || !length || length > (16u << 20) || std::uint64_t(w) * h > picture_budget / 10) {
+            return unknown(image);
+        }
+        std::string_view const display(reinterpret_cast<char const *>(raw), length);
+        std::optional<RasterPixels> pixels;
+        std::optional<SpotComponent> spot;
+        auto const state = image.retainedState();
+        if (state == State::Absent) {
+            // The modern PDF backend takes these bytes through read_tiff()
+            // as well. Never measure the screen preview as process ink.
+            if (node->attribute("proof:samples") || node->attribute("proof:ink") ||
+                type != "image/tiff" || !is_cmyk_tiff(display)) return unknown(image);
+            pixels = read_tiff(display);
+            if (!pixels || pixels->model != Model::CMYK) return unknown(image);
+        } else {
+            auto const samples = node->attribute("proof:samples");
+            if ((state != State::CMYK && state != State::Gray && state != State::Spot) ||
+                !samples || std::string_view(samples).size() > (24u << 20)) return unknown(image);
+            auto kept = RetainedSamples::read(*node, display, w, h);
+            if (kept.state != RetainedSamples::State::Valid || !kept.pixels) return unknown(image);
+            if (kept.ink) {
+                auto const &table = *resolver.context().inks;
+                auto const id = table.find(kept.ink->name);
+                if (!kept.can_take_ink() || !id || *id < FirstSpot || !table.inks()[*id].canonical ||
+                    std::ranges::find(table.conflicts(), *id, &InkConflict::ink) != table.conflicts().end() ||
+                    kept.ink->alternate.getOpacity() != 1 ||
+                    !(kept.ink->tint >= 0 && kept.ink->tint <= 1)) return unknown(image);
+                spot = SpotComponent{*id, kept.ink->tint};
+            } else if (kept.pixels->model != Model::CMYK &&
+                       (kept.pixels->model != Model::Gray || RetainedSamples::calibrated_gray(*node) ||
+                        !kept.pixels->profile.empty())) {
+                return unknown(image);
+            }
+            pixels = std::move(kept.pixels);
+        }
+        if (pixels->width != unsigned(w) || pixels->height != unsigned(h) || pixels->left_out ||
+            (pixels->bits != 8 && pixels->bits != 16)) return unknown(image);
+        auto const plane = std::size_t(w) * h * (pixels->bits / 8);
+        if (pixels->colour.size() != plane * pixels->channels() ||
+            (!pixels->alpha.empty() && pixels->alpha.size() != plane)) return unknown(image);
+        picture_budget -= pixels->colour.size() + pixels->alpha.size();
+        std::string{}.swap(pixels->profile); // CMYK is already in document numbers.
+        if (spot) spots.insert(spot->ink);
+        PlatePath shape{std::make_shared<Geom::PathVector const>(Geom::Path(*area)), tr, false, {}};
+        scene.ops.emplace_back(PlatePicture{std::move(shape), *area * tr, pixels_to_doc,
+            std::make_shared<RasterPixels const>(std::move(*pixels)), spot, nearest});
+    }
+
     void path(SPShape const &shape, bool blocked)
     {
         auto const &style = *shape.style;
@@ -305,6 +397,8 @@ struct Capture {
         if (group) scene.ops.emplace_back(GroupSpec{true, false, opacity});
         if (auto shape = cast<SPShape>(&item)) {
             path(*shape, blocked);
+        } else if (auto image = cast<SPImage>(&item)) {
+            picture(*image);
         } else if (auto use = cast<SPUse>(&item)) {
             if (use->child) visit(*use->child, depth + 1, blocked);
             else unknown(item);

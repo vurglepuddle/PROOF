@@ -184,6 +184,12 @@ if [[ $scope == plates ]]; then
         | tr -d '\r' | tee "$run/process-ramps.log"
     grep -Fxq 'PASS CMYK gradient plates' "$run/process-ramps.log"
     grep -Fxq 'PASS spot gradient plates and changing opacity' "$run/process-ramps.log"
+    python -sPB testfiles/cli_tests/ink-picture-plates-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/picture-plates")" \
+        | tr -d '\r' | tee "$run/picture-plates.log"
+    grep -Fxq 'PASS picture plates, crop, rotation, 16-bit colour and alpha against PDF' "$run/picture-plates.log"
+    grep -Fxq 'PASS unsupported pictures exclude only their own regions' "$run/picture-plates.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/blend-export-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
@@ -698,7 +704,8 @@ case "$scope" in
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \
-            PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose
+            PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose \
+            PlateSceneTest.BoundPicturesRemainUsableAfterTheDocumentCloses
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_preferences \
             DisplayUnits.MissingAndInvalidChoicesKeepExistingDefaults \
             DisplayUnits.SavedRulersAndPageDimensionsOverrideGeneral \

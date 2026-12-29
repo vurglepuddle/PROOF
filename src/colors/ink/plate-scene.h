@@ -9,6 +9,7 @@
 #include <2geom/pathvector.h>
 #include <cairo.h>
 #include "display/ink/ink-compositor.h"
+#include "display/raster-pixels.h"
 
 class SPDocument;
 
@@ -39,11 +40,20 @@ struct PlatePaint {
     std::optional<Geom::Affine> to_gradient; // per use, even for a shared gradient
 };
 
+struct PlatePicture {
+    PlatePath shape;
+    Geom::OptRect bounds;
+    Geom::Affine pixels_to_document;
+    std::shared_ptr<RasterPixels const> pixels;
+    std::optional<SpotComponent> spot;
+    bool nearest;
+};
+
 struct EndGroup {};
 struct BeginClip { PlatePath outline; };
 struct EndClip {};
 struct UnknownArea { Geom::OptRect bounds; };
-using PlateOp = std::variant<PlatePaint, GroupSpec, EndGroup, BeginClip, EndClip, UnknownArea>;
+using PlateOp = std::variant<PlatePaint, PlatePicture, GroupSpec, EndGroup, BeginClip, EndClip, UnknownArea>;
 
 // Capture only on the main thread. The resulting operations own their geometry
 // and paint. The spot order here also determines the names of the output planes.
