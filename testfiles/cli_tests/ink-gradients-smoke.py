@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ctypes import c_float
 from math import hypot, isclose, log, sqrt
 from pathlib import Path
+from tempfile import TemporaryFile
 from xml.etree import ElementTree
 from urllib.parse import quote
 from xml.sax.saxutils import quoteattr
@@ -665,6 +666,34 @@ def radial_limits():
             f'width="125" height="20" proof:color-mode="RGB"><defs>{defs}</defs>{art}</svg>'), cases
 
 
+def capture(home, env, label, command, timeout=120):
+    # A Windows helper can inherit the editor's output handles and keep
+    # a pipe open after the editor exits. Wait for the command itself.
+    command = [str(c) for c in command]
+    with TemporaryFile(dir=home) as out, TemporaryFile(dir=home) as err:
+        try:
+            result = subprocess.run(command, env=env, stdout=out, stderr=err,
+                                    timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as exc:
+            out.seek(0)
+            err.seek(0)
+            log = out.read() + err.read()
+            (home / (label + '.log')).write_bytes(log)
+            target = next((Path(c.split('=', 1)[1]) for c in command
+                           if c.startswith(('--export-filename=', '-sOutputFile='))), None)
+            state = ''
+            if target:
+                size = f'{target.stat().st_size} bytes' if target.is_file() else 'absent'
+                state = f', {target.name} {size}'
+            tail = log[-500:].decode('utf-8', 'replace')
+            raise TimeoutError(f'{label} exceeded {timeout}s{state}: {tail}') from exc
+        out.seek(0)
+        err.seek(0)
+        result.stdout, result.stderr = out.read(), err.read()
+    (home / (label + '.log')).write_bytes(result.stdout + result.stderr)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'gs', 'output'):
@@ -695,8 +724,7 @@ def main():
         wrong = []
 
         def run(label, *command):
-            r = subprocess.run([str(c) for c in command], env=env, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
-            (home / (label + '.log')).write_bytes(r.stdout + r.stderr)
+            r = capture(home, env, label, command)
             if r.returncode:
                 raise AssertionError(label + ': ' + r.stderr.decode('utf-8', 'replace')[-500:])
             return r.stdout + r.stderr
@@ -1157,8 +1185,7 @@ def main():
         ai = home / 'saved.ai'
         separate_fill = options.get('outline') and options.get('fill_opacity', 1) < 1
         if spread or 'All' in inks or options.get('text') or missing or separate_fill:
-            r = subprocess.run([str(args.inkscape), str(original), NATIVE, f'--export-filename={ai}'], env=env, capture_output=True,
-                               timeout=120, stdin=subprocess.DEVNULL)
+            r = capture(home, env, 'refusal', (args.inkscape, original, NATIVE, f'--export-filename={ai}'))
             reason = b'Registration in gradients' if 'All' in inks else b'repeating or reflected gradients'
             if options.get('text'):
                 reason = b'gradients on type'
