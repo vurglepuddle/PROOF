@@ -2461,7 +2461,7 @@ void collect_characters(SPText const &text, FixedLines &lines)
         auto const *string = cast<SPString>(source);
         if (!string || !string->parent) continue;
         auto row = string->parent;
-        while (row && row->parent != &text) row = row->parent;
+        while (row && row != &text && !lines.contains(row)) row = row->parent;
         if (auto line = lines.find(row); line != lines.end()) {
             line->second.chars.emplace_back(*at, string->parent, layout.characterBoundingBox(it));
         }
@@ -2514,16 +2514,25 @@ bool refit_justified_lines(SPText &text)
     if (!text.getAttribute(TEXT_FRAME_ATTRIBUTE) || text.style->direction.computed == SP_CSS_DIRECTION_RTL ||
         text.style->shape_inside.set || text.has_inline_size()) return false;
     FixedLines lines;
-    for (auto &row : text.children) {
+    auto consider = [&](SPObject &row) {
         auto value = row.getAttribute(JUSTIFIED_WIDTH_ATTRIBUTE);
-        if (!value || !row.style || row.style->text_align.computed != SP_CSS_TEXT_ALIGN_JUSTIFY) continue;
+        if (!value || !row.style || row.style->text_align.computed != SP_CSS_TEXT_ALIGN_JUSTIFY) return;
         auto const last = row.style->text_align.set ? row.getAttribute(TEXT_ALIGN_LAST_ATTRIBUTE)
                                                     : text.getAttribute(TEXT_ALIGN_LAST_ATTRIBUTE);
         auto end = row.getAttribute(LINE_END_ATTRIBUTE);
-        if (g_strcmp0(end, "wrap") && g_strcmp0(end, "break") && g_strcmp0(last, "justify")) continue;
+        if (g_strcmp0(end, "wrap") && g_strcmp0(end, "break") && g_strcmp0(last, "justify")) return;
         char *tail = nullptr;
         double const width = g_ascii_strtod(value, &tail);
         if (!*tail && width > 0 && width < 1e6) lines[&row].measure = width;
+    };
+    for (auto &row : text.children) {
+        // Enter puts positioned lines under a common role=line span.
+        // Original neighbours are still independently measured rows.
+        if (g_strcmp0(row.getAttribute("sodipodi:role"), "line") == 0) {
+            for (auto &child : row.children) consider(child);
+        } else {
+            consider(row);
+        }
     }
     if (lines.empty()) return false;
     collect_characters(text, lines);

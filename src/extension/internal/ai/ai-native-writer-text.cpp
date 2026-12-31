@@ -689,7 +689,9 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         /// An import's justified paragraph: Illustrator's alignment for it, 3 to 6; else 0.
         unsigned justification = 0;
         bool measured = false;
-        bool seen_space = false, interior_space = false;
+        bool interior_space = false;
+        bool unequal = false, unequal_interior = false;
+        std::optional<double> space_share;
         std::optional<double> justified_end;
         unsigned layout_line = 0;
         unsigned paragraph = 0; ///< The layout's paragraph.
@@ -798,10 +800,10 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             std::optional<unsigned> alignment;
             if (area && !flowed) {
                 alignment = frame_alignment(string->parent, text, &line.justification);
-                if (line.justification) {
-                    for (auto o = string->parent; o && o != text; o = o->parent) {
-                        if (o->getAttribute(JUSTIFIED_WIDTH_ATTRIBUTE)) line.measured = true;
-                    }
+                // A wrapped row uses the paragraph's original alignment
+                // even if its own span's text-align has since changed.
+                for (auto o = string->parent; o && o != text; o = o->parent) {
+                    if (o->getAttribute(JUSTIFIED_WIDTH_ATTRIBUTE)) line.measured = true;
                 }
             } else {
                 auto const a = layout.paragraphAlignment(it);
@@ -834,9 +836,22 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (line.measured) {
             if (!g_unichar_isspace(c)) {
                 line.justified_end = line.right - line.last_spacing;
-                line.interior_space = line.seen_space;
+                line.interior_space = line.space_share.has_value();
+                line.unequal_interior = line.unequal;
+            } else if (c == ' ') {
+                // Equal and opposite changes in two styled gaps can
+                // leave the last glyph in place while moving a word.
+                auto const &spacing = string->parent->style->word_spacing;
+                double const extra = spacing.normal ? 0. : spacing.computed;
+                double const natural = layout.characterBoundingBox(it).width() - extra;
+                if (!(natural > 0) || !std::isfinite(extra)) {
+                    line.unequal = true;
+                } else if (!line.space_share) {
+                    line.space_share = extra / natural;
+                } else if (std::abs(*line.space_share * natural - extra) > .01) {
+                    line.unequal = true;
+                }
             }
-            if (c == ' ') line.seen_space = true;
         }
     }
     for (auto &[index, line] : lines) {
@@ -1405,6 +1420,10 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         // across the remaining rectangular measure on reopen. Decline
         // stale spacing and edits that would need a different break.
         if (stretched && p.line && p.line->justified_end) {
+            if (p.line->unequal_interior) {
+                why.insert("uneven word spacing on a justified line (restore automatic spacing)");
+                return finish();
+            }
             double const target = outline->boundsExact()->right() - margins[2];
             double const delta = *p.line->justified_end - target;
             if (delta > .01 || (p.line->interior_space && delta < -.01)) {

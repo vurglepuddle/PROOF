@@ -26,6 +26,7 @@
 
 #include "sp-text.h"
 #include "libnrtype/tab-stops.h"
+#include "extension/internal/ai/ai-native-import.h"
 
 #include <glibmm/i18n.h>
 
@@ -264,6 +265,13 @@ Inkscape::XML::Node *SPText::write(Inkscape::XML::Document *xml_doc, Inkscape::X
         Inkscape::Text::LeftTabStops::copy_attributes(repr, getRepr());
         if (repr != getRepr()) {
             repr->setAttribute(Inkscape::Text::LINE_ALIGNMENT_ATTRIBUTE, getAttribute(Inkscape::Text::LINE_ALIGNMENT_ATTRIBUTE));
+            if (flags & SP_OBJECT_WRITE_EXT) {
+                namespace AI = Inkscape::Extension::Internal::AiNative;
+                for (auto name : {AI::TEXT_FRAME_ATTRIBUTE, AI::TEXT_OVERFLOW_ATTRIBUTE, AI::FIRST_BASELINE_ATTRIBUTE,
+                                  AI::TEXT_ALIGN_LAST_ATTRIBUTE, AI::HYPHENATE_ATTRIBUTE, "proof:ai-text-composer"}) {
+                    repr->setAttribute(name, getAttribute(name));
+                }
+            }
         }
         std::vector<Inkscape::XML::Node *> l;
 
@@ -401,6 +409,10 @@ void SPText::show_shape_inside()
 }
 
 Geom::Affine SPText::set_transform(Geom::Affine const &xform, Inkscape::StrokeTransform *preview) {
+    // Keep the same coordinate system for the retained area frame,
+    // its positioned rows, paragraph indents and justified measures.
+    if (getAttribute(Inkscape::Extension::Internal::AiNative::TEXT_FRAME_ATTRIBUTE)) return xform;
+
     // See if 'shape-inside' has rectangle
     Inkscape::Preferences *prefs = Inkscape::Preferences::get();
     if (prefs->getBool("/tools/text/use_svg2", true)) {

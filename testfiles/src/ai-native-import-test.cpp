@@ -3538,6 +3538,160 @@ TEST_F(AiNativeImportTest, EditingJustifiedAreaTypeRefitsItsExistingLineAndCanUn
     check(2);
 }
 
+TEST_F(AiNativeImportTest, JustifiedAreaTypeKeepsTheFrameWhenScaledMovedAndRebuilt)
+{
+    auto *courier = FontFactory::get().parsePostscriptName("CourierNewPSMT", false);
+    if (!courier) GTEST_SKIP() << "CourierNewPSMT isn't installed";
+    pango_font_description_free(courier);
+    // A 100pt frame with a 10pt start indent, a 5pt end indent, 50 tracking
+    // and a trailing space. The last line stretches as well.
+    auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                          text_setup(area_text_document("(aaa bbb ccc ddd\\r)", 16,
+                                                        {{0, 12, 8, 10}, {0, 26, 8, 10}},
+                                                        "CourierNewPSMT", "/8 50", aligned_paragraph(16, 6, " /2 10 /3 5")))));
+    ASSERT_TRUE(b);
+    auto doc = b->document.get();
+    auto repr = elements(doc->getReprRoot(), "svg:text").at(0);
+    auto text = cast<SPText>(doc->getObjectByRepr(repr));
+    ASSERT_TRUE(text);
+    auto spans = elements(repr, "svg:tspan");
+    ASSERT_EQ(spans.size(), 2u);
+    auto const frame = attr(repr, AN::TEXT_FRAME_ATTRIBUTE);
+    auto const x = attr(spans.front(), "x");
+    ASSERT_FALSE(frame.empty());
+    ASSERT_FALSE(x.empty());
+    auto const before = set_characters(doc, repr);
+    ASSERT_EQ(before.size(), 15u);
+    auto const move = text->transform * Geom::Scale(1.25) * Geom::Translate(6, 4);
+    text->doWriteTransform(move);
+    doc->ensureUpToDate();
+    EXPECT_EQ(attr(repr, AN::TEXT_FRAME_ATTRIBUTE), frame);
+    EXPECT_EQ(attr(spans.front(), "x"), x);
+    auto const moved = set_characters(doc, repr);
+    ASSERT_EQ(moved.size(), before.size());
+    EXPECT_GT(Geom::distance(moved.front().second, before.front().second), 1.);
+    auto fresh = text->updateRepr(doc->getReprDoc(), nullptr, SP_OBJECT_WRITE_BUILD | SP_OBJECT_WRITE_EXT);
+    ASSERT_TRUE(fresh);
+    EXPECT_EQ(attr(fresh, AN::TEXT_FRAME_ATTRIBUTE), frame);
+    EXPECT_EQ(attr(fresh, AN::TEXT_ALIGN_LAST_ATTRIBUTE), "justify");
+    auto rows = elements(fresh, "svg:tspan");
+    ASSERT_EQ(rows.size(), 2u);
+    EXPECT_EQ(attr(rows.front(), AN::LINE_END_ATTRIBUTE), "wrap");
+    EXPECT_EQ(attr(rows.front(), AN::PARAGRAPH_INDENTS_ATTRIBUTE), attr(spans.front(), AN::PARAGRAPH_INDENTS_ATTRIBUTE));
+    EXPECT_EQ(attr(rows.front(), "proof:justified-width"), "85");
+    EXPECT_EQ(attr(rows.back(), "proof:justified-width"), "85");
+    Inkscape::GC::release(fresh);
+
+    // Edit on both sides of the wrap. Each last letter stays put,
+    // regardless of trailing blanks and tracking.
+    sp_te_insert(text, text->layout.charIndexToIterator(2), "x");
+    sp_te_insert(text, text->layout.charIndexToIterator(11), "y");
+    auto const edited = set_characters(doc, repr);
+    ASSERT_EQ(edited.size(), moved.size() + 2);
+    EXPECT_NEAR(Geom::distance(edited[7].second, moved[6].second), 0, .001);
+    EXPECT_NEAR(Geom::distance(edited.back().second, moved.back().second), 0, .001);
+    auto const written = AN::write_records(doc);
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto again = make(written.records);
+    ASSERT_TRUE(again);
+    expect_characters_where_they_were(doc, repr, again->document.get(),
+                                      elements(again->document->getReprRoot(), "svg:text").at(0));
+}
+
+TEST_F(AiNativeImportTest, JustifiedAreaTypeDetectsStaleSpacingAndLeavesOrdinarySvgAlone)
+{
+    auto font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                          text_setup(area_text_document("(One two\\r)", 8, {{0, 12, 8}}, font, {}, aligned_paragraph(8, 6)))));
+    ASSERT_TRUE(b);
+    auto repr = elements(b->document->getReprRoot(), "svg:tspan").at(0);
+    // Editing XML directly bypasses the text tool. Reopening with
+    // redistributed spacing must not silently change the appearance.
+    repr->firstChild()->setContent("One big two");
+    b->document->ensureUpToDate();
+    auto const result = AN::write_records(b->document.get());
+    ASSERT_FALSE(result.refused.empty());
+    EXPECT_NE(result.refused.front().find("justified line"), std::string::npos) << result.refused.front();
+    auto ordinary = SPDocument::createNewDocFromMem(std::string(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'>"
+        "<text id='t' style='font-size:12px;text-align:justify'>"
+        "<tspan x='1' y='30' style='word-spacing:3px'>Hello world</tspan></text></svg>"));
+    ASSERT_TRUE(ordinary);
+    ordinary->ensureUpToDate();
+    auto text = cast<SPText>(ordinary->getObjectById("t"));
+    ASSERT_TRUE(text);
+    sp_te_insert(text, text->layout.charIndexToIterator(2), "x");
+    ordinary->ensureUpToDate();
+    EXPECT_DOUBLE_EQ(text->firstChild()->style->word_spacing.computed, 3);
+}
+
+TEST_F(AiNativeImportTest, JustifiedAreaTypeChecksInteriorAdvancesEvenWhenTheEndsMatch)
+{
+    auto *courier = FontFactory::get().parsePostscriptName("CourierNewPSMT", false);
+    if (!courier) GTEST_SKIP() << "CourierNewPSMT isn't installed";
+    pango_font_description_free(courier);
+    auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                          text_setup(area_text_document("(aa bb cc\\r)", 9, {{0, 12, 9}},
+                                                        "CourierNewPSMT", {}, aligned_paragraph(9, 6)))));
+    ASSERT_TRUE(b);
+    auto doc = b->document.get();
+    auto repr = elements(doc->getReprRoot(), "svg:text").at(0);
+    auto const before = set_characters(doc, repr);
+    auto row = elements(repr, "svg:tspan").at(0);
+    row->firstChild()->setContent("aa ");
+    double const extra = (100 - 8 * 12 * 1229. / 2048) / 2;
+    auto style = [](double n) { return "word-spacing:" + std::to_string(n); };
+    row->setAttribute("style", style(extra + 2));
+    auto rest = doc->getReprDoc()->createElement("svg:tspan");
+    rest->setAttribute("style", style(extra - 2));
+    auto content = doc->getReprDoc()->createTextNode("bb cc");
+    rest->appendChild(content);
+    Inkscape::GC::release(content);
+    row->appendChild(rest);
+    Inkscape::GC::release(rest);
+    auto const after = set_characters(doc, repr);
+    ASSERT_EQ(after.size(), before.size());
+    EXPECT_NEAR(Geom::distance(before.back().second, after.back().second), 0, .001);
+    EXPECT_GT(Geom::distance(before.at(3).second, after.at(3).second), 1.);
+    auto const bad = AN::write_records(doc);
+    ASSERT_FALSE(bad.refused.empty());
+    EXPECT_NE(bad.refused.front().find("uneven word spacing"), std::string::npos) << bad.refused.front();
+    auto text = cast<SPText>(doc->getObjectByRepr(repr));
+    ASSERT_TRUE(text);
+    sp_te_insert(text, text->layout.charIndexToIterator(1), "d");
+    doc->ensureUpToDate();
+    auto written = AN::write_records(doc);
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto again = make(written.records);
+    ASSERT_TRUE(again);
+    expect_characters_where_they_were(doc, repr, again->document.get(),
+                                      elements(again->document->getReprRoot(), "svg:text").at(0));
+}
+
+TEST_F(AiNativeImportTest, JustifiedAreaTypeStillFitsEarlierRowsAfterEnter)
+{
+    auto font = available_text_font();
+    if (font.empty()) GTEST_SKIP() << "none of the test fonts is installed";
+    auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                          text_setup(area_text_document("(aaa bbb ccc ddd\\r)", 16, {{0, 12, 8}, {0, 26, 8}},
+                                                        font, {}, aligned_paragraph(16, 3)))));
+    ASSERT_TRUE(b);
+    auto doc = b->document.get();
+    auto repr = elements(doc->getReprRoot(), "svg:text").at(0);
+    auto text = cast<SPText>(doc->getObjectByRepr(repr));
+    ASSERT_TRUE(text);
+    auto at = text->layout.end();
+    sp_te_insert_line(text, at);
+    auto before = set_characters(doc, repr);
+    ASSERT_GE(before.size(), 7u);
+    sp_te_insert(text, text->layout.charIndexToIterator(1), "x");
+    auto after = set_characters(doc, repr);
+    ASSERT_GE(after.size(), 8u);
+    EXPECT_EQ(after[7].first, before[6].first);
+    EXPECT_NEAR(Geom::distance(after[7].second, before[6].second), 0, .001);
+}
+
 TEST_F(AiNativeImportTest, WrittenJustifiedAreaTypeKeepsItsJustification)
 {
     auto *courier = FontFactory::get().parsePostscriptName("CourierNewPSMT", false);

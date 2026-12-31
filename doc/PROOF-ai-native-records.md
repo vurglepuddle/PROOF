@@ -3358,6 +3358,13 @@ Native saving reports a marked line that no longer fits the measure it
 would have after reopening. Older SVGs without the measure retain their
 existing spacing.
 
+PROOF keeps the frame and its lines in one coordinate system when the
+object is moved or scaled. A rebuilt extended SVG representation also
+keeps paragraph indents, wrap and break markers, the first baseline and
+the original measures. The writer checks interior word advances as well
+as line ends. Two gaps can cancel at the last glyph yet shift a word
+when Illustrator redistributes them.
+
 Native saving writes the paragraph's alignment, 3 to 6, from `text-align` and
 `proof:text-align-last`, and leaves the stretching to Illustrator: the word spacing
 of a stretched line is the layout's, not written. Elsewhere word spacing is still

@@ -26,6 +26,8 @@
 
 #include "sp-tspan.h"
 #include "libnrtype/tab-stops.h"
+#include "extension/internal/ai/ai-native-import.h"
+#include "extension/internal/ai/ai-native-justification.h"
 
 #include <glibmm/i18n.h>
 #include <glibmm/regex.h>
@@ -175,6 +177,13 @@ Inkscape::XML::Node* SPTSpan::write(Inkscape::XML::Document *xml_doc, Inkscape::
     }
 
     Inkscape::Text::LeftTabStops::copy_attributes(repr, getRepr());
+    if (repr != getRepr() && (flags & SP_OBJECT_WRITE_EXT)) {
+        namespace AI = Inkscape::Extension::Internal::AiNative;
+        for (auto name : {AI::LINE_END_ATTRIBUTE, AI::TEXT_ALIGN_LAST_ATTRIBUTE, AI::HYPHENATE_ATTRIBUTE,
+                          AI::PARAGRAPH_INDENTS_ATTRIBUTE, AI::AUTOMATIC_HYPHEN_ATTRIBUTE, AI::JUSTIFIED_WIDTH_ATTRIBUTE}) {
+            repr->setAttribute(name, getAttribute(name));
+        }
+    }
     this->attributes.writeTo(repr);
 
     if ( flags&SP_OBJECT_WRITE_BUILD ) {
