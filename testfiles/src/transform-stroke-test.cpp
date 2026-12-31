@@ -6,12 +6,16 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iomanip>
+#include <locale>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include <2geom/elliptical-arc.h>
 #include <cairomm/surface.h>
 #include <gtest/gtest.h>
 
@@ -26,6 +30,7 @@
 #include "extension/print.h"
 #include "inkscape.h"
 #include "object/object-set.h"
+#include "object/sp-ellipse.h"
 #include "object/sp-path.h"
 #include "object/sp-rect.h"
 #include "object/sp-star.h"
@@ -713,6 +718,144 @@ TEST_P(EvenStrokeTest, PhysicalWidthAndPreview)
 INSTANTIATE_TEST_SUITE_P(ShapesAndGroups, EvenStrokeTest,
                          ::testing::Combine(::testing::Range(0u, unsigned(shapes.size())),
                                             ::testing::Range(0u, unsigned(edits.size())), ::testing::Bool()));
+
+TEST_F(TransformStrokeTest, CircularStrokeMakesAnAnnulusOrADisk)
+{
+    for (auto const &shape : {"<circle cx='40' cy='70' r='50'",
+                              "<path d='M90 70 A50 50 0 0 0 -10 70 A50 50 0 0 0 90 70 Z'"}) {
+        for (auto width : {"10mm", "100", "200"}) {
+            SCOPED_TRACE(std::string(shape) + " " + width);
+            auto doc = load(std::string(shape) + " id='item' stroke-width='" + width + "'/>");
+            doc->ensureUpToDate();
+            auto item = cast<SPItem>(doc->getObjectById("item"));
+            ASSERT_TRUE(item);
+            auto half = 0.5 * item->style->stroke_width.computed;
+            Geom::Point const center(40, 70);
+            for (auto bounds_only : {true, false}) {
+                Geom::PathVector fill, stroke;
+                ASSERT_TRUE(item_find_paths(item, fill, stroke, bounds_only));
+                ASSERT_EQ(stroke.size(), half < 50 ? 2u : 1u);
+                EXPECT_EQ(std::abs(stroke.winding(center)), half < 50 ? 0 : 1);
+                EXPECT_EQ(std::abs(stroke.winding({75, 70})), 1);
+                EXPECT_EQ(stroke.winding({191, 70}), 0);
+                for (size_t i = 0; i < stroke.size(); ++i) {
+                    auto const &ring = stroke[i];
+                    EXPECT_TRUE(ring.closed());
+                    ASSERT_EQ(ring.size_open(), 4u);
+                    for (auto const &curve : ring) {
+                        ASSERT_TRUE(dynamic_cast<Geom::EllipticalArc const *>(&curve));
+                        for (auto t : {0., .3, .7, 1.}) {
+                            EXPECT_NEAR(Geom::distance(curve.pointAt(t), center), 50 + (i ? -half : half), 1e-9);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(TransformStrokeTest, CircularStrokePreservesAreaAcrossArcJoins)
+{
+    // The units here stand for mm. All forty source arcs belong to a
+    // single turn. Sample both offset contours independently of their
+    // bounds, with an error allowance below 1 micron times the perimeter.
+    auto const r = 300 / (2 * M_PI);
+    std::ostringstream data;
+    data.imbue(std::locale::classic());
+    data << std::setprecision(17) << "<path id='item' stroke-width='1' d='M" << r << " 0";
+    for (int i = 1; i <= 40; ++i) {
+        auto angle = 2 * M_PI * i / 40;
+        data << " A" << r << " " << r << " 0 0 1 " << r * std::cos(angle) << " " << r * std::sin(angle);
+    }
+    data << " Z'/>";
+    auto doc = load(data.str());
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+    Geom::PathVector fill, stroke;
+    ASSERT_TRUE(item_find_paths(item, fill, stroke));
+    ASSERT_EQ(stroke.size(), 2u);
+    double area = 0;
+    for (size_t i = 0; i < stroke.size(); ++i) {
+        auto const &ring = stroke[i];
+        ASSERT_EQ(ring.size_open(), 4u);
+        auto previous = ring.initialPoint();
+        double error = 0;
+        for (int j = 1; j <= 10000; ++j) {
+            auto point = ring.pointAt(j / 2500.);
+            error = std::max(error, std::abs(Geom::L2(point) - (r + (i ? -.5 : .5))));
+            area += .5 * (previous.x() * point.y() - previous.y() * point.x());
+            previous = point;
+        }
+        EXPECT_LT(error, 1e-8);
+    }
+    EXPECT_NEAR(std::abs(area), 300., .0001);
+}
+
+TEST_F(TransformStrokeTest, CircularStrokeSkipsOtherCurvesAndPens)
+{
+    for (auto spec : {
+             "<ellipse rx='50' ry='40'",
+             "<circle r='50' stroke-dasharray='14 16'",
+             "<circle r='50' proof:even-stroke='true' transform='scale(3 1)'",
+             "<path d='M50 0 A50 50 0 1 1 0 -50 Z'",
+             "<path d='M50 0 A50 50 0 0 1 -50 0 A50 50 0 0 1 50 0 "
+             "A50 50 0 0 1 -50 0 A50 50 0 0 1 50 0 Z'",
+             "<path d='M50 0 A50 50 0 0 1 -50 0 A50 50 0 0 1 50 0 Z M0 0 L10 10'"}) {
+        SCOPED_TRACE(spec);
+        auto doc = load(std::string(spec) + " id='item'/>");
+        doc->ensureUpToDate();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        ASSERT_TRUE(item);
+        Geom::PathVector fill, stroke;
+        ASSERT_TRUE(item_find_paths(item, fill, stroke));
+        // These all require the general outline. Replacing them with two
+        // concentric four-arc paths would silently change the drawing.
+        bool ring = stroke.size() == 2;
+        for (auto const &path : stroke) {
+            ring &= path.size_open() == 4;
+            for (auto const &segment : path) ring &= dynamic_cast<Geom::EllipticalArc const *>(&segment) != nullptr;
+        }
+        EXPECT_FALSE(ring);
+    }
+}
+
+TEST_F(TransformStrokeTest, CircularStrokeSurvivesExtremeScaleAndUndo)
+{
+    auto doc = load("<circle id='item' r='0.0005' stroke-width='0.0002' "
+                    "transform='translate(200 160) scale(-100000 100000)'/>");
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("item"));
+    ASSERT_TRUE(item);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    ObjectSet selection(doc.get());
+    selection.set(item);
+    ASSERT_TRUE(selection.strokesToPaths());
+    doc->ensureUpToDate();
+    auto check = [](SPDocument &d) {
+        auto converted = cast<SPPath>(d.getObjectById("item"));
+        ASSERT_TRUE(converted && converted->curve());
+        auto result = *converted->curve() * converted->i2doc_affine();
+        ASSERT_EQ(result.size(), 2u);
+        EXPECT_EQ(result.winding({200, 160}), 0);
+        EXPECT_EQ(std::abs(result.winding({150, 160})), 1);
+        EXPECT_EQ(result.winding({261, 160}), 0);
+        auto box = result.boundsExact();
+        ASSERT_TRUE(box);
+        EXPECT_NEAR(box->width(), 120, .0001);
+        EXPECT_NEAR(box->height(), 120, .0001);
+    };
+    check(*doc);
+    auto saved = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    saved->ensureUpToDate();
+    check(*saved);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    ASSERT_TRUE(is<SPGenericEllipse>(doc->getObjectById("item")));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    check(*doc);
+}
 
 TEST_F(TransformStrokeTest, ReplaceMoveUndoAndOutline)
 {

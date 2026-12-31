@@ -311,6 +311,21 @@ the page in PDF, and drawn in `.ai`. Only what uses it shows it now.
 
 `testfiles/cli_tests/resource-pen-smoke.py` compares all of this with drawings worked out by hand.
 
+## Stroke to Path on circles
+
+A solid circular stroke now becomes two concentric paths of four SVG arcs
+each. When the pen reaches the centre there is just one disk. The hole in
+a small ring survives enlargement, including a reflection. This works for
+circle objects and closed paths made of circular arcs that go once around
+the same centre in one direction. The command keeps the original fill,
+paint and object transform.
+
+Other curves, partial arcs, multiple subpaths, live effects, hairlines,
+dashes and strokes made even across a stretch still use the general route.
+A drawing made from cubic curves stays a drawing made from cubic curves
+even if it looks circular. See the `TransformStrokeTest.CircularStroke*`
+checks for radii, winding, a forty-piece ring, reopening, Undo and Redo.
+
 ## Shift moves along 45 degrees too (2026-12-24)
 
 Shift+drag with the Selection tool keeps to the nearest of eight directions,

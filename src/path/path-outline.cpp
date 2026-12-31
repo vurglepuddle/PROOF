@@ -16,7 +16,10 @@
  *
  */
 
+#include <cmath>
 #include <vector>
+
+#include <2geom/elliptical-arc.h>
 
 #include "document.h"
 #include "selection.h"
@@ -43,6 +46,50 @@
 #include "colors/ink/paint-resolver.h"
 
 #include "svg/svg.h"
+
+// Offsetting through a polygon can close up a small ring, or leave a false
+// hole when the pen reaches past the centre. Recognise a single closed turn
+// from its actual arcs, including circles stored as SVG paths.
+static bool outline_circle(Geom::PathVector const &fill, double half, Geom::PathVector &stroke)
+{
+    if (fill.size() != 1 || !std::isfinite(half)) return false;
+    auto const &path = fill.front();
+    if (!path.closed() || path.size_open() < 2) return false;
+    auto const first = dynamic_cast<Geom::EllipticalArc const *>(&path.front());
+    if (!first) return false;
+
+    auto const center = first->center();
+    auto const radius = first->ray(Geom::X);
+    auto const tolerance = radius * 1e-10;
+    if (!(radius > 0) || !std::isfinite(radius + half) || !center.isFinite() ||
+        Geom::distance(path.initialPoint(), path.back_open().finalPoint()) > tolerance) return false;
+    double turn = 0;
+    for (auto it = path.begin(); it != path.end_open(); ++it) {
+        auto const arc = dynamic_cast<Geom::EllipticalArc const *>(&*it);
+        if (!arc || arc->isChord() || arc->isDegenerate() || arc->sweep() != first->sweep() ||
+            Geom::distance(arc->center(), center) > tolerance ||
+            std::abs(arc->ray(Geom::X) - radius) > tolerance ||
+            std::abs(arc->ray(Geom::Y) - radius) > tolerance) return false;
+        turn += arc->angularExtent();
+    }
+    if (!(std::abs(turn - 2 * M_PI) < 1e-10)) return false;
+
+    // Quarter arcs avoid the ambiguity of recomputing a semicircle centre
+    // from two rounded endpoints after SVG serialisation.
+    auto ring = [center](double r, bool outer) {
+        Geom::Point const x(r, 0), y(0, outer ? r : -r);
+        Geom::Path result(center + x);
+        for (auto end : {center + y, center - x, center - y, center + x}) {
+            result.appendNew<Geom::EllipticalArc>(r, r, 0., false, outer, end);
+        }
+        result.close();
+        return result;
+    };
+    stroke.clear();
+    stroke.push_back(ring(radius + half, true));
+    if (radius > half) stroke.push_back(ring(radius - half, false));
+    return true;
+}
 
 /**
  * Given an item, find a path representing the fill and a path representing the stroke.
@@ -93,14 +140,19 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
         return true;
     }
 
+    auto *style = item->style;
+    auto const pen = Inkscape::uses_even_stroke(style) ? Inkscape::pen_space(*item) : Geom::identity();
+    auto const dashed = !style->stroke_dasharray.values.empty() && style->stroke_dasharray.is_valid();
+    if (shape && !dashed && pen.isIdentity() && !style->stroke_extensions.hairline &&
+        !style->vector_effect.stroke && !shape->hasPathEffect() &&
+        outline_circle(fill, 0.5 * style->stroke_width.computed, stroke)) return true;
+
     // Now that we have a valid curve with stroke, do offset. We use Livarot for this as
     // lib2geom does not yet handle offsets correctly.
 
     // Livarot's outline of arcs is broken. So convert the path to linear and cubics only, for
     // which the outline is created correctly.
     Geom::PathVector pathv = pathv_to_linear_and_cubic_beziers( fill );
-
-    SPStyle *style = item->style;
 
     double stroke_width = style->stroke_width.computed;
     double miter = style->stroke_miterlimit.value * stroke_width;
@@ -137,12 +189,11 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     Geom::Affine const transform(item->transform);
     double const scale = transform.descrim();
 
-    auto pen = Inkscape::uses_even_stroke(style) ? Inkscape::pen_space(*item) : Geom::identity();
     if (!pen.isIdentity()) pathv *= pen;
     origin->LoadPathVector(pathv);
     offset->SetBackData(false);
 
-    if (!style->stroke_dasharray.values.empty() && style->stroke_dasharray.is_valid()) {
+    if (dashed) {
         // We have dashes!
         origin->ConvertWithBackData(0.005); // Approximate by polyline
         origin->DashPolyline(style->stroke_dasharray.get_computed(), style->stroke_dashoffset.computed,
