@@ -56,7 +56,11 @@
 #include "ui/tools/text-tool.h"
 #include "ui/widget/creation-paint.h"
 #include "ui/widget/creation-pattern.h"
+#include "ui/widget/gradient-editor.h"
+#include "ui/widget/gradient-with-stops.h"
+#include "ui/widget/paint-popover-manager.h"
 #include "ui/widget/paint-switch.h"
+#include "ui/widget/swatch-editor.h"
 #include "ui/widget/pattern-editor.h"
 #include "ui/widget/selection-paint.h"
 #include "ui/widget/dash-selector.h"
@@ -821,6 +825,140 @@ std::string gradient_art(std::string const &color)
         "<rect id='bare' y='40' width='20' height='10' style='fill:none;stroke:none'/>"
         "<rect id='target' x='50' y='50' width='40' height='30' style='fill:#123456;fill-opacity:0.6;"
         "stroke:#654321;stroke-opacity:0.4;stroke-width:4;opacity:0.7'/></svg>";
+}
+
+TEST_F(StrokeStyleTest, PaintPopoverStaysWithTheOpeningDocument)
+{
+    if (!std::getenv("PROOF_SHOW_WINDOWS")) GTEST_SKIP() << "Paint popup requires a private desktop";
+    auto prefs = Preferences::get()->temporaryPreferences();
+    auto host = SPDocument::createNewDoc(nullptr, true);
+    SPDesktop desktop(host->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+
+    // Two independent documents reuse the same SVG ids.
+    auto drawing = [](char const *color) {
+        auto svg = gradient_art(color);
+        svg.replace(svg.find("#808080"), 7, color);
+        auto doc = SPDocument::createNewDocFromMem(svg);
+        doc->ensureUpToDate();
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        DocumentUndo::clearUndo(doc.get());
+        DocumentUndo::clearRedo(doc.get());
+        doc->setModifiedSinceSave(false);
+        return doc;
+    };
+    auto one = drawing("#ff0000");
+    auto two = drawing("#0000ff");
+    auto red = cast<SPGradient>(one->getObjectById("solid"));
+    auto blue = cast<SPGradient>(two->getObjectById("solid"));
+    ASSERT_TRUE(red && blue);
+    InkPropertyGrid grid_a, grid_b;
+    PaintAttribute a(PaintAttribute::AllParts, 0), b(PaintAttribute::AllParts, 0);
+    a.insert_widgets(grid_a);
+    b.insert_widgets(grid_b);
+    a.set_document(one.get());
+    a.update_from_object(one->getObjectById("swatch"));
+    Gtk::Box panels(Gtk::Orientation::HORIZONTAL);
+    panels.append(grid_a);
+    panels.append(grid_b);
+    Gtk::Window window;
+    window.set_child(panels);
+    window.present();
+    pump();
+    auto close = scope_exit([&] {
+        window.hide();
+        window.unset_child();
+        a.update_from_object(nullptr);
+        b.update_from_object(nullptr);
+        a.set_document(nullptr);
+        b.set_document(nullptr);
+        pump();
+    });
+    auto button = [](Gtk::Widget &grid, bool fill) -> Gtk::MenuButton * {
+        for (auto menu : collect<Gtk::MenuButton>(grid)) {
+            if (menu->get_tooltip_text() == (fill ? _("Fill paint") : _("Stroke paint"))) return menu;
+        }
+        return nullptr;
+    };
+    auto const before_a = sp_repr_save_buf(one->getReprDoc());
+    auto const before_b = sp_repr_save_buf(two->getReprDoc());
+    for (bool fill : {true, false}) {
+        SCOPED_TRACE(fill ? "fill" : "stroke");
+        auto first = button(grid_a, fill);
+        ASSERT_TRUE(first);
+        auto shared = PaintPopoverManager::get().get_switch(fill);
+        auto editors = collect<SwatchEditor>(*shared);
+        ASSERT_EQ(editors.size(), 1u);
+        auto picker = editors.front();
+        first->popup();
+        pump();
+        ASSERT_TRUE(first->get_popover() && first->get_popover()->get_visible());
+        EXPECT_EQ(picker->get_selected_vector(), red);
+
+        // A background panel can be initialized while the picker is open.
+        b.set_document(two.get());
+        b.update_from_object(two->getObjectById("swatch"));
+        pump();
+        EXPECT_EQ(picker->get_selected_vector(), red);
+        shared->get_swatch_changed().emit(blue, UI::EditOperation::Rename, nullptr, {}, "Wrong document");
+        EXPECT_FALSE(blue->getAttribute("inkscape:label"));
+        EXPECT_EQ(sp_repr_save_buf(two->getReprDoc()), before_b);
+        first->popdown();
+        pump();
+        auto second = button(grid_b, fill);
+        ASSERT_TRUE(second);
+        second->popup();
+        pump();
+        EXPECT_EQ(picker->get_selected_vector(), blue);
+        second->popdown();
+        pump();
+        first->popup();
+        pump();
+        EXPECT_EQ(picker->get_selected_vector(), red);
+        first->popdown();
+        pump();
+    }
+    // A gradient editor can receive a late offset independently of
+    // the menu's signals. The second drawing now shows a flat colour.
+    auto shared = PaintPopoverManager::get().get_switch(true);
+    auto gradients = collect<GradientEditor>(*shared);
+    ASSERT_EQ(gradients.size(), 1u);
+    auto strips = collect<GradientWithStops>(*gradients.front());
+    ASSERT_EQ(strips.size(), 1u);
+    a.update_from_object(one->getObjectById("source"));
+    auto first = button(grid_a, true);
+    auto second = button(grid_b, true);
+    first->popup();
+    pump();
+    ASSERT_EQ(gradients.front()->getVector(), one->getObjectById("ramp"));
+    first->popdown();
+    pump();
+    b.update_from_object(two->getObjectById("target"));
+    second->popup();
+    pump();
+    EXPECT_EQ(gradients.front()->getVector(), nullptr);
+    strips.front()->signal_stop_offset_changed().emit(1, .75);
+    second->popdown();
+    pump();
+    EXPECT_EQ(sp_repr_save_buf(two->getReprDoc()), before_b);
+    EXPECT_EQ(sp_repr_save_buf(one->getReprDoc()), before_a);
+    EXPECT_FALSE(DocumentUndo::undo(one.get()));
+    EXPECT_FALSE(DocumentUndo::undo(two.get()));
+
+    // The correct swatch remains editable, with exactly one Undo in A.
+    a.update_from_object(one->getObjectById("swatch"));
+    first->popup();
+    pump();
+    shared->get_swatch_changed().emit(red, UI::EditOperation::Rename, nullptr, {}, "Red locally");
+    first->popdown();
+    pump();
+    EXPECT_STREQ(red->getAttribute("inkscape:label"), "Red locally");
+    EXPECT_EQ(sp_repr_save_buf(two->getReprDoc()), before_b);
+    ASSERT_TRUE(DocumentUndo::undo(one.get()));
+    EXPECT_FALSE(one->getObjectById("solid")->getAttribute("inkscape:label"));
+    EXPECT_FALSE(DocumentUndo::undo(one.get()));
+    EXPECT_FALSE(DocumentUndo::undo(two.get()));
 }
 
 TEST_F(StrokeStyleTest, PaintControlsRestoreLastSolidColorOfEachTarget)

@@ -94,6 +94,7 @@ std::vector<sigc::connection> connect_selection_paint(
         if (blocked() || !desktop()) return;
 
         auto doc = desktop()->getDocument();
+        if (vector && vector->document != doc) return;
         auto items = desktop()->getSelection()->items_vector();
         auto kind = is_fill ? FILL : STROKE;
 
@@ -114,6 +115,7 @@ std::vector<sigc::connection> connect_selection_paint(
     connections.push_back(paint_switch.get_mesh_changed().connect([desktop, blocked, is_fill, modified_tag, changed](auto mesh) {
         if (blocked() || !desktop()) return;
         auto doc = desktop()->getDocument();
+        if (mesh && mesh->document != doc) return;
         auto items = desktop()->getSelection()->items_vector();
         if (items.empty()) {
             if (set_creation_mesh(desktop(), is_fill, mesh) && changed) changed();
@@ -137,6 +139,7 @@ std::vector<sigc::connection> connect_selection_paint(
     connections.push_back(paint_switch.get_swatch_changed().connect([desktop, blocked, is_fill, modified_tag, changed](auto vector, auto operation, auto replacement, std::optional<Color> color, auto label) {
         if (blocked() || !desktop()) return;
         auto doc = desktop()->getDocument();
+        if ((vector && vector->document != doc) || (replacement && replacement->document != doc)) return;
         auto selection = desktop()->getSelection();
         auto items = selection->items_vector();
 

@@ -124,6 +124,7 @@ private:
     Gtk::Button& _reset_blend;
     SPItem* _current_item = nullptr;
     SPObject* _current_object = nullptr;
+    SPDocument* _document = nullptr;
     WidgetGroup _stroke_widgets;
     OperationBlocker _update;
     SPDesktop* _desktop = nullptr;

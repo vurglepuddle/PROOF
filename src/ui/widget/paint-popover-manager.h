@@ -43,6 +43,8 @@ public:
         Registration& operator=(Registration&& other) noexcept;
 
         ~Registration();
+        /// Cancel only this button's pending edits before its target changes.
+        void dismiss();
 
     private:
         friend class PaintPopoverManager;

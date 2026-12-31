@@ -48,6 +48,16 @@ PaintPopoverManager::Registration::~Registration() {
     }
 }
 
+void PaintPopoverManager::Registration::dismiss() {
+    if (!_mgr || !_btn) return;
+    auto &data = _fill ? _mgr->_fill_data : _mgr->_stroke_data;
+    if (!data.popover || data.popover->get_parent() != _btn) return;
+    data.clear_connections();
+    data.popover->popdown();
+    data.paint_switch->set_desktop(nullptr);
+    data.paint_switch->set_document(nullptr);
+}
+
 PaintPopoverManager& PaintPopoverManager::get() {
     static PaintPopoverManager instance;
     return instance;
@@ -62,14 +72,15 @@ PaintPopoverManager::Registration PaintPopoverManager::register_button(Gtk::Menu
             data.create_resources(is_fill);
         }
 
+        // Reparenting can move focus and commit an old entry. An edit
+        // must never be forwarded to a target that is being replaced.
+        data.clear_connections();
         if (data.popover->get_parent() != btn_ptr) {
             if (auto old = dynamic_cast<Gtk::MenuButton*>(data.popover->get_parent())) {
                 old->unset_popover();
             }
             btn_ptr->set_popover(*data.popover);     
         }
-        data.clear_connections();
-
         if(setup) setup();
         if(connect) data.connections = connect();
         auto pop = data.popover.get();

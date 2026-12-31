@@ -772,6 +772,7 @@ case "$scope" in
             StrokeStyleTest.PaintControlsShareTilesAndKeepEachPlacementIndependent \
             StrokeStyleTest.StockPatternPreviewsYieldWithoutChangingSelection \
             StrokeStyleTest.StockPatternRefreshKeepsTheChosenTile \
+            StrokeStyleTest.PaintPopoverStaysWithTheOpeningDocument \
             StrokeStyleTest.PaintControlsDeferStockPatternsAndResolveConflictingIds \
             StrokeStyleTest.PaintControlsChooseAPatternBeforeTheFirstShape \
             StrokeStyleTest.PaintControlsCopyEmbeddedStockTileWithoutExternalLinks \

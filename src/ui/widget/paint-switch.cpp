@@ -197,7 +197,14 @@ public:
     }
 
     void set_document(SPDocument* document) override {
+        auto scoped(_update.block());
         if (_document != document) {
+            // A queued stop edit goes straight to the gradient editor.
+            // Forget an outgoing vector even when the new paint is flat.
+            if (auto vector = _gradient.getVector(); vector && vector->document != document) {
+                _gradient.setGradient(nullptr);
+                _gradient.setVector(nullptr, nullptr);
+            }
             _gradient.set_ink_target(nullptr, FOR_FILL);
             _swatch_paint = nullptr; // The swatch editor lets go of its target as well.
         }

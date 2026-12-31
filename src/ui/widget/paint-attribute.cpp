@@ -111,7 +111,8 @@ void PaintAttribute::PaintStrip::show() {
 }
 
 bool PaintAttribute::PaintStrip::can_update() const {
-    return _current_item && _update && !_update->pending();
+    return _current_item && _update && !_update->pending() &&
+           (!_desktop || _desktop->getDocument() == _current_item->document);
 }
 
 namespace {
@@ -331,7 +332,15 @@ PaintAttribute::PaintStrip::PaintStrip(Glib::RefPtr<Gtk::Builder> builder, const
     _clear(get_widget<Gtk::Button>(builder, "paint-clear")),
     _box(get_widget<Gtk::Box>(builder, "paint-buttons")),
     _connection(PaintPopoverManager::get().register_button(_paint_btn, fill,
-        [this]() { set_paint(_current_item); },
+        [this]() {
+            // The editor is shared across windows. Bind the opening strip
+            // before resolving any gradient or swatch id.
+            auto doc = _current_item ? _current_item->document : nullptr;
+            _switch->set_document(doc);
+            _switch->set_desktop(_desktop);
+            _switch->set_sensitive(doc && (!_desktop || _desktop->getDocument() == doc));
+            set_paint(_current_item);
+        },
         [this]() { return connect_signals(); }
     ))
 {
@@ -490,7 +499,7 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
     }));
 
     conns.push_back(_switch->get_gradient_changed().connect([this, fill, tag](auto vector, auto gradient_type) {
-        if (!can_update()) return;
+        if (!can_update() || (vector && vector->document != _current_item->document)) return;
 
         if (auto item = cast<SPItem>(_current_item)) {
             auto kind = fill ? FILL : STROKE;
@@ -503,7 +512,7 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
     }));
 
     conns.push_back(_switch->get_mesh_changed().connect([this, fill, tag](auto mesh) {
-        if (!can_update()) return;
+        if (!can_update() || (mesh && mesh->document != _current_item->document)) return;
 
         if (auto item = cast<SPItem>(_current_item)) {
             auto kind = fill ? FILL : STROKE;
@@ -520,6 +529,8 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
         if (!can_update()) return;
 
         if (auto item = cast<SPItem>(_current_item)) {
+            if ((vector && vector->document != item->document) ||
+                (replacement && replacement->document != item->document)) return;
             swatch_operation(item, vector, _desktop, fill, operation, replacement, color, label, _modified_tag);
             update_preview_indicators(_current_item);
             set_paint(_current_item);
@@ -914,13 +925,20 @@ void PaintAttribute::set_document(SPDocument* document) {
     for (auto combo : {&_marker_start, &_marker_mid, &_marker_end}) {
         combo->setDocument(document);
     }
-    if (_fill._switch) _fill._switch->set_document(document);
-    if (_stroke._switch) _stroke._switch->set_document(document);
+    if (_document != document) {
+        _fill._connection.dismiss();
+        _stroke._connection.dismiss();
+        _document = document;
+        _current_item = _fill._current_item = _stroke._current_item = nullptr;
+        _current_object = nullptr;
+    }
 }
 
 void PaintAttribute::set_desktop(SPDesktop* desktop) {
     if (_desktop != desktop) {
-        _desktop = desktop;
+        _fill._connection.dismiss();
+        _stroke._connection.dismiss();
+        _desktop = _fill._desktop = _stroke._desktop = desktop;
         _stroke_units.bind(desktop, [this](auto unit) {
             auto previous = _current_unit;
             _current_unit = unit;
@@ -930,8 +948,6 @@ void PaintAttribute::set_desktop(SPDesktop* desktop) {
             if (previous) _stroke_width.set_value(Quantity::convert(_stroke_width.get_value(), previous, unit));
         });
     }
-    if (_fill._switch) _fill._switch->set_desktop(desktop);
-    if (_stroke._switch) _stroke._switch->set_desktop(desktop);
 }
 
 void PaintAttribute::set_paint(const SPObject* object, bool fill) {
@@ -1075,6 +1091,10 @@ void PaintAttribute::update_from_object(SPObject* object) {
 
     auto scoped(_update.block());
 
+    if (_current_object != object) {
+        _fill._connection.dismiss();
+        _stroke._connection.dismiss();
+    }
     _current_object = object;
     _current_item = cast<SPItem>(object);
     _fill._current_item = _current_item;

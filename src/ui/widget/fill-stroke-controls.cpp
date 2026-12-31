@@ -548,18 +548,8 @@ void FillStrokeControls::bindSelection()
 void FillStrokeControls::closePopovers()
 {
     ++_context; // Pending focus-out commits must not reach a new document/selection.
-    auto &manager = PaintPopoverManager::get();
-    for (bool fill : {true, false}) {
-        auto &registration = fill ? _fill_registration : _stroke_registration;
-        if (!registration) continue;
-        // get_popover is lazy; avoid creating an editor until it is actually used.
-        auto &button = fill ? _fill : _stroke;
-        if (auto popover = button.get_popover()) {
-            popover->popdown();
-            manager.get_switch(fill)->set_desktop(nullptr);
-            manager.get_switch(fill)->set_document(nullptr);
-        }
-    }
+    if (_fill_registration) _fill_registration->dismiss();
+    if (_stroke_registration) _stroke_registration->dismiss();
 }
 
 void FillStrokeControls::setActive(bool fill)

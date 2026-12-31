@@ -2595,11 +2595,17 @@ bool ObjectAttributes::prebuild_step() {
     // document. The paint editors draw the previews in smaller batches.
     if (_paint_prebuilt == 2 && StockPaintDocuments::get().preload_one()) return true;
     auto &paint = UI::Widget::PaintPopoverManager::get();
-    switch (_paint_prebuilt++) {
+    auto const step = _paint_prebuilt++;
+    switch (step) {
         case 0: paint.get_switch(true); return true;
         case 1: paint.get_switch(false); return true;
-        case 2: paint.get_switch(true)->set_document(getDocument()); return true;
-        case 3: paint.get_switch(false)->set_document(getDocument()); return true;
+        case 2:
+        case 3: {
+            // A background window must not switch a picker's live document.
+            bool const fill = step == 2;
+            if (!paint.get_popover(fill)->get_parent()) paint.get_switch(fill)->set_document(getDocument());
+            return true;
+        }
         default: break;
     }
     for (auto tag : kinds) {
