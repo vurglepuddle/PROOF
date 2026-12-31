@@ -1061,8 +1061,14 @@ make transparency fit. Validation leaves an existing destination intact.
 **Reader safety:** uncounted legacy `XI`/hex data is not implemented. It now
 fails with "raster data without byte-count brackets" instead of silently
 skipping the picture when a standalone file has no PDF comparison. Counted
-hex rasters reopen from their native records. General uncounted legacy raster
-import remains a separate reader task; comparison thresholds are unchanged.
+hex rasters reopen from their native records. For the 12-operand opaque
+8-bit grey, RGB and CMYK case, PROOF checks the dimensions and requires
+exactly one row of samples per image row. It accepts prefixed lines and
+whitespace, including a final odd hex digit with a zero low nibble.
+A missing byte, extra data or a stray non-hex character now blocks a
+visible picture's native import. A hidden layer reports the omission.
+General uncounted legacy raster import remains a separate reader task.
+Comparison thresholds are unchanged.
 
 **Qualification.** The generated seven-picture RGB control `2acfae7a45`
 opened in Illustrator 29.2.1 as RGB. At 96 dpi, RGB probes (including fitted,

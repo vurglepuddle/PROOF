@@ -860,6 +860,62 @@ TEST(AiNativeReader, UncountedRasterIsRefusedInsteadOfSilentlyDropped)
     EXPECT_EQ(doc.images[0].samples, std::string("\xff\x00\x80", 3));
 }
 
+TEST(AiNativeReader, LegacyRasterHexMustHaveEverySampleBeforeTheNextObject)
+{
+    std::string const header = "%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 1 1 8 3 0 0 0 0\n";
+    auto const tail = "%AI5_EndRaster\nN\n0 g\n" + rect(30, 40, 50, 60) + "f\n";
+    auto counted = [&](std::string const &payload) {
+        return header + "%%BeginData: " + std::to_string(3 + payload.size()) + " ASCII Bytes\nXI\n" +
+               payload + "%%EndData\n" + tail;
+    };
+    auto doc = read_ok(records(layer("L", counted("%Ff 00\r\n%8b\r\n"))));
+    ASSERT_EQ(doc.images.size(), 1u);
+    EXPECT_EQ(doc.images[0].samples, std::string("\xff\x00\x8b", 3));
+    ASSERT_EQ(doc.layers.size(), 1u);
+    ASSERT_EQ(doc.layers[0].children.size(), 2u);
+    EXPECT_EQ(doc.layers[0].children[0].kind, Node::Kind::Image);
+    EXPECT_EQ(doc.layers[0].children[1].kind, Node::Kind::Path);
+
+    for (auto const payload : {"%FF008B\n", "%FF00\n", "%FF008\n"}) {
+        SCOPED_TRACE(payload);
+        auto const error = read_error(records(layer("L", header + "XI\n" + payload + tail)));
+        EXPECT_NE(error.find("raster data without byte-count brackets"), std::string::npos);
+    }
+    // The PostScript ASCII hex convention pads a final lone digit with zero.
+    for (auto const payload : {"%FF008\n", "%FF008>\n"}) {
+        auto padded = read_ok(records(layer("L", counted(payload))));
+        ASSERT_EQ(padded.images.size(), 1u);
+        EXPECT_EQ(padded.images[0].samples, std::string("\xff\x00\x80", 3));
+    }
+    // A counted block can still be short for its dimensions or contain junk.
+    for (auto const payload : {"%FF00\n", "%FFZ008B\n", "%FF008B00\n", "%FF00>8B\n", "%FF%008B\n"}) {
+        SCOPED_TRACE(payload);
+        auto const error = read_error(records(layer("L", counted(payload))));
+        EXPECT_NE(error.find("hexadecimal raster data"), std::string::npos) << error;
+    }
+    auto hidden = read_ok(records(layer("Old", counted("%FF00\n"), "0 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb") +
+                                  layer("New", "0 g\n" + rect(0, 0, 1, 1) + "f\n")));
+    EXPECT_TRUE(hidden.images.empty());
+    ASSERT_EQ(hidden.left_out.size(), 1u);
+    EXPECT_NE(hidden.left_out[0].find("hexadecimal raster data"), std::string::npos);
+    ASSERT_EQ(hidden.layers.size(), 2u);
+    ASSERT_EQ(hidden.layers[1].children.size(), 1u);
+    EXPECT_EQ(hidden.layers[1].children[0].kind, Node::Kind::Path);
+}
+
+TEST(AiNativeReader, LegacyRasterDimensionsMustDescribeWholeSamples)
+{
+    // With one RGB triple, truncating a fractional width would appear to
+    // match the byte count. A bad width must not discard just the picture.
+    for (auto size : {"1.5 1", "1 1.9", "0 1", "1 -1", "1048576 1024"}) {
+        SCOPED_TRACE(size);
+        auto art = std::string("%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 ") + size +
+                   " 8 3 0 0 0 0\n%%BeginData: 11 ASCII Bytes\nXI\n%FF0080\n%%EndData\n%AI5_EndRaster\nN\n";
+        auto const error = read_error(records(layer("L", art + "0 g\n" + rect(3, 5, 7, 11) + "f\n")));
+        EXPECT_NE(error.find("raster dimensions"), std::string::npos) << error;
+    }
+}
+
 TEST(AiNativeReader, CmykImageKeepsItsSamples)
 {
     std::string art = "%AI5_BeginRaster\n() 1 XG\n/DeviceCMYK XN\n[ 1 0 0 1 10 20 ] 0 0 2 1 2 1 8 4 0 0 1 0 0\n"

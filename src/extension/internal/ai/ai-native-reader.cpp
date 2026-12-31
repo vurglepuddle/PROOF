@@ -2838,11 +2838,20 @@ void Reader::image(std::string_view data, bool hidden)
         warn("an image with an incomplete header was left out");
         return;
     }
-    auto const w = static_cast<std::uint64_t>(std::max(0.0, n[4]));
-    auto const h = static_cast<std::uint64_t>(std::max(0.0, n[5]));
     double const bits = n[6], kind = n[7], alpha = n[8], binary = n[10];
-    if (w == 0 || h == 0 || w * h > _limits.max_pixels || (bits != 1.0 && bits != 8.0)) {
-        warn("an image that can't be read was left out");
+    bool const legacy_hex = _raster && n.size() == 12 && bits == 8 && (kind == 1 || kind == 3 || kind == 4) &&
+                            alpha == 0 && n[9] == 0 && binary == 0 && n[11] == 0;
+    // Validate before narrowing either dimension or multiplying. A fractional
+    // width can otherwise truncate to a seemingly complete row of samples.
+    auto const side = [legacy_hex](double value) -> std::uint64_t {
+        if (!(value >= 1 && value <= std::numeric_limits<int>::max())) return 0;
+        if (legacy_hex && value != std::floor(value)) return 0;
+        return static_cast<std::uint64_t>(value);
+    };
+    auto const w = side(n[4]), h = side(n[5]);
+    if (!w || !h || w * h > _limits.max_pixels || (bits != 1.0 && bits != 8.0)) {
+        if (legacy_hex) unreadable("invalid or excessive raster dimensions");
+        else warn("an image that can't be read was left out");
         return;
     }
     if (_raster_coloured && kind != 1.0) {
@@ -2854,19 +2863,46 @@ void Reader::image(std::string_view data, bool hidden)
     else if (_raster_space == "DeviceCMYK") channels = 4;
     else if (_raster_space == "DeviceRGB") channels = 3;
     else channels = kind == 1.0 ? 1 : kind == 4.0 ? 4 : 3;
+    std::uint64_t const row = bits == 1.0 ? (w * channels + 7) / 8 : w * channels;
+    std::uint64_t const need = row * h;
     std::string decoded;
     std::string_view bytes = data;
     if (binary == 0.0) {
+        // Original opaque XI samples (Illustrator 7, section 8). A byte count
+        // bounds the encoded block, but doesn't guarantee a complete picture.
+        // Only strip line prefixes and whitespace, never splice across junk.
         std::string digits;
         digits.reserve(data.size());
+        bool line_start = true, ended = false;
         for (char c : data) {
+            if (legacy_hex) {
+                if (c == '\r' || c == '\n') {
+                    line_start = true;
+                    continue;
+                }
+                if (g_ascii_isspace(c) || c == '\0') continue;
+                bool const prefix = line_start && c == '%';
+                line_start = false;
+                if (prefix) continue;
+                if (!ended && c == '>') {
+                    ended = true;
+                    continue;
+                }
+                if (ended || !g_ascii_isxdigit(c)) {
+                    unreadable("invalid hexadecimal raster data");
+                    return;
+                }
+            }
             if (g_ascii_isxdigit(c)) digits.push_back(c);
         }
+        // hex_decode honours PostScript's zero padding of a final lone digit.
         decoded = hex_decode(digits).value_or("");
+        if (legacy_hex && decoded.size() != need) {
+            unreadable("wrong length of hexadecimal raster data");
+            return;
+        }
         bytes = decoded;
     }
-    std::uint64_t const row = bits == 1.0 ? (w * channels + 7) / 8 : w * channels;
-    std::uint64_t const need = row * h;
     std::uint64_t const alpha_len = alpha > 0 ? w * h : 0;
     if (bytes.size() < need) {
         warn("an image whose data is cut short was left out");
@@ -2882,7 +2918,7 @@ void Reader::image(std::string_view data, bool hidden)
     img.channels = channels;
     img.space = _raster_space;
     img.samples.assign(bytes.substr(0, need));
-    if (alpha_len && bytes.size() >= need + alpha_len) img.alpha.assign(bytes.substr(need, alpha_len));
+    if (alpha_len && bytes.size() - need >= alpha_len) img.alpha.assign(bytes.substr(need, alpha_len));
     if (_raster_coloured) {
         img.paint = _raster_paint;
         if (_raster_amounts) for (auto &sample : img.samples) sample = char(~sample);
