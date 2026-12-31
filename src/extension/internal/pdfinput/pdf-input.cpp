@@ -84,6 +84,7 @@
 #include "ui/dialog-events.h"
 #include "ui/dialog-run.h"
 #include "ui/pack.h"
+#include "ui/startup-splash.h"
 #include "util/gobjectptr.h"
 #include "util/parse-int-range.h"
 #include "util/units.h"
@@ -700,6 +701,40 @@ static cairo_status_t
 }
 #endif
 
+namespace {
+
+class IllustratorOpenProgress final : public AiOpenProgress
+{
+public:
+    void finish() { _window.finish(); }
+
+private:
+    StartupSplash _window{StartupSplash::Opening{_("Opening Illustrator document"), _("Cancel"),
+                                                _("Stopping after this step…")}};
+
+    bool _keepgoing() const override { return !_window.cancelled(); }
+
+    bool _report(AiOpenStep const &step) override
+    {
+        if (!_keepgoing()) return false;
+        switch (step.stage) {
+            case AiOpenStep::Records: _window.set_message(_("Reading the file…")); break;
+            case AiOpenStep::Artwork: _window.set_message(_("Reading layers and pictures…")); break;
+            case AiOpenStep::Build: _window.set_message(_("Building the editable drawing…")); break;
+            case AiOpenStep::Page:
+                _window.set_message(Glib::ustring::compose(_("Checking artboard %1 of %2…"), step.page, step.pages).raw());
+                break;
+            case AiOpenStep::Detail:
+                _window.set_message(Glib::ustring::compose(_("Checking fine detail on artboard %1 of %2…"),
+                                                            step.page, step.pages).raw());
+                break;
+        }
+        return _keepgoing();
+    }
+};
+
+} // namespace
+
 /**
  * Parses the selected page of the given PDF document using PdfParser.
  */
@@ -718,20 +753,31 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     if (mod && mod->get_id() && std::string_view(mod->get_id()) == "org.inkscape.input.ai" &&
         Inkscape::Preferences::get()->getBool("/options/aiimport/native", true)) {
         std::string reason;
+        std::optional<IllustratorOpenProgress> progress;
+        if (!is_importing && INKSCAPE.use_gui() && OpeningDocument::requested(uri)) progress.emplace();
+        std::optional<AiNativeOpen> native;
         try {
             auto const keep = INKSCAPE.use_gui() ? AiKeepDiffering::First : AiKeepDiffering::No;
-            if (auto native = open_ai_native(uri, reason, keep)) {
-                if (!native->differing) {
-                    for (auto const &note : native->notes) {
-                        g_message("%s: %s", uri, note.c_str());
-                    }
-                    return std::move(native->document);
-                }
-                differing = std::move(native);
-            }
+            native = open_ai_native(uri, reason, keep, {}, nullptr, progress ? &*progress : nullptr);
+        } catch (Async::CancelledException const &) {
+            throw Input::open_cancelled();
         } catch (std::exception const &e) {
-            differing.reset();
             reason = e.what();
+        }
+        // Close before returning a document or offering the PDF alternative.
+        // A late Cancel must never be mistaken for a failed native read.
+        if (progress) {
+            progress->finish();
+            if (!progress->keepgoing()) throw Input::open_cancelled();
+        }
+        if (native) {
+            if (!native->differing) {
+                for (auto const &note : native->notes) {
+                    g_message("%s: %s", uri, note.c_str());
+                }
+                return std::move(native->document);
+            }
+            differing = std::move(native);
         }
         g_message(differing ? "%s opens from its PDF page unless its own art is chosen: %s"
                             : "%s opens from its PDF page: %s",

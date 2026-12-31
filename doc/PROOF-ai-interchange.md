@@ -31,6 +31,14 @@ inkscape working.svg --export-filename=rgb-interchange.ai
 
 ## Reading and acceptance
 
+On Windows, opening an Illustrator document in an existing editor window
+shows a small progress window after 400 milliseconds. It names the current
+step and the artboard being checked. **Cancel** stops at the next safe
+point and keeps the previous tab active. Reading a large block or rendering
+a complex page can still take time. The window closes before the PDF import
+dialog. Startup keeps its own splash. Command-line actions, file imports
+into an existing drawing and `--no-splash` skip the extra window.
+
 The native reader reconstructs supported layers, paths, compound clips,
 gradients, patterns, meshes, masks, process/spot colours, document profiles,
 pictures and editable type. Some live Illustrator objects retain their drawn

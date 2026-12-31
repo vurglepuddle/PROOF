@@ -86,6 +86,7 @@ set(TEST_SOURCES
     pdf-job-options-test
     export-window-show-test
     ai-native-reader-test
+    file-open-progress-test
     ai-native-import-test
     ai-native-writer-gradient-test
     box-frame-test

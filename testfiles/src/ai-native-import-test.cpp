@@ -6176,6 +6176,55 @@ TEST_F(AiNativeImportTest, MissingLinkRejectsUncertainPageMatches)
     check(example.file(data + "x", place));
 }
 
+TEST_F(AiNativeImportTest, OpenProgressCanCancelEachStageAndReopenCleanly)
+{
+    using namespace Extension::Internal;
+    struct Progress final : AiOpenProgress {
+        std::vector<AiOpenStep> steps;
+        std::optional<AiOpenStep::Stage> stop;
+        bool running = true;
+        bool _keepgoing() const override { return running; }
+        bool _report(AiOpenStep const &step) override
+        {
+            steps.push_back(step);
+            return running && stop != step.stage;
+        }
+    };
+    auto const src = records(layer("0 g\n" + rect), {}, false);
+    auto const path = fixture(src, {"0 g 10 20 80 40 re f"});
+    std::string reason;
+    auto attempt = [&](std::string const &file, Progress &progress) {
+        return open_ai_native(file, reason, AiKeepDiffering::No, {}, nullptr, &progress);
+    };
+    for (auto stage : {AiOpenStep::Records, AiOpenStep::Artwork, AiOpenStep::Build, AiOpenStep::Page}) {
+        SCOPED_TRACE(stage);
+        Progress progress;
+        progress.stop = stage;
+        EXPECT_THROW(attempt(path, progress), Async::CancelledException);
+        ASSERT_FALSE(progress.steps.empty());
+        EXPECT_EQ(progress.steps.back().stage, stage);
+    }
+    // A second, finer comparison may be needed when the page differs.
+    auto const different = fixture(src, {"0 g 100 20 80 40 re f"});
+    Progress detail;
+    detail.stop = AiOpenStep::Detail;
+    EXPECT_THROW(attempt(different, detail), Async::CancelledException);
+    Progress fallback;
+    EXPECT_FALSE(attempt(different, fallback));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos);
+    Progress again;
+    auto opened = attempt(path, again);
+    ASSERT_TRUE(opened && opened->document) << reason;
+    ASSERT_GE(again.steps.size(), 4u);
+    EXPECT_EQ(again.steps[0].stage, AiOpenStep::Records);
+    EXPECT_EQ(again.steps[1].stage, AiOpenStep::Artwork);
+    EXPECT_EQ(again.steps[2].stage, AiOpenStep::Build);
+    EXPECT_EQ(again.steps[3].stage, AiOpenStep::Page);
+    EXPECT_EQ(again.steps[3].page, 1u);
+    EXPECT_EQ(again.steps[3].pages, 1u);
+    EXPECT_FALSE(opened->differing);
+}
+
 TEST_F(AiNativeImportTest, MissingPictureComparesTheCompositeAtTheKeptResolution)
 {
     std::string gray;

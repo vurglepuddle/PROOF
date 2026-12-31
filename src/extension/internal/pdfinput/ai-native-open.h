@@ -18,8 +18,8 @@
  * Type whose font isn't installed is set in another font, as Illustrator sets it, and
  * can't look like the page: where it lies, on the page and in the document, is left out of
  * the comparison, and the notes say how much of an artboard that was when it is much.
- * The same goes for a linked picture whose file is gone: the small picture the document
- * keeps of it stands in its place, and its box is left out on both sides.
+ * A missing link is compared using the verified page image or at the saved thumbnail's
+ * resolution. A box with no usable preview is still left out on both sides.
  *
  * When the records hold anything that isn't read, or the art draws differently from
  * the page, nothing is returned and the caller imports the page as before. Art that reads
@@ -42,9 +42,19 @@
 #include <utility>
 #include <vector>
 
+#include "async/progress.h"
+
 class SPDocument;
 
 namespace Inkscape::Extension::Internal {
+
+/// Checkpoints on the opening thread. Page numbers start at one.
+struct AiOpenStep {
+    enum Stage { Records, Artwork, Build, Page, Detail } stage;
+    std::size_t page = 0;
+    std::size_t pages = 0;
+};
+using AiOpenProgress = Async::Progress<AiOpenStep>;
 
 /// How one artboard of the built document compares with its page: the share (0-1) of its
 /// pixels that look different.
@@ -119,10 +129,12 @@ struct AiNativeCache
  *         differently is still returned, with the reason and `differing` set.
  *         A nonempty diagnostic_directory also writes the compared pictures there.
  *         cache is for the content-addressed development runner; it is off by default.
+ *         A cancelled progress callback throws Async::CancelledException. Do not open a fallback page.
  */
 std::optional<AiNativeOpen> open_ai_native(std::string const &path, std::string &reason,
                                            AiKeepDiffering keep = AiKeepDiffering::No,
-                                           std::string const &diagnostic_directory = {}, AiNativeCache *cache = nullptr);
+                                           std::string const &diagnostic_directory = {}, AiNativeCache *cache = nullptr,
+                                           AiOpenProgress *progress = nullptr);
 
 } // namespace Inkscape::Extension::Internal
 

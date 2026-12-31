@@ -965,7 +965,7 @@ private:
 #endif
 
 std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &reason, AiKeepDiffering keep,
-                                         std::string const &diagnostic_directory, AiNativeCache *cache);
+                                         std::string const &diagnostic_directory, AiNativeCache *cache, AiOpenProgress *progress);
 
 /// The largest profile taken from a file. Those in use are under three megabytes.
 constexpr std::size_t PROFILE_LIMIT = 32u << 20;
@@ -1231,7 +1231,7 @@ std::string document_profile(PDFDoc &pdf, bool cmyk)
 } // namespace
 
 std::optional<AiNativeOpen> open_ai_native(std::string const &path, std::string &reason, AiKeepDiffering keep,
-                                           std::string const &diagnostic_directory, AiNativeCache *cache)
+                                           std::string const &diagnostic_directory, AiNativeCache *cache, AiOpenProgress *progress)
 {
     // Poppler's glib side, which draws the page, makes Poppler's settings for the first document
     // it opens and drops them when the last one closes. The caller may go on to import the page
@@ -1247,7 +1247,9 @@ std::optional<AiNativeOpen> open_ai_native(std::string const &path, std::string 
     // The records hold every image uncompressed. A machine that runs out of memory over
     // them still has the page to open.
     try {
-        return open_checked(path, reason, keep, diagnostic_directory, cache);
+        auto result = open_checked(path, reason, keep, diagnostic_directory, cache, progress);
+        if (progress) progress->throw_if_cancelled();
+        return result;
     } catch (std::bad_alloc const &) {
         reason = "there isn't enough memory to read its own art";
         return {};
@@ -1332,7 +1334,7 @@ std::shared_ptr<Inkscape::Pixbuf const> shown_picture(SPDocument *doc, std::stri
 }
 
 std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &reason, AiKeepDiffering keep,
-                                         std::string const &diagnostic_directory, AiNativeCache *cache)
+                                         std::string const &diagnostic_directory, AiNativeCache *cache, AiOpenProgress *progress)
 {
     reason.clear();
     if (cache) cache->records_reused = cache->references_reused = 0;
@@ -1348,6 +1350,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         timings.emplace_back(part, std::chrono::duration<double>(now - clock).count());
         clock = now;
     };
+    if (progress) progress->report_or_throw({AiOpenStep::Records});
     std::optional<AiNativeRecords> records;
     if (cache && !cache->records_directory.empty()) {
         if (auto text = read_cached(cache->records_directory + "/records.txt", RECORDS_LIMIT)) {
@@ -1376,6 +1379,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         return {};
     }
     timed("records");
+    if (progress) progress->report_or_throw({AiOpenStep::Artwork});
     bool const proof = records->text.starts_with("%!PS-Adobe-3.0 \n%%Creator: PROOF\n%%AI8_CreatorVersion: 29.2.1\n");
     auto ai = AiNative::read(records->text, error);
     records.reset();
@@ -1384,6 +1388,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         return {};
     }
     timed("read");
+    if (progress) progress->report_or_throw({AiOpenStep::Build});
     AiNative::Source source;
     {
         gchar *folder = g_path_get_dirname(path.c_str());
@@ -1521,6 +1526,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     PageStore store(path, cache, page_preview ? "-rgb-overprint-5" : "");
     double slowest_once = 0; // The longest a page took that was weighed once, being slow.
     for (std::size_t i = 0; i < compared; ++i) {
+        if (progress) progress->report_or_throw({AiOpenStep::Page, i + 1, compared});
         auto *page = pdf->getCatalog()->getPage(int(i) + 1);
         if (!page || page->getRotate() % 360 != 0) {
             reason = "its page " + std::to_string(i + 1) + " is turned or missing";
@@ -1579,6 +1585,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
             if (beside) beside->first_done();
             store.keep(page_name, page_picture, page_seconds);
         }
+        if (progress) progress->throw_if_cancelled();
         // Even an exact warning form can be blank, for example when a text
         // offset puts all its glyphs outside the clip. Require visible ink
         // on the trim before excluding any linked pictures or missing fonts.
@@ -1642,6 +1649,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
             // page of hairlines then seems to differ everywhere. Drawn FINER times larger and
             // averaged down, with the drawing keeping thin lines a pixel wide as well, both
             // show the same ink for the same line; art that really differs still does.
+            if (progress) progress->report_or_throw({AiOpenStep::Detail, i + 1, compared});
             auto const fine_name = page_name + "-finer";
             Picture fine_page;
             if (auto kept = store.find(fine_name, w, h)) {
@@ -1655,6 +1663,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                 fine_page = draw_timed(FINER, fine_seconds);
                 store.keep(fine_name, fine_page, fine_seconds);
             }
+            if (progress) progress->throw_if_cancelled();
             if (!unweighed.empty()) leave_out(fine_page, unweighed, board, scale);
             sampling.apply(fine_page);
             auto [e, fine_native] = weigh_art(fine_page, [&] {

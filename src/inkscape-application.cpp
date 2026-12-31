@@ -450,7 +450,13 @@ static void restore_fonts(SPDocument *document)
 // Open a document, add it to app.
 std::pair<SPDocument *, bool> InkscapeApplication::document_open(Glib::RefPtr<Gio::File> const &file)
 {
-    // Open file
+    // Only an interactive open in an existing window. Startup has its own
+    // indicator, and previews, scripts and imports must never claim this one.
+#ifdef _WIN32
+    bool const interactive = _with_gui && _active_window && !_startup_splash && !_no_splash &&
+                             !_batch_process && !_use_shell && !_auto_export && _command_line_actions_input.empty();
+    Inkscape::UI::OpeningDocument opening(interactive ? file->get_path() : std::string{});
+#endif
     auto [document, cancelled] = ink_file_open(file);
     if (cancelled) {
         return {nullptr, true};
@@ -1115,13 +1121,14 @@ void InkscapeApplication::create_window(Glib::RefPtr<Gio::File> const &file)
 
     if (file) {
         std::tie(document, cancelled) = document_open(file);
+        if (cancelled) return; // Keep the previous tab and window active.
         if (document) {
             auto old_document = _active_document;
             bool replace = old_document && old_document->getVirgin();
 
             desktop = createDesktop(document, replace);
             document_fix(desktop);
-        } else if (!cancelled) {
+        } else {
             std::cerr << "InkscapeApplication::create_window: Failed to load: "
                       << file->get_parse_name().raw() << std::endl;
 

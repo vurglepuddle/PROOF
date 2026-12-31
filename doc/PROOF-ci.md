@@ -47,7 +47,9 @@ or its outline changes.
 save checks include four-decimal CMYK channels through SVG and two native
 saves, with profile, preview and rendering intent controls. The Links panel
 checks use a simulated file chooser to cover selection, relinking, Undo
-and switching documents without desktop input.
+and switching documents without desktop input. Four Windows progress
+checks cover quick opens, delayed feedback, cancellation before fallback
+and independent startup. They send messages only to their own windows.
 **Preflight** includes source CMYK limits on mesh corners and opaque
 retained picture samples. **Plates** checks both PDF grouping modes
 with isolated blends and a separate overprinting fill on a second print.
