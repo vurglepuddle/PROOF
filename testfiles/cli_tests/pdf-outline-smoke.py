@@ -103,13 +103,15 @@ def main():
         # its struck letters and also uses the grouped span paint path.
         source = out / 'path-decoration.svg'
         source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-          xmlns:proof="urn:x-proof:document:1" width="320" height="1900" font-size="24" font-family="sans-serif">
+          xmlns:proof="urn:x-proof:document:1" width="320" height="2100" font-size="24" font-family="sans-serif">
           <defs>
             <path id="bend" d="M20 76 L160 25 L300 76"/>
             <!-- A fractional leg length must not shorten either strike at the join. -->
             <path id="fractional" d="M-42 104 L160 25 L362 104"/>
             <!-- The two occupied legs have another bend beyond each end of the text. -->
             <path id="poly" d="M40 85 L80 85 L160 25 L240 85 L280 85"/>
+            <!-- The float span starts are less precise far down a long path. -->
+            <path id="long" d="M10 77 L5054 66 L5160 25 L5266 66 L10310 77"/>
             <!-- Each half of the lettering crosses a bend before reaching a horizontal leg. -->
             <path id="three" d="M20 62 H136 L160 44 L184 62 H300"/>
             <path id="reverse" d="M300 62 H184 L160 44 L136 62 H20"/>
@@ -164,6 +166,12 @@ def main():
             style="text-decoration:line-through #00f">HHH</tspan></textPath></text>
           <text id="folded" text-anchor="middle" transform="translate(0 1800)" style="text-decoration:line-through #f00">
             <textPath id="folded-strike" xlink:href="#hairpin" startOffset="50%">HHHHHH</textPath></text>
+          <text id="long-gap" text-anchor="middle" font-size="24.001" transform="translate(-5000 1900)">
+            <textPath xlink:href="#long" startOffset="50%"><tspan id="long-start" style="text-decoration:line-through #f00">HHH</tspan><tspan
+            style="text-decoration:line-through #00f">HHH</tspan></textPath></text>
+          <text id="long-shared" text-anchor="middle" font-size="24.001" transform="translate(-5000 2000)"
+            style="text-decoration:line-through #f00"><textPath
+            xlink:href="#long" startOffset="50%">HHH<tspan fill="#333">HHH</tspan></textPath></text>
         </svg>''', encoding='utf-8')
         digest = hashlib.sha256(source.read_bytes()).digest()
         result = run('path-preflight', [args.inkscape.resolve(), '--preflight=print', source],
@@ -176,8 +184,8 @@ def main():
         gaps = [(f['object'], f['source'], f['severity'], f['page'])
                 for f in json.loads(result.stdout)['findings'] if f['rule'] == 'text-path-decoration-gap']
         check('path-decoration: only the outside joins have a gap',
-              sorted(gaps) == [('gap', 'gap-start', 'warning', 1), ('poly-gap', 'poly-start', 'warning', 1),
-                               ('three-gap', 'three-start', 'warning', 1)], str(gaps))
+              sorted(gaps) == [('gap', 'gap-start', 'warning', 1), ('long-gap', 'long-start', 'warning', 1),
+                               ('poly-gap', 'poly-start', 'warning', 1), ('three-gap', 'three-start', 'warning', 1)], str(gaps))
         def warns_once(lines, expected):
             if len(lines) != 1:
                 return False
@@ -192,7 +200,7 @@ def main():
                   warns_once(warnings, ['broken', 'folded', 'tilted']), str(warnings))
             joins = [line for line in log.splitlines() if 'Check the gap at the bend' in line]
             check(label + ': one warning names all outside joins',
-                  warns_once(joins, ['gap', 'poly-gap', 'three-gap']), str(joins))
+                  warns_once(joins, ['gap', 'long-gap', 'poly-gap', 'three-gap']), str(joins))
             ops = operators(PdfReader(pdf, strict=True))
             check(label + ': expected text mode', (b'BT' in ops) != paths)
             # Keep the warning tied to what this writer actually left off the page.
@@ -200,7 +208,7 @@ def main():
             image = render(label + '-render', pdf)
 
             def stripe(row):
-                top, bottom = [round(image.height * i / 19) for i in (row, row + 1)]
+                top, bottom = [round(image.height * i / 21) for i in (row, row + 1)]
                 return image.crop((0, top, image.width, bottom))
 
             for row, story in ((0, 'corner'), (1, 'raised'), (2, 'regular'), (3, 'broken'), (4, 'tilted'), (18, 'folded')):
@@ -213,7 +221,8 @@ def main():
                       f'letters={letters}, red={red}')
             for row, story in ((8, 'gap'), (10, 'poly-gap'), (11, 'poly-whole'), (12, 'poly-shared'),
                                (13, 'three-whole'), (14, 'three-gap'), (15, 'three-shared'),
-                               (16, 'three-back'), (17, 'three-inside')):
+                               (16, 'three-back'), (17, 'three-inside'), (19, 'long-gap'),
+                               (20, 'long-shared')):
                 region = stripe(row)
                 red_x, blue_x = set(), set()
                 for i, (r, g, b) in enumerate(region.getdata()):

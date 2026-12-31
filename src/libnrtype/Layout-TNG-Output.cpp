@@ -257,7 +257,7 @@ struct DecorationPolyline
 
     // A glyph crossing another joint follows its advance chord. Check the
     // actual origin and rotation just as on a single straight leg.
-    bool follows(Layout const &layout, Layout::Glyph const &glyph, double x) const
+    bool follows(Layout const &layout, Layout::Glyph const &glyph, double x, bool implicit_rotation) const
     {
         auto const chord = point(x + glyph.advance) - point(x);
         auto const width = chord.length();
@@ -265,8 +265,22 @@ struct DecorationPolyline
         auto const axis = chord / width;
         auto const centre = point(x + glyph.advance / 2);
         auto const allowance = tolerance(std::max({x, std::abs(centre.x()), std::abs(centre.y())}));
-        return Geom::are_near(Geom::Point(std::cos(glyph.rotation), std::sin(glyph.rotation)), axis, 1e-6) &&
-               Geom::are_near(glyph.transform(layout).translation(), centre - axis * (glyph.advance / 2), allowance);
+        auto const drawn = Geom::Point(std::cos(glyph.rotation), std::sin(glyph.rotation));
+        if (!Geom::are_near(drawn, axis, 1e-6)) {
+            // fitToPathAlign rotates before storing the fitted span start
+            // as a float. A rounded cap can put a sliver of the advance
+            // onto the next leg. Try the same advance ending or starting
+            // exactly at the joint, keeping the strict rotation check.
+            if (!implicit_rotation) return false;
+            auto const start = joint_at(x);
+            auto const end = joint_at(x + glyph.advance);
+            if (!start && !end) return false;
+            auto const left = start ? legs[start].start : point(legs[end].distance - glyph.advance);
+            auto const right = end ? legs[end].start : point(legs[start].distance + glyph.advance);
+            auto const length = Geom::distance(left, right);
+            if (!(length > Geom::EPSILON) || !Geom::are_near(drawn, (right - left) / length, 1e-6)) return false;
+        }
+        return Geom::are_near(glyph.transform(layout).translation(), centre - axis * (glyph.advance / 2), allowance);
     }
 };
 
@@ -313,7 +327,8 @@ bool plain_decorated_span(Layout const &layout, Layout::Span const &s, Layout::I
     if (glyphs.empty() || glyphs.size() > 4096) return false;
     double x = s.x_start;
     for (auto const &g : glyphs) {
-        if (g.hidden || !(g.advance > 0) || g.vertical_scale != 1 || !path.follows(layout, g, x)) return false;
+        if (g.hidden || !(g.advance > 0) || g.vertical_scale != 1 ||
+            !path.follows(layout, g, x, src.rotate.empty())) return false;
         if (characters) {
             auto const &c = (*characters)[g.in_character];
             if (c.in_glyph != &g - layout.glyphs().data() ||

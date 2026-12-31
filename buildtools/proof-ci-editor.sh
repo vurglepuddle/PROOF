@@ -244,7 +244,7 @@ if [[ $scope == plates ]]; then
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --path-decoration-only \
         --output "$(cygpath -am "$run/path-decoration")" | tr -d '\r' | tee "$run/path-decoration.log"
-    grep -Fq '31/31 checks passed.' "$run/path-decoration.log"
+    grep -Fq '47/47 checks passed.' "$run/path-decoration.log"
     python -sPB testfiles/cli_tests/path-decoration-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --gs "$prefix/bin/gswin64c.exe" \

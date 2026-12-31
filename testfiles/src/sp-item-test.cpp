@@ -541,15 +541,20 @@ TEST_F(SPItemTest, DecorationBendsAllowLargeCoordinatesAndRedundantNodes)
     struct Example {
         std::string d;
         double middle;
+        std::string size = "24";
     };
     for (auto const &example : std::array{
              Example{"M5010 77 L5054 66 L5160 25 L5266 66 L5310 77", 5160},
              Example{"M10 77 L5054 66 L5160 25 L5266 66 L10310 77", 5160},
+             // These sizes leave the fitted cap fractions of a unit
+             // beyond the joint when its position is stored as a float.
+             Example{"M10 77 L5054 66 L5160 25 L5266 66 L10310 77", 5160, "24.001"},
+             Example{"M10 77 L5054 66 L5160 25 L5266 66 L10310 77", 5160, "20"},
              Example{"M40 85 L80 85 L140 40 L160 25 L180 40 L240 85 L280 85", 160},
              Example{"M40 85 L80 85 L80 85 L160 25 L240 85 L280 85", 160}}) {
-        SCOPED_TRACE(example.d);
+        SCOPED_TRACE(example.d + " at " + example.size);
         std::string const svg = R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-            width="11000" height="100" font-size="24" text-anchor="middle">
+            width="11000" height="100" font-size=")" + example.size + R"(" text-anchor="middle">
             <defs><path id="p" d=")" + example.d + R"("/></defs>
             <text id="gap"><textPath xlink:href="#p" startOffset="50%"><tspan
                 style="text-decoration:line-through #c00">HHH</tspan><tspan
@@ -594,6 +599,7 @@ TEST_F(SPItemTest, IndependentLineGapsRequireTwoVisibleRuns)
     add("transparent", R"(opacity="0")");
     add("translucent", R"(opacity=".5")");
     add("shifted", R"(baseline-shift="2")");
+    add("rotated", R"(rotate=".003")");
     svg += R"svg(<g filter="url(#soft)">)svg";
     add("effect");
     svg += R"(</g><g opacity="0">)";
@@ -608,7 +614,7 @@ TEST_F(SPItemTest, IndependentLineGapsRequireTwoVisibleRuns)
     auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
     ASSERT_TRUE(doc);
     doc->ensureUpToDate();
-    for (auto id : {"painted", "hidden", "transparent", "translucent", "shifted",
+    for (auto id : {"painted", "hidden", "transparent", "translucent", "shifted", "rotated",
                     "effect", "ancestor", "clip", "mask", "marker"}) {
         SCOPED_TRACE(id);
         auto const *text = cast<SPText>(doc->getObjectById(id));
