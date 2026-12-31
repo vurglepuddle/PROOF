@@ -28,6 +28,7 @@ def main():
     scope = ap.add_mutually_exclusive_group()
     scope.add_argument("--corpus", type=Path)
     scope.add_argument("--painted-clip-only", action="store_true")
+    scope.add_argument("--open-only", action="store_true", help="Check failed opens and real PDF fallback")
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -70,6 +71,10 @@ def main():
                    "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb\n(Artwork) Ln\n0 A 0 Xw\n"
                    + art + "LB\n%AI5_EndLayer--\n"
                    "%%PageTrailer\nshowpage\n%%EOF\n")
+        if page is None:
+            records = records.replace("%%EndComments", "%AI5_FileFormat 3\n%%EndComments")
+            path.write_bytes(records.encode("ascii"))
+            return
         stream = lambda s: f"<< /Length {len(s)} >>\nstream\n{s}\nendstream"
         objects = {
             1: "<< /Type /Catalog /Pages 2 0 R >>",
@@ -92,6 +97,57 @@ def main():
         pdf += "".join(f"{offsets[n]:010d} 00000 n \n" for n in sorted(objects))
         pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
         path.write_bytes(pdf.encode("ascii"))
+
+    if args.open_only:
+        # The same damaged picture has different outcomes depending on whether
+        # there is a real PDF page. Never treat a pre-existing SVG as success.
+        body = ("%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 1 1 8 3 0 0 0 0 XI\n%FF00\n"
+                "%AI5_EndRaster\nN\n0 g\n10 20 m 10 60 L 90 60 L 90 20 L h f\n")
+        old = out / "old.ai"
+        bad = out / "cut.ai"
+        fallback = out / "fallback.ai"
+        native_fixture(fallback, "0 g 10 20 80 40 re f", body)
+        native_fixture(bad, None, body)
+        native_fixture(old, None, body.replace("%FF00\n", "%FF0080\n"))
+        route = b"opens from its PDF page"
+        for src in (old, fallback):
+            target = src.with_suffix(".svg")
+            run(src.stem, [exe, src, f"--export-filename={target}"])
+            log = (out / (src.stem + ".log")).read_bytes()
+            root = ET.parse(target).getroot()
+            check(src.stem + " reads the expected representation", (route in log) == (src == fallback))
+            if src == old:
+                check("old picture and following path", len(list(root.iter("{http://www.w3.org/2000/svg}image"))) == 1
+                      and len(list(root.iter("{http://www.w3.org/2000/svg}path"))) == 1)
+        broken = out / "broken.svg"
+        broken.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"><path d="M1 1L2 2"/>')
+        for label, files, data in (("cut", [bad], b""), ("missing", [out / "absent.ai"], b""),
+                                   ("pipe", ["--pipe"], b"<svg"), ("ambiguous", [old, fallback], b""),
+                                   ("truncated", [broken], b"")):
+            target = out / (label + "-previous.svg")
+            target.write_bytes(b"previous output")
+            p = subprocess.run([exe, *files, f"--export-filename={target}"], input=data,
+                               capture_output=True, env=env, timeout=60)
+            log = p.stdout + p.stderr
+            (out / (label + ".log")).write_bytes(log)
+            check(label + " export fails without touching the destination",
+                  p.returncode != 0 and target.read_bytes() == b"previous output", str(p.returncode))
+            if label == "cut":
+                check("failed records name the reason without claiming a PDF page",
+                      route not in log and b"raster data" in log and b"No readable PDF page" in log)
+        complete = broken.read_bytes() + b"</svg>"
+        normal = out / "complete.svg"
+        normal.write_bytes(complete)
+        for label, files, data in (("file", [normal], b""), ("stdin", ["--pipe"], complete)):
+            target = out / (label + "-out.svg")
+            p = subprocess.run([exe, *files, f"--export-filename={target}"], input=data,
+                               capture_output=True, env=env, timeout=60)
+            check(label + " complete SVG still exports", p.returncode == 0 and target.is_file()
+                  and len(list(ET.parse(target).getroot().iter("{http://www.w3.org/2000/svg}path"))) == 1)
+        (out / "report.json").write_text(json.dumps(checks, indent=2), encoding="utf-8")
+        passed = sum(c["passed"] for c in checks)
+        print(f"{passed}/{len(checks)} opening checks passed.")
+        raise SystemExit(0 if passed == len(checks) else 1)
 
     if args.painted_clip_only:
         # Three coincident private paths describe the fill, clipping edge

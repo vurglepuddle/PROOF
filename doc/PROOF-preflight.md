@@ -318,6 +318,13 @@ inkscape --preflight=print --preflight-cmyk-limit=300 drawing.svg
 inkscape --preflight=print --preflight-type=7 --preflight-line=0.3 --preflight-strict first.svg second.svg
 ```
 
+Print preflight and automatic command-line export require a well-formed
+SVG input, including SVGZ and SVG supplied on standard input. If a file is
+truncated, the command fails before generating a report or replacing an
+output for that file. Other inputs in the same batch can still finish.
+Use File > Open to try recovering a damaged drawing and inspect it before
+saving a copy.
+
 The command assumes document bleed unless given `--preflight-trim-only`.
 It does not read the PDF dialog for this choice. In report data,
 `include_page_bleed` selects the document values. Each page records

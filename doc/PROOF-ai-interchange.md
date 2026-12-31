@@ -39,6 +39,12 @@ a complex page can still take time. The window closes before the PDF import
 dialog. Startup keeps its own splash. Command-line actions, file imports
 into an existing drawing and `--no-splash` skip the extra window.
 
+If the editable records fail and PROOF cannot read a PDF page, File > Open
+keeps the current tab and shows the reason for the failure. A command-line
+export returns a failure status when the source could not be opened.
+Run `ai-interchange-smoke.py --open-only` to check a real PDF fallback,
+a file without one and the previous output after an unsuccessful export.
+
 The native reader reconstructs supported layers, paths, compound clips,
 gradients, patterns, meshes, masks, process/spot colours, document profiles,
 pictures and editable type. Some live Illustrator objects retain their drawn

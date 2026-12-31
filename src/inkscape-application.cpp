@@ -56,6 +56,7 @@
 
 #include <giomm/file.h>
 #include <glibmm/i18n.h>  // Internationalization
+#include <glibmm/markup.h>
 #include <gtkmm/application.h>
 #include <gtkmm/window.h>
 #ifdef _WIN32
@@ -110,6 +111,7 @@
 #include "io/file-export-status.h"
 #include "io/fix-broken-links.h"    // Fix up references.
 #include "io/recent-files.h"
+#include "io/sys.h"
 #include "io/resource.h"            // TEMPLATE
 #include "object/sp-root.h"         // Inkscape version.
 #include "preflight/report.h"
@@ -460,6 +462,7 @@ std::pair<SPDocument *, bool> InkscapeApplication::document_open(Glib::RefPtr<Gi
                              !_batch_process && !_use_shell && !_auto_export && _command_line_actions_input.empty();
     Inkscape::UI::OpeningDocument opening(interactive ? file->get_path() : std::string{});
 #endif
+    Inkscape::IO::ExportInput input(_auto_export || print_check ? file->get_path() : std::string{});
     auto [document, cancelled] = ink_file_open(file);
     if (cancelled) {
         return {nullptr, true};
@@ -496,6 +499,7 @@ std::pair<SPDocument *, bool> InkscapeApplication::document_open(Glib::RefPtr<Gi
 SPDocument *InkscapeApplication::document_open(std::span<char const> buffer)
 {
     // Open file
+    Inkscape::IO::ExportInput input({}, _auto_export || print_check ? buffer.data() : nullptr);
     auto document = ink_file_open(buffer);
 
     if (!document) {
@@ -1148,6 +1152,7 @@ void InkscapeApplication::create_window(Glib::RefPtr<Gio::File> const &file)
     bool cancelled = false;
 
     if (file) {
+        Inkscape::FileOpenFailure failure(file->get_path());
         std::tie(document, cancelled) = document_open(file);
         if (cancelled) return; // Keep the previous tab and window active.
         if (document) {
@@ -1160,9 +1165,15 @@ void InkscapeApplication::create_window(Glib::RefPtr<Gio::File> const &file)
             std::cerr << "InkscapeApplication::create_window: Failed to load: "
                       << file->get_parse_name().raw() << std::endl;
 
-            gchar *text = g_strdup_printf(_("Failed to load the requested file %s"), file->get_parse_name().c_str());
-            sp_ui_error_dialog(text);
-            g_free(text);
+            auto *title = g_strdup_printf(_("Failed to load the requested file %s"), file->get_parse_name().c_str());
+            Glib::ustring text(title);
+            g_free(title);
+            if (!failure.detail().empty()) {
+                text += "\n\n";
+                text += Inkscape::IO::sanitizeString(failure.detail().c_str());
+            }
+            sp_ui_error_dialog(Glib::Markup::escape_text(text).c_str());
+            return; // A failed open must leave the active tab and its window in place.
         }
 
     } else {
@@ -1441,7 +1452,7 @@ void InkscapeApplication::on_activate()
     }
 
     if (!document) {
-        if (print_check) Inkscape::IO::export_exit_status = EXIT_FAILURE;
+        if (print_check || _auto_export) Inkscape::IO::export_exit_status = EXIT_FAILURE;
         return;
     }
 
@@ -1498,6 +1509,7 @@ void InkscapeApplication::on_open(Gio::Application::type_vec_files const &files,
                      "(output file would be overwritten for each input file). "
                      "Please use '--export-type' instead and rename manually."
                   << std::endl;
+        Inkscape::IO::export_exit_status = EXIT_FAILURE;
         return;
     }
 
@@ -1508,7 +1520,7 @@ void InkscapeApplication::on_open(Gio::Application::type_vec_files const &files,
         // Open file
         auto [document, cancelled] = document_open(file);
         if (!document) {
-            if (print_check) Inkscape::IO::export_exit_status = EXIT_FAILURE;
+            if (print_check || _auto_export) Inkscape::IO::export_exit_status = EXIT_FAILURE;
             if (!cancelled) {
                 std::cerr << "InkscapeApplication::on_open: failed to create document!" << std::endl;
             }

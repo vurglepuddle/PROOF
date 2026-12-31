@@ -11,11 +11,44 @@
 #define SEEN_UI_ERROR_HANDLER_H
 
 #include <gtkmm/messagedialog.h>
+#include <string>
+#include <utility>
 
 #include "ui/dialog-run.h"
 
 namespace Inkscape
 {
+
+// Capture a loader's explanation only while the caller is opening this
+// file. Another format may still succeed, in which case the caller drops
+// the message. Nested opens and unrelated previews cannot replace it.
+class FileOpenFailure final
+{
+public:
+    explicit FileOpenFailure(std::string path)
+        : _path(std::move(path)), _previous(_current)
+    {
+        _current = this;
+    }
+    ~FileOpenFailure() { _current = _previous; }
+    FileOpenFailure(FileOpenFailure const &) = delete;
+    FileOpenFailure &operator=(FileOpenFailure const &) = delete;
+
+    static void report(char const *path, std::string detail)
+    {
+        if (_current && path && !_current->_path.empty() && _current->_path == path) {
+            _current->_detail = std::move(detail);
+        }
+    }
+
+    std::string const &detail() const { return _detail; }
+
+private:
+    inline static thread_local FileOpenFailure *_current = nullptr;
+    std::string _path;
+    std::string _detail;
+    FileOpenFailure *_previous;
+};
 
 class ErrorReporter {
 public:

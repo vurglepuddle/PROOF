@@ -83,6 +83,7 @@
 #include "ui/builder-utils.h"
 #include "ui/dialog-events.h"
 #include "ui/dialog-run.h"
+#include "ui/error-reporter.h"
 #include "ui/pack.h"
 #include "ui/startup-splash.h"
 #include "util/gobjectptr.h"
@@ -750,6 +751,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     // reads fully but draws differently is offered in the import dialog, with how far it differs
     // (the owner's decision of 2026-10-14): the page may be what is wrong.
     std::optional<AiNativeOpen> differing;
+    std::optional<std::string> ai_reason;
     if (mod && mod->get_id() && std::string_view(mod->get_id()) == "org.inkscape.input.ai" &&
         Inkscape::Preferences::get()->getBool("/options/aiimport/native", true)) {
         std::string reason;
@@ -779,9 +781,7 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
             }
             differing = std::move(native);
         }
-        g_message(differing ? "%s opens from its PDF page unless its own art is chosen: %s"
-                            : "%s opens from its PDF page: %s",
-                  uri, reason.c_str());
+        ai_reason = std::move(reason);
     }
 
     // Open the file using poppler
@@ -794,6 +794,15 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
     pdf_doc = _POPPLER_MAKE_SHARED_PDFDOC(uri); // TODO: Could ask for password
 
     if (!pdf_doc->isOk()) {
+        if (ai_reason) {
+            g_message("%s: could not open Illustrator artwork (%s). No readable PDF page is available.",
+                      uri, ai_reason->c_str());
+            if (!is_importing) {
+                std::string detail = _("PROOF could not read the editable artwork or open a PDF page.");
+                if (!ai_reason->empty()) detail += "\n" + *ai_reason;
+                FileOpenFailure::report(uri, std::move(detail));
+            }
+        }
         int error = pdf_doc->getErrorCode();
         if (error == errEncrypted) {
             g_message("Document is encrypted.");
@@ -822,6 +831,11 @@ std::unique_ptr<SPDocument> PdfInput::open(Input *mod, char const *uri, bool is_
         return nullptr;
     }
 
+    if (ai_reason) {
+        g_message(differing ? "%s opens from its PDF page unless its own art is chosen: %s"
+                            : "%s opens from its PDF page: %s",
+                  uri, ai_reason->c_str());
+    }
     overprint_preview = rgb_overprint_preview(*pdf_doc);
     if (overprint_preview) {
         Object null;

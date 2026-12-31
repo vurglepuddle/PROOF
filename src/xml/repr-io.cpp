@@ -25,6 +25,7 @@
 #include "xml/text-node.h"
 #include "xml/node.h"
 
+#include "io/file-export-status.h"
 #include "io/sys.h"
 #include "io/stream/stringstream.h"
 #include "io/stream/gzipstream.h"
@@ -172,7 +173,8 @@ int XmlSource::setFile(char const *filename)
 
 xmlDocPtr XmlSource::readXml()
 {
-    int parse_options = XML_PARSE_HUGE | XML_PARSE_RECOVER;
+    int parse_options = XML_PARSE_HUGE;
+    if (!Inkscape::IO::ExportInput::is_file(filename)) parse_options |= XML_PARSE_RECOVER;
 
     Inkscape::Preferences *prefs = Inkscape::Preferences::get();
     bool allowNetAccess = prefs->getBool("/options/externalresources/xml/allow_net_access", false);
@@ -330,7 +332,8 @@ Document *sp_repr_read_mem (const gchar * buffer, gint length, const gchar *defa
 
     g_return_val_if_fail (buffer != nullptr, NULL);
 
-    int parser_options = XML_PARSE_HUGE | XML_PARSE_RECOVER;
+    int parser_options = XML_PARSE_HUGE;
+    if (!Inkscape::IO::ExportInput::is_buffer(buffer)) parser_options |= XML_PARSE_RECOVER;
     parser_options |= XML_PARSE_NONET; // TODO: should we allow network access?
                                        // proper solution would be to check the preference "/options/externalresources/xml/allow_net_access"
                                        // as done in XmlSource::readXml which gets called by the analogous sp_repr_read_file()

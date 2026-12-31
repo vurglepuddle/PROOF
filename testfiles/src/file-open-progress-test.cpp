@@ -14,6 +14,8 @@
 #include "extension/internal/pdfinput/pdf-input.h"
 #include "inkscape.h"
 #include "io/file.h"
+#include "io/file-export-status.h"
+#include "ui/error-reporter.h"
 #include "util/scope_exit.h"
 #endif
 #include <cstdlib>
@@ -164,6 +166,74 @@ TEST(FileOpenProgressTest, StartupStillClosesIndependently)
 #if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
 class FileOpenCancelTest : public DocPerCaseTest {};
 
+TEST_F(FileOpenCancelTest, RecoveryIsDisabledOnlyForTheRequestedExportSource)
+{
+    using namespace Inkscape;
+    std::string const input = "<svg xmlns='http://www.w3.org/2000/svg'><path d='M1 1L2 2'/>";
+    std::string const other = input;
+    auto dir = g_dir_make_tmp("proof-recovery-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    auto const path = std::string(dir) + G_DIR_SEPARATOR_S + "partial.svg";
+    auto cleanup = scope_exit([&] {
+        g_remove(path.c_str());
+        g_rmdir(dir);
+        g_free(dir);
+    });
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), input.data(), input.size(), nullptr));
+    ASSERT_TRUE(SPDocument::createNewDoc(path.c_str()));
+    {
+        IO::ExportInput file(path);
+        EXPECT_FALSE(SPDocument::createNewDoc(path.c_str()));
+        EXPECT_TRUE(SPDocument::createNewDocFromMem(input));
+        {
+            IO::ExportInput pipe({}, input.data());
+            EXPECT_FALSE(SPDocument::createNewDocFromMem(input));
+            EXPECT_TRUE(SPDocument::createNewDocFromMem(other));
+            EXPECT_TRUE(SPDocument::createNewDoc(path.c_str()));
+        }
+        EXPECT_FALSE(SPDocument::createNewDoc(path.c_str()));
+    }
+    EXPECT_TRUE(SPDocument::createNewDoc(path.c_str()));
+    EXPECT_TRUE(SPDocument::createNewDocFromMem(input));
+}
+
+TEST_F(FileOpenCancelTest, FailureNamesTheUnreadableArtWithoutClaimingAPdfFallback)
+{
+    using namespace Inkscape;
+    if (!Extension::db.get("org.inkscape.input.ai")) Extension::Internal::PdfInput::init();
+    auto dir = g_dir_make_tmp("proof-open-error-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    auto const path = std::string(dir) + G_DIR_SEPARATOR_S + "incomplete.ai";
+    auto cleanup = scope_exit([&] {
+        g_remove(path.c_str());
+        g_rmdir(dir);
+        g_free(dir);
+    });
+    // Only two of the three channels in an old RGB image, then a complete path.
+    char const *records = "%!PS-Adobe-3.0\n%%BoundingBox: 0 0 200 100\n%AI5_FileFormat 3\n%AI3_Cropmarks: 0 0 200 100\n"
+                          "%AI5_RulerUnits: 1\n%AI9_ColorModel: 1\n%%EndComments\n%%BeginSetup\n%%EndSetup\n"
+                          "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb\n(Artwork) Ln\n0 A 0 Xw\n"
+                          "%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 1 1 8 3 0 0 0 0 XI\n%FF00\n%AI5_EndRaster\nN\n"
+                          "0 g\n10 20 m 10 60 L 90 60 L 90 20 L h f\nLB\n%AI5_EndLayer--\n%%PageTrailer\nshowpage\n%%EOF\n";
+    ASSERT_TRUE(g_file_set_contents(path.c_str(), records, -1, nullptr));
+    auto file = Gio::File::create_for_path(path);
+    FileOpenFailure outer("outer.ai");
+    FileOpenFailure::report("outer.ai", "Keep this message");
+    {
+        FileOpenFailure failure(file->get_path());
+        FileOpenFailure::report("other.ai", "Wrong file");
+        EXPECT_TRUE(failure.detail().empty());
+        auto [document, cancelled] = ink_file_open(file);
+        EXPECT_FALSE(cancelled);
+        EXPECT_FALSE(document);
+        EXPECT_NE(failure.detail().find("raster data"), std::string::npos) << failure.detail();
+        EXPECT_EQ(failure.detail().find("opens from its PDF page"), std::string::npos);
+    }
+    EXPECT_EQ(outer.detail(), "Keep this message");
+    FileOpenFailure next(file->get_path());
+    EXPECT_TRUE(next.detail().empty());
+}
+
 TEST_F(FileOpenCancelTest, CancelStopsFileOpenBeforeAnyFallback)
 {
     if (!show_windows()) GTEST_SKIP();
@@ -190,6 +260,7 @@ TEST_F(FileOpenCancelTest, CancelStopsFileOpenBeforeAnyFallback)
     ASSERT_TRUE(file);
     INKSCAPE.use_gui(true);
     {
+        FileOpenFailure failure(file->get_path());
         OpeningDocument opening(file->get_path());
         std::atomic_bool requested = false;
         std::jthread cancel([&](std::stop_token stop) {
@@ -206,6 +277,7 @@ TEST_F(FileOpenCancelTest, CancelStopsFileOpenBeforeAnyFallback)
         cancel.join();
         EXPECT_TRUE(requested.load());
         EXPECT_TRUE(cancelled);
+        EXPECT_TRUE(failure.detail().empty());
         EXPECT_FALSE(document);
         EXPECT_FALSE(our_window());
     }
