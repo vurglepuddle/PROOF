@@ -6,6 +6,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include <cairomm/context.h>
+#include <cairomm/surface.h>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtkmm/box.h>
@@ -26,6 +28,8 @@
 #include <gtkmm/textview.h>
 #include <gtkmm/window.h>
 
+#include "colors/cms/profile.h"
+#include "colors/document-colors.h"
 #include "desktop.h"
 #include "document.h"
 #include "inkscape.h"
@@ -385,6 +389,7 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
         ASSERT_TRUE(map->get_focusable() && map->get_mapped());
         EXPECT_FALSE(layer->list_mnemonic_labels().empty());
         ASSERT_EQ(layer->get_model()->get_n_items(), 6u);
+        EXPECT_NE(legend->get_text().raw().find("Assign a CMYK profile"), std::string::npos);
         EXPECT_EQ(layer->get_selected(), 0u);
         EXPECT_NE(legend->get_text().raw().find("Red stripes"), std::string::npos);
         EXPECT_NE(amounts->get_text().raw().find("Above limit"), std::string::npos);
@@ -480,6 +485,115 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
     settle();
     EXPECT_FALSE(visible_coverage());
     EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, InkCoverageShowsProcessColorsWithoutChangingPlates)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="240" height="120">
+          <defs><linearGradient id="foil" inkscape:swatch="solid" proof:ink="Foil" proof:ink-tint="1"
+            proof:ink-alternate="device-cmyk(1 0 0 0)"><stop stop-color="device-cmyk(1 0 0 0)"/></linearGradient></defs>
+          <rect width="240" height="120" fill="device-cmyk(0 0 1 0)"/>
+          <rect x="60" width="120" height="120" opacity=".5" fill="device-cmyk(0 0 0 1)"/>
+          <rect x="12" y="12" width="36" height="36" fill="url(#foil)"/>
+          <rect x="192" y="12" width="36" height="36" fill="#00ff00"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const press = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(press);
+    ASSERT_TRUE(Colors::DocumentColors::assign(doc.get(), Colors::Space::Type::CMYK, press,
+                                               Colors::RenderingIntent::RELATIVE_COLORIMETRIC).empty());
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    doc->setModifiedSinceSave(false);
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    show_ink_coverage(desktop, 80);
+    auto window = visible_coverage();
+    ASSERT_TRUE(window);
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
+    auto layer = dynamic_cast<Gtk::DropDown *>(widget("CoverageLayer"));
+    auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
+    auto legend = dynamic_cast<Gtk::Label *>(widget("CoverageLegend"));
+    auto amounts = dynamic_cast<Gtk::Label *>(widget("CoverageAmounts"));
+    auto measure = dynamic_cast<Gtk::Button *>(widget("CoverageMeasure"));
+    auto map = widget("CoverageMap");
+    ASSERT_TRUE(layer && peak && legend && amounts && measure && map);
+    for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+    ASSERT_TRUE(layer->get_model());
+    ASSERT_EQ(layer->get_model()->get_n_items(), 7u) << legend->get_text();
+    EXPECT_EQ(layer->get_selected(), 0u);
+    settle();
+    auto const map_height = map->get_height();
+    auto const max = peak->get_text();
+    EXPECT_NE(legend->get_text().raw().find("Red stripes"), std::string::npos);
+    layer->set_selected(6);
+    settle();
+    EXPECT_EQ(peak->get_text(), max);
+    EXPECT_EQ(map->get_height(), map_height);
+    EXPECT_NE(legend->get_text().raw().find(press->getName()), std::string::npos) << legend->get_text();
+    EXPECT_NE(legend->get_text().raw().find("Spot plates are hidden"), std::string::npos);
+    EXPECT_EQ(legend->get_text().raw().find("Red stripes"), std::string::npos);
+    EXPECT_NE(legend->get_text().raw().find("Yellow hatching"), std::string::npos);
+    // Read the middle of the rendered map, away from the initial peak cursor.
+    auto paintable = gtk_widget_paintable_new(GTK_WIDGET(map->gobj()));
+    auto release = scope_exit([&] { g_object_unref(paintable); });
+    auto snapshot = gtk_snapshot_new();
+    gdk_paintable_snapshot(paintable, snapshot, map->get_width(), map->get_height());
+    auto node = gtk_snapshot_free_to_node(snapshot);
+    ASSERT_TRUE(node);
+    auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::RGB24, map->get_width(), map->get_height());
+    auto cr = Cairo::Context::create(surface);
+    gsk_render_node_draw(node, cr->cobj());
+    gsk_render_node_unref(node);
+    surface->flush();
+    auto row = reinterpret_cast<std::uint32_t const *>(surface->get_data() + (map->get_height() / 2) * surface->get_stride());
+    auto color = row[map->get_width() / 2];
+    EXPECT_NEAR(int((color >> 16) & 255), 149, 3);
+    EXPECT_NEAR(int((color >> 8) & 255), 144, 3);
+    EXPECT_NEAR(int(color & 255), 90, 3);
+    auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(map->gobj()));
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_GESTURE_CLICK(controller)) {
+            g_signal_emit_by_name(controller, "pressed", 1, map->get_width() / 2., map->get_height() / 2.);
+        }
+        g_object_unref(controller);
+    }
+    g_object_unref(controllers);
+    if (auto path = g_getenv("PROOF_TEST_INK_PREVIEW")) {
+        settle();
+        auto win = gtk_widget_paintable_new(GTK_WIDGET(window->gobj()));
+        auto snap = gtk_snapshot_new();
+        gdk_paintable_snapshot(win, snap, window->get_width(), window->get_height());
+        auto root = gtk_snapshot_free_to_node(snap);
+        ASSERT_TRUE(root);
+        auto output = gsk_renderer_render_texture(gtk_native_get_renderer(GTK_NATIVE(window->gobj())), root, nullptr);
+        ASSERT_TRUE(output);
+        EXPECT_TRUE(gdk_texture_save_to_png(output, path));
+        g_object_unref(output);
+        gsk_render_node_unref(root);
+        g_object_unref(win);
+    }
+    auto const reading = amounts->get_text();
+    EXPECT_NE(reading.raw().find("Y 50%    K 50%"), std::string::npos) << reading;
+    EXPECT_NE(reading.raw().find("Above limit"), std::string::npos);
+    layer->set_selected(0);
+    auto const combined = amounts->get_text();
+    EXPECT_EQ(combined.raw(), reading.raw());
+    EXPECT_NE(legend->get_text().raw().find("Red stripes"), std::string::npos);
+    EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    ASSERT_TRUE(Colors::DocumentColors::assign(doc.get(), Colors::Space::Type::CMYK, {},
+                                               Colors::RenderingIntent::RELATIVE_COLORIMETRIC).empty());
+    settle();
+    EXPECT_FALSE(map->get_mapped());
+    window->close();
+    settle();
+    EXPECT_FALSE(visible_coverage());
 }
 
 TEST(PreflightWindowTest, InkCoverageReportsPageRelativeSamplesAndIncompleteAreas)

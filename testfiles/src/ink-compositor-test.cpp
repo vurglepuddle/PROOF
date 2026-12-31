@@ -10,6 +10,7 @@
 #include "display/ink/ink-compositor.h"
 #include "display/ink/plate-renderer.h"
 #include "display/retained-samples.h"
+#include "colors/cms/profile.h"
 #include "colors/ink/plate-scene.h"
 #include "doc-per-case-test.h"
 #include "document-undo.h"
@@ -152,6 +153,59 @@ TEST(InkCompositorTest, PlatePreviewKeepsThinPeaksLimitsAndUnknownRegionsIndepen
     EXPECT_TRUE(missing->peaks.empty());
     EXPECT_FALSE(missing->coverage.peak);
     EXPECT_EQ(missing->flags.at(0), PlatePreview::Unassessed);
+}
+
+TEST(InkCompositorTest, ProcessColorUsesOneCompositeSampleAndTheSuppliedPress)
+{
+    auto const cmyk = Colors::CMS::Profile::create_from_uri(INKSCAPE_TESTS_DIR "/data/colors/default_cmyk.icc");
+    ASSERT_TRUE(cmyk);
+    ProcessProfile press{cmyk->dumpData(), Colors::RenderingIntent::RELATIVE_COLORIMETRIC};
+    InkCompositor page(6, 1, spots);
+    auto mask = [](std::array<std::uint8_t, 6> const &a) { return InkCoverage{1, a, 6}; };
+    page.paint(process(1, 0, 0, 0), mask({255}));
+    page.paint(process(0, 1, 0, 0), mask({0, 255}));
+    page.paint(process(0, 0, 1, 0), mask({0, 0, 255, 255, 255}));
+    page.paint(process(0, 0, 0, 1), mask({0, 0, 255, 255}), .5);
+    page.paint(spot(S, 1), mask({0, 0, 0, 255}), 1, true);
+    page.paint(spot(S, 1), mask({0, 0, 0, 0, 255}));
+    page.paint_unknown(mask({0, 0, 0, 0, 0, 255}));
+    auto const tile = std::move(page).finish();
+    auto const view = preview_plates(tile, 80., 512, {}, &press);
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->process_rgb.size(), 6u);
+    auto rgb = [](std::uint32_t pixel, int r, int g, int b) {
+        EXPECT_NEAR(int(pixel >> 16), r, 3);
+        EXPECT_NEAR(int((pixel >> 8) & 255), g, 3);
+        EXPECT_NEAR(int(pixel & 255), b, 3);
+    };
+    // SWOP to sRGB, relative with black point compensation. The overlap
+    // converts 50% Y and 50% K together before conversion to display RGB.
+    rgb(view->process_rgb[0], 0, 174, 239);
+    rgb(view->process_rgb[1], 236, 0, 140);
+    rgb(view->process_rgb[2], 149, 144, 90);
+    EXPECT_EQ(view->process_rgb[2], view->process_rgb[3]); // Spot overprint.
+    rgb(view->process_rgb[4], 255, 255, 255); // Spot knockout.
+    EXPECT_EQ(view->flags[5], PlatePreview::Unassessed);
+    EXPECT_EQ(view->process_rgb[5], 0u);
+    auto reduced = preview_plates(tile, 80., 3, {}, &press);
+    ASSERT_TRUE(reduced);
+    ASSERT_EQ(reduced->process_rgb.size(), 3u);
+    EXPECT_EQ(reduced->process_rgb[0], view->process_rgb[1]); // Magenta, never C + M.
+    EXPECT_EQ(reduced->process_rgb[2], 0u);
+    EXPECT_EQ(reduced->coverage.above_limit, view->coverage.above_limit);
+    press.intent = Colors::RenderingIntent::ABSOLUTE_COLORIMETRIC;
+    auto absolute = preview_plates(tile, {}, 512, {}, &press);
+    ASSERT_TRUE(absolute);
+    ASSERT_EQ(absolute->process_rgb.size(), 6u);
+    rgb(absolute->process_rgb[4], 225, 223, 216);
+    auto const srgb = Colors::CMS::Profile::create_srgb();
+    ASSERT_TRUE(srgb);
+    press.bytes = srgb->dumpData();
+    auto invalid = preview_plates(tile, 80., 512, {}, &press);
+    ASSERT_TRUE(invalid);
+    EXPECT_TRUE(invalid->process_rgb.empty());
+    EXPECT_EQ(invalid->density, view->density);
+    EXPECT_EQ(invalid->flags, view->flags);
 }
 
 TEST(InkCompositorTest, ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages)

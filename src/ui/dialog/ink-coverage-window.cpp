@@ -31,8 +31,10 @@
 
 #include "async/async.h"
 #include "async/channel.h"
+#include "colors/cms/profile.h"
 #include "colors/document-colors.h"
 #include "colors/ink/plate-scene.h"
+#include "colors/spaces/cms.h"
 #include "colors/spaces/enum.h"
 #include "desktop.h"
 #include "display/control/canvas-item-ptr.h"
@@ -53,6 +55,7 @@ struct Sample {
     std::optional<Ink::PlatePreview> view;
     Geom::Rect area;
     std::vector<std::string> names;
+    std::string press_name;
     unsigned page = 1, ppi = 96, limit = 0;
 };
 
@@ -69,6 +72,7 @@ private:
     void complete(std::shared_ptr<Sample> result);
     void clear(Glib::ustring const &message);
     void status(Glib::ustring const &message);
+    unsigned selected_plate() const;
     void change_layer();
     void read_sample(int x, int y);
     void locate(int x, int y);
@@ -197,7 +201,7 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
         else measure();
     });
     _locate.signal_clicked().connect([this] {
-        auto const layer = _layer.get_selected();
+        auto const layer = selected_plate();
         if (!_sample || layer >= _sample->view->peaks.size()) return;
         auto const peak = _sample->view->peaks[layer];
         _map.home();
@@ -326,10 +330,23 @@ void CoverageWindow::start(unsigned page, unsigned ppi, unsigned limit)
         // channel discards results even if delivery was already queued.
         auto scene = Ink::PlateScene::capture(*_doc, page);
         if (!_doc || !_busy) return;
+        Ink::ProcessProfile press;
+        std::string press_name;
+        if (auto space = Colors::DocumentColors::assignedSpace(_doc)) {
+            auto const profile = space->getProfile();
+            press_name = profile->getName();
+            press.intent = space->getIntent();
+            try {
+                press.bytes = profile->dumpData();
+            } catch (Colors::CMS::CmsProfileError const &) {
+                // A broken external profile must not hide valid ink readings.
+            }
+        }
         auto [sender, receiver] = Async::Channel::create();
         _channel = std::move(receiver);
         Async::fire_and_forget([weak = weak_from_this(), sender = std::move(sender),
-                                scene = std::move(scene), page, ppi, limit]() mutable {
+                                scene = std::move(scene), press = std::move(press),
+                                press_name = std::move(press_name), page, ppi, limit]() mutable {
             struct Stopped {};
             std::shared_ptr<Sample> result;
             try {
@@ -343,7 +360,8 @@ void CoverageWindow::start(unsigned page, unsigned ppi, unsigned limit)
                 result->tile = Ink::render_plates(scene, ppi, {}, checkpoint);
                 checkpoint();
                 auto const maximum = limit ? std::optional<double>(limit) : std::nullopt;
-                result->view = Ink::preview_plates(result->tile, maximum, 512, checkpoint);
+                result->view = Ink::preview_plates(result->tile, maximum, 512, checkpoint, &press);
+                result->press_name = std::move(press_name);
                 result->names = std::move(scene.names);
             } catch (Stopped const &) {
                 return;
@@ -378,10 +396,17 @@ void CoverageWindow::complete(std::shared_ptr<Sample> result)
     int w, h;
     rows->get_pixel_size(w, h);
     _amounts.set_size_request(-1, h);
+    // Switching plates changes the legend. Reserve its wrapped lines
+    // so the page and its marker do not jump as the warnings change.
+    auto legend = _legend.create_pango_layout("0\n0\n0\n0");
+    legend->get_pixel_size(w, h);
+    _legend.set_size_request(-1, h);
+    _legend.set_yalign(0);
     auto layers = Gtk::StringList::create({_("Combined CMYK"), _("Cyan"), _("Magenta"), _("Yellow"), _("Black")});
     for (auto i = std::size_t(Ink::FirstSpot); i < _sample->names.size(); ++i) {
         layers->append(Glib::ustring::compose(_("Spot %1 — %2"), i + 1 - Ink::FirstSpot, _sample->names[i]));
     }
+    if (!_sample->view->process_rgb.empty()) layers->append(_("Process colors only"));
     _map.set_page(std::shared_ptr<Ink::PlatePreview const>(_sample, &*_sample->view),
                   _sample->tile.width, _sample->tile.height);
     _layer.set_model(layers);
@@ -399,13 +424,23 @@ void CoverageWindow::complete(std::shared_ptr<Sample> result)
     announce_status(_measure, _peak.get_text() + ". " + message);
 }
 
+unsigned CoverageWindow::selected_plate() const
+{
+    auto const selected = _layer.get_selected();
+    // The optional color view shares the total CMYK cursor and peak.
+    if (_sample && !_sample->view->process_rgb.empty() && selected == _sample->names.size() + 1) return 0;
+    return selected;
+}
+
 void CoverageWindow::change_layer()
 {
-    auto const layer = _layer.get_selected();
-    if (!_sample || layer > _sample->names.size()) return;
-    _cue.reset();
-    _map.set_layer(layer);
+    if (!_sample) return;
     auto const &view = *_sample->view;
+    auto const layer = selected_plate();
+    bool const colors = layer != _layer.get_selected();
+    if (layer > _sample->names.size()) return;
+    _cue.reset();
+    _map.set_layer(layer, colors);
     if (!view.peaks.empty()) {
         auto const &peak = view.peaks[layer];
         auto const percent = std::format("{}%", std::round(peak.percent * 1000) / 1000);
@@ -420,17 +455,28 @@ void CoverageWindow::change_layer()
     Glib::ustring key = layer
         ? _("Darker means more ink on this plate, up to 100%.")
         : _("Darker means more CMYK, up to 400%.");
-    if (!layer && view.coverage.above_limit && *view.coverage.above_limit) {
-        key += _(" Red stripes mark areas above the CMYK limit.");
+    if (colors) {
+        key = _sample->press_name.empty() ? Glib::ustring(_("Sampled CMYK colors using the document profile."))
+                                          : Glib::ustring::compose(_("Sampled CMYK colors using %1."), _sample->press_name);
+        if (_sample->names.size() > Ink::FirstSpot) key += _(" Spot plates are hidden.");
+        key += _(" Use Combined CMYK to check the limit.");
+    } else if (!layer) {
+        if (view.coverage.above_limit && *view.coverage.above_limit) {
+            key += _(" Red stripes mark areas above the CMYK limit.");
+        }
+        if (view.process_rgb.empty() && view.coverage.assessed) {
+            key += _sample->press_name.empty() ? _(" Assign a CMYK profile for a color preview.")
+                                               : _(" Color preview unavailable for this profile.");
+        }
     }
     if (view.coverage.unknown) {
         key += _(" Yellow hatching marks unassessed areas.");
-        if (!layer && view.coverage.above_limit && *view.coverage.above_limit) {
+        if (!layer && !colors && view.coverage.above_limit && *view.coverage.above_limit) {
             key += _(" Red and yellow checks mean both.");
         }
     }
     _legend.set_text(key + _("\nClick or use arrow keys to read a pixel. Home finds the peak. Enter zooms to the point."));
-    if (_layer.has_focus()) announce_status(_layer, _peak.get_text());
+    if (_layer.has_focus()) announce_status(_layer, colors ? key + " " + _peak.get_text() : _peak.get_text());
 }
 
 void CoverageWindow::read_sample(int x, int y)
@@ -450,7 +496,7 @@ void CoverageWindow::read_sample(int x, int y)
         if (_sample->limit && *total > _sample->limit) reading += _(" · Above limit");
         reading += Glib::ustring::compose(_("\nC %1    M %2    Y %3    K %4"),
                                           ink(Ink::Cyan), ink(Ink::Magenta), ink(Ink::Yellow), ink(Ink::Black));
-        auto const layer = _layer.get_selected();
+        auto const layer = selected_plate();
         if (layer > Ink::FirstSpot && layer <= _sample->names.size()) {
             reading += Glib::ustring::compose(_("\n%1 · %2"), _sample->names[layer - 1], ink(layer - 1));
         } else if (_sample->names.size() == Ink::FirstSpot + 1) {

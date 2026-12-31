@@ -121,7 +121,7 @@ case "$scope" in
     pictures)  targets=(inkscape inkscape_com test_ai-native-import test_links-panel test_file-open-progress
                         colors-spaces-cmyk-test colors-spaces-cms-test test_colors_document-cms) ;;
     plates)    targets=(inkscape inkscape_com) ;;
-    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed}
+    preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed,window}
                         test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
                         test_pdf-outline test_svg-extension) ;;
     # Whole suites that no other scope builds.
@@ -670,6 +670,9 @@ case "$scope" in
             PreflightTextTest.DistinguishesMissingFontFromFallbackAndAnOverriddenFamily \
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
+        INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_preflight-window \
+            PreflightWindowTest.InkCoverageSamplesOverprintsAndHonoursThePreflightLimit \
+            PreflightWindowTest.InkCoverageShowsProcessColorsWithoutChangingPlates
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
         groups=(scale paint pages shifted edge-bleed links limits invalid inks text-margin overset cmyk-limit)
         python -I -B ../../testfiles/cli_tests/print-preflight-smoke.py \
@@ -721,6 +724,7 @@ case "$scope" in
             InkCompositorTest.ProcessCoverageMeasuresCompositedPixelsAndKeepsSpotsSeparate \
             InkCompositorTest.ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages \
             InkCompositorTest.PlatePreviewKeepsThinPeaksLimitsAndUnknownRegionsIndependent \
+            InkCompositorTest.ProcessColorUsesOneCompositeSampleAndTheSuppliedPress \
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \

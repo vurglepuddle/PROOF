@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include "colors/spaces/enum.h"
 #include "ink-compositor.h"
 
 namespace Inkscape::Ink {
@@ -28,6 +29,13 @@ struct ProcessCoverage {
 std::optional<double> process_percent(InkTile const &tile, std::size_t x, std::size_t y);
 std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit = {});
 
+// Optional document press profile, copied before leaving the GTK thread.
+// Missing or incompatible profiles leave the measured densities available.
+struct ProcessProfile {
+    std::vector<unsigned char> bytes;
+    Colors::RenderingIntent intent = Colors::RenderingIntent::UNKNOWN;
+};
+
 struct PlatePreview {
     ProcessCoverage coverage;
     std::size_t width = 0, height = 0;
@@ -40,11 +48,14 @@ struct PlatePreview {
     // coordinates and are absent when the entire page is unassessed.
     std::vector<std::uint8_t> density;
     std::vector<ProcessCoverage::Peak> peaks;
+    // Optional sampled process colour in sRGB 0xRRGGBB. Ignore unassessed cells.
+    std::vector<std::uint32_t> process_rgb;
 };
 
 // Produce a small overview in the same pass as the coverage statistics.
 // Preserve even isolated over-limit and unknown samples in the overview.
 std::optional<PlatePreview> preview_plates(InkTile const &tile, std::optional<double> percent_limit = {},
-                                          std::size_t max_side = 512, std::function<void()> const &checkpoint = {});
+                                          std::size_t max_side = 512, std::function<void()> const &checkpoint = {},
+                                          ProcessProfile const *press = nullptr);
 
 } // namespace Inkscape::Ink

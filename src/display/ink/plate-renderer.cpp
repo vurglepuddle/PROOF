@@ -4,7 +4,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include "colors/cms/transform.h"
+#include "util/scope_exit.h"
 #include "colors/ink/plate-scene.h"
 #include "object/gradient-perceptual.h"
 
@@ -371,6 +374,54 @@ std::optional<ProcessCoverage> scan(InkTile const &tile, std::optional<double> p
     return result;
 }
 
+// The density overview takes the maximum of each channel independently.
+// For colour, sample one real CMYK tuple near the middle of each cell.
+// Never turn adjacent cyan and magenta marks into an invented overprint.
+void sample_colors(InkTile const &tile, PlatePreview &map, ProcessProfile const &press,
+                   std::function<void()> const &checkpoint)
+{
+    if (press.bytes.empty() || press.bytes.size() > std::numeric_limits<cmsUInt32Number>::max()) return;
+    auto input = cmsOpenProfileFromMem(press.bytes.data(), static_cast<cmsUInt32Number>(press.bytes.size()));
+    if (!input) return;
+    auto release_input = scope_exit([&] { cmsCloseProfile(input); });
+    if (cmsGetColorSpace(input) != cmsSigCmykData) return;
+    auto srgb = cmsCreate_sRGBProfile();
+    if (!srgb) return;
+    auto release_rgb = scope_exit([&] { cmsCloseProfile(srgb); });
+    using Colors::CMS::Transform;
+    auto convert = cmsCreateTransform(input, TYPE_CMYK_16, srgb, TYPE_RGB_8,
+                                      Transform::lcms_intent(press.intent), Transform::lcms_bpc(press.intent));
+    if (!convert) return;
+    auto release_transform = scope_exit([&] { cmsDeleteTransform(convert); });
+
+    auto middle = [](std::size_t cell, std::size_t count, std::size_t length) {
+        // scan() assigns pixels using floor(x * count / length).
+        auto edge = [&](std::size_t i) { return (i * length + count - 1) / count; };
+        return (edge(cell) + edge(cell + 1)) / 2;
+    };
+    std::vector<std::uint16_t> cmyk(4 * map.width);
+    std::vector<std::uint8_t> rgb(3 * map.width);
+    map.process_rgb.resize(map.flags.size());
+    for (std::size_t y = 0; y < map.height; ++y) {
+        if (checkpoint) checkpoint();
+        auto const row = middle(y, map.height, tile.height) * tile.width;
+        for (std::size_t x = 0; x < map.width; ++x) {
+            auto const i = row + middle(x, map.width, tile.width);
+            for (std::size_t ink = 0; ink < 4; ++ink) {
+                auto const value = tile.unknown[i] ? 0.f : tile.data[ink * tile.unknown.size() + i];
+                cmyk[4 * x + ink] = std::lround(65535. * std::clamp(value, 0.f, 1.f));
+            }
+        }
+        cmsDoTransform(convert, cmyk.data(), rgb.data(), static_cast<cmsUInt32Number>(map.width));
+        for (std::size_t x = 0; x < map.width; ++x) {
+            auto const cell = y * map.width + x;
+            if (!(map.flags[cell] & PlatePreview::Unassessed)) {
+                map.process_rgb[cell] = (rgb[3 * x] << 16) | (rgb[3 * x + 1] << 8) | rgb[3 * x + 2];
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit)
@@ -379,7 +430,8 @@ std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optiona
 }
 
 std::optional<PlatePreview> preview_plates(InkTile const &tile, std::optional<double> percent_limit,
-                                          std::size_t max_side, std::function<void()> const &checkpoint)
+                                          std::size_t max_side, std::function<void()> const &checkpoint,
+                                          ProcessProfile const *press)
 {
     if (!process_layout(tile) || !max_side || max_side > 768 || tile.plates.size() > 32 ||
         tile.width > 16384 || tile.height > 16384) return {};
@@ -393,6 +445,7 @@ std::optional<PlatePreview> preview_plates(InkTile const &tile, std::optional<do
     auto const summary = scan(tile, percent_limit, &map, checkpoint);
     if (!summary) return {};
     map.coverage = *summary;
+    if (press && summary->assessed) sample_colors(tile, map, *press, checkpoint);
     return map;
 }
 

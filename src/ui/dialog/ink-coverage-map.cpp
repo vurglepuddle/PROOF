@@ -46,6 +46,7 @@ void InkCoverageMap::clear()
     _image.reset();
     _preview.reset();
     _layer = 0;
+    _process_colors = false;
     queue_draw();
 }
 
@@ -59,10 +60,11 @@ void InkCoverageMap::set_page(std::shared_ptr<Ink::PlatePreview const> preview, 
     home();
 }
 
-void InkCoverageMap::set_layer(unsigned layer)
+void InkCoverageMap::set_layer(unsigned layer, bool process_colors)
 {
     if (!_preview || _preview->flags.empty() || layer >= _preview->density.size() / _preview->flags.size()) return;
     _layer = layer;
+    _process_colors = process_colors && !layer && _preview->process_rgb.size() == _preview->flags.size();
     _image.reset();
     pick(_x, _y); // Hold the point fixed when comparing plates.
 }
@@ -132,13 +134,17 @@ void InkCoverageMap::image(int width, int height)
                 }
             }
             bool const unknown = flags & Ink::PlatePreview::Unassessed;
-            bool const high = !_layer && (flags & Ink::PlatePreview::OverLimit);
+            bool const high = !_layer && !_process_colors && (flags & Ink::PlatePreview::OverLimit);
             if (unknown && high) {
                 line[x] = ((x / 3 + y / 3) % 2) ? 0xff113d : 0xffcc00;
             } else if (unknown) {
                 line[x] = ((x + y) % 8 < 2 || (x + height - y) % 8 < 2) ? 0x402400 : 0xffcc00;
             } else if (high) {
                 line[x] = (x + height - y) % 7 < 2 ? 0x50001b : 0xff1740;
+            } else if (_process_colors) {
+                // Sample one cell. The density view retains all limit flags.
+                auto const mid = ((y0 + y1) / 2) * map.width + (x0 + x1) / 2;
+                line[x] = map.process_rgb[mid];
             } else {
                 line[x] = (255u - tint) * 0x010101;
             }

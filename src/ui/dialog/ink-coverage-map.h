@@ -16,7 +16,7 @@ class InkCoverageMap final : public Gtk::DrawingArea
 public:
     InkCoverageMap();
     void set_page(std::shared_ptr<Ink::PlatePreview const> preview, int width, int height);
-    void set_layer(unsigned layer);
+    void set_layer(unsigned layer, bool process_colors = false);
     void clear();
     void home();
     sigc::signal<void(int, int)> signal_sample;
@@ -33,6 +33,7 @@ private:
     Cairo::RefPtr<Cairo::ImageSurface> _image;
     int _x = 0, _y = 0, _width = 0, _height = 0;
     unsigned _layer = 0;
+    bool _process_colors = false;
 };
 
 } // namespace Inkscape::UI::Dialog

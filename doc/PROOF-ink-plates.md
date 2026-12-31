@@ -33,8 +33,8 @@ bleed. Check the actual PDF and the press requirements before printing.
 **Combined CMYK** shows the process sum. Choose a process or numbered
 spot plate in **View plate** to see that ink on its own. A darker shade
 means more ink. Full black on the map represents 400% for the combined
-view or 100% on an individual plate. These are densities. The map does
-not simulate the colour of a physical print.
+view or 100% on an individual plate. These maps show ink density. A separate
+view below uses the document profile for a color comparison.
 
 At reduced size each area shows its highest sampled value. On the
 combined map red stripes flag a reading over your limit. Yellow hatching
@@ -50,6 +50,30 @@ refers to a single sample, so a lower number beside a warning is possible.
   **Show peak** moves both the map cursor and the canvas to the peak.
 - The CMYK limit and count above it always apply to the process sum.
   A spot reading appears separately when that plate is selected.
+
+### Previewing process colors
+
+If the drawing has an assigned CMYK profile, choose **Process colors
+only** in **View plate**. This shows the four process plates together
+in color. At each sample, the ink amounts are combined on the page
+first. PROOF then uses the document's profile and rendering intent to
+convert that CMYK result to sRGB. For instance, half-opaque black over
+solid yellow, with overprint off, gives 50% yellow and 50% black.
+You may see a difference from the canvas where transparency blends in RGB.
+
+Spot inks are hidden. An overprinting spot leaves the process color
+beneath it visible. A spot that knocks out all process inks shows the
+profile's paper color. To inspect the spot, choose its own plate.
+Yellow hatching still marks unassessed areas. Switch to **Combined
+CMYK** for the red limit stripes. Both views keep the same cursor,
+process peak and exact reading at the selected pixel.
+
+The reduced color preview takes a real CMYK sample near the middle of
+each cell. A small mark can disappear at this size. The density maps
+retain peaks and warnings for the whole cell. For an unprofiled document
+the numeric readings remain available. See [Document Properties >
+Color](PROOF-document-colors.md) to check the profile assignment.
+This comparison does not change the artwork, export or normal canvas.
 
 ## What the numbers mean
 
