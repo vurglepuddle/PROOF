@@ -101,6 +101,7 @@ protected:
             gtk_init();
             Gtk::init_gtkmm_internals();
             UI::Widget::register_all();
+            Gtk::Application::wrap_in_search_entry2(); // The Objects panel uses the editor's GtkSearchEntry wrapper.
             return true;
         }();
         (void)initialized;
