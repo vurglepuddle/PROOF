@@ -712,6 +712,8 @@ case "$scope" in
             InkCompositorTest.PaddedCoverageAndGroupMask \
             InkCompositorTest.UnassessedPaintIsLocalAndVisible \
             InkCompositorTest.InvalidOrExcessiveWorkNeverReturnsAPartialTile \
+            InkCompositorTest.ProcessCoverageMeasuresCompositedPixelsAndKeepsSpotsSeparate \
+            InkCompositorTest.ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages \
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \

@@ -12,6 +12,7 @@
 
 #include <charconv>
 #include <filesystem>
+#include <format>
 #include "colors/ink/plate-scene.h"
 #include "display/ink/plate-renderer.h"
 #include "io/file-export-status.h"
@@ -279,7 +280,16 @@ static void export_ink_plates(Glib::VariantBase const &value, InkscapeApplicatio
         }
         std::string error;
         auto const path = std::u8string(folder.raw().begin(), folder.raw().end());
-        if (!IO::write_ink_plates(path, tile, scene.names, dpi, error)) return fail(error);
+        Ink::ProcessCoverage coverage;
+        if (!IO::write_ink_plates(path, tile, scene.names, dpi, error, &coverage)) return fail(error);
+        if (auto const &peak = coverage.peak) {
+            show_output(Glib::ustring::compose(
+                _("Peak CMYK in measured samples is %1 at pixel (%2, %3) from the top left, starting at zero. "
+                  "%4 measured, %5 unknown. Spot inks excluded."),
+                std::format("{}%", peak->percent), peak->x, peak->y, coverage.assessed, coverage.unknown), false);
+        } else {
+            show_output(_("No CMYK samples could be assessed on this page."), false);
+        }
         if (tile.status == Ink::RenderStatus::CompleteWithUnknown) {
             return fail(_("Partial ink samples. White pixels in unknown.tif mark areas that could not be assessed."));
         }

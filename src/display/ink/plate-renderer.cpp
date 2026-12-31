@@ -279,4 +279,64 @@ InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits)
     return page;
 }
 
+namespace {
+
+bool process_layout(InkTile const &tile)
+{
+    if (tile.status != RenderStatus::Complete && tile.status != RenderStatus::CompleteWithUnknown) return false;
+    auto const n = tile.unknown.size();
+    if (!n || !tile.width || n % tile.width || n / tile.width != tile.height ||
+        tile.plates.size() < FirstSpot || tile.data.size() % n || tile.data.size() / n != tile.plates.size()) return false;
+    for (InkId id = Cyan; id < FirstSpot; ++id) {
+        if (tile.plates[id] != id) return false;
+    }
+    return true;
+}
+
+std::optional<double> total_at(InkTile const &tile, std::size_t index)
+{
+    // Ignore only the same tiny excursions tolerated when writing a TIFF.
+    double amount = 0;
+    for (InkId id = Cyan; id < FirstSpot; ++id) {
+        auto const channel = tile.data[id * tile.unknown.size() + index];
+        if (!(channel >= -1e-4f && channel <= 1 + 1e-4f)) return {};
+        amount += std::clamp(channel, 0.f, 1.f);
+    }
+    // Float round-off in e.g. (.8 + .7) must not put an exact 300%
+    // sample above a 300% limit. Keep the precision of a 16-bit component.
+    return std::round(amount * 100000) / 1000;
+}
+
+} // namespace
+
+std::optional<double> process_percent(InkTile const &tile, std::size_t x, std::size_t y)
+{
+    if (!process_layout(tile) || x >= tile.width || y >= tile.height) return {};
+    auto const index = y * tile.width + x;
+    if (tile.unknown[index]) return {};
+    return total_at(tile, index);
+}
+
+std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit)
+{
+    if (!process_layout(tile) || (percent_limit && !(*percent_limit >= 0 && *percent_limit <= 400))) return {};
+    ProcessCoverage result;
+    if (percent_limit) result.above_limit = 0;
+    for (std::size_t i = 0; i < tile.unknown.size(); ++i) {
+        if (tile.unknown[i]) {
+            ++result.unknown;
+            continue;
+        }
+        auto const percent = total_at(tile, i);
+        if (!percent) return {};
+        ++result.assessed;
+        if (!result.peak || *percent > result.peak->percent) {
+            result.peak = ProcessCoverage::Peak{*percent, i % tile.width, i / tile.width};
+        }
+        if (percent_limit && *percent > *percent_limit) ++*result.above_limit;
+    }
+    if ((tile.status == RenderStatus::CompleteWithUnknown) != (result.unknown != 0)) return {};
+    return result;
+}
+
 } // namespace Inkscape::Ink

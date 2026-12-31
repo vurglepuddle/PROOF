@@ -64,6 +64,69 @@ void expect_pixel(InkTile const &tile, Tints expected, std::size_t pixel = 0)
     }
 }
 
+TEST(InkCompositorTest, ProcessCoverageMeasuresCompositedPixelsAndKeepsSpotsSeparate)
+{
+    InkCompositor page(4, 2, spots);
+    page.paint(process(1, .8, .7, 0));
+    auto mask = [](std::array<std::uint8_t, 8> const &a) { return InkCoverage{1, a, 4}; };
+    page.paint(spot(S, 1), mask({255, 0, 0, 0, 0, 0, 0, 0}), 1, true);
+    page.paint(spot(V, 1), mask({0, 255, 0, 0, 0, 0, 0, 0}));
+    page.paint(process(0, 0, 0, .5), mask({0, 0, 255, 0, 0, 0, 0, 0}), 1, true);
+    page.paint(process(0, 0, 0, .5001), mask({0, 0, 0, 0, 0, 255, 0, 255}), 1, true);
+    page.paint_unknown(mask({0, 0, 0, 255, 0, 0, 0, 0}));
+    page.paint(registration(1), mask({0, 0, 0, 255, 0, 0, 0, 0}));
+    auto tile = std::move(page).finish();
+    ASSERT_EQ(tile.status, RenderStatus::CompleteWithUnknown);
+    EXPECT_EQ(process_percent(tile, 0, 0), 250.); // spot over process
+    EXPECT_EQ(process_percent(tile, 1, 0), 0.);   // spot knockout
+    EXPECT_EQ(process_percent(tile, 2, 0), 300.);
+    EXPECT_FALSE(process_percent(tile, 3, 0)); // still unknown after new paint
+    EXPECT_FALSE(process_percent(tile, 4, 0));
+    EXPECT_FALSE(process_percent(tile, 0, 2));
+    auto stats = measure_process(tile, 300.);
+    ASSERT_TRUE(stats && stats->peak && stats->above_limit);
+    EXPECT_EQ(stats->assessed, 7u);
+    EXPECT_EQ(stats->unknown, 1u);
+    EXPECT_EQ(*stats->above_limit, 2u);
+    EXPECT_EQ(stats->peak->percent, 300.01);
+    EXPECT_EQ(stats->peak->x, 1u);
+    EXPECT_EQ(stats->peak->y, 1u); // first equal maximum in page order
+    auto const without_limit = measure_process(tile);
+    ASSERT_TRUE(without_limit);
+    EXPECT_FALSE(without_limit->above_limit);
+}
+
+TEST(InkCompositorTest, ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages)
+{
+    auto page = InkCompositor(1, 1).finish();
+    auto const paper = measure_process(page, 0.);
+    ASSERT_TRUE(paper && paper->peak);
+    EXPECT_EQ(paper->peak->percent, 0.);
+    EXPECT_EQ(paper->above_limit, 0u);
+    EXPECT_FALSE(measure_process(page, -1.));
+    EXPECT_FALSE(measure_process(page, 401.));
+    EXPECT_FALSE(measure_process(page, std::numeric_limits<double>::quiet_NaN()));
+    page.status = RenderStatus::CompleteWithUnknown;
+    EXPECT_FALSE(measure_process(page));
+    page.unknown[0] = 1;
+    auto const missing = measure_process(page);
+    ASSERT_TRUE(missing);
+    EXPECT_EQ(missing->unknown, 1u);
+    EXPECT_EQ(missing->assessed, 0u);
+    EXPECT_FALSE(missing->peak);
+    page.unknown[0] = 0;
+    page.status = RenderStatus::Complete;
+    page.data[0] = std::numeric_limits<float>::infinity();
+    EXPECT_FALSE(measure_process(page));
+    page.data[0] = 1;
+    std::swap(page.plates[0], page.plates[1]);
+    EXPECT_FALSE(measure_process(page));
+    std::swap(page.plates[0], page.plates[1]);
+    page.width = std::numeric_limits<std::size_t>::max();
+    EXPECT_FALSE(measure_process(page));
+    EXPECT_FALSE(measure_process(InkTile{}));
+}
+
 TEST(InkCompositorTest, VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples)
 {
     InkCompositor page(2, 2, spots);

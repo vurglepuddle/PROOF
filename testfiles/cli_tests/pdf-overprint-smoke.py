@@ -369,7 +369,7 @@ def path_probes():
     }
 
 
-def sampled_planes(out, inkscape, gs, env, run, check):
+def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
     names = ('Cyan', 'Magenta', 'Yellow', 'Black', 'SpotS', 'SpotT')
 
     def read_planes(folder, size, dpi, expected, status='complete'):
@@ -391,6 +391,27 @@ def sampled_planes(out, inkscape, gs, env, run, check):
             unknown = image.convert('L')
         if status == 'complete':
             assert not unknown.getbbox(), unknown.getbbox()
+        # Compare the unquantized sum with the independent 8-bit readings.
+        # At most four half-steps can be lost to TIFF rounding.
+        summary = root.find('process-coverage')
+        assert summary is not None, folder
+        missing = unknown.histogram()[255]
+        count = size[0] * size[1] - missing
+        assert int(summary.get('assessed-pixels')) == count
+        assert int(summary.get('unknown-pixels')) == missing
+        keys = ('peak-percent', 'peak-x', 'peak-y')
+        if count:
+            peak = float(summary.get(keys[0]))
+            x, y = (int(summary.get(key)) for key in keys[1:])
+            assert 0 <= peak <= 400 and 0 <= x < size[0] and 0 <= y < size[1]
+            assert not unknown.getpixel((x, y))
+            components = [images[name].tobytes() for name in names[:4]]
+            values = [sum(255 - v for v in channels) * 100 / 255 if not mask else -1
+                      for *channels, mask in zip(*components, unknown.tobytes())]
+            assert abs(max(values) - peak) <= 200 / 255 + .001, (folder, max(values), peak)
+            assert abs(values[y * size[0] + x] - peak) <= 200 / 255 + .001, (folder, x, y, peak)
+        else:
+            assert all(key not in summary.attrib for key in keys), summary.attrib
         return images, unknown
 
     def compare(label, svg, size, dpi, expected, page=1):
@@ -426,17 +447,54 @@ def sampled_planes(out, inkscape, gs, env, run, check):
         (out / (label + '.log')).write_bytes(result.stdout + result.stderr)
         assert result.returncode == 1 and b'export-ink-plates' in result.stdout + result.stderr, result
 
+    def scene(content, attributes=''):
+        return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
+                'xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK" '
+                f'width="300" height="144" viewBox="0 0 150 72" {attributes}>{content}</svg>')
+
+    def peak_at(folder, expected):
+        node = ET.parse(out / folder / 'plates.xml').find('process-coverage')
+        actual = (float(node.get('peak-percent')), int(node.get('peak-x')), int(node.get('peak-y')))
+        assert actual == expected, (folder, actual, expected)
+
+    # The first peak is just over 300% across the tile boundary, before
+    # quantizing any TIFF. The finishing ink must not raise the CMYK sum.
+    coverage = scene("""
+        <defs><linearGradient id="foil" inkscape:swatch="solid" proof:ink="Foil" proof:ink-tint="1"
+          proof:ink-alternate="device-cmyk(1 0 0 0)"><stop stop-color="device-cmyk(1 0 0 0)"/></linearGradient></defs>
+        <rect width="150" height="72" fill="device-cmyk(1 .8 .7 0)"/>
+        <rect x="8" y="4" width="32" height="24" fill="url(#foil)" proof:overprint="fill"/>
+        <rect x="48" y="4" width="32" height="24" fill="url(#foil)"/>
+        <rect x="100" y="4" width="28" height="24" fill="device-cmyk(0 0 0 .5)" proof:overprint="fill"/>
+        <rect x="128" y="4" width="16" height="24" fill="device-cmyk(0 0 0 .5001)" proof:overprint="fill"/>
+        """)
+    compare('coverage', coverage, (300, 144), 96, (*names[:4], 'Foil'))
+    peak_at('plates-coverage', (300.01, 256, 8))
+    assert b'300.01' in (out / 'coverage.log').read_bytes()
+    for label, paint in [('paper', 'device-cmyk(0 0 0 0)'), ('unmeasured', '#0f0')]:
+        doc = out / (label + '.svg')
+        doc.write_text(scene(f'<rect width="150" height="72" fill="{paint}"/>'), encoding='utf-8')
+        folder = out / label
+        actions = f'export-ink-plates:{folder}'
+        if label == 'paper':
+            run(label, inkscape, doc, '--actions=' + actions)
+            read_planes(folder, (300, 144), 96, names[:4])
+            peak_at(label, (0, 0, 0))
+        else:
+            refuse(label, doc, actions)
+            _, missing = read_planes(folder, (300, 144), 96, names[:4], 'partial')
+            assert missing.getextrema() == (255, 255)
+            assert b'No CMYK samples' in (out / 'unmeasured.log').read_bytes()
+    check('known paper and fully unassessed pages are distinct', True, 'empty coverage vs no peak')
+    if coverage_only:
+        return
+
     planes = compare('flat', control(), (880, 80), 96, names)
     for label, (x, code) in path_probes().items():
         actual = [255 - planes[name].getpixel((x, 40)) for name in names]
         expected = [{'0': 0, '1': 255, '2': 51, '6': 153}[c] for c in code]
         assert actual == expected, (label, actual, expected)
     check('flat ink centres', True, len(path_probes()))
-
-    def scene(content, attributes=''):
-        return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
-                'xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK" '
-                f'width="300" height="144" viewBox="0 0 150 72" {attributes}>{content}</svg>')
 
     clipped = scene("""
         <defs>
@@ -486,6 +544,7 @@ def sampled_planes(out, inkscape, gs, env, run, check):
  <rect x="84" y="12" width="24" height="12" fill="device-cmyk(0 .2 0 .4)"/>
  </svg>"""
     page = compare('sheet', sheet, (80, 48), 96, names[:4], page=2)
+    peak_at('plates-sheet', (60, 8, 8))
     assert page['Cyan'].getextrema() == (255, 255)
     assert ImageOps.invert(page['Black']).getbbox() == (8, 8, 56, 32)
 
@@ -544,6 +603,7 @@ def sampled_planes(out, inkscape, gs, env, run, check):
 </svg>"""
     planes, mask = compare_partial('boundaries', boundaries, (480, 96), (*names[:4], 'RealInk'))
     assert [x for x in (30, 90, 150, 210, 270, 325, 388, 450) if mask.getpixel((x, 35))] == [150, 210, 270]
+    peak_at('boundaries', (400, 430, 65))
     assert mask.histogram()[255] == 3 * 40 * 60
     assert abs(planes['RealInk'].getpixel((450, 35)) - 128) <= 1
     assert all(plane.getpixel((450, 75)) == 0 for plane in planes.values())
@@ -584,7 +644,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend', 'samples'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend', 'samples', 'coverage'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -608,8 +668,8 @@ def main():
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
 
-    if args.only in (None, 'samples'):
-        sampled_planes(out, args.inkscape, args.gs, env, run, check)
+    if args.only in (None, 'samples', 'coverage'):
+        sampled_planes(out, args.inkscape, args.gs, env, run, check, args.only == 'coverage')
 
     if args.only == 'form-blend':
         form_blend_control(out, args.inkscape, run, check)

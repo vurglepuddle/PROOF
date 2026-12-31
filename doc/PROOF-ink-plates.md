@@ -71,6 +71,29 @@ A failed write can leave files without a manifest. Discard those results.
   white pixel from measurements. This mask has the opposite polarity from
   an ink plane.
 
+### How much CMYK is on the page
+
+The command reports the highest combined CMYK percentage it could
+measure. It adds cyan, magenta, yellow and black at each sampled pixel
+after compositing. A patch with 100% cyan, 80% magenta, 70% yellow and
+50% black reads 300%. A spot overprinting that patch still leaves 300%
+process ink. A spot that knocks it out leaves 0%. Check spot and finishing
+plates separately. Registration at full strength marks all four process
+plates and therefore reaches 400%.
+
+In `plates.xml`, `process-coverage` gives `assessed-pixels` and
+`unknown-pixels`. The first measured maximum from left to right, top to
+bottom has `peak-percent`, `peak-x` and `peak-y`. Coordinates start at
+(0, 0) at the upper left of the selected page, in pixels at the chosen
+sample resolution. The sum is rounded once to 0.001 percentage points
+before writing eight-bit TIFFs. Adding their rounded values can give a
+slightly different total.
+
+A blank measured page has a peak of zero. An entirely unassessed page
+has no peak or coordinates. If only part of a page could be measured,
+the unknown area might contain a higher total. A maximum is a diagnostic
+reading. Check the printer's limit for the actual paper, process and job.
+
 The scene copies paint and geometry on the document thread. The renderer
 can work from that copy after the document closes. It draws clipped
 coverage into 256-pixel tiles, including strokes and dashes, then combines

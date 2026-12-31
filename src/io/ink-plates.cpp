@@ -17,7 +17,7 @@
 #include <glibmm/markup.h>
 #include <tiffio.h>
 
-#include "display/ink/ink-compositor.h"
+#include "display/ink/plate-renderer.h"
 
 namespace Inkscape::IO {
 namespace {
@@ -149,7 +149,8 @@ bool write_plane(std::filesystem::path const &folder, std::string const &file, I
 std::string plate_file(std::size_t index) { return std::format("plate-{}.tif", index); }
 
 /// Only the output order and ink names are portable across documents.
-std::string manifest(InkTile const &tile, std::span<std::string const> names, double dpi)
+std::string manifest(InkTile const &tile, std::span<std::string const> names, double dpi,
+                     Ink::ProcessCoverage const &coverage)
 {
     std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     xml += std::format(R"(<plates width="{}" height="{}" status="{}" dpi="{}">)", tile.width, tile.height,
@@ -158,7 +159,13 @@ std::string manifest(InkTile const &tile, std::span<std::string const> names, do
         xml += std::format("\n  <plate file=\"{}\" name=\"{}\" index=\"{}\"/>", plate_file(i),
                            Glib::Markup::escape_text(names[i]).raw(), i);
     }
-    return xml + "\n  <unknown file=\"unknown.tif\"/>\n</plates>\n";
+    xml += "\n  <unknown file=\"unknown.tif\"/>\n  ";
+    xml += std::format(R"(<process-coverage assessed-pixels="{}" unknown-pixels="{}")",
+                       coverage.assessed, coverage.unknown);
+    if (auto const &peak = coverage.peak) {
+        xml += std::format(R"( peak-percent="{}" peak-x="{}" peak-y="{}")", peak->percent, peak->x, peak->y);
+    }
+    return xml + "/>\n</plates>\n";
 }
 
 /// GLib writes a temporary file beside it and renames that, so the name never shows a partial file.
@@ -176,11 +183,18 @@ bool write_manifest(std::filesystem::path const &folder, std::string const &xml,
 } // namespace
 
 bool write_ink_plates(std::filesystem::path const &folder, Ink::InkTile const &tile,
-                      std::span<std::string const> names, double dpi, std::string &error)
+                      std::span<std::string const> names, double dpi, std::string &error,
+                      Ink::ProcessCoverage *summary)
 try {
     error.clear();
     if (auto const problem = find_problem(tile, names, dpi)) {
         error = problem;
+        return false;
+    }
+
+    auto const coverage = Ink::measure_process(tile);
+    if (!coverage) {
+        error = "The process ink levels could not be measured.";
         return false;
     }
 
@@ -205,7 +219,9 @@ try {
     auto const unknown = [&tile](std::size_t pixel) -> std::uint8_t { return tile.unknown[pixel] ? 255 : 0; };
     if (!write_plane(folder, "unknown.tif", tile, dpi, PHOTOMETRIC_MINISBLACK, unknown, error)) return false;
 
-    return write_manifest(folder, manifest(tile, names, dpi), error);
+    if (!write_manifest(folder, manifest(tile, names, dpi, *coverage), error)) return false;
+    if (summary) *summary = *coverage;
+    return true;
 } catch (std::exception const &e) {
     error = std::string("The plates can't be written: ") + e.what();
     return false;
