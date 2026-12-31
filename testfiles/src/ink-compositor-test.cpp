@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <fstream>
@@ -656,6 +657,71 @@ TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
         bool const visible = x >= 246 && x < 266;
         EXPECT_NEAR(first.data[272 * 20 + x], visible ? .25 : 0, 1e-5);
         EXPECT_NEAR(second.data[272 * 20 + x], visible ? .75 : 0, 1e-5);
+    }
+}
+
+TEST_F(PlateSceneTest, InkSamplesOwnTheLettersAfterClosingTheDocument)
+{
+    std::string_view const markup = R"svg(<svg width="160" height="80" xmlns="http://www.w3.org/2000/svg"
+        xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+      <rect width="160" height="80" fill="device-cmyk(.8 0 0 0)"/>
+      <text x="16" y="58" font-family="Arial, sans-serif" font-size="48" letter-spacing="-14"
+            fill="device-cmyk(0 .6 0 .7)">HH</text>
+    </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(markup);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const scene = PlateScene::capture(*doc, 1);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    doc.reset();
+
+    // The letters overlap. A single compound fill could cancel their ink.
+    EXPECT_EQ(std::ranges::count_if(scene.ops, [](auto const &op) {
+        return std::holds_alternative<PlatePaint>(op);
+    }), 3);
+    auto const sheet = std::async(std::launch::async, [&] { return render_plates(scene, 96); }).get();
+    ASSERT_EQ(sheet.status, RenderStatus::Complete);
+    constexpr unsigned n = 160 * 80;
+    ASSERT_EQ(sheet.data.size(), 4u * n);
+    unsigned printed = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (sheet.data[3 * n + i] < .6999) continue;
+        ++printed;
+        EXPECT_NEAR(sheet.data[i], 0, .001);
+        EXPECT_NEAR(sheet.data[n + i], .6, .001);
+        EXPECT_NEAR(sheet.data[3 * n + i], .7, .001);
+    }
+    EXPECT_GT(printed, 100u);
+    EXPECT_NEAR(sheet.data[40 * 160 + 120], .8, .001);
+}
+
+TEST_F(PlateSceneTest, ComplexOrUncertainLettersLeaveJustTheirBoundsUnknown)
+{
+    std::string_view const markup = R"svg(<svg width="280" height="84" xmlns="http://www.w3.org/2000/svg"
+        xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+      <g font-family="Arial, sans-serif" font-size="32" fill="device-cmyk(0 0 0 1)">
+        <text x="4" y="42" fill-opacity=".5">H</text>
+        <text x="44" y="42" proof:overprint="fill" fill="device-cmyk(.0001 0 0 1)">H</text>
+        <text x="84" y="42" opacity=".5" proof:overprint="fill">H</text>
+        <text x="124" y="42"><tspan opacity=".5">H</tspan></text>
+        <text x="164" y="42" fill="#ff0000">H</text>
+        <text x="204" y="42" font-family="PROOF Missing Family 729">H</text>
+        <text x="244" y="42" text-decoration="underline">H</text>
+      </g>
+      <rect y="60" width="280" height="16" fill="device-cmyk(.25 0 0 0)"/>
+    </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(markup);
+    ASSERT_TRUE(doc);
+    auto const sheet = render_plates(PlateScene::capture(*doc, 1), 96);
+    ASSERT_EQ(sheet.status, RenderStatus::CompleteWithUnknown);
+    ASSERT_EQ(sheet.unknown.size(), 280u * 84);
+    for (unsigned x = 15; x < 280; x += 40) {
+        EXPECT_EQ(sheet.unknown[30 * 280 + x], 255) << x;
+        EXPECT_EQ(sheet.unknown[68 * 280 + x], 0) << x;
+        EXPECT_NEAR(sheet.data[68 * 280 + x], .25, .001);
     }
 }
 

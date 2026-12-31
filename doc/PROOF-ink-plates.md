@@ -243,8 +243,23 @@ and flat overprint that the modern PDF writer can preserve. A `None`
 swatch or malformed Registration can fall back to its preview colour in
 PDF, so the sampler excludes these areas. It also excludes conversions,
 blends other than Normal, unsupported knockout groups, masks, patterns,
-unsupported pictures and text. Some exclusions use a conservative
+unsupported pictures and complex text. Some exclusions use a conservative
 bounding box or the whole page where reliable bounds are missing.
+
+The map includes simple horizontal text with one opaque process CMYK
+fill, including qualified Overprint Fill. The sampler copies the letter
+outlines from the layout without converting the editable text. Letters
+that overlap are painted separately. Holes remain transparent, and
+a glyph edge can fall on a different pixel in a PDF viewer because of
+font hinting.
+
+This covers a single run of ordinary letters in a static outline font,
+one character per glyph in order. Missing or substituted faces, variable
+and colour fonts, multiple runs, underlines, strokes, type on a path,
+flowed type and clones stay unassessed. A missing outline excludes the
+whole text object. To bound the memory and time needed to copy outlines,
+the sampler allows 4,096 glyphs and 32 groups of disjoint letters per
+object, with a shared budget of 200,000 contours and segments per page.
 
 For [simple knockout groups](PROOF-clip-blending.md#knockout-groups),
 the top fill replaces earlier paint within its outline. The sampler
@@ -311,6 +326,13 @@ both sides of a tile boundary. All expected tints are checked within half
 an eight-bit step plus float noise. Two points inside curved intervals
 differ by four steps in Ghostscript. For these intervals the test also
 evaluates the PDF functions directly, to a tolerance of 0.000001.
+
+Run `pdf-overprint-smoke.py --only letter-plates` with the same executable
+and output arguments to check live letters over a coloured background.
+The chart samples the centre of each pixel from a PDF rendered at three
+times the resolution. It compares ink amounts and allows a one-pixel
+difference in either direction at a glyph edge. A separate row checks
+the unassessed regions for unsupported text.
 
 A separate chart tests sharp transitions along an axis, on a diagonal,
 in reverse with two spots and variable opacity, and on centred and

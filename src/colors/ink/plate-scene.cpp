@@ -11,11 +11,14 @@
 #include <set>
 #include <stdexcept>
 #include <tuple>
+#include <hb-ot.h>
 #include "colors/spaces/base.h"
 #include "display/cairo-utils.h"
 #include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/pdfoutput/overprint.h"
+#include "libnrtype/font-instance.h"
+#include "libnrtype/text-paint.h"
 #include "object/even-stroke.h"
 #include "object/fillable-path.h"
 #include "object/knockout.h"
@@ -30,9 +33,13 @@
 #include "object/sp-page.h"
 #include "object/sp-root.h"
 #include "object/sp-shape.h"
+#include "object/sp-string.h"
 #include "object/sp-symbol.h"
+#include "object/sp-text.h"
+#include "object/sp-tspan.h"
 #include "object/sp-use.h"
 #include "page-manager.h"
+#include "preflight/text.h"
 #include "style.h"
 #include "util/uri.h"
 #include "xml/href-attribute-helper.h"
@@ -309,6 +316,144 @@ struct Capture {
             std::make_shared<RasterPixels const>(std::move(*pixels)), spot, nearest});
     }
 
+    void qualify_flat(Paint &paint, SPObject const &owner, SPStyle const &style,
+                      bool stroke, bool op, unsigned mode, bool blocked)
+    {
+        auto const *colour = std::get_if<InkColour>(&paint.value);
+        bool const named = colour && (colour->source == SourceSpace::Separation ||
+                                      colour->source == SourceSpace::All || colour->source == SourceSpace::None);
+        if (op || named) {
+#ifdef WITH_CAPYPDF
+            // The PDF writer can fall back to preview colour for a
+            // malformed Registration, None or stop-only ink. Require its
+            // solid swatch check even for knockout paint. A transparent
+            // ancestor only blocks overprint, not the ink itself.
+            auto result = PDF::qualify_overprint(resolver, owner, style, stroke, mode, op && blocked);
+            std::visit([&](auto &value) { paint.value = std::move(value); }, result);
+            // In mode 1 the order of rounding and testing for zero can
+            // change a whole plate. Some 8-bit RIPs test the quantized
+            // amount. A nonzero PDF operand below half an 8-bit step
+            // is ambiguous there. Keep this uncertainty local to the
+            // affected paint, without changing the PDF or its paint.
+            auto const *flat = std::get_if<InkColour>(&paint.value);
+            if (op && mode == 1 && flat && flat->source == SourceSpace::DeviceCMYK &&
+                std::ranges::any_of(flat->process, [](double v) {
+                    return v > 0 && v < .002 && std::format("{:f}", v) < "0.001961";
+                })) {
+                paint.value = UnknownPaint{"Overprint depends on output precision."};
+            }
+#else
+            paint.value = UnknownPaint{"PDF ink qualification unavailable."};
+#endif
+        }
+    }
+
+    // Keep the extra geometry bounded across the page. Unlike ordinary
+    // paths the glyph outlines are copied from shared font data.
+    std::size_t glyph_segments_left = 200000;
+
+    void letters(SPText const &text, bool blocked)
+    {
+        auto const &layout = text.layout;
+        if (text.cloned || !text.is_horizontal() || text.has_shape_inside() || text.has_inline_size() ||
+            layout.input_stream().size() != 1 || layout.spans().size() != 1 || layout.glyphs().empty() ||
+            layout.glyphs().size() > 4096 || !glyph_segments_left) return unknown(text);
+
+        auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(layout.input_stream().front());
+        if (!source || !source->style || !is<SPString>(source->source) ||
+            Text::span_paint(*source) != Text::SpanPaint::Visible) {
+            return unknown(text);
+        }
+        auto const matrix = text.i2doc_affine();
+        auto const inspection = Preflight::inspect_text(text, matrix, 1);
+        if (!inspection.issues.empty() || inspection.hidden_runs || inspection.runs.size() != 1) return unknown(text);
+        auto const &run = inspection.runs.front();
+        if (!run.issues.empty() || !run.em || run.decoration_only) return unknown(text);
+        auto const &owner = *run.carrier;
+        if (&owner != &text) {
+            auto const *span = cast<SPTSpan>(&owner);
+            if (!span || span->parent != &text || span->getClipObject() || span->getMaskObject() ||
+                span->isFiltered() || span->style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+                span->getAttribute("proof:knockout") || span->getAttribute("proof:isolation")) return unknown(text);
+#ifdef WITH_CAPYPDF
+            blocked |= PDF::blocks_overprint(*span);
+#endif
+        }
+        auto const decorated = [](SPStyle const &style) {
+            auto const &d = style.text_decoration_line;
+            return d.underline || d.overline || d.line_through || d.blink;
+        };
+        auto const &style = *run.style;
+        auto const flags = PaintResolver::instance_overprint(owner);
+        if (!flags.unknown.empty() || flags.stroke || decorated(*text.style) || decorated(style) ||
+            !style.stroke.isNone() || !style.fill.isColor() || style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL) {
+            return unknown(text);
+        }
+        unsigned const mode = flags.mode.value_or(1);
+        auto paint = resolver.fill(style, owner);
+        if (paint.alpha != 1) return unknown(text);
+        qualify_flat(paint, owner, style, false, flags.fill, mode, blocked);
+        auto const *ink = std::get_if<InkColour>(&paint.value);
+        if (!ink || ink->source != SourceSpace::DeviceCMYK || ink->n_process != 4) return unknown(text);
+
+        // Require the same static face as the live PDF. A missing contour
+        // must never turn a visible letter into a measured patch of paper.
+        auto const &font = layout.spans().front().font;
+        auto *hb = font && font->get_font() ? pango_font_get_hb_font(font->get_font()) : nullptr;
+        auto *face = hb ? hb_font_get_face(hb) : nullptr;
+        if (!face || hb_face_get_index(face) || hb_ot_var_has_data(face) ||
+            hb_ot_color_has_svg(face) || hb_ot_color_has_png(face)) return unknown(text);
+        // Cover both versions of COLR, including on older HarfBuzz.
+        auto *table = hb_face_reference_table(face, HB_TAG('C', 'O', 'L', 'R'));
+        bool const colour_font = hb_blob_get_length(table) != 0;
+        hb_blob_destroy(table);
+        if (colour_font) return unknown(text);
+
+        // Disjoint glyphs can share a fill. Keep overlapping letters
+        // separate so opposite winding cannot punch holes in their ink.
+        std::vector<std::shared_ptr<Geom::PathVector>> batches;
+        Geom::OptRect box;
+        std::size_t remaining = glyph_segments_left;
+        unsigned index = 0;
+        for (auto const &glyph : layout.glyphs()) {
+            if (glyph.hidden || glyph.line(&layout).hidden || glyph.in_character != index++ ||
+                !glyph.glyph || glyph.glyph > 0xffff || glyph.vertical_scale != 1) return unknown(text);
+            auto const chars = glyph.characters(&layout);
+            if (chars.size() != 1 || g_unichar_iscntrl(chars.front())) return unknown(text);
+            auto const *outline = font->PathVector(glyph.glyph);
+            if (!outline || outline->empty()) {
+                if (chars.front() == ' ') continue;
+                return unknown(text);
+            }
+            auto const tr = glyph.transform(layout);
+            auto const raw = outline->boundsFast();
+            if (!raw) return unknown(text);
+            auto const bounds = *raw * tr;
+            if (!bounds.isFinite() || !(bounds * matrix).isFinite()) return unknown(text);
+            if (!box || box->intersects(bounds)) {
+                if (batches.size() == 32) return unknown(text);
+                batches.push_back(std::make_shared<Geom::PathVector>());
+                box = bounds;
+            } else {
+                box.unionWith(bounds);
+            }
+            for (auto const &path : *outline) {
+                if (path.size() >= remaining) return unknown(text);
+                remaining -= path.size() + 1;
+                batches.back()->push_back(path * tr);
+            }
+        }
+        if (batches.empty() || index != static_cast<unsigned>(layout.iteratorToCharIndex(layout.end()))) {
+            return unknown(text);
+        }
+        glyph_segments_left = remaining;
+        for (auto &batch : batches) {
+            PlatePath outline{std::move(batch), matrix, false, {}};
+            auto const bounds = paint_bounds(outline);
+            scene.ops.emplace_back(PlatePaint{std::move(outline), paint, flags.fill, mode, bounds, {}, {}});
+        }
+    }
+
     void path(SPShape const &shape, bool blocked)
     {
         auto const &style = *shape.style;
@@ -340,33 +485,7 @@ struct Capture {
             auto paint = stroke ? resolver.stroke(style, shape) : resolver.fill(style, shape);
             if (paint.alpha == 0 || std::holds_alternative<std::monostate>(paint.value)) continue;
             bool const op = stroke ? flags.stroke : flags.fill;
-            auto const *colour = std::get_if<InkColour>(&paint.value);
-            bool const named = colour && (colour->source == SourceSpace::Separation ||
-                                          colour->source == SourceSpace::All || colour->source == SourceSpace::None);
-            if (op || named) {
-#ifdef WITH_CAPYPDF
-                // The PDF writer can fall back to preview colour for a
-                // malformed Registration, None or stop-only ink. Require its
-                // solid swatch check even for knockout paint. A transparent
-                // ancestor only blocks overprint, not the ink itself.
-                auto result = PDF::qualify_overprint(resolver, shape, style, stroke, mode, op && blocked);
-                std::visit([&](auto &value) { paint.value = std::move(value); }, result);
-                // In mode 1 the order of rounding and testing for zero can
-                // change a whole plate. Some 8-bit RIPs test the quantized
-                // amount. A nonzero PDF operand below half an 8-bit step
-                // is ambiguous there. Keep this uncertainty local to the
-                // affected shape, without changing the PDF or its paint.
-                auto const *flat = std::get_if<InkColour>(&paint.value);
-                if (op && mode == 1 && flat && flat->source == SourceSpace::DeviceCMYK &&
-                    std::ranges::any_of(flat->process, [](double v) {
-                        return v > 0 && v < .002 && std::format("{:f}", v) < "0.001961";
-                    })) {
-                    paint.value = UnknownPaint{"Overprint depends on output precision."};
-                }
-#else
-                paint.value = UnknownPaint{"PDF ink qualification unavailable."};
-#endif
-            }
+            qualify_flat(paint, shape, style, stroke, op, mode, blocked);
             if (auto ink = std::get_if<InkColour>(&paint.value)) {
                 for (auto const &spot : ink->spots) spots.insert(spot.ink);
             }
@@ -429,6 +548,8 @@ struct Capture {
         if (group) scene.ops.emplace_back(GroupSpec{true, simple, opacity});
         if (auto shape = cast<SPShape>(&item)) {
             path(*shape, blocked);
+        } else if (auto text = cast<SPText>(&item)) {
+            letters(*text, blocked);
         } else if (auto image = cast<SPImage>(&item)) {
             picture(*image);
         } else if (auto use = cast<SPUse>(&item)) {

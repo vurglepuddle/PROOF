@@ -369,7 +369,7 @@ def path_probes():
     }
 
 
-def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
+def sampled_planes(out, inkscape, gs, env, run, check, only=None):
     names = ('Cyan', 'Magenta', 'Yellow', 'Black', 'SpotS', 'SpotT')
 
     def read_planes(folder, size, dpi, expected, status='complete'):
@@ -422,17 +422,23 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
         run(label, inkscape, doc, f'--actions=export-page:{page};export-dpi:{dpi};export-ink-plates:{folder};'
                                   f'export-filename:{pdf};export-do')
         images, _ = read_planes(folder, size, dpi, expected)
+        # Sample the live font at the original pixel centres. Rendering
+        # at 3x reduces the influence of grid fitting on its outline.
+        scale = 3 if label == 'letters' else 1
         run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
-            f'-r{dpi}', f'-sOutputFile={out / label}.tif', pdf)
+            f'-r{dpi * scale}', f'-sOutputFile={out / label}.tif', pdf)
         for name, plane in images.items():
             with Image.open(out / f'{label}({name}).tif') as reference:
-                assert reference.size == size
+                assert reference.size == tuple(scale * n for n in size)
                 other = reference.convert('L')
+                if scale != 1:
+                    other = other.resize(size, Image.Resampling.NEAREST)
                 delta = ImageChops.difference(plane, other)
-                if label != 'flat' or name.startswith('Spot'):
+                if label not in ('flat', 'letters') or name.startswith('Spot'):
                     assert delta.getextrema()[1] <= 1, (name, delta.getbbox(), delta.getextrema())
                     continue
                 # Ghostscript includes the far pixel on aligned stroke edges.
+                # Live glyphs may also be hinted differently along their edges.
                 # Require the adjacent values to agree in both directions.
                 # A new line across blank paper would fail this comparison.
                 for a, b in ((plane, other), (other, plane)):
@@ -471,6 +477,39 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
         node = ET.parse(out / folder / 'plates.xml').find('process-coverage')
         actual = (float(node.get('peak-percent')), int(node.get('peak-x')), int(node.get('peak-y')))
         assert actual == expected, (folder, actual, expected)
+
+    if only != 'coverage':
+        # Compare the actual holes and stems of live text. The second H is
+        # a scaled, overprinting run. The first two letters knock out cyan.
+        stock = '<rect width="150" height="72" fill="device-cmyk(.8 0 .2 0)"/>'
+        letters = scene(stock + """
+            <text x="8" y="56" font-family="Arial" font-size="56" fill="device-cmyk(0 .6 0 .75)">HO</text>
+            <text transform="translate(101 5) scale(.7 .9)" y="56" font-family="Arial" font-size="56"><tspan fill="device-cmyk(0 0 0 1)" proof:overprint="fill">H</tspan></text>
+            """)
+        planes = compare('letters', letters, (600, 288), 192, names[:4])
+
+        def inks_at(x, y):
+            return tuple(255 - planes[n].getpixel((4*x, 4*y)) for n in names[:4])
+
+        assert inks_at(28, 36) == (0, 153, 0, 191), inks_at(28, 36)
+        assert inks_at(70, 36) == (204, 0, 51, 0), inks_at(70, 36)
+        assert inks_at(115, 37) == (204, 0, 51, 255), inks_at(115, 37)
+
+        doc, folder = out / 'unsupported-letters.svg', out / 'unsupported-letters'
+        doc.write_text(scene(stock + """
+            <g font-family="Arial" font-size="28" fill="device-cmyk(0 0 0 1)">
+              <text x="6" y="38" text-decoration="underline">H</text>
+              <text x="36" y="38" font-family="PROOF Missing Face 729">H</text>
+              <text x="66" y="38" stroke="device-cmyk(1 0 0 0)">H</text>
+              <text x="96" y="38"><tspan>H</tspan><tspan fill="device-cmyk(0 1 0 0)">H</tspan></text>
+            </g>"""), encoding='utf-8')
+        refuse('unsupported-letters', doc, f'export-ink-plates:{folder}')
+        _, mask = read_planes(folder, (300, 144), 96, names[:4], 'partial')
+        assert all(mask.getpixel((2*x, 56)) == 255 for x in (16, 46, 76, 106, 126))
+        assert not mask.crop((0, 112, 300, 144)).getbbox()
+        check('uncertain text stays local', True, mask.getbbox())
+        if only == 'letter-plates':
+            return
 
     # The first peak is just over 300% across the tile boundary, before
     # quantizing any TIFF. The finishing ink must not raise the CMYK sum.
@@ -538,7 +577,7 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
             assert missing.getextrema() == (255, 255)
             assert b'No CMYK samples' in (out / 'unmeasured.log').read_bytes()
     check('known paper and fully unassessed pages are distinct', True, 'empty coverage vs no peak')
-    if coverage_only:
+    if only == 'coverage':
         return
 
     planes = compare('flat', control(), (880, 80), 96, names)
@@ -681,7 +720,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend', 'samples', 'coverage'))
+    parser.add_argument('--only', choices=('paths', 'text', 'placements', 'shaded', 'independent', 'form-blend', 'samples', 'coverage', 'letter-plates'))
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -705,8 +744,8 @@ def main():
         print('PASS' if ok else 'FAIL', label, value, flush=True)
         results.append(ok)
 
-    if args.only in (None, 'samples', 'coverage'):
-        sampled_planes(out, args.inkscape, args.gs, env, run, check, args.only == 'coverage')
+    if args.only in (None, 'samples', 'coverage', 'letter-plates'):
+        sampled_planes(out, args.inkscape, args.gs, env, run, check, args.only)
 
     if args.only == 'form-blend':
         form_blend_control(out, args.inkscape, run, check)
