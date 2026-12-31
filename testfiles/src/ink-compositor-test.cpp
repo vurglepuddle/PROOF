@@ -346,6 +346,11 @@ TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
     doc.reset();
 
+    // Cancelling a partial render must not consume or damage the captured scene.
+    struct Stopped {};
+    int checks = 0;
+    EXPECT_THROW(render_plates(edited, 96, {}, [&] { if (++checks == 3) throw Stopped{}; }), Stopped);
+    EXPECT_EQ(checks, 3);
     auto future = std::async(std::launch::async, [&] { return render_plates(edited, 96); });
     auto first = render_plates(original, 96);
     auto second = future.get();

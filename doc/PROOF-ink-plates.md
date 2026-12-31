@@ -5,6 +5,29 @@ plane for each requested spot. The result is an estimate of the digital
 ink values at the sampled pixels. It cannot predict the appearance of
 white ink, varnish or another physical ink on a particular stock.
 
+## Ink Coverage in the editor
+
+In a CMYK drawing, choose **View > Ink Coverage**. PROOF starts on the
+current page at 96 pixels per inch. To carry over a printer's limit, choose
+**Measure coverage** in **File > Print Preflight**. The limit applies to
+the four process inks together. Spot and finishing inks stay separate.
+
+1. Enter the page number, a resolution from 1 to 1200 ppi and your
+   printer's whole percentage from 1 to 400. Use 0 to skip the limit.
+2. Choose **Measure** or press **Enter** in a field. Only samples strictly
+   above the limit count. Increasing the resolution can reveal thin marks
+   and requires more memory. **Stop** cancels the measurement.
+3. Check how many pixels were left unassessed. Those areas can hide a
+   higher total. **Show peak** zooms to the first measured maximum and
+   briefly marks it with an outlined cyan box. The drawing, object
+   selection and undo history stay intact.
+4. After an edit, measure again. The window clears stale results and
+   discards pending work. You can change the limit here without changing
+   Preflight's check of individual colours.
+
+The sample uses the page at its original size, without export scaling or
+bleed. Check the actual PDF and the press requirements before printing.
+
 ## What the numbers mean
 
 An ordinary opaque spot fill clears the process plates underneath it.

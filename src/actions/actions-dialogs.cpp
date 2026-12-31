@@ -25,6 +25,7 @@
 #include "ui/dialog/dialog-container.h"
 #include "ui/dialog/dialog-data.h"
 #include "ui/dialog/export-window/window.h"
+#include "ui/dialog/ink-coverage-window.h"
 #include "ui/dialog/preflight-window.h"
 
 // Note the "AttrDialog" is now part of the "XMLDialog" and the "Style" dialog is part of the "Selectors" dialog.
@@ -41,6 +42,7 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_dialogs = {
     {"win.dialog-open('DocumentResources')",  N_("Open Document Resources"),   SECTION,  N_("Show document overview and resources") },
     {"win.dialog-open('ExtensionsGallery')",  N_("Open Extension Gallery"),    SECTION,  N_("Show and run available extensions") },
     {"win.dialog-open('Export')",             N_("Open Export"),               SECTION,  N_("Export artboards, objects, layers, the drawing or a custom area")                            },
+    {"win.dialog-open('InkCoverage')",        N_("Ink Coverage"),              SECTION,  N_("Measure composited CMYK on one page and locate the peak")                                    },
     {"win.dialog-open('Preflight')",          N_("Print Preflight"),           SECTION,  N_("Check colours, pictures, text and strokes at final print size")                              },
     {"win.dialog-open('FillStroke')",         N_("Open Fill and Stroke"),      SECTION,  N_("Edit objects' colors, gradients, arrowheads, and other fill and stroke properties...")   },
     {"win.dialog-open('Stroke')",             N_("Open Stroke"),               SECTION,  N_("Edit stroke width, caps, joins, dashes and markers") },
@@ -101,6 +103,10 @@ dialog_open(const Glib::VariantBase& value, InkscapeWindow *win)
     // Preserve the action target used by the menu, toolbar and user keymaps.
     if (dialog == "Export") {
         Inkscape::UI::Dialog::ExportPlanning::show_export_window(*dt);
+        return;
+    }
+    if (dialog == "InkCoverage") {
+        Inkscape::UI::Dialog::show_ink_coverage(*dt);
         return;
     }
     if (dialog == "Preflight") {

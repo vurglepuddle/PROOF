@@ -106,6 +106,13 @@ from 1 to 400 in **CMYK limit**. For instance, cyan 90%, magenta 80%,
 yellow 70% and black 75% add up to 315%. A limit of 300 flags that
 colour. A mix of exactly 300% passes this particular check.
 
+For the effect of overlapping artwork in a CMYK drawing, choose
+**Measure coverage**. It passes the current CMYK limit to
+[Ink Coverage](PROOF-ink-plates.md#ink-coverage-in-the-editor), where you
+can sample one page after overprint, knockout and opacity. Sampling has
+its own resolution at the drawing's original size. It leaves Preflight's
+output scale, findings and report alone. Verify the final PDF separately.
+
 PROOF checks the original process values, including CMYK colours with
 a profile. A gradient uses the strongest CMYK recipe that contributes
 to a visible interval or an end colour. A transparent endpoint can

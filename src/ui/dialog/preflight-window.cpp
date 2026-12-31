@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "preflight-window.h"
+#include "ink-coverage-window.h"
 
 #include <algorithm>
 #include <array>
@@ -447,7 +448,7 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _root.append(_scroll);
     _body.set_margin_end(10);
     for (auto label : {&_scope, &_counts, &_summary, &_status}) readable(*label);
-    _scope.set_text(_("Advisory checks on the document at final size. The exported PDF and total ink coverage are outside this check."));
+    _scope.set_text(_("Advisory checks at final size. Use Measure coverage to sample one CMYK page. Check the exported PDF separately."));
     _body.append(_scope);
 
     Preflight::Policy policy;
@@ -468,7 +469,17 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     auto hint = Gtk::make_managed<Gtk::Label>(
         _("Text margin checks the gap to trim. CMYK limit checks individual colours. Set either to 0 to turn it off."));
     readable(*hint);
-    _settings.attach(*hint, 0, 3, 4, 1);
+    _settings.attach(*hint, 0, 3, 3, 1);
+    auto coverage = Gtk::make_managed<Gtk::Button>(_("Measure co_verage…"), true);
+    coverage->set_name("PreflightCoverage");
+    coverage->set_tooltip_text(_("Sample CMYK after overlap and opacity using this limit. Opens Ink Coverage."));
+    coverage->signal_clicked().connect([this] {
+        double limit;
+        if (_desktop && accept(_cmyk, limit, _("Enter a whole CMYK percentage from 1 to 400, or 0 to turn off."))) {
+            show_ink_coverage(*_desktop, static_cast<unsigned>(limit));
+        }
+    });
+    _settings.attach(*coverage, 3, 3, 1, 1);
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_margin.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
                                    hint->gobj(), nullptr, -1);
     gtk_accessible_update_relation(GTK_ACCESSIBLE(_cmyk.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,

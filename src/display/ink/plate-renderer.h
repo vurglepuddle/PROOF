@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <functional>
 #include "ink-compositor.h"
 
 namespace Inkscape::Ink {
@@ -8,7 +9,9 @@ namespace Inkscape::Ink {
 struct PlateScene;
 
 // Render one bounded diagnostic page. The resolution is in pixels per inch.
-InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits = {});
+// A caller may throw from checkpoint to stop work between tiles or drawing operations.
+InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits = {},
+                      std::function<void()> const &checkpoint = {});
 
 struct ProcessCoverage {
     struct Peak {

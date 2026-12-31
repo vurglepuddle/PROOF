@@ -147,8 +147,9 @@ void paint_picture(InkCompositor &canvas, PlatePicture const &picture, Geom::Aff
 // Reuse one A8 surface per tile. Cairo computes only the shape after clipping.
 // Constant opacity, mask values and colourant membership belong to the compositor.
 InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine const &to_tile,
-                    RenderLimits limits)
+                    RenderLimits limits, std::function<void()> const &checkpoint)
 {
+    if (checkpoint) checkpoint();
     auto const stride = cairo_format_stride_for_width(CAIRO_FORMAT_A8, width);
     auto const count = static_cast<std::size_t>(stride) * height;
     if (count >= limits.max_scratch_bytes) return failure(RenderStatus::LimitExceeded);
@@ -167,6 +168,7 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
     auto const tile_area = Geom::Rect(-1, -1, width + 1, height + 1) * to_tile.inverse();
 
     for (auto const &op : scene.ops) {
+        if (checkpoint) checkpoint();
         if (auto group = std::get_if<GroupSpec>(&op)) {
             canvas.push_group(*group);
         } else if (std::holds_alternative<EndGroup>(op)) {
@@ -232,8 +234,10 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
 
 } // namespace
 
-InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits)
+InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits,
+                      std::function<void()> const &checkpoint)
 {
+    if (checkpoint) checkpoint();
     if (!scene.area.isFinite() || !(dpi >= 1 && dpi <= 10000)) return failure(RenderStatus::InvalidScene);
     auto const scale = dpi / 96;
     auto const w = std::ceil(scene.area.width() * scale);
@@ -245,7 +249,7 @@ InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits)
     auto const to_page = Geom::Translate(-scene.area.min()) * Geom::Scale(scale);
     constexpr int side = 256;
     auto const width = static_cast<int>(w), height = static_cast<int>(h);
-    if (width <= side && height <= side) return render_tile(scene, width, height, to_page, limits);
+    if (width <= side && height <= side) return render_tile(scene, width, height, to_page, limits, checkpoint);
 
     auto const pixels = std::size_t(width) * height;
     auto const bytes_per_pixel = 1 + sizeof(float) * (FirstSpot + scene.spots.size());
@@ -263,7 +267,7 @@ InkTile render_plates(PlateScene const &scene, double dpi, RenderLimits limits)
         for (int x = 0; x < width; x += side) {
             auto const cols = std::min(side, width - x);
             auto const rows = std::min(side, height - y);
-            auto const tile = render_tile(scene, cols, rows, to_page * Geom::Translate(-x, -y), limits);
+            auto const tile = render_tile(scene, cols, rows, to_page * Geom::Translate(-x, -y), limits, checkpoint);
             if (tile.status == RenderStatus::CompleteWithUnknown) page.status = tile.status;
             else if (tile.status != RenderStatus::Complete) return failure(tile.status);
             for (int row = 0; row < rows; ++row) {

@@ -33,6 +33,7 @@
 #include "preflight/report.h"
 #include "preferences.h"
 #include "selection.h"
+#include "ui/dialog/ink-coverage-window.h"
 #include "ui/dialog/preflight-limits.h"
 #include "ui/dialog/preflight-window.h"
 #include "ui/util.h"
@@ -59,6 +60,14 @@ Gtk::Window *visible_preflight()
 {
     for (auto window : Gtk::Window::list_toplevels()) {
         if (window && window->get_visible() && window->get_name() == "PreflightWindow") return window;
+    }
+    return nullptr;
+}
+
+Gtk::Window *visible_coverage()
+{
+    for (auto window : Gtk::Window::list_toplevels()) {
+        if (window && window->get_visible() && window->get_name() == "InkCoverageWindow") return window;
     }
     return nullptr;
 }
@@ -295,6 +304,205 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
     }
     settle();
     EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimit)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="300" height="144">
+          <defs><linearGradient id="foil" inkscape:swatch="solid" proof:ink="Foil" proof:ink-tint="1"
+            proof:ink-alternate="device-cmyk(1 0 0 0)"><stop stop-color="device-cmyk(1 0 0 0)"/></linearGradient></defs>
+          <rect id="paper" width="300" height="144" fill="device-cmyk(1 .8 .7 0)"/>
+          <rect x="8" y="4" width="32" height="24" fill="url(#foil)" proof:overprint="fill"/>
+          <rect x="48" y="8" width="128" height="20" fill="device-cmyk(0 0 0 .5)" proof:overprint="fill"/>
+          <rect id="high" x="256" y="8" width="16" height="20" fill="device-cmyk(0 0 0 .5001)" proof:overprint="fill"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto selected = cast<SPItem>(doc->getObjectById("high"));
+        desktop.getSelection()->set(selected);
+        doc->setModifiedSinceSave(false);
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto preflight = visible_preflight();
+        ASSERT_TRUE(preflight);
+        auto source = dynamic_cast<Gtk::SpinButton *>(UI::find_widget_by_name(*preflight, "PreflightCmykLimit", true));
+        auto open = dynamic_cast<Gtk::Button *>(UI::find_widget_by_name(*preflight, "PreflightCoverage", true));
+        ASSERT_TRUE(source && open);
+        auto click = [](Gtk::Button &button) { g_signal_emit_by_name(button.gobj(), "clicked"); };
+        source->set_text("300x");
+        click(*open);
+        EXPECT_TRUE(source->has_css_class("error"));
+        EXPECT_FALSE(visible_coverage());
+        source->set_text("300");
+        click(*open);
+        settle();
+        auto window = visible_coverage();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto page = dynamic_cast<Gtk::Entry *>(widget("CoveragePage"));
+        auto ppi = dynamic_cast<Gtk::Entry *>(widget("CoveragePpi"));
+        auto limit = dynamic_cast<Gtk::Entry *>(widget("CoverageLimit"));
+        auto measure = dynamic_cast<Gtk::Button *>(widget("CoverageMeasure"));
+        auto locate = dynamic_cast<Gtk::Button *>(widget("CoverageLocate"));
+        auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("CoverageCounts"));
+        auto amounts = dynamic_cast<Gtk::Label *>(widget("CoverageAmounts"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("CoverageStatus"));
+        ASSERT_TRUE(page && ppi && limit && measure && locate && peak && counts && amounts && status);
+        auto wait = [&] {
+            for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+            EXPECT_EQ(measure->get_label(), "_Measure") << status->get_text();
+        };
+        for (auto entry : {page, ppi, limit}) EXPECT_FALSE(entry->list_mnemonic_labels().empty());
+        wait();
+        EXPECT_EQ(limit->get_text(), "300");
+        EXPECT_NE(peak->get_text().raw().find("300.01%"), std::string::npos) << status->get_text();
+        EXPECT_NE(amounts->get_text().raw().find("(256, 8)"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("50.01%"), std::string::npos);
+        EXPECT_NE(counts->get_text().raw().find("43200"), std::string::npos);
+        EXPECT_NE(status->get_text().raw().find("320 measured"), std::string::npos) << status->get_text();
+        EXPECT_FALSE(locate->get_sensitive()); // No canvas on this desktop.
+        show_ink_coverage(desktop);
+        EXPECT_EQ(window, visible_coverage());
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_FALSE(doc->isModifiedSinceSave());
+        EXPECT_EQ(desktop.getSelection()->singleItem(), selected);
+
+        page->set_text("2");
+        EXPECT_TRUE(peak->get_text().empty() && counts->get_text().empty() && amounts->get_text().empty());
+        click(*measure);
+        EXPECT_TRUE(page->has_css_class("error"));
+        page->set_text("1");
+        ppi->set_text("1.2");
+        click(*measure);
+        EXPECT_TRUE(ppi->has_css_class("error"));
+        ppi->set_text("1200");
+        limit->set_text("401");
+        click(*measure);
+        EXPECT_TRUE(limit->has_css_class("error"));
+        limit->set_text("0");
+        click(*measure);
+        click(*measure);
+        settle();
+        EXPECT_TRUE(peak->get_text().empty());
+        EXPECT_NE(status->get_text().raw().find("stopped"), std::string::npos);
+
+        ppi->set_text("48");
+        g_signal_emit_by_name(ppi->gobj(), "activate");
+        wait();
+        EXPECT_NE(status->get_text().raw().find("No process limit"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("(128, 4)"), std::string::npos);
+        EXPECT_EQ(source->get_text(), "300");
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_FALSE(doc->isModifiedSinceSave());
+
+        selected->getRepr()->setAttribute("fill", "device-cmyk(0 0 0 0)");
+        doc->ensureUpToDate();
+        settle();
+        EXPECT_TRUE(peak->get_text().empty());
+        EXPECT_NE(status->get_text().raw().find("changed"), std::string::npos);
+        click(*open);
+        wait();
+        EXPECT_EQ(window, visible_coverage());
+        EXPECT_NE(peak->get_text().raw().find("300%"), std::string::npos);
+        EXPECT_NE(status->get_text().raw().find("0 measured"), std::string::npos);
+        click(*measure);
+        limit->set_text("200");
+        settle();
+        EXPECT_TRUE(peak->get_text().empty() && counts->get_text().empty());
+        click(*measure);
+    }
+    settle();
+    EXPECT_FALSE(visible_coverage());
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, InkCoverageReportsPageRelativeSamplesAndIncompleteAreas)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:proof="urn:x-proof:document:1"
+             width="128" height="72" viewBox="0 0 64 36" proof:color-mode="CMYK">
+          <sodipodi:namedview>
+            <inkscape:page x="0" y="0" width="64" height="36"/>
+            <inkscape:page x="80" y="8" width="40" height="24"/>
+          </sodipodi:namedview>
+          <rect width="64" height="36" fill="device-cmyk(1 1 1 1)"/>
+          <rect x="84" y="12" width="24" height="12" fill="device-cmyk(0 .2 0 .4)"/>
+          <rect x="110" y="18" width="4" height="4" fill="#0f0"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    show_ink_coverage(desktop, 60);
+    auto window = visible_coverage();
+    ASSERT_TRUE(window);
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+    auto page = dynamic_cast<Gtk::Entry *>(widget("CoveragePage"));
+    auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
+    auto amounts = dynamic_cast<Gtk::Label *>(widget("CoverageAmounts"));
+    auto status = dynamic_cast<Gtk::Label *>(widget("CoverageStatus"));
+    auto measure = dynamic_cast<Gtk::Button *>(widget("CoverageMeasure"));
+    ASSERT_TRUE(page && peak && amounts && status && measure);
+    page->set_text("2"); // Supersede the pending first page before it is delivered.
+    g_signal_emit_by_name(page->gobj(), "activate");
+    for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+    EXPECT_NE(peak->get_text().raw().find("60%"), std::string::npos) << status->get_text();
+    EXPECT_NE(amounts->get_text().raw().find("(8, 8)"), std::string::npos);
+    EXPECT_NE(status->get_text().raw().find("0 measured"), std::string::npos);
+    EXPECT_NE(status->get_text().raw().find("Unassessed"), std::string::npos);
+    window->close();
+    settle();
+    EXPECT_FALSE(visible_coverage());
+}
+
+TEST(PreflightWindowTest, InkCoverageDoesNotGuessRgbOrUnassessedValues)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    for (bool cmyk : {false, true}) {
+        auto markup = std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"
+                xmlns:proof="urn:x-proof:document:1")svg") + (cmyk ? " proof:color-mode=\"CMYK\"" : "") +
+            R"svg(><rect width="100" height="40" fill="#0f0"/></svg>)svg";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(markup));
+        ASSERT_TRUE(doc);
+        doc->ensureUpToDate();
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        show_ink_coverage(desktop);
+        settle();
+        auto window = visible_coverage();
+        ASSERT_TRUE(window);
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
+        auto status = dynamic_cast<Gtk::Label *>(widget("CoverageStatus"));
+        auto counts = dynamic_cast<Gtk::Label *>(widget("CoverageCounts"));
+        auto measure = dynamic_cast<Gtk::Button *>(widget("CoverageMeasure"));
+        ASSERT_TRUE(peak && status && counts && measure);
+        for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+        EXPECT_TRUE(peak->get_text().empty());
+        EXPECT_NE(status->get_text().raw().find(cmyk ? "No CMYK samples" : "RGB"), std::string::npos)
+            << status->get_text();
+        if (cmyk) EXPECT_NE(counts->get_text().raw().find("4000 unassessed"), std::string::npos);
+        else EXPECT_TRUE(counts->get_text().empty());
+        window->close();
+        settle();
+        EXPECT_FALSE(visible_coverage());
+    }
 }
 
 TEST(PreflightWindowTest, CmykLimitChecksTheSourceAndKeepsTheDrawing)

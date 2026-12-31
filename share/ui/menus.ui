@@ -590,6 +590,11 @@
         </section>
       </submenu>
       <section>
+        <item>
+          <attribute name="label" translatable="yes">Ink Coverage…</attribute>
+          <attribute name="action">win.dialog-open</attribute>
+          <attribute name="target">InkCoverage</attribute>
+        </item>
         <submenu>
           <attribute name="label" translatable="yes">Solid Spot Color Preview</attribute>
           <section>
