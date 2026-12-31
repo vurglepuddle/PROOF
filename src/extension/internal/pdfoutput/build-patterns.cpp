@@ -469,12 +469,16 @@ static bool single_shape_opacity(SPGroup const &group, SPShape const &shape, boo
         return false;
     }
     if (!clip) {
-        // A plain opacity group is qualified only for a fill in the
-        // child's own Form. An inherited paint can share the parent stream.
+        // Keep the mixed fill and its optional solid RGB outline together
+        // in the child's own Form. The caller has checked colour, stroke
+        // opacity, pen and paint order. Apply the group's alpha only once.
         auto const &paint = *shape.style;
+        bool const plain_stroke = paint.stroke.isNone() ||
+                                  (!paint.stroke.isDerived() && paint.stroke.isColor() &&
+                                   paint.stroke_width.computed > 0 && paint.stroke_dasharray.values.empty());
         return !in_parent && !paint.fill.isDerived() &&
                paint.fill.paintOrigin == SP_CSS_PAINT_ORIGIN_NORMAL &&
-               paint.fill_opacity.as_double() == 1 && paint.stroke.isNone() &&
+               paint.fill_opacity.as_double() == 1 && plain_stroke &&
                paint.isolation.value != SP_CSS_ISOLATION_ISOLATE && !has_print_flags(shape) &&
                !shape.getAttribute("proof:overprint-mode") && !group.getAttribute("proof:overprint-mode");
     }

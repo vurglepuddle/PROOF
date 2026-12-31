@@ -514,12 +514,13 @@ coordinates. An inherited fill opacity still applies once. The checks in
 shapes, a radial fill over other artwork and examples that must warn.
 
 To fade a mixed gradient as a group, put one shape in an ordinary group
-and set opacity on the group. Give the shape its own gradient, no stroke
-and full object and fill opacity. PROOF prints the spot and RGB shadings
-together and applies the group opacity once. The spot plate survives
-PDF and native Illustrator reopen. A second child, even a hidden one,
-an inherited gradient, a second opacity or a translucent layer still
-uses the process fallback with a warning.
+and set opacity on the group. Give the shape its own gradient and keep
+the shape and its fill fully opaque. You can add a solid, opaque RGB
+outline directly to the shape. PROOF paints the two shadings and then
+the outline, and applies the group's opacity once. The spot plate
+survives PDF and native Illustrator reopen. A second child, even a hidden
+one, a dashed or inherited outline, an inherited gradient, a second opacity
+or a translucent layer still uses the process fallback with a warning.
 
 On reopening a native Illustrator copy, a single path can carry the
 fill and outline inside a clipping group that carries the opacity.

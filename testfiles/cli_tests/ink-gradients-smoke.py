@@ -141,6 +141,13 @@ OPACITY_CASES = {
     'rgb-document-opacity-group-radial': ([(0, '#996633'), (1, (LEAF, .65))],
                                           dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                                aspect=.25, backdrop=.25, opacity=.5, opacity_group=True)),
+    'rgb-document-opacity-group-outline': ([(0, (RED, 1)), (1, '#3366cc')],
+                                           dict(mode='RGB', paired=True, opacity=.5,
+                                                opacity_group=True, outline='#46bfe4')),
+    'rgb-document-opacity-group-outline-radial': ([(0, '#996633'), (1, (LEAF, .65))],
+                                                  dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
+                                                       aspect=.25, backdrop=.25, opacity=.75,
+                                                       opacity_group=True, outline='#f5b756')),
     'rgb-document-opacity-radial': ([(0, '#996633'), (1, (LEAF, .65))],
                                     dict(mode='RGB', paired=True, radial=True, focus=(65, -40),
                                          aspect=.25, backdrop=.25, opacity=.5)),
@@ -319,7 +326,10 @@ def svg(stops, options):
         stroke = options.get('outline_css', outline)
         # The solid reference gets the object opacity only. The fill's
         # separate opacity must never reach either half of the outline.
-        art = f'<rect {box} fill="url(#g)" stroke="{stroke}"{alpha}{fill}{clip}/>'
+        object_alpha = '' if options.get('opacity_group') else alpha
+        art = f'<rect {box} fill="url(#g)" stroke="{stroke}"{object_alpha}{fill}{clip}/>'
+        if options.get('opacity_group'):
+            art = f'<g{alpha}>{art}</g>'
         if options.get('grouped'):
             # A translated group alone must not trigger the composited group refusal.
             art = f'<g transform="translate(0 39)">{art}</g>'
@@ -445,10 +455,13 @@ def opacity_limits():
         'group-fill': ('cut', '', 'fill-opacity=".5"', ''),
         'blended': ('cut', 'style="mix-blend-mode:multiply"', '', ''),
         'group-type': ('type', '', '', ''),
-        # Without a clip the group may hold only one opaque path with a fill alone.
+        # Without a clip only one opaque path with an optional ordinary outline qualifies.
         'open-sibling': ('', '', '', '<path d="M2 2h8v8H2Z" display="none"/>'),
         'open-two-opacities': ('', '', 'opacity=".5"', ''),
-        'open-outline': ('', '', 'stroke="#3366cc"', ''),
+        'open-outline-alpha': ('', '', 'stroke="#3366cc" stroke-opacity=".75"', ''),
+        'open-outline-dash': ('', '', 'stroke="#3366cc" stroke-dasharray="2 2"', ''),
+        'open-outline-inherited': ('', 'stroke="#3366cc"', '', ''),
+        'open-outline-sibling': ('', '', 'stroke="#3366cc"', '<path d="M2 2h8v8H2Z"/>'),
         'open-layer': ('', 'inkscape:groupmode="layer"', '', ''),
         'open-inherited-alpha': ('', 'fill-opacity=".5"', '', ''),
         'open-flag': ('', 'proof:overprint="fill"', '', ''),
@@ -1080,8 +1093,10 @@ def main():
             group, shape = look(groups[0]), look(groups[0][0])
             expect(isclose(float(group.get('opacity', 1)), options['opacity'], abs_tol=1e-4) and 'fill' not in group,
                    'native group lost its opacity or gained a fill', group)
-            expect(float(shape.get('opacity', 1)) == float(shape.get('fill-opacity', 1)) == 1 and
-                   shape.get('stroke', 'none') == 'none', 'native path is not an opaque fill alone', shape)
+            expect(float(shape.get('opacity', 1)) == float(shape.get('fill-opacity', 1)) ==
+                   float(shape.get('stroke-opacity', 1)) == 1, 'native path also has transparency', shape)
+            expect((shape.get('stroke', 'none') != 'none') == bool(options.get('outline')),
+                   'native path gained or lost its outline', shape)
             plain = {'clip-path': 'none', 'mask': 'none', 'filter': 'none', 'mix-blend-mode': 'normal', 'isolation': 'auto'}
             for node in (group, shape):
                 expect(all(node.get(key, value) == value for key, value in plain.items()) and
