@@ -21,7 +21,13 @@
 #include "extension/internal/ai/ai-native-lexer.h"
 #include "extension/internal/ai/ai-native-reader.h"
 #ifdef WITH_POPPLER
+#include <format>
+#include <glib/gstdio.h>
+#include <zlib.h>
+#include <zstd.h>
+#include <GlobalParams.h>
 #include "extension/internal/pdfinput/ai-private-data.h"
+#include "extension/internal/pdfinput/poppler-transition-api.h"
 #endif
 
 using namespace Inkscape::Extension::Internal::AiNative;
@@ -2351,9 +2357,140 @@ TEST(AiNativeReader, OldFileFormatNamesUseWindows1252WithoutGuessingUtf8)
     EXPECT_EQ(text_of("\xfe\xff", true), "\xc3\xbe\xc3\xbf");
 }
 
+#ifdef WITH_POPPLER
+namespace {
+
+constexpr auto palette_end = "%AI5_EndPalette"sv;
+
+std::string private_pdf(std::string const &data, std::string keys = "/AIPrivateData1 4 0 R")
+{
+    std::string pdf = "%PDF-1.5\n";
+    std::string xref = "xref\n0 5\n0000000000 65535 f \n";
+    auto object = [&](int n, std::string const &body) {
+        xref += std::format("{:010} 00000 n \n", pdf.size());
+        pdf += std::format("{} 0 obj\n{}\nendobj\n", n, body);
+    };
+    object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    object(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> "
+              "/PieceInfo << /Illustrator << /Private << " + keys + " >> >> >> >>");
+    object(4, std::format("<< /Length {} >>\nstream\n{}\nendstream", data.size(), data));
+    return pdf + xref + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + std::to_string(pdf.size()) + "\n%%EOF\n";
+}
+
+std::string zstd_frame(std::string const &data)
+{
+    std::string buf(ZSTD_compressBound(data.size()), '\0');
+    auto size = ZSTD_compress(buf.data(), buf.size(), data.data(), data.size(), 1);
+    EXPECT_FALSE(ZSTD_isError(size));
+    return buf.substr(0, size);
+}
+
+std::string zlib_frame(std::string const &data)
+{
+    auto size = compressBound(data.size());
+    std::string buf(size, '\0');
+    EXPECT_EQ(compress(reinterpret_cast<Bytef *>(buf.data()), &size,
+                       reinterpret_cast<Bytef const *>(data.data()), data.size()), Z_OK);
+    return buf.substr(0, size);
+}
+
+class AiPrivateData : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
+        int fd = g_file_open_tmp("proof-data-XXXXXX.ai", &path, nullptr);
+        ASSERT_GE(fd, 0);
+        ASSERT_TRUE(g_close(fd, nullptr));
+    }
+
+    void TearDown() override
+    {
+        if (path) g_remove(path);
+        g_free(path);
+    }
+
+    auto decode(std::string const &bytes, std::size_t limit, std::string_view marker = {})
+    {
+        error.clear();
+        EXPECT_TRUE(g_file_set_contents(path, bytes.data(), bytes.size(), nullptr));
+        return Inkscape::Extension::Internal::read_ai_native_records(path, marker, limit, error);
+    }
+
+    gchar *path = nullptr;
+    std::string error;
+    std::string const zstd = "%AI24_ZStandard_Data\r\n";
+    std::string const zlib = "%AI12_CompressedData\n";
+};
+
+TEST_F(AiPrivateData, EveryNumberedBlockMustBePresentAndReadable)
+{
+    auto both = decode(private_pdf("abc", "/AIPDFPrivateData2 4 0 R /AIPDFPrivateData1 4 0 R"), 6);
+    ASSERT_TRUE(both) << error;
+    EXPECT_EQ(both->text, "abcabc");
+    for (auto keys : {"/AIPrivateData1 4 0 R /AIPrivateData3 4 0 R", "/AIPrivateData1 4 0 R /AIPrivateData2 0"}) {
+        EXPECT_FALSE(decode(private_pdf("abc", keys), 6));
+        EXPECT_NE(error.find("block"), std::string::npos);
+    }
+}
+
+TEST_F(AiPrivateData, EntireFramesRequiredEvenAfterProducingRecords)
+{
+    std::string const records = "%%EOF\n";
+    auto frame = zstd_frame(records);
+    for (auto const &payload : {zstd, zstd + frame.substr(0, frame.size() - 1),
+                                zstd + frame + frame.substr(0, 3), zlib + zlib_frame(records).substr(0, 2)}) {
+        EXPECT_FALSE(decode(private_pdf(payload), 128));
+        EXPECT_FALSE(error.empty());
+    }
+    std::string const full(ZSTD_DStreamOutSize(), 'z');
+    auto result = decode(private_pdf(zstd + frame + std::string(7, '\0') + zstd_frame(full) + '\0'),
+                         records.size() + full.size());
+    ASSERT_TRUE(result) << error;
+    EXPECT_EQ(result->text, records + full);
+    EXPECT_FALSE(result->stopped_early);
+}
+
+TEST_F(AiPrivateData, ExactLimitIncludesHeadersAndPaletteTerminator)
+{
+    std::string const head = "%!PS-3.0";
+    std::string const before = head + std::string(palette_end);
+    std::string const rest = std::string(palette_end) + "artwork";
+    EXPECT_FALSE(decode(head, head.size() - 1));
+    for (auto const &data : {head + rest, private_pdf(head + rest), private_pdf(head + zlib + zlib_frame(rest)),
+                             private_pdf(head + zstd + zstd_frame(rest)), private_pdf(before + zlib + zlib_frame("artwork"))}) {
+        auto all = decode(data, head.size() + rest.size());
+        ASSERT_TRUE(all) << error;
+        EXPECT_EQ(all->text, head + rest);
+        EXPECT_FALSE(all->stopped_early);
+        EXPECT_FALSE(decode(data, head.size() + rest.size() - 1));
+        auto palette = decode(data, before.size(), palette_end);
+        ASSERT_TRUE(palette) << error;
+        EXPECT_TRUE(palette->stopped_early);
+        EXPECT_EQ(palette->text, before);
+        EXPECT_FALSE(decode(data, before.size() - 1, palette_end));
+    }
+}
+
+TEST_F(AiPrivateData, MarkerCanCrossFrameAndBufferBoundaries)
+{
+    std::string const left = std::string(256 * 1024 - 5, 'a') + "%AI5_";
+    std::string const right = "EndPalette\nmore";
+    for (auto const &data : {private_pdf(zstd + zstd_frame(left) + zstd_frame(right)),
+                             private_pdf(zlib + zlib_frame(left + right))}) {
+        auto palette = decode(data, left.size() + 10, palette_end);
+        ASSERT_TRUE(palette) << error;
+        EXPECT_TRUE(palette->stopped_early);
+        EXPECT_EQ(palette->text, left + "EndPalette");
+    }
+}
+
+} // namespace
+
 // ---- the corpus (opt-in) -----------------------------------------------------------------
 
-#ifdef WITH_POPPLER
 TEST(AiNativeReader, Corpus)
 {
     auto const *roots = g_getenv("PROOF_AI_CORPUS");

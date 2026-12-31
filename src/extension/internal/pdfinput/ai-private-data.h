@@ -32,7 +32,8 @@ struct AiNativeRecords
  *
  * @param stop_marker if not empty, stop decoding once this text has been produced
  *                    (e.g. "%AI5_EndPalette" when only swatches are needed).
- * @param limit       maximum number of decoded bytes.
+ *                    The result ends at the marker. Later data is not checked.
+ * @param limit       maximum decoded bytes, including plain headers and any stop marker.
  * @param error       receives a short reason when nothing could be read.
  */
 std::optional<AiNativeRecords> read_ai_native_records(std::string const &path, std::string_view stop_marker,

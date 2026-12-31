@@ -29,17 +29,27 @@ constexpr std::string_view ZSTD_MARKER = "%AI24_ZStandard_Data";
 constexpr std::string_view ZLIB_MARKER = "%AI12_CompressedData";
 constexpr std::size_t MAX_COMPRESSED = 512u * 1024 * 1024;
 
-/// Append decoded bytes and report whether the stop marker has now been produced.
-bool append_and_check(AiNativeRecords &out, char const *data, std::size_t size, std::string_view stop_marker)
+// Only the bytes through the requested marker count toward the limit. The
+// decoder may have returned a much larger chunk containing artwork as well.
+bool append_records(AiNativeRecords &out, char const *data, std::size_t size, std::string_view stop_marker,
+                    std::size_t limit, std::string &error)
 {
     auto const before = out.text.size();
-    out.text.append(data, size);
-    if (stop_marker.empty()) {
+    auto const take = std::min(size, limit - before);
+    out.text.append(data, take);
+    if (!stop_marker.empty()) {
+        auto const from = before > stop_marker.size() ? before - stop_marker.size() : 0;
+        if (auto const pos = out.text.find(stop_marker, from); pos != std::string::npos) {
+            out.text.resize(pos + stop_marker.size());
+            out.stopped_early = true;
+            return true;
+        }
+    }
+    if (take < size) {
+        error = "Illustrator data exceeds the size limit";
         return false;
     }
-    // Search only the new bytes plus enough overlap to catch a marker split across chunks.
-    auto const from = before > stop_marker.size() ? before - stop_marker.size() : 0;
-    return out.text.find(stop_marker, from) != std::string::npos;
+    return true;
 }
 
 /// Skip whitespace between a compression marker and its payload.
@@ -65,7 +75,8 @@ bool decode_zstd(std::string const &data, std::size_t start, AiNativeRecords &ou
     // A frame that says how much it holds: room for it at once, where growing by halves
     // would for a while take twice the memory of records of several hundred megabytes.
     if (auto const size = ZSTD_getFrameContentSize(in.src, in.size);
-        size != ZSTD_CONTENTSIZE_UNKNOWN && size != ZSTD_CONTENTSIZE_ERROR && size <= limit - std::min(limit, out.text.size())) {
+        stop_marker.empty() && size != ZSTD_CONTENTSIZE_UNKNOWN && size != ZSTD_CONTENTSIZE_ERROR &&
+        size <= limit - out.text.size()) {
         out.text.reserve(out.text.size() + static_cast<std::size_t>(size));
     }
     // A full output buffer means the decoder may still hold data, even with no input left.
@@ -77,26 +88,22 @@ bool decode_zstd(std::string const &data, std::size_t start, AiNativeRecords &ou
             error = std::string("Zstandard data is damaged: ") + ZSTD_getErrorName(result);
             return false;
         }
-        if (out.text.size() + chunk.pos > limit) {
-            error = "Illustrator data exceeds the size limit";
-            return false;
-        }
-        if (append_and_check(out, buffer.data(), chunk.pos, stop_marker)) {
-            out.stopped_early = true;
-            return true;
-        }
+        if (!append_records(out, buffer.data(), chunk.pos, stop_marker, limit, error)) return false;
+        if (out.stopped_early) return true;
         full = chunk.pos == chunk.size;
         if (result == 0) {
             // A frame ended. Illustrator pads with zeros; anything else is another frame.
             while (in.pos < in.size && static_cast<char const *>(in.src)[in.pos] == 0) {
                 ++in.pos;
             }
-            if (in.pos < in.size) {
-                ZSTD_initDStream(stream.get());
-            }
+            if (in.pos == in.size) return true;
+            ZSTD_initDStream(stream.get());
         }
     }
-    return true;
+    // Even a missing checksum byte can leave all the artwork in the output.
+    // Only a frame end certifies the complete stream.
+    error = "Zstandard data is incomplete";
+    return false;
 }
 
 bool decode_zlib(std::string const &data, std::size_t start, AiNativeRecords &out, std::string_view stop_marker,
@@ -121,18 +128,11 @@ bool decode_zlib(std::string const &data, std::size_t start, AiNativeRecords &ou
             return false;
         }
         auto const produced = buffer.size() - zs.avail_out;
-        if (out.text.size() + produced > limit) {
+        if (!append_records(out, buffer.data(), produced, stop_marker, limit, error)) {
             inflateEnd(&zs);
-            error = "Illustrator data exceeds the size limit";
             return false;
         }
-        if (append_and_check(out, buffer.data(), produced, stop_marker)) {
-            out.stopped_early = true;
-            break;
-        }
-        if (produced == 0 && zs.avail_in == 0) {
-            break;
-        }
+        if (out.stopped_early) break;
     }
     inflateEnd(&zs);
     return true;
@@ -163,12 +163,26 @@ std::optional<std::string> pdf_private_data(std::string const &path, std::string
         return {};
     }
     for (auto prefix : {"AIPrivateData", "AIPDFPrivateData"}) {
+        // Some versions omit NumBlock. Count the numbered keys themselves
+        // so a gap or non-stream cannot quietly turn a prefix into a file.
+        int count = 0;
+        for (int i = 0; i < priv.getDict()->getLength(); ++i) {
+            std::string_view key = priv.getDict()->getKey(i);
+            if (!key.starts_with(prefix)) continue;
+            key.remove_prefix(std::string_view(prefix).size());
+            if (!key.empty() && key.find_first_not_of("0123456789") == std::string_view::npos) ++count;
+        }
+        if (!count) continue;
+        if (count > 100000) {
+            error = "Illustrator data has too many blocks";
+            return {};
+        }
         std::string joined;
-        int found = 0;
-        for (int index = 1; index <= 100000; ++index) {
+        for (int index = 1; index <= count; ++index) {
             auto block = priv.getDict()->lookup(std::string(prefix) + std::to_string(index));
             if (!block.isStream()) {
-                break;
+                error = "Illustrator data block is missing";
+                return {};
             }
             auto stream = block.getStream();
 #if POPPLER_CHECK_VERSION(26, 0, 0)
@@ -189,11 +203,12 @@ std::optional<std::string> pdf_private_data(std::string const &path, std::string
                 joined.append(reinterpret_cast<char const *>(buf), got);
             }
             stream->close();
-            ++found;
+            if (got < 0) {
+                error = "Illustrator data block could not be read";
+                return {};
+            }
         }
-        if (found) {
-            return joined;
-        }
+        return joined;
     }
     error = "no Illustrator data blocks found";
     return {};
@@ -220,20 +235,18 @@ std::optional<AiNativeRecords> read_ai_native_records(std::string const &path, s
             error = "not an Illustrator file";
             return {};
         }
-        out.text.assign(head, sizeof(head));
-        std::vector<char> buffer(256 * 1024);
-        std::size_t got;
-        while ((got = std::fread(buffer.data(), 1, buffer.size(), file.get())) > 0) {
-            if (out.text.size() + got > limit) {
-                error = "Illustrator data exceeds the size limit";
-                return {};
-            }
-            if (append_and_check(out, buffer.data(), got, stop_marker)) {
-                out.stopped_early = true;
-                break;
-            }
-        }
         out.encoding = "PostScript";
+        if (!append_records(out, head, sizeof(head), stop_marker, limit, error)) return {};
+        if (out.stopped_early) return out;
+        std::vector<char> buffer(256 * 1024);
+        while (auto const got = std::fread(buffer.data(), 1, buffer.size(), file.get())) {
+            if (!append_records(out, buffer.data(), got, stop_marker, limit, error)) return {};
+            if (out.stopped_early) return out;
+        }
+        if (std::ferror(file.get())) {
+            error = "Illustrator file could not be read completely";
+            return {};
+        }
         return out;
     }
     file.reset();
@@ -246,33 +259,26 @@ std::optional<AiNativeRecords> read_ai_native_records(std::string const &path, s
     // put the marker kilobytes in); the header is part of the records.
     auto const zstd_at = data->find(ZSTD_MARKER);
     auto const zlib_at = data->find(ZLIB_MARKER);
-    auto keep_header = [&](std::size_t at) {
-        if (at > limit) {
-            error = "Illustrator data exceeds the size limit";
-            return false;
-        }
-        out.text.assign(*data, 0, at);
-        return true;
-    };
-    if (zstd_at != std::string::npos && zstd_at <= zlib_at) {
-        out.encoding = "AI24 Zstandard";
-        if (!keep_header(zstd_at) ||
-            !decode_zstd(*data, payload_start(*data, zstd_at + ZSTD_MARKER.size()), out, stop_marker, limit, error)) {
-            return {};
-        }
-    } else if (zlib_at != std::string::npos) {
-        out.encoding = "AI12 zlib";
-        if (!keep_header(zlib_at) ||
-            !decode_zlib(*data, payload_start(*data, zlib_at + ZLIB_MARKER.size()), out, stop_marker, limit, error)) {
+    auto const at = std::min(zstd_at, zlib_at);
+    if (at == std::string::npos) {
+        out.encoding = "plain";
+        if (stop_marker.empty()) {
+            if (data->size() > limit) {
+                error = "Illustrator data exceeds the size limit";
+                return {};
+            }
+            out.text = std::move(*data);
+        } else if (!append_records(out, data->data(), data->size(), stop_marker, limit, error)) {
             return {};
         }
     } else {
-        if (data->size() > limit) {
-            error = "Illustrator data exceeds the size limit";
-            return {};
-        }
-        out.encoding = "plain";
-        out.text = std::move(*data);
+        bool const zstd = at == zstd_at;
+        out.encoding = zstd ? "AI24 Zstandard" : "AI12 zlib";
+        if (!append_records(out, data->data(), at, stop_marker, limit, error)) return {};
+        if (out.stopped_early) return out;
+        auto const start = payload_start(*data, at + (zstd ? ZSTD_MARKER : ZLIB_MARKER).size());
+        auto decode = zstd ? decode_zstd : decode_zlib;
+        if (!decode(*data, start, out, stop_marker, limit, error)) return {};
     }
     return out;
 }

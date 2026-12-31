@@ -20,6 +20,15 @@ that comes `%AI12_CompressedData` followed by zlib (CS2 to CC 2019), or
 plain records. The marker can be more than 4 KB into the data, so search the
 whole data for it. Illustrator pads Zstandard frames with zeros.
 
+The native reader checks that the numbered blocks are contiguous from 1.
+A full read has to reach the end of the zlib stream or the last Zstandard
+frame, including any checksum. A truncated stream can yield all the
+drawing commands before the decoder detects the missing bytes. If a PDF
+page is available, it remains an alternative after a damaged native read.
+A swatch-only read can finish at the palette terminator and does not
+validate the remaining art. The size limit includes the plain header
+and the terminator, even when a single chunk straddles the boundary.
+
 ## The records
 
 The records are a PostScript-dialect program. Nothing in them has to be
