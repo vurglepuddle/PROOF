@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Render Direct Selection controls to memory without physical input.
 // Only the grouped popup cases need a window. They require PROOF_SHOW_WINDOWS=1.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include "display/drawing.h"
 #include "document-undo.h"
 #include "document.h"
+#include "filter-chemistry.h"
 #include "inkscape.h"
 #include "layer-manager.h"
 #include "libnrtype/Layout-TNG.h"
@@ -40,6 +42,7 @@
 #include "object/sp-path.h"
 #include "object/sp-rect.h"
 #include "preferences.h"
+#include "preflight/report.h"
 #include "selcue.h"
 #include "style.h"
 #include "selection-chemistry.h"
@@ -1243,6 +1246,126 @@ TEST_F(TypeSelectionCues, ClipHoverFollowsTheGrabAreaAndDocument)
     EXPECT_FALSE(shows_near_outline(100));
 }
 
+static Gtk::Widget *objectsControl(Gtk::Widget &widget, char const *name)
+{
+    if (widget.get_name() == name) return &widget;
+    for (auto child = widget.get_first_child(); child; child = child->get_next_sibling()) {
+        if (auto hit = objectsControl(*child, name)) return hit;
+    }
+    return nullptr;
+}
+
+TEST_F(TypeSelectionCues, ObjectsPanelIsolatesOnlyTheSelectedContainer)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/dialogs/objects/layers_only", false);
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"
+             xmlns:xlink="http://www.w3.org/1999/xlink">
+          <rect width="320" height="200" fill="red"/>
+          <g id="outer">
+            <g id="group" style="opacity:.5;fill:blue">
+              <rect id="child" width="35" height="20" style="mix-blend-mode:multiply"/>
+            </g>
+          </g>
+          <g id="other" style="mix-blend-mode:screen">
+            <rect x="45" width="35" height="30"/>
+          </g>
+          <use id="copy" xlink:href="#child" x="100" opacity=".5"/>
+        </svg>)svg";
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto selection = desktop->getSelection();
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    UI::Dialog::ObjectsPanel panel;
+    panel.setDesktop(desktop.get());
+    auto unbind = scope_exit([&] { panel.setDesktop(nullptr); });
+    auto box = dynamic_cast<Gtk::CheckButton *>(objectsControl(panel, "IsolateBlending"));
+    ASSERT_TRUE(box && !box->get_visible());
+    EXPECT_FALSE(box->get_label().empty());
+    auto sync = [&] {
+        doc->ensureUpToDate();
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 120 && context->pending(); ++i) context->iteration(false);
+    };
+    auto item = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    auto warned = [&](char const *id) {
+        auto const report = Preflight::inspect(*doc);
+        return std::ranges::any_of(report.findings, [&](auto const &f) {
+            return f.rule == Preflight::Rule::GroupBlendIsolation && f.object == id;
+        });
+    };
+    ASSERT_TRUE(item("group") && item("child") && item("other") && item("copy") && item("outer"));
+    selection->set(item("child"));
+    sync();
+    EXPECT_FALSE(box->get_visible());
+    selection->setList(std::vector{item("group"), item("other")});
+    sync();
+    EXPECT_FALSE(box->get_visible());
+    selection->set(item("group"));
+    sync();
+    ASSERT_TRUE(box->get_visible() && box->get_sensitive());
+    EXPECT_FALSE(box->get_active());
+    EXPECT_TRUE(warned("group"));
+    EXPECT_TRUE(warned("copy"));
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    box->set_active(true);
+    sync();
+    EXPECT_FALSE(warned("group"));
+    EXPECT_TRUE(warned("copy"));
+    EXPECT_EQ(item("group")->style->isolation.value, SP_CSS_ISOLATION_ISOLATE);
+    EXPECT_NEAR(item("group")->style->opacity.as_double(), .5, 1e-6);
+    EXPECT_EQ(item("child")->style->mix_blend_mode.value, SP_CSS_BLEND_MULTIPLY);
+    EXPECT_FALSE(item("child")->style->isolation.set);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    sync();
+    EXPECT_FALSE(box->get_active());
+    EXPECT_TRUE(warned("group"));
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    sync();
+    EXPECT_TRUE(box->get_active());
+    EXPECT_FALSE(warned("group"));
+    item("outer")->setLocked(true);
+    sync();
+    EXPECT_FALSE(box->get_sensitive());
+    item("outer")->setLocked(false);
+    sync();
+    EXPECT_TRUE(box->get_sensitive());
+    box->set_active(false);
+    sync();
+    EXPECT_TRUE(warned("group"));
+
+    selection->set(item("other"));
+    sync();
+    box->set_active(true);
+    sync();
+    auto other = item("other");
+    EXPECT_EQ(other->style->mix_blend_mode.value, SP_CSS_BLEND_SCREEN);
+    ASSERT_TRUE(set_blend_mode(other, SP_CSS_BLEND_DARKEN));
+    DocumentUndo::done(doc.get(), RC_("Undo", "Change blend mode"), "");
+    sync();
+    EXPECT_EQ(other->style->mix_blend_mode.value, SP_CSS_BLEND_DARKEN);
+    EXPECT_EQ(other->style->isolation.value, SP_CSS_ISOLATION_ISOLATE);
+    box->set_active(false);
+    sync();
+    EXPECT_EQ(other->style->mix_blend_mode.value, SP_CSS_BLEND_DARKEN);
+    EXPECT_EQ(other->style->isolation.value, SP_CSS_ISOLATION_AUTO);
+
+    selection->set(item("copy"));
+    sync();
+    ASSERT_TRUE(box->get_visible() && box->get_sensitive());
+    box->set_active(true);
+    sync();
+    EXPECT_FALSE(warned("copy"));
+    EXPECT_TRUE(warned("group"));
+    EXPECT_FALSE(item("child")->style->isolation.set);
+    panel.setDesktop(nullptr);
+    EXPECT_FALSE(box->get_visible());
+}
+
 TEST_F(TypeSelectionCues, ObjectsPanelEditsTheSelectedClipPlacement)
 {
     using UI::Tools::NodeTool;
@@ -1277,17 +1400,10 @@ TEST_F(TypeSelectionCues, ObjectsPanelEditsTheSelectedClipPlacement)
     UI::Dialog::ObjectsPanel panel;
     panel.setDesktop(desktop.get());
     auto unbind = scope_exit([&] { panel.setDesktop(nullptr); });
-    auto find = [](auto &&self, Gtk::Widget &widget, char const *name) -> Gtk::Widget * {
-        if (widget.get_name() == name) return &widget;
-        for (auto child = widget.get_first_child(); child; child = child->get_next_sibling()) {
-            if (auto hit = self(self, *child, name)) return hit;
-        }
-        return nullptr;
-    };
-    auto section = find(find, panel, "ClipEditor");
-    auto caption = dynamic_cast<Gtk::Label *>(find(find, panel, "ClipTarget"));
-    auto outline = dynamic_cast<Gtk::Button *>(find(find, panel, "ClipOutline"));
-    auto contents = dynamic_cast<Gtk::Button *>(find(find, panel, "ClipContents"));
+    auto section = objectsControl(panel, "ClipEditor");
+    auto caption = dynamic_cast<Gtk::Label *>(objectsControl(panel, "ClipTarget"));
+    auto outline = dynamic_cast<Gtk::Button *>(objectsControl(panel, "ClipOutline"));
+    auto contents = dynamic_cast<Gtk::Button *>(objectsControl(panel, "ClipContents"));
     ASSERT_TRUE(section && caption && outline && contents);
     auto sync = [&] {
         doc->ensureUpToDate();

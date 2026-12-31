@@ -883,6 +883,7 @@ case "$scope" in
             TypeSelectionCues.ClipHoverFollowsTheGrabAreaAndDocument \
             TypeSelectionCues.TransformedClipAnchorAndCentreMoveInDocumentUnits \
             TypeSelectionCues.TransformedClipGroupFollowsCentreUndo \
+            TypeSelectionCues.ObjectsPanelIsolatesOnlyTheSelectedContainer \
             TypeSelectionCues.ObjectsPanelEditsTheSelectedClipPlacement \
             TypeSelectionCues.ClipCommandsSwitchControlsWithoutChangingArtwork \
             TypeSelectionCues.ClipCentrePressCannotCrossDocuments \

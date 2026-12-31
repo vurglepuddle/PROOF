@@ -28,6 +28,25 @@ met nothing, and it came out as its own flat colour.
 "Flat" on the PDF side is the serious one: a document with its shadows in a
 layer showed correctly and printed without them.
 
+## Isolate Blending in Layers and Objects
+
+Select one group or clone and open **Layers and Objects**. Turn on
+**Isolate Blending** below the object list to keep blends inside the
+selection. The group's own blend still applies to what is behind it.
+For example, a Multiply object inside a group set to Screen blends with
+the other objects inside that group. PROOF then applies Screen once to
+the combined group.
+
+The checkbox changes only the selected container and you can undo the
+change in one step. A clone keeps its own setting. To change a group
+inside the original, select that group instead. Unlock and show the
+selection and its parents to edit the setting. Layers and the document
+root have separate restrictions on editable Illustrator output.
+
+Clearing the box sets isolation to Auto. Other properties such as
+opacity can still isolate the contents in PROOF. Check the overlap
+before deciding which appearance to keep.
+
 ## What isolates a group, and still does
 
 A group is drawn on its own, and what is in it blends only inside it, when it

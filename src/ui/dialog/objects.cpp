@@ -36,6 +36,7 @@
 #include "object/object-set.h"
 #include "object/sp-clippath.h"
 #include "object/sp-root.h"
+#include "object/sp-use.h"
 #include "ui/tools/clip-edit.h"
 #include "ui/tools/node-tool.h"
 #include "style.h"
@@ -1080,6 +1081,13 @@ ObjectsPanel::ObjectsPanel()
 
     _page.append(header);
     _page.append(_scroller);
+
+    _isolate_blending.set_name("IsolateBlending");
+    _isolate_blending.set_label(_("Isolate Blending"));
+    _isolate_blending.set_visible(false);
+    _isolate_blending.set_margin(4);
+    _isolate_blending.signal_toggled().connect(sigc::mem_fun(*this, &ObjectsPanel::toggleIsolation));
+    _page.append(_isolate_blending);
     // A clipping path lives in defs. Keep the two edit targets out of
     // the tree's drag, rename and reorder operations on ordinary artwork.
     _clip_editor.set_name("ClipEditor");
@@ -1156,8 +1164,8 @@ void ObjectsPanel::desktopReplaced()
 
 void ObjectsPanel::documentReplaced()
 {
-    _clip_changes.disconnect();
-    updateClipEditor();
+    _selection_controls_changes.disconnect();
+    updateSelectionControls();
     setRootWatcher();
 }
 
@@ -1253,23 +1261,68 @@ ObjectWatcher *ObjectsPanel::unpackToObject(SPObject *item)
 // Same definition as in 'document.cpp'
 #define SP_DOCUMENT_UPDATE_PRIORITY (G_PRIORITY_HIGH_IDLE - 2)
 
-void ObjectsPanel::updateClipEditor()
+void ObjectsPanel::toggleIsolation()
+{
+    auto const owner = _isolation_owner.get();
+    auto const desktop = getDesktop();
+    auto const selection = getSelection();
+    if (!owner || !desktop || !selection || selection->singleItem() != owner ||
+        desktop->getDocument() != getDocument() || owner->document != getDocument() ||
+        !owner->style || !owner->isVisibleAndUnlocked(desktop->dkey)) return;
+    auto const active = _isolate_blending.get_active();
+    if (active == (owner->style->isolation.value == SP_CSS_ISOLATION_ISOLATE)) return;
+
+    // Change just this container. Applying the desktop's style to the
+    // selection would also change the children and the next drawing tool.
+    auto css = sp_repr_css_attr_new();
+    sp_repr_css_set_property(css, "isolation", active ? "isolate" : "auto");
+    sp_repr_css_change(owner->getRepr(), css, "style");
+    sp_repr_css_attr_unref(css);
+    DocumentUndo::done(getDocument(), RC_("Undo", "Change blend isolation"), INKSCAPE_ICON("dialog-objects"));
+    updateSelectionControls();
+}
+
+void ObjectsPanel::updateSelectionControls()
 {
     auto desktop = getDesktop();
     auto selection = getSelection();
     auto owner = selection ? selection->singleItem() : nullptr;
+    if (!desktop || desktop->getDocument() != getDocument() || (owner && owner->document != getDocument())) {
+        owner = nullptr;
+    }
+
     auto clip = owner ? owner->getClipObject() : nullptr;
-    if (!desktop || !clip || owner->document != getDocument() || desktop->getDocument() != getDocument()) {
-        _clip_changes.disconnect();
+    auto group = cast<SPGroup>(owner);
+    auto copy = cast<SPUse>(owner);
+    bool const container = owner && owner->style && !owner->cloned &&
+        ((group && !group->isLayer() && !is<SPRoot>(owner)) || (copy && copy->child));
+    // Ancestor locks and additional references can change without
+    // modifying the selection. Watch only while the controls are shown.
+    if (!clip && !container) {
+        _selection_controls_changes.disconnect();
+    } else if (!_selection_controls_changes.connected()) {
+        _selection_controls_changes = getDocument()->connectModified([this](unsigned) { updateSelectionControls(); });
+    }
+
+    if (container) {
+        if (_isolation_owner.get() != owner) _isolation_owner = owner;
+        _isolate_blending.set_active(owner->style->isolation.value == SP_CSS_ISOLATION_ISOLATE);
+        auto const can_edit = owner->isVisibleAndUnlocked(desktop->dkey);
+        _isolate_blending.set_sensitive(can_edit);
+        auto const tip = can_edit
+            ? _("Keep blends inside this group or copy. Its own blend mode still applies to the background.")
+            : _("Show and unlock this group or copy to change how its contents blend.");
+        if (_isolate_blending.get_tooltip_text() != tip) _isolate_blending.set_tooltip_text(tip);
+    } else {
+        _isolation_owner.reset();
+    }
+    _isolate_blending.set_visible(container);
+
+    if (!clip) {
         _clip_owner.reset();
         _clip_definition.reset();
         _clip_editor.set_visible(false);
         return;
-    }
-    // An ancestor can be locked or a second reference added without
-    // modifying the selected item. Watch only while the controls are shown.
-    if (!_clip_changes.connected()) {
-        _clip_changes = getDocument()->connectModified([this](unsigned) { updateClipEditor(); });
     }
     if (_clip_owner.get() != owner) _clip_owner = owner;
     if (_clip_definition.get() != clip) _clip_definition = clip;
@@ -1305,12 +1358,12 @@ void ObjectsPanel::editClip(bool contents)
 
 void ObjectsPanel::selectionModified(Selection *, guint)
 {
-    updateClipEditor();
+    updateSelectionControls();
 }
 
 void ObjectsPanel::selectionChanged(Selection *selected /* not used */)
 {
-    updateClipEditor();
+    updateSelectionControls();
     if (!_idle_connection.connected()) {
         auto handler = sigc::mem_fun(*this, &ObjectsPanel::_selectionChanged);
         int priority = SP_DOCUMENT_UPDATE_PRIORITY + 1;
@@ -1365,7 +1418,7 @@ bool ObjectsPanel::_selectionChanged()
  */
 void ObjectsPanel::layerChanged(SPObject *layer)
 {
-    updateClipEditor();
+    updateSelectionControls();
     root_watcher->setSelectedBitRecursive(LAYER_FOCUS_CHILD | LAYER_FOCUSED, false);
 
     if (!layer || !layer->getRepr()) return;

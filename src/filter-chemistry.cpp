@@ -565,11 +565,9 @@ static bool _set_blend_mode(SPItem* item, SPBlendMode blend_mode, bool clear) {
     }
     else {
         style->mix_blend_mode.set = true;
-        if (style->isolation.value == SP_CSS_ISOLATION_ISOLATE) {
-            style->mix_blend_mode.value = SP_CSS_BLEND_NORMAL;
-        } else {
-            style->mix_blend_mode.value = blend_mode;
-        }
+        // Isolation limits the backdrop for the children. The group's
+        // own blend still applies when it is painted onto its parent.
+        style->mix_blend_mode.value = blend_mode;
     }
 
     if (change_blend) { // we do blend so we need to update display style

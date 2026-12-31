@@ -225,10 +225,13 @@ receive ink. Inspect a finished PDF before approving its separations.
   Check other joins, shifted letters, effects, clips and masks separately.
 - **Group blending** (`group-blend-isolation`). PROOF blends the contents
   of a partly transparent group on their own. In an editable Illustrator
-  file a blend inside it may reach the background. Check **Isolate Blending**
-  in Illustrator and compare the overlap with the exported PDF. The warning
-  names the group or placed copy once on each page the blend reaches.
-  It checks painted bounds, without testing the colours behind them.
+  file a blend inside it may reach the background. To keep PROOF's
+  appearance, select the group and enable [Isolate Blending](PROOF-clip-blending.md#isolate-blending-in-layers-and-objects)
+  in **Layers and Objects**. If the group is inside a clone, edit that
+  group in the original. Compare the overlap with the exported PDF.
+  The warning names the group or placed copy once on each page the
+  blend reaches. It checks painted bounds, without testing the colours
+  behind them.
 - **Knockout group** (`knockout-group`). Two or more children of a
   [group PROOF cannot knock out](PROOF-clip-blending.md#knockout-groups)
   paint on this page. Their overlaps can darken in the PDF. Check the
