@@ -2134,6 +2134,13 @@ TEST(AiNativeReader, ObjectsAPlugInKeepsLiveAreWhatItDrew)
     ASSERT_EQ((*kids)[0].children.size(), 1u);
     auto const &made = (*kids)[0].children[0];
     EXPECT_EQ(made.plugin, "Adobe ArtOnPath Brush Tool");
+    ASSERT_TRUE(made.plugin_source);
+    EXPECT_FALSE(made.plugin_source->xp); // Only eight of the 34 bytes follow.
+    ASSERT_EQ(made.plugin_source->group.children.size(), 1u);
+    auto const &path = made.plugin_source->group.children.front();
+    EXPECT_TRUE(path.stroke);
+    EXPECT_FALSE(path.fill);
+    EXPECT_EQ(path.path.curveCount(), 1u);
     EXPECT_FALSE(made.commented);
     EXPECT_FALSE(made.drawn_look);
     ASSERT_EQ(made.children.size(), 1u);
@@ -2169,7 +2176,9 @@ TEST(AiNativeReader, ObjectsAPlugInKeepsLiveAreWhatItDrew)
     // style gives it and the style's marker. The look stands; neither group under it does.
     std::string const shape =
         "u\nu\n1 g\n" + rect(0, 0, 20, 10) + "f\nU\n9 () XW\nu\n0 G\n" + rect(0, 0, 20, 10) + "s\nU\n9 () XW\nU\n0 0 Xd\n6 () XW\n" +
-        hidden("u\n0 O\n0.3 g\n0 R\n0 G\n" + rect(0, 0, 10, 10) + "b\n" + rect(10, 0, 20, 10) + "b\nU\n9 () XW\n"
+        hidden("u\n0 O\n0.3 g\n0 R\n0 G\n" + rect(0, 0, 10, 10) + "b\n"
+               "/ArtDictionary :\n2 /Int (AI10 compound shape mode) ,\n;\n" + rect(10, 0, 20, 10) + "b\n"
+               "/ArtDictionary :\n0 /Int (AI10 compound shape mode) ,\n;\nU\n9 () XW\n"
                "0 Ap\n0 A\n0 Xw\nu\n0 1 0 0 0 Xy\n" + rect(0, 0, 20, 10) + "n\n"
                "/ArtDictionary :\n0 /Int (AI10 compound shape mode) ,\n;\n\nU\n9 () XW\n"
                "(Pathfinder Suite) 1 0 0 XP\n") +
@@ -2179,6 +2188,13 @@ TEST(AiNativeReader, ObjectsAPlugInKeepsLiveAreWhatItDrew)
     ASSERT_EQ(kids->size(), 2u);
     EXPECT_TRUE((*kids)[0].drawn_look);
     EXPECT_EQ((*kids)[0].plugin, "Pathfinder Suite");
+    ASSERT_TRUE((*kids)[0].plugin_source);
+    auto const &source = *(*kids)[0].plugin_source;
+    ASSERT_TRUE(source.xp);
+    EXPECT_TRUE(source.xp->bytes.empty());
+    ASSERT_EQ(source.group.children.size(), 2u);
+    EXPECT_EQ(source.group.children[0].compound_mode, 2);
+    EXPECT_EQ(source.group.children[1].compound_mode, 0);
     EXPECT_FALSE((*kids)[0].commented);
     ASSERT_EQ((*kids)[0].children.size(), 2u);
     EXPECT_EQ((*kids)[1].kind, Node::Kind::Path);
@@ -2186,6 +2202,90 @@ TEST(AiNativeReader, ObjectsAPlugInKeepsLiveAreWhatItDrew)
     EXPECT_EQ(doc.drawn_looks, 1u);
     // It counts as the look it is.
     EXPECT_TRUE(doc.plugin_objects.empty());
+}
+
+TEST(AiNativeReader, PlugInBlendSourcesRetainSpineAndSpotOrderOutsideTheArt)
+{
+    auto const inputs = hidden("u\n0 0.5 1 0 (MySpot) 0.75 x\n" + rect(0, 0, 10, 10) +
+                               "f\n0 0.5 1 0 (MySpot) 0.25 x\n" + rect(30, 0, 40, 10) +
+                               "f\n0 G\n5 5 m\n12 16 28 16 35 5 C\nS\nU\n9 () XW\n");
+    auto const result = "u\n0 g\n" + rect(0, 0, 40, 10) + "f\nU\n9 () XW\n";
+    auto const after = "0 0.5 0 1 0 Xy\n10 M\n0 0 Xd\n6 () XW\n0 1 0 0 0 Xy\n0 g\n" +
+                       rect(50, 0, 55, 5) + "f\n";
+    auto const doc = read_ok(records(layer("L", inputs + result +
+                                           "(Adobe Path Blends) 1 0 5 XP\r\n%444 34\r\n%2 41 00\r\n" + after)));
+    ASSERT_EQ(doc.layers.size(), 1u);
+    auto const &kids = doc.layers.front().children;
+    ASSERT_EQ(kids.size(), 2u);
+    EXPECT_EQ(kids[0].children.size(), 1u);
+    EXPECT_DOUBLE_EQ(kids[0].transparency.opacity, .5);
+    EXPECT_DOUBLE_EQ(kids[1].transparency.opacity, 1.);
+    ASSERT_TRUE(kids[0].plugin_source);
+    auto const &inputs_kept = *kids[0].plugin_source;
+    ASSERT_TRUE(inputs_kept.xp);
+    EXPECT_EQ(inputs_kept.xp->a, 1u);
+    EXPECT_EQ(inputs_kept.xp->b, 0u);
+    EXPECT_EQ(inputs_kept.xp->bytes, std::string("DCBA\0", 5));
+    auto const &parts = inputs_kept.group.children;
+    ASSERT_EQ(parts.size(), 3u);
+    ASSERT_TRUE(parts[0].fill && parts[1].fill);
+    ASSERT_GE(parts[0].fill->ink, 0);
+    ASSERT_LT(static_cast<std::size_t>(parts[0].fill->ink), doc.inks.size());
+    EXPECT_EQ(doc.inks[parts[0].fill->ink].name, "MySpot");
+    EXPECT_EQ(parts[0].fill->ink, parts[1].fill->ink);
+    EXPECT_EQ(parts[0].fill->tint, .25);
+    EXPECT_EQ(parts[1].fill->tint, .75);
+    ASSERT_EQ(parts[2].path.size(), 1u);
+    EXPECT_FALSE(parts[2].path.front().closed());
+    EXPECT_EQ(parts[2].path.front().initialPoint(), Geom::Point(5, 5));
+    EXPECT_EQ(parts[2].path.front().finalPoint(), Geom::Point(35, 5));
+    EXPECT_EQ(doc.commented_kept, 0u);
+}
+
+TEST(AiNativeReader, PlugInSourcesKeepOnlyWholeRecordsWithoutConsumingLaterArt)
+{
+    auto const base = hidden("u\n0 G\n0 0 m\n40 0 L\nS\nU\n9 () XW\n") +
+                      "u\n0 g\n" + rect(0, -2, 40, 2) + "f\nU\n9 () XW\n(Adobe PatternOnPath Brush Tool) 1 0 ";
+    auto const next = "0 0 Xd\n6 () XW\n0 g\n" + rect(50, 0, 55, 5) + "f\n";
+    for (auto record : {"2 XP\n%010\n", "2 XP\n%01\n", "2 XP\n%010203\n", "2 XP\n%0102\n%03\n",
+                        "2 XP\n%01G2\n", "2 XP\n%01\n%_0 g\n%02\n", "2.5 XP\n%0102\n",
+                        "-1 XP\n%0102\n", "9000000000 XP\n%0102\n"}) {
+        SCOPED_TRACE(record);
+        auto const doc = read_ok(records(layer("L", base + record + next)));
+        ASSERT_EQ(doc.layers.size(), 1u);
+        auto const &kids = doc.layers.front().children;
+        ASSERT_EQ(kids.size(), 2u);
+        ASSERT_TRUE(kids[0].plugin_source);
+        EXPECT_FALSE(kids[0].plugin_source->xp);
+        ASSERT_EQ(kids[0].children.size(), 1u);
+        EXPECT_EQ(kids[1].kind, Node::Kind::Path);
+    }
+
+    auto const both = records(layer("L", base + "2 XP\n%0102\n" + next + base + "2 XP\n%0304\n" + next));
+    std::string error;
+    Limits limits;
+    limits.max_plugin_nodes = 2;
+    auto doc = read(both, error, limits);
+    ASSERT_TRUE(doc) << error;
+    ASSERT_EQ(doc->layers.size(), 1u);
+    auto const &kids = doc->layers.front().children;
+    ASSERT_EQ(kids.size(), 4u);
+    ASSERT_TRUE(kids[0].plugin_source && kids[0].plugin_source->xp);
+    EXPECT_EQ(kids[0].plugin_source->xp->bytes, "\x01\x02");
+    EXPECT_FALSE(kids[2].plugin_source);
+    EXPECT_EQ(kids[2].plugin, "Adobe PatternOnPath Brush Tool");
+    EXPECT_EQ(kids[2].children.size(), 1u);
+    EXPECT_EQ(doc->plugin_objects.at("Adobe PatternOnPath Brush Tool"), 2u);
+    limits.max_plugin_nodes = 4;
+    limits.max_plugin_curves = 0;
+    doc = read(both, error, limits);
+    ASSERT_TRUE(doc) << error;
+    EXPECT_FALSE(doc->layers.front().children.front().plugin_source);
+    limits.max_plugin_curves = 2;
+    limits.max_plugin_bytes = 0;
+    doc = read(both, error, limits);
+    ASSERT_TRUE(doc) << error;
+    EXPECT_FALSE(doc->layers.front().children.front().plugin_source);
 }
 
 TEST(AiNativeReader, ForeignPdfBytesAndFullPlacementAreRetained)

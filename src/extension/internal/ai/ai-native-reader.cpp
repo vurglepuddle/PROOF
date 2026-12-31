@@ -584,6 +584,34 @@ struct MeshRead
     Mesh mesh;
 };
 
+// A retained source never participates in art traversal, placement resolution
+// or text-story matching. Keep only complete path trees that need none of those.
+struct SourceBudget {
+    std::size_t nodes = 0, curves = 0, bytes = 0;
+
+    bool include(Node const &n, Limits const &limit)
+    {
+        if (!n.commented || !n.plugin.empty() || n.drawn_look || n.opacity_mask || n.clipped ||
+            n.clipping || n.guide || !n.typed.empty() || nodes >= limit.max_plugin_nodes) return false;
+        ++nodes;
+        auto const charge = [&](std::size_t size) {
+            if (size > limit.max_plugin_bytes - bytes) return false;
+            bytes += size;
+            return true;
+        };
+        if (!charge(n.name.size()) || !charge(n.nodetypes.size()) ||
+            !charge(n.stroke_style.dash.size() * sizeof(double))) return false;
+        if (n.kind == Node::Kind::Path) {
+            auto const count = n.path.curveCount();
+            if (!count || count > limit.max_plugin_curves - curves) return false;
+            curves += count;
+            return true;
+        }
+        if ((n.kind != Node::Kind::Group && n.kind != Node::Kind::Compound) || n.children.empty()) return false;
+        return std::all_of(n.children.begin(), n.children.end(), [&](auto const &c) { return include(c, limit); });
+    }
+};
+
 class Reader
 {
 public:
@@ -751,6 +779,7 @@ private:
     bool _group_closed = false;
     std::size_t _nodes = 0;
     std::size_t _foreign_bytes = 0;
+    SourceBudget _sources;
     std::set<std::string> _unsupported, _unknown, _hidden_unread;
     std::optional<MeshRead> _mesh;
     std::size_t _cmyk_colors = 0, _rgb_colors = 0;
@@ -2252,8 +2281,8 @@ static bool only_meshes(Node const &n)
  * the object was made from (the paths of a compound shape, the ends and the spine of a
  * blend, the path a brush follows), always on %_ lines. The second is what the plug-in drew
  * of it, and only that is art: Illustrator draws and prints it, and so does the file's page.
- * The first group isn't kept. Drawn as well, a brush's path lies over its stroke, and the
- * paths of a compound shape over what they add up to, in colours of their own.
+ * The first group may survive as path metadata only. Drawing it as well would put the
+ * spine over a brush stroke or the individual parts over a compound shape.
  *
  * An object with an appearance is on %_ lines altogether, its marker too, after its drawn
  * look. The paint that its style gives it then follows the marker, before the style's own
@@ -2273,7 +2302,7 @@ void Reader::plugin_object(Values const &vals, bool hidden)
     auto &kids = _frames.back().children;
     if (kids.size() < 2) return;
     auto const &drawn = kids[kids.size() - 1];
-    auto const &source = kids[kids.size() - 2];
+    auto &source = kids[kids.size() - 2];
     if (drawn.kind != Node::Kind::Group || drawn.commented != hidden || !source.commented) return;
     bool const envelope = name == "Adobe Deform Plugin";
     if (envelope) {
@@ -2282,9 +2311,30 @@ void Reader::plugin_object(Values const &vals, bool hidden)
                std::find(std::begin(LIVE_PLUGINS), std::end(LIVE_PLUGINS), name) == std::end(LIVE_PLUGINS)) {
         return;
     }
+    std::shared_ptr<PluginSource> retained;
+    auto used = _sources;
+    if (!envelope && used.include(source, _limits)) {
+        retained = std::make_shared<PluginSource>();
+        retained->group = std::move(source);
+        auto const field = [](Value const &v) {
+            return v.kind == Value::Kind::Num && v.num >= 0 && v.num <= std::numeric_limits<unsigned>::max() &&
+                   std::floor(v.num) == v.num;
+        };
+        if (vals.size() == 4 && vals[0].kind == Value::Kind::Str &&
+            field(vals[1]) && field(vals[2]) && field(vals[3]) &&
+            vals[3].num <= _limits.max_plugin_bytes - used.bytes) {
+            if (auto data = _lex.plugin_data(static_cast<unsigned>(vals[3].num), hidden)) {
+                used.bytes += data->size();
+                retained->xp = PluginSource::Record{static_cast<unsigned>(vals[1].num),
+                                                    static_cast<unsigned>(vals[2].num), std::move(*data)};
+            }
+        }
+        _sources = used;
+    }
     kids.erase(kids.end() - 2);
     auto &made = kids.back();
     made.plugin = name;
+    made.plugin_source = std::move(retained);
     if (envelope) {
         made.drawn_look = true;
         made.envelope = true;
@@ -2319,6 +2369,15 @@ void Reader::art_dictionary(Obj const &o)
         }
     }
     if (!n || n->kind == Node::Kind::Layer) return;
+    if (auto const values = o.get("AI10 compound shape mode"); values && values->size() == 2) {
+        auto const &type = values->back();
+        auto const mode = values->front().as_num();
+        if (type.kind == Value::Kind::Name && type.str == "Int" && mode &&
+            *mode >= std::numeric_limits<int>::min() && *mode <= std::numeric_limits<int>::max() &&
+            std::floor(*mode) == *mode) {
+            n->compound_mode = static_cast<int>(*mode);
+        }
+    }
     std::optional<std::string> name = o.text("AIArtName");
     if (!name) {
         if (auto uid = o.obj("AI10_ArtUID")) {
@@ -2719,7 +2778,10 @@ void Reader::style_marker(Values const &vals, bool hidden)
     if (!obj.name.empty()) l.name = obj.name;
     l.box_rotation = obj.box_rotation;
     l.drawn_look = true;
-    if (!obj.plugin.empty()) l.plugin = obj.plugin;
+    if (!obj.plugin.empty()) {
+        l.plugin = std::move(obj.plugin);
+        l.plugin_source = std::move(obj.plugin_source);
+    }
     // Type among what the appearance drew has stories of its own, in the text document's
     // second part. Whether the look is anything more than the object's own type can only be
     // told from those, once they are read: the object is kept until then (settle_type). A

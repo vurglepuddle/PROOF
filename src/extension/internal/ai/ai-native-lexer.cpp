@@ -406,6 +406,53 @@ std::optional<std::string> Lexer::legacy_raster(std::size_t bytes)
     return {};
 }
 
+std::optional<std::string> Lexer::plugin_data(std::size_t bytes, bool hidden) const
+{
+    // XP ends a line. Its data occupies whole comment lines, also on
+    // %_ lines when a styled object is itself hidden. Leave the lexer
+    // untouched even for malformed counts or intervening records.
+    auto pos = _pos;
+    if (bytes > (_src.size() - pos) / 2) return {};
+    while (pos < _src.size() && (_src[pos] == ' ' || _src[pos] == '\t')) ++pos;
+    if (pos < _src.size() && !is_eol(_src[pos])) return {};
+
+    std::string_view const prefix = hidden ? "%_%" : "%";
+    std::string data;
+    int high = -1;
+    while (pos < _src.size()) {
+        if (_src[pos] == '\r') ++pos;
+        if (pos < _src.size() && _src[pos] == '\n') ++pos;
+        if (!_src.substr(pos).starts_with(prefix)) break;
+        pos += prefix.size();
+        auto const start = pos;
+        while (pos < _src.size() && !is_eol(_src[pos])) ++pos;
+        auto const line = _src.substr(start, pos - start);
+        bool digits = false;
+        for (char c : line) {
+            if (c == ' ' || c == '\t') continue;
+            if (hex_value(c) < 0) {
+                digits = false;
+                break;
+            }
+            digits = true;
+        }
+        if (!digits) break;
+        for (char c : line) {
+            if (c == ' ' || c == '\t') continue;
+            if (data.size() == bytes) return {};
+            auto const digit = hex_value(c);
+            if (high < 0) {
+                high = digit;
+            } else {
+                data.push_back(static_cast<char>((high << 4) | digit));
+                high = -1;
+            }
+        }
+    }
+    if (data.size() != bytes || high >= 0) return {};
+    return data;
+}
+
 std::optional<Token> Lexer::next()
 {
     while (_pos < _src.size()) {

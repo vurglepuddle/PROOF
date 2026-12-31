@@ -1562,10 +1562,32 @@ the first group already. Drawn twice were 1,051 compound shapes in 79 files,
 947 brush strokes in 40 and 76 blends in 10.
 
 What the plug-in drew comes in as a group marked `proof:plugin` with the
-plug-in's name. What it was made from isn't kept, and the document says how
-many such objects it has. A plug-in that wasn't met in a file is left as it
-was read. The transparency written after the marker is the object's own: a
-blend is a knockout group there.
+plug-in's name. The editor still receives only that drawing and reports
+the loss of editable inputs. An unknown plug-in is left as it was read.
+The transparency written after the marker is the object's own. A blend
+is a knockout group there.
+
+**Reading source paths (2026-12-31).** For the five path plug-ins above,
+the record reader can retain the hidden group in `Node::plugin_source`.
+This is separate from children, painted paths, text stories and appearance
+counts. A style marker carries it to the group that drew the appearance.
+The path order, original geometry, ink indices and tints survive. A part's
+integer `AI10 compound shape mode` is a raw number. It has no assigned
+Boolean operation here.
+
+Both numeric fields and the binary payload of an exact `XP` record
+can accompany the group. The reader checks the declared byte length
+against complete hex comment lines without moving the cursor. An absent
+record is distinct from a complete zero-byte record. No plug-in runs.
+The name on the marker identifies a tool, not a particular brush preset.
+
+Only hidden trees of paths, groups and compound paths qualify. Skipped
+cases include masks, clipping, text, pictures, nested effects and envelope
+controls. The per-document limits for this extra information are 16,384
+nodes, 262,144 curves and 8 MiB total for names, node types, dash values and
+payloads. A rejected source or payload does not change what gets painted.
+The source is available while reading records. It does not go to SVG, PDF
+or editable save records.
 
 **A mask's art is written like the art around it**: only what differs from the
 object before is set again. A mask whose first shape is white, after a white

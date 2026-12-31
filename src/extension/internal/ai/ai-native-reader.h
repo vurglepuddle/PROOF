@@ -273,6 +273,8 @@ struct Mesh
     bool unread = false;
 };
 
+struct PluginSource;
+
 struct Node
 {
     enum class Kind
@@ -341,11 +343,25 @@ struct Node
     /// It is a drawn look too. The object itself, type or art, isn't kept.
     bool envelope = false;
     /// Group: what a plug-in drew of an object it keeps live (a compound shape, a blend, a
-    /// brush stroke), under the plug-in's name as the records give it. What the object was
-    /// made from, written beside it on %_ lines, is no art and isn't kept.
+    /// brush stroke), under the plug-in's name as the records give it.
     std::string plugin;
+    /// A hidden path group kept outside the art tree. Never paint or count it as artwork.
+    std::shared_ptr<PluginSource const> plugin_source;
+    /// The original AI10 compound shape mode, without interpreting its operation.
+    std::optional<int> compound_mode;
     /// Read from %_ lines (Illustrator's own copy of an object).
     bool commented = false;
+};
+
+/// Inputs to a path-based plug-in. Only children of the drawn group go to the importer.
+struct PluginSource
+{
+    Node group;
+    struct Record {
+        unsigned a, b;     ///< The two fields before the byte count on XP.
+        std::string bytes; ///< Opaque binary data. No interpretation or execution.
+    };
+    std::optional<Record> xp; ///< Absent for an incomplete, unrecognised or over-budget record.
 };
 
 /**
@@ -434,6 +450,10 @@ struct Limits
     std::size_t max_gradient_stops = 256;
     std::size_t max_mesh_patches = 4096; ///< In one mesh; dimensions are checked before allocating.
     std::size_t max_foreign_bytes = 64u << 20; ///< Total decoded foreign PDFs in one document.
+    // Optional path sources per document. Reaching a limit leaves the drawn appearance intact.
+    std::size_t max_plugin_nodes = 16384;
+    std::size_t max_plugin_curves = 1u << 18;
+    std::size_t max_plugin_bytes = 8u << 20; ///< Names, node types, dash arrays and opaque XP data.
 };
 
 /**

@@ -75,6 +75,9 @@ public:
     /// On failure the next token stays where it was.
     std::optional<std::string> legacy_raster(std::size_t bytes);
 
+    /// Read whole XP comment lines without consuming any of the following records.
+    std::optional<std::string> plugin_data(std::size_t bytes, bool hidden) const;
+
     std::size_t position() const { return _pos; }
 
 private:
