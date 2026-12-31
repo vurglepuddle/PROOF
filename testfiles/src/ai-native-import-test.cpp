@@ -9646,6 +9646,10 @@ TEST_F(AiNativeImportTest, WrittenRecordsRefuseUnsupportedEffectsOnLayersAndTheR
     std::vector<std::pair<std::string, std::string>> effects{
         {R"(style="opacity:0.5")", "transparency"},
         {R"(style="mix-blend-mode:multiply")", "blend modes"},
+        {R"(style="isolation:isolate")", "isolated blending"},
+        {R"(proof:knockout="on")", "knockout settings"},
+        {R"(proof:knockout="neutral")", "knockout settings"},
+        {R"(proof:knockout-shape="true")", "knockout shape"},
         {R"x(mask="url(#mask)")x", "opacity masks"},
         {R"x(filter="url(#blur)")x", "filters"},
     };
@@ -13230,6 +13234,55 @@ TEST_F(AiNativeImportTest, WrittenPicturesKeepTheirRgbAndTransparency)
     EXPECT_NEAR(fitted->height(), 20, 1e-3);
     EXPECT_NEAR(fitted->left(), 100, 1e-3);
     EXPECT_NEAR(fitted->width(), 30, 1e-3);
+}
+
+TEST_F(AiNativeImportTest, FinalGroupKeepsItsOwnTransparencyAcrossTheLayerBoundary)
+{
+    auto doc = svg_document(R"svg(
+      <g inkscape:groupmode="layer" inkscape:label="First">
+        <g style="opacity:.6;isolation:isolate;mix-blend-mode:screen" proof:knockout="on">
+          <rect width="30" height="30" fill="red"/>
+          <rect x="15" width="30" height="30" fill="green"/>
+        </g>
+      </g>
+      <g inkscape:groupmode="layer" inkscape:label="Second" style="isolation:auto" proof:knockout-shape="false">
+        <rect x="90" width="30" height="30" fill="blue"/>
+      </g>)svg");
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    std::string error;
+    auto const read = AN::read(written.records, error);
+    ASSERT_TRUE(read) << error;
+    ASSERT_EQ(read->layers.size(), 2u);
+    auto const &first = read->layers[0];
+    auto const &second = read->layers[1];
+    EXPECT_TRUE(first.transparency.is_default());
+    EXPECT_TRUE(second.transparency.is_default());
+    ASSERT_EQ(first.children.size(), 1u);
+    ASSERT_EQ(second.children.size(), 1u);
+    EXPECT_TRUE(second.children.front().transparency.is_default());
+    auto const &group = first.children.front();
+    ASSERT_EQ(group.kind, AN::Node::Kind::Group);
+    EXPECT_EQ(group.transparency.blend, 2);
+    EXPECT_NEAR(group.transparency.opacity, .6, 1e-4);
+    EXPECT_TRUE(group.transparency.isolate);
+    EXPECT_EQ(group.transparency.knockout, 1);
+    ASSERT_EQ(group.children.size(), 2u);
+    for (auto const &path : group.children) EXPECT_TRUE(path.transparency.is_default());
+    // Even without opacity or blend, the older writer cannot retain an
+    // ordinary object's isolation and knockout metadata.
+    auto plain = svg_document(R"svg(<g style="isolation:isolate" proof:knockout="neutral" proof:knockout-shape="true">
+      <rect width="30" height="30"/></g>)svg");
+    ASSERT_TRUE(plain);
+    plain->ensureUpToDate();
+    EXPECT_FALSE(AN::write_records(plain.get()).records.empty());
+    auto const legacy = AN::write_records(plain.get(), AN::RecordsVersion::Illustrator7);
+    EXPECT_TRUE(legacy.records.empty());
+    for (auto reason : {"isolated blending", "knockout settings", "knockout shape"}) {
+        EXPECT_NE(std::find(legacy.refused.begin(), legacy.refused.end(), reason), legacy.refused.end()) << reason;
+    }
 }
 
 TEST_F(AiNativeImportTest, WrittenTransparencyReadsBackOnEachObjectAndGroup)

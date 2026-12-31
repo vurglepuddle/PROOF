@@ -991,6 +991,9 @@ case "$scope" in
             AiNativeImportTest.EndpointPaddingUsesIllustratorsFirstEndStop \
             AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
+            AiNativeImportTest.WrittenRecordsRefuseUnsupportedEffectsOnLayersAndTheRoot \
+            AiNativeImportTest.FinalGroupKeepsItsOwnTransparencyAcrossTheLayerBoundary \
+            AiNativeImportTest.WrittenTransparencyReadsBackOnEachObjectAndGroup \
             AiNativeImportTest.OpenProgressCanCancelEachStageAndReopenCleanly \
             AiNativeImportTest.MissingPictureComparesTheCompositeAtTheKeptResolution \
             AiNativeImportTest.MissingLinkUsesOnlyTheMatchedPagePixelsUntilRelink \
@@ -1082,6 +1085,10 @@ case "$scope" in
         run_pdf_check calibrated-grey 1 --reprint-icc
         run_pdf_check spot16 6
         placed=$(mktemp -d "$build/placed.XXXXXXXX")
+        python -sPB ../../testfiles/cli_tests/ai-transparency-output-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --layers-only --output "$(cygpath -am "$placed/layers")" | tr -d '\r' | tee "$placed/layers.log"
+        grep -Fxq 'PASS editable layer and child settings' "$placed/layers.log"
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/ai-mask-output-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --pdftocairo "$prefix/bin/pdftocairo.exe" --growth-only --output "$(cygpath -am "$placed/growth")" \

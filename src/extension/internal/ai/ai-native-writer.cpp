@@ -1153,6 +1153,19 @@ void Writer::text_object(SPText const *text, bool clipped, bool masked, std::str
     _body << "0 0 Xd\n6 () XW\n";
 }
 
+static int knockout_setting(SPItem const &item)
+{
+    auto const flag = item.getAttribute("proof:knockout");
+    if (!flag) return 0;
+    return std::string_view(flag) == "on" ? 1 : std::string_view(flag) == "neutral" ? 2 : 0;
+}
+
+static bool knockout_shape(SPItem const &item)
+{
+    auto const flag = item.getAttribute("proof:knockout-shape");
+    return flag && std::string_view(flag) == "true";
+}
+
 /// `where` names what isn't an object (a layer, the document): the modern form writes an
 /// object's and a group's transparency, and refuses it there as Illustrator 7 does everywhere.
 void Writer::check_effects(SPItem const *it, std::string_view where)
@@ -1161,6 +1174,11 @@ void Writer::check_effects(SPItem const *it, std::string_view where)
     if (_legacy || !where.empty()) {
         if (scale24(style->opacity.value) < 1.0 - 1e-6) refuse("transparency" + std::string(where));
         if (style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) refuse("blend modes" + std::string(where));
+        // The five Xy operands belong together. Silently dropping isolation
+        // can change the backdrop of every blending child on a layer.
+        if (style->isolation.value == SP_CSS_ISOLATION_ISOLATE) refuse("isolated blending" + std::string(where));
+        if (knockout_setting(*it)) refuse("knockout settings" + std::string(where));
+        if (knockout_shape(*it)) refuse("knockout shape" + std::string(where));
     }
     if (it->getMaskObject()) {
         // Illustrator 7 has no masks; Illustrator keeps a layer's transparency apart from its
@@ -1177,7 +1195,7 @@ void Writer::check_effects(SPItem const *it, std::string_view where)
         if (blend != SP_CSS_BLEND_NORMAL && blend != SP_CSS_BLEND_MULTIPLY) {
             refuse("blend modes other than Multiply in opacity masks");
         }
-        if (auto const knockout = it->getAttribute("proof:knockout"); knockout && std::string_view(knockout) == "on") {
+        if (knockout_setting(*it) == 1) {
             refuse("knockout groups in opacity masks");
         }
         if (is<SPImage>(it)) refuse("pictures in opacity masks");
@@ -1197,12 +1215,8 @@ std::string Writer::transparency(SPItem const *it, double alpha)
         auto const blend = static_cast<std::size_t>(style->mix_blend_mode.value);
         if (blend < BLEND_INDEX.size()) mode = BLEND_INDEX[blend];
         isolate = style->isolation.value == SP_CSS_ISOLATION_ISOLATE;
-        auto const is = [&](char const *name, std::string_view value) {
-            auto const v = it->getAttribute(name);
-            return v && value == v;
-        };
-        knockout = is("proof:knockout", "on") ? 1 : is("proof:knockout", "neutral") ? 2 : 0;
-        shape = is("proof:knockout-shape", "true");
+        knockout = knockout_setting(*it);
+        shape = knockout_shape(*it);
     }
     return std::format("{} {} {} {} {} Xy", mode, num(opacity), isolate, knockout, shape);
 }

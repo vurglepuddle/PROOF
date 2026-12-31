@@ -128,8 +128,12 @@ explicit refusals include:
 - A visible stroke with more than 64 dash entries, or one where an active offset,
   positive dash or gap would round away at the saved scale. Deliberate zero
   lengths for dotted lines still work.
-- Unsupported appearances/filters; layer/root transparency;
-  separate fill and stroke opacity when both paint.
+- Unsupported appearances or filters, separate fill and stroke opacity
+  when both paint, and transparency on layers or the whole document.
+  This includes isolation, knockout settings and knockout shape. The
+  modern writer keeps these settings on ordinary groups. An isolated
+  group can be the last object in a layer and still reopen independently
+  of the next layer. Illustrator 7 cannot keep these settings anywhere.
 - Patterns sized to their object, view-box patterns, and gradients, pictures or
   nested patterns inside a tile.
 - Coloured, inverted, unlinked, picture or type masks; masks on layers, clones,
@@ -190,7 +194,8 @@ process colour print on the plates they use. In RGB, supported [Classic
 gradients with one spot ink](PROOF-spot-inks.md) print with a separate
 spot plate. The export warns about inks lost to process colour in other
 combinations. The canvas has limited support for CMYK transparency and
-knockout even when the editable file retains the settings.
+[knockout](PROOF-clip-blending.md#knockout-groups) even when the
+editable file retains the settings.
 
 <a id="native-oklab-gradients-2026-10-22"></a>
 ### Oklab / Perceptual gradients

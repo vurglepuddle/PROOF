@@ -185,6 +185,7 @@ def main():
     ap.add_argument('--dll-dir', type=Path)
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', type=Path)
+    ap.add_argument('--layers-only', action='store_true')
     ap.add_argument('--output', required=True, type=Path)
     args = ap.parse_args()
     out = args.output.resolve()
@@ -223,6 +224,49 @@ def main():
             raise RuntimeError(f'{ai.name}: missing Zstandard records')
         return subprocess.run([str(args.dll_dir.resolve() / 'zstd.exe'), '-d', '-c'], input=packed[len(marker):],
                               capture_output=True, timeout=60, check=True).stdout
+
+    if args.layers_only:
+        # The last child's Xy belongs to the group. Moving that setting
+        # onto a layer must be refused before replacing an editable copy.
+        base = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+                'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="100" height="100">'
+                '<g inkscape:groupmode="layer" inkscape:label="Base">'
+                '<rect width="100" height="100" fill="#808080"/></g>'
+                '<g inkscape:groupmode="layer" inkscape:label="Shade" {layer}><g {child}>'
+                '<rect width="100" height="100" style="fill:#808080;mix-blend-mode:multiply"/>'
+                '</g></g></svg>')
+        isolated = 'style="isolation:isolate"'
+        source, ai, back = out / 'groups.svg', out / 'saved.ai', out / 'again.svg'
+        source.write_text(base.format(layer='', child=isolated), encoding='utf-8')
+        run('save', exe, source, native, f'--export-filename={ai}')
+        kept = ai.read_bytes()
+        p = run('reopen', exe, ai, f'--export-filename={back}')
+        groups = list(ET.parse(back).iter(SVG + 'g'))
+        layers = [g for g in groups if g.get(INK + 'groupmode') == 'layer']
+        owners = [g for g in groups if 'isolation:isolate' in g.get('style', '')]
+        check('child group opens natively and still owns isolation',
+              b'opens from its PDF page' not in p.stdout + p.stderr and len(layers) == 2 and
+              len(owners) == 1 and owners[0] in list(layers[1]))
+        for label, path in [('canvas', source), ('back', back)]:
+            png = out / f'{label}.png'
+            run(label, exe, path, f'--export-filename={png}')
+            with Image.open(png) as image:
+                sample = image.convert('RGB').getpixel((50, 50))
+            check(label + ' isolated Multiply stays grey', all(126 <= x <= 130 for x in sample), sample)
+        for label, attrs, reason in [('isolate', isolated, 'isolated blending'),
+                                     ('knockout', 'proof:knockout="on"', 'knockout settings'),
+                                     ('neutral', 'proof:knockout="neutral"', 'knockout settings'),
+                                     ('shape', 'proof:knockout-shape="true"', 'knockout shape')]:
+            path = out / f'{label}.svg'
+            path.write_text(base.format(layer=attrs, child=''), encoding='utf-8')
+            p = run(label, exe, path, native, f'--export-filename={ai}', ok=False)
+            check(label + ' refused on layer with previous copy intact',
+                  p.returncode == 1 and (reason + ' on layers').encode() in p.stdout + p.stderr and
+                  ai.read_bytes() == kept)
+        if not all(c['passed'] for c in checks):
+            return 1
+        print('PASS editable layer and child settings')
+        return 0
 
     text, regions, expected = control()
     source = out / 'control.svg'
