@@ -77,6 +77,14 @@
 #include "xml/node.h"
 #include "xml/repr.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef near
+#endif
+
 namespace Inkscape::Extension::Internal::AiNative {
 namespace {
 
@@ -459,6 +467,25 @@ std::vector<std::string> decodings(std::string const &bytes)
         add(std::string(s, written));
         g_free(s);
     }
+#ifdef _WIN32
+    // In a UTF-8 process GLib's locale conversion no longer tries the
+    // system's legacy Windows encoding. Older Illustrator links can use it
+    // even when their bytes also spell a valid UTF-8 name. Prefer UTF-8.
+    if (!bytes.empty() && GetACP() == CP_UTF8) {
+        static auto const legacy = []() -> std::string {
+            char code[16] = {};
+            if (!GetLocaleInfoA(LOCALE_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE, code, sizeof(code)) ||
+                std::string_view(code) == "0" || std::string_view(code) == "65001") return {};
+            return std::string("CP") + code;
+        }();
+        if (!legacy.empty()) {
+            if (auto *s = g_convert(bytes.data(), bytes.size(), "UTF-8", legacy.c_str(), nullptr, &written, nullptr)) {
+                add(std::string(s, written));
+                g_free(s);
+            }
+        }
+    }
+#endif
     add(text_of(bytes));
     return out;
 }

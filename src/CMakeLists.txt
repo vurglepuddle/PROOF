@@ -317,7 +317,11 @@ if(WIN32)
   set(PROGRAM_NAME PROOF)
   set(PROGRAM_DESCRIPTION "PROOF")
   configure_file(inkscape.rc ${CMAKE_BINARY_DIR}/src/inkscape.rc)
-  configure_file(inkscape-manifest.xml ${CMAKE_BINARY_DIR}/src/inkscape-manifest.xml)  
+  # Fontconfig and FreeType open font files with narrow Windows APIs.
+  # Use UTF-8 in the editor and its console build, leaving Inkview alone.
+  set(PROOF_CODE_PAGE [=[<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>]=])
+  configure_file(inkscape-manifest.xml ${CMAKE_BINARY_DIR}/src/inkscape-manifest.xml)
+  unset(PROOF_CODE_PAGE)
   list(APPEND main_SRC ${CMAKE_BINARY_DIR}/src/inkscape.rc)
   
   set(FILE_NAME inkview)
@@ -327,10 +331,11 @@ if(WIN32)
   configure_file(inkscape-manifest.xml ${CMAKE_BINARY_DIR}/src/inkview-manifest.xml)
   list(APPEND view_SRC ${CMAKE_BINARY_DIR}/src/inkview.rc)
 
-  # PROOF: the icon is compiled into the resources. Nothing said they depend on it, so a
-  # new icon left the executables with the old one until the objects were deleted by hand.
-  set_source_files_properties(${CMAKE_BINARY_DIR}/src/inkscape.rc ${CMAKE_BINARY_DIR}/src/inkview.rc
-                              PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/share/branding/inkscape.ico)
+  # The resource compiler embeds both files. Rebuild when either changes.
+  foreach(program IN ITEMS inkscape inkview)
+    set_source_files_properties(${CMAKE_BINARY_DIR}/src/${program}.rc PROPERTIES
+      OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/share/branding/inkscape.ico;${CMAKE_BINARY_DIR}/src/${program}-manifest.xml")
+  endforeach()
 endif()
 
 # make executables for inkscape and inkview

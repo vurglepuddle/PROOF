@@ -1005,6 +1005,27 @@ with `/CIDFontType0C`. The synthetic checks in `variable-font-export-smoke.py`
 verify the embedded fonts on the PDF and native Illustrator pages. Editable
 text on opening a standalone PDF in Illustrator remains a separate issue.
 
+### Windows font folders
+
+The Windows editor and console launcher request UTF-8 for their own process.
+On Windows versions that honour this setting, Fontconfig and FreeType can
+open a font even if its filename or folder uses characters outside the
+system code page. This includes folders added in Preferences. No Windows
+settings are changed. Inkview retains its existing manifest. On systems
+that ignore this setting a font can still be missed. Check for missing
+fonts in Print Preflight before sending a file out.
+
+For older Illustrator picture links the importer tries the UTF-8 name first
+and still checks the system's legacy encoding if needed.
+
+`testfiles/cli_tests/unicode-font-export-smoke.py` takes `--inkscape`,
+`--dll-dir`, `--data-dir`, `--pdftoppm` and a fresh `--output` directory.
+It uses fontTools, Pillow and pypdf to compare generated TrueType and CFF
+fonts in plain and non-Latin paths. It checks the actual matched files,
+searchable text, embedded font subsets, rendered pages and editable text
+on reopening a native Illustrator file. On a Windows-1252 system it also
+checks the choice between two possible picture filenames.
+
 ## Next
 
 The owner's list for this window and the order: workspace `brief/export-pdf-window.md`.

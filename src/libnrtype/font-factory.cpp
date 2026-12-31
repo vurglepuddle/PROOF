@@ -572,6 +572,7 @@ void FontFactory::AddFontsDir(char const *utf8dir)
 # else
         g_warning ("Could not retrieve FS-encoded path for '%s'", utf8dir);
 # endif
+        return;
     }
 
     FcBool res = FcConfigAppFontAddDir(fontConfig, (FcChar8 const *)dir);
@@ -599,6 +600,10 @@ void FontFactory::AddFontFile(char const *utf8file)
     file = g_filename_from_utf8(utf8file, -1, nullptr, nullptr, nullptr);
 # endif
 
+    if (!file) {
+        g_warning("Cannot represent the font path '%s' in the current encoding.", utf8file);
+        return;
+    }
     FcBool res = FcConfigAppFontAddFile(fontConfig, (FcChar8 const *)file);
     if (res == FcTrue) {
         g_info("Font file '%s' added successfully.", utf8file);
@@ -622,6 +627,10 @@ void FontFactory::AddFontConfig(char const *utf8file)
 # else
     gchar *lfile = g_filename_from_utf8(utf8file, -1, nullptr, nullptr, nullptr);
 # endif
+    if (!lfile) {
+        g_warning("Cannot represent the font configuration path '%s' in the current encoding.", utf8file);
+        return;
+    }
     gchar *file = g_canonicalize_filename(lfile, nullptr);
     g_free(lfile);
 
