@@ -11,6 +11,7 @@
 #include "selection.h"
 #include "style.h"
 #include "ui/icon-names.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/paint-switch.h"
 
 namespace Inkscape::UI::Widget {
@@ -90,6 +91,10 @@ std::vector<sigc::connection> connect_selection_paint(
         auto items = desktop()->getSelection()->items_vector();
         auto kind = is_fill ? FILL : STROKE;
 
+        if (items.empty()) {
+            if (set_creation_gradient(desktop(), is_fill, vector, gradient_type == SP_GRADIENT_TYPE_RADIAL) && changed) changed();
+            return;
+        }
         for (auto item : items) {
             sp_item_apply_gradient(item, vector, desktop(), gradient_type, false, kind);
             remove_opacity(item, is_fill);

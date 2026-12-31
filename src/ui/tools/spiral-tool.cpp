@@ -31,6 +31,7 @@
 
 #include "ui/icon-names.h"
 #include "ui/shape-editor.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/events/canvas-event.h"
 
 #include "util/units.h"
@@ -327,6 +328,7 @@ void SpiralTool::finishItem() {
         spiral->adjust_stroke_width_recursive(expansion);
         // update while creating inside a LPE group
         sp_lpe_item_update_patheffect(this->spiral.get(), true, true);
+        Widget::apply_creation_paints(_desktop, spiral.get(), "/tools/shapes/spiral");
         _desktop->getSelection()->set(spiral.get());
         DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Create spiral"), INKSCAPE_ICON("draw-spiral"));
 

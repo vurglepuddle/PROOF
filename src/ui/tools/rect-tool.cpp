@@ -30,6 +30,7 @@
 #include "ui/icon-names.h"
 #include "ui/shape-editor.h"
 #include "ui/tools/rect-tool.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/events/canvas-event.h"
 
 #include "util/units.h"
@@ -376,6 +377,7 @@ void RectTool::finishItem() {
         this->rect->doWriteTransform(this->rect->transform, nullptr, true);
         // update while creating inside a LPE group
         sp_lpe_item_update_patheffect(this->rect.get(), true, true);
+        Widget::apply_creation_paints(_desktop, rect.get(), "/tools/shapes/rect");
         _desktop->getSelection()->set(rect.get());
         shape_editor->setDrawing(false);
 

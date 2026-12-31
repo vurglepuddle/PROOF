@@ -32,6 +32,7 @@
 #include "ui/icon-names.h"
 #include "ui/modifiers.h"
 #include "ui/shape-editor.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/events/canvas-event.h"
 #include "util/units.h"
 
@@ -381,6 +382,7 @@ void ArcTool::finishItem()
         this->arc->doWriteTransform(this->arc->transform, nullptr, true);
         // update while creating inside a LPE group
         sp_lpe_item_update_patheffect(this->arc.get(), true, true);
+        Widget::apply_creation_paints(_desktop, arc.get(), "/tools/shapes/arc");
         _desktop->getSelection()->set(arc.get());
         shape_editor->setDrawing(false);
 

@@ -26,7 +26,7 @@ With the Illustrator keymap, focus the canvas and use these shortcuts.
 | `Shift+X` | Swap the two paints |
 | `D` | Apply white fill and black stroke |
 | `,` | Color restores the last solid paint for this target |
-| `.` | Gradient fits this target's last linear or radial gradient to the selection |
+| `.` | Fit the last gradient to the selection or use it on new shapes |
 | `/` | None clears the active paint |
 
 For example, select a shape with a gradient fill, then a plain rectangle.
@@ -48,13 +48,13 @@ cannot redirect Color to a different ink.
 
 A gradient keeps the stop sequence, opacities, midpoints, spread and
 named tints. Each selected object gets its own placement even when the
-original gradient disappeared after its last use was removed. A gradient
-or swatch needs a selection. Color can also set a plain drawing default.
+original gradient disappeared after its last use was removed. A swatch
+needs a selection. Color can also set a plain drawing default.
 Changing documents clears the histories. The two commands leave selected
 letters, selected gradient or mesh stops, locked objects and mesh paint
 alone. Use the paint editor for those edits.
 
-The seven `StrokeStyleTest.PaintControls*` cases in `test_stroke-style`
+The `StrokeStyleTest.PaintControls*` cases in `test_stroke-style`
 exercise these commands with synthetic documents and no desktop input.
 The live sidebar check separately covers clicking the buttons and using the
 current Illustrator keymap.
@@ -81,8 +81,24 @@ restores the previous paint.
 With no selection, solid and None choices update the creation tools' current
 style caches. Newly drawn shapes use that paint without changing existing
 artwork. Tools configured to use a fixed style retain their existing preference.
-Gradient, pattern and mesh creation defaults with no selection remain outside
-this round; their existing editors still require selected objects.
+
+### A gradient for new shapes
+
+Select a shape with a gradient, deselect it, put Fill in front and press
+period. Draw a rectangle and then an ellipse. They share the new gradient's
+colours and each has handles fitted to its own size. Stars and spirals work
+the same way. Use X to set the outline separately. Slash clears that target,
+Shift+X exchanges the paints and D resets both.
+
+You can also double-click a tile with nothing selected and pick a gradient
+from the document. This links the new shapes to those stops. Choosing Gradient
+without picking a source starts with two stops in the current colour. Edit
+either stop after drawing. Choosing a paint writes nothing to the artwork.
+Undo removes a new shape and its placement together. The saved shapes keep
+their paints on reopening. The drawing defaults last only in this view of
+this document. Paths, text and fixed-style tools keep their usual settings.
+
+Pattern and mesh choices still require selected objects.
 
 ## Stroke width units
 

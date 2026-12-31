@@ -31,6 +31,7 @@
 
 #include "ui/icon-names.h"
 #include "ui/shape-editor.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/events/canvas-event.h"
 
 #include "util/units.h"
@@ -338,6 +339,7 @@ void StarTool::finishItem() {
 
         // update while creating inside a LPE group
         sp_lpe_item_update_patheffect(this->star.get(), true, true);
+        Widget::apply_creation_paints(_desktop, star.get(), "/tools/shapes/star");
         _desktop->getSelection()->set(star.get());
         shape_editor->setDrawing(false);
         DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Create star"), INKSCAPE_ICON("draw-polygon-star"));

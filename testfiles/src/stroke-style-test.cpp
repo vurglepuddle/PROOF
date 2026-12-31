@@ -22,6 +22,8 @@
 
 #include "desktop.h"
 #include "desktop-style.h"
+#include "display/control/canvas-item-drawing.h"
+#include "display/drawing.h"
 #include "message-stack.h"
 #include "document.h"
 #include "document-undo.h"
@@ -39,7 +41,11 @@
 #include "style.h"
 #include "text-editing.h"
 #include "ui/tools/text-tool.h"
+#include "ui/widget/creation-paint.h"
+#include "ui/widget/paint-switch.h"
+#include "ui/widget/selection-paint.h"
 #include "ui/widget/dash-selector.h"
+#include "ui/widget/events/canvas-event.h"
 #include "ui/widget/fill-stroke-controls.h"
 #include "ui/widget/generic/spin-button.h"
 #include "ui/widget/gtk-registry.h"
@@ -50,6 +56,7 @@
 #include "ui/widget/stroke-style.h"
 #include "ui/widget/unit-menu.h"
 #include "util/scope_exit.h"
+#include "xml/document.h"
 #include "xml/repr.h"
 
 using namespace Inkscape;
@@ -1142,6 +1149,235 @@ TEST_F(StrokeStyleTest, PaintControlsDoNotRepaintAWholeStoryThroughSelectedLette
     EXPECT_TRUE(type->style->fill.isNone());
 }
 
+TEST_F(StrokeStyleTest, PaintControlsStartAGradientWithoutArtwork)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    auto doc = SPDocument::createNewDocFromMem(std::string_view("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    sp_repr_css_set_property(desktop.current, "fill", "#1234ab");
+    auto chooser = PaintSwitch::create(true, true, true);
+    chooser->set_desktop(&desktop);
+    chooser->set_document(doc.get());
+    int refreshed = 0;
+    auto connections = connect_selection_paint(*chooser, true, [&] { return &desktop; },
+                                                [] { return false; }, 0, [&] { ++refreshed; });
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    chooser->get_gradient_changed().emit(nullptr, SP_GRADIENT_TYPE_RADIAL);
+    EXPECT_EQ(refreshed, 1);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+
+    auto node = doc->getReprDoc()->createElement("svg:rect");
+    node->setAttribute("width", "24");
+    node->setAttribute("height", "10");
+    doc->getReprRoot()->appendChild(node);
+    GC::release(node);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectByRepr(node));
+    ASSERT_TRUE(item);
+    apply_creation_paints(&desktop, item, "/tools/shapes/rect");
+    ASSERT_TRUE(is<SPRadialGradient>(item->style->getFillPaintServer()));
+    auto const stops = gradient_stops(*item, true);
+    ASSERT_EQ(stops.size(), 2u);
+    EXPECT_EQ(stops.front().second, 0x1234abffu);
+    EXPECT_EQ(stops.back().second, 0x1234abffu);
+    for (auto &connection : connections) connection.disconnect();
+    chooser->set_desktop(nullptr);
+    chooser->set_document(nullptr);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsDrawTwoShapesFromOneGradientDefault)
+{
+    using Command = FillStrokeControls::Command;
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    constexpr auto path = "/tools/shapes/rect";
+    prefs->setString("/tools/shapes/rect/usecurrent", "rect");
+    prefs->setString("/desktop/rect/style", "fill:#ff00ff;stroke:none;stroke-width:2");
+    auto doc = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto source = doc->getObjectById("source");
+    ASSERT_TRUE(source);
+    auto const ramp = gradient_stops(*source, true);
+    auto const glow = gradient_stops(*source, false);
+    ASSERT_EQ(ramp.size(), 3u);
+    ASSERT_EQ(glow.size(), 2u);
+    auto select = desktop.getSelection();
+    select->set(source);
+    select->clear();
+    pump();
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    auto const preference = prefs->getString("/desktop/rect/style");
+    auto current = [&] {
+        Glib::ustring css;
+        sp_repr_css_write_string(desktop.current, css);
+        return css;
+    };
+    auto const prior = current();
+    controls.execute(Command::Gradient);
+    controls.execute(Command::ToggleTarget);
+    controls.execute(Command::Gradient);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_EQ(prefs->getString("/desktop/rect/style"), preference);
+    EXPECT_EQ(current(), prior);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    auto draw = [&](char const *id, char const *x, char const *width) {
+        auto node = doc->getReprDoc()->createElement("svg:rect");
+        desktop.applyCurrentOrToolStyle(node, path, false);
+        node->setAttribute("id", id);
+        node->setAttribute("x", x);
+        node->setAttribute("width", width);
+        node->setAttribute("height", "8");
+        doc->getReprRoot()->appendChild(node);
+        GC::release(node);
+        auto item = cast<SPItem>(doc->getObjectById(id));
+        doc->ensureUpToDate();
+        apply_creation_paints(&desktop, item, path);
+        select->set(item);
+        DocumentUndo::done(doc.get(), RC_("Undo", "Create rectangle"), "");
+        select->clear();
+        return item;
+    };
+    auto first = draw("first", "2", "18");
+    ASSERT_TRUE(first);
+    auto const once = sp_repr_save_buf(doc->getReprDoc());
+    auto second = draw("second", "36", "60");
+    ASSERT_TRUE(second);
+    auto server = [](SPItem *item, bool fill) {
+        auto paint = item->style->getFillOrStroke(fill);
+        return paint->isPaintserver() ? cast<SPGradient>(paint->href->getObject()) : nullptr;
+    };
+    for (bool fill : {true, false}) {
+        auto a = server(first, fill), b = server(second, fill);
+        ASSERT_TRUE(a && b);
+        EXPECT_NE(a, b);
+        EXPECT_EQ(a->getVector(), b->getVector());
+        EXPECT_NE(a->getVector(), server(cast<SPItem>(source), fill)->getVector());
+        EXPECT_NE(a->getGradientGeom(), b->getGradientGeom());
+        EXPECT_EQ(gradient_stops(*first, fill), fill ? ramp : glow);
+        EXPECT_EQ(gradient_stops(*second, fill), fill ? ramp : glow);
+        EXPECT_EQ(is<SPRadialGradient>(a), !fill);
+    }
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    reopened->ensureUpToDate();
+    for (auto id : {"first", "second"}) {
+        auto copy = reopened->getObjectById(id);
+        ASSERT_TRUE(copy);
+        EXPECT_EQ(gradient_stops(*copy, true), ramp);
+        EXPECT_EQ(gradient_stops(*copy, false), glow);
+    }
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    // Both collected vectors are gone. The next shape gets fresh ones.
+    auto third = draw("third", "2", "30");
+    ASSERT_TRUE(third);
+    EXPECT_EQ(gradient_stops(*third, true), ramp);
+    EXPECT_EQ(gradient_stops(*third, false), glow);
+    EXPECT_EQ(prefs->getString("/desktop/rect/style"), preference);
+    EXPECT_EQ(current(), prior);
+
+    controls.execute(Command::None); // Only the stroke.
+    controls.execute(Command::Swap);
+    auto swapped = draw("swapped", "2", "24");
+    ASSERT_TRUE(swapped);
+    EXPECT_TRUE(gradient_stops(*swapped, true).empty());
+    EXPECT_EQ(gradient_stops(*swapped, false), ramp);
+    prefs->setString("/tools/shapes/rect/usecurrent", "0");
+    auto fixed = draw("fixed", "3", "25");
+    ASSERT_TRUE(fixed);
+    EXPECT_FALSE(server(fixed, false));
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    controls.execute(Command::Defaults);
+    auto plain = draw("plain", "3", "25");
+    ASSERT_TRUE(plain);
+    EXPECT_FALSE(server(plain, true));
+    EXPECT_FALSE(server(plain, false));
+}
+
+TEST_F(StrokeStyleTest, PaintControlsFitWhenEachShapeToolFinishes)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    prefs->setInt("/options/dragtolerance/value", 0);
+    auto doc = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto vector = cast<SPGradient>(doc->getObjectById("ramp"));
+    auto source = doc->getObjectById("source");
+    ASSERT_TRUE(source && vector);
+    auto const ramp = gradient_stops(*source, true);
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(set_creation_gradient(&desktop, true, vector, false));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    for (auto kind : {"rect", "arc", "star", "spiral"}) {
+        SCOPED_TRACE(kind);
+        auto const tool = std::string("/tools/shapes/") + kind;
+        prefs->setString(tool + "/usecurrent", kind);
+        desktop.setTool(tool);
+        auto shape = desktop.getTool();
+        ASSERT_TRUE(shape);
+        doc->ensureUpToDate();
+        desktop.getCanvasDrawing()->get_drawing()->update();
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        ButtonPressEvent press;
+        press.num_press = 1;
+        press.button = 1;
+        press.pos = desktop.d2w({20, 25});
+        ASSERT_TRUE(shape->root_handler(press));
+        MotionEvent drag;
+        drag.pos = desktop.d2w({58, 52});
+        drag.modifiers = GDK_BUTTON1_MASK;
+        ASSERT_TRUE(shape->root_handler(drag));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.pos = drag.pos;
+        ASSERT_TRUE(shape->root_handler(release));
+        doc->ensureUpToDate();
+        auto drawn = desktop.getSelection()->singleItem();
+        ASSERT_TRUE(drawn);
+        EXPECT_EQ(gradient_stops(*drawn, true), ramp);
+        auto fill = cast<SPLinearGradient>(drawn->style->getFillPaintServer());
+        ASSERT_TRUE(fill);
+        EXPECT_EQ(fill->getVector(), vector);
+        auto const box = drawn->geometricBounds();
+        ASSERT_TRUE(box);
+        auto const matrix = fill->get_gs2d_matrix(Geom::identity(), *box);
+        auto const a = Geom::Point(fill->x1.computed, fill->y1.computed) * matrix;
+        auto const b = Geom::Point(fill->x2.computed, fill->y2.computed) * matrix;
+        EXPECT_GE(Geom::distance(a, b), box->width() / 2);
+        desktop.getSelection()->clear();
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    }
+}
+
 TEST_F(StrokeStyleTest, PaintControlsForgetGradientsOfReplacedDocument)
 {
     using Command = FillStrokeControls::Command;
@@ -1160,6 +1396,7 @@ TEST_F(StrokeStyleTest, PaintControlsForgetGradientsOfReplacedDocument)
     desktop.getSelection()->set(first->getObjectById("source"));
     pump();
     desktop.getSelection()->clear();
+    controls.execute(Command::Gradient);
     desktop.setDocument(next.get());
     pump();
     first.reset(); // As when a file is opened in its place: nothing may still point into it.
@@ -1171,6 +1408,9 @@ TEST_F(StrokeStyleTest, PaintControlsForgetGradientsOfReplacedDocument)
     DocumentUndo::clearUndo(next.get());
     DocumentUndo::clearRedo(next.get());
     auto const before = sp_repr_save_buf(next->getReprDoc());
+    Preferences::get()->setString("/tools/shapes/rect/usecurrent", "1");
+    apply_creation_paints(&desktop, cast<SPItem>(target), "/tools/shapes/rect");
+    EXPECT_EQ(sp_repr_save_buf(next->getReprDoc()), before);
     desktop.getSelection()->set(target);
     controls.execute(Command::Gradient);
     next->ensureUpToDate();

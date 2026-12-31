@@ -743,6 +743,9 @@ case "$scope" in
             StrokeStyleTest.PaintControlsFitLastGradientOfEachTargetToNewShape \
             StrokeStyleTest.PaintControlsRestoreTheSwatchButNeverReuseADeletedId \
             StrokeStyleTest.PaintControlsRecoverACollectedGradientWithItsInk \
+            StrokeStyleTest.PaintControlsStartAGradientWithoutArtwork \
+            StrokeStyleTest.PaintControlsDrawTwoShapesFromOneGradientDefault \
+            StrokeStyleTest.PaintControlsFitWhenEachShapeToolFinishes \
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \

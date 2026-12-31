@@ -36,6 +36,8 @@
 #include "ui/icon-names.h"
 #include "ui/tools/tool-base.h"
 #include "ui/tools/text-tool.h"
+#include "ui/widget/canvas.h"
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/selection-paint.h"
 #include "util/scope_exit.h"
@@ -126,9 +128,9 @@ struct Ramp
         });
     }
 
-    // The previous vector may have been collected when None removed its last
-    // user. Recreate its colours here, without reviving its old id or position.
-    void apply(SPDocument *doc, std::vector<SPItem *> const &items, bool fill) const
+    // The previous vector may have been collected when None removed its
+    // last user. Recreate its stops without reviving the old id or geometry.
+    SPGradient *make_vector(SPDocument *doc) const
     {
         auto *xml = doc->getReprDoc();
         auto *defs = doc->getDefs()->getRepr();
@@ -149,6 +151,16 @@ struct Ramp
         }
         defs->appendChild(vector);
         GC::release(vector);
+        return cast<SPGradient>(doc->getObjectByRepr(vector));
+    }
+
+    void apply(SPDocument *doc, std::vector<SPItem *> const &items, bool fill, SPGradient *shared = nullptr) const
+    {
+        auto *vector = shared ? shared : make_vector(doc);
+        if (!vector) return;
+        auto const id = std::string(vector->getId());
+        auto *xml = doc->getReprDoc();
+        auto *defs = doc->getDefs()->getRepr();
         for (auto *item : items) {
             auto *node = xml->createElement(radial ? "svg:radialGradient" : "svg:linearGradient");
             node->setAttribute("inkscape:collect", "always");
@@ -168,7 +180,107 @@ struct Ramp
         }
     }
 };
+
+// A drawing default belongs to this view and this document. It must
+// never put a document-local paint URL into a persistent tool style.
+struct DrawingGradient
+{
+    Ramp ramp;
+    SPWeakPtr<SPGradient> vector;
+
+    SPGradient *live_vector(SPDocument *doc) const
+    {
+        if (!vector || vector->document != doc) return nullptr;
+        auto id = vector->getAttribute("id");
+        return id && doc->getObjectById(id) == vector.get() && vector->hasStops() ? vector.get() : nullptr;
+    }
+
+    std::optional<Ramp> current(SPDocument *doc) const
+    {
+        if (!ramp.valid(doc)) return {};
+        auto live = live_vector(doc);
+        if (!live) return ramp;
+        auto now = Ramp::capture(*live, *live);
+        if (!now || !now->valid(doc)) return {};
+        now->radial = ramp.radial;
+        now->spread = ramp.spread;
+        return now;
+    }
+
+    void apply(SPItem *item, bool fill)
+    {
+        auto doc = item->document;
+        auto value = current(doc);
+        if (!value) return;
+        if (!live_vector(doc)) vector = value->make_vector(doc);
+        if (vector) value->apply(doc, {item}, fill, vector.get());
+    }
+};
+
+struct DrawingPaints
+{
+    unsigned long document = 0;
+    std::array<std::shared_ptr<DrawingGradient>, 2> gradients;
+};
+
+DrawingPaints &drawing_paints(SPDesktop *desktop)
+{
+    static constexpr auto key = "proof-creation-paints";
+    auto *canvas = G_OBJECT(desktop->getCanvas()->gobj());
+    auto *paints = static_cast<DrawingPaints *>(g_object_get_data(canvas, key));
+    if (!paints) {
+        paints = new DrawingPaints{};
+        g_object_set_data_full(canvas, key, paints, [](gpointer data) { delete static_cast<DrawingPaints *>(data); });
+    }
+    auto const serial = desktop->getDocument()->serial();
+    if (paints->document != serial) {
+        paints->gradients = {};
+        paints->document = serial;
+    }
+    return *paints;
+}
+
 } // namespace
+
+bool set_creation_gradient(SPDesktop *desktop, bool fill, SPGradient *vector, bool radial)
+{
+    if (!desktop || !desktop->getSelection()->isEmpty() || editing_part(desktop)) return false;
+    auto doc = desktop->getDocument();
+    std::optional<Ramp> ramp;
+    if (vector) {
+        if (vector->document != doc || vector->isSolid()) return false;
+        ramp = Ramp::capture(*vector, *vector);
+    } else {
+        // Switching to Gradient starts the same two opaque stops as
+        // sp_document_default_gradient_vector, without writing any defs yet.
+        SPStyle style(doc);
+        style.mergeCSS(desktop->current);
+        auto paint = style.getFillOrStroke(fill);
+        auto color = paint->isColor() ? paint->getColor() : Colors::Color(0xffffffff);
+        color.setOpacity(1.0);
+        ramp = Ramp{radial, SP_GRADIENT_SPREAD_PAD, {}, {{0, color, {}, {}}, {1, color, {}, {}}}};
+    }
+    if (!ramp || !ramp->valid(doc)) return false;
+    ramp->radial = radial;
+    auto paint = std::make_shared<DrawingGradient>(std::move(*ramp), SPWeakPtr<SPGradient>(vector));
+    drawing_paints(desktop).gradients[fill ? 0 : 1] = std::move(paint);
+    return true;
+}
+
+void apply_creation_paints(SPDesktop *desktop, SPItem *item, char const *tool_path)
+{
+    if (!desktop || !item || !item->style || !item->document || item->document != desktop->getDocument() ||
+        !desktop->getCurrentOrToolStylePath(tool_path).raw().starts_with("/desktop/")) return;
+    auto const paints = drawing_paints(desktop).gradients;
+    if (!paints[0] && !paints[1]) return;
+    auto const bounds = item->geometricBounds();
+    if (!bounds || !(bounds->width() > 0) || !(bounds->height() > 0) ||
+        !std::isfinite(bounds->width()) || !std::isfinite(bounds->height())) return;
+    // Fit the fill with the final stroke width already present.
+    for (bool fill : {false, true}) {
+        if (auto paint = paints[fill ? 0 : 1]) paint->apply(item, fill);
+    }
+}
 
 struct FillStrokeControls::History
 {
@@ -325,7 +437,12 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
     _tool_changed = _desktop->connectEventContextChanged([this](auto, auto) { updateCommands(); });
     _text_cursor = _desktop->connect_text_cursor_moved([this](auto) { updateCommands(); });
     _style_changed = _desktop->connectSetStyle([this](SPCSSAttr const *css, bool) {
-        if (css && _desktop->getSelection()->isEmpty()) refresh(css->attribute("fill"), css->attribute("stroke"));
+        if (css && _desktop->getSelection()->isEmpty()) {
+            auto &gradients = drawing_paints(_desktop).gradients;
+            if (css->attribute("fill")) gradients[0].reset();
+            if (css->attribute("stroke")) gradients[1].reset();
+            refresh(css->attribute("fill"), css->attribute("stroke"));
+        }
         return false; // Let the canvas/tool handle the style change.
     });
     // A gradient or mesh point picked (or dropped) by a tool: its colour is what the tiles show and
@@ -344,6 +461,7 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
 
 void FillStrokeControls::bindSelection()
 {
+    drawing_paints(_desktop); // Drop old resources even if the new view already has a selection.
     _history = std::make_unique<History>();
     _selection_changed.disconnect();
     _selection_modified.disconnect();
@@ -426,6 +544,23 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
         auto &preview = _preview[fill ? 0 : 1];
         preview.stops.clear();
         SPStyle style(_desktop->getDocument());
+        if (!selected) {
+            auto &choice = drawing_paints(_desktop).gradients[fill ? 0 : 1];
+            if (choice) {
+                if (auto ramp = choice->current(_desktop->getDocument())) {
+                    queryStyle(style, fill);
+                    auto opacity = fill ? style.fill_opacity.as_double() : style.stroke_opacity.as_double();
+                    preview.kind = Preview::Kind::Gradient;
+                    for (auto const &stop : ramp->stops) {
+                        preview.stops.emplace_back(stop.offset, stop.color.toRGBA(opacity));
+                    }
+                    if (remember) target.ramp = std::move(*ramp);
+                    target.using_ramp = true;
+                    continue;
+                }
+                choice.reset();
+            }
+        }
         if (!queryStyle(style, fill)) {
             preview.kind = Preview::Kind::Mixed;
         } else {
@@ -490,6 +625,11 @@ void FillStrokeControls::showPaint(bool fill)
         paint_switch->show_placeholder(_("Multiple styles"), true);
         return;
     }
+    if (_desktop->getSelection()->isEmpty() && drawing_paints(_desktop).gradients[fill ? 0 : 1]) {
+        paint_switch->show_placeholder(fill ? _("Gradient fill for new shapes")
+                                            : _("Gradient stroke for new shapes"), true);
+        return;
+    }
     auto &paint = *style.getFillOrStroke(fill);
     paint_switch->set_mode(get_mode_from_paint(paint));
     paint_switch->update_from_paint(paint);
@@ -511,7 +651,7 @@ std::vector<sigc::connection> FillStrokeControls::connectPaint(bool fill)
         [desktop] { return desktop; },
         [this, desktop, document, context] {
             return _showing || !_desktop || _desktop != desktop || _context != context || _desktop->getDocument() != document;
-        }, 0, [this] { refresh(); });
+        }, 0, [this, fill] { refresh(fill, !fill); });
 }
 
 void FillStrokeControls::draw(Cairo::RefPtr<Cairo::Context> const &cr, int width, int height, bool fill)
@@ -664,7 +804,10 @@ void FillStrokeControls::updateCommands()
         small.area.queue_draw();
     };
     set(Glyph::Color, enabled && target.has_solid(_desktop->getDocument(), selected));
-    set(Glyph::Gradient, enabled && selected && target.ramp.has_value());
+    set(Glyph::Gradient, enabled && target.ramp.has_value());
+    _small[static_cast<int>(Glyph::Gradient)].button.set_tooltip_text(
+        selected ? _("Fit the last gradient to the active fill or stroke (.)")
+                 : _("Use the last gradient on new rectangles, ellipses, stars and spirals (.)"));
 }
 
 void FillStrokeControls::restorePaint(bool gradient)
@@ -678,7 +821,14 @@ void FillStrokeControls::restorePaint(bool gradient)
     auto const target = _history->targets[fill ? 0 : 1];
     auto const items = _desktop->getSelection()->items_vector();
     if (gradient) {
-        if (target.using_ramp || items.empty() || !target.ramp || !target.ramp->valid(doc)) return;
+        if (!target.ramp || !target.ramp->valid(doc)) return;
+        if (items.empty()) {
+            drawing_paints(_desktop).gradients[fill ? 0 : 1] =
+                std::make_shared<DrawingGradient>(*target.ramp, SPWeakPtr<SPGradient>());
+            refresh();
+            return;
+        }
+        if (target.using_ramp) return;
         for (auto *item : items) {
             auto const box = item->visualBounds();
             if (!box || !std::isfinite(box->width()) || !std::isfinite(box->height())) return;
@@ -777,6 +927,9 @@ void FillStrokeControls::swapPaint()
     if (!_desktop->getSelection()->isEmpty()) {
         _desktop->getSelection()->swapFillStroke();
     } else {
+        // The style signal clears both drawing paints. Keep their values
+        // across the write and swap them with the solid fallback colours.
+        auto gradients = drawing_paints(_desktop).gradients;
         // Copy strings first: changing desktop->current invalidates borrowed values.
         auto fill = std::string(sp_repr_css_property(_desktop->current, "fill", "#000000"));
         auto stroke = std::string(sp_repr_css_property(_desktop->current, "stroke", "none"));
@@ -791,6 +944,8 @@ void FillStrokeControls::swapPaint()
         sp_repr_css_attr_unref(css);
         remember_default_paint(_desktop, true);
         remember_default_paint(_desktop, false);
+        std::swap(gradients[0], gradients[1]);
+        drawing_paints(_desktop).gradients = std::move(gradients);
     }
     refresh();
 }
