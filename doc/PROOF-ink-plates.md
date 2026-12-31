@@ -75,6 +75,28 @@ the numeric readings remain available. See [Document Properties >
 Color](PROOF-document-colors.md) to check the profile assignment.
 This comparison does not change the artwork, export or normal canvas.
 
+## Measuring a print strip
+
+`testfiles/cli_tests/pdf-gradient-bands-smoke.py` accepts `--inkscape`, `--data-dir`,
+`--dll-dir`, `--gs` and a new `--output` directory. It exports eight opaque
+100 mm strips. It reads the actual DeviceCMYK functions and their
+directions from the PDF, including the pieces of a Perceptual ramp.
+`bands.json` separates crossings of an assumed 8-bit ink scale at
+multiples of 1/255 from jumps at the written knots. It also records the
+runs on the four Ghostscript separations at 150, 300 and 600 dpi.
+
+For example, a straight ramp from paper to 10% cyan crosses 25 interior
+thresholds. Its widest interval is about 3.92 mm. With the midpoint at
+70%, it crosses the same thresholds but has a first interval of about
+18.89 mm. One 600 dpi run measured 3.94 and 17.91 mm respectively. The
+two renderings of a 0.01 mm transition and a hard stop looked alike
+at 300 dpi. Only one of the two PDF functions had a jump.
+
+These comparisons exercise the simple, unclipped strips at their
+declared length. A renderer may sample the function differently.
+The results cannot predict the screening or visible contrast of a
+particular print job.
+
 ## What the numbers mean
 
 An ordinary opaque spot fill clears the process plates underneath it.
