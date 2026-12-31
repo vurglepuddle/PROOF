@@ -12519,6 +12519,104 @@ TEST_F(AiNativeImportTest, WrittenBoxRotationOmitsResetForStretchedOrCroppedPict
     }
 }
 
+TEST_F(AiNativeImportTest, RepeatedNativePicturesShareOnlyIdenticalDecodedSamples)
+{
+    std::string error;
+    auto art = AN::read(records(layer("0 g\n" + rect)), error);
+    ASSERT_TRUE(art && !art->layers.empty()) << error;
+    AN::Image image;
+    image.width = 320;
+    image.height = 160;
+    image.channels = 4;
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            image.samples += std::string{char(x % 256), char(y), char(30), char(20)};
+        }
+    }
+    // Distinct XI records, as in a document with a placed picture on every label.
+    // Object opacity and placement differ, but do not change the embedded samples.
+    for (int i = 0; i < 24; ++i) {
+        AN::Node n;
+        n.kind = AN::Node::Kind::Image;
+        n.image = int(art->images.size());
+        if (i % 2) n.transparency.opacity = .6;
+        auto copy = image;
+        copy.matrix = Geom::Affine(.075, 0, 0, .075, 2 + 31 * (i % 6), 90 - 20 * (i / 6));
+        if (i == 22) copy.alpha.assign(image.width * image.height, char(128));
+        if (i == 23) copy.samples[0] = char(255);
+        art->images.push_back(std::move(copy));
+        art->layers[0].children.push_back(std::move(n));
+    }
+    auto built = AN::build(*art, error);
+    ASSERT_TRUE(built) << error;
+    auto *doc = built->document.get();
+    doc->ensureUpToDate();
+    auto const nodes = elements(doc->getReprRoot(), "svg:image");
+    ASSERT_EQ(nodes.size(), 24u);
+    std::set<std::string> positions;
+    std::map<Inkscape::Pixbuf const *, std::vector<SPImage *>> copies;
+    for (auto *node : nodes) {
+        auto *object = cast<SPImage>(doc->getObjectByRepr(node));
+        ASSERT_TRUE(object && object->pixbuf && !object->missing);
+        EXPECT_EQ(object->retainedState(), SPImage::RetainedState::CMYK);
+        EXPECT_EQ(object->pixbuf->width(), image.width);
+        EXPECT_EQ(object->pixbuf->height(), image.height);
+        positions.insert(attr(node, "transform"));
+        copies[object->pixbuf.get()].push_back(object);
+    }
+    EXPECT_EQ(positions.size(), 24u);
+    ASSERT_EQ(copies.size(), 3u);
+    auto const shared = std::find_if(copies.begin(), copies.end(), [](auto const &p) { return p.second.size() == 22; });
+    ASSERT_NE(shared, copies.end());
+    auto *first = shared->second[0];
+    auto *other = shared->second[1];
+    auto const original = other->pixbuf;
+    auto const kept = attr(other->getRepr(), "proof:samples");
+    EXPECT_FALSE(kept.empty());
+    setHrefAttribute(*first->getRepr(), png_uri(2, 1, {0,255,0,255,0,255,0,255}));
+    doc->ensureUpToDate();
+    ASSERT_TRUE(first->pixbuf);
+    EXPECT_EQ(first->pixbuf->width(), 2);
+    EXPECT_NE(first->pixbuf, original);
+    EXPECT_EQ(other->pixbuf, original);
+    EXPECT_EQ(other->retainedState(), SPImage::RetainedState::CMYK);
+    EXPECT_EQ(attr(other->getRepr(), "proof:samples"), kept);
+}
+
+TEST_F(AiNativeImportTest, RepeatedNativePicturesRespectInkAndDocumentBoundaries)
+{
+    auto picture = [](std::string const &ink, int y) {
+        auto const matrix = "[ 5 0 0 5 20 " + std::to_string(y) + " ]";
+        return "%AI5_BeginRaster\n() 1 XG\n0.4 [0 1 0.8 0.05 /DeviceCMYK (" + ink + ") /Separation] XC\n" +
+               matrix + " 3 1 2 Xh\n" + matrix + " 0 0 3 1 3 1 8 1 0 0 1 2 4 4 0 0\n%%BeginData: 7\nXI\n" +
+               std::string("\0\x80\xff", 3) + "\n%%EndData\nXH\n%AI5_EndRaster\nF\n";
+    };
+    // The two inks deliberately have the same preview colour and different plates.
+    auto const src = records(layer(picture("Ink A", 80) + picture("Ink B", 50) + picture("Ink A", 20)));
+    std::vector<std::shared_ptr<Inkscape::Pixbuf const>> previous;
+    for (int i = 0; i < 2; ++i) {
+        auto built = make(src);
+        ASSERT_TRUE(built);
+        auto *doc = built->document.get();
+        doc->ensureUpToDate();
+        auto const nodes = elements(doc->getReprRoot(), "svg:image");
+        ASSERT_EQ(nodes.size(), 3u);
+        std::map<std::string, std::shared_ptr<Inkscape::Pixbuf const>> seen;
+        for (auto *node : nodes) {
+            auto *image = cast<SPImage>(doc->getObjectByRepr(node));
+            ASSERT_TRUE(image && image->pixbuf && image->hasVerifiedInk());
+            auto ink = SpotInk::read(node);
+            ASSERT_TRUE(ink);
+            EXPECT_EQ(std::find(previous.begin(), previous.end(), image->pixbuf), previous.end());
+            auto [it, inserted] = seen.emplace(ink->name, image->pixbuf);
+            if (!inserted) EXPECT_EQ(it->second, image->pixbuf);
+        }
+        ASSERT_EQ(seen.size(), 2u);
+        EXPECT_NE(seen.at("Ink A"), seen.at("Ink B"));
+        for (auto const &[name, pixels] : seen) previous.push_back(pixels);
+    }
+}
+
 TEST_F(AiNativeImportTest, PicturesInASpotInkStayInIt)
 {
     // Grey pictures coloured with an ink at 40 % and with a process colour, as Illustrator writes them.

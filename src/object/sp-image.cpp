@@ -15,6 +15,7 @@
  */
 
 #include "sp-image.h"
+#include "imported-pictures.h"
 #include "link-preview.h"
 
 #include <algorithm>
@@ -295,13 +296,21 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
             }
             dpi = svgdpi;
             auto const cmyk = picture_cmyk(document);
+            auto *shared = Inkscape::ImportedPictures::take(document, getRepr());
+            if (shared && (_replacement || color_profile || isInMask())) shared = nullptr;
+            if (shared && shared->pixels) {
+                // Only the immutable decoded data is shared. The box, style
+                // and future picture replacements belong to this placement.
+                pixbuf = shared->pixels;
+                _retained_state = shared->state;
+            }
             pb = _replacement.release();
-            if (!pb) {
+            if (!pb && !pixbuf) {
                 pb = readImage(Inkscape::getHrefAttribute(*getRepr()).second,
                                getRepr()->attribute("sodipodi:absref"),
                                document->getDocumentBase(), svgdpi, cmyk, pdfPage());
             }
-            if (!pb) {
+            if (!pb && !pixbuf) {
                 missing = true;
                 // PROOF: what the document keeps of the picture stands in for it.
                 if (auto const *preview = getRepr()->attribute(LINK_PREVIEW_ATTRIBUTE)) {
@@ -381,6 +390,7 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                 }
                 pb->ensurePixelFormat(Inkscape::Pixbuf::PF_CAIRO); // Expected by rendering code, so convert now before making immutable.
                 pixbuf = std::shared_ptr<Inkscape::Pixbuf>(pb);
+                if (shared && !missing) *shared = {pixbuf, _retained_state};
             }
         }
     }

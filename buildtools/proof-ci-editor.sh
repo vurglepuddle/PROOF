@@ -961,6 +961,8 @@ case "$scope" in
             AiNativeImportTest.MissingLinkRejectsUncertainPageMatches \
             AiNativeImportTest.MissingPictureSamplingRespectsRotationAndUnavailablePreviews \
             AiNativeImportTest.ALinkedPictureThatIsGoneIsLeftOutOfTheComparison \
+            AiNativeImportTest.RepeatedNativePicturesShareOnlyIdenticalDecodedSamples \
+            AiNativeImportTest.RepeatedNativePicturesRespectInkAndDocumentBoundaries \
             AiNativeImportTest.LegacyPicturesKeepOpaquePixelsTransformsAndFitting \
             AiNativeImportTest.LegacyPicturesKeepGrayAndCmykSamples \
             AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \

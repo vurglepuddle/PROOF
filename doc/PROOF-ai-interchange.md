@@ -55,6 +55,13 @@ outlined in the PDF cannot become editable type. Embedded foreign PDFs have a
 bounded editable vector importer; unsupported forms, including overprint and
 mesh shading, still refuse native reconstruction.
 
+While opening an Illustrator document, PROOF decodes repeated embedded
+pictures once when their native samples, alpha and ink settings agree.
+The same pixels can appear at different positions and object opacities.
+Each placement keeps its own transform and can still be edited independently.
+This sharing ends at the document boundary. It excludes links and opacity
+masks, and reopening or replacing a picture reads the new data.
+
 Slow PDF reference drawings are cached with source-hash verification. If the
 first drawing runs beyond 3 s, a finer drawing starts in its own Poppler document
 alongside it. The qualified heavy case improved from 232 s to 137 s on first

@@ -61,6 +61,7 @@
 #include "object/color-profile.h"
 #include "object/sp-defs.h"
 #include "object/sp-guide.h"
+#include "object/imported-pictures.h"
 #include "object/link-preview.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
@@ -579,8 +580,10 @@ private:
         int image = -1; ///< The first image that had these samples.
         std::string screen, samples, samples_for;
         std::optional<SpotInk::Ink> ink; ///< The spot ink it is coloured with.
+        ImportedPictures::Decoded decoded;
     };
     std::unordered_multimap<std::size_t, Encoded> _encoded; ///< By a digest of the samples.
+    ImportedPictures _pictures;
     std::map<std::string, int> _counters;
     Fonts _text_fonts;
     std::set<StoryKey> _unsupported_hidden_text, _glyphs_missing, _substituted_shown;
@@ -599,6 +602,7 @@ Builder::Builder(Document const &ai, SPDocument *doc, TextCheck text, Source con
     , _xml(doc->getReprDoc())
     , _defs(doc->getDefs()->getRepr())
     , _to_doc(ai.to_doc)
+    , _pictures(doc)
     , _text_fonts(std::move(text.fonts))
     , _unsupported_hidden_text(std::move(text.unsupported_hidden))
     , _glyphs_missing(std::move(text.glyphs_missing))
@@ -2041,7 +2045,7 @@ XML::Node *Builder::image(Node const &n)
     };
     auto const digest = std::hash<std::string_view>{}(img.samples) ^ (std::hash<std::string_view>{}(img.alpha) << 1) ^
                         (std::size_t(img.width) << 32) ^ std::size_t(img.height);
-    Encoded const *encoded = nullptr;
+    Encoded *encoded = nullptr;
     auto const [first, last] = _encoded.equal_range(digest);
     for (auto it = first; it != last && !encoded; ++it) {
         if (same(it->second.image)) encoded = &it->second;
@@ -2100,6 +2104,7 @@ XML::Node *Builder::image(Node const &n)
         e->setAttribute("proof:samples", encoded->samples);
         e->setAttribute("proof:samples-for", encoded->samples_for);
     }
+    if (!_in_opacity_mask && _ai.images.size() > 1) _pictures.add(e, encoded->decoded);
     std::string style;
     if (_nearest_matched_pictures && ((!img.paint && (img.channels == 1 || img.channels == 4)) ||
                                      (encoded->ink && img.channels == 1 && !img.alpha.empty()))) {
