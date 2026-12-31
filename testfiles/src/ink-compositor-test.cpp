@@ -433,6 +433,92 @@ TEST(InkCompositorTest, InvalidOrExcessiveWorkNeverReturnsAPartialTile)
 
 struct PlateSceneTest : DocPerCaseTest {};
 
+TEST_F(PlateSceneTest, GradientStepsMeasureAcrossTheBandsPerFill)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg width="220mm" height="90mm" viewBox="0 0 220 90"
+           xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+        <defs>
+          <linearGradient id="sky">
+            <stop stop-color="device-cmyk(0 0 0 0)"/>
+            <stop offset="1" stop-color="device-cmyk(.1 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="late">
+            <stop stop-color="device-cmyk(0 .1 .002 0)" proof:gradient-midpoint=".7"/>
+            <stop offset="1" stop-color="device-cmyk(.1 0 0 0)"/>
+          </linearGradient>
+        </defs>
+        <rect width="100" height="8" fill="url(#sky)"/>
+        <rect y="10" width="200" height="8" fill="url(#sky)"/>
+        <rect y="20" width="100" height="8" transform="matrix(1 0 1 1 0 0)" fill="url(#sky)"/>
+        <rect y="30" width="100" height="8" fill="url(#late)"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    doc->setModifiedSinceSave(false);
+    auto const scene = PlateScene::capture(*doc, 1);
+    auto const steps = gradient_steps(scene);
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(steps.more);
+    ASSERT_EQ(steps.fills.size(), 4u);
+    for (int i = 0; i < 3; ++i) {
+        auto const &fill = steps.fills[i];
+        double const mm = i == 0 ? 100. : i == 1 ? 200. : 100. / std::sqrt(2.);
+        EXPECT_EQ(fill.id, "sky");
+        EXPECT_NEAR(fill.length_mm, mm, .001);
+        EXPECT_EQ(fill.channels[0].bands, 26u);
+        EXPECT_NEAR(fill.channels[0].widest_mm, mm / 25.5, .001);
+        EXPECT_EQ(fill.channels[1].bands, 0u);
+    }
+    auto const &late = steps.fills.back().channels;
+    EXPECT_EQ(late[0].bands, 26u);
+    EXPECT_EQ(late[1].bands, 26u);
+    EXPECT_NEAR(late[0].widest_mm, 18.890, .002);
+    EXPECT_NEAR(late[1].widest_mm, 13.223, .002);
+    EXPECT_EQ(late[2].bands, 1u);
+    EXPECT_NEAR(late[2].widest_mm, 100., .001);
+    struct Stopped {};
+    EXPECT_THROW(gradient_steps(scene, [] { throw Stopped{}; }), Stopped);
+}
+
+TEST_F(PlateSceneTest, GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundTheList)
+{
+    std::string svg = R"svg(
+      <svg width="100" height="100" xmlns="http://www.w3.org/2000/svg"
+           xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+        <defs>
+          <linearGradient id="k">
+            <stop stop-color="device-cmyk(0 0 0 1)"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="jump">
+            <stop stop-color="device-cmyk(0 0 0 1)"/>
+            <stop offset=".5" stop-color="device-cmyk(0 0 0 .5)"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
+          </linearGradient>
+          <clipPath id="cut"><rect width="4" height="4"/></clipPath>
+        </defs>
+        <rect width="32" height="8" x="100" fill="url(#k)"/>
+        <rect width="32" height="8" y="200" fill="url(#k)"/>
+        <rect width="32" height="8" opacity=".5" fill="url(#k)"/>
+        <rect width="32" height="8" fill-opacity=".5" fill="url(#k)"/>
+        <rect width="32" height="8" fill="none" stroke="url(#k)"/>
+        <rect width="32" height="8" fill="url(#jump)"/>
+        <rect width="32" height="8" clip-path="url(#cut)" fill="url(#k)"/>)svg";
+    for (int n = 0; n <= 13; ++n) {
+        if (n == 0 || n >= 12) {
+            auto doc = SPDocument::createNewDocFromMem(std::string_view(svg + "</svg>"));
+            ASSERT_TRUE(doc);
+            doc->ensureUpToDate();
+            auto const report = gradient_steps(PlateScene::capture(*doc, 1));
+            ASSERT_EQ(report.fills.size(), n ? 12u : 0u);
+            EXPECT_EQ(report.more, n > 12);
+            for (auto const &fill : report.fills) EXPECT_EQ(fill.channels[3].bands, 255u);
+        }
+        svg += R"svg(<rect width="25" height="4" fill="url(#k)"/>)svg";
+    }
+}
+
 TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
 {
     std::string_view const markup = R"svg(<svg width="272" height="56"

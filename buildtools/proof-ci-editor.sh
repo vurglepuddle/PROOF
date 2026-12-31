@@ -681,6 +681,7 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_preflight-window \
+            PreflightWindowTest.InkCoverageEstimatesSourceGradientStepsPerPage \
             PreflightWindowTest.InkCoverageSamplesOverprintsAndHonoursThePreflightLimit \
             PreflightWindowTest.InkCoverageShowsProcessColorsWithoutChangingPlates
         run=$(mktemp -d "$build/preflight.XXXXXXXX")
@@ -740,6 +741,8 @@ case "$scope" in
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \
+            PlateSceneTest.GradientStepsMeasureAcrossTheBandsPerFill \
+            PlateSceneTest.GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundTheList \
             PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose \
             PlateSceneTest.KnockoutKeepsOnlyTheTopTintAndItsBackdrop \
             PlateSceneTest.BoundPicturesRemainUsableAfterTheDocumentCloses

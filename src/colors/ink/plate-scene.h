@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -65,5 +67,24 @@ struct PlateScene {
 
     static PlateScene capture(SPDocument &document, unsigned page);
 };
+
+/// Estimates for opaque Classic axial fills before overlap, at eight bits per ink.
+/// Only channels with a nonconstant source tint are listed.
+struct GradientSteps {
+    struct Channel {
+        unsigned bands = 0;
+        double widest_mm = 0;
+    };
+    std::string id;
+    double length_mm = 0;
+    std::array<Channel, FirstSpot> channels{};
+};
+
+struct GradientReport {
+    std::vector<GradientSteps> fills;
+    bool more = false;
+};
+
+GradientReport gradient_steps(PlateScene const &scene, std::function<void()> const &checkpoint = {});
 
 } // namespace Inkscape::Ink

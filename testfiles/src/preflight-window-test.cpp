@@ -596,6 +596,66 @@ TEST(PreflightWindowTest, InkCoverageShowsProcessColorsWithoutChangingPlates)
     EXPECT_FALSE(visible_coverage());
 }
 
+TEST(PreflightWindowTest, InkCoverageEstimatesSourceGradientStepsPerPage)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:proof="urn:x-proof:document:1"
+             width="200mm" height="30mm" viewBox="0 0 200 30" proof:color-mode="CMYK">
+          <sodipodi:namedview>
+            <inkscape:page x="0" y="0" width="200" height="30"/>
+            <inkscape:page x="220" y="0" width="200" height="30"/>
+          </sodipodi:namedview>
+          <defs><linearGradient id="sky">
+            <stop stop-color="device-cmyk(0 0 0 0)"/>
+            <stop offset="1" stop-color="device-cmyk(.1 0 0 0)"/>
+          </linearGradient></defs>
+          <rect width="100" height="15" fill="url(#sky)"/>
+          <rect x="230" width="10" height="10" fill="device-cmyk(0 0 0 1)"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    doc->setModifiedSinceSave(false);
+    show_ink_coverage(desktop);
+    auto window = visible_coverage();
+    ASSERT_TRUE(window);
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
+    auto page = dynamic_cast<Gtk::Entry *>(widget("CoveragePage"));
+    auto steps = dynamic_cast<Gtk::Expander *>(widget("CoverageSteps"));
+    auto measure = dynamic_cast<Gtk::Button *>(widget("CoverageMeasure"));
+    auto status = dynamic_cast<Gtk::Label *>(widget("CoverageStatus"));
+    auto counts = dynamic_cast<Gtk::Label *>(widget("CoverageCounts"));
+    ASSERT_TRUE(page && steps && measure && status && counts);
+    // Opening the window follows the selected page, which can be the second.
+    page->set_text("1");
+    g_signal_emit_by_name(page->gobj(), "activate");
+    for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+    EXPECT_TRUE(steps->get_visible()) << page->get_text() << " " << status->get_text() << " " << counts->get_text();
+    EXPECT_FALSE(steps->get_expanded());
+    steps->set_expanded(true);
+    settle();
+    auto details = dynamic_cast<Gtk::Label *>(widget("CoverageStepDetails"));
+    ASSERT_TRUE(details);
+    auto const text = details->get_text().raw();
+    for (auto phrase : {"8 bits", "sky", "100.00 mm", "Cyan", "26 bands", "3.92 mm"}) {
+        EXPECT_NE(text.find(phrase), std::string::npos) << text;
+    }
+    page->set_text("2");
+    g_signal_emit_by_name(page->gobj(), "activate");
+    for (int i = 0; i < 24 && measure->get_label() == "_Stop"; ++i) settle();
+    EXPECT_NE(counts->get_text().raw().find("Page 2 "), std::string::npos) << status->get_text();
+    EXPECT_FALSE(steps->get_visible());
+    EXPECT_TRUE(details->get_text().empty());
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    window->close();
+    settle();
+}
+
 TEST(PreflightWindowTest, InkCoverageReportsPageRelativeSamplesAndIncompleteAreas)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

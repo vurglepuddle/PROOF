@@ -75,6 +75,29 @@ the numeric readings remain available. See [Document Properties >
 Color](PROOF-document-colors.md) to check the profile assignment.
 This comparison does not change the artwork, export or normal canvas.
 
+### Gradient steps
+
+Expand **Gradient steps** below the map to inspect up to 12 simple
+gradient fills on the measured page. Each entry names the gradient and
+gives its length in millimeters, measured across the bands. Reusing one
+gradient at two sizes gives two entries. For each changing ink, compare
+the band count and the widest band. A small tint change over a large
+distance or a midpoint close to one end can leave long stretches of
+nearly the same color.
+
+This is an uncalibrated estimate from the source stops at 8 bits per
+ink. It counts intervals between successive interior multiples of 1/255
+and includes the intervals at both ends. An endpoint value alone has
+no width. The estimate covers the full gradient before the shape,
+page edges or overlapping objects hide any part of it. Changing the
+sampling resolution has no effect on these numbers.
+
+Only opaque, two-stop Classic linear fills running from 0% to 100% in
+process CMYK qualify. Clipped fills, overprints, transparency groups,
+strokes, repeating gradients and spot colors are excluded. The section
+stays hidden when no fill qualifies. Check a print sample to judge
+visible banding. The estimate does not change any color or add noise.
+
 ## Measuring a print strip
 
 `testfiles/cli_tests/pdf-gradient-bands-smoke.py` accepts `--inkscape`, `--data-dir`,

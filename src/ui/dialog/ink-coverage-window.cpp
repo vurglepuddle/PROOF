@@ -18,6 +18,7 @@
 #include <gtkmm/button.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/expander.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -52,12 +53,42 @@ namespace {
 
 struct Sample {
     Ink::InkTile tile;
+    Ink::GradientReport steps;
     std::optional<Ink::PlatePreview> view;
     Geom::Rect area;
     std::vector<std::string> names;
     std::string press_name;
     unsigned page = 1, ppi = 96, limit = 0;
 };
+
+Glib::ustring describe_steps(Ink::GradientReport const &report)
+{
+    Glib::ustring text = _("Uncalibrated estimate at 8 bits per ink. Only simple two-stop CMYK fills are listed. "
+                          "Widths cover the full gradient before cropping or overlap. Printed results depend on your printer.");
+    if (report.more) text += Glib::ustring::compose(_(" Showing the first %1 fills."), report.fills.size());
+    auto const mm = [](double value) -> Glib::ustring {
+        if (value < .01) return _("under 0.01 mm");
+        return Glib::ustring::compose(_("%1 mm"), std::format("{:.2f}", value));
+    };
+    char const *names[] = {_("Cyan"), _("Magenta"), _("Yellow"), _("Black")};
+    for (auto const &fill : report.fills) {
+        Glib::ustring id = fill.id;
+        if (id.size() > 64) id = id.substr(0, 63) + "…";
+        text += Glib::ustring::compose(_("\n\n%1 · %2 across"), id.empty() ? Glib::ustring(_("Gradient")) : id,
+                                       mm(fill.length_mm));
+        for (unsigned k = 0; k < Ink::FirstSpot; ++k) {
+            auto const &channel = fill.channels[k];
+            if (!channel.bands) continue;
+            if (channel.bands == 1) {
+                text += Glib::ustring::compose(_("\n%1 · no step within the gradient"), names[k]);
+            } else {
+                text += Glib::ustring::compose(_("\n%1 · %2 bands · widest %3"), names[k], channel.bands,
+                                               mm(channel.widest_mm));
+            }
+        }
+    }
+    return text;
+}
 
 class CoverageWindow final : public Gtk::Window, public std::enable_shared_from_this<CoverageWindow>
 {
@@ -94,6 +125,8 @@ private:
     Gtk::Box _preview{Gtk::Orientation::VERTICAL, 6}, _choose{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::DropDown _layer;
     InkCoverageMap _map;
+    Gtk::Expander _steps;
+    Gtk::Label _ramp_text;
     Gtk::Box _buttons{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Button _measure{_("_Measure"), true}, _locate{_("Show pea_k"), true}, _close{_("_Close"), true};
 };
@@ -175,6 +208,18 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
     _preview.prepend(_choose);
     _preview.set_visible(false);
     _body.append(_preview);
+    _steps.set_name("CoverageSteps");
+    _steps.set_label(_("Gradient steps"));
+    _ramp_text.set_name("CoverageStepDetails");
+    _ramp_text.set_xalign(0);
+    _ramp_text.set_wrap();
+    _ramp_text.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    _ramp_text.set_max_width_chars(64);
+    _ramp_text.set_selectable();
+    _ramp_text.set_margin_top(6);
+    _steps.set_child(_ramp_text);
+    _steps.set_visible(false);
+    _body.append(_steps);
     _legend.set_name("CoverageLegend");
     _map.signal_sample.connect(sigc::mem_fun(*this, &CoverageWindow::read_sample));
     _map.signal_locate.connect(sigc::mem_fun(*this, &CoverageWindow::locate));
@@ -292,6 +337,8 @@ void CoverageWindow::clear(Glib::ustring const &message)
     _cue.reset();
     _map.clear();
     _sample.reset();
+    _steps.set_visible(false);
+    _ramp_text.set_text({});
     _layer.set_model({});
     _preview.set_visible(false);
     _busy = false;
@@ -361,6 +408,7 @@ void CoverageWindow::start(unsigned page, unsigned ppi, unsigned limit)
                 checkpoint();
                 auto const maximum = limit ? std::optional<double>(limit) : std::nullopt;
                 result->view = Ink::preview_plates(result->tile, maximum, 512, checkpoint, &press);
+                if (result->view) result->steps = Ink::gradient_steps(scene, checkpoint);
                 result->press_name = std::move(press_name);
                 result->names = std::move(scene.names);
             } catch (Stopped const &) {
@@ -389,6 +437,10 @@ void CoverageWindow::complete(std::shared_ptr<Sample> result)
         return status(_("Could not measure the page. Check the artwork and resolution."));
     }
     _sample = std::move(result);
+    if (!_sample->steps.fills.empty()) {
+        _ramp_text.set_text(describe_steps(_sample->steps));
+        _steps.set_visible(true);
+    }
     auto const &values = _sample->view->coverage;
     // Moving between paper, a spot and an unassessed area must not shift
     // the map under the pointer as the number of reading lines changes.
