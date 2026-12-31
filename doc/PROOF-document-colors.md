@@ -135,6 +135,12 @@ Documents have independent assignments. Files without a mode are given one
 when opened in a window, as described above. On the command line `.ai` and
 PDF files get theirs too; SVG files don't.
 
+SVG colours can omit spaces after commas. A stop with
+`stop-color="#000000 icc-color(Press,0,0,0,1)"` uses the same profile and
+four channels as the spaced form inside `style`. The profile name ends
+at the first comma. A short list of channels cannot be used with a
+known profile. The supplied RGB fallback then applies if present.
+
 Two different profiles can have the same description. The second one gets a
 number, so each object keeps its own (since 2026-12-24).
 

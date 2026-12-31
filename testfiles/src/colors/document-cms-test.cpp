@@ -286,6 +286,37 @@ TEST_F(ColorDocumentCMSObjsTest, cmsParsingRGB)
     EXPECT_EQ(*color.getSpace(), *space);
 }
 
+TEST_F(ColorDocumentCMSObjsTest, compactProfileComponents)
+{
+    auto &tr = doc->getDocumentCMS();
+
+    for (auto value : {"#000001 icc-color(grb,1,0.8,0.6)", "icc-color(grb,1, 0.8,0.6)",
+                       "#000001 icc-color( grb , 1,0.8, 0.6)"}) {
+        SCOPED_TRACE(value);
+        auto color = tr.parse(value);
+        ASSERT_TRUE(color);
+        EXPECT_EQ(color->getSpace(), tr.getSpace("grb"));
+        EXPECT_EQ(color->toString(), "#ccff99 icc-color(grb, 1, 0.8, 0.6)");
+    }
+
+    auto process = tr.parse("#000002 icc-color(cmyk-rcm,0.5,0,0,0)");
+    ASSERT_TRUE(process);
+    EXPECT_EQ(process->getSpace(), tr.getSpace("cmyk-rcm"));
+    EXPECT_EQ(process->toString(), "#6dcff6 icc-color(cmyk-rcm, 0.5, 0, 0, 0)");
+
+    auto fallback = tr.parse("#0080ff icc-color(missing-profile,1,2,3)");
+    ASSERT_TRUE(fallback);
+    EXPECT_EQ(fallback->toString(), "#0080ff icc-color(missing-profile, 1, 2, 3)");
+    EXPECT_EQ(fallback->toRGBA(), 0x0080ffff);
+
+    for (auto malformed : {"#0080ff icc-color(grb,)", "#0080ff icc-color(cmyk-rcm,1,0)"}) {
+        auto rgb = tr.parse(malformed);
+        ASSERT_TRUE(rgb);
+        EXPECT_EQ(rgb->toRGBA(), 0x0080ffff);
+    }
+    EXPECT_FALSE(tr.parse("icc-color(cmyk-rcm,1,0)"));
+}
+
 TEST_F(ColorDocumentCMSObjsTest, fallbackColor)
 {
     auto tr = DocumentCMS(nullptr);

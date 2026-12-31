@@ -9,6 +9,7 @@
 
 #include "cms.h"
 
+#include <cctype>
 #include <iomanip>
 
 #include "colors/cms/profile.h"
@@ -103,11 +104,18 @@ bool CMS::spaceToProfile(std::vector<double> &io) const
  */
 std::string CMS::CmsParser::parseColor(std::istringstream &ss, std::vector<double> &output, bool &more) const
 {
+    // Presentation attributes reach us without the whitespace a CSS
+    // serializer typically adds after commas. Stop at the name either way.
     std::string icc_name;
-    ss >> icc_name;
-
-    if (!icc_name.empty() && icc_name.back() == ',')
-        icc_name.pop_back();
+    ss >> std::ws;
+    while (ss.good()) {
+        auto c = ss.peek();
+        if (c == std::char_traits<char>::eof() || c == ',' || c == ')' || std::isspace(c)) break;
+        icc_name += static_cast<char>(ss.get());
+    }
+    if (icc_name.empty()) return {};
+    ss >> std::ws;
+    if (ss.peek() == ',') ss.get();
 
     bool end = false;
     while (!end && append_css_value(ss, output, end, ','))
@@ -120,6 +128,8 @@ std::string CMS::CmsParser::parseColor(std::istringstream &ss, std::vector<doubl
             std::cerr << "Found SVG2 ICC named color '" << named.c_str() << "' for profile '" << icc_name.c_str()
                       << "', which not supported yet.\n";
         }
+        // Do not apply a rejected profile name to the preceding RGB fallback.
+        return {};
     }
 
     return icc_name;

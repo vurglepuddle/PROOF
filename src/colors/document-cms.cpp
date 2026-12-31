@@ -167,6 +167,11 @@ std::optional<Color> DocumentCMS::parse(std::string const &value) const
                 values.insert(values.begin(), fallback.size() == 3 ? fallback[i] : 0.0);
             }
         }
+        // A short component list cannot be converted through this profile.
+        // Keep the supplied SVG fallback when present.
+        if (!space->isValidData(values)) {
+            return Color::ifValid(Space::Type::RGB, std::move(fallback));
+        }
         return Color(std::move(space), std::move(values));
     }
     // Couldn't be parsed as a color at all
