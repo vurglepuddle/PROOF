@@ -223,6 +223,12 @@ receive ink. Inspect a finished PDF before approving its separations.
   The two line shapes must be visibly separated at the join.
   Overlapping ends do not trigger this warning.
   Check other joins, shifted letters, effects, clips and masks separately.
+- **Group blending** (`group-blend-isolation`). PROOF blends the contents
+  of a partly transparent group on their own. In an editable Illustrator
+  file a blend inside it may reach the background. Check **Isolate Blending**
+  in Illustrator and compare the overlap with the exported PDF. The warning
+  names the group or placed copy once on each page the blend reaches.
+  It checks painted bounds, without testing the colours behind them.
 - **Knockout group** (`knockout-group`). Two or more children of a
   [group PROOF cannot knock out](PROOF-clip-blending.md#knockout-groups)
   paint on this page. Their overlaps can darken in the PDF. Check the

@@ -562,6 +562,80 @@ TEST_F(PreflightReportTest, InvalidAndRecolouredStopsDoNotMakeAnExtraPlate)
     EXPECT_EQ(count(report, Rule::InkDefinition), 1u);
 }
 
+TEST_F(PreflightReportTest, GroupBlendFollowsEachPlacementAndThePagesItPaints)
+{
+    load(R"svg(<defs>
+      <view id="front" viewBox="0 0 192 96"/>
+      <view id="back" viewBox="224 0 80 96"/>
+      <clipPath id="left"><rect width="8" height="96"/></clipPath>
+      <clipPath id="wide"><rect width="160" height="96"/></clipPath>
+      <g id="source" opacity=".5">
+        <rect width="90" height="50" fill="cyan"/>
+        <g clip-path="url(#wide)">
+          <rect style="mix-blend-mode:multiply" x="12" width="76" height="20"/>
+          <rect style="mix-blend-mode:screen" x="14" width="70" height="30"/>
+        </g>
+      </g>
+    </defs>
+    <use id="first" xlink:href="#source"/>
+    <use id="both" xlink:href="#source" x="160"/>
+    <use id="second" xlink:href="#source" x="240"/>
+    <use id="off" xlink:href="#source" x="600"/>
+    <use id="cropped" xlink:href="#source" clip-path="url(#left)"/>
+    <use id="hidden" xlink:href="#source" display="none"/>
+    <use id="transparent" xlink:href="#source" opacity="0"/>)svg");
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::GroupBlendIsolation), 4u) << json(report);
+    auto const check = [&](std::string const &id, unsigned page) {
+        EXPECT_EQ(std::ranges::count_if(report.findings, [&](auto const &f) {
+            return f.rule == Rule::GroupBlendIsolation && f.severity == Severity::Warning &&
+                   f.object == id && f.source == "source" && f.page == page;
+        }), 1);
+    };
+    check("first", 1);
+    check("both", 1);
+    check("both", 2);
+    check("second", 2);
+    EXPECT_NE(json(report).find("\"group-blend-isolation\""), std::string::npos);
+    EXPECT_EQ(json(report), json(inspect(*doc)));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(PreflightReportTest, GroupBlendStopsAtIsolationAndSkipsUnpaintedArt)
+{
+    load(R"svg(<defs>
+      <mask id="mask"><rect width="80" height="60" fill="white"/></mask>
+      <filter id="blur"><feGaussianBlur stdDeviation="1"/></filter>
+      <rect id="blend" width="65" height="40" style="mix-blend-mode:multiply"/>
+    </defs>
+    <g id="plain"><use xlink:href="#blend"/></g>
+    <g id="opted" style="isolation:isolate" opacity=".5"><use xlink:href="#blend"/></g>
+    <g id="masked" opacity=".5" mask="url(#mask)"><use xlink:href="#blend"/></g>
+    <g id="own" opacity=".5" style="mix-blend-mode:screen"><use xlink:href="#blend"/></g>
+    <g id="protected" opacity=".5">
+      <g style="isolation:isolate"><use xlink:href="#blend"/></g>
+      <g filter="url(#blur)"><use xlink:href="#blend"/></g>
+      <g mask="url(#mask)"><use xlink:href="#blend"/></g>
+      <rect style="mix-blend-mode:screen" width="30" height="30" visibility="hidden"/>
+      <rect style="mix-blend-mode:screen" width="30" height="30" fill="none"/>
+      <rect style="mix-blend-mode:screen" width="30" height="30" fill-opacity="0"/>
+      <rect width="30" height="30"/>
+    </g>
+    <use id="copy" opacity=".9" xlink:href="#blend"/>
+    <g id="outer" opacity=".6">
+      <g style="isolation:isolate;mix-blend-mode:multiply">
+        <g id="inner" opacity=".7"><use xlink:href="#blend"/></g>
+        <rect width="15" height="10"/>
+      </g>
+    </g>)svg");
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::GroupBlendIsolation), 3u) << json(report);
+    for (auto id : {"copy", "outer", "inner"}) {
+        EXPECT_EQ(count(report, Rule::GroupBlendIsolation, id), 1u) << id;
+    }
+}
+
 TEST_F(PreflightReportTest, KnockoutNamesThePlacementOncePerAffectedPage)
 {
     load(R"svg(<defs>

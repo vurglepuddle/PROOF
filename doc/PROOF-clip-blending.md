@@ -123,7 +123,13 @@ overlaps. The ink sampler leaves unsupported regions unassessed.
   PROOF showed it before.
 - **A group with opacity below 1 that isn't isolated in Illustrator** is
   isolated here. In Illustrator a blend inside such a group reaches what is
-  under it unless Isolate Blending is on. Not done.
+  under it unless Isolate Blending is on. **Print Preflight** warns once
+  per affected page and placement (`group-blend-isolation`). It follows
+  a blend through plain and clipped groups to the nearest group isolated
+  by opacity alone. A mask, filter, explicit isolation or another blend
+  stops that search. A group's own blend can still reach its parent.
+  The warning leaves both the drawing and the saved isolation setting
+  alone. Compare the overlap in Illustrator with the exported PDF.
 
 ## Checks
 

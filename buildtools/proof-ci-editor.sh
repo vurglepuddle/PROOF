@@ -632,6 +632,8 @@ case "$scope" in
             PreflightReportTest.SourceCmykMeshUsesTheStrongestAuthoredCornerOncePerPaint \
             PreflightReportTest.SourceCmykLimitIsAWholePercentage \
             PreflightReportTest.SourceCmykChecksOnlyPaintedTextSpans \
+            PreflightReportTest.GroupBlendFollowsEachPlacementAndThePagesItPaints \
+            PreflightReportTest.GroupBlendStopsAtIsolationAndSkipsUnpaintedArt \
             PreflightReportTest.KnockoutNamesThePlacementOncePerAffectedPage \
             PreflightReportTest.TextSpanOpacityNamesEachPaintedSourceAndItsClone \
             PreflightReportTest.TextSpanOpacityIncludesAnIndependentlyPaintedUnderline \

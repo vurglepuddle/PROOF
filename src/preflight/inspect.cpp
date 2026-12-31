@@ -130,6 +130,17 @@ struct Knockout {
     std::unordered_map<unsigned, SPItem const *> first;
 };
 
+// The nearest group isolated by opacity alone may behave differently in
+// Illustrator. Once an inner blend reaches it, follow that blend's whole
+// subtree to find the pages it paints, including when the blend is on a
+// group. A further opacity boundary can also have a blend of its own.
+struct BlendGroup {
+    BlendGroup *outer;
+    SPItem const &group;
+    SPItem const &placement;
+    std::unordered_set<unsigned> pages;
+};
+
 struct Location {
     SPItem const *instance = nullptr;
     SPStyle const *context = nullptr;
@@ -137,6 +148,8 @@ struct Location {
     ObliqueViewport const *viewport = nullptr;
     bool effects = false;
     Knockout *knockout = nullptr;
+    BlendGroup *opacity_group = nullptr;
+    BlendGroup *blending = nullptr;
 };
 
 // Scan only opaque retained CMYK samples that SPImage has already verified.
@@ -616,6 +629,14 @@ struct Capture {
                 report.findings.back().page = page;
             }
             if (page && bounds && painted) {
+                for (auto *group = where.blending; group; group = group->outer) {
+                    if (++capture.page_tests > max_page_tests) return capture.stop();
+                    // The same leaf already reported the enclosing groups.
+                    if (!group->pages.insert(page).second) break;
+                    if (report.findings.size() >= max_findings) return capture.stop();
+                    report.findings.push_back({Rule::GroupBlendIsolation, Severity::Warning,
+                                               name_of(group->placement), name_of(group->group), page});
+                }
                 for (auto *k = where.knockout; k; k = k->outer) {
                     if (++capture.page_tests > max_page_tests) return capture.stop();
                     auto [it, fresh] = k->first.try_emplace(page, k->child);
@@ -781,6 +802,8 @@ struct Capture {
         // i2doc_affine includes use offsets, fitted symbols and nested roots.
         auto const matrix = item.i2doc_affine();
         where.effects |= item.getMaskObject() || item.style->getFilter();
+        auto const blends = item.style->mix_blend_mode.set && item.style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL;
+        if (blends && where.opacity_group) where.blending = where.opacity_group;
         if (auto use = cast<SPUse>(&item); use && !use->child) {
             leaf(item, where, matrix);
             return;
@@ -817,6 +840,17 @@ struct Capture {
             if (is<SPUse>(&item)) {
                 if (!where.instance) where.instance = &item;
                 where.context = item.style;
+            }
+            // Mirror the PDF writer's is_isolated(). A clip alone does not
+            // stop a blend. A group's own blend reaches the parent even
+            // when its contents blend on an isolated backdrop.
+            std::optional<BlendGroup> opacity_group;
+            if (blends || item.style->isolation.value == SP_CSS_ISOLATION_ISOLATE ||
+                item.getMaskObject() || item.isFiltered()) {
+                where.opacity_group = nullptr;
+            } else if (item.style->opacity.as_double() < 1.0) {
+                where.opacity_group = &opacity_group.emplace(BlendGroup{
+                    where.blending, item, where.instance ? *where.instance : item, {}});
             }
             std::optional<Knockout> knockout;
             if (auto group = cast<SPGroup>(&item); group && knockout_mode(*group) == KnockoutMode::Unsupported) {

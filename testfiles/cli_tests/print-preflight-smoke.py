@@ -112,6 +112,24 @@ def paint(run):
     assert report['spot_inks'] == [{'name': 'Bleu été', 'pages': [1], 'unplaced': False}], report
     assert not report['spot_inks_truncated'], report
 
+    # A difference to review on reopening editable artwork is advisory,
+    # even under --preflight-strict. Explicit isolation agrees in both apps.
+    blends = document('''
+        <defs>
+          <g id="faded" opacity=".5">
+            <rect width="40" height="40" fill="device-cmyk(0 1 0 0)" style="mix-blend-mode:multiply"/>
+          </g>
+        </defs>
+        <rect width="180" height="60" fill="device-cmyk(1 0 0 0)"/>
+        <use id="copy" xlink:href="#faded" x="10"/>
+        <g id="isolated" opacity=".5" style="isolation:isolate">
+          <rect x="80" width="40" height="40" fill="device-cmyk(0 1 0 0)" style="mix-blend-mode:multiply"/>
+        </g>
+    ''')
+    report, = run('group-blend', [blends], '--preflight-strict')
+    assert [(f['object'], f['source'], f['page'], f['severity']) for f in findings(report, 'group-blend-isolation')] == [
+        ('copy', 'faded', 1, 'warning')], report
+
 
 def shifted(run):
     # A shifted root viewBox contributes translation as well as scale to items.

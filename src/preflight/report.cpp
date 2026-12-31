@@ -60,6 +60,7 @@ Description description(Rule rule)
         case Rule::PaintUnknown: return {"paint-unknown", N_("The source colours of this paint could not all be checked.")};
         case Rule::Effects: return {"effects", N_("This mask or filter can change the output. Its contents and rasterization were not assessed.")};
         case Rule::KnockoutGroup: return {"knockout-group", N_("Overlaps in this knockout group may print darker. PROOF draws its objects on top of one another.")};
+        case Rule::GroupBlendIsolation: return {"group-blend-isolation", N_("This group has reduced opacity. A blend inside it may also affect the background in Illustrator. Check Isolate Blending in the Transparency panel.")};
         case Rule::Marker: return {"marker", N_("Colours and line widths inside the marker were not checked.")};
         case Rule::MissingLink: return {"missing-link", N_("This picture is missing. Relink it before printing.")};
         case Rule::BlockedLink: return {"blocked-link", N_("Access to this picture is restricted. Its contents were not checked.")};
