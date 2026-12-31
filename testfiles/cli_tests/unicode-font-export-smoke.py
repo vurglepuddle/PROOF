@@ -97,6 +97,7 @@ def legacy_link(exe, work, env):
                                 stdin=subprocess.DEVNULL, timeout=90)
         (work / (label + '.log')).write_bytes(result.stdout + result.stderr)
         result.check_returncode()
+        assert b"Can't make the global C++ locale" not in result.stderr, result.stderr
 
     run('write', source, '--export-filename=link.ai', '--export-extension=org.inkscape.output.ai.native')
     picture.rename(alternative)
@@ -165,6 +166,8 @@ def main():
                                     capture_output=True, timeout=90)
             (work / (tag + '.log')).write_bytes(result.stdout + result.stderr)
             result.check_returncode()
+            if os.name == 'nt' and Path(cmd[0]) == exe:
+                assert b"Can't make the global C++ locale" not in result.stderr, result.stderr
             return result.stdout
 
         for suffix in ('.ttf', '.otf'):

@@ -59,6 +59,9 @@
 #include <gtkmm/application.h>
 #include <gtkmm/window.h>
 #ifdef _WIN32
+#include <clocale>
+#include <locale>
+#include <stdexcept>
 #include <gtk/gtk.h>
 #endif
 
@@ -888,6 +891,31 @@ InkscapeApplication::InkscapeApplication()
 
     if (gtk_init_check()) {
         g_set_prgname(app_id.c_str());
+#if defined(_WIN32) && defined(__GLIBCXX__)
+        // GTK has already initialised the C locale. gtkmm now tries to
+        // construct a C++ locale from that name. Some MinGW builds only
+        // implement the classic locale and reject Windows' ".utf8" names.
+        // In that case keep the existing C++ locale and give just this
+        // thread a compatible C locale for the duration of the constructor.
+        // The wide CRT call bypasses gettext's extra LC_MESSAGES category.
+        auto const current = _wsetlocale(LC_ALL, nullptr);
+        std::wstring const saved = current ? current : L"";
+        int mode = -1;
+        if (saved.ends_with(L".utf8") && std::locale() == std::locale::classic()) {
+            try {
+                (void)std::locale(std::setlocale(LC_CTYPE, nullptr));
+            } catch (std::runtime_error const &) {
+                mode = _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+                if (mode != -1) _wsetlocale(LC_ALL, L"C");
+            }
+        }
+        auto restore_locale = scope_exit([&] {
+            if (mode != -1) {
+                _wsetlocale(LC_ALL, saved.c_str());
+                _configthreadlocale(mode);
+            }
+        });
+#endif
         _gio_application = Gtk::Application::create(app_id, flags);
     } else {
         _gio_application = Gio::Application::create(app_id, flags);
