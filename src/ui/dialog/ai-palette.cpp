@@ -26,6 +26,7 @@
 #include "colors/color.h"
 #include "colors/spaces/enum.h"
 #include "colors/spaces/lab.h"
+#include "extension/internal/ai/ai-native-lexer.h"
 #include "ui/dialog/global-palettes.h"
 
 namespace Inkscape::UI::Dialog {
@@ -150,12 +151,12 @@ struct Pending
 
 bool parse_ai_palette(std::string_view records, PaletteFileData &palette)
 {
-    auto const begin = records.find("%AI5_BeginPalette");
-    if (begin == std::string_view::npos) {
-        return false;
-    }
-    auto end = records.find("%AI5_EndPalette", begin);
-    auto section = records.substr(begin, end == std::string_view::npos ? std::string_view::npos : end - begin);
+    using Extension::Internal::AiNative::find_line_marker;
+    auto const begin = find_line_marker(records, "%AI5_BeginPalette");
+    if (begin == std::string_view::npos) return false;
+    auto const end = find_line_marker(records, "%AI5_EndPalette", begin);
+    if (end == std::string_view::npos) return false;
+    auto const section = records.substr(begin, end - begin);
 
     Pending pending;
     bool alternate_branch = false;

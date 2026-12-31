@@ -28,6 +28,9 @@ page is available, it remains an alternative after a damaged native read.
 A swatch-only read can finish at the palette terminator and does not
 validate the remaining art. The size limit includes the plain header
 and the terminator, even when a single chunk straddles the boundary.
+The swatch loader requires both section markers on their own lines
+(leading spaces and tabs are allowed). A marker inside a swatch name
+does not end the list. A missing terminator leaves the palette unchanged.
 
 PROOF feeds up to 64 KiB at a time from the PDF into one decoder. A
 marker, frame or checksum can cross a buffer boundary or the boundary

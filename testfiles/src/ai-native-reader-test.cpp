@@ -2462,7 +2462,7 @@ TEST_F(AiPrivateData, EntireFramesRequiredEvenAfterProducingRecords)
 
 TEST_F(AiPrivateData, ExactLimitIncludesHeadersAndPaletteTerminator)
 {
-    std::string const head = "%!PS-3.0";
+    std::string const head = "%!PS-3\r\n";
     std::string const before = head + std::string(palette_end);
     std::string const rest = std::string(palette_end) + "artwork";
     EXPECT_FALSE(decode(head, head.size() - 1));
@@ -2526,9 +2526,22 @@ TEST_F(AiPrivateData, CancelDuringReadReleasesTheFileForAnotherOpen)
     }
 }
 
+TEST_F(AiPrivateData, SwatchNamesCannotStopTheDecoder)
+{
+    std::string const section = "%!PS-3.0\n%AI5_BeginPalette\n(Blue %AI5_EndPalette sample)\nPc\r\t%AI5_EndPalette";
+    auto const rest = section + "\nartwork";
+    for (auto const &bytes : {rest, private_pdf(rest), private_pdf(zlib + zlib_frame(rest)),
+                              private_pdf(zstd + zstd_frame(rest))}) {
+        auto result = decode(bytes, section.size(), palette_end);
+        ASSERT_TRUE(result) << error;
+        EXPECT_TRUE(result->stopped_early);
+        EXPECT_EQ(result->text, section);
+    }
+}
+
 TEST_F(AiPrivateData, MarkerCanCrossFrameAndBufferBoundaries)
 {
-    std::string const left = std::string(256 * 1024 - 5, 'a') + "%AI5_";
+    std::string const left = std::string(256 * 1024 - 6, 'a') + "\r%AI5_";
     std::string const right = "EndPalette\nmore";
     for (auto const &data : {private_pdf(zstd + zstd_frame(left) + zstd_frame(right)),
                              private_pdf(zlib + zlib_frame(left + right))}) {

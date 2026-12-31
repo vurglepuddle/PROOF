@@ -61,6 +61,17 @@ int hex_value(char c)
 
 } // namespace
 
+std::size_t find_line_marker(std::string_view records, std::string_view marker, std::size_t from)
+{
+    if (marker.empty()) return std::string_view::npos;
+    for (auto hit = records.find(marker, from); hit != std::string_view::npos; hit = records.find(marker, hit + 1)) {
+        auto pos = hit;
+        while (pos && (records[pos - 1] == ' ' || records[pos - 1] == '\t')) --pos;
+        if (!pos || is_eol(records[pos - 1])) return hit;
+    }
+    return std::string_view::npos;
+}
+
 std::optional<double> parse_number(std::string_view w)
 {
     if (w.empty()) {

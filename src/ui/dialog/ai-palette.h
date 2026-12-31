@@ -19,7 +19,7 @@ struct PaletteFileData;
  * Append the swatches found in Illustrator native records to the palette:
  * process and global colours as plain colours, spot inks (Xx) as spot entries,
  * swatch groups as group headings. Registration, gradient and pattern swatches
- * are skipped. Returns false if the records hold no palette section.
+ * are skipped. Returns false before adding entries if the palette section is missing or incomplete.
  */
 bool parse_ai_palette(std::string_view records, PaletteFileData &palette);
 

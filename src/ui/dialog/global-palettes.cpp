@@ -25,6 +25,7 @@
 #include "colors/spaces/lab.h"
 #include "ui/dialog/ai-palette.h"
 #ifdef WITH_POPPLER
+#include "extension/internal/ai/ai-native-lexer.h"
 #include "extension/internal/pdfinput/ai-private-data.h"
 #endif
 #include "io/resource.h"
@@ -314,6 +315,10 @@ void load_ai_swatches(PaletteFileData &palette, std::string const &path)
                                                                          512u * 1024 * 1024, error);
     if (!records) {
         throw std::runtime_error(error);
+    }
+    if (!records->stopped_early &&
+        Inkscape::Extension::Internal::AiNative::find_line_marker(records->text, "%AI5_BeginPalette") != std::string::npos) {
+        throw std::runtime_error(_("The Illustrator swatch list is incomplete. No swatches were imported."));
     }
     if (!parse_ai_palette(records->text, palette)) {
         throw std::runtime_error(_("No swatches found in this Illustrator file."));

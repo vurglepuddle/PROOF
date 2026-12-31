@@ -93,6 +93,10 @@ private:
 /// The head `data` starts with, or nothing when it doesn't start with one.
 std::optional<PreviewHead> preview_head(std::string_view data);
 
+/// Find a record marker at the start of a line, allowing horizontal indentation.
+/// A swatch name or other operand containing the same bytes is not a marker.
+std::size_t find_line_marker(std::string_view records, std::string_view marker, std::size_t from = 0);
+
 /// A finite number token ("12", "-3.5", ".5", "1e-3"), or nothing.
 std::optional<double> parse_number(std::string_view word);
 

@@ -19,6 +19,7 @@
 #include <Stream.h>
 #include <goo/GooString.h>
 
+#include "extension/internal/ai/ai-native-lexer.h"
 #include "io/sys.h"
 #include "util/scope_exit.h"
 #include "poppler-transition-api.h"
@@ -40,7 +41,9 @@ bool append_records(AiNativeRecords &out, char const *data, std::size_t size, st
     out.text.append(data, take);
     if (!stop_marker.empty()) {
         auto const from = before > stop_marker.size() ? before - stop_marker.size() : 0;
-        if (auto const pos = out.text.find(stop_marker, from); pos != std::string::npos) {
+        auto const pos = stop_marker.starts_with('%') ? AiNative::find_line_marker(out.text, stop_marker, from)
+                                                       : out.text.find(stop_marker, from);
+        if (pos != std::string::npos) {
             out.text.resize(pos + stop_marker.size());
             out.stopped_early = true;
             return true;

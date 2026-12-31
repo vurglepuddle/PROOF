@@ -2082,6 +2082,26 @@ TEST(AiPaletteTest, ParsesIllustratorPaletteRecords)
     EXPECT_FALSE(UI::Dialog::parse_ai_palette("%!PS-Adobe-3.0\n%%EOF\n", empty));
 }
 
+TEST(AiPaletteTest, IncompleteLibrariesAreRefusedAndNamesRemainIntact)
+{
+    std::string const colors = "0 0 0 1 k\n(Dark)\nPc\n0 0 0 0 k\n(Paper %AI5_EndPalette sample)\nPc\n"
+                               "1 0 0 0 k\n(Sky)\nPc\n";
+    std::string const start = "%!PS-3.0\r\n%AI5_BeginPalette\r\n0 0 Pb\n";
+    std::string const end = "PB\r\t%AI5_EndPalette\r";
+    UI::Dialog::PaletteFileData palette;
+    EXPECT_FALSE(UI::Dialog::parse_ai_palette("(%AI5_BeginPalette)\n" + colors + end, palette));
+    EXPECT_FALSE(UI::Dialog::parse_ai_palette(start + colors, palette));
+    EXPECT_TRUE(palette.colors.empty());
+    ASSERT_TRUE(UI::Dialog::parse_ai_palette(start + colors + end, palette));
+    ASSERT_EQ(palette.colors.size(), 3u);
+    EXPECT_EQ(std::get<Color>(palette.colors[1]).getName(), "Paper %AI5_EndPalette sample");
+    EXPECT_EQ(std::get<Color>(palette.colors[2]).getName(), "Sky");
+
+    auto result = UI::Dialog::load_palette(write_temp("proof-short-swatches.ai", start + colors));
+    EXPECT_FALSE(result.palette);
+    EXPECT_NE(result.error_message.find("incomplete"), std::string::npos);
+}
+
 TEST(AiPaletteTest, LoadsZstandardAndZlibSwatchLibraries)
 {
     // cs-header: a plain header and thumbnail before %AI12_CompressedData, over three
