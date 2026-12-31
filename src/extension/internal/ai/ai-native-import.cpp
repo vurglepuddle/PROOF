@@ -2705,7 +2705,8 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
                                                "foreign objects came in as what they draw, in editable groups") +
         "; vector paths and gradients are editable; the original embedded PDF is kept separately and is not updated by edits");
     if (b.hidden_foreign) notes.push_back(count(b.hidden_foreign, "hidden foreign object was left out", "hidden foreign objects were left out"));
-    if (b.knockouts) notes.push_back(count(b.knockouts, "knockout group", "knockout groups") + " draw as ordinary groups");
+    if (b.knockouts) notes.push_back(count(b.knockouts, "knockout group", "knockout groups") +
+                                     ". Use Print Preflight to check for unsupported overlaps");
     if (curved) notes.push_back(count(curved, "curved guide segment was", "curved guide segments were") + " left out");
     for (auto const &l : ai.left_out) notes.push_back("hidden layers hold " + l + ", left out of them");
     for (auto const &w : ai.warnings) notes.push_back(w);

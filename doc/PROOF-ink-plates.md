@@ -160,9 +160,14 @@ spot inks and Registration. They include group opacity, clips, instances,
 and flat overprint that the modern PDF writer can preserve. A `None`
 swatch or malformed Registration can fall back to its preview colour in
 PDF, so the sampler excludes these areas. It also excludes conversions,
-blends other than Normal, authored knockout groups, masks, patterns,
+blends other than Normal, unsupported knockout groups, masks, patterns,
 unsupported pictures and text. Some exclusions use a conservative
 bounding box or the whole page where reliable bounds are missing.
+
+For [simple knockout groups](PROOF-clip-blending.md#knockout-groups),
+the top fill replaces earlier paint within its outline. The sampler
+keeps the background visible through that fill and applies any group
+opacity once. Adding a stroke makes the group unassessed.
 
 Classic linear and radial gradients can mix process CMYK, spot inks and
 paper when the printed values agree with the original stops. Each use

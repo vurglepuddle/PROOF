@@ -424,6 +424,35 @@ TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
     }
 }
 
+TEST_F(PlateSceneTest, KnockoutKeepsOnlyTheTopTintAndItsBackdrop)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+           width="100" height="20" proof:color-mode="CMYK">
+        <rect width="100" height="20" fill="device-cmyk(1 0 0 0)"/>
+        <g proof:knockout="on" opacity=".5">
+          <rect width="40" height="20" fill="device-cmyk(0 0 0 1)" opacity=".5"/>
+          <rect x="20" width="40" height="20" fill="device-cmyk(0 1 0 0)" fill-opacity=".5"/>
+        </g>
+        <g proof:knockout="on">
+          <rect x="70" width="20" height="20" fill="device-cmyk(0 0 0 1)" opacity=".5"/>
+          <rect x="75" width="15" height="20" fill="device-cmyk(0 1 0 0)" stroke="black"/>
+        </g>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const sheet = render_plates(PlateScene::capture(*doc, 1), 96);
+    ASSERT_EQ(sheet.status, RenderStatus::CompleteWithUnknown);
+    ASSERT_EQ(sheet.data.size(), 4u * 100 * 20);
+    for (int x : {10, 30, 50}) {
+        auto const i = 100 * 10 + x;
+        EXPECT_EQ(sheet.unknown[i], 0);
+        EXPECT_NEAR(sheet.data[i], .75, 1e-5);
+        EXPECT_NEAR(sheet.data[2000 + i], x > 10 ? .25 : 0., 1e-5);
+        EXPECT_NEAR(sheet.data[6000 + i], x > 10 ? 0. : .25, 1e-5);
+    }
+    EXPECT_EQ(sheet.unknown[1080], 255);
+}
+
 TEST_F(PlateSceneTest, BoundPicturesRemainUsableAfterTheDocumentCloses)
 {
     auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(

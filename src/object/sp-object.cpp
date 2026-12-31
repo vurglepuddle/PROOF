@@ -1223,11 +1223,13 @@ void SPObject::notifyAttributeChanged(Inkscape::XML::Node &, GQuark key_, Util::
         !std::strcmp(key, "proof:path-spacing")) {
         requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
-    // Selection and Undo must refresh the two print controls, even though
-    // these attributes do not change the normal RGB display.
-    if (!std::strcmp(key, "proof:overprint") || !std::strcmp(key, "proof:overprint-mode") ||
-        !std::strcmp(key, "proof:overprint-fill") || !std::strcmp(key, "proof:overprint-stroke")) {
-        requestModified(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
+    // Selection and Undo refresh the print controls. Overprint can
+    // also change whether a containing knockout can be drawn exactly.
+    if (!std::strcmp(key, "proof:knockout") || !std::strcmp(key, "proof:knockout-shape") ||
+        !std::strcmp(key, "proof:isolation") || !std::strcmp(key, "proof:overprint") ||
+        !std::strcmp(key, "proof:overprint-mode") || !std::strcmp(key, "proof:overprint-fill") ||
+        !std::strcmp(key, "proof:overprint-stroke")) {
+        requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_STYLE_MODIFIED_FLAG);
     }
     // PROOF: redraw the transform box when its angle changes, also on undo and redo.
     if (!std::strcmp(key, Inkscape::BOX_ANGLE_ATTRIBUTE)) {

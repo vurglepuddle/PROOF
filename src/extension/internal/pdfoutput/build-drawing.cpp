@@ -19,6 +19,8 @@
 #include "object/sp-anchor.h"
 #include "object/even-stroke.h"
 #include "object/fillable-path.h"
+#include "object/knockout.h"
+#include "object/sp-shape.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-gradient.h"
 #include "object/paint-visibility.h"
@@ -312,14 +314,106 @@ static bool inline_container(SPItem const *item, int open_layers)
            !is_isolated(item) && !(group->isLayer() && open_layers > 0);
 }
 
+static std::optional<double> common_opacity(SPGroup const &group)
+{
+    std::optional<double> value;
+    for (auto const &node : group.children) {
+        if (auto shape = cast<SPShape>(&node)) {
+            auto const &style = *shape->style;
+            auto const opacity = style.opacity.as_double() * layer_opacity(style, false, nullptr);
+            if (value && *value != opacity) return {};
+            value = opacity;
+        }
+    }
+    return value;
+}
+
+// Some PDF renderers ignore /K even on a dedicated transparency Form.
+// For normal solid fills the result is equivalently a set of disjoint
+// paints. Cut each later silhouette out of the earlier ones. Keep the
+// original order, colours, vector curves and group opacity.
+static std::vector<Geom::PathVector> knockout_clips(SPGroup const &group)
+{
+    std::vector<Geom::PathVector> clips;
+    auto bounds = group.geometricBounds();
+    if (!bounds) return clips;
+    bounds->expandBy(1);
+    for (auto const &node : group.children) {
+        if (auto shape = cast<SPShape>(&node)) {
+            auto const &style = *shape->style;
+            auto &inverse = clips.emplace_back();
+            // An opaque paint already hides its siblings. A separate
+            // inverse clip would antialias the same edge twice.
+            if (style.opacity.as_double() == 1 && style.fill_opacity.as_double() == 1 &&
+                style.fill.getColor().getOpacity() == 1) continue;
+            inverse = *shape->curve() * to_parent(*shape);
+            inverse.push_back(Geom::Path(*bounds));
+        }
+    }
+    return clips;
+}
+
 void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_style)
 {
+    auto const mode = knockout_mode(*group);
+    std::vector<Geom::PathVector> clips;
+    if (mode == KnockoutMode::SimpleFills) {
+        auto const common = common_opacity(*group);
+        if (common && *common < 1 && !_soft_mask) {
+            // With equal alphas, painting opaque fills in order and fading
+            // the result once avoids two antialiasing passes at a join.
+            GroupContext solid(_doc, group->geometricBounds());
+            for (auto const &node : group->children) {
+                if (auto shape = cast<SPShape>(&node)) {
+                    solid.export_item(shape, [&] {
+                        auto const &style = *shape->style;
+                        auto color = _doc.get_color(style.fill.getColor(), {});
+                        solid._ctx.set_nonstroke(color);
+                        solid.set_shape_pathvector(*shape->curve() * to_parent(*shape));
+                        if (style.fill_rule.computed == SP_WIND_RULE_EVENODD) solid._ctx.cmd_fstar();
+                        else solid._ctx.cmd_f();
+                    });
+                }
+            }
+            auto state = capypdf::GraphicsState();
+            state.set_ca(*common);
+            save_state();
+            _ctx.cmd_gs(_doc._gen.add_graphics_state(state));
+            _ctx.cmd_Do(_doc._gen.add_transparency_group(solid._ctx));
+            restore_state();
+            return;
+        }
+        if (!common || _soft_mask) clips = knockout_clips(*group);
+    }
+    std::size_t next = 0;
+    unsigned visible = 0;
     // Render children in the group
     for (auto &obj : group->children) {
         if (auto child_item = cast<SPItem>(&obj)) {
             // Only what uses them shows these, also where they stand outside <defs>.
             if (is<SPMarker>(child_item) || (is<SPSymbol>(child_item) && !child_item->cloned)) continue;
+            if (mode == KnockoutMode::Unsupported && !paint_hidden(*child_item) &&
+                child_item->style->opacity.value && ++visible == 2) {
+                SPItem const *placement = group;
+                bool seen = true;
+                for (SPObject const *p = group; p; p = p->parent) {
+                    if (auto owner = cast<SPUse>(p)) placement = owner;
+                    if (auto part = cast<SPItem>(p); part && !part->style->opacity.value) seen = false;
+                }
+                if (seen) _doc.report.add(get_id(placement),
+                    _("This knockout group was drawn as an ordinary group in the PDF. Check the overlaps."),
+                    Severity::Warning);
+            }
+            ++next;
             export_item(child_item, [&] {
+                if (next < clips.size()) {
+                    save_state();
+                    // Intersect the complements separately. Combining
+                    // them would turn an overlap of two cuts back on.
+                    for (auto j = next; j < clips.size(); ++j) {
+                        if (!clips[j].empty()) set_clip_path(clips[j], true);
+                    }
+                }
                 // If the item needs to be rasterized, that process will handle masking for us, no need to do it ourselves
                 bool const masked = child_item->getMaskObject() && !should_rasterize(*child_item);
 
@@ -334,6 +428,7 @@ void DrawContext::paint_item_group(SPGroup const *group, SPStyle const *context_
                 } else {
                     paint_grouped(*child_item, context_style);
                 }
+                if (next < clips.size()) restore_state();
             });
         }
     }

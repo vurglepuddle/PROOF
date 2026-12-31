@@ -18,6 +18,8 @@
 #include "display/drawing-surface.h"
 #include "display/drawing.h"
 #include "document.h"
+#include "document-undo.h"
+#include "xml/node.h"
 #include "inkscape.h"
 #include "object/sp-clippath.h"
 #include "object/sp-root.h"
@@ -55,6 +57,12 @@ public:
         return cs;
     }
 
+    void refresh()
+    {
+        doc->ensureUpToDate();
+        drawing.update();
+    }
+
     std::unique_ptr<SPDocument> doc;
 
 private:
@@ -89,6 +97,83 @@ void expect_grey(std::array<int, 3> const &p, int level, char const *what)
 }
 
 } // namespace
+
+TEST(ClipBlendTest, KnockoutFollowsEditsUndoAndTiles)
+{
+    Shown shown(R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+        width="100" height="100">
+      <rect width="100" height="100" fill="white"/>
+      <g id="pair" proof:knockout="on">
+        <rect width="70" height="70" x="5" y="5" opacity=".5"/>
+        <path id="upper" d="M0 0H60V60H0Z" transform="translate(30 30)" fill-opacity=".5"/>
+      </g>
+    </svg>)svg");
+    ASSERT_TRUE(shown.doc);
+    auto const pair = shown.doc->getObjectById("pair")->getRepr();
+    auto const upper = shown.doc->getObjectById("upper")->getRepr();
+    auto const check = [&](int level) {
+        shown.refresh();
+        auto const whole = shown.draw(Geom::IntRect::from_xywh(0, 0, 100, 100));
+        auto const tile = shown.draw(Geom::IntRect::from_xywh(44, 48, 24, 12));
+        expect_grey(pixel(whole, 20, 20), GREY, "single paint");
+        expect_grey(pixel(whole, 50, 50), level, "whole");
+        expect_grey(pixel(tile, 6, 2), level, "tile");
+    };
+    check(GREY);
+    pair->setAttribute("proof:knockout", "neutral");
+    Inkscape::DocumentUndo::done(shown.doc.get(), RC_("Undo", "Change group"), "");
+    check(DARK);
+    ASSERT_TRUE(Inkscape::DocumentUndo::undo(shown.doc.get()));
+    check(GREY);
+    upper->setAttribute("stroke", "#000000");
+    Inkscape::DocumentUndo::done(shown.doc.get(), RC_("Undo", "Add stroke"), "");
+    check(DARK);
+    ASSERT_TRUE(Inkscape::DocumentUndo::undo(shown.doc.get()));
+    check(GREY);
+    upper->setAttribute("proof:knockout-shape", "true");
+    check(DARK);
+    upper->setAttribute("proof:knockout-shape", nullptr);
+    check(GREY);
+}
+
+TEST(ClipBlendTest, KnockoutUsesChildAntialiasing)
+{
+    Shown shown(R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+        width="100" height="100">
+      <rect width="100" height="100" fill="white"/>
+      <g proof:knockout="on">
+        <rect width="100" height="100" opacity=".5"/>
+        <rect x="30.75" width="40.5" height="100" opacity=".5" shape-rendering="crispEdges"/>
+      </g>
+    </svg>)svg");
+    ASSERT_TRUE(shown.doc);
+    auto const whole = shown.draw(Geom::IntRect::from_xywh(0, 0, 100, 100));
+    for (int x = 28; x < 74; ++x) {
+        expect_grey(pixel(whole, x, 50), GREY, "a hard edge between identical tints must be invisible");
+    }
+}
+
+TEST(ClipBlendTest, KnockoutPreservesWindingAndHoles)
+{
+    Shown shown(R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+        width="100" height="100">
+      <rect width="100" height="100" fill="white"/>
+      <g proof:knockout="on">
+        <rect width="100" height="45" opacity=".5"/>
+        <path d="M10 5H90V40H10Z M30 10H70V30H30Z" fill="white" fill-rule="evenodd"
+              clip-rule="nonzero" opacity=".5"/>
+      </g>
+      <g proof:knockout="on" transform="translate(0 50)">
+        <rect width="100" height="45" opacity=".5"/>
+        <path d="M10 5H90V40H10V5H90V40H10Z" opacity=".5"/>
+      </g>
+    </svg>)svg");
+    ASSERT_TRUE(shown.doc);
+    auto const whole = shown.draw(Geom::IntRect::from_xywh(0, 0, 100, 100));
+    expect_grey(pixel(whole, 20, 20), 255, "white ring removes the lower paint");
+    expect_grey(pixel(whole, 50, 20), GREY, "the hole keeps the lower paint");
+    expect_grey(pixel(whole, 50, 70), DARK, "a double winding stays on the ordinary path");
+}
 
 TEST(ClipBlendTest, CompoundClipUsesTheInheritedClipRuleAndItsOwnOverride)
 {

@@ -110,7 +110,7 @@ def control(layer_opacity=False, separate=False):
     regions.update({
         'half opacity over yellow': [(50, 140)], 'half opacity over paper': [(50, 180)],
         'isolated screen group': [(110, 140), (140, 170), (165, 190)],
-        'knockout group, apart': [(210, 140), (265, 190)],
+        'knockout group, apart': [(210, 140), (265, 190)], 'knockout overlap': [(235, 165)],
         'compound path at 70% overlay': [(305, 140), (370, 190)], 'its hole': [(340, 165)],
         'darken at half': [(430, 140), (430, 190)],
         'clipped multiply': [(520, 170), (505, 150)], 'outside the clip': [(485, 135)],
@@ -261,6 +261,13 @@ def main():
     run('drawn', exe, reopened, '--export-background=white', f'--export-filename={drawn}')
     worst = probe(canvas, drawn, regions)
     (out / 'probes.json').write_text(json.dumps(worst, indent=1), encoding='utf-8')
+    for path in (canvas, drawn):
+        with Image.open(path) as png:
+            rgb = png.convert('RGB')
+        black = [rgb.getpixel(q) for q in ((210, 165), (235, 165), (265, 165))]
+        check(f'{path.stem} shows the same half black across a knockout',
+              max(max(channel) - min(channel) for channel in zip(*black)) <= 2 and
+              all(60 < v < 225 for v in black[1]), black)
     over = {k: v for k, v in worst.items() if v > 3}
     check('draws as the source at every probe (within 3)', not over, over or max(worst.values()))
 

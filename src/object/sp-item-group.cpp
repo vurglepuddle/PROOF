@@ -16,6 +16,7 @@
  */
 
 #include <cstring>
+#include <2geom/bezier-curve.h>
 #include <glibmm/i18n.h>
 
 #include "attributes.h"
@@ -33,6 +34,10 @@
 #include "sp-desc.h"
 #include "sp-flowtext.h"
 #include "imported-mask.h"
+#include "fillable-path.h"
+#include "knockout.h"
+#include "paint-visibility.h"
+#include "sp-shape.h"
 #include "sp-mask.h"
 #include "sp-offset.h"
 #include "nested-root.h"
@@ -53,6 +58,81 @@
 using Inkscape::DocumentUndo;
 
 static void sp_group_perform_patheffect(SPGroup *group, SPGroup *top_group, Inkscape::LivePathEffect::Effect *lpe, bool write);
+
+namespace {
+
+// An inverse even-odd clip is also correct for nonzero fill if the
+// winding magnitude never exceeds one. A closed control polygon with
+// just one rise and fall on either axis crosses each scan line at most
+// twice. A Bezier cannot add crossings to its control polygon.
+bool single_winding(Geom::Path const &path, Geom::Dim2 axis)
+{
+    auto last = path.initialPoint()[axis];
+    int first = 0, previous = 0, turns = 0;
+    auto add = [&](double value) {
+        int const sign = (value > last) - (value < last);
+        last = value;
+        if (!sign) return;
+        if (!first) first = sign;
+        if (previous && sign != previous) ++turns;
+        previous = sign;
+    };
+    for (auto const &segment : path) {
+        if (segment.isLineSegment()) {
+            add(segment.finalPoint()[axis]);
+        } else if (auto b = dynamic_cast<Geom::BezierCurve const *>(&segment); b && b->order() <= 3) {
+            for (unsigned i = 1; i <= b->order(); ++i) add(b->controlPoint(i)[axis]);
+        } else {
+            return false;
+        }
+    }
+    add(path.initialPoint()[axis]);
+    return first && turns + (previous != first) == 2;
+}
+
+bool plain_member(SPItem const &item)
+{
+    return item.style && item.style->opacity.value && item.style->mix_blend_mode.value == SP_CSS_BLEND_NORMAL &&
+           !item.getMaskObject() && !item.getClipObject() && !item.isFiltered() && !item.transform.isSingular() &&
+           !item.getAttribute("proof:knockout-shape") && !item.getAttribute("proof:isolation") &&
+           !item.getAttribute("proof:overprint") && !item.getAttribute("proof:overprint-fill") &&
+           !item.getAttribute("proof:overprint-stroke");
+}
+
+} // namespace
+
+Inkscape::KnockoutMode Inkscape::knockout_mode(SPGroup const &group)
+{
+    auto const flag = group.getAttribute("proof:knockout");
+    if (!flag || std::strcmp(flag, "on")) return KnockoutMode::Ordinary;
+    if (group.isLayer() || std::strcmp(group.getRepr()->name(), "svg:g") || !plain_member(group)) {
+        return KnockoutMode::Unsupported;
+    }
+
+    unsigned count = 0;
+    std::size_t segments = 0;
+    for (auto const &node : group.children) {
+        auto item = cast<SPItem>(&node);
+        if (!item) continue;
+        auto shape = cast<SPShape>(item);
+        if (!shape || ++count > 32 || !plain_member(*shape) || paint_hidden(*shape) || shape->hasMarkers() ||
+            shape->getAttribute("proof:knockout")) return KnockoutMode::Unsupported;
+        auto const &s = *shape->style;
+        if (!s.fill.isColor() || s.fill.isContext() || !s.fill_opacity.value || !s.fill.getColor().getOpacity() ||
+            !s.stroke.isNone()) return KnockoutMode::Unsupported;
+        auto const *curve = shape->curve();
+        if (!curve || curve->empty() || curve->size() > 256) return KnockoutMode::Unsupported;
+        for (auto const &path : *curve) {
+            segments += path.size_closed();
+            if (segments > 256 || !path.closed() || !can_fill_subpath(path)) return KnockoutMode::Unsupported;
+        }
+        if (s.fill_rule.computed == SP_WIND_RULE_EVENODD) continue;
+        if (curve->size() != 1 || !(single_winding(curve->front(), Geom::X) || single_winding(curve->front(), Geom::Y))) {
+            return KnockoutMode::Unsupported;
+        }
+    }
+    return count > 1 ? KnockoutMode::SimpleFills : KnockoutMode::Ordinary;
+}
 
 SPGroup::SPGroup() : SPLPEItem(),
     _insert_bottom(false),
@@ -176,6 +256,13 @@ void SPGroup::update(SPCtx *ctx, unsigned int flags) {
     // which recompute their equivalent path (a.k.a curve) in the update callback,
     // and this is in turn used when computing bbox.
     SPLPEItem::update(ctx, flags);
+
+    if (!views.empty()) {
+        bool const knockout = Inkscape::knockout_mode(*this) == Inkscape::KnockoutMode::SimpleFills;
+        for (auto &v : views) {
+            cast<Inkscape::DrawingGroup>(v.drawingitem.get())->setKnockout(knockout);
+        }
+    }
 
     if (flags & SP_OBJECT_STYLE_MODIFIED_FLAG) {
         for (auto &v : views) {
@@ -358,6 +445,7 @@ Inkscape::DrawingItem *SPGroup::show (Inkscape::Drawing &drawing, unsigned int k
     ai->setStyle(this->style, this->context_style);
 
     this->_showChildren(drawing, ai, key, flags);
+    ai->setKnockout(Inkscape::knockout_mode(*this) == Inkscape::KnockoutMode::SimpleFills);
     return ai;
 }
 

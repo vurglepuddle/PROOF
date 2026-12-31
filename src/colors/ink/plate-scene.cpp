@@ -18,6 +18,7 @@
 #include "extension/internal/pdfoutput/overprint.h"
 #include "object/even-stroke.h"
 #include "object/fillable-path.h"
+#include "object/knockout.h"
 #include "object/gradient-perceptual.h"
 #include "object/gradient-rendering.h"
 #include "object/paint-visibility.h"
@@ -386,8 +387,10 @@ struct Capture {
         auto const opacity = style.opacity.as_double();
         if (!opacity) return;
         auto const knockout = item.getAttribute("proof:knockout");
+        auto const children = cast<SPGroup>(&item);
+        bool const simple = knockout && children && knockout_mode(*children) == KnockoutMode::SimpleFills;
         if (item.getMaskObject() || item.isFiltered() || style.mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
-            (knockout && std::string_view(knockout) != "false") || item.getAttribute("proof:isolation") ||
+            (knockout && !simple && std::string_view(knockout) != "false") || item.getAttribute("proof:isolation") ||
             (depth && is<SPRoot>(&item))) {
             return unknown(item);
         }
@@ -406,8 +409,8 @@ struct Capture {
                 ++clips;
             }
         }
-        bool const group = opacity < 1 || style.isolation.value == SP_CSS_ISOLATION_ISOLATE;
-        if (group) scene.ops.emplace_back(GroupSpec{true, false, opacity});
+        bool const group = simple || opacity < 1 || style.isolation.value == SP_CSS_ISOLATION_ISOLATE;
+        if (group) scene.ops.emplace_back(GroupSpec{true, simple, opacity});
         if (auto shape = cast<SPShape>(&item)) {
             path(*shape, blocked);
         } else if (auto image = cast<SPImage>(&item)) {
@@ -415,7 +418,7 @@ struct Capture {
         } else if (auto use = cast<SPUse>(&item)) {
             if (use->child) visit(*use->child, depth + 1, blocked);
             else unknown(item);
-        } else if (auto children = cast<SPGroup>(&item)) {
+        } else if (children) {
             for (auto const &node : children->children) {
                 if (auto child = cast<SPItem>(&node)) visit(*child, depth + 1, blocked);
             }

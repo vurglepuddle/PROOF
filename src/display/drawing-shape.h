@@ -28,6 +28,7 @@ public:
     int tag() const override { return tag_of<decltype(*this)>; }
 
     void setPath(std::shared_ptr<Geom::PathVector const> curve);
+    void knockOutFill(DrawingContext &dc, RenderContext const &rc) const;
     void setPaintPreview(Geom::Affine const &delta = {}, bool fill = false, bool stroke = false);
     void setStyle(SPStyle const *style, SPStyle const *context_style = nullptr) override;
     void setChildrenStyle(SPStyle const *context_style) override;

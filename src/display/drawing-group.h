@@ -26,6 +26,7 @@ public:
 
     bool pickChildren() { return _pick_children; }
     void setPickChildren(bool);
+    void setKnockout(bool);
 
     void setChildTransform(Geom::Affine const &, Geom::OptRect const &viewport = {});
     Geom::Rect const *viewport() const {
@@ -47,6 +48,7 @@ protected:
         Geom::OptRect viewport;
     };
     std::unique_ptr<ChildSpace> _child_space;
+    bool _knockout = false;
 };
 
 } // namespace Inkscape

@@ -371,6 +371,21 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
     return RENDER_OK;
 }
 
+// Erase a sibling's contribution using the incoming fill's actual
+// silhouette, independent of fill opacity, clip-rule and stroke.
+void DrawingShape::knockOutFill(DrawingContext &dc, RenderContext const &rc) const
+{
+    if (!_curve) return;
+    DrawingContext::Save save(dc);
+    apply_antialias(dc, rc.antialiasing_override.value_or(_antialias));
+    dc.setOperator(CAIRO_OPERATOR_DEST_OUT);
+    dc.setSource(0, 0, 0, 1);
+    dc.setFillRule(_nrstyle.data.fill_rule);
+    dc.transform(_ctm);
+    dc.path(*_curve);
+    dc.fill();
+}
+
 void DrawingShape::_clipItem(DrawingContext &dc, RenderContext &rc, Geom::IntRect const &/*area*/) const
 {
     if (!_curve) return;

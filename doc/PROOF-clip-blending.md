@@ -87,19 +87,52 @@ A subsequent isolated group with Normal blend at full opacity also
 keeps its boundary over preceding artwork. The outer wrapper of the
 page needs no isolation from the blank page underneath.
 
+## Knockout groups
+
+When two half-black squares overlap, their shared area normally prints
+at 75% black. Illustrator's Knockout Group option keeps it at 50%.
+Inside the overlap only the top square contributes ink over the original
+background. The opacity of the group then applies once.
+
+PROOF reads that setting from editable Illustrator groups. For two to
+32 simple solid fills, the canvas removes each upper silhouette before
+adding its paint. The PDF draws fills of equal opacity together and
+applies their opacity once. For mixed opacities it cuts later translucent
+shapes out of earlier paint with vector clips. Both work in readers
+that ignore the PDF knockout flag. Opaque fills cover earlier paint
+directly. The editable copy keeps the original objects, order
+and group setting. In an ordinary SVG viewer this setting has no effect.
+
+The supported shapes have positive opacity and closed outlines, with at
+most 256 segments in the group. An even-odd fill can have holes. A nonzero
+fill needs a single contour whose control polygon rises and falls just
+once along at least one axis. This keeps the inverse clip unambiguous.
+Ordinary translations, rotations and scales are fine.
+
+Strokes, markers, masks, clips within the group, nested groups, paint
+servers, overprint, non-Normal blends and opacity used as shape need
+separate handling. The group draws normally in those cases. Check
+**Print Preflight** for affected placements and review the exported
+overlaps. The ink sampler leaves unsupported regions unassessed.
+
 ## What to know
 
 - **An SVG from PROOF can look different in a browser.** Browsers draw a
   clipped group on its own. A document with a blend inside a clipped group
   shows and prints from PROOF as in Illustrator, and shows in a browser as
   PROOF showed it before.
-- **Knockout groups are still drawn as ordinary groups.** The `.ai` import
-  says how many a document has.
 - **A group with opacity below 1 that isn't isolated in Illustrator** is
   isolated here. In Illustrator a blend inside such a group reaches what is
   under it unless Isolate Blending is on. Not done.
 
 ## Checks
+
+`knockout-output-smoke.py` checks the canvas, a reopened editable copy,
+and three renderings each of a standalone PDF and the editable copy's
+PDF page. Its samples cover transparent colours on yellow, overlapping
+cuts, group opacity, an opaque diagonal and a stroke that needs review.
+The `ClipBlendTest.Knockout*` cases check edits, Undo, tiles, edges,
+winding and holes.
 
 `test_clip-blend`, five cases on the canvas: a shade in a clipped group darkens
 the backdrop and nothing outside the path; drawn in parts it is the same

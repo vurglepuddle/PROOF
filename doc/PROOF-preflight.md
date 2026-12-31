@@ -223,6 +223,12 @@ receive ink. Inspect a finished PDF before approving its separations.
   The two line shapes must be visibly separated at the join.
   Overlapping ends do not trigger this warning.
   Check other joins, shifted letters, effects, clips and masks separately.
+- **Knockout group** (`knockout-group`). Two or more children of a
+  [group PROOF cannot knock out](PROOF-clip-blending.md#knockout-groups)
+  paint on this page. Their overlaps can darken in the PDF. Check the
+  named group or copy against the intended result. Each affected page
+  gets one warning per placement. This checks which objects reach the
+  page, without calculating whether their painted outlines intersect.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
   spot ink's RGB alternate alone does not make the ink process RGB.

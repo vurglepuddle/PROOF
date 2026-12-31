@@ -14,6 +14,7 @@
 #include "cairo-utils.h"
 #include "drawing-context.h"
 #include "drawing-surface.h"
+#include "drawing-shape.h"
 #include "drawing-text.h"
 #include "drawing.h"
 #include "style.h"
@@ -31,6 +32,16 @@ void DrawingGroup::setPickChildren(bool pick_children)
 {
     defer([=, this] {
         _pick_children = pick_children;
+    });
+}
+
+void DrawingGroup::setKnockout(bool enabled)
+{
+    defer([=, this] {
+        if (_knockout == enabled) return;
+        _markForRendering();
+        _knockout = enabled;
+        _markForUpdate(STATE_ALL, true);
     });
 }
 
@@ -81,7 +92,31 @@ unsigned DrawingGroup::_updateItem(Geom::IntRect const &area, UpdateContext cons
 
 unsigned DrawingGroup::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::IntRect const &area, unsigned flags, DrawingItem const *stop_at) const
 {
-    if (!stop_at) {
+    if (_knockout && !stop_at && !(flags & RENDER_OUTLINE)) {
+        // Only simple fills. Remove previous paint by shape, independent
+        // of the incoming object's opacity.
+        // Add the new premultiplied paint exactly once at an antialiased
+        // edge. OVER would multiply the remaining colour a second time.
+        DrawingContext::Save save(dc);
+        dc.pushGroup();
+        bool first = true;
+        for (auto &i : _children) {
+            if (!i.visible() || !area.intersects(i.drawbox())) continue;
+            dc.setOperator(CAIRO_OPERATOR_OVER);
+            if (!first) {
+                if (auto shape = cast<DrawingShape>(&i)) shape->knockOutFill(dc, rc);
+            }
+            dc.pushGroup();
+            i.render(dc, rc, area, flags, nullptr);
+            dc.popGroupToSource();
+            dc.setOperator(CAIRO_OPERATOR_ADD);
+            dc.paint();
+            first = false;
+        }
+        dc.popGroupToSource();
+        dc.setOperator(CAIRO_OPERATOR_OVER);
+        dc.paint();
+    } else if (!stop_at) {
         // normal rendering
         for (auto &i : _children) {
             i.render(dc, rc, area, flags, stop_at);

@@ -23,6 +23,7 @@
 #include "document.h"
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "object/fillable-path.h"
+#include "object/knockout.h"
 #include "object/sp-clippath.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-image.h"
@@ -816,8 +817,7 @@ struct Capture {
                 where.context = item.style;
             }
             std::optional<Knockout> knockout;
-            if (auto flag = item.getAttribute("proof:knockout");
-                flag && std::string_view(flag) == "on" && is<SPGroup>(&item)) {
+            if (auto group = cast<SPGroup>(&item); group && knockout_mode(*group) == KnockoutMode::Unsupported) {
                 where.knockout = &knockout.emplace(Knockout{where.knockout, item, where.instance ? *where.instance : item});
             }
             for (auto const &child : item.children) {
