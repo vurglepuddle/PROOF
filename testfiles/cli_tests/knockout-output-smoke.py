@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Check knockout against paper and ordinary overlap, including readers that ignore /K."""
+"""Check group isolation and knockout, including readers that ignore /K."""
 
 import argparse
 import json
@@ -20,7 +20,7 @@ def sheet():
             '<rect x="30" y="30" width="60" height="60" opacity=".5"/>')
     stroke = pair.replace('x="30"', 'x="30" stroke="black" stroke-width="4"')
     return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
-       width="800" height="100" viewBox="0 0 800 100">
+       width="1000" height="100" viewBox="0 0 1000 100">
       <g id="ordinary">{pair}</g>
       <g id="plain" transform="translate(100)" proof:knockout="on">{pair}</g>
       <g id="half" transform="translate(200)" proof:knockout="on" opacity=".5">{pair}</g>
@@ -43,6 +43,19 @@ def sheet():
         <rect x="10" y="10" width="60" height="60" opacity=".25"/>
         <rect x="30" y="30" width="60" height="60" opacity=".5"/>
         <path d="M40 40H60V60H40Z" opacity=".75"/>
+      </g>
+      <rect x="800" width="200" height="100" fill="red"/>
+      <g id="auto" opacity=".5">
+        <rect x="800" width="50" height="100" style="mix-blend-mode:multiply;fill:#808080"/>
+      </g>
+      <g id="explicit" opacity=".5" style="isolation:isolate">
+        <rect x="850" width="50" height="100" style="mix-blend-mode:multiply;fill:#808080"/>
+      </g>
+      <g id="screen" opacity=".5" style="isolation:isolate;mix-blend-mode:screen">
+        <rect x="900" width="50" height="100" style="mix-blend-mode:multiply;fill:#808080"/>
+      </g>
+      <g id="direct">
+        <rect x="950" width="50" height="100" opacity=".5" style="mix-blend-mode:multiply;fill:#808080"/>
       </g>
     </svg>"""
 
@@ -89,6 +102,12 @@ def main():
         got = {x: rgb.getpixel((x, x % 100)) for x in expected}
         bad = {x: got[x] for x, ref in expected.items() if max(abs(a - b) for a, b in zip(got[x], ref)) > 3}
         check(label + ' overlap', not bad, bad or got[150])
+        # Group opacity in PROOF isolates the child. The group's own Screen
+        # still reaches the red backdrop. A direct Multiply keeps it dark.
+        samples = [rgb.getpixel((x, 50)) for x in (825, 875, 925, 975)]
+        blends = [(191, 64, 64), (191, 64, 64), (255, 64, 64), (191, 0, 0)]
+        check(label + ' group and child blends',
+              all(abs(a - b) <= 3 for color, ref in zip(samples, blends) for a, b in zip(color, ref)), samples)
         brightest = max(c[1] for c in rgb.crop((520, 20, 580, 80)).getextrema())
         check(label + ' no seam at opaque edge', brightest <= 2, brightest)
         shades = rgb.crop((620, 20, 680, 80)).getextrema()
@@ -100,6 +119,8 @@ def main():
     report = json.loads(run('preflight', exe, '--preflight=print', source).stdout)
     issues = [(f['object'], f['page']) for f in report['findings'] if f['rule'] == 'knockout-group']
     check('only the unsupported stroke needs review', issues == [('border', 1)], issues)
+    blends = [(f['object'], f['page']) for f in report['findings'] if f['rule'] == 'group-blend-isolation']
+    check('only the implicit group needs a blend review', blends == [('auto', 1)], blends)
     for label, filename in (('pdf', out / 'control.pdf'), ('ai', ai)):
         result = run(label, exe, source, *([NATIVE] if label == 'ai' else []), f'--export-filename={filename}')
         warnings = [line for line in (result.stdout + result.stderr).splitlines() if b'knockout group' in line]
@@ -124,8 +145,17 @@ def main():
                 run(name, command, '-singlefile', '-r', '96', '-png', filename, out / name)
             pixels(name)
     run('reopen', exe, ai, f'--export-filename={reopened}')
-    flags = [v for el in ET.parse(reopened).iter() if (v := el.get(KNOCKOUT))]
+    drawing = ET.parse(reopened)
+    flags = [v for el in drawing.iter() if (v := el.get(KNOCKOUT))]
     check('editable group settings', flags == ['on'] * 7, flags)
+    def style(element):
+        return element.get('style', '').replace(' ', '').split(';')
+
+    isolated = [e for e in drawing.iter('{http://www.w3.org/2000/svg}g') if 'isolation:isolate' in style(e)]
+    screen = [e for e in isolated if 'mix-blend-mode:screen' in style(e)]
+    check('independent editable group and child blends',
+          len(isolated) == 2 and len(screen) == 1 and any('mix-blend-mode:multiply' in style(e) for e in screen[0]),
+          [style(e) for e in isolated])
     for name, path in [('canvas', source), ('again', reopened)]:
         run(name, exe, path, '--export-background=white', f'--export-filename={out / name}.png')
         pixels(name)

@@ -156,6 +156,11 @@ overlaps. The ink sampler leaves unsupported regions unassessed.
 and three renderings each of a standalone PDF and the editable copy's
 PDF page. Its samples cover transparent colours on yellow, overlapping
 cuts, group opacity, an opaque diagonal and a stroke that needs review.
+On red, four grey Multiply patches distinguish automatic isolation at
+half opacity, explicit isolation, a group set to Screen, and a direct
+blend with the backdrop. The check reads the group and child blend
+modes after reopening. The Layers and Objects test checks edits, locks,
+Undo, Redo and the warnings on two independent placements.
 The `ClipBlendTest.Knockout*` cases check edits, Undo, tiles, edges,
 winding and holes.
 

@@ -53,10 +53,14 @@ may offer fewer controls.
    to sample overlapping artwork on a CMYK page. Check the peak, the
    count above the limit and any areas PROOF could not measure.
    Pick a point on the map and switch plates to compare process and spot inks.
+   Simple horizontal labels can use different inks on different words.
+   If one run is unsupported, the map leaves the whole label unmeasured.
    In **View > Ink Coverage**, expand
    **[Gradient steps](doc/PROOF-ink-plates.md#gradient-steps)** to estimate
-   the widest band in each changing ink of a simple two-stop CMYK fill.
-   The 8-bit estimate helps you choose where to check a printed sample.
+   the widest band in each changing ink of an opaque Classic linear CMYK
+   fill. Gradients can have several stops, including tints that rise and
+   fall. Hard edges are excluded from this estimate. Use it to choose
+   where to check a printed sample.
    In Preflight, press **Enter** on a finding to locate the object.
    Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,
@@ -106,6 +110,11 @@ its separations against the printer’s requirements before production.
   With a clipped object selected, use **Object > Clip > Edit Mask**
   to adjust its outline or **Edit Contents** to work on the artwork.
   Properties follows the selection. Stroke and Layers can dock alongside it.
+- **Blending.** Select one group or clone in **Layers and Objects**. Turn on
+  **[Isolate Blending](doc/PROOF-clip-blending.md#isolate-blending-in-layers-and-objects)**
+  to keep the blends inside it. The group's own blend mode still applies to
+  the background. Print Preflight flags blends in partly transparent groups
+  that may look different in Illustrator.
 - **Color.** Keep CMYK numbers through editing and copy/paste. Set the
   rendering intent and black-point compensation. Load `.ase`, `.acb` and
   `.ai` palettes. With the [Illustrator keymap](doc/PROOF-fill-stroke-controls.md),
@@ -125,6 +134,9 @@ its separations against the printer’s requirements before production.
   Open **[File > Links](doc/PROOF-links.md)** to check placed pictures.
   An Illustrator file can supply a sharp preview from its PDF even when
   the original is missing. Relink before printing.
+  [Linked PDF layers](doc/PROOF-placed-pages.md#layers-in-a-linked-pdf)
+  can stay hidden and still be recoverable in an exported PDF. Remove
+  confidential material from the source before sharing.
 - **Type.** Edit point, area and ordinary path type, with support for
   selected Arabic and Hebrew layouts and variable-font instances.
   Pink behind one character can mean the chosen font lacks that glyph.
