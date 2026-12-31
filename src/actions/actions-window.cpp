@@ -98,7 +98,7 @@ std::vector<std::vector<Glib::ustring>> raw_data_window =
     {"app.window-close",          N_("Window Close"),          SECTION, N_("Close the active window, does not check for data loss") },
     {"app.window-query-geometry", N_("Window Query Geometry"), SECTION, N_("Query the active window's location and size") },
     {"app.window-set-geometry",   N_("Window Set Geometry"),   SECTION, N_("Set the active window's location and size (x, y, width, height)") },
-    {"app.window-crash",          N_("Force Crash"),           SECTION, N_("Force Inkscape to crash, useful for testing.") },
+    {"app.window-crash",          N_("Force Crash"),           SECTION, N_("Force PROOF to crash for testing.") },
     // clang-format on
 };
 

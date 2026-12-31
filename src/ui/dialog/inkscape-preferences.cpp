@@ -1182,10 +1182,10 @@ void InkscapePreferences::initPageTools()
     //_page_text.add_line( true, "", _font_output_px, "", _("Always convert the text size units above into pixels (px) before saving to file"));
 
     _page_text.add_group_header( _("Font directories"));
-    _font_fontsdir_system.init( _("Use Inkscape's fonts directory"), "/options/font/use_fontsdir_system", true);
-    _page_text.add_line( true, "", _font_fontsdir_system, "", _("Load additional fonts from \"fonts\" directory located in Inkscape's global \"share\" directory"));
+    _font_fontsdir_system.init( _("Use PROOF’s fonts folder"), "/options/font/use_fontsdir_system", true);
+    _page_text.add_line( true, "", _font_fontsdir_system, "", _("Load additional fonts from the fonts folder in PROOF’s share directory"));
     _font_fontsdir_user.init( _("Use user's fonts directory"), "/options/font/use_fontsdir_user", true);
-    _page_text.add_line( true, "", _font_fontsdir_user, "", _("Load additional fonts from \"fonts\" directory located in Inkscape's user configuration directory"));
+    _page_text.add_line( true, "", _font_fontsdir_user, "", _("Load additional fonts from the fonts folder in your PROOF user profile"));
     _font_fontdirs_custom.init("/options/font/custom_fontdirs", 50);
     _page_text.add_line(true, _("Additional font directories"), _font_fontdirs_custom, "", _("Load additional fonts from custom locations (one path per line)"), true);
 
@@ -1873,7 +1873,7 @@ void InkscapePreferences::initPageUI()
     _ui_cursorscaling.init(_("Enable scaling"), "/options/cursorscaling", true);
     _page_ui.add_line(false, "", _ui_cursorscaling, "", _("When off, cursor scaling is disabled. Cursor scaling may be broken when fractional scaling is enabled."), true);
     _ui_cursor_shadow.init(_("Show drop shadow"), "/options/cursor-drop-shadow", true);
-    _page_ui.add_line(false, "", _ui_cursor_shadow, "", _("Control visibility of drop shadow for Inkscape cursors."), true);
+    _page_ui.add_line(false, "", _ui_cursor_shadow, "", _("Show a drop shadow under the cursor."), true);
 
     // Theme
     _page_theme.add_group_header(_("Theme"));
@@ -2264,7 +2264,7 @@ void InkscapePreferences::initPageUI()
     _page_windows.add_line( true, "", _win_save_viewport, "",
                             _("Save documents viewport (zoom and panning position). Useful to turn off when sharing version controlled files."));
     _page_windows.add_line( true, "", _win_version_in_title, "",
-                            _("Show Inkscape version in the title of the main window."));
+                            _("Show the PROOF build revision and date in the window title."));
 
     this->AddPage(_page_windows, _("Windows"), iter_ui, PREFS_PAGE_UI_WINDOWS);
 
@@ -2544,9 +2544,9 @@ void InkscapePreferences::initPageIO()
     _page_svgoutput.add_group_header( _("Check Attributes and Style Properties on"));
 
     _svgoutput_check_reading.init( _("Reading"), "/options/svgoutput/check_on_reading", false);
-    _page_svgoutput.add_line( true, "", _svgoutput_check_reading, "", _("Check attributes and style properties on reading in SVG files (including those internal to Inkscape which will slow down startup)"), false);
+    _page_svgoutput.add_line( true, "", _svgoutput_check_reading, "", _("Check attributes and styles when loading SVG files, including PROOF’s own files. This slows startup."), false);
     _svgoutput_check_editing.init( _("Editing"), "/options/svgoutput/check_on_editing", false);
-    _page_svgoutput.add_line( true, "", _svgoutput_check_editing, "", _("Check attributes and style properties while editing SVG files (may slow down Inkscape, mostly useful for debugging)"), false);
+    _page_svgoutput.add_line( true, "", _svgoutput_check_editing, "", _("Check attributes and styles while editing SVG files. This can slow down PROOF and is useful for debugging."), false);
     _svgoutput_check_writing.init( _("Writing"), "/options/svgoutput/check_on_writing", true);
     _page_svgoutput.add_line( true, "", _svgoutput_check_writing, "", _("Check attributes and style properties on writing out SVG files"), false);
 
@@ -2821,7 +2821,7 @@ void InkscapePreferences::initPageBehavior()
 
     _snap_weight.init("/options/snapweight/value", 0, 1, 0.1, 0.2, 0.5, 1);
     _page_snapping.add_line( true, _("_Weight factor:"), _snap_weight, "",
-                             _("When multiple snap solutions are found, then Inkscape can either prefer the closest transformation (when set to 0), or prefer the node that was initially the closest to the pointer (when set to 1)"), true);
+                             _("When several snaps are possible, 0 favors the smallest move. At 1, PROOF favors the node that started closest to the pointer."), true);
 
     _page_snapping.add_group_header( _("Delayed snap"));
 
@@ -3251,7 +3251,7 @@ void InkscapePreferences::initPageBitmaps()
                                       "/options/svgoutput/usesodipodiabsref", false);
     _page_bitmaps.add_line(
         true, "", _svgoutput_usesodipodiabsref, "",
-        _("By default, image links are stored as relative paths whenever possible. If this option is enabled, Inkscape "
+        _("By default, image links are stored as relative paths whenever possible. If this option is enabled, PROOF "
           "will additionally add an absolute path ('sodipodi:absref' attribute) to the image. This is used as a "
           "fall-back for locating the linked image, for example if the SVG document has been moved on disk. Note that this "
           "will expose your directory structure in the file's source code, which can include personal information like your username."),
@@ -3916,7 +3916,7 @@ void InkscapePreferences::initPageSystem()
     UI::pack_start(*box, _sys_shared_path);
     box->set_size_request(300, -1);
     _page_system.add_line( false, _("Shared default resources folder:"), *box, "",
-                            _("A folder structured like a user's Inkscape preferences directory. This makes it possible to share a set of resources, such as extensions, fonts, icon sets, keyboard shortcuts, patterns/hatches, palettes, symbols, templates, themes and user interface definition files, between multiple users who have access to that folder (on the same computer or in the network). Requires a restart of Inkscape to work when changed."), false, reset_icon());
+                            _("Use a shared folder with the same layout as an Inkscape preferences folder. Anyone with access can share extensions, fonts, icons, shortcuts, patterns, hatches, palettes, symbols, templates, themes and interface files. Restart PROOF after changing this folder."), false, reset_icon());
 #ifdef WITH_MCP_BRIDGE
     _page_system.add_group_header(_("AI bridge (MCP)"));
     auto mcp = Gtk::make_managed<Inkscape::MCP::PreferencesPanel>();
@@ -4009,12 +4009,12 @@ void InkscapePreferences::initPageSystem()
 
     _sys_data.set_text(get_inkscape_datadir());
     _sys_data.set_editable(false);
-    _page_system.add_line(true, _("Inkscape data:"), _sys_data, "", _("Location of Inkscape data"), true);
+    _page_system.add_line(true, _("PROOF data:"), _sys_data, "", _("Location of PROOF data"), true);
 
     extensions_folder = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::EXTENSIONS);
     _sys_extension_dir.set_text(extensions_folder);
     _sys_extension_dir.set_editable(false);
-    _page_system.add_line(true, _("Inkscape extensions:"), _sys_extension_dir, "", _("Location of the Inkscape extensions"), true);
+    _page_system.add_line(true, _("PROOF extensions:"), _sys_extension_dir, "", _("Location of PROOF extensions"), true);
 
     Glib::ustring tmp;
     auto system_data_dirs = Glib::get_system_data_dirs();

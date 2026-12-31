@@ -25,6 +25,9 @@ Inkscape's. First slice: 2026-10-11.
 | Help > Learn more > Report a Bug | PROOF's list of faults on GitHub |
 | The crash window and the crash text | PROOF's name and PROOF's list of faults |
 | Debug info (About, `--debug-info`) | Begins with "PROOF, based on Inkscape ..." |
+| Start screen and status bar | The default shortcut set and the welcome message name PROOF |
+| Preferences and tools | The title setting, resource folders, tool resets, SVG checks and snapping hints describe this editor |
+| Opening and saving | All Supported Files lists the formats the editor can open. A missing output extension or a message from a script refers to PROOF |
 
 ## What keeps Inkscape's name
 
@@ -42,8 +45,9 @@ Inkscape's. First slice: 2026-10-11.
   `org.inkscape.Inkscape`, and the settings folder is unchanged. Renaming the
   executable is a step of its own: every build, install and check script names
   it.
-- Messages elsewhere in the editor that mention Inkscape have not been gone
-  through.
+- The interactive shell greeting, file metadata, extension identifiers,
+  shortcut XML and preference file format keep their existing names.
+  Command-line help names PROOF when describing this application.
 
 Labels that changed have no translations yet. In another language they show in
 English until someone translates them.

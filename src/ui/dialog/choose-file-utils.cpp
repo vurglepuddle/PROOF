@@ -53,7 +53,7 @@ create_open_filters() {
     filters->append(allfiles);
 
     auto inkscape = Gtk::FileFilter::create();
-    inkscape->set_name(_("All Inkscape Files"));
+    inkscape->set_name(_("All Supported Files"));
     filters->append(inkscape);
 
     auto images = Gtk::FileFilter::create();

@@ -121,7 +121,7 @@ void Preferences::_loadDefaults()
  */
 void Preferences::_load()
 {
-    Glib::ustring const not_saved = _("Inkscape will run with default settings, "
+    Glib::ustring const not_saved = _("PROOF will run with default settings, "
                                       "and new settings will not be saved. ");
 
     // NOTE: After we upgrade to Glib 2.16, use Glib::ustring::compose

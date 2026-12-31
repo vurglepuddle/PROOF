@@ -256,8 +256,7 @@ Extension::loaded ()
 bool
 Extension::check ()
 {
-    char const *inx_failure = _("  This is caused by an improper .inx file for this extension."
-                                "  An improper .inx file could have been caused by a faulty installation of Inkscape.");
+    char const *inx_failure = _("  Check the extension’s .inx file and your PROOF installation.");
 
     if (repr == nullptr) {
         printFailure(Glib::ustring(_("the XML description of it got lost.")) += inx_failure);

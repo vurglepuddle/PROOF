@@ -56,7 +56,7 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_dialogs = {
     {"win.dialog-open('ObjectProperties')",   N_("Open Object Properties"),    SECTION,  N_("Edit the object attributes (context dependent)...")                                      },
     {"win.dialog-open('Links')",              N_("Open Links"),                SECTION,  N_("List, locate and relink pictures in the document")                                        },
     {"win.dialog-open('Objects')",            N_("Open Objects"),              SECTION,  N_("View Objects")                                                                           },
-    {"win.dialog-open('Preferences')",        N_("Open Preferences"),          SECTION,  N_("Edit global Inkscape preferences")                                                       },
+    {"win.dialog-open('Preferences')",        N_("Open Preferences"),          SECTION,  N_("Edit preferences for all PROOF windows")                                                       },
     {"win.dialog-open('Selectors')",          N_("Open Selectors"),            SECTION,  N_("View and edit CSS selectors and styles")                                                 },
     {"win.dialog-open('SVGFonts')",           N_("Open SVG Fonts"),            SECTION,  N_("Edit SVG fonts")                                                                         },
     // TRANSLATORS: "Swatches" -> color samples
@@ -67,7 +67,7 @@ static const std::vector<std::vector<Glib::ustring>> raw_data_dialogs = {
     {"win.dialog-open('Transform')",          N_("Open Transform"),            SECTION,  N_("Precisely control objects' transformations")                                             },
     {"win.dialog-open('UndoHistory')",        N_("Open Undo History"),         SECTION,  N_("Undo History")                                                                           },
     {"win.dialog-open('XMLEditor')",          N_("Open XML Editor"),           SECTION,  N_("View and edit the XML tree of the document")                                             },
-    {"app.preferences",                       N_("Open Preferences"),          SECTION,  N_("Edit global Inkscape preferences")                                                       },
+    {"app.preferences",                       N_("Open Preferences"),          SECTION,  N_("Edit preferences for all PROOF windows")                                                       },
 #if WITH_LIBSPELLING
     {"win.dialog-open('Spellcheck')",         N_("Open Spellcheck"),           SECTION,  N_("Check spelling of text in document")                                                     },
 #endif

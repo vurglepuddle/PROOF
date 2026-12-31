@@ -938,8 +938,8 @@ int Script::execute(std::list<std::string> const &in_command, std::list<std::str
     if (!stderr_data.empty() && !ignore_stderr) {
         if (INKSCAPE.use_gui()) {
             showPopupError(stderr_data, Gtk::MessageType::INFO,
-                                 _("Inkscape has received additional data from the script executed.  "
-                                   "The script did not return an error, but this may indicate the results will not be as expected."));
+                                 _("The script finished and sent PROOF this message. "
+                                   "Check the result before saving."));
         } else {
             std::cerr << "Script Error\n----\n" << stderr_data.c_str() << "\n----\n";
         }

@@ -94,7 +94,7 @@
         <property name="focusable">True</property>
         <property name="focus-on-click">False</property>
         <property name="receives-default">True</property>
-        <property name="tooltip-text" translatable="yes">Reset shape parameters to defaults (use Inkscape Preferences &gt; Tools to change defaults)</property>
+        <property name="tooltip-text" translatable="yes">Reset the spiral. Change its defaults in Preferences &gt; Tools.</property>
         <property name="has-frame">False</property>
         <property name="icon-name">edit-clear</property>
       </object>

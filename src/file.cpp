@@ -406,7 +406,7 @@ sp_file_save_dialog(Gtk::Window &parentWindow, SPDocument *doc, Inkscape::Extens
 
     if (!extension) {
         auto const display_name = Glib::Markup::escape_text(file->get_parse_name());
-        auto const text = Glib::ustring::sprintf(_("No Inkscape extension found to save document (%s).  This may have been caused by an unknown or missing filename extension."), display_name);
+        auto const text = Glib::ustring::sprintf(_("PROOF cannot find a way to save %s. Check the filename extension."), display_name);
         SP_ACTIVE_DESKTOP->messageStack()->flash(Inkscape::ERROR_MESSAGE, _("Document not saved."));
         sp_ui_error_dialog(text.c_str());
         return false;
