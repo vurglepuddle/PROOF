@@ -144,7 +144,8 @@ Checked read(XML::Node const &image, std::string_view display, int w, int h)
     try {
         result.pixels = read_tiff(result.tiff);
         if (inked) result.ink = SpotInk::read(&image);
-        if (result.pixels && int(result.pixels->width) == w && int(result.pixels->height) == h &&
+        if (result.pixels && !result.pixels->left_out &&
+            int(result.pixels->width) == w && int(result.pixels->height) == h &&
             (!inked || (result.ink && result.pixels->model == RasterPixels::Model::Gray))) {
             result.state = State::Valid;
         }

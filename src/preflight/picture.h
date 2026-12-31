@@ -32,6 +32,8 @@ enum class PictureIssue {
     Unreadable,
     StaleSamples,
     UnreadableSamples,
+    ExtraChannels,
+    OtherInks,
     UnassessedContent,
     InvalidPlacement
 };

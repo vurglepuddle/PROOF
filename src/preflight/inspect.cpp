@@ -411,6 +411,8 @@ struct Capture {
                     case PictureIssue::Unreadable: add(Rule::UnreadablePicture, Severity::Problem); break;
                     case PictureIssue::StaleSamples: add(Rule::StaleSamples, Severity::Problem); break;
                     case PictureIssue::UnreadableSamples: add(Rule::UnreadableSamples, Severity::Problem); break;
+                    case PictureIssue::ExtraChannels: add(Rule::ExtraPictureChannels, Severity::Problem); break;
+                    case PictureIssue::OtherInks: add(Rule::UnsupportedPictureInks, Severity::Problem); break;
                     case PictureIssue::UnassessedContent: add(Rule::PictureContent); break;
                     case PictureIssue::InvalidPlacement: add(Rule::InvalidPlacement); break;
                 }

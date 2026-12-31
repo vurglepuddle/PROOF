@@ -384,6 +384,7 @@ private:
     void remember_picture(CapyPDF_ImageId image, std::string_view profile);
     std::map<std::string, std::string, std::less<>> _picture_profiles;
     std::map<int, std::string> _picture_warnings;
+    std::set<int> _pictures_with_extra_channels;
     std::string _filename;
     std::map<std::pair<std::string, int>, std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>>> _placed_cache;
     std::vector<PlacedPage> _placed;

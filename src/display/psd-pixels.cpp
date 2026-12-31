@@ -8,6 +8,7 @@
  */
 
 #include "psd-pixels.h"
+#include "picture-channels.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -234,6 +235,13 @@ void assemble(std::vector<std::uint8_t> const &planes, std::size_t n, unsigned c
 bool looks_like_psd(std::string_view data)
 {
     return data.size() >= 26 && data.substr(0, 4) == "8BPS";
+}
+
+PictureChannels psd_channels(std::string_view data)
+{
+    auto const l = layout(data, nullptr);
+    return l && check(*l, nullptr) && l->channels > l->colours() + unsigned(l->transparency)
+        ? PictureChannels::Extra : PictureChannels::Ordinary;
 }
 
 bool psd_readable(std::string_view data, std::string *error)

@@ -4,6 +4,7 @@
  */
 
 #include "tiff-pixels.h"
+#include "picture-channels.h"
 #include "cmyk-tiff-peak.h"
 #include "gray-profile-tiff.h"
 #include "util/scope_exit.h"
@@ -159,6 +160,36 @@ bool looks_like_tiff(std::string_view data)
 {
     return data.size() >= 8 && (data.substr(0, 4) == std::string_view("II*\0", 4) ||
                                 data.substr(0, 4) == std::string_view("MM\0*", 4));
+}
+
+PictureChannels tiff_channels(std::string_view data)
+{
+    if (!looks_like_tiff(data)) return PictureChannels::Ordinary;
+    Memory memory{data};
+    auto tif = open(memory, nullptr);
+    if (!tif) return PictureChannels::Ordinary;
+    std::uint16_t model = 0, spp = 0, inks = INKSET_CMYK;
+    TIFFGetField(tif.get(), TIFFTAG_PHOTOMETRIC, &model);
+    TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLESPERPIXEL, &spp);
+    unsigned colours = 0;
+    switch (model) {
+        case PHOTOMETRIC_MINISBLACK: case PHOTOMETRIC_MINISWHITE: colours = 1; break;
+        case PHOTOMETRIC_RGB: colours = 3; break;
+        case PHOTOMETRIC_SEPARATED:
+            TIFFGetFieldDefaulted(tif.get(), TIFFTAG_INKSET, &inks);
+            if (inks != INKSET_CMYK) return PictureChannels::OtherInks;
+            colours = 4;
+            break;
+        default: return PictureChannels::Ordinary;
+    }
+    if (spp <= colours) return PictureChannels::Ordinary;
+    std::uint16_t count = 0;
+    std::uint16_t *types = nullptr;
+    if (spp == colours + 1 && TIFFGetField(tif.get(), TIFFTAG_EXTRASAMPLES, &count, &types) &&
+        count == 1 && (types[0] == EXTRASAMPLE_ASSOCALPHA || types[0] == EXTRASAMPLE_UNASSALPHA)) {
+        return PictureChannels::Ordinary;
+    }
+    return PictureChannels::Extra;
 }
 
 bool is_cmyk_tiff(std::string_view data)

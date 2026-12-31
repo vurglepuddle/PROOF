@@ -502,8 +502,26 @@ Gray, RGB and CMYK (`Photometric` 1, 2, 5 with the CMYK ink set), 8 or 16 bits
 a sample, unsigned, in strips or tiles, the samples of a pixel together
 (Photoshop's "Interleaved"), any compression libtiff reads. The first extra
 sample marked as alpha is the transparency; other extra channels (spot
-channels, saved selections) are counted and left out. Other TIFFs take the old
-paths.
+channels, saved selections) are counted and left out.
+
+### Extra channels in placed TIFF and Photoshop pictures
+
+Print Preflight identifies pictures with extra channels, including repeated
+placements. Check the source before printing. Extra channels can store spot
+inks or saved selections. PROOF cannot determine their purpose from the
+channel count. It never assigns an unmarked channel to transparency.
+
+Where the main colours and marked transparency can be read, a partial PDF
+can keep those and reports the omitted channels as an error. A TIFF with
+an explicitly different ink set cannot be represented as CMYK. It is left
+off the page with an error. A rejected editable Illustrator save leaves
+the previous file intact. Retained print samples with extra planes are
+invalid, even when the thumbnail and dimensions still match.
+
+`pdf-picture-channels-smoke.py` builds marked cutouts, unnamed extra
+channels and a five-ink TIFF with a zero coating. It checks linked and
+embedded pictures, the PDF masks, both report locations, repeated links
+and an existing destination on a failed save.
 
 For an upright RGB TIFF with 16 bits per channel and no extra samples,
 PROOF supplies the full pixel data to both the PDF writer and the PDF
@@ -538,7 +556,7 @@ samples under transparent pixels.
   them for display. This also applies to TIFF with transparency.
 - At `.ai` import a linked Photoshop file is read whole to check that its
   merged image can be read, then again to show it.
-- Spot channels in a TIFF are left out, not printed as spot plates.
+- Extra TIFF or Photoshop channels cannot make spot plates. Preflight and export report them.
 - Pictures with planes apart (`PlanarConfiguration` 2), 32-bit or floating
   samples aren't read here.
 - PDF and native Illustrator export also report pictures made for another

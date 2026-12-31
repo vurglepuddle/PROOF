@@ -44,6 +44,7 @@
 #include <png.h>
 
 #include "display/cairo-utils.h"
+#include "display/picture-channels.h"
 #include "display/psd-pixels.h"
 #include "display/raster-pixels.h"
 #include "display/tiff-pixels.h"
@@ -51,6 +52,7 @@
 #include "document.h"
 #include "enums.h"
 #include "extension/internal/gray-picture-report.h"
+#include "extension/internal/picture-channel-report.h"
 #include "io/link-policy.h"
 #include "object/sp-image.h"
 #include "object/uri.h"
@@ -362,7 +364,10 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
             return refused("missing or unreadable linked pictures");
         }
         if (auto const why = check_link(link); !why.empty()) return refused(why);
-        if (!image->pixbuf || image->missing) return refused("missing or unreadable linked pictures");
+        if (!image->pixbuf || image->missing) {
+            if (unsupported_link_inks(*image)) return refused("TIFF pictures with an ink set other than CMYK");
+            return refused("missing or unreadable linked pictures");
+        }
         GStatBuf status;
         if (g_stat(link.c_str(), &status) != 0) return refused("missing or unreadable linked pictures");
         if (image->pixbuf->modificationTime() && status.st_mtime != image->pixbuf->modificationTime()) {
@@ -457,7 +462,15 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     bool const keep_gray_alpha = !legacy && samples && samples->type == 1 && !kept.ink;
     if (!samples) {
         auto own = read_tiff(*bytes);
+        if (!own && looks_like_tiff(*bytes)) {
+            auto const channels = tiff_channels(*bytes);
+            if (channels == PictureChannels::OtherInks) return refused("TIFF pictures with an ink set other than CMYK");
+            if (channels == PictureChannels::Extra) return refused("TIFF pictures with extra channels");
+        }
         if (!own) own = read_psd(*bytes);
+        if (own && own->left_out) {
+            return refused("pictures with extra channels that may be spot inks or saved selections");
+        }
         if (!own) own = read_cmyk_jpeg(*bytes);
         if (sized(own)) {
             samples = from_raster(*own);

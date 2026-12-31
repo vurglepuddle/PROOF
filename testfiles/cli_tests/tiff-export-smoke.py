@@ -27,7 +27,7 @@ W = H = 8
 GRACOL = Path("C:/Windows/System32/spool/drivers/color/CoatedGRACoL2006.icc")
 
 
-def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b""):
+def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b"", ink_names=()):
     """An uncompressed little-endian TIFF of one strip. `pixels`: a list of sample tuples."""
     fmt = "<" + ("B" if bits == 8 else "H") * spp
     data = b"".join(struct.pack(fmt, *p) for p in pixels)
@@ -47,7 +47,11 @@ def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b""):
     tag(279, 4, [len(data)])
     tag(284, 3, [1])
     if photometric == 5:
-        tag(332, 3, [1])
+        tag(332, 3, [2 if ink_names else 1])
+        if ink_names:
+            assert len(ink_names) == spp - len(extras)
+            tag(333, 2, b"".join(name.encode("ascii") + b"\0" for name in ink_names))
+            tag(334, 3, [len(ink_names)])
     if extras:
         tag(338, 3, list(extras))
     if icc:
@@ -59,10 +63,10 @@ def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b""):
     blobs = {}
     base = head + ifd_size
     for t, typ, values in entries:
-        size = {3: 2, 4: 4, 7: 1}[typ] * len(values)
+        size = {2: 1, 3: 2, 4: 4, 7: 1}[typ] * len(values)
         if size > 4:
             blobs[t] = base + len(extra)
-            extra += bytes(values) if typ == 7 else struct.pack("<" + {3: "H", 4: "I"}[typ] * len(values), *values)
+            extra += bytes(values) if typ in (2, 7) else struct.pack("<" + {3: "H", 4: "I"}[typ] * len(values), *values)
             if len(extra) % 2:
                 extra += b"\0"
     data_at = base + len(extra)
@@ -70,10 +74,10 @@ def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b""):
     for t, typ, values in entries:
         if t == 273:
             values = [data_at]
-        size = {3: 2, 4: 4, 7: 1}[typ] * len(values)
+        size = {2: 1, 3: 2, 4: 4, 7: 1}[typ] * len(values)
         if size > 4:
             field = struct.pack("<I", blobs[t])
-        elif typ == 7:
+        elif typ in (2, 7):
             field = bytes(values).ljust(4, b"\0")
         else:
             field = struct.pack("<" + {3: "H", 4: "I"}[typ] * len(values), *values).ljust(4, b"\0")

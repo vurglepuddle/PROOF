@@ -66,13 +66,13 @@ def main():
         path.mkdir()
         env[key] = str(path)
 
-    def export(src, dst, *options, refusal=False):
+    def export(src, dst, *options, refusal=None):
         cmd = [args.inkscape.resolve(), out / src, *options, '--export-filename=' + str(out / dst)]
         run = subprocess.run(cmd, cwd=out, env=env, capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
         (out / (dst + '.log')).write_bytes(run.stdout + run.stderr)
         log = (run.stdout + run.stderr).decode(errors='replace')
         if refusal:
-            assert run.returncode and not (out / dst).exists() and 'PDF page is incomplete' in log, log[-800:]
+            assert run.returncode and not (out / dst).exists() and refusal in log, log[-800:]
         else:
             run.check_returncode()
         return log
@@ -123,7 +123,11 @@ def main():
     for oid in ('mirror', 'extra', 'wrong'):
         assert f'Error [{oid}]' in log, log[-1000:]
     check_page(out / 'limits.pdf', expected[-1:], pdf_images)
-    export('limits.svg', 'limits.ai', NATIVE, refusal=True)
+    # The editable writer can now reject the extra channel before the
+    # PDF stage. Exercise both paths independently.
+    export('limits.svg', 'limits.ai', NATIVE, refusal='extra channels')
+    source(out / 'page-limits.svg', [('mirror', data_uri(oriented)), ('wrong', data_uri(wrong)), rows[-1]])
+    export('page-limits.svg', 'page-limits.ai', NATIVE, refusal='PDF page is incomplete')
     print('PASS mirror, extra channel and mismatched ICC keep error reporting and native refusal')
 
 

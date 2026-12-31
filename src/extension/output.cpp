@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "document.h"
+#include "extension/internal/picture-channel-report.h"
 #include "object/sp-image.h"
 #include "object/even-stroke.h"
 #include "object/stroke-measure.h"
@@ -366,7 +367,7 @@ Output::save(SPDocument *doc, gchar const *filename, bool detachbase, MissingLin
         }
         if (needs_picture_bytes()) {
             for (auto *image : sp_images_missing(new_doc.get())) {
-                export_report.missing_link(image->getId() ? image->getId() : "(unnamed)", image->linkedFile(), links);
+                Internal::report_missing_picture(export_report, *image, image->getId() ? image->getId() : "(unnamed)", links);
             }
             export_report.written = true;
         }

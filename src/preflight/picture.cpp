@@ -14,6 +14,7 @@
 #include <glib/gstdio.h>
 
 #include "display/cairo-utils.h"
+#include "display/picture-channels.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
 #include "document.h"
@@ -105,35 +106,43 @@ Model jpeg_model(std::string_view bytes)
     return Model::Unknown;
 }
 
-// Only inspect a scalar PhotometricInterpretation in a complete first
-// directory within the prefix. A TIFF may keep its directory at the end.
-Model tiff_model(std::string_view bytes)
+// Inspect only scalar fields in a complete directory in the prefix. A
+// missing preview must never trigger a full TIFF decode during Preflight.
+struct TiffHeader {
+    Model model = Model::Unknown;
+    bool other_inks = false;
+};
+
+TiffHeader tiff_header(std::string_view bytes)
 {
+    if (!looks_like_tiff(bytes)) return {};
     bool const little = bytes[0] == 'I';
     auto const word = [&](std::size_t i) -> unsigned {
         return unsigned(std::uint8_t(bytes[i + !little])) | (unsigned(std::uint8_t(bytes[i + little])) << 8);
     };
     std::size_t const offset = word(little ? 4 : 6) | (word(little ? 6 : 4) << 16);
-    if (offset < 8 || offset > bytes.size() - 2) return Model::Unknown;
+    if (offset < 8 || offset > bytes.size() - 2) return {};
     auto const count = word(offset);
-    if (count > (bytes.size() - offset - 2) / 12) return Model::Unknown;
+    if (count > (bytes.size() - offset - 2) / 12) return {};
     auto model = Model::Unknown;
+    bool other_inks = false;
     for (unsigned i = 0; i < count; ++i) {
         auto const pos = offset + 2 + 12 * i;
         auto const tag = word(pos);
         if (tag != 262 && tag != 332) continue;
         if (word(pos + 2) != 3 || word(pos + (little ? 4 : 6)) != 1 || word(pos + (little ? 6 : 4)) != 0) {
-            return Model::Unknown;
+            return {};
         }
         auto const value = word(pos + 8);
-        if (tag == 332 && value != 1) return Model::Unknown; // Other ink set.
+        if (tag == 332 && value != 1) other_inks = true;
         if (tag == 262) {
             if (value == 1) model = Model::Gray;
             if (value == 2) model = Model::RGB;
             if (value == 5) model = Model::CMYK;
         }
     }
-    return model;
+    if (other_inks) return {Model::Unknown, model == Model::CMYK};
+    return {model, false};
 }
 
 // An empty optional means even the presence of a raster is uncertain.
@@ -148,7 +157,7 @@ std::optional<Model> raster_model(std::string_view bytes)
         }
     }
     if (bytes.starts_with("\xff\xd8")) return jpeg_model(bytes);
-    if (looks_like_tiff(bytes)) return tiff_model(bytes);
+    if (looks_like_tiff(bytes)) return tiff_header(bytes).model;
     if (looks_like_psd(bytes)) {
         if (bytes[24] != 0) return Model::Unknown;
         switch (bytes[25]) {
@@ -194,7 +203,18 @@ std::optional<Issue> linked_source(SPImage const &image, std::string_view loaded
         return errno == ENOENT || errno == ENOTDIR ? Issue::MissingLink : Issue::Unreadable;
     }
     if (!g_file_test(path.c_str(), G_FILE_TEST_IS_REGULAR) || stat.st_size <= 0) return Issue::Unreadable;
-    if (image.linkMissing() || !image.pixbuf) return Issue::Unreadable;
+    if (image.linkMissing() || !image.pixbuf) {
+        // A non-CMYK ink set can fail to make a preview altogether.
+        // Inspect only the same local, regular file and bounded prefix.
+        std::unique_ptr<FILE, decltype(&std::fclose)> file(g_fopen(path.c_str(), "rb"), &std::fclose);
+        if (file) {
+            auto const n = std::fread(buffer.data(), 1, buffer.size(), file.get());
+            if (tiff_header({reinterpret_cast<char const *>(buffer.data()), n}).other_inks) {
+                return Issue::OtherInks;
+            }
+        }
+        return Issue::Unreadable;
+    }
     auto const &original = image.pixbuf->originalPath();
     bool const metadata_changed = (!original.empty() && original != path) ||
         (image.pixbuf->modificationTime() && image.pixbuf->modificationTime() != stat.st_mtime);
@@ -261,8 +281,14 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
     }
     if (state == State::Stale) result.issues.push_back(Issue::StaleSamples);
     if (state == State::Unreadable) result.issues.push_back(Issue::UnreadableSamples);
-    if (!href || !*href || !image.document || (!result.linked && (image.missing || !image.pixbuf))) {
+    if (!href || !*href || !image.document) {
         result.issues.push_back(Issue::Unreadable);
+        return result;
+    }
+    if (!result.linked && (image.missing || !image.pixbuf)) {
+        Prefix buffer;
+        auto const source = embedded_source(href, {}, buffer);
+        result.issues.push_back(tiff_header(source).other_inks ? Issue::OtherInks : Issue::Unreadable);
         return result;
     }
 
@@ -295,6 +321,15 @@ PictureInspection inspect_picture(SPImage const &image, Geom::Affine const &tr, 
         }
     } else {
         source = embedded_source(href, loaded, buffer);
+    }
+    if (image.pixbuf) {
+        auto const stored = cairo_surface_get_user_data(image.pixbuf->getSurfaceRaw(), &picture_channels_key);
+        auto const channels = static_cast<PictureChannels>(GPOINTER_TO_INT(stored));
+        if (channels != PictureChannels::Ordinary || tiff_header(source).other_inks) {
+            result.issues.push_back(channels == PictureChannels::Extra ? Issue::ExtraChannels : Issue::OtherInks);
+            result.resolution = measure_picture(image, tr, output_scale);
+            return result;
+        }
     }
     auto const raster = raster_model(source);
     if (!raster) {

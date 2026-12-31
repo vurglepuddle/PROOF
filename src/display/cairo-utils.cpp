@@ -10,6 +10,7 @@
  */
 
 #include "display/cairo-utils.h"
+#include "display/picture-channels.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
 #ifdef WITH_POPPLER
@@ -717,6 +718,13 @@ void Pixbuf::_forceAlpha()
 void Pixbuf::_setMimeData(guchar *data, gsize len, Glib::ustring const &format)
 {
     gchar const *mimetype = nullptr;
+    // Check the complete header once. In a big file the TIFF directory
+    // or the PSD layer count may be beyond Preflight's bounded prefix.
+    std::string_view const source(reinterpret_cast<char const *>(data), len);
+    auto const channels = looks_like_psd(source) ? psd_channels(source) : tiff_channels(source);
+    if (channels != PictureChannels::Ordinary) {
+        cairo_surface_set_user_data(_surface, &picture_channels_key, GINT_TO_POINTER(int(channels)), nullptr);
+    }
 
     if (format == "jpeg") {
         mimetype = CAIRO_MIME_TYPE_JPEG;

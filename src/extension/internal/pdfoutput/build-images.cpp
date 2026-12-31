@@ -26,6 +26,7 @@
 #include "display/retained-samples.h"
 #include "document.h"
 #include "extension/internal/gray-picture-report.h"
+#include "extension/internal/picture-channel-report.h"
 #include "helper/pixbuf-ops.h"
 #include "io/link-policy.h"
 #include "object/paint-visibility.h"
@@ -125,7 +126,7 @@ static capypdf::RasterImage display_picture(cairo_surface_t *surface, bool lumin
 void DrawContext::paint_raster(SPImage const *image)
 {
     if (image->linkMissing() && !export_test_failure("picture", get_id(image))) {
-        _doc.report.missing_link(get_id(image), image->linkedFile(), _doc.missing_link_action);
+        report_missing_picture(_doc.report, *image, get_id(image), _doc.missing_link_action);
         // The existing PDF route omits absent links, including those with a canvas preview.
         // Ignoring a link must never hide an independently stale retained-samples error.
         if (image->getRepr()->attribute("proof:samples")) {

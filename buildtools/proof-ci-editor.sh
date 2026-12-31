@@ -1095,6 +1095,7 @@ case "$scope" in
         run_pdf_check mask16 2 --only cmyk-luminosity --pdftocairo "$prefix/bin/pdftocairo.exe"
         run_pdf_check mask16 9 --only calibrated-comparison
         run_pdf_check rgb16-tiff 3
+        run_pdf_check picture-channels 4
         run_pdf_check png-depth 2
         run_pdf_check png-depth 1 --only-interpolation
         run_pdf_check png-depth 1 --only mono

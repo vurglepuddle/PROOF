@@ -67,6 +67,8 @@ Description description(Rule rule)
         case Rule::UnreadablePicture: return {"unreadable-picture", N_("The picture could not be read.")};
         case Rule::StaleSamples: return {"stale-samples", N_("The retained print samples no longer match the picture.")};
         case Rule::UnreadableSamples: return {"unreadable-samples", N_("The retained print samples could not be read.")};
+        case Rule::ExtraPictureChannels: return {"extra-picture-channels", N_("This picture has extra channels. Check the source for spot inks or saved selections. PROOF cannot print those channels.")};
+        case Rule::UnsupportedPictureInks: return {"unsupported-picture-inks", N_("This TIFF uses an ink set other than CMYK. Supply the individual plates or replace the picture before printing.")};
         case Rule::PictureContent: return {"picture-content", N_("Picture content or resolution could not be assessed.")};
         case Rule::PictureColour: return {"picture-colour", N_("The colour model of the picture could not be determined.")};
         case Rule::LowResolution: return {"low-resolution", N_("This picture reaches %1 ppi in its weakest direction at final size. The advisory minimum is %2 ppi.")};

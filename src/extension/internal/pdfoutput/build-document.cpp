@@ -30,6 +30,8 @@
 #include "rgb-jpeg.h"
 #include "trim-marks.h"
 #include "colors/cms/profile.h"
+#include "display/picture-channels.h"
+#include "extension/internal/picture-channel-report.h"
 #include "display/psd-pixels.h"
 #include "display/tiff-pixels.h"
 #ifdef WITH_POPPLER
@@ -435,14 +437,26 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
         tiff = read_psd(data);
     } else if (looks_like_tiff(data)) {
         tiff = read_tiff(data);
+        if (!tiff) {
+            // Never let a second decoder guess that the last ink is opacity.
+            auto const channels = tiff_channels(data);
+            if (channels == PictureChannels::OtherInks) {
+                throw std::runtime_error(other_inks_message());
+            }
+            if (channels == PictureChannels::Extra) throw std::runtime_error(extra_channels_message());
+        }
         // CapyPDF's TIFF reader rejects depths other than eight bits. Use
         // the same full-depth path as RGBA for upright, three-channel RGB16.
         // Rotated images need a pixel transform and extra samples need a policy.
         if (!samples && tiff && tiff->model == RasterPixels::Model::RGB && tiff->alpha.empty()) {
-            if (tiff->bits != 16 || tiff->left_out) return {};
+            if (tiff->left_out && tiff->bits != 8) throw std::runtime_error(extra_channels_message());
+            if (tiff->bits != 16 && !tiff->left_out) return {};
             std::uint16_t orientation = 0;
             tiff_embedded_profile(data, &orientation);
-            if (orientation != 1) return {};
+            if (orientation != 1) {
+                if (tiff->left_out) throw std::runtime_error(extra_channels_message());
+                return {};
+            }
         }
     }
     if (!tiff) return {};
@@ -488,6 +502,7 @@ std::optional<CapyPDF_ImageId> Document::add_own_pixels(std::string_view data, c
     auto image = builder.build();
     auto id = _gen.add_image(image, props);
     if (tiff->model == RasterPixels::Model::CMYK) remember_picture(id, tiff->profile);
+    if (tiff->left_out) _pictures_with_extra_channels.insert(id.id);
     return id;
 }
 
@@ -620,6 +635,9 @@ void Document::remember_picture(CapyPDF_ImageId image, std::string_view profile)
 void Document::report_picture(CapyPDF_ImageId image)
 {
     // Even on a cache hit the placement has its own name.
+    // Only verified colour and the explicitly marked alpha were printed.
+    // An incomplete page cannot replace a good editable Illustrator file.
+    if (_pictures_with_extra_channels.contains(image.id)) report.error(current_object, extra_channels_message());
     if (auto it = _picture_warnings.find(image.id); it != _picture_warnings.end()) {
         report.add(current_object, it->second, Severity::Warning, true);
     }
