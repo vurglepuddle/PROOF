@@ -62,6 +62,7 @@
 #include "extension/internal/ai/ai-native-import.h"
 #include "extension/internal/ai/ai-native-text.h"
 #include "extension/internal/ai/ai-native-writer.h"
+#include "extension/internal/pdfinput/ai-offboard.h"
 #include "extension/internal/ai/ai-native-writer-string.h"
 #include "extension/internal/ai/ai-legacy-output.h"
 #include "libnrtype/font-factory.h"
@@ -71,7 +72,6 @@
 #include <PDFDoc.h>
 #include "extension/internal/pdfinput/poppler-transition-api.h"
 #include "extension/internal/pdfinput/ai-native-open.h"
-#include "extension/internal/pdfinput/ai-offboard.h"
 #include "extension/internal/pdfinput/rgb-overprint.h"
 #endif
 #if defined(WITH_POPPLER) && defined(WITH_CAPYPDF)
@@ -1623,6 +1623,7 @@ TEST_F(AiNativeImportTest, MatchingAppearanceBecomesOnePathWithEditablePaintsOnR
     ASSERT_TRUE(b);
     ASSERT_EQ(b->notes.size(), 1u);
     EXPECT_NE(b->notes[0].find("without a link to the named appearance style"), std::string::npos);
+    EXPECT_EQ(AN::take_appearance_notice(*b->document).named_styles, 1u);
     auto check = [](SPDocument *doc) {
         auto paths = elements(doc->getReprRoot(), "svg:path");
         ASSERT_EQ(paths.size(), 1u);
@@ -1644,6 +1645,7 @@ TEST_F(AiNativeImportTest, MatchingAppearanceBecomesOnePathWithEditablePaintsOnR
     auto local = make(records(layer(drawn + original + "1 () XW\n")));
     ASSERT_TRUE(local);
     EXPECT_TRUE(local->notes.empty());
+    EXPECT_FALSE(AN::take_appearance_notice(*local->document).needed());
     check(local->document.get());
 }
 
@@ -1723,6 +1725,39 @@ TEST_F(AiNativeImportTest, VectorOpacityMaskIsEditableAndSurvivesReopen)
     auto final_paths = elements(final_mask[0], "svg:path"); ASSERT_EQ(final_paths.size(), 1u);
     EXPECT_EQ(saved->getObjectByRepr(final_paths[0])->style->fill.getColor().getValues(),
               (std::vector<double>{1, 1, 1}));
+}
+
+TEST_F(AiNativeImportTest, ArtworkAndMaskReportEachUnusedGradientStopOnce)
+{
+    // Illustrator's linear gradient definitions run last first.
+    std::string const setup =
+        "%AI5_BeginGradient: (G)\n(G) 0 3 Bd\n[\n0 0 0 0.5 1 50 100 Bs\n"
+        "0 0 0 1 1 50 100 Bs\n0 0 0 0 1 50 0 Bs\nBD\n%AI5_EndGradient\n";
+    std::string const gradient = "10 20 m 90 20 L 90 60 L 10 60 L h\nBb\n0 (G) 10 20 0 80 1 0 0 1 0 0 Bg\nf\n0 BB\n";
+    auto const masked = "0 g\n" + rect + vector_mask(gradient, 0);
+    for (auto const &art : {gradient + masked + gradient, masked + gradient}) {
+        auto b = make(records(layer(art), setup));
+        ASSERT_TRUE(b);
+        ASSERT_EQ(b->notes.size(), 1u);
+        EXPECT_NE(b->notes[0].find("1 unused gradient stop at 100% was left out"), std::string::npos) << b->notes[0];
+        auto &doc = *b->document;
+        auto const modified = doc.isModifiedSinceSave();
+        auto const notice = AN::take_appearance_notice(doc);
+        EXPECT_EQ(notice.first_gradient, "G");
+        EXPECT_EQ(notice.unused_stops, 1u);
+        EXPECT_EQ(notice.named_styles, 0u);
+        EXPECT_FALSE(AN::take_appearance_notice(doc).needed());
+        EXPECT_EQ(doc.isModifiedSinceSave(), modified);
+        unsigned vectors = 0;
+        for (auto vec : elements(doc.getDefs()->getRepr(), "svg:linearGradient")) {
+            auto const stops = elements(vec, "svg:stop");
+            if (stops.empty()) continue;
+            ++vectors;
+            ASSERT_EQ(stops.size(), 2u);
+            EXPECT_EQ(attr(stops.back(), "offset"), "1");
+        }
+        EXPECT_EQ(vectors, 2u);
+    }
 }
 
 TEST_F(AiNativeImportTest, OpacityMaskGradientsHaveTheirOwnCoverageColorsAndSurviveReopen)

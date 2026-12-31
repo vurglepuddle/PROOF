@@ -20,6 +20,7 @@
 #include "inkscape.h"
 #include "io/file.h"
 #include "io/file-export-status.h"
+#include "ui/dialog/ai-open-notice.h"
 #include "ui/error-reporter.h"
 #include "ui/widget/canvas-notice.h"
 #include "ui/widget/gtk-registry.h"
@@ -197,6 +198,33 @@ TEST_F(FileOpenNoticeTest, ANewCanvasWarningOutlivesThePreviousTimer)
     EXPECT_TRUE(notice->get_reveal_child());
     notice->hide();
     EXPECT_FALSE(notice->get_reveal_child());
+}
+
+TEST_F(FileOpenNoticeTest, AppearanceChangesShareOneDocumentNotice)
+{
+    namespace AN = Inkscape::Extension::Internal::AiNative;
+    using Inkscape::UI::Dialog::ai_open_notice;
+    auto other = SPDocument::createNewDocFromMem(std::string_view("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    ASSERT_TRUE(other);
+    auto const modified = _doc->isModifiedSinceSave();
+    AN::queue_appearance_notice(*_doc, {2, 1, "Tint & <yellow>"});
+    EXPECT_FALSE(AN::take_appearance_notice(*other).needed());
+    auto const notice = AN::take_appearance_notice(*_doc);
+    EXPECT_FALSE(AN::take_appearance_notice(*_doc).needed());
+    EXPECT_EQ(_doc->isModifiedSinceSave(), modified);
+    auto const text = ai_open_notice({2, 1}, notice, true).raw();
+    for (auto phrase : {"2 variables", "1 data set", "2 paths", "At 100% PROOF", "1 unused gradient stop.",
+                        "Tint & <yellow>", "outside the artboards"}) {
+        EXPECT_NE(text.find(phrase), std::string::npos) << text;
+    }
+    auto const reminder = text.find("Save a copy");
+    EXPECT_NE(reminder, std::string::npos);
+    EXPECT_EQ(reminder, text.rfind("Save a copy"));
+    EXPECT_TRUE(ai_open_notice({}, {}, false).empty());
+    auto const only = ai_open_notice({}, {1, 3, "untrusted\nlabel"}, false).raw();
+    EXPECT_NE(only.find("1 path kept"), std::string::npos);
+    EXPECT_NE(only.find("3 unused gradient stops"), std::string::npos);
+    EXPECT_EQ(only.find("untrusted"), std::string::npos);
 }
 
 TEST_F(FileOpenNoticeTest, OneLibraryNoticeStaysWithTheOpenedDocument)

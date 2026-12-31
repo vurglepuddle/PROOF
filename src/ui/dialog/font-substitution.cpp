@@ -34,7 +34,7 @@
 #include "document.h"
 #include "extension/internal/ai/ai-native-fonts.h"
 #include "extension/internal/pdfinput/ai-native-open.h"
-#include "extension/internal/pdfinput/ai-offboard.h"
+#include "ui/dialog/ai-open-notice.h"
 #include "inkscape-window.h"
 #include "inkscape.h"
 #include "link-missing.h"
@@ -460,8 +460,9 @@ void checkFontSubstitutions(SPDesktop *desktop)
     bool const unchecked = openedUnchecked(doc);
     bool const offboard = AiNative::take_offboard_notice(*doc);
     auto const library = AiNative::take_variable_notice(*doc);
+    auto const appearance = AiNative::take_appearance_notice(*doc);
     if (!show_substituted && missing.empty() && !missingLinksToShow(doc) && !unchecked && !offboard &&
-        !library.needs_notice()) {
+        !library.needs_notice() && !appearance.needed()) {
         return;
     }
     bool const show_missing = !missing.empty();
@@ -471,7 +472,7 @@ void checkFontSubstitutions(SPDesktop *desktop)
     // of the screen. It is shown once the window is there.
     auto const serial = doc->serial();
     auto tries = std::make_shared<int>(0);
-    Glib::signal_idle().connect([desktop, serial, show_substituted, show_missing, unchecked, offboard, library, tries] {
+    Glib::signal_idle().connect([desktop, serial, show_substituted, show_missing, unchecked, offboard, library, appearance, tries] {
         // The window and the document it was opened for, while both are still there.
         auto const shown = [desktop, serial]() -> SPDocument * {
             auto const &desktops = INKSCAPE.get_desktops();
@@ -510,25 +511,7 @@ void checkFontSubstitutions(SPDesktop *desktop)
             MissingFonts(desktop, std::move(list), msg, true).run();
         }
         // Show this after any modal dialogs, while the same drawing is still in view.
-        Glib::ustring notice;
-        if (library.needs_notice()) {
-            if (library.incomplete) {
-                notice = _("PROOF could not read the Illustrator variable library.");
-            } else {
-                auto const variables = Glib::ustring::compose(
-                    ngettext("%1 variable", "%1 variables", library.variables), library.variables);
-                auto const data = Glib::ustring::compose(
-                    ngettext("%1 data set", "%1 data sets", library.data_sets), library.data_sets);
-                notice = Glib::ustring::compose(_("PROOF did not import %1 and %2."), variables, data);
-            }
-            notice += "\n";
-            notice += _("Save a copy to keep the original file and its data.");
-        }
-        if (offboard) {
-            if (!notice.empty()) notice += "\n\n";
-            notice += _("The PDF check didn't cover artwork outside the artboards.\n"
-                        "Use Zoom Drawing to review it before printing.");
-        }
+        auto const notice = ai_open_notice(library, appearance, offboard);
         if (!notice.empty() && shown()) desktop->showNotice(notice);
         return false;
     });

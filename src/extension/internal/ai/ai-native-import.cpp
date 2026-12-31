@@ -514,6 +514,7 @@ public:
     std::size_t gradient_text = 0;
     std::vector<std::string> approximate_pens;
     std::size_t unused_gradient_end_stops = 0;
+    int first_unused_gradient = -1;
     std::size_t named_path_styles = 0;
     std::size_t glyphs_missing_text = 0; ///< Text objects with characters their font lacks.
     std::size_t path_text = 0; ///< Parameter brackets expanded to editable path distances.
@@ -698,7 +699,7 @@ void Builder::run()
         auto const counts = std::tuple(hidden_text, empty_text, overflowing_text, optical_kerning, knockouts,
                                        hidden_links_missing, substituted_text, glyphs_missing_text, unordered_text,
                                        gradient_text, paragraph_styled_text, path_text, path_options, mesh_outlines, mesh_cut, mesh_split,
-                                       foreign_objects, hidden_foreign, unused_gradient_end_stops, named_path_styles);
+                                       foreign_objects, hidden_foreign, unused_gradient_end_stops, first_unused_gradient, named_path_styles);
         auto const id = pattern_tile(int(i));
         automatic_path_text.resize(auto_paths); // These definitions are not painted with.
         approximate_pens.resize(old_pens);
@@ -709,7 +710,7 @@ void Builder::run()
         foreign_error = foreign;
         std::tie(hidden_text, empty_text, overflowing_text, optical_kerning, knockouts, hidden_links_missing,
                  substituted_text, glyphs_missing_text, unordered_text, gradient_text, paragraph_styled_text, path_text, path_options, mesh_outlines,
-                 mesh_cut, mesh_split, foreign_objects, hidden_foreign, unused_gradient_end_stops, named_path_styles) = counts;
+                 mesh_cut, mesh_split, foreign_objects, hidden_foreign, unused_gradient_end_stops, first_unused_gradient, named_path_styles) = counts;
         if (placed) continue;
         for (auto *child = _defs->firstChild(); child; child = child->next()) {
             auto const *child_id = child->attribute("id");
@@ -1822,6 +1823,9 @@ std::string Builder::gradient_vector(int index)
 {
     auto const key = std::pair(index, _in_opacity_mask);
     if (auto it = _vectors.find(key); it != _vectors.end()) return it->second;
+    // The same source can supply both an artwork vector and mask coverage.
+    // An unused source stop should be reported once across both vectors.
+    bool const count_stops = !_vectors.contains({index, !_in_opacity_mask});
     auto const &g = _ai.gradients[index];
     auto vec = create("svg:linearGradient");
     auto const id = unique("gradient");
@@ -1839,7 +1843,10 @@ std::string Builder::gradient_vector(int index)
                 padding = &a;
             } else if (a.color != padding->color || a.opacity != padding->opacity ||
                        a.ink != padding->ink || a.tint != padding->tint) {
-                ++unused_gradient_end_stops;
+                if (count_stops) {
+                    if (!unused_gradient_end_stops) first_unused_gradient = index;
+                    ++unused_gradient_end_stops;
+                }
                 continue;
             }
         }
@@ -2593,6 +2600,14 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
         notes.push_back(count(b.unused_gradient_end_stops, "unused gradient stop at 100% was left out",
                              "unused gradient stops at 100% were left out") +
                         "; Illustrator extends with the first stop there, where SVG uses the last");
+    }
+    if (b.named_path_styles || b.unused_gradient_end_stops) {
+        AppearanceNotice notice{b.named_path_styles, b.unused_gradient_end_stops, {}};
+        if (b.first_unused_gradient >= 0) {
+            auto const &name = ai.gradients[b.first_unused_gradient].name;
+            if (name.size() <= 140) notice.first_gradient = name;
+        }
+        queue_appearance_notice(*doc, std::move(notice));
     }
     if (b.named_path_styles) {
         notes.push_back(count(b.named_path_styles, "path kept its fill and stroke", "paths kept their fills and strokes") +

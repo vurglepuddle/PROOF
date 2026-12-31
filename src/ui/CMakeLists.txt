@@ -390,6 +390,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/choose-file.h
 	dialog/choose-file-utils.h
 	dialog/clonetiler.h
+	dialog/ai-open-notice.h
 	dialog/ai-palette.h
 	dialog/color-item.h
 	dialog/command-palette.h

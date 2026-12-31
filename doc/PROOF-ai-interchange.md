@@ -165,7 +165,11 @@ explicit refusals include:
   Illustrator extends a gradient beyond its end with the first stop at 100%.
   SVG uses the last. When opening native artwork PROOF keeps repeats that
   match the first in colour, ink, tint and opacity. It reports and skips
-  differing repeats. On native save even a small channel change at the
+  differing repeats. The opening notice counts a skipped stop only once
+  if the same gradient appears both in ordinary artwork and in a mask.
+  Check the named gradient before saving a copy. The notice can also
+  report editable paths whose links to named appearance styles were
+  lost. On native save even a small channel change at the
   last stop can round to a different printed value, so only matching
   paint and opacity qualify. Equal positions inside the ramp still
   make hard edges.
