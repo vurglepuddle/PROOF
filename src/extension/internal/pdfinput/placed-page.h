@@ -32,6 +32,19 @@ inline constexpr double PLACED_PAGE_PIXELS = 4096;
 /// Whether `data` starts as a PDF does (an .ai of Illustrator 9 or later too).
 bool looks_like_pdf(std::string_view data);
 
+/// The original crop (PDF units, y up) and inherited clockwise /Rotate.
+struct PlacedPageGeometry
+{
+    Geom::Rect crop;
+    int rotation; // 0, 90, 180 or 270 degrees
+
+    /// Bounds after applying the Form's rotation and origin adjustment.
+    Geom::Rect display_box() const;
+};
+
+/// For PDF export. The native Illustrator reader still requires an unturned crop.
+std::optional<PlacedPageGeometry> placed_page_geometry(std::string const &path, std::string *why, int index);
+
 /// The crop box (PDF units, y up) of page `index` (from 1) of the PDF at `path` (UTF-8), or
 /// nothing with the reason in `why`: it can't be read, has no such page, or the page is turned.
 std::optional<Geom::Rect> placed_page_crop(std::string const &path, std::string *why = nullptr, int index = 1);

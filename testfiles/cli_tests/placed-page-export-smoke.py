@@ -1,8 +1,9 @@
 """Placed PDF pages (linked .pdf and .ai), on the canvas and in the exported PDF (requires Pillow
 and pypdf).
 
-Two small PDFs are written here: one with a spot ink, CMYK numbers and type on page 1 and a
-CMYK picture on page 2, one with a separate CMYK picture. A drawing places them by link,
+Three small PDFs are written here. They include a spot ink, CMYK numbers and type on page 1,
+a CMYK picture on page 2, a separate CMYK picture and three turned pages with a shared
+spot ink and an offset crop. A drawing places them by link,
 pages 1 and 2 each twice, and is exported with the built editor,
 as PDF 2.0 and PDF 1.7 (both use a cross-reference stream). The page must go into
 the PDF as it is: the spot ink by its name, the numbers and the picture's samples unchanged, the
@@ -60,6 +61,27 @@ def spot_pdf():
         70: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         80: stream(PICTURE, b" /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceCMYK "
                            b"/BitsPerComponent 8"),
+    })
+
+
+# A black mark in the bottom left distinguishes rotations from reflections.
+# Cyan outside the crop should never show through a letterbox.
+TURNED_CONTENT = (b"1 0 0 0 k 0 0 230 140 re f /Turn cs 1 scn 10 20 100 100 re f "
+                  b"0 0 1 0 k 110 20 100 100 re f 0 0 0 1 k 10 20 40 20 re f")
+
+
+def turned_pdf():
+    # An inherited turn and crop, a page override and a negative quarter turn.
+    return pdf({
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 230 140] "
+           b"/CropBox [10 20 210 120] /Rotate 90 /Resources 6 0 R >>",
+        3: b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        4: b"<< /Type /Page /Parent 2 0 R /Rotate 180 /Contents 7 0 R >>",
+        5: b"<< /Type /Page /Parent 2 0 R /Rotate -90 /Contents 7 0 R >>",
+        6: b"<< /ColorSpace << /Turn [/Separation /TurnedOrange /DeviceCMYK 8 0 R] >> >>",
+        7: stream(TURNED_CONTENT),
+        8: b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>",
     })
 
 
@@ -204,17 +226,22 @@ def main():
     if args.native_only:
         native_control(out, exe, check, run)
         report(out, checks)
+    (out / "turned.pdf").write_bytes(turned_pdf())
     svg = out / "placed.svg"
     image = '<image preserveAspectRatio="none" '
     svg.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
         'xmlns:proof="urn:x-proof:document:1" '
-        'width="400" height="300" viewBox="0 0 400 300">'
+        'width="900" height="300" viewBox="0 0 900 300">'
         + image + 'x="0" y="0" width="200" height="100" xlink:href="spot.pdf"/>'
         + image + 'x="0" y="150" width="100" height="50" xlink:href="spot.pdf"/>'
         + image + 'x="250" y="0" width="100" height="100" xlink:href="picture.pdf"/>'
         + image + 'x="250" y="150" width="100" height="100" proof:pdf-page="2" xlink:href="spot.pdf"/>'
         + image + 'x="125" y="150" width="50" height="50" proof:pdf-page="2" xlink:href="spot.pdf"/>'
+        + '<image x="400" y="0" width="150" height="200" xlink:href="turned.pdf"/>'
+        + image + 'x="440" y="200" width="50" height="100" xlink:href="turned.pdf"/>'
+        + image + 'x="570" y="0" width="100" height="200" proof:pdf-page="3" xlink:href="turned.pdf"/>'
+        + image + 'x="690" y="0" width="200" height="100" proof:pdf-page="2" xlink:href="turned.pdf"/>'
         + "</svg>", encoding="utf-8")
 
     # Where each page shows, in the drawing's units, and what it shows there.
@@ -222,7 +249,13 @@ def main():
              ("the second placement", (25, 175), "orange"), ("the picture's black", (275, 25), "black"),
              ("the picture's cyan", (325, 25), "cyan"), ("nothing placed", (375, 250), "white"),
              ("page 2 black", (275, 175), "black"), ("page 2 cyan", (325, 175), "cyan"),
-             ("page 2 repeated", (137, 162), "black")]
+             ("page 2 repeated", (137, 162), "black"),
+             ("90 top", (475, 50), "orange"), ("90 bottom", (475, 150), "yellow"),
+             ("90 mark", (435, 16), "black"), ("90 margin", (415, 40), "white"),
+             ("90 repeat", (465, 223), "orange"), ("90 repeat bottom", (465, 276), "yellow"),
+             ("270 top", (620, 50), "yellow"), ("270 bottom", (620, 150), "orange"),
+             ("270 mark", (660, 180), "black"), ("180 left", (740, 50), "yellow"),
+             ("180 right", (840, 50), "orange"), ("180 mark", (870, 10), "black")]
 
     def looks(rgb, what):
         r, g, b = rgb
@@ -268,6 +301,13 @@ def main():
             check(f"{name}: page 2's transparency group", form["/Group"]["/CS"] == "/DeviceCMYK")
             check(f"{name}: shared font copied once", spot_forms and
                   form["/Resources"]["/Font"].raw_get("/F1") == spot_forms[0]["/Resources"]["/Font"].raw_get("/F1"))
+        turned = [f for f in all_forms if TURNED_CONTENT in f.get_data()]
+        check(f"{name}: three turned forms for four placements", len(turned) == 3, str(len(turned)))
+        check(f"{name}: turned pages keep their crop", len(turned) == 3 and all(
+              list(form["/BBox"]) == [10, 20, 210, 120] for form in turned))
+        check(f"{name}: turned pages retain the named spot", len(turned) == 3 and all(
+              list(form["/Resources"]["/ColorSpace"]["/Turn"][:2]) == ["/Separation", "/TurnedOrange"]
+              for form in turned))
         check(f"{name}: no stand-in left", all(b"/PROOFStandIn" not in f.get_data() for f in all_forms))
         raw = target.read_bytes()
         check(f"{name}: an update appended", raw.count(b"startxref") == 2 and raw.rstrip().endswith(b"%%EOF"))
@@ -301,12 +341,19 @@ def main():
     check("SVG reopen: same selected pages", reopened.is_file() and canvas.is_file() and
           Image.open(reopened).tobytes() == Image.open(canvas).tobytes())
     invalid = out / "invalid.svg"
-    invalid.write_text(svg.read_text(encoding="utf-8").replace('proof:pdf-page="2"', 'proof:pdf-page="3"'), encoding="utf-8")
+    bad = svg.read_text(encoding="utf-8").replace('proof:pdf-page="2"', 'proof:pdf-page="3"', 1)
+    invalid.write_text(bad.replace('proof:pdf-page="2"', 'proof:pdf-page="0"', 1), encoding="utf-8")
     failed = out / "invalid.pdf"
     r = run("invalid-page", [exe, invalid, f"--export-filename={failed}"])
-    # As every missing link since 2026-11-13: the export goes on and names the picture.
+    # The linked file exists. Report the unavailable page and the invalid number separately.
     said = "".join(part if isinstance(part, str) else part.decode("utf-8", "replace") for part in (r.stdout or "", r.stderr or ""))
-    check("missing selected page: export names it", r.returncode == 0 and "Linked picture is missing" in said, said[-300:])
+    check("missing selected page: export names it", r.returncode == 0 and "Could not read page 3" in said, said[-300:])
+    check("invalid page: export names it", "invalid page number" in said, said[-300:])
+    stem = out / "omissions"
+    r = run("check-omissions", [args.pdftoppm.resolve(), "-r", "96", "-singlefile", "-png", failed, stem])
+    omitted = Image.open(stem.with_suffix(".png")).convert("RGB") if r.returncode == 0 else None
+    check("bad selections: no substitution of page 1", omitted is not None and
+          all(looks(omitted.getpixel(point), "white") for point in ((275, 175), (137, 162))))
 
     native_control(out, exe, check, run)
     report(out, checks)

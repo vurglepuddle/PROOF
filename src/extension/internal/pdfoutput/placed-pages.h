@@ -24,13 +24,16 @@
 #include <string>
 #include <vector>
 
+#include "extension/internal/pdfinput/placed-page.h"
+
 namespace Inkscape::Extension::Internal::PdfBuilder {
 
 struct PlacedPage
 {
     std::string file;   ///< The placed PDF (UTF-8).
     std::string marker; ///< What the stand-in's content holds and no other's does.
-    int index = 1;     ///< The selected page, from 1.
+    int index = 1;      ///< The selected page, from 1.
+    PlacedPageGeometry geometry; ///< Fixed when sizing the stand-in, checked before replacement.
 };
 
 /// A picture in a spot ink. Zero is paper and the maximum is the chosen tint.

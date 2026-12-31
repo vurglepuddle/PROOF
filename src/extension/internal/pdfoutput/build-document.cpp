@@ -526,15 +526,16 @@ std::optional<std::pair<CapyPDF_TransparencyGroupId, Geom::Rect>> Document::plac
     }
     if (!looks_like_pdf(std::string_view(head, 5))) return placed;
     std::string why;
-    auto const crop = placed_page_crop(filename, &why, index);
-    if (!crop) {
+    auto const page = placed_page_geometry(filename, &why, index);
+    if (!page) {
         if (index != 1 && _placed_error.empty()) _placed_error = "a selected placed page can't go into the PDF: " + why;
         g_warning("A placed page can't go into the PDF: %s (%s)", why.c_str(), filename.c_str());
         return placed;
     }
     std::string marker;
-    placed = std::pair(stand_in(*crop, marker), *crop);
-    _placed.push_back({filename, marker, index});
+    auto const box = page->display_box();
+    placed = std::pair(stand_in(box, marker), box);
+    _placed.push_back({filename, marker, index, *page});
 #endif
     return placed;
 }

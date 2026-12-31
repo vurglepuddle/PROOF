@@ -34,9 +34,16 @@ bool looks_like_pdf(std::string_view data)
     return data.substr(0, 5) == "%PDF-";
 }
 
-std::optional<Geom::Rect> placed_page_crop(std::string const &path, std::string *why, int index)
+Geom::Rect PlacedPageGeometry::display_box() const
 {
-    auto fail = [why](char const *reason) -> std::optional<Geom::Rect> {
+    if (rotation == 0) return crop;
+    bool const swap = rotation == 90 || rotation == 270;
+    return Geom::Rect::from_xywh(0, 0, swap ? crop.height() : crop.width(), swap ? crop.width() : crop.height());
+}
+
+std::optional<PlacedPageGeometry> placed_page_geometry(std::string const &path, std::string *why, int index)
+{
+    auto fail = [why](char const *reason) -> std::optional<PlacedPageGeometry> {
         if (why) *why = reason;
         return {};
     };
@@ -52,13 +59,25 @@ std::optional<Geom::Rect> placed_page_crop(std::string const &path, std::string 
     }
     auto *page = pdf->getPage(index);
     if (!page) return fail("its selected page can't be read");
-    if (page->getRotate() % 360 != 0) return fail("its selected page is turned");
+    int const rotation = (page->getRotate() % 360 + 360) % 360;
+    if (rotation % 90) return fail("its selected page has an invalid rotation");
     auto const &c = page->getCropBox();
     if (!std::isfinite(c.x1) || !std::isfinite(c.y1) || !std::isfinite(c.x2) || !std::isfinite(c.y2) || c.x2 <= c.x1 ||
         c.y2 <= c.y1) {
         return fail("its selected page has no area");
     }
-    return Geom::Rect(Geom::Point(c.x1, c.y1), Geom::Point(c.x2, c.y2));
+    return PlacedPageGeometry{Geom::Rect(Geom::Point(c.x1, c.y1), Geom::Point(c.x2, c.y2)), rotation};
+}
+
+std::optional<Geom::Rect> placed_page_crop(std::string const &path, std::string *why, int index)
+{
+    auto const page = placed_page_geometry(path, why, index);
+    if (!page) return {};
+    if (page->rotation) {
+        if (why) *why = "its selected page is turned";
+        return {};
+    }
+    return page->crop;
 }
 
 #ifdef HAVE_POPPLER_CAIRO

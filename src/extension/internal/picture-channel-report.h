@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <optional>
 #include <string_view>
+#include <glibmm/ustring.h>
 #include <2geom/affine.h>
 #include "extension/export-report.h"
 #include "object/sp-image.h"
@@ -50,7 +51,14 @@ inline void report_missing_picture(ExportReport &report, SPImage const &image, s
     if (issue == Preflight::PictureIssue::OtherInks) {
         report.error(object, other_inks_message());
     } else if (issue == Preflight::PictureIssue::Unreadable) {
-        report.error(object, _("The linked picture could not be read. Check its format, contents and permissions."));
+        if (auto const page = image.pdfPage(); page > 1) {
+            report.error(object, Glib::ustring::compose(
+                _("Could not read page %1 of the linked picture. Check its page count and contents."), page));
+        } else if (page == 0) {
+            report.error(object, _("The linked picture has an invalid page number. Choose a page starting at 1."));
+        } else {
+            report.error(object, _("The linked picture could not be read. Check its format, contents and permissions."));
+        }
     } else {
         report.missing_link(object, image.linkedFile(), action);
     }

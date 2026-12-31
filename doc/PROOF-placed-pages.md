@@ -25,8 +25,8 @@ a page from another PDF. So the export draws a stand-in where each placed page
 goes, and replaces it once the file is written
 (`src/extension/internal/pdfoutput/placed-pages.*`):
 
-1. The stand-in is a form with the page's crop box, one per file and selected page, drawn
-   at every placement with the matrix that puts the crop box on the picture's
+1. The stand-in is a form with the displayed crop dimensions, one per
+   file and selected page. Each placement fits that form to the picture's
    box. An empty marked-content sequence identifies this temporary Form.
    The first tag is `/PROOFStandIn1`. Placed pages and spot pictures share
    one sequence of tags, independent of how the writer spells coordinates.
@@ -36,7 +36,11 @@ goes, and replaces it once the file is written
    and otherwise as they are (Poppler's
    `writeObject`, which copies streams undecoded). Each stand-in is written
    again as a form of the page's content, its resources and its transparency
-   group.
+   group. A quarter turn swaps width and height before fitting. For a page
+   with a clockwise turn of 90, 180 or 270 degrees, the final Form keeps
+   the source crop as its bounding box. Its matrix turns that crop and
+   moves its lower left to the origin. A changed crop or rotation between
+   sizing and replacement stops export.
 3. These are appended as an incremental update, with cross-references of the
    kind the file has: a stream after PDF 1.5, a table before. Nothing touches
    the file until the update is whole.
@@ -62,9 +66,10 @@ which isn't shown yet", "... it can't be read as a PDF" (an `.ai` of Illustrator
 
 Since 2026-10-22 the imported image keeps `proof:pdf-page` (from 1; absent
 means page 1). SVG save/reopen, duplicate placements and Undo/Redo
-use that selection on screen and in PDF output. Invalid or unavailable page
-numbers fail closed; PDF export fails rather than printing page 1 instead.
-Rotated pages and other crop boxes remain unsupported.
+use that selection on screen and in PDF output. An unavailable selected
+page is reported with its page number during export. Page 1 is never
+substituted. A turned page in an existing SVG link can print, but native
+Illustrator import still requires an unturned page and a matching crop.
 
 ## Measured (2026-10-17)
 
@@ -98,8 +103,9 @@ decodes/converts the two huge pictures twelve times per page render, about
 
 ## Limits
 
-- Only unrotated pages cropped to their crop box. A generic linked PDF defaults
-  to page 1; imported Illustrator placements retain their selected page.
+- Only the crop box. A generic linked PDF defaults to page 1. SVG links
+  support turns in multiples of 90 degrees, including inherited rotation.
+  Illustrator placements retain their selected page under the limits above.
 - The modern native `.ai` writer refuses linked PDF/AI pages explicitly;
   its supported links are raster pictures. The older Cairo `.ai` export puts
   a placed page as the picture drawn for the screen, not as the page.
@@ -119,16 +125,19 @@ decodes/converts the two huge pictures twelve times per page render, about
   its colour; page 2 survives SVG save/reopen and changing the selection back
   and forth, with separate cached drawings; invalid/unavailable pages,
   another box and a PostScript `.ai` refused with the reason.
-- `testfiles/cli_tests/placed-page-export-smoke.py` (69 checks, in
-  `tools\run-focused-suites.ps1`): two PDFs written there, one with a spot ink,
+- `testfiles/cli_tests/placed-page-export-smoke.py` (113 checks, in
+  `tools\run-focused-suites.ps1`): three PDFs written there, one with a spot ink,
   CMYK numbers and type and a second page with its own crop, CMYK picture and
-  transparency group, one with a separate CMYK picture. Pages 1 and 2 are each
-  placed twice, as PDF 2.0 and 1.4: one form per repeated page, resources
+  transparency group, one with a separate CMYK picture and one with an
+  offset crop shared by three turned pages. The latter checks orientation,
+  a repeated link, a named spot and an asymmetric corner mark. PDF 2.0
+  and 1.7 checks cover one form per repeated page, resources
   shared across pages copied once, its content, the spot ink
   by name and its CMYK, the font, the page's box, the picture's samples, no
   stand-in, an update appended, read strictly, drawn without complaint, and
   where each shows on the printed page and on the canvas; SVG reopen and
-  failed export of an unavailable page.
+  specific notices for unavailable and invalid pages, with both placements
+  omitted from the rendered PDF.
   Seven checks use independent native Illustrator records and a PDF page:
   page 2 passes the visual gate, survives SVG save/reopen, retains its original
   PDF vectors and crop, and draws its colours in position. `--native-only`

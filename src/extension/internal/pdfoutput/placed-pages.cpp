@@ -105,6 +105,16 @@ std::string decoded(Object &o)
     return text;
 }
 
+// The linked file is reopened after CapyPDF has positioned the stand-in.
+// A different crop or orientation would put the replacement in the wrong place.
+bool same_page_geometry(::Page *page, PlacedPageGeometry const &expected)
+{
+    if (!page || (page->getRotate() % 360 + 360) % 360 != expected.rotation) return false;
+    auto const &box = page->getCropBox();
+    return box.x1 == expected.crop.left() && box.y1 == expected.crop.top() &&
+           box.x2 == expected.crop.right() && box.y2 == expected.crop.bottom();
+}
+
 struct Source
 {
     std::shared_ptr<PDFDoc> pdf;
@@ -183,6 +193,10 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
             return false;
         }
         auto page = pdf->getPage(p.index);
+        if (!same_page_geometry(page, p.geometry)) {
+            error = "a placed file's selected page is missing or its layout changed: " + p.file;
+            return false;
+        }
         std::vector<Ref> found;
         std::string incompatible;
         auto check = [&](Object const &object) {
@@ -289,8 +303,8 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
             if (selected.file != p.file) continue;
             auto *page = selected.index >= 1 && selected.index <= pdf->getNumPages()
                              ? pdf->getPage(selected.index) : nullptr;
-            if (!page || page->getRotate() % 360 != 0) {
-                error = "a placed file's selected page is missing or turned: " + p.file;
+            if (!same_page_geometry(page, selected.geometry)) {
+                error = "a placed file's selected page is missing or its layout changed: " + p.file;
                 return false;
             }
             if (auto *resources = page->getResourceDictObject()) {
@@ -349,7 +363,21 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         auto const &crop = page->getCropBox();
         update.begin(at);
         text << "<< /Type /XObject /Subtype /Form /BBox [" << number(crop.x1) << " " << number(crop.y1) << " "
-             << number(crop.x2) << " " << number(crop.y2) << "] /Resources ";
+             << number(crop.x2) << " " << number(crop.y2) << "]";
+        // /Rotate belongs to a page, not a Form. Keep the original /BBox
+        // and stream, mapping the turned crop to display_box() in PDF units.
+        switch (p.geometry.rotation) {
+            case 90:
+                text << " /Matrix [0 -1 1 0 " << number(-crop.y1) << " " << number(crop.x2) << "]";
+                break;
+            case 180:
+                text << " /Matrix [-1 0 0 -1 " << number(crop.x2) << " " << number(crop.y2) << "]";
+                break;
+            case 270:
+                text << " /Matrix [0 1 -1 0 " << number(crop.y2) << " " << number(-crop.x1) << "]";
+                break;
+        }
+        text << " /Resources ";
         if (auto *resources = page->getResourceDictObject(); resources && resources->isDict()) {
             PDFDoc::writeObject(resources, &text, from, source.offset, nullptr, cryptRC4, 0, at, nullptr);
         } else {
