@@ -16,10 +16,17 @@
 #ifndef SEEN_PATH_OUTLINE_H
 #define SEEN_PATH_OUTLINE_H
 
+#include <cstdint>
+#include <vector>
+
+enum SPStrokeJoinType : std::uint_least8_t;
+enum SPStrokeCapType : std::uint_least8_t;
+
 class SPDesktop;
 class SPItem;
 
 namespace Geom {
+  class Affine;
   class PathVector;
 }
 
@@ -28,6 +35,12 @@ namespace XML {
   class Node;
 }
 }
+
+/** Offset a centreline in pen space. Used by Stroke to Path and PDF stroke clips. */
+Geom::PathVector stroke_outline(Geom::PathVector const &fill, Geom::Affine const &pen,
+                                double stroke_width, double miter_limit, SPStrokeJoinType line_join,
+                                SPStrokeCapType line_cap, std::vector<double> const &dashes, double dash_offset,
+                                bool bbox_only);
 
 /**
  * Find the fill and stroke of the given item.

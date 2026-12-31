@@ -64,6 +64,7 @@ class GfxPath;
 class GfxPattern;
 class GfxTilingPattern;
 class GfxShading;
+class GfxPatchMeshShading;
 class GfxFont;
 class GfxImageColorMap;
 class Stream;
@@ -133,6 +134,7 @@ public:
     bool shouldMergePath(bool is_fill, const std::string &path);
     bool mergePath(GfxState *state, bool is_fill, const std::string &path, bool even_odd = false);
     void addPath(GfxState *state, bool fill, bool stroke, bool even_odd=false);
+    bool addMeshPatch(GfxState *state, GfxPatchMeshShading *shading);
     std::string addShadedFill(GfxState *state, GfxShading *shading, const Geom::Affine shading_tr);
 
     // Image handling
@@ -170,7 +172,7 @@ public:
     void beginTextObject(GfxState *state);
     void endTextObject(GfxState *state);
 
-    bool isPatternTypeSupported(GfxPattern *pattern);
+    bool isPatternTypeSupported(GfxPattern *pattern, bool overprint);
     void setFontStrategies(FontStrategies fs) { _font_strategies = fs; }
     static FontStrategies autoFontStrategies(FontStrategy s, FontList fonts);
 
@@ -188,6 +190,7 @@ public:
     void setBaseMatrix(Geom::Affine const &matrix) { _base_matrix = matrix; }
 
     // Clipping
+    bool setStrokeClip(GfxState *state);
     void setClip(GfxState *state, GfxClipType clip, bool is_bbox = false);
 
     // Layers i.e Optional Groups
@@ -207,6 +210,9 @@ private:
     void _init();
 
     // Pattern creation
+    bool _canImportMesh(GfxPatchMeshShading *shading) const;
+    gchar *_createMeshGradient(GfxState *state, GfxPatchMeshShading *shading,
+                               Geom::Affine const &matrix, std::string *boundary = nullptr);
     gchar *_createPattern(GfxPattern *pattern, GfxState *state, bool is_stroke=false);
     gchar *_createGradient(GfxState *state, GfxShading *shading, const Geom::Affine pat_matrix, bool stroke = false);
     bool _insideSoftMask() const;
@@ -270,6 +276,7 @@ private:
     GraphicsState _graphics;
     std::vector<GraphicsState> _saved_graphics;
 
+    void _prepareClip(bool is_bbox);
     Inkscape::XML::Node *_getClip(const Inkscape::XML::Node *node);
     Geom::PathVector _checkClip(const Inkscape::XML::Node *node, const Geom::Affine &node_tr) const;
     Inkscape::XML::Node *_addToContainer(const char *name);

@@ -20,6 +20,7 @@
 #pragma implementation
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -68,7 +69,7 @@
 //------------------------------------------------------------------------
 
 // Default max delta allowed in any color component for a shading fill.
-#define defaultShadingColorDelta (dblToCol( 1 / 2.0 ))
+#define defaultShadingColorDelta 0.5
 
 // Default max recursive depth for a shading fill.
 #define defaultShadingMaxDepth 6
@@ -253,11 +254,35 @@ PdfOperator PdfParser::opTab[] = {
 
 namespace {
 
-GfxPatch blankPatch()
+// Bisect one axis of a bicubic patch, preserving its outer and interior
+// control points. A fade that varies in only one direction needs strips,
+// not a square grid of identical pieces.
+void bisect_patch(GfxPatch const &p, bool rows, int fields, GfxPatch &a, GfxPatch &b)
 {
-    GfxPatch patch;
-    memset(&patch, 0, sizeof(patch)); // quick-n-dirty
-    return patch;
+    auto at = [rows](auto &net, int i, int j) -> auto & { return rows ? net[j][i] : net[i][j]; };
+    auto split = [&](auto const &src, auto &first, auto &last) {
+        for (int i = 0; i < 4; ++i) {
+            double const c0 = at(src, i, 0), c1 = at(src, i, 1);
+            double const c2 = at(src, i, 2), c3 = at(src, i, 3);
+            at(first, i, 0) = c0;
+            at(first, i, 1) = .5 * (c0 + c1);
+            at(first, i, 2) = .25 * (c0 + 2 * c1 + c2);
+            at(first, i, 3) = at(last, i, 0) = .125 * (c0 + 3 * c1 + 3 * c2 + c3);
+            at(last, i, 1) = .25 * (c1 + 2 * c2 + c3);
+            at(last, i, 2) = .5 * (c2 + c3);
+            at(last, i, 3) = c3;
+        }
+    };
+    split(p.x, a.x, b.x);
+    split(p.y, a.y, b.y);
+    for (int i = 0; i < 2; ++i) {
+        for (int k = 0; k < fields; ++k) {
+            auto const c0 = at(p.color, i, 0).c[k], c1 = at(p.color, i, 1).c[k];
+            at(a.color, i, 0).c[k] = c0;
+            at(a.color, i, 1).c[k] = at(b.color, i, 0).c[k] = .5 * (c0 + c1);
+            at(b.color, i, 1).c[k] = c1;
+        }
+    }
 }
 
 } // namespace
@@ -1355,7 +1380,7 @@ void PdfParser::opStroke(Object /*args*/[], int /*numArgs*/)
   }
   if (state->isPath()) {
     if (state->getStrokeColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getStrokePattern())) {
+        !builder->isPatternTypeSupported(state->getStrokePattern(), state->getStrokeOverprint())) {
           doPatternStrokeFallback();
     } else {
       builder->addPath(state, false, true);
@@ -1372,7 +1397,7 @@ void PdfParser::opCloseStroke(Object * /*args[]*/, int /*numArgs*/) {
   state->closePath();
   if (state->isPath()) {
     if (state->getStrokeColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getStrokePattern())) {
+        !builder->isPatternTypeSupported(state->getStrokePattern(), state->getStrokeOverprint())) {
       doPatternStrokeFallback();
     } else {
       builder->addPath(state, false, true);
@@ -1389,7 +1414,7 @@ void PdfParser::opFill(Object /*args*/[], int /*numArgs*/)
   }
   if (state->isPath()) {
     if (state->getFillColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getFillPattern())) {
+        !builder->isPatternTypeSupported(state->getFillPattern(), state->getFillOverprint())) {
       doPatternFillFallback(gFalse);
     } else {
       builder->addPath(state, true, false);
@@ -1406,7 +1431,7 @@ void PdfParser::opEOFill(Object /*args*/[], int /*numArgs*/)
   }
   if (state->isPath()) {
     if (state->getFillColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getFillPattern())) {
+        !builder->isPatternTypeSupported(state->getFillPattern(), state->getFillOverprint())) {
       doPatternFillFallback(gTrue);
     } else {
       builder->addPath(state, true, false, true);
@@ -1470,18 +1495,22 @@ void PdfParser::opCloseEOFillStroke(Object /*args*/[], int /*numArgs*/)
 void PdfParser::doFillAndStroke(GBool eoFill) {
     GBool fillOk = gTrue, strokeOk = gTrue;
     if (state->getFillColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getFillPattern())) {
+        !builder->isPatternTypeSupported(state->getFillPattern(), state->getFillOverprint())) {
         fillOk = gFalse;
     }
     if (state->getStrokeColorSpace()->getMode() == csPattern &&
-        !builder->isPatternTypeSupported(state->getStrokePattern())) {
+        !builder->isPatternTypeSupported(state->getStrokePattern(), state->getStrokeOverprint())) {
         strokeOk = gFalse;
     }
     if (fillOk && strokeOk) {
         builder->addPath(state, true, true, eoFill);
     } else {
-        doPatternFillFallback(eoFill);
-        doPatternStrokeFallback();
+        // One paint may use an ordinary solid even when the other
+        // requires shading subdivision. Keep both in PDF paint order.
+        if (fillOk) builder->addPath(state, true, false, eoFill);
+        else doPatternFillFallback(eoFill);
+        if (strokeOk) builder->addPath(state, false, true);
+        else doPatternStrokeFallback();
     }
 }
 
@@ -1534,38 +1563,26 @@ void PdfParser::doShadingPatternFillFallback(GfxShadingPattern *sPat,
   savedPath = state->getPath()->copy();
   saveState();
 
-  // clip to bbox
-  /*if (false ){//shading->getHasBBox()) {
-    double xMin, yMin, xMax, yMax;
-    shading->getBBox(&xMin, &yMin, &xMax, &yMax);
-    state->moveTo(xMin, yMin);
-    state->lineTo(xMax, yMin);
-    state->lineTo(xMax, yMax);
-    state->lineTo(xMin, yMax);
-    state->closePath();
-    state->clip();
-    state->setPath(savedPath->copy());
-  }*/
-
-  // clip to current path
+  bool const patch = shading->getType() == 6 || shading->getType() == 7;
+  bool visible = true;
   if (stroke) {
     state->clipToStrokePath();
+    if (patch) {
+      visible = builder->setStrokeClip(state);
+      state->setFillOverprint(state->getStrokeOverprint());
+      state->setFillOpacity(state->getStrokeOpacity());
+    }
   } else {
     state->clip();
-    // XXX WARNING WE HAVE REMOVED THE SET CLIP
-    /*if (eoFill) {
-      builder->setClipPath(state, true);
-    } else {
-      builder->setClipPath(state);
-    }*/
+    if (patch) builder->setClip(state, eoFill ? clipEO : clipNormal);
   }
 
   // set the color space
   state->setFillColorSpace(shading->getColorSpace()->copy());
   builder->setFillTint({});
 
-  // background color fill
-  if (shading->getHasBackground()) {
+  // A mesh background uses the clipped area in shading coordinates.
+  if (!patch && shading->getHasBackground()) {
     state->setFillColor(shading->getBackground());
     builder->addPath(state, true, false);
   }
@@ -1593,7 +1610,7 @@ void PdfParser::doShadingPatternFillFallback(GfxShadingPattern *sPat,
     break;
   case 6:
   case 7:
-    doPatchMeshShFill(static_cast<GfxPatchMeshShading *>(shading));
+    if (visible) doPatchMeshShFill(static_cast<GfxPatchMeshShading *>(shading), false);
     break;
   }
 
@@ -1657,19 +1674,6 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
     savedState = true;
   }
 
-  // clip to bbox
-  /*if (shading->getHasBBox()) {
-    double xMin, yMin, xMax, yMax;
-    shading->getBBox(&xMin, &yMin, &xMax, &yMax);
-    state->moveTo(xMin, yMin);
-    state->lineTo(xMax, yMin);
-    state->lineTo(xMax, yMax);
-    state->lineTo(xMin, yMax);
-    state->closePath();
-    state->clip();
-    builder->setClip(state);
-    state->clearPath();
-  }*/
 
   // set the color space
   if (savedState) {
@@ -1700,7 +1704,7 @@ void PdfParser::opShFill(Object args[], int /*numArgs*/)
     break;
   case 6: // Coons patch mesh
   case 7: // Tensor-product patch mesh
-    doPatchMeshShFill(static_cast<GfxPatchMeshShading *>(shading.get()));
+    doPatchMeshShFill(static_cast<GfxPatchMeshShading *>(shading.get()), true);
     break;
   }
 
@@ -1944,157 +1948,121 @@ void PdfParser::gouraudFillTriangle(double x0, double y0, GfxColor *color0,
   }
 }
 
-void PdfParser::doPatchMeshShFill(GfxPatchMeshShading *shading) {
-  int start, i;
-
-  if (shading->getNPatches() > 128) {
-    start = 3;
-  } else if (shading->getNPatches() > 64) {
-    start = 2;
-  } else if (shading->getNPatches() > 16) {
-    start = 1;
-  } else {
-    start = 0;
-  }
-  for (i = 0; i < shading->getNPatches(); ++i) {
-    fillPatch(shading->getPatch(i), shading->getColorSpace()->getNComps(),
-	      start);
-  }
-}
-
-void PdfParser::fillPatch(_POPPLER_CONST GfxPatch *patch, int nComps, int depth) {
-  GfxPatch patch00 = blankPatch();
-  GfxPatch patch01 = blankPatch();
-  GfxPatch patch10 = blankPatch();
-  GfxPatch patch11 = blankPatch();
-  GfxColor color = {{0}};
-  double xx[4][8];
-  double yy[4][8];
-  double xxm;
-  double yym;
-
-  int i;
-
-  for (i = 0; i < nComps; ++i) {
-    if (std::abs(patch->color[0][0].c[i] - patch->color[0][1].c[i])
-	  > colorDelta ||
-	std::abs(patch->color[0][1].c[i] - patch->color[1][1].c[i])
-	  > colorDelta ||
-	std::abs(patch->color[1][1].c[i] - patch->color[1][0].c[i])
-	  > colorDelta ||
-	std::abs(patch->color[1][0].c[i] - patch->color[0][0].c[i])
-	  > colorDelta) {
-      break;
-    }
-    color.c[i] = GfxColorComp(patch->color[0][0].c[i]);
-  }
-  if (i == nComps || depth == maxDepth) {
-    state->_POPPLER_SET_FILL_COLOR(color);
-    state->moveTo(patch->x[0][0], patch->y[0][0]);
-    state->curveTo(patch->x[0][1], patch->y[0][1],
-		   patch->x[0][2], patch->y[0][2],
-		   patch->x[0][3], patch->y[0][3]);
-    state->curveTo(patch->x[1][3], patch->y[1][3],
-		   patch->x[2][3], patch->y[2][3],
-		   patch->x[3][3], patch->y[3][3]);
-    state->curveTo(patch->x[3][2], patch->y[3][2],
-		   patch->x[3][1], patch->y[3][1],
-		   patch->x[3][0], patch->y[3][0]);
-    state->curveTo(patch->x[2][0], patch->y[2][0],
-		   patch->x[1][0], patch->y[1][0],
-		   patch->x[0][0], patch->y[0][0]);
-    state->closePath();
-    builder->addPath(state, true, false);
+void PdfParser::doPatchMeshShFill(GfxPatchMeshShading *shading, bool direct)
+{
     state->clearPath();
-  } else {
-    for (i = 0; i < 4; ++i) {
-      xx[i][0] = patch->x[i][0];
-      yy[i][0] = patch->y[i][0];
-      xx[i][1] = 0.5 * (patch->x[i][0] + patch->x[i][1]);
-      yy[i][1] = 0.5 * (patch->y[i][0] + patch->y[i][1]);
-      xxm = 0.5 * (patch->x[i][1] + patch->x[i][2]);
-      yym = 0.5 * (patch->y[i][1] + patch->y[i][2]);
-      xx[i][6] = 0.5 * (patch->x[i][2] + patch->x[i][3]);
-      yy[i][6] = 0.5 * (patch->y[i][2] + patch->y[i][3]);
-      xx[i][2] = 0.5 * (xx[i][1] + xxm);
-      yy[i][2] = 0.5 * (yy[i][1] + yym);
-      xx[i][5] = 0.5 * (xxm + xx[i][6]);
-      yy[i][5] = 0.5 * (yym + yy[i][6]);
-      xx[i][3] = xx[i][4] = 0.5 * (xx[i][2] + xx[i][5]);
-      yy[i][3] = yy[i][4] = 0.5 * (yy[i][2] + yy[i][5]);
-      xx[i][7] = patch->x[i][3];
-      yy[i][7] = patch->y[i][3];
+    if (shading->getColorSpace()->isNonMarking()) return;
+    auto rectangle = [&](double x0, double y0, double x1, double y1) {
+        state->moveTo(x0, y0);
+        state->lineTo(x1, y0);
+        state->lineTo(x1, y1);
+        state->lineTo(x0, y1);
+        state->closePath();
+    };
+    if (shading->getHasBBox()) {
+        double x0, y0, x1, y1;
+        shading->getBBox(&x0, &y0, &x1, &y1);
+        if (!(x1 > x0 && y1 > y0)) return;
+        rectangle(x0, y0, x1, y1);
+        state->clip();
+        builder->setClip(state, clipNormal);
+        state->clearPath();
     }
-    for (i = 0; i < 4; ++i) {
-      patch00.x[0][i] = xx[0][i];
-      patch00.y[0][i] = yy[0][i];
-      patch00.x[1][i] = 0.5 * (xx[0][i] + xx[1][i]);
-      patch00.y[1][i] = 0.5 * (yy[0][i] + yy[1][i]);
-      xxm = 0.5 * (xx[1][i] + xx[2][i]);
-      yym = 0.5 * (yy[1][i] + yy[2][i]);
-      patch10.x[2][i] = 0.5 * (xx[2][i] + xx[3][i]);
-      patch10.y[2][i] = 0.5 * (yy[2][i] + yy[3][i]);
-      patch00.x[2][i] = 0.5 * (patch00.x[1][i] + xxm);
-      patch00.y[2][i] = 0.5 * (patch00.y[1][i] + yym);
-      patch10.x[1][i] = 0.5 * (xxm + patch10.x[2][i]);
-      patch10.y[1][i] = 0.5 * (yym + patch10.y[2][i]);
-      patch00.x[3][i] = 0.5 * (patch00.x[2][i] + patch10.x[1][i]);
-      patch00.y[3][i] = 0.5 * (patch00.y[2][i] + patch10.y[1][i]);
-      patch10.x[0][i] = patch00.x[3][i];
-      patch10.y[0][i] = patch00.y[3][i];
-      patch10.x[3][i] = xx[3][i];
-      patch10.y[3][i] = yy[3][i];
+    // The background of a shading pattern fills the clip. A direct sh
+    // ignores Background. Both forms obey the optional shading BBox.
+    if (!direct && shading->getHasBackground()) {
+        double x0, y0, x1, y1;
+        state->getUserClipBBox(&x0, &y0, &x1, &y1);
+        if (!(x1 > x0 && y1 > y0)) return;
+        rectangle(x0, y0, x1, y1);
+        state->setFillColor(shading->getBackground());
+        builder->addPath(state, true, false);
+        state->clearPath();
     }
-    for (i = 4; i < 8; ++i) {
-      patch01.x[0][i-4] = xx[0][i];
-      patch01.y[0][i-4] = yy[0][i];
-      patch01.x[1][i-4] = 0.5 * (xx[0][i] + xx[1][i]);
-      patch01.y[1][i-4] = 0.5 * (yy[0][i] + yy[1][i]);
-      xxm = 0.5 * (xx[1][i] + xx[2][i]);
-      yym = 0.5 * (yy[1][i] + yy[2][i]);
-      patch11.x[2][i-4] = 0.5 * (xx[2][i] + xx[3][i]);
-      patch11.y[2][i-4] = 0.5 * (yy[2][i] + yy[3][i]);
-      patch01.x[2][i-4] = 0.5 * (patch01.x[1][i-4] + xxm);
-      patch01.y[2][i-4] = 0.5 * (patch01.y[1][i-4] + yym);
-      patch11.x[1][i-4] = 0.5 * (xxm + patch11.x[2][i-4]);
-      patch11.y[1][i-4] = 0.5 * (yym + patch11.y[2][i-4]);
-      patch01.x[3][i-4] = 0.5 * (patch01.x[2][i-4] + patch11.x[1][i-4]);
-      patch01.y[3][i-4] = 0.5 * (patch01.y[2][i-4] + patch11.y[1][i-4]);
-      patch11.x[0][i-4] = patch01.x[3][i-4];
-      patch11.y[0][i-4] = patch01.y[3][i-4];
-      patch11.x[3][i-4] = xx[3][i];
-      patch11.y[3][i-4] = yy[3][i];
-    }
-    //~ if the shading has a Function, this should interpolate on the
-    //~ function parameter, not on the color components
-    for (i = 0; i < nComps; ++i) {
-      patch00.color[0][0].c[i] = patch->color[0][0].c[i];
-      patch00.color[0][1].c[i] = (patch->color[0][0].c[i] +
-				  patch->color[0][1].c[i]) / 2;
-      patch01.color[0][0].c[i] = patch00.color[0][1].c[i];
-      patch01.color[0][1].c[i] = patch->color[0][1].c[i];
-      patch01.color[1][1].c[i] = (patch->color[0][1].c[i] +
-				  patch->color[1][1].c[i]) / 2;
-      patch11.color[0][1].c[i] = patch01.color[1][1].c[i];
-      patch11.color[1][1].c[i] = patch->color[1][1].c[i];
-      patch11.color[1][0].c[i] = (patch->color[1][1].c[i] +
-				  patch->color[1][0].c[i]) / 2;
-      patch10.color[1][1].c[i] = patch11.color[1][0].c[i];
-      patch10.color[1][0].c[i] = patch->color[1][0].c[i];
-      patch10.color[0][0].c[i] = (patch->color[1][0].c[i] +
-				  patch->color[0][0].c[i]) / 2;
-      patch00.color[1][0].c[i] = patch10.color[0][0].c[i];
-      patch00.color[1][1].c[i] = (patch00.color[1][0].c[i] +
-				  patch01.color[1][1].c[i]) / 2;
-      patch01.color[1][0].c[i] = patch00.color[1][1].c[i];
-      patch11.color[0][0].c[i] = patch00.color[1][1].c[i];
-      patch10.color[0][1].c[i] = patch00.color[1][1].c[i];
-    }
-    fillPatch(&patch00, nComps, depth + 1);
-    fillPatch(&patch10, nComps, depth + 1);
-    fillPatch(&patch01, nComps, depth + 1);
-    fillPatch(&patch11, nComps, depth + 1);
-  }
+    int const count = shading->getNPatches();
+    if (direct && builder->addMeshPatch(state, shading)) return;
+    int const start = count > 128 ? 3 : count > 64 ? 2 : count > 16 ? 1 : 0;
+    auto const space = shading->getColorSpace();
+    int const channels = space->getNComps();
+    // With a Function only the first field of each corner is valid.
+    // Interpolate the scalar, then evaluate the function at that scalar.
+    bool const function = shading->isParameterized();
+    int const fields = function ? 1 : channels;
+    double const range = function ? shading->getParameterDomainMax() - shading->getParameterDomainMin()
+                                  : gfxColorComp1;
+    if (!(range > 0) || !std::isfinite(range)) return;
+
+    auto paint = [&](auto &&self, GfxPatch const &p, int u, int v) -> void {
+        auto difference = [&](int i, int j, int ii, int jj) {
+            auto const &a = p.color[i][j].c;
+            auto const &b = p.color[ii][jj].c;
+            double delta = 0;
+            for (int k = 0; k < fields; ++k) delta = std::max(delta, std::abs(a[k] - b[k]) / range);
+            // A short parameter interval may still cross a hard color transition.
+            if (function && delta > 0) {
+                GfxColor left{}, right{};
+                shading->getParameterizedColor(a[0], &left);
+                shading->getParameterizedColor(b[0], &right);
+                for (int k = 0; k < channels; ++k) {
+                    delta = std::max(delta, std::abs(colToDbl(left.c[k]) - colToDbl(right.c[k])));
+                }
+            }
+            return delta;
+        };
+        double const du = std::max(difference(0, 0, 0, 1), difference(1, 0, 1, 1));
+        double const dv = std::max(difference(0, 0, 1, 0), difference(0, 1, 1, 1));
+        // The ordinary half-range precision makes only four tiles for a
+        // two-axis fade. For a single patch aim for at least 16 steps per
+        // full channel range, or 32 when strips suffice. Keep the depth
+        // cap and the user's finer setting.
+        double const tolerance = count == 1
+            ? std::min(gouraudParameterizedColorDelta, !du || !dv ? 1. / 32 : 1. / 16)
+            : gouraudParameterizedColorDelta;
+        bool const split_u = u < maxDepth && du > tolerance;
+        bool const split_v = v < maxDepth && dv > tolerance;
+        if (split_u || split_v) {
+            bool const rows = split_v && (!split_u || dv > du);
+            GfxPatch first{}, second{};
+            bisect_patch(p, rows, fields, first, second);
+            self(self, first, u + !rows, v + rows);
+            self(self, second, u + !rows, v + rows);
+            return;
+        }
+        auto const centre = [&](int k) {
+            return .25 * (p.color[0][0].c[k] + p.color[0][1].c[k] + p.color[1][1].c[k] + p.color[1][0].c[k]);
+        };
+        GfxColor color{};
+        if (function) {
+            shading->getParameterizedColor(centre(0), &color);
+        } else {
+            for (int i = 0; i < channels; ++i) color.c[i] = GfxColorComp(std::round(centre(i)));
+        }
+        state->_POPPLER_SET_FILL_COLOR(color);
+        state->moveTo(p.x[0][0], p.y[0][0]);
+        state->curveTo(p.x[0][1], p.y[0][1],
+                       p.x[0][2], p.y[0][2],
+                       p.x[0][3], p.y[0][3]);
+        state->curveTo(p.x[1][3], p.y[1][3],
+                       p.x[2][3], p.y[2][3],
+                       p.x[3][3], p.y[3][3]);
+        state->curveTo(p.x[3][2], p.y[3][2],
+                       p.x[3][1], p.y[3][1],
+                       p.x[3][0], p.y[3][0]);
+        state->curveTo(p.x[2][0], p.y[2][0],
+                       p.x[1][0], p.y[1][0],
+                       p.x[0][0], p.y[0][0]);
+        state->closePath();
+        builder->addPath(state, true, false);
+        state->clearPath();
+    };
+
+    // A DeviceCMYK shading addresses all four process plates. Converting
+    // to solids must not turn zero channels into overprinting holes.
+    // Keep overprint itself for spot plates under the mesh.
+    int const mode = state->getOverprintMode();
+    if (state->getFillOverprint() && space->getMode() == csDeviceCMYK) state->setOverprintMode(0);
+    for (int i = 0; i < count; ++i) paint(paint, *shading->getPatch(i), start, start);
+    state->setOverprintMode(mode);
 }
 
 void PdfParser::doEndPath() {

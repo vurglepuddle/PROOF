@@ -203,3 +203,37 @@ does. The Fill and Stroke dialog, which shows the object's own paint since its
 1.5 rework, now shows the selected points' colour while the Mesh tool has
 points selected, so a colour can be set there too, as in the sidebar's paint
 popover. Test: `sp-gradient-test` (`ACmykColourInTheDocumentProfileReachesAMeshPoint`).
+
+## PDF patches in the internal importer and exporter
+
+A single, non-folding DeviceCMYK or DeviceRGB patch can be edited after
+opening a PDF. The direct shading operator creates a mesh object with its
+own outline. A shading pattern keeps the painted shape, including its holes,
+stroke width, dash pattern and separate outline. A pattern matrix belongs
+to the content stream's original coordinate system.
+
+Coons patches keep their twelve boundary points. Tensor patches also keep
+their four interior controls. SVG stores each control relative to its
+corner. PROOF's bundled PDF backend writes those controls as absolute
+coordinates in a Type 7 shading. If one patch in a grid needs Type 7,
+its neighbors use their equivalent Coons controls. The decoding bounds
+include controls outside the painted outline. A backend without tensor
+support reports an export error for explicit controls.
+
+Some imports still use separate vector pieces. These include overprint,
+a color function, multiple patches, a shading bounding box, a pattern
+background and ambiguous or folded geometry. Changes along just one axis
+use strips. A function receives the interpolated parameter before color
+conversion. For overprinting DeviceCMYK the pieces address all four
+process plates, including zero components, while preserving spot inks
+underneath. The normal overprint mode resumes on the next object. The
+pieces approximate continuous shading and can show seams.
+
+Illustrator's native foreign-object reader still declines an embedded
+PDF that uses a patch mesh or enables overprint. The PDF page can be
+opened separately. Native Illustrator writing has the same limits as before.
+
+`testfiles/cli_tests/pdf-patch-mesh-smoke.py` builds its own PDF, opens
+and saves it through SVG, decodes the resulting PDF controls and compares
+individual ink samples with Ghostscript. RGB uses a matching solid in
+each output so a change of output profile is separate from mesh behavior.

@@ -25,6 +25,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -69,6 +70,7 @@
 #include "object/sp-defs.h"
 #include "object/sp-namedview.h"
 #include "object/sp-text.h"
+#include "path/path-outline.h"
 #include "svg/css-ostringstream.h"
 #include "svg/path-string.h"
 #include "svg/svg.h"
@@ -997,6 +999,126 @@ void SvgBuilder::addPath(GfxState *state, bool fill, bool stroke, bool even_odd)
     }
 }
 
+// One non-folding process patch can keep its cubic sides, corner
+// colours and (for type 7) the four independent interior controls.
+bool SvgBuilder::_canImportMesh(GfxPatchMeshShading *shading) const
+{
+    if (_convert_colors || _insideSoftMask() || _clip_text || shading->getNPatches() != 1 ||
+        shading->isParameterized() || shading->getHasBBox()) return false;
+    auto space = shading->getColorSpace();
+    if (space->getMode() != csDeviceCMYK && space->getMode() != csDeviceRGB) return false;
+    auto const &patch = *shading->getPatch(0);
+    auto point = [&](int i, int j) { return Geom::Point(patch.x[i][j], patch.y[i][j]); };
+    // All pairs of derivative control vectors must turn in the same
+    // direction. Leave folded and degenerate surfaces to subdivision.
+    auto const cross = [](Geom::Point a, Geom::Point b) { return a[0] * b[1] - a[1] * b[0]; };
+    auto const sign = cross(point(0, 3) - point(0, 0), point(3, 0) - point(0, 0));
+    if (!std::isfinite(sign) || sign == 0) return false;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            auto const du = point(i, j + 1) - point(i, j);
+            for (int k = 0; k < 4; ++k) {
+                for (int l = 0; l < 3; ++l) {
+                    auto const dv = point(l + 1, k) - point(l, k);
+                    double const area = cross(du, dv);
+                    if (!std::isfinite(area) || !(area * sign > 0)) return false;
+                }
+            }
+        }
+    }
+
+    for (auto const &row : patch.color) {
+        for (auto const &value : row) {
+            for (int c = 0; c < space->getNComps(); ++c) {
+                if (!(value.c[c] >= 0 && value.c[c] <= gfxColorComp1)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+gchar *SvgBuilder::_createMeshGradient(GfxState *state, GfxPatchMeshShading *shading,
+                                       Geom::Affine const &matrix, std::string *boundary)
+{
+    auto space = shading->getColorSpace();
+    auto const &patch = *shading->getPatch(0);
+    auto point = [&](int i, int j) { return Geom::Point(patch.x[i][j], patch.y[i][j]); };
+    std::array<std::string, 4> paints;
+    for (int k = 0; k < 4; ++k) {
+        auto const &value = patch.color[k >= 2][k == 1 || k == 2];
+        GfxColor color = {{0}};
+        for (int c = 0; c < space->getNComps(); ++c) {
+            double const v = value.c[c];
+            color.c[c] = static_cast<GfxColorComp>(std::round(v));
+        }
+        paints[k] = convertGfxColor(color, space, _getIntent(state));
+        if (paints[k].empty()) return nullptr;
+    }
+    auto const start = point(0, 0);
+    auto gradient = _xml_doc->createElement("svg:meshgradient");
+    gradient->setAttribute("gradientUnits", "userSpaceOnUse");
+    if (matrix != Geom::identity()) {
+        gradient->setAttributeOrRemoveIfEmpty("gradientTransform", sp_svg_transform_write(matrix));
+    }
+    gradient->setAttribute("x", std::format("{}", start[0]));
+    gradient->setAttribute("y", std::format("{}", start[1]));
+    auto row = _xml_doc->createElement("svg:meshrow");
+    auto cell = _xml_doc->createElement("svg:meshpatch");
+    if (shading->getType() == 7) {
+        // SVG tensor vectors are relative to their respective corners.
+        auto const a = point(1, 1) - point(0, 0);
+        auto const b = point(1, 2) - point(0, 3);
+        auto const c = point(2, 2) - point(3, 3);
+        auto const d = point(2, 1) - point(3, 0);
+        cell->setAttribute("tensor", std::format("{} {} {} {} {} {} {} {}",
+                                               a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]));
+    }
+    auto d = std::format("M {} {}", start[0], start[1]);
+    auto side = [&](int k, Geom::Point a, Geom::Point b, Geom::Point end) {
+        auto curve = std::format("C {} {} {} {} {} {}", a[0], a[1], b[0], b[1], end[0], end[1]);
+        auto stop = _xml_doc->createElement("svg:stop");
+        stop->setAttribute("path", curve);
+        stop->setAttribute("style", "stop-color:" + paints[k]);
+        cell->appendChild(stop);
+        Inkscape::GC::release(stop);
+        d += " " + curve;
+    };
+    side(0, point(0, 1), point(0, 2), point(0, 3));
+    side(1, point(1, 3), point(2, 3), point(3, 3));
+    side(2, point(3, 2), point(3, 1), point(3, 0));
+    side(3, point(2, 0), point(1, 0), start);
+    row->appendChild(cell);
+    Inkscape::GC::release(cell);
+    gradient->appendChild(row);
+    Inkscape::GC::release(row);
+    _doc->getDefs()->getRepr()->appendChild(gradient);
+    auto id = g_strdup(gradient->attribute("id"));
+    Inkscape::GC::release(gradient);
+    if (boundary) *boundary = std::move(d);
+    return id;
+}
+
+bool SvgBuilder::addMeshPatch(GfxState *state, GfxPatchMeshShading *shading)
+{
+    // Mesh overprint cannot yet be written. Preserve it on solid strips.
+    if (state->getFillOverprint() || !_canImportMesh(shading)) return false;
+    std::string d;
+    auto id = _createMeshGradient(state, shading, Geom::identity(), &d);
+    if (!id) return false;
+    _last_path.reset();
+    auto path = _addToContainer("svg:path");
+    path->setAttribute("d", d + " Z");
+    path->setAttribute("proof:mesh-object", "true");
+    path->setAttribute("style", std::format("fill:url(#{});fill-opacity:{};stroke:none",
+                                           id, std::clamp(state->getFillOpacity(), 0., 1.)));
+    g_free(id);
+    set_overprint(path, state, true, false);
+    _setBlendMode(path, state);
+    _setTransform(path, state);
+    _setClipPath(path);
+    return true;
+}
+
 /**
  * \brief Emits the current path in poppler's GfxState data structure
  * Return the ID of the gradient used to fill the path, or an empty string if skipped.
@@ -1072,13 +1194,7 @@ std::string SvgBuilder::addShadedFill(GfxState *state, GfxShading *shading, cons
     _setBlendMode(path_node, state);
     return id;
 }
-
-/**
- * \brief Clips to the current path set in GfxState
- * \param state poppler's data structure
- * \param even_odd whether the even-odd rule should be applied
- */
-void SvgBuilder::setClip(GfxState *state, GfxClipType clip, bool is_bbox)
+void SvgBuilder::_prepareClip(bool is_bbox)
 {
     _last_path.reset();
     // When there's already a clip path, we add clipping groups to handle them.
@@ -1087,8 +1203,40 @@ void SvgBuilder::setClip(GfxState *state, GfxClipType clip, bool is_bbox)
         _clip_groups.push_back({_saved_graphics.size(), _mask_groups.size()});
         _clip_history = _clip_history->save();
     }
-    
+}
+
+void SvgBuilder::setClip(GfxState *state, GfxClipType clip, bool is_bbox)
+{
+    _prepareClip(is_bbox);
     _clip_history->setClip(state, clip);
+}
+
+// Poppler's clipToStrokePath only restricts the bounding box. Use the
+// same pen and dash geometry as Stroke to Path before changing to the
+// shading's coordinate system. An empty dash must paint nothing.
+bool SvgBuilder::setStrokeClip(GfxState *state)
+{
+    double phase = 0;
+#if POPPLER_CHECK_VERSION(22, 9, 0)
+    auto const &dashes = state->getLineDash(&phase);
+#else
+    int count;
+    double *pattern;
+    state->getLineDash(&pattern, &count, &phase);
+    std::vector<double> dashes;
+    if (count > 0) dashes.assign(pattern, pattern + count);
+#endif
+    double const width = state->getLineWidth() > 0 ? state->getLineWidth() : 1.;
+    auto const join = state->getLineJoin() == 1 ? SP_STROKE_LINEJOIN_ROUND :
+                      state->getLineJoin() == 2 ? SP_STROKE_LINEJOIN_BEVEL : SP_STROKE_LINEJOIN_MITER;
+    auto const cap = state->getLineCap() == 1 ? SP_STROKE_LINECAP_ROUND :
+                     state->getLineCap() == 2 ? SP_STROKE_LINECAP_SQUARE : SP_STROKE_LINECAP_BUTT;
+    auto stroke = stroke_outline(getPathV(state->getPath()), Geom::identity(), width,
+                                 state->getMiterLimit(), join, cap, dashes, phase, false);
+    if (stroke.empty()) return false;
+    _prepareClip(false);
+    _clip_history->setClip(stroke * stateToAffine(state), FillRule::fill_nonZero);
+    return !_clip_history->getClipPath().empty();
 }
 
 /**
@@ -1340,11 +1488,15 @@ std::shared_ptr<Colors::Space::AnySpace> SvgBuilder::_getColorSpace(std::shared_
  * \brief Checks whether the given pattern type can be represented in SVG
  * Used by PdfParser to decide when to do fallback operations.
  */
-bool SvgBuilder::isPatternTypeSupported(GfxPattern *pattern) {
+bool SvgBuilder::isPatternTypeSupported(GfxPattern *pattern, bool overprint) {
     if ( pattern != nullptr ) {
         if ( pattern->getType() == 2 ) {    // shading pattern
             GfxShading *shading = (static_cast<GfxShadingPattern *>(pattern))->getShading();
             int shadingType = shading->getType();
+            if (shadingType == 6 || shadingType == 7) {
+                return !overprint && !shading->getHasBackground() &&
+                       _canImportMesh(static_cast<GfxPatchMeshShading *>(shading));
+            }
             if ( shadingType == 2 || // axial shading
                  shadingType == 3 ) {   // radial shading
                 return true;
@@ -1380,7 +1532,15 @@ gchar *SvgBuilder::_createPattern(GfxPattern *pattern, GfxState *state, bool is_
             // The pattern is relative to this content stream's initial user space.
             // A form may have its own transform; a fixed page flip/scale loses it.
             auto affine = (grad_affine * _base_matrix) * obj_affine.inverse();
-            id = _createGradient(state, shading_pattern->getShading(), affine, is_stroke);
+            auto shading = shading_pattern->getShading();
+            if (shading->getType() == 6 || shading->getType() == 7) {
+                auto mesh = static_cast<GfxPatchMeshShading *>(shading);
+                if (!_canImportMesh(mesh)) return nullptr;
+                id = _createMeshGradient(state, mesh, affine);
+                if (!id) return nullptr;
+            } else {
+                id = _createGradient(state, shading, affine, is_stroke);
+            }
         } else if ( pattern->getType() == 1 ) {   // Tiling pattern
             id = _createTilingPattern(static_cast<GfxTilingPattern*>(pattern), state, is_stroke);
         }

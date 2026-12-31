@@ -58,6 +58,15 @@ namespace Inkscape::Extension::Internal::PdfBuilder {
 template <typename Shading>
 struct ProfiledShading : Shading {
     using Shading::Shading;
+    void set_tensors(std::vector<std::array<double, 8>> interiors)
+    {
+        if (interiors.empty()) return;
+#ifdef PROOF_CAPYPDF_ICC_SEPARATION
+        capypdf::proof::set_shading_tensors(*this, std::move(interiors));
+#else
+        throw std::runtime_error("This PDF backend cannot preserve mesh tensor controls.");
+#endif
+    }
     void set_profile(std::optional<CapyPDF_IccColorSpaceId> profile)
     {
         if (!profile) return;
@@ -1005,14 +1014,35 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
     // mesh space: a painted item's box is in a different space, and can clip or collapse every
     // encoded coordinate when the item is translated or the mesh is reused elsewhere.
     Geom::OptRect box;
+    bool tensor = false;
     for (unsigned i = 0; i < array.patch_rows(); ++i) {
         for (unsigned j = 0; j < array.patch_columns(); ++j) {
             auto patch = SPMeshPatchI(&array.nodes, i, j);
+            tensor |= patch.tensorIsSet();
             for (unsigned k = 0; k < 4; ++k) {
                 for (unsigned l = 0; l < 3; ++l) {
                     auto const p = patch.getPoint(k, l);
                     if (box) box->expandTo(p);
                     else box = Geom::Rect(p, p);
+                }
+            }
+        }
+    }
+    // PDF uses one type throughout the shading. In a mixed array
+    // getTensorPoint derives the Coons-equivalent controls for the
+    // patches without explicit tensors. Include those in Decode too.
+    std::vector<std::array<double, 8>> interiors;
+    if (tensor && box) {
+        for (unsigned i = 0; i < array.patch_rows(); ++i) {
+            for (unsigned j = 0; j < array.patch_columns(); ++j) {
+                auto patch = SPMeshPatchI(&array.nodes, i, j);
+                auto &points = interiors.emplace_back();
+                for (unsigned k = 0; k < 4; ++k) {
+                    auto p = patch.getTensorPoint(k);
+                    if (!p.isFinite()) throw std::runtime_error("Invalid mesh interior coordinate.");
+                    box->expandTo(p);
+                    points[2 * k] = p[X];
+                    points[2 * k + 1] = p[Y];
                 }
             }
         }
@@ -1028,11 +1058,7 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
             std::vector<capypdf::Color> colors;
 
             for (int k = 0; k < 4; k++) {
-                if (patch.tensorIsSet(k)) {
-                    g_warning("Can't set tensor for Type7Shading, not supported yet.");
-                }
-
-                // We only have 24 slots, not 32, we think the last point is a duplicate or zero
+                // A side ends at the first point of the next side.
                 for (unsigned l : {0, 1, 2}) {
                     auto p = patch.getPoint(k, l);
                     coords.emplace_back(p[X]);
@@ -1044,6 +1070,7 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
             shading.add_patch(coords.data(), coords.size(), colors.data(), colors.size());
         }
     }
+    shading.set_tensors(std::move(interiors));
 
     auto sid = _gen.add_shading(shading);
     auto pattern = capypdf::ShadingPattern(sid);

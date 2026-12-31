@@ -946,28 +946,41 @@ proof_capypdf_overlay(capi.cpp
     [==[struct _capyPDF_Shading {
     PdfShading sh;
     std::optional<CapyPDF_IccColorSpaceId> profile{};
+    std::vector<std::array<double, 8>> tensors{};
 };
 namespace capypdf::proof {
 void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile) {
     shading->profile = profile;
 }
+void set_shading_tensors(CapyPDF_Shading *shading, std::vector<std::array<double, 8>> points) {
+    shading->tensors = std::move(points);
+}
 }]==])
-proof_capypdf_overlay(capi.cpp "g->add_shading(shade->sh)" "g->add_shading(shade->sh, shade->profile)")
+proof_capypdf_overlay(capi.cpp "g->add_shading(shade->sh)" "g->add_shading(shade->sh, shade->profile, shade->tensors)")
 set(icc_arg "std::optional<CapyPDF_IccColorSpaceId> profile")
+set(mesh_arg "const std::vector<std::array<double, 8>> &tensors")
 proof_capypdf_overlay(generator.hpp
     "add_shading(const PdfShading &shade) { return pdoc.add_shading(shade); }"
-    "add_shading(const PdfShading &shade, ${icc_arg}) { return pdoc.add_shading(shade, profile); }")
-proof_capypdf_overlay(document.hpp "add_shading(PdfShading sh);" "add_shading(PdfShading sh, ${icc_arg});")
-proof_capypdf_overlay(document.cpp "add_shading(PdfShading sh) {" "add_shading(PdfShading sh, ${icc_arg}) {")
-proof_capypdf_overlay(document.cpp "serialize_shading(sh));" "serialize_shading(sh, profile));")
+    "add_shading(const PdfShading &shade, ${icc_arg}, ${mesh_arg}) { return pdoc.add_shading(shade, profile, tensors); }")
+proof_capypdf_overlay(document.hpp "add_shading(PdfShading sh);" "add_shading(PdfShading sh, ${icc_arg}, ${mesh_arg});")
+proof_capypdf_overlay(document.cpp "add_shading(PdfShading sh) {" "add_shading(PdfShading sh, ${icc_arg}, ${mesh_arg}) {")
+proof_capypdf_overlay(document.cpp "serialize_shading(sh));" "serialize_shading(sh, profile, tensors));")
 foreach(type PdfShading ShadingType2 ShadingType3 ShadingType6)
+    set(extra "")
+    if(type STREQUAL "PdfShading" OR type STREQUAL "ShadingType6")
+        set(extra ", ${mesh_arg}")
+    endif()
     foreach(file document.hpp document.cpp)
         proof_capypdf_overlay(${file} "serialize_shading(const ${type} &shade)"
-                                    "serialize_shading(const ${type} &shade, ${icc_arg})")
+                                    "serialize_shading(const ${type} &shade, ${icc_arg}${extra})")
     endforeach()
 endforeach()
 foreach(n 2 3 6)
-    proof_capypdf_overlay(document.cpp "serialize_shading(*sh${n});" "serialize_shading(*sh${n}, profile);")
+    set(extra "")
+    if(n EQUAL 6)
+        set(extra ", tensors")
+    endif()
+    proof_capypdf_overlay(document.cpp "serialize_shading(*sh${n});" "serialize_shading(*sh${n}, profile${extra});")
     set(prefix "    const int shadingtype = ${n};")
     if(n EQUAL 6)
         string(APPEND prefix "\n    ERC(serialized, serialize_shade6(shade));")
@@ -981,6 +994,52 @@ foreach(n 2 3 6)
         "${prefix}\n    fmt.add_token_pair(\"/ColorSpace\", colorspace_names.at((int)shade.colorspace));"
         "${prefix}\n    fmt.add_token(\"/ColorSpace\");\n    if(profile) fmt.add_object_ref(get(*profile).object_num);\n    else fmt.add_token(colorspace_names.at((int)shade.colorspace));")
 endforeach()
+
+# Shading type 7 uses the same four corner colours and twelve edge coordinates
+# as type 6, with four interior points immediately before the colours.
+# Keep the coordinates with their own shading during registration.
+proof_capypdf_overlay(document.cpp
+    "serialize_shade6(const ShadingType6 &shade) {"
+    "serialize_shade6(const ShadingType6 &shade, ${mesh_arg}) {
+    if(!tensors.empty() && tensors.size() != shade.elements.size()) RETERR(IncorrectShadingType);
+    size_t patch_index = 0;")
+proof_capypdf_overlay(document.cpp
+    [==[        for(const auto &p : e.p) {
+            const double xratio =
+                std::clamp((p.x - shade.minx) / (shade.maxx - shade.minx), 0.0, 1.0);
+            const double yratio =
+                std::clamp((p.y - shade.miny) / (shade.maxy - shade.miny), 0.0, 1.0);
+
+            ERCV(append_floatvalue<uint32_t>(s, xratio));
+            ERCV(append_floatvalue<uint32_t>(s, yratio));
+        }
+        for(const auto &colorobj : e.c) {]==]
+    [==[        for(const auto &p : e.p) {
+            const double xratio =
+                std::clamp((p.x - shade.minx) / (shade.maxx - shade.minx), 0.0, 1.0);
+            const double yratio =
+                std::clamp((p.y - shade.miny) / (shade.maxy - shade.miny), 0.0, 1.0);
+
+            ERCV(append_floatvalue<uint32_t>(s, xratio));
+            ERCV(append_floatvalue<uint32_t>(s, yratio));
+        }
+        if(!tensors.empty()) {
+            const auto &points = tensors.at(patch_index++);
+            for(size_t k = 0; k < points.size(); k += 2) {
+                const double xratio =
+                    std::clamp((points[k] - shade.minx) / (shade.maxx - shade.minx), 0.0, 1.0);
+                const double yratio =
+                    std::clamp((points[k + 1] - shade.miny) / (shade.maxy - shade.miny), 0.0, 1.0);
+                ERCV(append_floatvalue<uint32_t>(s, xratio));
+                ERCV(append_floatvalue<uint32_t>(s, yratio));
+            }
+        }
+        for(const auto &colorobj : e.c) {]==])
+proof_capypdf_overlay(document.cpp
+    [==[    const int shadingtype = 6;
+    ERC(serialized, serialize_shade6(shade));]==]
+    [==[    const int shadingtype = tensors.empty() ? 6 : 7;
+    ERC(serialized, serialize_shade6(shade, tensors));]==])
 
 # An ordinary print intent is catalog metadata. Do not change the generator's
 # colour converter, device profiles, PDF version or conformance subtype.

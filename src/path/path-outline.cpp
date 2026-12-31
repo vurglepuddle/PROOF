@@ -148,6 +148,20 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
         !style->vector_effect.stroke && !shape->hasPathEffect() &&
         outline_circle(fill, 0.5 * style->stroke_width.computed, stroke)) return true;
 
+    stroke = stroke_outline(fill, pen, style->stroke_width.computed, style->stroke_miterlimit.value,
+                            style->stroke_linejoin.computed, style->stroke_linecap.computed,
+                            dashed ? style->stroke_dasharray.get_computed() : std::vector<double>{},
+                            style->stroke_dashoffset.computed, bbox_only);
+    return true;
+}
+
+Geom::PathVector stroke_outline(Geom::PathVector const &fill, Geom::Affine const &pen,
+                                double stroke_width, double miter_limit, SPStrokeJoinType line_join,
+                                SPStrokeCapType line_cap, std::vector<double> const &dashes, double dash_offset,
+                                bool bbox_only)
+{
+    Geom::PathVector stroke;
+    bool const dashed = !dashes.empty();
     // Now that we have a valid curve with stroke, do offset. We use Livarot for this as
     // lib2geom does not yet handle offsets correctly.
 
@@ -155,11 +169,10 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     // which the outline is created correctly.
     Geom::PathVector pathv = pathv_to_linear_and_cubic_beziers( fill );
 
-    double stroke_width = style->stroke_width.computed;
-    double miter = style->stroke_miterlimit.value * stroke_width;
+    double miter = miter_limit * stroke_width;
 
     JoinType join;
-    switch (style->stroke_linejoin.computed) {
+    switch (line_join) {
         case SP_STROKE_LINEJOIN_MITER:
             join = join_pointy;
             break;
@@ -172,7 +185,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     }
 
     ButtType butt;
-    switch (style->stroke_linecap.computed) {
+    switch (line_cap) {
         case SP_STROKE_LINECAP_SQUARE:
             butt = butt_square;
             break;
@@ -215,8 +228,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     if (dashed) {
         // We have dashes!
         origin->ConvertWithBackData(0.005); // Approximate by polyline
-        origin->DashPolyline(style->stroke_dasharray.get_computed(), style->stroke_dashoffset.computed,
-                             units, 0);
+        origin->DashPolyline(dashes, dash_offset, units, 0);
         auto bounds = Geom::bounds_fast(pathv);
         if (bounds) {
             double size = Geom::L2(bounds->dimensions());
@@ -249,9 +261,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     delete origin;
     delete offset;
 
-    // std::cout << "    fill:   " << sp_svg_write_path(fill)   << "  count: " << fill.curveCount() << std::endl;
-    // std::cout << "    stroke: " << sp_svg_write_path(stroke) << "  count: " << stroke.curveCount() << std::endl;
-    return true;
+    return stroke;
 }
 
 

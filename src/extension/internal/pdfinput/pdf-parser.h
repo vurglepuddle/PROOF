@@ -268,8 +268,7 @@ private:
     // parameterized version
     void gouraudFillTriangle(double x0, double y0, double color0, double x1, double y1, double color1, 
                              double x2, double y2, double color2, double refineColorThreshold, int depth, GfxGouraudTriangleShading *shading);
-    void doPatchMeshShFill(GfxPatchMeshShading *shading);
-    void fillPatch(_POPPLER_CONST GfxPatch *patch, int nComps, int depth);
+    void doPatchMeshShFill(GfxPatchMeshShading *shading, bool direct);
     void doEndPath();
 
     // path clipping operators

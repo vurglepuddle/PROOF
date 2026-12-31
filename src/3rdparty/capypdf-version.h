@@ -2,6 +2,7 @@
 #ifndef PROOF_CAPYPDF_VERSION_H
 #define PROOF_CAPYPDF_VERSION_H
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ std::string_view cmyk_picture_profile(CapyPDF_RasterImage *image, bool clear);
 // Borrows decoded samples until the owning image is changed or destroyed.
 std::string_view png8_samples(CapyPDF_RasterImage const *image, int width, int height, bool gray);
 void set_shading_profile(CapyPDF_Shading *shading, CapyPDF_IccColorSpaceId profile);
+void set_shading_tensors(CapyPDF_Shading *shading, std::vector<std::array<double, 8>> points);
 void set_press_intent(CapyPDF_Generator *generator, CapyPDF_IccColorSpaceId id, std::string_view description);
 
 class DocumentProperties : public capypdf::DocumentProperties
