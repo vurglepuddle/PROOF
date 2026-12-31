@@ -181,6 +181,67 @@ void close_obj(Obj &o, Values &stack, std::size_t base)
     }
 }
 
+// Illustrator stores the variable library as dictionaries of XMLNode
+// records. Layout reference: VectorCraft ai/read.rs at 1b4c421b (MIT).
+// Inspect only element children, never attributes or the data fields
+// inside a sample. The latter can have the very same names.
+template <typename Visit>
+bool xml_elements(Obj const &node, Visit visit)
+{
+    auto const children = node.obj("xmlnode-children");
+    if (!children || children->type != "Array" || node.get("xmlnode-children")->size() != 1) return false;
+    bool complete = true;
+    auto inspect = [&](Values const &items) {
+        for (auto const &v : items) {
+            if (v.kind != Value::Kind::Dict || v.obj->type != "XMLNode") {
+                complete = false;
+                continue;
+            }
+            auto const &child = *v.obj;
+            auto const type = child.nums("xmlnode-nodetype");
+            if (type.size() == 1 && (type[0] == 3 || type[0] == 8)) continue; // text and comments
+            auto const name = child.text("xmlnode-nodename");
+            if (!name || type.size() != 1 || type[0] != 1) {
+                complete = false;
+                continue;
+            }
+            std::string_view local = *name;
+            if (local.starts_with("v:")) local.remove_prefix(2);
+            visit(local, child);
+        }
+    };
+    for (auto const &entry : children->entries) inspect(entry.second);
+    inspect(children->content);
+    return complete;
+}
+
+void inspect_variable_library(Obj const &o, VariableLibrary &summary)
+{
+    auto const recorded = o.obj("Recorded");
+    auto const xml = recorded ? recorded->obj("#document") : nullptr;
+    if (!xml || xml->type != "XMLNode") return;
+    auto count = [&](Obj const &list, std::string_view expected, std::size_t &total) {
+        if (!xml_elements(list, [&](auto tag, auto const &) {
+            if (tag == expected) ++total;
+            else summary.incomplete = true;
+        })) summary.incomplete = true;
+    };
+    auto container = [&](std::string_view tag, Obj const &list) {
+        if (tag == "variables") count(list, "variable", summary.variables);
+        else if (tag == "sampleDataSets") count(list, "sampleDataSet", summary.data_sets);
+        else summary.incomplete = true;
+    };
+    auto set = [&](std::string_view tag, Obj const &node) {
+        if (tag != "variableSet" || !xml_elements(node, container)) summary.incomplete = true;
+    };
+    xml_elements(*xml, [&](auto name, Obj const &metadata) {
+        if (name != "metadata") return;
+        xml_elements(metadata, [&](auto tag, Obj const &library) {
+            if (tag == "variableSets" && !xml_elements(library, set)) summary.incomplete = true;
+        });
+    });
+}
+
 /// Keep the reader's first artboard array, distinguishing a missing entry from a damaged one.
 Obj const *find_artboard_array(Obj const &o, bool &incomplete, int depth = 0)
 {
@@ -2327,6 +2388,7 @@ void Reader::art_dictionary(Obj const &o)
 
 void Reader::document(Obj const &o)
 {
+    inspect_variable_library(o, _doc.variable_library);
     auto const *list = find_artboard_array(o, _doc.incomplete_artboards);
     if (!list) return;
     auto const before = _doc.artboards.size();

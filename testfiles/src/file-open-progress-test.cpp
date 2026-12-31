@@ -8,14 +8,21 @@
 #if defined(_WIN32) && defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
 #include <atomic>
 #include <giomm/file.h>
+#include <glibmm/main.h>
+#include <gtkmm/box.h>
+#include <gtkmm/init.h>
 #include <glib/gstdio.h>
 #include "doc-per-case-test.h"
 #include "extension/db.h"
+#include "extension/internal/ai/ai-native-import.h"
+#include "extension/internal/pdfinput/ai-offboard.h"
 #include "extension/internal/pdfinput/pdf-input.h"
 #include "inkscape.h"
 #include "io/file.h"
 #include "io/file-export-status.h"
 #include "ui/error-reporter.h"
+#include "ui/widget/canvas-notice.h"
+#include "ui/widget/gtk-registry.h"
 #include "util/scope_exit.h"
 #endif
 #include <cstdlib>
@@ -164,6 +171,74 @@ TEST(FileOpenProgressTest, StartupStillClosesIndependently)
 }
 
 #if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
+class FileOpenNoticeTest : public DocPerCaseTest {};
+
+TEST_F(FileOpenNoticeTest, ANewCanvasWarningOutlivesThePreviousTimer)
+{
+    if (!show_windows()) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    Inkscape::UI::Widget::register_all();
+    auto *notice = Inkscape::UI::Widget::CanvasNotice::create();
+    ASSERT_TRUE(notice);
+    Gtk::Box holder;
+    holder.append(*notice);
+    auto pump = [] {
+        g_usleep(5000);
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 100 && context->pending(); ++i) context->iteration(false);
+    };
+    notice->show("Temporary message", 1);
+    pump();
+    EXPECT_FALSE(notice->get_reveal_child());
+    notice->show("Temporary message", 1);
+    notice->show("The original document has data sets.\nSave a copy.");
+    pump();
+    EXPECT_TRUE(notice->get_reveal_child());
+    notice->hide();
+    EXPECT_FALSE(notice->get_reveal_child());
+}
+
+TEST_F(FileOpenNoticeTest, OneLibraryNoticeStaysWithTheOpenedDocument)
+{
+    namespace AN = Inkscape::Extension::Internal::AiNative;
+    std::string error;
+    auto art = AN::read("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 200 100\n%AI3_Cropmarks: 0 0 200 100\n"
+                        "%AI5_RulerUnits: 1\n%AI9_ColorModel: 1\n%%EndComments\n%%BeginSetup\n%%EndSetup\n"
+                        "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb\n(Artwork) Ln\n0 A 0 Xw\n"
+                        "0 g\n10 20 m 10 60 L 90 60 L 90 20 L h f\nLB\n%AI5_EndLayer--\n%%PageTrailer\nshowpage\n%%EOF\n",
+                        error);
+    ASSERT_TRUE(art) << error;
+    for (auto const library : {AN::VariableLibrary{}, AN::VariableLibrary{2, 3}, AN::VariableLibrary{1, 0, true}}) {
+        art->variable_library = library;
+        auto opened = AN::build(*art, error);
+        ASSERT_TRUE(opened && opened->document) << error;
+        unsigned mentions = 0;
+        for (auto const &note : opened->notes) {
+            if (note.find("variable") == std::string::npos) continue;
+            ++mentions;
+            if (library.incomplete) {
+                EXPECT_EQ(note.find("1 variable"), std::string::npos);
+                EXPECT_NE(note.find("not imported"), std::string::npos);
+            } else {
+                EXPECT_NE(note.find("2 variables and 3 data sets"), std::string::npos);
+            }
+        }
+        EXPECT_EQ(mentions, library.needs_notice() ? 1u : 0u);
+        auto &document = *opened->document;
+        auto const modified = document.isModifiedSinceSave();
+        AN::queue_offboard_notice(document);
+        EXPECT_FALSE(AN::take_variable_notice(*_doc).needs_notice());
+        auto const notice = AN::take_variable_notice(document);
+        EXPECT_EQ(notice.incomplete, library.incomplete);
+        EXPECT_EQ(notice.variables, library.variables);
+        EXPECT_EQ(notice.data_sets, library.data_sets);
+        EXPECT_FALSE(AN::take_variable_notice(document).needs_notice());
+        EXPECT_TRUE(AN::take_offboard_notice(document));
+        EXPECT_EQ(document.isModifiedSinceSave(), modified);
+    }
+}
+
 class FileOpenCancelTest : public DocPerCaseTest {};
 
 TEST_F(FileOpenCancelTest, RecoveryIsDisabledOnlyForTheRequestedExportSource)

@@ -500,6 +500,70 @@ TEST(AiNativeReader, NamesStateAndTransparency)
     EXPECT_EQ(kids[1].transparency.knockout, 1);
 }
 
+namespace {
+
+std::string library_node(std::string const &name, std::string const &items = {}, int kind = 1)
+{
+    return "%_/XMLNode :\n%_(" + name + ") /String (xmlnode-nodename) ,\n%_/Dictionary :\n"
+           "%_; (xmlnode-attributes) ,\n%_ /String (xmlnode-nodevalue) ,\n%_/Array :\n" + items +
+           "%_; (xmlnode-children) ,\n%_" + std::to_string(kind) + " /Int (xmlnode-nodetype) ,\n%_;";
+}
+
+Document with_library(std::string const &sets)
+{
+    auto const children = library_node("metadata", library_node("variableSets", sets) + " ,\n" +
+                                       library_node("sfw", library_node("variable") + " ,\n") + " ,\n");
+    auto const setup = "%AI9_BeginDocumentData\n%_/Document :\n%_/Dictionary :\n" +
+                       library_node("#document", children + " ,\n", 9) + " (#document) ,\n"
+                       "%_; /Recorded ,\n%_;\n%AI9_EndDocumentData\n";
+    return read_ok(records(layer("L", "0 g\n" + rect(20, 40, 60, 80) + "f\n"), setup));
+}
+
+} // namespace
+
+TEST(AiNativeReader, VariableLibraryIgnoresEmptySetsAndUnrelatedMetadata)
+{
+    auto doc = with_library(library_node("variableSet", library_node("variables") + " ,\n" +
+                                          library_node("v:sampleDataSets") + " ,\n") + " ,\n");
+    EXPECT_FALSE(doc.variable_library.needs_notice());
+    EXPECT_TRUE(doc.warnings.empty());
+    ASSERT_EQ(doc.layers.size(), 1u);
+    ASSERT_EQ(doc.layers.front().children.size(), 1u);
+    EXPECT_EQ(doc.layers.front().children.front().kind, Node::Kind::Path);
+}
+
+TEST(AiNativeReader, VariableLibraryCountsDirectChildrenAcrossSets)
+{
+    auto const vars = library_node("variables", library_node("variable") + "\n" + library_node("v:variable") + "\n");
+    auto const sample = library_node("v:sampleDataSet", library_node("variable") + " ,\n" +
+                                     library_node("sampleDataSet") + " ,\n");
+    auto const data = library_node("v:sampleDataSets", sample + " ,\n" + sample + " ,\n");
+    auto doc = with_library(library_node("variableSet", vars + " ,\n" + data + " ,\n") + " ,\n" +
+                            library_node("variableSet", library_node("sampleDataSets",
+                                         library_node("sampleDataSet") + " ,\n") + " ,\n") + " ,\n");
+    EXPECT_TRUE(doc.variable_library.needs_notice());
+    EXPECT_FALSE(doc.variable_library.incomplete);
+    EXPECT_EQ(doc.variable_library.variables, 2u);
+    EXPECT_EQ(doc.variable_library.data_sets, 3u);
+    EXPECT_TRUE(doc.warnings.empty());
+    ASSERT_EQ(doc.layers.size(), 1u);
+    EXPECT_EQ(doc.layers.front().children.size(), 1u);
+}
+
+TEST(AiNativeReader, VariableLibraryDoesNotCertifyPartialCounts)
+{
+    for (auto const &bad : {"%_1 /Int ,\n"s, library_node("variable", {}, 2) + " ,\n",
+                            library_node("other") + " ,\n", "%_/XMLNode :\n%_; ,\n"s}) {
+        auto doc = with_library(library_node("variableSet", library_node("variables",
+                                  library_node("variable") + " ,\n" + bad) + " ,\n") + " ,\n");
+        EXPECT_TRUE(doc.variable_library.incomplete);
+        EXPECT_TRUE(doc.variable_library.needs_notice());
+        EXPECT_TRUE(doc.warnings.empty());
+        ASSERT_EQ(doc.layers.size(), 1u);
+        EXPECT_EQ(doc.layers.front().children.size(), 1u);
+    }
+}
+
 TEST(AiNativeReader, ArtboardsAndSpace)
 {
     std::string setup = "%AI9_BeginDocumentData\n%_/Document :\n%_/Dictionary :\n%_0 /Int (CropAreaActive) ,\n%_/Array :\n"

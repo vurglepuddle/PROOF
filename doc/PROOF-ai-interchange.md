@@ -51,6 +51,13 @@ pictures and editable type. Some live Illustrator objects retain their drawn
 result with explicit import notes. A native import is not a claim that every
 Illustrator editing control survives.
 
+If a native file has a populated Illustrator variable library, PROOF
+reports the omitted variables and data sets when it opens the drawing.
+Empty libraries stay quiet. A damaged collection may give a warning
+without counts. The drawing shows the current artwork. PROOF does not
+retain the bindings or sample values for later editing. **Save a copy**
+to preserve the original file and its data.
+
 Where the file includes the artwork as PDF, every artboard is checked against
 its page. Unsupported or incomplete records,
 mismatched page counts or differences above the existing 1% lightness / 2%

@@ -377,6 +377,16 @@ struct ForeignObject
     Geom::Affine to_art; ///< Normalized PDF space (y up) to native art space.
 };
 
+// Import metadata only. Names, bindings and data values are not retained.
+struct VariableLibrary
+{
+    std::size_t variables = 0;
+    std::size_t data_sets = 0;
+    bool incomplete = false;
+
+    bool needs_notice() const { return incomplete || variables || data_sets; }
+};
+
 struct Document
 {
     std::vector<Node> layers; ///< Bottom first, as the file writes them.
@@ -402,6 +412,7 @@ struct Document
     std::string creator_version;    ///< %%AI8_CreatorVersion.
     /// %AI5_RulerUnits: 0 inches, 1 millimetres, 2 points, 3 picas, 4 centimetres, 6 pixels.
     std::optional<int> ruler_units;
+    VariableLibrary variable_library;
     std::size_t drawn_looks = 0;
     std::size_t envelopes = 0; ///< Objects an envelope distorts, read as what it drew.
     /// Objects a plug-in keeps live, read as what it drew, by the plug-in's name. Those in a

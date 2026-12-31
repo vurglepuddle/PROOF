@@ -2426,8 +2426,14 @@ radial writer (`PROOF-ai-interchange.md`, "Radial gradients"):
   Feather` and `rad`, which neither set has. For the art-styles round.
 - **The variable library** (`variableSets` under `/Document`) is in every
   modern file, with one empty `variableSet`; none of either set has a
-  `variable` or `sampleDataSet`. Reading it, or saying it wasn't read, needs
-  Illustrator control files.
+  `variable` or `sampleDataSet`. As of 2026-12-31 the reader counts direct
+  declarations and sample data sets under `Recorded` → `#document` →
+  `metadata` → `variableSets` across the sets. It skips attributes, text,
+  comments and individual sample fields. A malformed collection gets a
+  general warning in place of partial counts. The layout reference is
+  VectorCraft's `ai/read.rs` at `1b4c421b` (MIT). A generated exercise
+  populated a copy of an empty Illustrator record with two variables and
+  three data sets. An Illustrator-authored populated control is still due.
 
 Census tools: `tools\ai-records-census.py` (now with `--max-mb`, default the
 everyday 100) and the delta report, `audit-results\vectorcraft-delta-2026-10-20.md`

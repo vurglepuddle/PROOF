@@ -5,6 +5,7 @@
 #include "ai-native-import.h"
 #include "ai-native-fonts.h"
 #include "ai-native-text.h"
+#include "extension/internal/pdfinput/ai-offboard.h"
 #include "object/even-stroke.h"
 
 #ifdef HAVE_CONFIG_H
@@ -2574,6 +2575,18 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
     auto count = [](std::size_t n, char const *one, char const *many) {
         return std::to_string(n) + " " + (n == 1 ? one : many);
     };
+    // This affects future data-driven edits, not the current appearance.
+    // An artwork warning would wrongly force the drawing through PDF.
+    auto const &library = ai.variable_library;
+    if (library.needs_notice()) {
+        if (library.incomplete) {
+            notes.emplace_back("Illustrator's variable library is incomplete and was not imported");
+        } else {
+            notes.push_back("PROOF did not import " + count(library.variables, "variable", "variables") +
+                            " and " + count(library.data_sets, "data set", "data sets"));
+        }
+        queue_variable_notice(*doc, library);
+    }
     if (b.unused_gradient_end_stops) {
         notes.push_back(count(b.unused_gradient_end_stops, "unused gradient stop at 100% was left out",
                              "unused gradient stops at 100% were left out") +
