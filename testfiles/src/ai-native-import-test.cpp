@@ -726,9 +726,9 @@ TEST_F(AiNativeImportTest, AnAnchorCutsItsColumnThroughTheWholeGrid)
 #if defined(WITH_POPPLER) && defined(HAVE_POPPLER_CAIRO)
 namespace {
 std::string foreign_pdf(std::string const &content, std::string const &boxes = "/MediaBox [0 0 40 30]",
-                        std::string const &shading = {})
+                        std::string const &shading = {}, std::string const &resources = {})
 {
-    auto path = fixture("", {content}, boxes, {}, {}, shading);
+    auto path = fixture("", {content}, boxes, {}, {}, shading, resources);
     gchar *bytes = nullptr;
     gsize size = 0;
     EXPECT_TRUE(g_file_get_contents(path.c_str(), &bytes, &size, nullptr));
@@ -892,6 +892,41 @@ TEST_F(AiNativeImportTest, ForeignPdfUnsupportedContentCannotHideBelowTheVisualT
         auto ai = AN::read(records(layer(foreign_art(foreign_pdf("0 g 0 0 40 30 re f", boxes)))), error);
         ASSERT_TRUE(ai) << error;
         EXPECT_FALSE(AN::build(*ai, error)) << boxes;
+    }
+}
+
+TEST_F(AiNativeImportTest, ForeignPdfNamesMeshAndOverprintRefusals)
+{
+    auto const box = "/MediaBox [0 0 40 30]";
+    auto check = [&](std::string const &pdf, std::string_view reason) {
+        std::string error;
+        auto ai = AN::read(records(layer(foreign_art(pdf))), error);
+        ASSERT_TRUE(ai) << error;
+        auto drawing = AN::build(*ai, error);
+        if (reason.empty()) {
+            EXPECT_TRUE(drawing) << error;
+        } else {
+            EXPECT_FALSE(drawing);
+            EXPECT_NE(error.find("foreign object"), std::string::npos) << error;
+            EXPECT_NE(error.find(reason), std::string::npos) << error;
+        }
+    };
+    for (auto type : {6, 7}) {
+        // Four corners with a cyan ramp at 40% yellow. Only Type 7 uses interior controls.
+        std::string hex = "000000005500aa00ff55ffaaffffffffaaff55ff00aa005500";
+        if (type == 7) hex += "755575aacaaaca55";
+        hex += "3300660033006600cc006600cc006600>";
+        auto shading = "<< /ShadingType " + std::to_string(type) + " /ColorSpace /DeviceCMYK "
+            "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 40 0 30 0 1 0 1 0 1 0 1] "
+            "/Filter /ASCIIHexDecode /Length " + std::to_string(hex.size()) + " >>\nstream\n" + hex + "\nendstream";
+        check(foreign_pdf("/S1 sh", box, shading), type == 7 ? "tensor mesh (Type 7)" : "Coons mesh (Type 6)");
+    }
+    for (auto setting : {"/op true", "/OP true /op false", "/OP false /op false"}) {
+        std::string resources = " /ExtGState << /Ink << /Type /ExtGState /OPM 1 ";
+        resources += setting;
+        resources += " >> >>";
+        check(foreign_pdf("/Ink gs 0 0 0 1 k 0 0 40 30 re f", box, {}, resources),
+              resources.find("true") != std::string::npos ? "overprint" : "");
     }
 }
 

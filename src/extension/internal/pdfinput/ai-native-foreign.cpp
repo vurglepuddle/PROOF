@@ -33,7 +33,7 @@ bool number(Object const &v)
     return v.isNum() && std::isfinite(v.getNum()) && std::abs(v.getNum()) <= 1e6;
 }
 
-bool state_supported(Object const &state)
+bool state_supported(Object const &state, std::string &error)
 {
     if (!state.isDict()) return false;
     for (int i = 0; i < state.dictGetLength(); ++i) {
@@ -42,6 +42,11 @@ bool state_supported(Object const &state)
         if (key == "Type" && value.isName("ExtGState")) continue;
         if ((key == "CA" || key == "ca") && number(value) && value.getNum() >= 0 && value.getNum() <= 1) continue;
         if (key == "BM" && (value.isName("Normal") || value.isName("Multiply"))) continue;
+        if ((key == "OP" || key == "op") && value.isBool() && value.getBool()) {
+            error = "a foreign object's embedded PDF enables overprint. "
+                    "PROOF cannot guarantee the same ink plates in native editing";
+            return false;
+        }
         if ((key == "OP" || key == "op" || key == "AIS" || key == "TK") && value.isBool() && !value.getBool()) continue;
         if (key == "SA" && value.isBool()) continue; // Device stroke-adjustment hint.
         if (key == "OPM" && value.isInt() && (value.getInt() == 0 || value.getInt() == 1)) continue; // Overprint itself is refused above.
@@ -53,7 +58,8 @@ bool state_supported(Object const &state)
 
 /// Deliberately narrower than the general PDF importer. No text, XObjects, patterns,
 /// annotations or unknown compatibility operators can disappear inside a foreign object.
-bool content_supported(Object *contents, XRef *xref, Dict *resources, PDFRectangle const &box)
+bool content_supported(Object *contents, XRef *xref, Dict *resources, PDFRectangle const &box,
+                       std::string &error)
 {
     if (!contents->isStream() && !contents->isArray()) return false;
     if (contents->isArray()) {
@@ -104,10 +110,16 @@ bool content_supported(Object *contents, XRef *xref, Dict *resources, PDFRectang
             }
             if (!positive) return false;
         } else if (op == "gs") {
-            if (args.size() != 1 || !args[0].isName() || !state_supported(res.lookupGState(args[0].getName()))) return false;
+            if (args.size() != 1 || !args[0].isName() || !state_supported(res.lookupGState(args[0].getName()), error)) return false;
         } else if (op == "sh") {
             if (args.size() != 1 || !args[0].isName()) return false;
             auto shading = std::unique_ptr<GfxShading>(res.lookupShading(args[0].getName(), nullptr, state.get()));
+            if (shading && (shading->getType() == 6 || shading->getType() == 7)) {
+                error = shading->getType() == 7 ? "a foreign object's embedded PDF uses a tensor mesh (Type 7)"
+                                                : "a foreign object's embedded PDF uses a Coons mesh (Type 6)";
+                error += ". PROOF cannot guarantee the same ink plates in native editing";
+                return false;
+            }
             if (!shading || (shading->getType() != 2 && shading->getType() != 3)) return false;
             auto const mode = shading->getColorSpace()->getMode();
             if (mode != csDeviceGray && mode != csDeviceRGB && mode != csDeviceCMYK && mode != csICCBased) return false;
@@ -154,7 +166,7 @@ XML::Node *import_foreign_pdf(ForeignObject const &object, SPDocument *doc, std:
         !same(box.x2 - box.x1, object.bounds.width()) || !same(box.y2 - box.y1, object.bounds.height()) ||
         (!annots.isNull() && (!annots.isArray() || annots.arrayGetLength() != 0)) || page->getGroup()) return nullptr;
     auto contents = page->getContents();
-    if (!content_supported(&contents, pdf->getXRef(), page->getResourceDict(), box)) return nullptr;
+    if (!content_supported(&contents, pdf->getXRef(), page->getResourceDict(), box, error)) return nullptr;
 
     auto group = doc->getReprDoc()->createElement("svg:g");
     char name[] = "embedded-pdf";
