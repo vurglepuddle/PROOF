@@ -372,7 +372,7 @@ std::optional<std::string> Writer::paint(SPIPaint const &p, SPObject const *owne
     }
     auto process = [&](Colors::Color const &c, bool lab_swatch = false) {
         auto result = colour(c, fill);
-        if (result && owner && _masks.empty() && (lab_swatch || c.getSpace()->getType() == Type::LAB)) {
+        if (result && owner && _masks.empty() && (lab_swatch || c.getSpace()->getComponentType() == Type::LAB)) {
             note_lab_conversion(*owner);
         }
         return result;

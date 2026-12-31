@@ -1076,7 +1076,7 @@ case "$scope" in
             AiNativeImportTest.WrittenRecordsKeepInksDefinedInLabAndRgb \
             AiNativeImportTest.WrittenTypeInInksNamesTheirArtStylesAndReadsBack
         run_pdf_check devicen-preview 1
-        run_pdf_check prepress-colors 41
+        run_pdf_check prepress-colors 48
         run_pdf_check gray16 9 --illustrator-copies --interpolation-controls
         run_pdf_check cmyk16 13 --interpolation-controls --no-press
         run_pdf_check cmyk16 1 --only-icc

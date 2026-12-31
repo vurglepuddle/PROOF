@@ -79,7 +79,7 @@ Colors::Color process_swatch_colour(SPGradient &swatch, bool &lab_to_rgb)
     // A solid swatch has a single stop. Its preview colour has already lost the plate
     // amounts, even when the swatch was pure black.
     auto const colour = swatch.getFirstStop()->getColor();
-    if (colour.getSpace()->getType() == Type::LAB) lab_to_rgb = true;
+    if (colour.getSpace()->getComponentType() == Type::LAB) lab_to_rgb = true;
     return colour.getSpace()->getComponentType() == Type::CMYK ? colour : swatch.getPreviewAverageColor();
 }
 

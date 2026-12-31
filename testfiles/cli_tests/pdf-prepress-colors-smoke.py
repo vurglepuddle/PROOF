@@ -1,5 +1,6 @@
 """Lab and Separation PDF bytes and findings; synthetic fixtures, no desktop input."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -146,10 +147,59 @@ def serialized(pdf):
     return data
 
 
+def profiled_lab():
+    """An embedded D50 Lab profile, with a visibly different SVG fallback."""
+    from PIL import ImageCms
+    raw = ImageCms.ImageCmsProfile(ImageCms.createProfile('LAB')).tobytes()
+    icc = base64.b64encode(raw).decode('ascii')
+    color = '#9162bc icc-color(SampleLab, 0.55, 0.64, 0.38)'
+    return (f'<defs><color-profile id="profile" name="SampleLab" rendering-intent="relative-colorimetric" '
+            f'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:application/vnd.iccprofile;base64,{icc}"/>'
+            f'<linearGradient id="sw" inkscape:swatch="solid"><stop stop-color="{color}"/></linearGradient></defs>'
+            f'<rect id="flat" x="2" y="2" width="33" height="33" fill="{color}" stroke="{color}" stroke-width="2"/>'
+            f'<rect id="current" x="40" width="35" height="35" color="{color}" fill="currentColor"/>'
+            f'<rect id="solid" x="80" width="35" height="35" fill="url(#sw)"/>'
+            f'<text id="type" x="10" y="64" style="font-family:Arial;font-size:18px;fill:{color}">Test</text>'
+            '<text id="swatchtype" x="10" y="90" style="font-family:Arial;font-size:18px;fill:url(#sw)">Test</text>')
+
+
+def check_profiled_lab(run, check, source, pdf, out):
+    ai = out / 'profile-lab.ai'
+    saved = run('profile-lab-ai', source, ai, '--export-extension=org.inkscape.output.ai.native')
+    warning = b'Editable Illustrator artwork stores process Lab fills and strokes as RGB.'
+    check('profile Lab owners get one editable RGB warning',
+          saved.returncode == 0 and saved.stderr.count(warning) == 1 and
+          b'Warning [current, flat, solid, swatchtype, type]: ' + warning in saved.stderr)
+    for path in (pdf, ai):
+        painted = look(path)
+        valid = isinstance(painted, set) and {(w, r, k) for w, r, k, v in painted} == {
+            ('shape', 'fill', 'Lab'), ('shape', 'stroke', 'Lab'), ('type', 'fill', 'Lab')}
+        expected = (55, 35.2, -31.1)
+        check(f'{path.name} uses D50 Lab units for both shapes and type',
+              valid and all(len(v) == 3 and all(abs(a - b) < 0.1 for a, b in zip(v, expected))
+                            for w, r, k, v in painted), painted)
+
+    if not ai.is_file():
+        return
+    back = out / 'profile-lab-native.svg'
+    opened = run('profile-lab-open', ai, back)
+    root = ET.parse(back).getroot() if back.is_file() else ET.Element('svg')
+    texts = list(root.iter(SVG + 'text'))
+    check('profile Lab file opens from editable records',
+          opened.returncode == 0 and b'opens from its PDF page' not in opened.stdout + opened.stderr and
+          len(texts) == 2 and all(t.get(PROOF + 'ai-text-composer') for t in texts))
+    values = [levels(paint(p, {}), 'fill') for p in root.iter(SVG + 'path')]
+    values += [levels(style, 'fill') for t in texts for _, style in type_runs(t, {})]
+    check('native copy keeps the intended purple on shapes and type',
+          len(values) == 5 and all(v and max(abs(a - b) for a, b in zip(v, (171, 109, 187))) <= 2 for v in values),
+          values)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for option in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         ap.add_argument('--' + option, type=Path, required=True)
+    ap.add_argument('--only', action='append', help='Run one named case. Repeat to include another case.')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -208,7 +258,13 @@ def main():
                 'proof:ink-alternate="device-cmyk(0 1 0 0)"><stop stop-color="red"/></linearGradient></defs>'
                 '<rect id="target" width="80" height="80" fill="url(#g)"/>',
     }
+    if not args.only or 'profile-lab' in args.only:
+        cases['profile-lab'] = profiled_lab()
+    if args.only and set(args.only) - cases.keys():
+        ap.error('unknown case: ' + ', '.join(sorted(set(args.only) - cases.keys())))
     for label, body in cases.items():
+        if args.only and label not in args.only:
+            continue
         source, pdf = out / (label + '.svg'), out / (label + '.pdf')
         source.write_text(head + body + '</svg>', encoding='utf-8')
         result = run(label, source, pdf)
@@ -217,6 +273,9 @@ def main():
         if not pdf.is_file():
             continue
         data = serialized(pdf)
+        if label == 'profile-lab':
+            check('Lab profile conversion named', 'Lab profile SampleLab was converted to D50 Lab for PDF.' in text)
+            check_profiled_lab(run, check, source, pdf, out)
         if label == 'mesh':
             raw = pdf.read_bytes()
             dictionaries = re.findall(rb'<<(.*?)>>\s*stream\r?\n', raw, re.S)

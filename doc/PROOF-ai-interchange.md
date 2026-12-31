@@ -197,6 +197,16 @@ when the colour comes from a solid swatch or the current colour. A named
 spot ink with a Lab definition keeps that definition. The PDF page can
 also retain Lab on ordinary flat process fills and strokes.
 
+If a flat colour uses an embedded Lab profile, PDF export uses the
+profile to convert it to D50 Lab. The report names this conversion.
+This applies to ordinary fills and strokes, type, the current colour and
+single-colour process swatches. The editable records in the same file
+still store RGB. Keep the original SVG for the profile and values.
+
+Run `pdf-prepress-colors-smoke.py --only profile-lab` with the usual
+paths to check the PDF, the page in the Illustrator copy and its native
+reopen. The control uses the same paint through all five routes.
+
 The flat colour case in `pdf-prepress-colors-smoke.py` checks the paint
 used to draw a path and two text runs. All five Lab colours reach both
 the direct PDF and the PDF page in the Illustrator file. Opening the

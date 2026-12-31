@@ -857,7 +857,7 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
             // A plain swatch is flat paint. Its RGB preview loses Lab and press numbers.
             auto const *vector = swatch->getGradientVector();
             if (!ink && vector && !vector->stops.empty() && vector->stops[0].color &&
-                (frame.luminosity || vector->stops[0].color->getSpace()->getType() == Colors::Space::Type::LAB ||
+                (frame.luminosity || vector->stops[0].color->getSpace()->getComponentType() == Colors::Space::Type::LAB ||
                  vector->stops[0].color->getSpace()->getComponentType() == Colors::Space::Type::CMYK)) {
                 return flat(*vector->stops[0].color);
             }
@@ -890,7 +890,7 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
 
     capypdf::Color out;
     if (opacity) {
-        if (space->getType() == Colors::Space::Type::LAB) report.add(current_object,
+        if (space->getComponentType() == Colors::Space::Type::LAB) report.add(current_object,
             _("Lab colour was converted to gray for an opacity mask."), Severity::Warning);
         out.set_gray(*opacity * color.getOpacity());
     } else if (auto cmyk = std::dynamic_pointer_cast<Colors::Space::DeviceCMYK>(space)) {
@@ -905,6 +905,17 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
                 _("Profile %1 is unavailable. The SVG fallback color was used."), cms->getName()).raw(),
                 Severity::Warning);
             return get_color(*rgb, {});
+        }
+        if (cms->getComponentType() == Colors::Space::Type::LAB) {
+            // SVG icc-color stores normalized channels. Writing those directly
+            // as ICCBased Lab makes a middle lightness read as almost black.
+            // Honour the source profile, then emit ordinary D50 PDF Lab units.
+            auto const lab = color.converted(Colors::Space::Type::LAB);
+            if (!lab) throw std::runtime_error("Could not convert the Lab profile to PDF Lab.");
+            report.add(current_object, Glib::ustring::compose(
+                _("Lab profile %1 was converted to D50 Lab for PDF."), cms->getName()).raw(),
+                Severity::Warning, true);
+            return get_color(*lab, {});
         }
         if (auto icc_id = cms->getComponentType() == Colors::Space::Type::CMYK
                              ? foreign_cmyk(cms) : get_icc_profile(cms)) {

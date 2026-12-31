@@ -266,7 +266,7 @@ std::optional<std::string> type_paint(SPIPaint const &p, SPStyle const *style, d
     if (auto const values = colour_values(*c)) {
         // A named ink keeps its definition in the art style above. Only a
         // simple paint loses its Lab channels in the character features.
-        if (c->getSpace()->getType() == Type::LAB) lab_to_rgb = true;
+        if (c->getSpace()->getComponentType() == Type::LAB) lab_to_rgb = true;
         return "<< /99 /SimplePaint /0 " + *values + " >>";
     }
     why.insert("colours on type that are neither CMYK nor RGB");
