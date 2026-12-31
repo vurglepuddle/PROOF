@@ -20,6 +20,8 @@
 
 namespace Inkscape::UI::Widget {
 
+struct PatternChoice;
+
 enum class FillRule {
     NonZero,
     EvenOdd
@@ -62,6 +64,12 @@ public:
     virtual sigc::signal<void (SPGradient* mesh)> get_mesh_changed() = 0;
     virtual sigc::signal<void (FillRule)> get_fill_rule_changed() = 0;
     virtual sigc::signal<void (PaintDerivedMode)> get_inherit_mode_changed() = 0;
+
+    // No stock resource may reach a selected-object or appearance editor.
+    sigc::signal<void (PatternChoice const &)> &get_creation_pattern() { return _creation_pattern; }
+
+private:
+    sigc::signal<void (PatternChoice const &)> _creation_pattern;
 };
 
 } // namespace

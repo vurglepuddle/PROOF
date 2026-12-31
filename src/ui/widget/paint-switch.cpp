@@ -15,6 +15,7 @@
 #include <sigc++/scoped_connection.h>
 
 #include "color-picker-panel.h"
+#include "creation-pattern.h"
 #include "colors/color-set.h"
 #include "colors/manager.h"
 #include "colors/spaces/base.h"
@@ -291,6 +292,22 @@ public:
         if (_update.pending()) return;
 
         auto scoped(_update.block());
+        if (!get_creation_pattern().empty() && _desktop && _desktop->getSelection()->isEmpty()) {
+            // get_paint() imports stock patterns into the active document.
+            // A drawing choice has no object and must not create defs yet.
+            if (!_document || _desktop->getDocument() != _document) return;
+            auto [id, library] = _pattern.get_selected();
+            if (id.empty()) return;
+            auto pattern = cast<SPPattern>((library ? library : _document)->getObjectById(id));
+            if (!pattern) return;
+            auto transform = _pattern.get_selected_transform();
+            transform.setTranslation(pattern->getTransform().translation());
+            get_creation_pattern().emit(PatternChoice{pattern, library, {
+                _pattern.get_selected_color(), _pattern.get_label(), transform,
+                _pattern.get_selected_offset(), _pattern.is_selected_scale_uniform(), _pattern.get_selected_gap()
+            }});
+            return;
+        }
         auto paint = get_paint();
         if (auto pattern = cast<SPPattern>(paint)) {
             _signal_pattern_changed.emit(pattern,
@@ -518,7 +535,9 @@ PaintSwitchImpl::PaintSwitchImpl(bool support_no_paint, bool support_fill_rule, 
     });
 
     auto& separator = get_widget<Gtk::Separator>(_builder, "separator");
-    // this is problematic, but it works: extend the separator
+    // Reserve the two ten-pixel overhangs plus the separator's own
+    // pixel so the minimum width stays positive during GTK measurement.
+    separator.set_size_request(21, -1);
     separator.set_margin_start(-10);
     separator.set_margin_end(-10);
     append(get_widget<Gtk::Box>(_builder, "main"));

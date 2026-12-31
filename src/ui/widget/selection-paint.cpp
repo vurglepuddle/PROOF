@@ -12,6 +12,7 @@
 #include "style.h"
 #include "ui/icon-names.h"
 #include "ui/widget/creation-paint.h"
+#include "ui/widget/creation-pattern.h"
 #include "ui/widget/paint-switch.h"
 
 namespace Inkscape::UI::Widget {
@@ -53,6 +54,11 @@ std::vector<sigc::connection> connect_selection_paint(
     std::function<bool()> blocked, unsigned int modified_tag, std::function<void()> changed)
 {
     std::vector<sigc::connection> connections;
+
+    connections.push_back(paint_switch.get_creation_pattern().connect([desktop, blocked, is_fill, changed](PatternChoice const &choice) {
+        if (blocked() || !desktop()) return;
+        if (set_creation_pattern(desktop(), is_fill, choice) && changed) changed();
+    }));
 
     connections.push_back(paint_switch.get_pattern_changed().connect([desktop, blocked, is_fill, modified_tag, changed](auto pattern, auto color, auto label, auto transform, auto offset, auto uniform, auto gap) {
         if (blocked() || !desktop()) return;

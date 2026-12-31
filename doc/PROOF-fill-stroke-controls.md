@@ -107,7 +107,18 @@ copy. The new meshes are independent. Moving a corner or changing a colour
 on one leaves the other shapes and the original mesh alone. Deleting the
 source cancels that choice, even if a replacement has the same name.
 
-Pattern choices still require selected objects.
+### A pattern for new shapes
+
+Double-click a tile with nothing selected. Choose **Pattern**, then choose a
+tile from the document or the library. Set its scale, spacing and offset.
+The pattern enters the drawing when you finish the first shape. The next
+shape shares its tile with a separate placement. Moving or scaling one
+placement leaves the other alone.
+
+An unchanged document pattern keeps its original artwork. Giving the tile
+a new colour or name before drawing makes a separate pattern for the new
+shapes, so existing work keeps its previous appearance. Stock patterns with
+clips or gradients keep their own resources. Hatches still need a selection.
 
 ## Stroke width units
 

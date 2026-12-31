@@ -131,7 +131,7 @@ void PatternManager::init() {
 
 static Cairo::RefPtr<Cairo::ImageSurface> create_pattern_image(SPDocument &sandbox,
     char const* name, SPDocument &source, double scale,
-    std::optional<uint32_t> checkerboard = {})
+    std::optional<uint32_t> checkerboard = {}, Colors::Color const *preview_color = nullptr)
 {
     // Retrieve the pattern named 'name' from the source SVG document
     SPObject const* pattern = source.getObjectById(name);
@@ -151,6 +151,7 @@ static Cairo::RefPtr<Cairo::ImageSurface> create_pattern_image(SPDocument &sandb
     // Create a copy of the pattern, name it "sample"
     auto copy = sp_copy_resource(pattern, &sandbox);
     copy->getRepr()->setAttribute("id", "sample");
+    if (preview_color) sp_pattern_set_color(cast<SPPattern>(copy), *preview_color);
 
     sandbox.getRoot()->requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
     sandbox.ensureUpToDate();
@@ -268,12 +269,13 @@ static Glib::RefPtr<PatternItem> create_pattern_item(SPPattern* pattern, bool st
     return item;
 }
 
-Cairo::RefPtr<Cairo::ImageSurface> PatternManager::get_image(SPPaintServer* pattern, int width, int height, double device_scale) {
+Cairo::RefPtr<Cairo::ImageSurface> PatternManager::get_image(SPPaintServer* pattern, int width, int height,
+                                                               double device_scale, Colors::Color const *preview_color) {
     if (!pattern) return {};
 
     _preview_doc->setWidth(Inkscape::Util::Quantity(width, "px"));
     _preview_doc->setHeight(Inkscape::Util::Quantity(height, "px"));
-    return create_pattern_image(*_preview_doc, pattern->getId(), *pattern->document, device_scale);
+    return create_pattern_image(*_preview_doc, pattern->getId(), *pattern->document, device_scale, {}, preview_color);
 }
 
 Cairo::RefPtr<Cairo::ImageSurface> PatternManager::get_preview(SPPaintServer* pattern, int width, int height, unsigned int rgba_background, double device_scale) {

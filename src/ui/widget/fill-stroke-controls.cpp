@@ -39,6 +39,7 @@
 #include "ui/tools/text-tool.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/creation-paint.h"
+#include "ui/widget/creation-pattern.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/selection-paint.h"
 #include "util/object-renderer.h"
@@ -252,13 +253,16 @@ struct DrawingMesh
     }
 };
 
-using DrawingPaint = std::variant<DrawingGradient, DrawingMesh>;
+using DrawingPaint = std::variant<DrawingGradient, DrawingMesh, CreationPattern>;
 
 char const *drawing_paint_label(DrawingPaint const &paint, bool fill)
 {
     if (auto mesh = std::get_if<DrawingMesh>(&paint)) {
         if (mesh->fresh) return fill ? _("New mesh fill for each shape") : _("New mesh stroke for each shape");
         return fill ? _("Copy mesh to new fills") : _("Copy mesh to new strokes");
+    }
+    if (std::holds_alternative<CreationPattern>(paint)) {
+        return fill ? _("Pattern fill for new shapes") : _("Pattern stroke for new shapes");
     }
     return fill ? _("Gradient fill for new shapes") : _("Gradient stroke for new shapes");
 }
@@ -321,6 +325,15 @@ bool set_creation_mesh(SPDesktop *desktop, bool fill, SPGradient *mesh)
     DrawingMesh choice{!mesh, SPWeakPtr<SPMeshGradient>(source), SPWeakPtr<SPGradient>(source ? source->getArray() : nullptr)};
     if (!choice.valid(desktop->getDocument())) return false;
     drawing_paints(desktop).targets[fill ? 0 : 1] = std::make_shared<DrawingPaint>(choice);
+    return true;
+}
+
+bool set_creation_pattern(SPDesktop *desktop, bool fill, PatternChoice const &choice)
+{
+    if (!desktop || !desktop->getSelection()->isEmpty() || editing_part(desktop)) return false;
+    auto pattern = CreationPattern::capture(desktop->getDocument(), choice);
+    if (!pattern || (choice.settings.color && !valid_space(desktop->getDocument(), *choice.settings.color))) return false;
+    drawing_paints(desktop).targets[fill ? 0 : 1] = std::make_shared<DrawingPaint>(std::move(*pattern));
     return true;
 }
 
@@ -603,7 +616,14 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
         SPStyle style(_desktop->getDocument());
         if (!selected) {
             auto &choice = drawing_paints(_desktop).targets[fill ? 0 : 1];
-            if (auto mesh = choice ? std::get_if<DrawingMesh>(choice.get()) : nullptr) {
+            if (auto pattern = std::get_if<CreationPattern>(choice.get())) {
+                if (auto root = pattern->current(_desktop->getDocument())) {
+                    preview.kind = Preview::Kind::Pattern;
+                    preview.image = pattern->preview(root, tile, get_scale_factor());
+                    continue;
+                }
+                choice.reset();
+            } else if (auto mesh = std::get_if<DrawingMesh>(choice.get())) {
                 if (mesh->valid(_desktop->getDocument())) {
                     preview.kind = Preview::Kind::Mesh;
                     if (mesh->source) {
@@ -612,7 +632,7 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
                     continue;
                 }
                 choice.reset();
-            } else if (auto gradient = choice ? std::get_if<DrawingGradient>(choice.get()) : nullptr) {
+            } else if (auto gradient = std::get_if<DrawingGradient>(choice.get())) {
                 if (auto ramp = gradient->current(_desktop->getDocument())) {
                     queryStyle(style, fill);
                     auto opacity = fill ? style.fill_opacity.as_double() : style.stroke_opacity.as_double();
@@ -769,6 +789,12 @@ void FillStrokeControls::draw(Cairo::RefPtr<Cairo::Context> const &cr, int width
     } else if (preview.image) {
         cr->set_source(preview.image, 0, 0);
         cr->paint();
+    } else if (preview.kind == Preview::Kind::Pattern) {
+        cr->set_source_rgb(0.05, 0.05, 0.05);
+        for (int y = 3; y < height; y += 5) for (int x = 3; x < width; x += 5) {
+            cr->rectangle(x, y, 3, 3);
+        }
+        cr->fill();
     } else if (preview.kind == Preview::Kind::Mesh) {
         // A fresh grid has no stops until a shape exists. It must still
         // be recognisable inside the five-pixel band of a stroke.

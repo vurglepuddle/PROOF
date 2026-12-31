@@ -299,6 +299,7 @@ target_sources(inkscape_base PRIVATE
 	widget/paint-enums.cpp
 	widget/paint-inherited.cpp
 	widget/paint-popover-manager.cpp
+	widget/creation-pattern.cpp
 	widget/selection-paint.cpp
 	widget/fill-stroke-controls.cpp
 	widget/paint-switch.cpp
@@ -661,6 +662,8 @@ target_sources(inkscape_base PRIVATE
 	widget/paint-inherited.h
 	widget/paint-enums.h
 	widget/paint-popover-manager.h
+	widget/creation-paint.h
+	widget/creation-pattern.h
 	widget/selection-paint.h
 	widget/fill-stroke-controls.h
 	widget/paint-switch.h

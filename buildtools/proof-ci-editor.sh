@@ -737,7 +737,7 @@ case "$scope" in
             ColorCmsSystem.ScreenProofKeepsOverlaysAlphaAndWindowState
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_cmyk-picker \
             CmykPickerTest.ProfileChoicesKeepExactFilesAndMissingPreferences
-        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_stroke-style \
+        INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_stroke-style \
             StrokeStyleTest.StatusLastSetColorChangesOnlyItsOwnPaint \
             StrokeStyleTest.PaintControlsRestoreLastSolidColorOfEachTarget \
             StrokeStyleTest.PaintControlsFitLastGradientOfEachTargetToNewShape \
@@ -748,6 +748,10 @@ case "$scope" in
             StrokeStyleTest.PaintControlsFitWhenEachShapeToolFinishes \
             StrokeStyleTest.PaintControlsFitIndependentMeshesFromOneDefault \
             StrokeStyleTest.PaintControlsStartANewMeshOnEachOutline \
+            StrokeStyleTest.PaintControlsShareTilesAndKeepEachPlacementIndependent \
+            StrokeStyleTest.PaintControlsDeferStockPatternsAndResolveConflictingIds \
+            StrokeStyleTest.PaintControlsChooseAPatternBeforeTheFirstShape \
+            StrokeStyleTest.PaintControlsCopyEmbeddedStockTileWithoutExternalLinks \
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \

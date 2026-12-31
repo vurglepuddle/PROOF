@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /** @file
  * Refreshing stroke controls and leaving untouched entries must not edit the document.
- * GTK needs a display; opt in with INKSCAPE_TEST_GUI=1. These tests open no windows.
+ * GTK needs a display. Opt in with INKSCAPE_TEST_GUI=1. The mapped pattern
+ * chooser also requires PROOF_SHOW_WINDOWS=1.
  */
 
 #include <cmath>
@@ -19,16 +20,20 @@
 #include <gtkmm/menubutton.h>
 #include <gtkmm/popover.h>
 #include <gtkmm/singleselection.h>
+#include <gtkmm/togglebutton.h>
+#include <gtkmm/window.h>
 
 #include "desktop.h"
 #include "desktop-style.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/drawing.h"
 #include "message-stack.h"
+#include "pattern-manipulation.h"
 #include "document.h"
 #include "document-undo.h"
 #include "extension/init.h"
 #include "inkscape.h"
+#include "object/sp-clippath.h"
 #include "object/sp-item.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
@@ -43,6 +48,7 @@
 #include "text-editing.h"
 #include "ui/tools/text-tool.h"
 #include "ui/widget/creation-paint.h"
+#include "ui/widget/creation-pattern.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/selection-paint.h"
 #include "ui/widget/dash-selector.h"
@@ -1326,6 +1332,320 @@ TEST_F(StrokeStyleTest, PaintControlsStartANewMeshOnEachOutline)
     ASSERT_TRUE(plain);
     EXPECT_FALSE(plain->style->getFillPaintServer());
     EXPECT_FALSE(plain->style->getStrokePaintServer());
+}
+
+constexpr std::string_view drawing_pattern_svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+      <defs>
+        <linearGradient id="ramp"><stop style="stop-color:#abcdef"/><stop offset="1"/></linearGradient>
+        <clipPath id="cut"><rect id="old-cut" width="2" height="3"/></clipPath>
+        <pattern id="tile" inkscape:label="Bricks" width="20" height="10" patternUnits="userSpaceOnUse"
+                 style="fill:#ff0000"><rect id="brick" width="15" height="6"/></pattern>
+        <pattern id="placement" xlink:href="#tile" patternTransform="translate(5,4)"/>
+      </defs>
+      <rect id="existing" width="40" height="30" fill="url(#placement)"/>
+    </svg>)svg";
+
+PatternSettings tile_settings()
+{
+    return {{}, "Bricks", Geom::Scale(2, 3), Geom::Point(4, 5), false, Geom::Scale(20, 10)};
+}
+
+TEST_F(StrokeStyleTest, PaintControlsShareTilesAndKeepEachPlacementIndependent)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    auto doc = SPDocument::createNewDocFromMem(drawing_pattern_svg);
+    auto next = SPDocument::createNewDocFromMem(drawing_pattern_svg);
+    ASSERT_TRUE(doc && next);
+    doc->ensureUpToDate();
+    next->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto source = cast<SPPattern>(doc->getObjectById("placement"));
+    auto root = cast<SPPattern>(doc->getObjectById("tile"));
+    ASSERT_TRUE(source && root);
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    PatternChoice choice{source, nullptr, tile_settings()};
+    ASSERT_TRUE(set_creation_pattern(&desktop, true, choice));
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    root->getRepr()->setAttribute("inkscape:label", "A later name");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Rename tile"), "");
+    auto const renamed = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(finish_painted_rect(desktop, "one", "40", "28"));
+    auto const once = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(finish_painted_rect(desktop, "two", "80", "64"));
+
+    auto check = [](SPDocument &d) {
+        d.ensureUpToDate();
+        auto original = cast<SPPattern>(d.getObjectById("placement"));
+        auto root = cast<SPPattern>(d.getObjectById("tile"));
+        ASSERT_TRUE(original && root);
+        EXPECT_EQ(original->getTransform().translation(), Geom::Point(5, 4));
+        EXPECT_EQ(root->style->fill.getColor().toRGBA(), 0xff0000ffu);
+        auto prev = original;
+        for (auto id : {"one", "two"}) {
+            auto shape = cast<SPItem>(d.getObjectById(id));
+            ASSERT_TRUE(shape);
+            auto link = cast<SPPattern>(shape->style->getFillPaintServer());
+            ASSERT_TRUE(link);
+            EXPECT_NE(link, prev);
+            EXPECT_NE(link, original);
+            EXPECT_EQ(link->rootPattern(), root);
+            EXPECT_DOUBLE_EQ(link->getTransform()[0], 2);
+            EXPECT_DOUBLE_EQ(link->getTransform()[3], 3);
+            EXPECT_DOUBLE_EQ(link->x(), 4);
+            EXPECT_DOUBLE_EQ(link->y(), 5);
+            EXPECT_NEAR(link->width(), 24, 1e-5);
+            EXPECT_NEAR(link->height(), 11, 1e-5);
+            EXPECT_FALSE(shape->style->getStrokePaintServer());
+            prev = link;
+        }
+    };
+    check(*doc);
+    auto parsed = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(parsed);
+    check(*parsed);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), renamed);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+
+    // A colour and a name change apply only to the new tile. The document
+    // pattern used on existing objects must stay completely untouched.
+    choice.settings.color.emplace(0x4080ccffu);
+    choice.settings.label = "Blue bricks";
+    auto const unchanged = sp_repr_save_buf(doc->getReprDoc());
+    auto request = CreationPattern::capture(doc.get(), choice);
+    ASSERT_TRUE(request);
+    auto sample = request->preview(root, 32, 1);
+    ASSERT_TRUE(sample);
+    sample->flush();
+    int blue_pixels = 0;
+    for (int y = 0; y < sample->get_height(); ++y) {
+        auto row = reinterpret_cast<uint32_t const *>(sample->get_data() + y * sample->get_stride());
+        for (int x = 0; x < sample->get_width(); ++x) {
+            auto rgb = row[x];
+            if ((rgb & 255) > ((rgb >> 16) & 255) + 48) ++blue_pixels;
+        }
+    }
+    EXPECT_GT(blue_pixels, 10);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), unchanged);
+    ASSERT_TRUE(set_creation_pattern(&desktop, false, choice));
+    auto item = finish_painted_rect(desktop, "both", "2", "60");
+    ASSERT_TRUE(item);
+    auto fill = cast<SPPattern>(item->style->getFillPaintServer());
+    auto outline = cast<SPPattern>(item->style->getStrokePaintServer());
+    ASSERT_TRUE(fill && outline);
+    EXPECT_EQ(fill->rootPattern(), root);
+    auto blue = outline->rootPattern();
+    ASSERT_TRUE(blue && blue != root);
+    EXPECT_EQ(blue->style->fill.getColor().toRGBA(), 0x4080ccffu);
+    EXPECT_STREQ(blue->getAttribute("inkscape:label"), "Blue bricks");
+    EXPECT_EQ(root->style->fill.getColor().toRGBA(), 0xff0000ffu);
+    EXPECT_STREQ(root->getAttribute("inkscape:label"), "Bricks");
+    EXPECT_EQ(doc->getObjectById("brick")->parent, root);
+    choice.pattern = cast<SPPattern>(next->getObjectById("placement"));
+    EXPECT_FALSE(set_creation_pattern(&desktop, true, choice));
+    choice.pattern = root;
+    choice.settings.transform = Geom::Scale(0, 1);
+    EXPECT_FALSE(set_creation_pattern(&desktop, true, choice));
+    desktop.setDocument(next.get());
+    pump();
+    doc.reset();
+    auto plain = finish_painted_rect(desktop, "plain", "4", "52");
+    ASSERT_TRUE(plain);
+    EXPECT_FALSE(plain->style->getFillPaintServer());
+    EXPECT_FALSE(plain->style->getStrokePaintServer());
+}
+
+TEST_F(StrokeStyleTest, PaintControlsDeferStockPatternsAndResolveConflictingIds)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    auto doc = SPDocument::createNewDocFromMem(drawing_pattern_svg);
+    auto stock = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+        <defs>
+          <linearGradient id="colours"><stop style="stop-color:#3311aa"/><stop offset="1"/></linearGradient>
+          <linearGradient id="ramp" xlink:href="#colours"/>
+          <clipPath id="cut"><rect width="6" height="7"/></clipPath>
+          <pattern id="tile" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect id="brick" width="8" height="8" style="fill:url(#ramp)" clip-path="url(#cut)"/>
+          </pattern>
+        </defs>
+      </svg>)svg"));
+    ASSERT_TRUE(doc && stock);
+    doc->ensureUpToDate();
+    stock->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto source = cast<SPPattern>(stock->getObjectById("tile"));
+    ASSERT_TRUE(source);
+    auto const library = sp_repr_save_buf(stock->getReprDoc());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    ASSERT_TRUE(set_creation_pattern(&desktop, true, {source, stock.get(), tile_settings()}));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(finish_painted_rect(desktop, "first", "30", "50"));
+    ASSERT_TRUE(finish_painted_rect(desktop, "second", "94", "30"));
+    auto check = [](SPDocument &d) {
+        d.ensureUpToDate();
+        auto original = d.getObjectById("tile");
+        ASSERT_TRUE(original);
+        EXPECT_EQ(d.getObjectById("brick")->parent, original);
+        auto old = cast<SPGradient>(d.getObjectById("ramp"));
+        ASSERT_TRUE(old && old->getFirstStop());
+        EXPECT_EQ(old->getFirstStop()->getColor().toRGBA(), 0xabcdefffu);
+        SPPattern *shared = nullptr;
+        for (auto id : {"first", "second"}) {
+            auto shape = cast<SPItem>(d.getObjectById(id));
+            ASSERT_TRUE(shape);
+            auto link = cast<SPPattern>(shape->style->getFillPaintServer());
+            ASSERT_TRUE(link);
+            auto root = link->rootPattern();
+            ASSERT_TRUE(root && root != link);
+            EXPECT_NE(root, original);
+            if (shared) EXPECT_EQ(root, shared);
+            shared = root;
+            auto brick = cast<SPItem>(root->firstChild());
+            ASSERT_TRUE(brick && brick->getClipObject());
+            auto clip = brick->getClipObject();
+            EXPECT_NE(clip, d.getObjectById("cut"));
+            ASSERT_TRUE(clip->firstChild());
+            EXPECT_STREQ(clip->firstChild()->getAttribute("width"), "6");
+            auto copied = cast<SPGradient>(brick->style->getFillPaintServer());
+            ASSERT_TRUE(copied && copied->getVector() && copied->getVector()->getFirstStop());
+            EXPECT_NE(copied, old);
+            EXPECT_EQ(copied->getVector()->getFirstStop()->getColor().toRGBA(), 0x3311aaffu);
+        }
+    };
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+    EXPECT_EQ(sp_repr_save_buf(stock->getReprDoc()), library);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    ASSERT_TRUE(finish_painted_rect(desktop, "first", "20", "36"));
+    ASSERT_TRUE(finish_painted_rect(desktop, "second", "70", "32"));
+    check(*doc);
+    EXPECT_EQ(sp_repr_save_buf(stock->getReprDoc()), library);
+}
+
+TEST_F(StrokeStyleTest, PaintControlsCopyEmbeddedStockTileWithoutExternalLinks)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    auto doc = SPDocument::createNewDocFromMem(drawing_pattern_svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    for (auto library : sp_get_stock_patterns()) {
+        for (auto server : sp_get_pattern_list(library)) {
+            auto source = cast<SPPattern>(server);
+            if (!source) continue;
+            auto images = sp_repr_lookup_name_many(source->getRepr(), "svg:image");
+            if (images.size() != 1) continue;
+            auto href = [](XML::Node const &node) {
+                auto value = node.attribute("href");
+                if (!value) value = node.attribute("xlink:href");
+                return std::string_view(value ? value : "");
+            };
+            auto original = href(*images.front());
+            if (!original.starts_with("data:image/")) continue;
+            auto settings = tile_settings();
+            settings.label = sp_get_pattern_label(source);
+            ASSERT_TRUE(set_creation_pattern(&desktop, true, {source, library, settings}));
+            ASSERT_TRUE(finish_painted_rect(desktop, "bitmap", "5", "72"));
+            auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+            ASSERT_TRUE(reopened);
+            reopened->ensureUpToDate();
+            auto item = cast<SPItem>(reopened->getObjectById("bitmap"));
+            ASSERT_TRUE(item);
+            auto link = cast<SPPattern>(item->style->getFillPaintServer());
+            ASSERT_TRUE(link && link->rootPattern());
+            auto root = link->rootPattern();
+            auto copies = sp_repr_lookup_name_many(root->getRepr(), "svg:image");
+            ASSERT_EQ(copies.size(), 1u);
+            EXPECT_TRUE(href(*copies.front()) == original);
+            EXPECT_EQ(sp_get_pattern_label(root), settings.label.raw());
+            return;
+        }
+    }
+    FAIL() << "Expected a bundled pattern with one embedded image";
+}
+
+TEST_F(StrokeStyleTest, PaintControlsChooseAPatternBeforeTheFirstShape)
+{
+    if (!std::getenv("PROOF_SHOW_WINDOWS")) GTEST_SKIP() << "Mapped pattern chooser requires a private desktop";
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    prefs->setInt("/pattern-editor/currentSet", 0);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto chooser = PaintSwitch::create(true, true, true);
+    chooser->set_desktop(&desktop);
+    chooser->set_document(doc.get());
+    int changed = 0;
+    auto connections = connect_selection_paint(*chooser, true, [&] { return &desktop; },
+                                                [] { return false; }, 0, [&] { ++changed; });
+    Gtk::Window window;
+    window.set_child(*chooser);
+    window.present();
+    pump();
+    auto close = scope_exit([&] {
+        for (auto &connection : connections) connection.disconnect();
+        window.hide();
+        window.unset_child();
+        chooser->set_desktop(nullptr);
+        chooser->set_document(nullptr);
+        pump();
+    });
+    Gtk::ToggleButton *button = nullptr;
+    for (auto toggle : collect<Gtk::ToggleButton>(*chooser)) {
+        auto icon = gtk_button_get_icon_name(GTK_BUTTON(toggle->gobj()));
+        if (icon && std::string_view(icon) == "paint-pattern") button = toggle;
+    }
+    ASSERT_TRUE(button && button->get_mapped());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    button->set_active();
+    pump();
+    EXPECT_EQ(changed, 1);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    auto first = finish_painted_rect(desktop, "first", "5", "33");
+    ASSERT_TRUE(first);
+    auto link = cast<SPPattern>(first->style->getFillPaintServer());
+    ASSERT_TRUE(link && link->rootPattern() != link);
+    EXPECT_EQ(link->rootPattern()->document, doc.get());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
 }
 
 TEST_F(StrokeStyleTest, PaintControlsStartAGradientWithoutArtwork)

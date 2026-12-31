@@ -467,6 +467,7 @@ std::vector<Glib::RefPtr<PatternItem>> PatternEditor::update_doc_pattern_list(SP
 }
 
 void PatternEditor::set_document(SPDocument* document) {
+    if (_current_document != document) _current_pattern = {};
     _current_document = document;
     _cached_items.clear();
     update_doc_pattern_list(document);

@@ -28,7 +28,7 @@ public:
 
 private:
     struct Preview {
-        enum class Kind { None, Solid, Mixed, Gradient, Mesh, Other };
+        enum class Kind { None, Solid, Mixed, Gradient, Mesh, Pattern, Other };
         Kind kind = Kind::None;
         uint32_t rgba = 0xffffffff;
         Cairo::RefPtr<Cairo::Surface> image;

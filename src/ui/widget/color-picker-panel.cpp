@@ -87,6 +87,10 @@ public:
         if (_plate) {
             _plate->get_widget().set_expand();
             // counter internal padding reserved to show the current color indicator; align plate with the below widgets
+            // Allow for both overhangs even while the plate has no content.
+            int width, height;
+            _plate->get_widget().get_size_request(width, height);
+            if (width < 8) _plate->get_widget().set_size_request(8, height);
             _plate->get_widget().set_margin_start(-4);
             _plate->get_widget().set_margin_end(-4);
             attach(_plate->get_widget(), 0, ROW_PLATE, 3);
