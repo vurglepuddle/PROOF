@@ -16,7 +16,9 @@ opened them. Two drawings may reuse the same SVG swatch ID. Loading
 the other drawing's Properties panel in the background leaves the
 open picker on its own swatch. Changing the target cancels pending
 popup edits and releases the previous gradient handles. An edit to a
-swatch belongs to its own document's Undo history.
+swatch belongs to its own document's Undo history. Stock patterns and
+arrowhead markers are imported directly into the drawing that owns the
+picker. The active window can be showing a different drawing.
 
 Each square is 20 px, about as large as a tool's icon, and the stroke's lies
 10 px down and right of the fill's: 30 px for the pair. Illustrator's are 18,

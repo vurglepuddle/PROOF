@@ -39,6 +39,7 @@ private:
     std::vector<std::unique_ptr<SPDocument>> documents;
 };
 
-SPObject *get_stock_item(char const *urn, bool stock = false, SPDocument* stock_doc = nullptr);
+// The picker can belong to a different window from the active desktop.
+SPObject *get_stock_item(SPDocument *doc, char const *urn, bool stock = false, SPDocument *stock_doc = nullptr);
 
 #endif // SEEN_INK_STOCK_ITEMS_H

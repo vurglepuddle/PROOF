@@ -682,7 +682,7 @@ std::string MarkerComboBox::get_active_marker_uri()
         bool stockid = item->stock;
 
         std::string markurn = stockid ? "urn:inkscape:marker:" + item->id : item->id;
-        auto mark = cast<SPMarker>(get_stock_item(markurn.c_str(), stockid));
+        auto mark = cast<SPMarker>(get_stock_item(_document, markurn.c_str(), stockid));
 
         if (mark) {
             Inkscape::XML::Node* repr = mark->getRepr();

@@ -33,6 +33,7 @@
 #include "display/control/canvas-item-drawing.h"
 #include "display/drawing.h"
 #include "message-stack.h"
+#include "helper/stock-items.h"
 #include "pattern-manipulation.h"
 #include "document.h"
 #include "document-undo.h"
@@ -1869,6 +1870,77 @@ TEST_F(StrokeStyleTest, StockPatternRefreshKeepsTheChosenTile)
     EXPECT_EQ(editor.get_selected_stock_pattern(), choice);
     EXPECT_EQ(changes, 0);
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(StrokeStyleTest, StockPatternImportFollowsThePickerDocument)
+{
+    if (!std::getenv("PROOF_SHOW_WINDOWS")) GTEST_SKIP() << "Mapped pattern chooser requires a private desktop";
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setInt("/pattern-editor/currentSet", 0);
+    auto other = SPDocument::createNewDocFromMem(gradient_art("#00ff00"));
+    auto doc = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    ASSERT_TRUE(doc && other);
+    other->ensureUpToDate();
+    doc->ensureUpToDate();
+    SPDesktop desktop(other->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    ASSERT_EQ(SP_ACTIVE_DOCUMENT, other.get());
+
+    auto chooser = PaintSwitch::create(true, true, true);
+    chooser->set_document(doc.get());
+    SPPattern *selected = nullptr;
+    chooser->get_pattern_changed().connect([&](SPPattern *pattern, auto &&...) { selected = pattern; });
+    Gtk::Window window;
+    window.set_child(*chooser);
+    window.present();
+    pump();
+    auto close = scope_exit([&] {
+        window.hide();
+        window.unset_child();
+        chooser->set_desktop(nullptr);
+        chooser->set_document(nullptr);
+        pump();
+    });
+    auto const before = sp_repr_save_buf(other->getReprDoc());
+    for (auto toggle : collect<Gtk::ToggleButton>(*chooser)) {
+        auto icon = gtk_button_get_icon_name(GTK_BUTTON(toggle->gobj()));
+        if (icon && std::string_view(icon) == "paint-pattern") {
+            toggle->set_active();
+            break;
+        }
+    }
+    pump();
+    ASSERT_TRUE(selected);
+    ASSERT_EQ(selected->document, doc.get());
+    EXPECT_EQ(selected->rootPattern()->document, doc.get());
+    EXPECT_EQ(get_stock_item(doc.get(), "solid"), doc->getObjectById("solid"));
+    auto marker = get_stock_item(doc.get(), "urn:inkscape:marker:ArrowWide", true);
+    ASSERT_TRUE(marker);
+    EXPECT_EQ(marker->document, doc.get());
+    EXPECT_FALSE(get_stock_item(nullptr, "urn:inkscape:marker:ArrowWide", true));
+    EXPECT_EQ(sp_repr_save_buf(other->getReprDoc()), before);
+
+    // A late signal cannot relabel a pattern or swatch in the former
+    // document, even if the current selection has matching ids.
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    chooser->set_document(other.get());
+    chooser->set_desktop(&desktop);
+    desktop.getSelection()->set(other->getObjectById("target"));
+    DocumentUndo::setUndoSensitive(other.get(), true);
+    DocumentUndo::clearUndo(other.get());
+    auto connections = connect_selection_paint(*chooser, true, [&] { return &desktop; },
+                                                [] { return false; }, 0, [] {});
+    auto disconnect = scope_exit([&] { for (auto &connection : connections) connection.disconnect(); });
+    chooser->get_pattern_changed().emit(selected, {}, "Foreign", Geom::identity(), Geom::Point(0, 0), true, Geom::Scale(0, 0));
+    auto swatch = cast<SPGradient>(doc->getObjectById("solid"));
+    auto ramp = cast<SPGradient>(doc->getObjectById("ramp"));
+    ASSERT_TRUE(swatch && ramp);
+    chooser->get_swatch_changed().emit(swatch, UI::EditOperation::Rename, nullptr, {}, "Foreign");
+    chooser->get_gradient_changed().emit(ramp, SP_GRADIENT_TYPE_LINEAR);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_EQ(sp_repr_save_buf(other->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(other.get()));
 }
 
 TEST_F(StrokeStyleTest, PaintControlsChooseAPatternBeforeTheFirstShape)

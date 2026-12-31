@@ -290,7 +290,7 @@ public:
             auto [id, stock_doc] = _pattern.get_selected_stock_pattern();
             if (!id.empty() && stock_doc) {
                 id = "urn:inkscape:pattern:" + id;
-                paint = cast<SPPaintServer>(get_stock_item(id.c_str(), true, stock_doc));
+                paint = cast<SPPaintServer>(get_stock_item(_document, id.c_str(), true, stock_doc));
             }
         }
         return paint;

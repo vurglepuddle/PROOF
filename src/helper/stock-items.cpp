@@ -21,7 +21,6 @@
 #include <glibmm/fileutils.h>
 
 #include "document.h"
-#include "inkscape.h"
 
 #include "io/resource.h"
 #include "manipulation/copy-resource.h"
@@ -173,9 +172,9 @@ static SPObject *sp_gradient_load_from_svg(char const *name, SPDocument *current
 // if necessary it will import the object. Copes with name clashes through use of the inkscape:stockid property
 // This should be set to be the same as the id in the library file.
 
-SPObject *get_stock_item(gchar const *urn, bool stock, SPDocument* stock_doc)
+SPObject *get_stock_item(SPDocument *doc, gchar const *urn, bool stock, SPDocument *stock_doc)
 {
-    g_assert(urn != nullptr);
+    if (!doc || !urn) return nullptr;
 
     /* check its an inkscape URN */
     if (!strncmp (urn, "urn:inkscape:", 13)) {
@@ -195,9 +194,9 @@ SPObject *get_stock_item(gchar const *urn, bool stock, SPDocument* stock_doc)
 
         gchar * base = g_strndup(e, a);
 
-        SPDocument *doc = SP_ACTIVE_DOCUMENT;
         SPDefs *defs = doc->getDefs();
         if (!defs) {
+            g_free(name);
             g_free(base);
             return nullptr;
         }
@@ -264,7 +263,6 @@ SPObject *get_stock_item(gchar const *urn, bool stock, SPDocument* stock_doc)
 
     else {
 
-        SPDocument *doc = SP_ACTIVE_DOCUMENT;
         SPObject *object = doc->getObjectById(urn);
 
         return object;

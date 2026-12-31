@@ -473,7 +473,7 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
 
 
     conns.push_back(_switch->get_pattern_changed().connect([this, fill, tag](auto pattern, auto color, auto label, auto transform, auto offset, auto uniform, auto gap) {
-        if (!can_update()) return;
+        if (!can_update() || !pattern || pattern->document != _current_item->document) return;
 
         if (auto item = cast<SPItem>(_current_item)) {
             auto kind = fill ? FILL : STROKE;
@@ -486,7 +486,7 @@ std::vector<sigc::connection> PaintAttribute::PaintStrip::connect_signals() {
     }));
 
     conns.push_back(_switch->get_hatch_changed().connect([this, fill, tag](auto hatch, auto color, auto label, auto transform, auto offset, auto pitch, auto rotation, auto stroke) {
-        if (!can_update()) return;
+        if (!can_update() || !hatch || hatch->document != _current_item->document) return;
 
         if (auto item = cast<SPItem>(_current_item)) {
             auto kind = fill ? FILL : STROKE;

@@ -6,6 +6,8 @@
 #include "desktop-style.h"
 #include "document-undo.h"
 #include "gradient-chemistry.h"
+#include "object/sp-hatch.h"
+#include "object/sp-pattern.h"
 #include "pattern-manipulation.h"
 #include "preferences.h"
 #include "selection.h"
@@ -64,7 +66,7 @@ std::vector<sigc::connection> connect_selection_paint(
         if (blocked() || !desktop()) return;
         auto doc = desktop()->getDocument();
         auto items = desktop()->getSelection()->items_vector();
-        if (items.empty() || !pattern) return;
+        if (items.empty() || !pattern || pattern->document != doc) return;
 
         auto kind = is_fill ? FILL : STROKE;
         for (auto item : items) {
@@ -79,7 +81,7 @@ std::vector<sigc::connection> connect_selection_paint(
         if (blocked() || !desktop()) return;
         auto doc = desktop()->getDocument();
         auto items = desktop()->getSelection()->items_vector();
-        if (items.empty() || !hatch) return;
+        if (items.empty() || !hatch || hatch->document != doc) return;
 
         auto kind = is_fill ? FILL : STROKE;
         for (auto item : items) {
