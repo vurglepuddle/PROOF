@@ -29,6 +29,7 @@
 #include <gtkmm/window.h>
 
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "desktop-style.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/drawing.h"
@@ -131,9 +132,7 @@ protected:
             GTEST_SKIP() << "GTK widget test: set INKSCAPE_TEST_GUI=1 (no windows are opened)";
         }
         static bool const initialized = [] {
-            if (!Application::exists()) Application::create(false);
-            gtk_init();
-            Gtk::init_gtkmm_internals();
+            init_desktop_test_application("StrokeStyleTest");
             register_all();
             Extension::init();
             return true;

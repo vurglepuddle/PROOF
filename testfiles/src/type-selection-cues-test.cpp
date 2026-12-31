@@ -23,6 +23,7 @@
 
 #include "box-frame.h"
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/control/canvas-item-group.h"
 #include "display/control/font-highlight.h"
@@ -100,11 +101,8 @@ protected:
     {
         if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP() << "Set INKSCAPE_TEST_GUI=1";
         static bool const initialized = [] {
-            if (!Application::exists()) Application::create(false);
-            gtk_init();
-            Gtk::init_gtkmm_internals();
+            init_desktop_test_application("TypeSelectionCues");
             UI::Widget::register_all();
-            Gtk::Application::wrap_in_search_entry2(); // The Objects panel uses the editor's GtkSearchEntry wrapper.
             return true;
         }();
         (void)initialized;
@@ -237,13 +235,6 @@ protected:
 
 TEST_F(TypeSelectionCues, CharacterShortcutsRespectTheActiveKeymap)
 {
-    auto const previous = Gio::Application::get_default();
-    static auto const app = Gtk::Application::create({}, Gio::Application::Flags::NON_UNIQUE);
-    Gio::Application::set_default(app);
-    auto restore_app = scope_exit([&] {
-        if (previous) Gio::Application::set_default(previous);
-        else Gio::Application::unset_default();
-    });
     auto prefs = Preferences::get();
     auto &keys = Shortcuts::getInstance(false);
     auto reset_keys = scope_exit([&] { keys.init(); });

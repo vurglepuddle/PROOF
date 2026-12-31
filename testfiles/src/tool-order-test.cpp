@@ -8,7 +8,6 @@
 #include <giomm/simpleaction.h>
 #include <giomm/simpleactiongroup.h>
 #include <gtest/gtest.h>
-#include <gtkmm/application.h>
 #include <gtkmm/builder.h>
 #include <gtkmm/flowbox.h>
 #include <gtkmm/flowboxchild.h>
@@ -19,6 +18,7 @@
 #include <gtkmm/window.h>
 
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "document.h"
 #include "inkscape.h"
 #include "io/resource.h"
@@ -88,23 +88,12 @@ protected:
     void SetUp() override
     {
         if (g_strcmp0(std::getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP();
-        if (!Application::exists()) Application::create(false);
-        gtk_init();
-        Gtk::init_gtkmm_internals();
+        init_desktop_test_application("ToolOrderToolbar");
     }
 };
 
 TEST_F(ToolOrderToolbar, SelectionUnitsSurviveGuidesButFollowRulersAndDocumentChanges)
 {
-    // The first desktop creates the Shortcuts singleton. It needs a GTK
-    // application to own its list store, even without showing a window.
-    auto const prior = Gio::Application::get_default();
-    static auto const app = Gtk::Application::create({}, Gio::Application::Flags::NON_UNIQUE);
-    Gio::Application::set_default(app);
-    auto restore_app = scope_exit([&] {
-        if (prior) Gio::Application::set_default(prior);
-        else Gio::Application::unset_default();
-    });
     Widget::register_all();
     auto restore = Preferences::get()->temporaryPreferences();
     auto const svg = std::string_view(

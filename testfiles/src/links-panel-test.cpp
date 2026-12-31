@@ -12,9 +12,9 @@
 #include <gtkmm/listboxrow.h>
 
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "document.h"
 #include "document-undo.h"
-#include "inkscape-application.h"
 #include "inkscape.h"
 #include "object/sp-image.h"
 #include "object/sp-namedview.h"
@@ -49,13 +49,7 @@ protected:
     {
         if (g_strcmp0(std::getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP() << "GTK widget check";
         static bool const ready = [] {
-            if (!Application::exists()) Application::create(false);
-            gtk_init();
-            Gtk::init_gtkmm_internals();
-            // The desktop queries tool shortcuts. Keep the test application
-            // local to this process, without registering with another editor.
-            g_setenv("INKSCAPE_APP_ID_TAG", "LinksPanelTest", true);
-            static InkscapeApplication application;
+            init_desktop_test_application("LinksPanelTest");
             UI::Widget::register_all();
             return true;
         }();

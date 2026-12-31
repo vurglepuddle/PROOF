@@ -20,6 +20,7 @@
 #include <gtkmm/togglebutton.h>
 
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/drawing.h"
 #include "document.h"
@@ -249,10 +250,8 @@ protected:
         if (!gui || std::string(gui) != "1") {
             GTEST_SKIP() << "GTK widget test: set INKSCAPE_TEST_GUI=1 (no windows are opened)";
         }
-        if (!Application::exists()) Application::create(false);
         static bool const initialized = [] {
-            gtk_init();
-            Gtk::init_gtkmm_internals();
+            init_desktop_test_application("MeshEditorTest");
             register_all();
             Extension::init();
             return true;

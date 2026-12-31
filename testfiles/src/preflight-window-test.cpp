@@ -31,8 +31,8 @@
 #include "colors/cms/profile.h"
 #include "colors/document-colors.h"
 #include "desktop.h"
+#include "desktop-test-application.h"
 #include "document.h"
-#include "inkscape-application.h"
 #include "inkscape.h"
 #include "object/sp-item.h"
 #include "preflight/report.h"
@@ -52,13 +52,7 @@ namespace {
 void setup_window()
 {
     static bool const ready = [] {
-        if (!Application::exists()) Application::create(false);
-        gtk_init();
-        Gtk::init_gtkmm_internals();
-        // A desktop constructs shortcut-aware tools. Give them a GTK application
-        // without registering with an open editor or starting the UI main loop.
-        g_setenv("INKSCAPE_APP_ID_TAG", "PreflightWindowTest", true);
-        static InkscapeApplication application;
+        init_desktop_test_application("PreflightWindowTest");
         UI::Widget::register_all();
         return true;
     }();
