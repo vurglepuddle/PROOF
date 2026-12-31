@@ -148,6 +148,11 @@ explicit refusals include:
   modern writer keeps these settings on ordinary groups. An isolated
   group can be the last object in a layer and still reopen independently
   of the next layer. Illustrator 7 cannot keep these settings anywhere.
+  If the modern save report names a layer, work in a copy. Put its
+  artwork in a group and move the transparency settings to that group.
+  Reset those settings on the layer. Check the overlaps before saving.
+  Giving each object 50% opacity can darken an overlap that stayed
+  uniform at 50% opacity on the group.
 - Patterns sized to their object, view-box patterns, and gradients, pictures or
   nested patterns inside a tile.
 - Coloured, inverted, unlinked, picture or type masks; masks on layers, clones,

@@ -310,13 +310,21 @@ void AiNativeOutput::save(Inkscape::Extension::Output *mod, SPDocument *doc, cha
     if (!written.refused.empty()) {
         std::vector<std::string> names;
         for (auto const &r : written.refused) {
-            mod->export_report.error("(document)", r);
+            if (auto layers = written.affected_layers.find(r); layers != written.affected_layers.end()) {
+                for (auto const &name : layers->second) mod->export_report.error(name, r);
+            } else {
+                mod->export_report.error("(document)", r);
+            }
             if (std::find(names.begin(), names.end(), r) == names.end()) names.push_back(r);
         }
         std::string list;
         for (auto const &n : names) list += (list.empty() ? "" : ", ") + n;
-        auto const hint = std::any_of(names.begin(), names.end(), [](auto const &n) { return n.starts_with("missing"); })
+        std::string hint = std::any_of(names.begin(), names.end(), [](auto const &n) { return n.starts_with("missing"); })
             ? _(" Relink or Discard the missing picture in the Missing Links window, then try again.") : "";
+        if (!written.affected_layers.empty()) {
+            hint += _(" In a copy, try moving the transparency settings from the layer to a group around its artwork.");
+            hint += mod->export_report.details();
+        }
         throw std::runtime_error(Glib::ustring::compose(_("PROOF can't write these into an Illustrator file yet: %1. "
                                                           "Nothing was saved. Save as SVG to keep the editable drawing. "
                                                           "Use PDF for a print copy."),

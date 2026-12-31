@@ -202,7 +202,7 @@ private:
     void mesh_shape(SPShape const *shape, SPMeshGradient const *mesh, bool clipped, std::function<void()> const &attach);
     void text_object(SPText const *text, bool clipped, bool masked, std::string const &own,
                      std::function<void()> const &attach);
-    void check_effects(SPItem const *item, std::string_view where = {});
+    void check_effects(SPItem const *item, std::string_view where = {}, char const *layer = nullptr);
     std::string transparency(SPItem const *item, double alpha = 1.0);
     void end_group(std::string_view own);
     bool open_clip(SPItem const *item);
@@ -238,6 +238,7 @@ private:
     std::string check_frames(std::string_view text_records) const;
     std::ostringstream _body;
     std::set<std::string> _refused;
+    std::map<std::string, std::vector<std::string>> _affected_layers;
     std::set<std::string> _lab_to_rgb;
     std::map<std::string, InkDefinition> _spots;
     /// Registration used as defined in CMYK (Xs), and as an RGB document defines it, in RGB (Xz).
@@ -1168,17 +1169,26 @@ static bool knockout_shape(SPItem const &item)
 
 /// `where` names what isn't an object (a layer, the document): the modern form writes an
 /// object's and a group's transparency, and refuses it there as Illustrator 7 does everywhere.
-void Writer::check_effects(SPItem const *it, std::string_view where)
+void Writer::check_effects(SPItem const *it, std::string_view where, char const *layer)
 {
     auto const *style = it->style;
     if (_legacy || !where.empty()) {
-        if (scale24(style->opacity.value) < 1.0 - 1e-6) refuse("transparency" + std::string(where));
-        if (style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) refuse("blend modes" + std::string(where));
+        auto refuse_effect = [&](std::string reason) {
+            reason += where;
+            if (!_legacy && layer) {
+                std::string name(layer);
+                if (auto id = it->getAttribute("id"); id && name != id) name += std::string(" (") + id + ")";
+                _affected_layers[reason].push_back(std::move(name));
+            }
+            refuse(std::move(reason));
+        };
+        if (scale24(style->opacity.value) < 1.0 - 1e-6) refuse_effect("transparency");
+        if (style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL) refuse_effect("blend modes");
         // The five Xy operands belong together. Silently dropping isolation
         // can change the backdrop of every blending child on a layer.
-        if (style->isolation.value == SP_CSS_ISOLATION_ISOLATE) refuse("isolated blending" + std::string(where));
-        if (knockout_setting(*it)) refuse("knockout settings" + std::string(where));
-        if (knockout_shape(*it)) refuse("knockout shape" + std::string(where));
+        if (style->isolation.value == SP_CSS_ISOLATION_ISOLATE) refuse_effect("isolated blending");
+        if (knockout_setting(*it)) refuse_effect("knockout settings");
+        if (knockout_shape(*it)) refuse_effect("knockout shape");
     }
     if (it->getMaskObject()) {
         // Illustrator 7 has no masks; Illustrator keeps a layer's transparency apart from its
@@ -1645,7 +1655,7 @@ void Writer::layer(SPGroup const *group)
     if (!_legacy) _body << "0 Xw\n";
     _hiding = _locking = false;
     // Illustrator keeps a layer's transparency apart from its objects'; PROOF doesn't write it yet.
-    check_effects(group, " on layers");
+    check_effects(group, " on layers", label);
     // Whether a layer begins with what held before it is the reader's to say: after anything
     // transparent, the layer's first object has its transparency written in full.
     if (_transparency != OPAQUE) _transparency.clear();
@@ -1789,6 +1799,7 @@ WrittenRecords Writer::write()
             report_ink_conflicts(*_report, *_doc);
         }
         out.refused.assign(_refused.begin(), _refused.end());
+        out.affected_layers = std::move(_affected_layers);
         return out;
     }
 

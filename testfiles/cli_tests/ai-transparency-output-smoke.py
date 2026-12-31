@@ -186,6 +186,7 @@ def main():
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', type=Path)
     ap.add_argument('--layers-only', action='store_true')
+    ap.add_argument('--layer-opacity-only', action='store_true')
     ap.add_argument('--output', required=True, type=Path)
     args = ap.parse_args()
     out = args.output.resolve()
@@ -224,6 +225,71 @@ def main():
             raise RuntimeError(f'{ai.name}: missing Zstandard records')
         return subprocess.run([str(args.dll_dir.resolve() / 'zstd.exe'), '-d', '-c'], input=packed[len(marker):],
                               capture_output=True, timeout=60, check=True).stdout
+
+    if args.layer_opacity_only:
+        # Same rectangles, first translucent separately, then together, then both.
+        # A group can own this effect in the native writer. The layer form stays
+        # guarded until an Illustrator-authored record establishes its syntax.
+        def drawing(as_layers):
+            rows = ['<svg xmlns="http://www.w3.org/2000/svg" '
+                    'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="120" height="120">',
+                    '<g inkscape:groupmode="layer" inkscape:label="Paper">'
+                    '<rect width="120" height="120" fill="white"/></g>']
+            faded = ' style="opacity:0.5;mix-blend-mode:multiply"'
+            for i, (parent, child) in enumerate(((False, True), (True, False), (True, True))):
+                shade = faded if parent else ''
+                shape = faded if child else ''
+                rows.append(f'<g id="row{i}" inkscape:groupmode="layer" inkscape:label="Row {i}"{shade if as_layers else ""}>')
+                if not as_layers:
+                    rows.append(f'<g{shade}>')
+                for x in (10, 50):
+                    rows.append(f'<rect x="{x}" y="{i * 40 + 5}" width="60" height="30"{shape}/>')
+                if not as_layers:
+                    rows.append('</g>')
+                rows.append('</g>')
+            return ''.join(rows) + '</svg>'
+
+        def compare(label, png):
+            with Image.open(png) as image:
+                rgb = image.convert('RGB')
+                for row, target in enumerate(((128, 64, 128), (128, 128, 128), (192, 160, 192))):
+                    strip = [rgb.getpixel((x, row * 40 + 20)) for x in (30, 60, 90)]
+                    check(f'{label} row {row}', all(abs(channel - value) <= 2 for pixel, value in zip(strip, target)
+                                                     for channel in pixel), strip)
+
+        source, ai, back = out / 'groups.svg', out / 'saved.ai', out / 'again.svg'
+        source.write_text(drawing(False), encoding='utf-8')
+        run('save', exe, source, native, f'--export-filename={ai}')
+        kept = ai.read_bytes()
+        p = run('reopen', exe, ai, f'--export-filename={back}')
+        layers = [g for g in ET.parse(back).iter(SVG + 'g') if g.get(INK + 'groupmode') == 'layer']
+        check('editable groups reopen from native records',
+              b'opens from its PDF page' not in p.stdout + p.stderr and len(layers) == 4)
+        normal, faded = (0, 1.0), (1, 0.5)
+        for index, (parent, child) in enumerate(((normal, faded), (faded, normal), (faded, faded))):
+            if len(layers) != 4:
+                break
+            layer = layers[index + 1]
+            actual = [transparency_of(g)[:2] for g in [layer] + art_elements(layer)]
+            check(f'row {index} opacity and Multiply owners', actual == [normal, parent, child, child], actual)
+
+        test = out / 'layers.svg'
+        test.write_text(drawing(True), encoding='utf-8')
+        p = run('refuse', exe, test, native, f'--export-filename={ai}', ok=False)
+        check('layer opacity refused and previous drawing retained',
+              p.returncode == 1 and b'transparency on layers' in p.stdout + p.stderr and ai.read_bytes() == kept)
+        message = p.stdout + p.stderr
+        check('refusal names only the affected layers and suggests a group in a copy',
+              b'Row 1 (row1)' in message and b'Row 2 (row2)' in message and b'Row 0' not in message and
+              b'In a copy' in message and b'group around' in message)
+        for label, path in [('layers', test), ('reopened', back)]:
+            png = out / (label + '.png')
+            run(label, exe, path, f'--export-filename={png}')
+            compare(label, png)
+        if args.pdftoppm:
+            run('page', args.pdftoppm.resolve(), '-singlefile', '-png', '-r', '96', ai, out / 'page')
+            compare('PDF page', out / 'page.png')
+        return 0 if all(c['passed'] for c in checks) else 1
 
     if args.layers_only:
         # The last child's Xy belongs to the group. Moving that setting

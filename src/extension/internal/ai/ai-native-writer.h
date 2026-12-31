@@ -52,6 +52,7 @@
 #ifndef SEEN_AI_NATIVE_WRITER_H
 #define SEEN_AI_NATIVE_WRITER_H
 
+#include <map>
 #include <string>
 #include <vector>
 #include "extension/export-report.h"
@@ -64,6 +65,8 @@ struct WrittenRecords
 {
     std::string records;              ///< The records' text, uncompressed; empty when refused.
     std::vector<std::string> refused; ///< What the document has that isn't written yet.
+    /// Layer effects that can instead be applied to an ordinary group, keyed by refusal.
+    std::map<std::string, std::vector<std::string>> affected_layers;
 };
 
 enum class RecordsVersion
