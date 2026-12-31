@@ -73,6 +73,41 @@ TEST_F(LPETest, PowerStrokeKeepsWidthsWhenOpenedOrBroken)
         EXPECT_TRUE(Geom::are_near(knots.knot_get(0), Geom::Point(50, 3)));
     }
 
+    // Opening just one component of a compound path rotates its own
+    // curves. A narrow return leg must not steal the width handle.
+    auto check_open = [&](char const *before, char const *after, double start, double untouched) {
+        SCOPED_TRACE(after);
+        set_path(before);
+        knots.param_setValue({Geom::Point(start + 0.5, 3), Geom::Point(untouched, -1)});
+        auto const saved = knots.knot_get(1);
+        knots.recalculate_controlpoints(sp_svg_read_pathv(after));
+        knots.read_from_SVG();
+        ASSERT_EQ(knots.data().size(), 2u);
+        EXPECT_EQ(knots.data()[0], Geom::Point(start + 3.5, 3));
+        EXPECT_EQ(knots.data()[1], Geom::Point(untouched, -1));
+        set_path(after);
+        EXPECT_TRUE(Geom::are_near(knots.knot_get(0), Geom::Point(50, 3)));
+        EXPECT_TRUE(Geom::are_near(knots.knot_get(1), saved));
+    };
+    check_open("M0 0 H100 V4 H0 Z M200 0 H300",
+               "M100 0 V4 H0 V0 H100 M200 0 H300", 0, 4.25);
+    check_open("M200 0 H300 M0 0 H100 V4 H0 Z M400 0 H500",
+               "M200 0 H300 M100 0 V4 H0 V0 H100 M400 0 H500", 1, 0.75);
+    check_open("M200 0 H300 M0 0 H100 V4 H0 Z",
+               "M200 0 H300 M100 0 V4 H0 V0 H100", 1, 0.75);
+    check_open("M0 0 H100 V4 H0 Z M200 0 H300",
+               "M100 0 V4 H0 M0 4 V0 H100 M200 0 H300", 0, 4.0);
+
+    // Open two loops at once through the effect's normal adjustment.
+    knots.param_setValue({Geom::Point(0.5, 3), Geom::Point(6.25, -3)});
+    effect->doEffect_path(sp_svg_read_pathv("M0 0 H100 V4 H0 Z M200 0 H300 V4 H200 Z"));
+    effect->adjustForNewPath();
+    effect->doEffect_path(sp_svg_read_pathv("M100 0 V4 H0 V0 H100 M300 4 H200 V0 H300 V4"));
+    knots.read_from_SVG();
+    ASSERT_EQ(knots.data().size(), 2u);
+    EXPECT_EQ(knots.data()[0], Geom::Point(3.5, 3));
+    EXPECT_EQ(knots.data()[1], Geom::Point(4.25, -3));
+
     // The same number of curves alone cannot justify carrying the old times across.
     set_path("M0 0 H100");
     knots.param_setValue({Geom::Point(0.5, 3)});

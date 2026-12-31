@@ -63,30 +63,62 @@ void PowerStrokePointArrayParam::param_transform_multiply(Geom::Affine const &po
     }
 }
 
-// Breaking at a node keeps the same directed curves. Opening a closed
-// path can also move the first curve. Verify the entire sequence before
-// reusing the original parameters (one unit per non-degenerate curve).
-static std::optional<size_t> unchanged_curve_start(Geom::Piecewise<Geom::D2<Geom::SBasis>> const &old,
-                                                  Geom::PathVector const &paths)
+// Breaking at a node keeps the directed curves. Opening a loop can
+// rotate just that component of a compound path. Verify every curve
+// before applying any shifts (one unit per segment of the piecewise path).
+static std::optional<std::vector<double>> unchanged_curve_shifts(
+    Geom::Piecewise<Geom::D2<Geom::SBasis>> const &old, Geom::PathVector const &paths)
 {
     if (old.empty() || paths.empty()) return {};
-    auto const next = Geom::paths_to_pw(paths);
+    auto next = paths.front().toPwSb();
+    std::vector<size_t> ends{next.size()};
+    for (size_t i = 1; i < paths.size(); ++i) {
+        next.concat(paths[i].toPwSb());
+        ends.push_back(next.size());
+    }
     if (old.size() != next.size()) return {};
-    auto const first = std::find(old.segs.begin(), old.segs.end(), next.segs.front());
-    if (first == old.segs.end() ||
-        !std::equal(first, old.segs.end(), next.segs.begin()) ||
-        !std::equal(old.segs.begin(), first, next.segs.begin() + (old.segs.end() - first))) return {};
-    return first - old.segs.begin();
+
+    std::vector<double> shifts(old.size());
+    auto match = [&](size_t from, size_t to) {
+        auto const begin = old.segs.begin() + from;
+        auto const end = old.segs.begin() + to;
+        auto const target = next.segs.begin() + from;
+        auto const first = std::find(begin, end, *target);
+        if (first == end || !std::equal(first, end, target) ||
+            !std::equal(begin, first, target + (end - first))) return false;
+        // The old prefix follows the new start. Fractions and signs are unchanged.
+        auto const split = shifts.begin() + from + (first - begin);
+        std::fill(shifts.begin() + from, split, end - first);
+        std::fill(split, shifts.begin() + to, begin - first);
+        return true;
+    };
+    if (match(0, old.size())) return shifts;
+
+    size_t from = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        auto const start = paths[i].initialPoint();
+        if (!match(from, ends[i])) {
+            // Breaking several nodes can open a loop and split it into
+            // adjacent pieces in the same edit. Rejoin only to its start.
+            while (i + 1 < paths.size() && paths[i].finalPoint() != start &&
+                   paths[i].finalPoint() == paths[i + 1].initialPoint()) {
+                ++i;
+            }
+            if (paths[i].finalPoint() != start || !match(from, ends[i])) return {};
+        }
+        from = ends[i];
+    }
+    return shifts;
 }
 
 void PowerStrokePointArrayParam::recalculate_controlpoints(Geom::PathVector pv)
 {
     if (!dynamic_cast<LPEPowerStroke *>(param_effect)) return;
-    if (auto start = unchanged_curve_start(last_pwd2, pv)) {
+    if (auto shifts = unchanged_curve_shifts(last_pwd2, pv)) {
         // Projecting the handle can jump to a nearby return leg of a narrow path.
         for (auto &point : _vector) {
             auto &t = point[Geom::X];
-            if (last_pwd2.domain().contains(t)) t = t < *start ? t + (last_pwd2.size() - *start) : t - *start;
+            if (last_pwd2.domain().contains(t)) t += (*shifts)[last_pwd2.segN(t)];
         }
     } else {
         for (size_t index = 0; index < _vector.size(); index++) {

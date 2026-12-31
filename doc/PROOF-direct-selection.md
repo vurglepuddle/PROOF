@@ -150,6 +150,13 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     coordinates. The region setting alone does not scale the shapes.
     Inverse masks, painted strokes, effects and paint servers keep
     the previous handling.
+- **Opening a PowerStroke path.** When you break a loop at a node,
+  the width handles stay on their original curves. This also works
+  for one loop of a compound path, or several opened together.
+  Nearby edges can be closer to the handle than the edge it controls.
+  PROOF compares the directed curves before and after the break and
+  moves each handle's position along the path by the change of start.
+  If the curves themselves changed, it uses the usual nearest point.
 - **No box around selected anchors:** Inkscape's transformation handles for
   selected nodes (scale, then rotate and skew) are not part of Direct Selection.
   While they showed, a click on a selected anchor switched their mode where it

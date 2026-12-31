@@ -115,7 +115,7 @@ fi
 
 case "$scope" in
     inks)      targets=(test_ink-compositor test_sp-gradient test_spot-ink test_flat-ink-tint test_mesh-editor test_type-selection-cues test_live-corners
-                        test_object-set test_box-frame test_text-baselines test_sp-item
+                        test_object-set test_box-frame test_text-baselines test_sp-item test_lpe
                         test_tool-order test_stroke-style test_colors_cms-system test_cmyk-picker test_preferences) ;;
     clones)    targets=(test_transform-stroke) ;;
     pictures)  targets=(inkscape inkscape_com test_ai-native-import test_links-panel test_file-open-progress
@@ -819,6 +819,7 @@ case "$scope" in
             ObjectSetTest.ReleasedMaskIgnoresTheClip \
             ObjectSetTest.ReleasedMaskUsesEachOwnersContentUnits \
             ObjectSetTest.ReleasedMaskLeavesInternalOrStrokedTemplatesAlone
+        run_suite test_lpe LPETest.PowerStrokeKeepsWidthsWhenOpenedOrBroken
         run_suite test_live-corners \
             LiveCorners.AbsoluteRoundsMeetBothSidesAtTheSpecifiedRadius \
             LiveCorners.OldCurvedRoundsAndRelativeTrimsKeepTheirGeometry \
