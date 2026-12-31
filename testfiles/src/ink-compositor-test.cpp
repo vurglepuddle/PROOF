@@ -698,6 +698,30 @@ TEST_F(PlateSceneTest, InkSamplesOwnTheLettersAfterClosingTheDocument)
     EXPECT_NEAR(sheet.data[40 * 160 + 120], .8, .001);
 }
 
+TEST_F(PlateSceneTest, BlankParagraphsKeepBothColouredLinesInTheSample)
+{
+    std::string_view const markup = R"svg(<svg width="160" height="100" xmlns="http://www.w3.org/2000/svg"
+        xmlns:proof="urn:x-proof:document:1" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+        proof:color-mode="CMYK">
+      <text x="12" y="22" font-family="Arial, sans-serif" font-size="20" style="line-height:24px"
+        ><tspan sodipodi:role="line" fill="device-cmyk(1 0 0 0)">Hi</tspan><tspan sodipodi:role="line"
+        /><tspan sodipodi:role="line" fill="device-cmyk(0 1 0 0)">Hi</tspan></text>
+    </svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(markup);
+    ASSERT_TRUE(doc);
+    auto const scene = PlateScene::capture(*doc, 1);
+    auto const sheet = render_plates(scene, 96);
+    ASSERT_EQ(sheet.status, RenderStatus::Complete);
+    constexpr unsigned n = 160 * 100;
+    ASSERT_EQ(sheet.data.size(), 4u * n);
+    auto const cyan = sheet.data.begin();
+    auto const magenta = cyan + n;
+    EXPECT_GT(std::count_if(cyan, cyan + 160 * 24, [](float x) { return x > .7f; }), 8);
+    EXPECT_EQ(*std::max_element(cyan + 160 * 24, magenta), 0);
+    EXPECT_EQ(*std::max_element(magenta, magenta + 160 * 44), 0);
+    EXPECT_GT(std::count_if(magenta + 160 * 44, magenta + n, [](float x) { return x > .7f; }), 8);
+}
+
 TEST_F(PlateSceneTest, ComplexOrUncertainLettersLeaveJustTheirBoundsUnknown)
 {
     std::string_view const markup = R"svg(<svg width="280" height="84" xmlns="http://www.w3.org/2000/svg"

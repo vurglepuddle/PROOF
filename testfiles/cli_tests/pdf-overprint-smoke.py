@@ -424,7 +424,7 @@ def sampled_planes(out, inkscape, gs, env, run, check, only=None):
         images, _ = read_planes(folder, size, dpi, expected)
         # Sample the live font at the original pixel centres. Rendering
         # at 3x reduces the influence of grid fitting on its outline.
-        scale = 3 if label in ('letters', 'ink-labels') else 1
+        scale = 3 if label in ('letters', 'ink-labels', 'text-runs') else 1
         run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
             f'-r{dpi * scale}', f'-sOutputFile={out / label}.tif', pdf)
         for name, plane in images.items():
@@ -515,15 +515,34 @@ def sampled_planes(out, inkscape, gs, env, run, check, only=None):
         assert inks_at(planes, 75, 36) == inks_at(planes, 125, 36) == (204, 0, 51, 0)
         assert [255 - planes['Foil'].getpixel((4*x, 144)) for x in (25, 75, 125, 148)] == [153, 51, 0, 153]
 
+        # Inline paints and explicit returns. The second line inherits
+        # overprint from the text. The first label mixes all three fills.
+        runs = scene(stock + '<defs>' + foil('foil', '.6') + """</defs>
+            <g font-family="Arial" font-size="28">
+              <text x="5" y="29" fill="device-cmyk(0 .6 0 .75)"><tspan>H</tspan><tspan x="40" fill="device-cmyk(0 0 0 1)" proof:overprint="fill">H</tspan><tspan x="75" fill="url(#foil)">H</tspan></text>
+              <text x="115" y="29" style="line-height:32px" fill="device-cmyk(0 0 0 1)" proof:overprint="fill"
+                xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"><tspan sodipodi:role="line">H</tspan><tspan sodipodi:role="line">H</tspan></text>
+              <text x="5" y="61" fill="device-cmyk(0 .6 0 .75)"><tspan><tspan>H</tspan></tspan><tspan x="40" fill="url(#foil)" proof:overprint="fill">H</tspan></text>
+            </g>""")
+        planes = compare('text-runs', runs, (600, 288), 192, (*names[:4], 'Foil'))
+        for y in (19, 51):
+            assert inks_at(planes, 15, y) == (0, 153, 0, 191), inks_at(planes, 15, y)
+            assert inks_at(planes, 125, y) == (204, 0, 51, 255), inks_at(planes, 125, y)
+        assert inks_at(planes, 50, 19) == (204, 0, 51, 255)
+        assert inks_at(planes, 85, 19) == (0, 0, 0, 0)
+        assert inks_at(planes, 50, 51) == (204, 0, 51, 0)
+        assert planes['Foil'].getpixel((340, 76)) == planes['Foil'].getpixel((200, 204)) == 102
+
         doc, folder = out / 'unsupported-letters.svg', out / 'unsupported-letters'
-        defs = (foil('process', '.6').replace('Foil', 'Cyan') + foil('ambiguous', '.6') +
+        defs = (foil('valid', '.6').replace('Foil', 'Test Ink') +
+                foil('process', '.6').replace('Foil', 'Cyan') + foil('ambiguous', '.6') +
                 foil('conflict', '.4').replace('device-cmyk(0 0 1 0)', 'device-cmyk(0 1 0 0)'))
         doc.write_text(scene(stock + '<defs>' + defs + """</defs>
             <g font-family="Arial" font-size="28" fill="device-cmyk(0 0 0 1)">
               <text x="6" y="38" text-decoration="underline">H</text>
               <text x="36" y="38" font-family="PROOF Missing Face 729">H</text>
               <text x="66" y="38" stroke="device-cmyk(1 0 0 0)">H</text>
-              <text x="96" y="38"><tspan>H</tspan><tspan fill="device-cmyk(0 1 0 0)">H</tspan></text>
+              <text x="96" y="38"><tspan fill="url(#valid)">H</tspan><tspan fill="#0066ff">H</tspan></text>
               <text x="6" y="64" fill="url(#process)">H</text>
               <text x="36" y="64" fill="url(#ambiguous)">H</text>
             </g>"""), encoding='utf-8')

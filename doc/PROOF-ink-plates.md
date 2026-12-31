@@ -246,8 +246,10 @@ blends other than Normal, unsupported knockout groups, masks, patterns,
 unsupported pictures and complex text. Some exclusions use a conservative
 bounding box or the whole page where reliable bounds are missing.
 
-The map includes simple horizontal text with one opaque process CMYK
-fill or a single spot swatch, including qualified Overprint Fill.
+The map includes simple horizontal text with opaque CMYK and spot fills.
+Different words can have different inks and Overprint Fill settings.
+Positioned lines, ordinary paragraph breaks and empty lines can share a
+label. Each painted run needs a single solid fill.
 A 0% overprinting tint can clear its own spot plate without removing the
 background CMYK. A reserved process name, conflicting ink definitions
 or an invalid swatch leave the text unassessed. The sampler copies the letter
@@ -256,13 +258,13 @@ that overlap are painted separately. Holes remain transparent, and
 a glyph edge can fall on a different pixel in a PDF viewer because of
 font hinting.
 
-This covers a single run of ordinary letters in a static outline font,
-one character per glyph in order. Missing or substituted faces, variable
-and colour fonts, multiple runs, underlines, strokes, type on a path,
-flowed type and clones stay unassessed. A missing outline excludes the
-whole text object. To bound the memory and time needed to copy outlines,
-the sampler allows 4,096 glyphs and 32 groups of disjoint letters per
-object, with a shared budget of 200,000 contours and segments per page.
+Use static outline fonts with one character per glyph in order. Missing
+or substituted faces, variable and colour fonts, underlines, strokes,
+type on a path, flowed type and clones stay unassessed. A single
+unsupported run excludes the whole text object, including any otherwise
+readable spot names. The sampler allows 4,096 glyphs in up to 32 groups
+of disjoint letters per object. Changing the painted run starts a new
+group. The page shares a budget of 200,000 contours and segments.
 
 For [simple knockout groups](PROOF-clip-blending.md#knockout-groups),
 the top fill replaces earlier paint within its outline. The sampler
@@ -337,7 +339,9 @@ times the resolution. It compares ink amounts and allows a one-pixel
 difference in either direction at a glyph edge. A separate row checks
 the unassessed regions for unsupported text, including two conflicting
 swatches and an ink named Cyan. The spot chart checks 60% knockout, 20%
-overprint and a 0% overprint on top of 60% of the same spot ink.
+overprint and a 0% overprint on top of 60% of the same spot ink. The
+mixed text chart checks the three paints within one label, a nested
+span and a second line inheriting overprint.
 
 A separate chart tests sharp transitions along an axis, on a diagonal,
 in reverse with two spots and variable opacity, and on centred and

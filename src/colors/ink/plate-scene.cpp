@@ -352,89 +352,141 @@ struct Capture {
     // paths the glyph outlines are copied from shared font data.
     std::size_t glyph_segments_left = 200000;
 
-    void letters(SPText const &text, bool blocked)
-    {
-        auto const &layout = text.layout;
-        if (text.cloned || !text.is_horizontal() || text.has_shape_inside() || text.has_inline_size() ||
-            layout.input_stream().size() != 1 || layout.spans().size() != 1 || layout.glyphs().empty() ||
-            layout.glyphs().size() > 4096 || !glyph_segments_left) return unknown(text);
+    struct LetterPaint {
+        InkColour ink;
+        bool overprint;
+        unsigned mode;
+    };
 
-        auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(layout.input_stream().front());
-        if (!source || !source->style || !is<SPString>(source->source) ||
-            Text::span_paint(*source) != Text::SpanPaint::Visible) {
-            return unknown(text);
-        }
-        auto const matrix = text.i2doc_affine();
-        auto const inspection = Preflight::inspect_text(text, matrix, 1);
-        if (!inspection.issues.empty() || inspection.hidden_runs || inspection.runs.size() != 1) return unknown(text);
-        auto const &run = inspection.runs.front();
-        if (!run.issues.empty() || !run.em || run.decoration_only) return unknown(text);
-        auto const &owner = *run.carrier;
-        if (&owner != &text) {
-            auto const *span = cast<SPTSpan>(&owner);
-            if (!span || span->parent != &text || span->getClipObject() || span->getMaskObject() ||
-                span->isFiltered() || span->style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
-                span->getAttribute("proof:knockout") || span->getAttribute("proof:isolation")) return unknown(text);
-#ifdef WITH_CAPYPDF
-            blocked |= PDF::blocks_overprint(*span);
-#endif
-        }
+    std::optional<LetterPaint> letter_paint(SPText const &text, Preflight::TextRun const &run, bool blocked)
+    {
+        if (!run.issues.empty() || !run.em || run.decoration_only) return {};
         auto const decorated = [](SPStyle const &style) {
             auto const &d = style.text_decoration_line;
             return d.underline || d.overline || d.line_through || d.blink;
         };
+        auto const &owner = *run.carrier;
+        for (auto const *item = &owner; item != &text; item = item->parent) {
+            auto const *span = cast<SPTSpan>(item);
+            if (!span || !span->style || decorated(*span->style) || span->getClipObject() || span->getMaskObject() ||
+                span->isFiltered() || span->style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL ||
+                span->getAttribute("proof:knockout") || span->getAttribute("proof:isolation")) return {};
+#ifdef WITH_CAPYPDF
+            blocked |= PDF::blocks_overprint(*span);
+#endif
+        }
         auto const &style = *run.style;
         auto const flags = PaintResolver::instance_overprint(owner);
         if (!flags.unknown.empty() || flags.stroke || decorated(*text.style) || decorated(style) ||
             !style.stroke.isNone() || style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL) {
-            return unknown(text);
+            return {};
         }
         unsigned const mode = flags.mode.value_or(1);
         auto paint = resolver.fill(style, owner);
-        if (paint.alpha != 1 || !std::holds_alternative<InkColour>(paint.value)) return unknown(text);
+        if (paint.alpha != 1 || !std::holds_alternative<InkColour>(paint.value)) return {};
         qualify_flat(paint, owner, style, false, flags.fill, mode, blocked);
         auto const *ink = std::get_if<InkColour>(&paint.value);
-        if (!ink) return unknown(text);
+        if (!ink) return {};
         if (ink->source == SourceSpace::Separation) {
-            if (ink->named_process || ink->spots.size() != 1) return unknown(text);
+            if (ink->named_process || ink->spots.size() != 1) return {};
             auto const id = ink->spots.front().ink;
             auto const &table = *resolver.context().inks;
             if (id < FirstSpot || !table.inks()[id].canonical ||
                 std::ranges::find(table.conflicts(), id, &InkConflict::ink) != table.conflicts().end()) {
-                return unknown(text);
+                return {};
             }
             auto const &name = table.inks()[id].name;
             if (!g_utf8_validate(name.data(), name.size(), nullptr) ||
-                std::ranges::any_of(name, [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return unknown(text);
+                std::ranges::any_of(name, [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return {};
         } else if (!style.fill.isColor() || ink->source != SourceSpace::DeviceCMYK || ink->n_process != 4) {
-            return unknown(text);
+            return {};
         }
 
         // Require the same static face as the live PDF. A missing contour
         // must never turn a visible letter into a measured patch of paper.
-        auto const &font = layout.spans().front().font;
+        auto const &font = text.layout.spans()[run.span_index].font;
         auto *hb = font && font->get_font() ? pango_font_get_hb_font(font->get_font()) : nullptr;
         auto *face = hb ? hb_font_get_face(hb) : nullptr;
         if (!face || hb_face_get_index(face) || hb_ot_var_has_data(face) ||
-            hb_ot_color_has_svg(face) || hb_ot_color_has_png(face)) return unknown(text);
+            hb_ot_color_has_svg(face) || hb_ot_color_has_png(face)) return {};
         // Cover both versions of COLR, including on older HarfBuzz.
         auto *table = hb_face_reference_table(face, HB_TAG('C', 'O', 'L', 'R'));
         bool const colour_font = hb_blob_get_length(table) != 0;
         hb_blob_destroy(table);
-        if (colour_font) return unknown(text);
+        if (colour_font) return {};
+        return LetterPaint{*ink, flags.fill, mode};
+    }
 
-        // Disjoint glyphs can share a fill. Keep overlapping letters
-        // separate so opposite winding cannot punch holes in their ink.
-        std::vector<std::shared_ptr<Geom::PathVector>> batches;
+    void letters(SPText const &text, bool blocked)
+    {
+        auto const &layout = text.layout;
+        auto const &spans = layout.spans();
+        auto const &inputs = layout.input_stream();
+        if (text.cloned || !text.is_horizontal() || text.has_shape_inside() || text.has_inline_size() ||
+            inputs.size() > 128 || spans.size() > 128 || layout.glyphs().empty() ||
+            layout.glyphs().size() > 4096 || !glyph_segments_left) return unknown(text);
+
+        for (auto input : inputs) {
+            if (auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(input)) {
+                if (!source->style || Text::span_paint(*source) != Text::SpanPaint::Visible) return unknown(text);
+                if (!is<SPString>(source->source)) {
+                    // An empty paragraph carries line metrics but paints no glyph.
+                    auto const *line = cast<SPTSpan>(source->source);
+                    if (!line || line->role != SP_TSPAN_ROLE_LINE || line->parent != &text ||
+                        source->text_length || line->hasChildren()) return unknown(text);
+                }
+            } else {
+                auto const *line = cast<SPTSpan>(input->source);
+                if (!line || line->role != SP_TSPAN_ROLE_LINE || line->parent != &text) return unknown(text);
+            }
+        }
+
+        auto const matrix = text.i2doc_affine();
+        auto const inspection = Preflight::inspect_text(text, matrix, 1);
+        if (!inspection.issues.empty() || inspection.hidden_runs || inspection.runs.empty() ||
+            inspection.runs.size() > 32) return unknown(text);
+        std::vector<std::optional<LetterPaint>> paints(spans.size());
+        for (auto const &run : inspection.runs) {
+            auto &paint = paints[run.span_index];
+            paint = letter_paint(text, run, blocked);
+            if (!paint) return unknown(text);
+        }
+
+        // Only an explicit paragraph break may occupy a character position
+        // without a glyph. Never treat a gap from shaping as empty paper.
+        unsigned index = 0;
+        auto const length = static_cast<unsigned>(layout.iteratorToCharIndex(layout.end()));
+        auto const skip_breaks = [&](unsigned to) {
+            if (to < index || to > length) return false;
+            while (index < to) {
+                auto const it = layout.charIndexToIterator(index++);
+                SPObject *owner = nullptr;
+                layout.getSourceOfCharacter(it, &owner);
+                auto const *line = cast<SPTSpan>(owner);
+                if (it.hasGlyph() || !line || line->role != SP_TSPAN_ROLE_LINE) return false;
+            }
+            return true;
+        };
+
+        // Disjoint glyphs of one run can share a fill. Preserve the
+        // order of runs and the individual outlines of overlapping letters.
+        struct Batch {
+            std::size_t span;
+            std::shared_ptr<Geom::PathVector> paths;
+        };
+        std::vector<Batch> batches;
         Geom::OptRect box;
         std::size_t remaining = glyph_segments_left;
-        unsigned index = 0;
         for (auto const &glyph : layout.glyphs()) {
-            if (glyph.hidden || glyph.line(&layout).hidden || glyph.in_character != index++ ||
+            if (glyph.hidden || glyph.line(&layout).hidden || !skip_breaks(glyph.in_character) ||
                 !glyph.glyph || glyph.glyph > 0xffff || glyph.vertical_scale != 1) return unknown(text);
+            ++index;
+            auto const &span = glyph.span(&layout);
+            auto const id = static_cast<std::size_t>(&span - spans.data());
+            if (!paints[id] || (!batches.empty() && batches.back().span > id)) return unknown(text);
             auto const chars = glyph.characters(&layout);
             if (chars.size() != 1 || g_unichar_iscntrl(chars.front())) return unknown(text);
-            auto const *outline = font->PathVector(glyph.glyph);
+            auto const *outline = span.font->PathVector(glyph.glyph);
             if (!outline || outline->empty()) {
                 if (chars.front() == ' ') continue;
                 return unknown(text);
@@ -444,9 +496,9 @@ struct Capture {
             if (!raw) return unknown(text);
             auto const bounds = *raw * tr;
             if (!bounds.isFinite() || !(bounds * matrix).isFinite()) return unknown(text);
-            if (!box || box->intersects(bounds)) {
+            if (!box || batches.back().span != id || box->intersects(bounds)) {
                 if (batches.size() == 32) return unknown(text);
-                batches.push_back(std::make_shared<Geom::PathVector>());
+                batches.push_back({id, std::make_shared<Geom::PathVector>()});
                 box = bounds;
             } else {
                 box.unionWith(bounds);
@@ -454,18 +506,21 @@ struct Capture {
             for (auto const &path : *outline) {
                 if (path.size() >= remaining) return unknown(text);
                 remaining -= path.size() + 1;
-                batches.back()->push_back(path * tr);
+                batches.back().paths->push_back(path * tr);
             }
         }
-        if (batches.empty() || index != static_cast<unsigned>(layout.iteratorToCharIndex(layout.end()))) {
-            return unknown(text);
-        }
+        if (batches.empty() || !skip_breaks(length)) return unknown(text);
+
+        // Commit only after every run qualifies. A bad last span cannot
+        // leak earlier spot names or leave half the label on a plate.
         glyph_segments_left = remaining;
-        for (auto const &spot : ink->spots) spots.insert(spot.ink);
         for (auto &batch : batches) {
-            PlatePath outline{std::move(batch), matrix, false, {}};
+            auto const &paint = *paints[batch.span];
+            for (auto const &spot : paint.ink.spots) spots.insert(spot.ink);
+            PlatePath outline{std::move(batch.paths), matrix, false, {}};
             auto const bounds = paint_bounds(outline);
-            scene.ops.emplace_back(PlatePaint{std::move(outline), paint, flags.fill, mode, bounds, {}, {}});
+            scene.ops.emplace_back(PlatePaint{std::move(outline), Paint{paint.ink}, paint.overprint,
+                                              paint.mode, bounds, {}, {}});
         }
     }
 
