@@ -935,7 +935,16 @@ case "$scope" in
         run_suite test_colors_document-cms \
             ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSDefsTest.loadDocument \
             ColorDocumentCMSDefsTest.FourDecimalCmykStopKeepsProfileOnReload
+        direct_form_cases=()
+        if pkg-config --atleast-version=26.8 poppler; then
+            direct_form_cases=(
+                AiNativeImportTest.RgbOverprintDirectFormUsesItsOwnMarkedStates
+                AiNativeImportTest.RgbOverprintDirectFormKeepsSharedOriginalAndPagePaint
+                AiNativeImportTest.RgbOverprintDirectFormRequiresAnUnambiguousLocalPair
+            )
+        fi
         run_suite test_ai-native-import \
+            "${direct_form_cases[@]}" \
             AiNativeImportTest.RgbOverprintPageChecksItsCombinedColourWithoutChangingTheSource \
             AiNativeImportTest.RgbOverprintPreviewOnlyChangesExclusivelyMarkedPairs \
             AiNativeImportTest.RgbOverprintOnAPageWithAnImageKeepsItsPixelsAndRejectsInheritedForms \

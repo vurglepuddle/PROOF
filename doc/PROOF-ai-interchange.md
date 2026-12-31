@@ -224,9 +224,16 @@ import retains both editable ramps and their compositing. Ordinary image XObject
 elsewhere on the page are supported. Forms beside the pair can contain
 paths, process colours, shadings, ordinary images and nested Forms. A state also used to paint
 an image/Form, or looked up by a Form through inherited resources, stays
-unchanged. A Form's local states remain original, including when they share an
-indirect object with the page state. DeviceGray soft-mask paint stays numeric
-coverage rather than being converted to print grey.
+unchanged. Adjacent Forms keep their own states, even when they share an
+indirect object with the page. DeviceGray soft-mask paint stays numeric.
+
+With Poppler 26.08 or later, the pair can also be inside an ordinary Form
+placed directly on the page. It must have its own shadings and complete
+graphics states. Each placement needs a neutral parent state. PROOF gives
+just that page a copy of the decoded Form with the corrected state.
+A transparency group, mask, inherited resource or nested placement in the
+marked Form keeps it outside this correction. The additional copies across
+the document may contain up to 32 MiB of decoded content.
 
 The limits are 100 MB of input, 256 pages, 8 MB of content per page,
 complete known graphics states and exactly two shadings per marked pair.
@@ -237,7 +244,7 @@ graphics states and XObjects locally. Form calls and their known Normal
 states must have no active soft mask. A cycle, an ambiguous lookup or a
 limit stops the correction for that page.
 
-Text and patterns inside Forms, inline images, marked pairs inside Forms,
+Text and patterns inside Forms, inline images, marked pairs in nested Forms,
 nested marked paints, shared states, other blend and overprint modes and
 other colour spaces retain existing handling. The optional Cairo-to-SVG
 importer still needs separate work on compositing-filter bounds. Embedded

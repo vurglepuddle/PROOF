@@ -2621,6 +2621,31 @@ with its own image and the call and depth limits. The `form-nested`,
 Corrected reference pages now use `rgb-overprint-4`, including multi-page
 files which already qualified on another page.
 
+### RGB overprint inside a directly placed Form (2026-12-31)
+
+The native comparison missed a pair whose two shadings belonged to a
+Form. The synthetic example differed by 16% in both colour and lightness.
+Editable PDF import kept both gradients but lost the combined colour.
+
+The same marked-pair check now runs against the Form's own resources.
+It requires an ordinary Form, a valid bounding box, only supported
+drawing operators and a neutral calling state. Both shadings and states
+must be local. A soft mask, transparency group, unmarked shading or
+another placement inside that Form prevents the change. Every call
+counts against the page limit, even when calls share a stream.
+
+With Poppler 26.08 or later the preview adds a new stream and changes the
+page's copy of the XObject dictionary. It drops the old decoding filters
+from the already decoded bytes. The original state and stream remain
+available to other artwork and pages. A 32 MiB document budget limits
+additional decoded streams. Corrected pages use `rgb-overprint-5`.
+
+The `RgbOverprintDirectForm` checks cover repeated placements, a second
+page with a different parent state, refusal boundaries and unchanged
+source bytes. The six `inside-*` cases in `pdf-rgb-overprint-smoke.py`
+check axial and radial colour on the editable canvas and re-export,
+including a compressed stream that shares a state with an ordinary path.
+
 <a id="point-type-written-2026-10-23"></a>
 ## Point type written (2026-10-23)
 

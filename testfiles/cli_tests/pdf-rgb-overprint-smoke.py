@@ -26,7 +26,7 @@ def array(values):
 
 
 def control(path, masked=False, marked=True, shared=False, picture=False, picture_shared=False, form=False,
-            form_state=None):
+            form_state=None, inside=None):
     writer = PdfWriter()
     page = writer.add_blank_page(width=200, height=100)
     page[NameObject('/Group')] = dictionary(S=NameObject('/Transparency'), CS=NameObject('/DeviceRGB'),
@@ -112,6 +112,30 @@ def control(path, masked=False, marked=True, shared=False, picture=False, pictur
         content += 'EMC\n' if marked else ''
     if shared:
         content += 'q /Ink gs 0.8 0.2 0.5 rg 0 0 4 4 re f Q\n'
+    if inside:
+        # A placed graphic can carry both marked shadings in its own
+        # resources. The page state intentionally shares a source object.
+        artwork = DecodedStreamObject()
+        artwork.set_data(content.encode('ascii'))
+        if inside == 'compressed':
+            artwork = artwork.flate_encode()
+        artwork.update(dictionary(Type=NameObject('/XObject'), Subtype=NameObject('/Form'),
+                                  BBox=array([0, 0, 200, 100])))
+        if inside != 'inherited':
+            common = writer._add_object(states['/Ink'])
+            states[NameObject('/Ink')] = common
+            artwork[NameObject('/Resources')] = dictionary(
+                Shading=shaders, ExtGState=dictionary(Base=state(False), Ink=common))
+        if inside == 'group':
+            artwork[NameObject('/Group')] = dictionary(S=NameObject('/Transparency'), CS=NameObject('/DeviceRGB'),
+                                                      I=BooleanObject(True))
+        page['/Resources'][NameObject('/XObject')] = dictionary(Artwork=writer._add_object(artwork))
+        content = 'q /Artwork Do Q\n'
+        if inside == 'compressed':
+            content += 'q /Base gs 1 0 0 rg 10 86 20 8 re f /Ink gs 0.8 0.2 0.5 rg 10 86 20 8 re f Q\n'
+        if inside == 'bare':
+            del page['/Resources']['/ExtGState']
+            del page['/Resources']['/Shading']
     stream = DecodedStreamObject()
     stream.set_data(content.encode('ascii'))
     page[NameObject('/Contents')] = writer._add_object(stream)
@@ -136,7 +160,13 @@ def main():
              'form-nested': dict(picture=True, form=True, form_state='nested'),
              'form-nested-own': dict(picture=True, form=True, form_state='nested-own'),
              'form-nested-inherited': dict(picture=True, form=True, form_state='nested-inherited'),
-             'form-image': dict(picture=True, form=True, form_state='image')}
+             'form-image': dict(picture=True, form=True, form_state='image'),
+             'inside-bare': dict(inside='bare'),
+             'inside-compressed': dict(inside='compressed'),
+             'inside-inherited': dict(inside='inherited'),
+             'inside-shared': dict(inside='local', shared=True),
+             'inside-group': dict(inside='group'),
+             'inside-mask': dict(inside='local', masked=True)}
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--case', action='append', choices=list(cases))
     parser.add_argument('--route', action='append', choices=['internal', 'cairo'])
@@ -171,6 +201,8 @@ def main():
         form = options.get('form', False)
         supported = marked and not any(options.get(k, False) for k in ('shared', 'picture_shared'))
         supported = supported and options.get('form_state') not in ('ink', 'nested-inherited')
+        if options.get('inside'):
+            supported = supported and not masked and options['inside'] not in ('inherited', 'group')
         source = out / (case + '.pdf')
         control(source, **options)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -197,9 +229,9 @@ def main():
                 image_count = int(picture and (not form or options.get('form_state') == 'image'))
                 check(label + ': only the original raster image',
                       len(list(root.iter('{http://www.w3.org/2000/svg}image'))) == image_count)
-                if picture:
+                if picture or options.get('inside') == 'compressed':
                     actual = im.getpixel((20, 10))
-                    check(label + ': placed picture keeps its colour',
+                    check(label + ': neighbouring paint keeps its colour',
                           max(abs(a - b) for a, b in zip(actual, (204, 51, 128))) <= 2, str(actual))
                 blends = [n for n in root.iter() if 'mix-blend-mode:multiply' in n.get('style', '')]
                 check(label + ': multiply only on supported pairs', len(blends) == (2 if supported else 0))
@@ -224,7 +256,7 @@ def main():
                 (out / (label + '-pdf-drawn.log')).write_bytes(result.stdout + result.stderr)
                 check(label + ': independent PDF render', result.returncode == 0)
                 printed = Image.open(prefix.with_suffix('.png')).convert('RGB')
-                for x, y in [(30, 50), (70, 50), (160, 50), (180, 50)] + ([(20, 90)] if picture else []):
+                for x, y in [(30, 50), (70, 50), (160, 50), (180, 50)] + ([(20, 90)] if picture or options.get('inside') == 'compressed' else []):
                     a, b = im.getpixel((x, 100 - y)), printed.getpixel((x, 100 - y))
                     check(f'{label}: PDF agrees with canvas at {x},{y}',
                           max(abs(v - w) for v, w in zip(a, b)) <= 5, str((a, b)))

@@ -6344,9 +6344,10 @@ TEST_F(AiNativeImportTest, IndependentThresholdsCheckedOnEveryPage)
 }
 
 namespace {
-std::string overprint_form(std::string const &body, std::string const &resources = "")
+std::string overprint_form(std::string const &body, std::string const &resources = "",
+                           std::string const &bbox = "0 0 1 1")
 {
-    return "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] " + resources +
+    return "<< /Type /XObject /Subtype /Form /BBox [" + bbox + "] " + resources +
            " /Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
 }
 std::string overprint_resources()
@@ -6566,6 +6567,95 @@ TEST_F(AiNativeImportTest, RgbOverprintNestedFormsShareThePageBudgetAndRejectAmb
     chain.push_back(path);
     EXPECT_FALSE(preview(parent, chain));
 }
+
+#if POPPLER_CHECK_VERSION(26, 8, 0)
+TEST_F(AiNativeImportTest, RgbOverprintDirectFormUsesItsOwnMarkedStates)
+{
+    auto const local = "/Resources <<" + overprint_resources() + " >>";
+    auto const form = overprint_form(overprint_pair, local, "0 0 200 100");
+    auto const native = records(layer("0.1 0.4 0.2 Xa\n" + rect), {}, false);
+    auto const path = fixture(native, {"q /Image Do Q"}, overprint_boxes, {}, {}, {}, {}, form);
+    auto bytes = [](std::string const &path) {
+        std::ifstream in(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto const before = bytes(path);
+    std::string reason;
+    auto first = Extension::Internal::open_ai_native(path, reason);
+    EXPECT_EQ(bytes(path), before);
+    ASSERT_TRUE(first) << reason;
+    EXPECT_LT(first->differences[0].colour, .001);
+    EXPECT_LT(first->differences[0].lightness, .001);
+
+    auto const both = records(layer("0.1 0.4 0.2 Xa\n" + rect +
+                       "110 20 m 110 60 L 190 60 L 190 20 L h f\n"), {}, false);
+    for (auto const &initial : {std::string("q /Base gs /Image Do Q"), overprint_pair}) {
+        auto const content = initial + " q 1 0 0 1 100 0 cm /Image Do Q";
+        auto const file = fixture(both, {content}, overprint_boxes, {}, {}, {}, overprint_resources(), form);
+        auto repeated = Extension::Internal::open_ai_native(file, reason);
+        ASSERT_TRUE(repeated) << reason;
+        EXPECT_LT(repeated->differences[0].colour, .001);
+        EXPECT_LT(repeated->differences[0].lightness, .001);
+    }
+    auto const wrong = fixture(records(layer("1 0 0 Xa\n" + rect), {}, false), {"/Image Do"},
+                               overprint_boxes, {}, {}, {}, {}, form);
+    EXPECT_FALSE(Extension::Internal::open_ai_native(wrong, reason));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos);
+}
+
+TEST_F(AiNativeImportTest, RgbOverprintDirectFormKeepsSharedOriginalAndPagePaint)
+{
+    auto const local = "/Resources <<" + overprint_resources() + " >>";
+    auto const form = overprint_form(overprint_pair, local, "0 0 200 100");
+    std::string const normal = "q /Ink gs 1 0 0 rg 110 20 40 40 re f Q ";
+    auto const path = fixture({}, {normal + "q /Image Do Q", "q /Ink gs /Image Do Q"},
+                              overprint_boxes, {}, {}, {}, overprint_resources(), form);
+    auto pdf = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
+    ASSERT_TRUE(pdf && pdf->isOk());
+    auto result = Extension::Internal::rgb_overprint_preview(*pdf);
+    ASSERT_TRUE(result);
+    for (int i : {1, 2}) {
+        auto page = pdf->getXRef()->fetch(pdf->getPage(i)->getRef());
+        auto resources = page.dictLookup("Resources");
+        auto image = resources.dictLookup("XObject").dictLookup("Image");
+        ASSERT_TRUE(image.isStream());
+        auto local = image.getStream()->getDict()->lookup("Resources");
+        ASSERT_TRUE(local.isDict());
+        EXPECT_TRUE(local.dictLookup("ExtGState").dictLookup("Ink").dictLookup("BM").isName(i == 1 ? "Multiply" : "Normal"));
+        EXPECT_TRUE(local.dictLookup("ExtGState").dictLookup("Base").dictLookup("BM").isName("Normal"));
+        EXPECT_TRUE(resources.dictLookup("ExtGState").dictLookup("Ink").dictLookup("BM").isName("Normal"));
+    }
+}
+
+TEST_F(AiNativeImportTest, RgbOverprintDirectFormRequiresAnUnambiguousLocalPair)
+{
+    auto const local = "/Resources <<" + overprint_resources() + " >>";
+    auto preview = [&](std::string const &body, std::string const &resources, std::string const &content = "/Image Do") {
+        auto const form = overprint_form(body, resources, "0 0 200 100");
+        auto const file = fixture({}, {content}, overprint_boxes, {}, {}, {}, overprint_resources(), form);
+        auto pdf = _POPPLER_MAKE_SHARED_PDFDOC(file.c_str());
+        return bool(Extension::Internal::rgb_overprint_preview(*pdf));
+    };
+    ASSERT_TRUE(preview(overprint_pair, local));
+    EXPECT_FALSE(preview(overprint_pair, ""));
+    EXPECT_FALSE(preview(overprint_pair, "/Resources << >>"));
+    EXPECT_FALSE(preview(overprint_pair, local + " /Group << /S /Transparency /CS /DeviceRGB >>"));
+    EXPECT_FALSE(preview(overprint_pair, local, "q /Image Do Q q /Ink gs /Image Do Q"));
+    EXPECT_FALSE(preview(overprint_pair, local, "/MultiChannelPaint BMC /Image Do EMC"));
+    EXPECT_FALSE(preview(overprint_pair + " /Ink gs /Process sh", local));
+    EXPECT_FALSE(preview(overprint_pair + " /Image Do", local));
+    EXPECT_FALSE(preview("q " + overprint_pair, local));
+    EXPECT_FALSE(preview(overprint_pair + " Q", local));
+    EXPECT_FALSE(preview("BI /W 1 ID x EI " + overprint_pair, local));
+    auto broken = local;
+    broken.replace(broken.find("/Shading <<"), 8, "/Missing");
+    EXPECT_FALSE(preview(overprint_pair, broken));
+    std::string calls;
+    for (int i = 0; i < 64; ++i) calls += " /Image Do";
+    EXPECT_TRUE(preview(overprint_pair, local, calls));
+    EXPECT_FALSE(preview(overprint_pair, local, calls + " /Image Do"));
+}
+#endif
 
 TEST_F(AiNativeImportTest, DiagnosticCachesReuseAndRecoverFromDamage)
 {
