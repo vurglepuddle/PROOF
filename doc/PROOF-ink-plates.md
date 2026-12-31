@@ -247,7 +247,10 @@ unsupported pictures and complex text. Some exclusions use a conservative
 bounding box or the whole page where reliable bounds are missing.
 
 The map includes simple horizontal text with one opaque process CMYK
-fill, including qualified Overprint Fill. The sampler copies the letter
+fill or a single spot swatch, including qualified Overprint Fill.
+A 0% overprinting tint can clear its own spot plate without removing the
+background CMYK. A reserved process name, conflicting ink definitions
+or an invalid swatch leave the text unassessed. The sampler copies the letter
 outlines from the layout without converting the editable text. Letters
 that overlap are painted separately. Holes remain transparent, and
 a glyph edge can fall on a different pixel in a PDF viewer because of
@@ -332,7 +335,9 @@ and output arguments to check live letters over a coloured background.
 The chart samples the centre of each pixel from a PDF rendered at three
 times the resolution. It compares ink amounts and allows a one-pixel
 difference in either direction at a glyph edge. A separate row checks
-the unassessed regions for unsupported text.
+the unassessed regions for unsupported text, including two conflicting
+swatches and an ink named Cyan. The spot chart checks 60% knockout, 20%
+overprint and a 0% overprint on top of 60% of the same spot ink.
 
 A separate chart tests sharp transitions along an axis, on a diagonal,
 in reverse with two spots and variable opacity, and on centred and

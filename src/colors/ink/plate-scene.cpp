@@ -386,15 +386,29 @@ struct Capture {
         auto const &style = *run.style;
         auto const flags = PaintResolver::instance_overprint(owner);
         if (!flags.unknown.empty() || flags.stroke || decorated(*text.style) || decorated(style) ||
-            !style.stroke.isNone() || !style.fill.isColor() || style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL) {
+            !style.stroke.isNone() || style.fill.paintOrigin != SP_CSS_PAINT_ORIGIN_NORMAL) {
             return unknown(text);
         }
         unsigned const mode = flags.mode.value_or(1);
         auto paint = resolver.fill(style, owner);
-        if (paint.alpha != 1) return unknown(text);
+        if (paint.alpha != 1 || !std::holds_alternative<InkColour>(paint.value)) return unknown(text);
         qualify_flat(paint, owner, style, false, flags.fill, mode, blocked);
         auto const *ink = std::get_if<InkColour>(&paint.value);
-        if (!ink || ink->source != SourceSpace::DeviceCMYK || ink->n_process != 4) return unknown(text);
+        if (!ink) return unknown(text);
+        if (ink->source == SourceSpace::Separation) {
+            if (ink->named_process || ink->spots.size() != 1) return unknown(text);
+            auto const id = ink->spots.front().ink;
+            auto const &table = *resolver.context().inks;
+            if (id < FirstSpot || !table.inks()[id].canonical ||
+                std::ranges::find(table.conflicts(), id, &InkConflict::ink) != table.conflicts().end()) {
+                return unknown(text);
+            }
+            auto const &name = table.inks()[id].name;
+            if (!g_utf8_validate(name.data(), name.size(), nullptr) ||
+                std::ranges::any_of(name, [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return unknown(text);
+        } else if (!style.fill.isColor() || ink->source != SourceSpace::DeviceCMYK || ink->n_process != 4) {
+            return unknown(text);
+        }
 
         // Require the same static face as the live PDF. A missing contour
         // must never turn a visible letter into a measured patch of paper.
@@ -447,6 +461,7 @@ struct Capture {
             return unknown(text);
         }
         glyph_segments_left = remaining;
+        for (auto const &spot : ink->spots) spots.insert(spot.ink);
         for (auto &batch : batches) {
             PlatePath outline{std::move(batch), matrix, false, {}};
             auto const bounds = paint_bounds(outline);

@@ -424,7 +424,7 @@ def sampled_planes(out, inkscape, gs, env, run, check, only=None):
         images, _ = read_planes(folder, size, dpi, expected)
         # Sample the live font at the original pixel centres. Rendering
         # at 3x reduces the influence of grid fitting on its outline.
-        scale = 3 if label == 'letters' else 1
+        scale = 3 if label in ('letters', 'ink-labels') else 1
         run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
             f'-r{dpi * scale}', f'-sOutputFile={out / label}.tif', pdf)
         for name, plane in images.items():
@@ -434,7 +434,7 @@ def sampled_planes(out, inkscape, gs, env, run, check, only=None):
                 if scale != 1:
                     other = other.resize(size, Image.Resampling.NEAREST)
                 delta = ImageChops.difference(plane, other)
-                if label not in ('flat', 'letters') or name.startswith('Spot'):
+                if scale == 1 and (label != 'flat' or name.startswith('Spot')):
                     assert delta.getextrema()[1] <= 1, (name, delta.getbbox(), delta.getextrema())
                     continue
                 # Ghostscript includes the far pixel on aligned stroke edges.
@@ -488,25 +488,50 @@ def sampled_planes(out, inkscape, gs, env, run, check, only=None):
             """)
         planes = compare('letters', letters, (600, 288), 192, names[:4])
 
-        def inks_at(x, y):
+        def inks_at(planes, x, y):
             return tuple(255 - planes[n].getpixel((4*x, 4*y)) for n in names[:4])
 
-        assert inks_at(28, 36) == (0, 153, 0, 191), inks_at(28, 36)
-        assert inks_at(70, 36) == (204, 0, 51, 0), inks_at(70, 36)
-        assert inks_at(115, 37) == (204, 0, 51, 255), inks_at(115, 37)
+        assert inks_at(planes, 28, 36) == (0, 153, 0, 191), inks_at(planes, 28, 36)
+        assert inks_at(planes, 70, 36) == (204, 0, 51, 0), inks_at(planes, 70, 36)
+        assert inks_at(planes, 115, 37) == (204, 0, 51, 255), inks_at(planes, 115, 37)
+
+        # Same plate, three tints. The final zero-tint H clears the 60%
+        # finishing ink behind it while leaving both process inks alone.
+        def foil(key, tint):
+            return (f'<linearGradient id="{key}" inkscape:swatch="solid" proof:ink="Foil" '
+                    f'proof:ink-tint="{tint}" proof:ink-alternate="device-cmyk(0 0 1 0)">'
+                    f'<stop stop-color="device-cmyk(0 0 {tint} 0)"/></linearGradient>')
+
+        labels = scene(stock + '<defs>' + foil('base', '.6') + foil('pale', '.2') + foil('clear', '0') + """
+            </defs>
+            <rect x="100" width="50" height="72" fill="url(#base)" proof:overprint="fill"/>
+            <g font-family="Arial" font-size="56">
+              <text x="5" y="56" fill="url(#base)">H</text>
+              <text x="55" y="56" fill="url(#pale)" proof:overprint="fill">H</text>
+              <text x="105" y="56" fill="url(#clear)" proof:overprint="fill">H</text>
+            </g>""")
+        planes = compare('ink-labels', labels, (600, 288), 192, (*names[:4], 'Foil'))
+        assert inks_at(planes, 25, 36) == (0, 0, 0, 0)
+        assert inks_at(planes, 75, 36) == inks_at(planes, 125, 36) == (204, 0, 51, 0)
+        assert [255 - planes['Foil'].getpixel((4*x, 144)) for x in (25, 75, 125, 148)] == [153, 51, 0, 153]
 
         doc, folder = out / 'unsupported-letters.svg', out / 'unsupported-letters'
-        doc.write_text(scene(stock + """
+        defs = (foil('process', '.6').replace('Foil', 'Cyan') + foil('ambiguous', '.6') +
+                foil('conflict', '.4').replace('device-cmyk(0 0 1 0)', 'device-cmyk(0 1 0 0)'))
+        doc.write_text(scene(stock + '<defs>' + defs + """</defs>
             <g font-family="Arial" font-size="28" fill="device-cmyk(0 0 0 1)">
               <text x="6" y="38" text-decoration="underline">H</text>
               <text x="36" y="38" font-family="PROOF Missing Face 729">H</text>
               <text x="66" y="38" stroke="device-cmyk(1 0 0 0)">H</text>
               <text x="96" y="38"><tspan>H</tspan><tspan fill="device-cmyk(0 1 0 0)">H</tspan></text>
+              <text x="6" y="64" fill="url(#process)">H</text>
+              <text x="36" y="64" fill="url(#ambiguous)">H</text>
             </g>"""), encoding='utf-8')
         refuse('unsupported-letters', doc, f'export-ink-plates:{folder}')
         _, mask = read_planes(folder, (300, 144), 96, names[:4], 'partial')
         assert all(mask.getpixel((2*x, 56)) == 255 for x in (16, 46, 76, 106, 126))
-        assert not mask.crop((0, 112, 300, 144)).getbbox()
+        assert all(mask.getpixel((2*x, 108)) == 255 for x in (16, 46))
+        assert not mask.crop((120, 112, 300, 144)).getbbox()
         check('uncertain text stays local', True, mask.getbbox())
         if only == 'letter-plates':
             return
