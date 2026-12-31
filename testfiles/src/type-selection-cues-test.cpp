@@ -8,7 +8,9 @@
 #include <string>
 #include <string_view>
 #include <gtest/gtest.h>
+#include <giomm/simpleactiongroup.h>
 #include <glibmm/main.h>
+#include <gtkmm/application.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
@@ -44,6 +46,9 @@
 #include "ui/knot/knot-holder.h"
 #include "ui/knot/knot-holder-entity.h"
 #include "ui/shape-editor.h"
+#include "ui/shortcuts.h"
+#include "ui/toolbar/text-toolbar.h"
+#include "ui/tools/text-tool.h"
 #include "ui/tool/control-point-selection.h"
 #include "ui/tool/live-corners.h"
 #include "ui/tool/node.h"
@@ -221,6 +226,148 @@ protected:
     std::unique_ptr<SPDesktop> desktop;
     CanvasItemGroup *controls = nullptr;
 };
+
+TEST_F(TypeSelectionCues, CharacterShortcutsRespectTheActiveKeymap)
+{
+    auto const previous = Gio::Application::get_default();
+    static auto const app = Gtk::Application::create({}, Gio::Application::Flags::NON_UNIQUE);
+    Gio::Application::set_default(app);
+    auto restore_app = scope_exit([&] {
+        if (previous) Gio::Application::set_default(previous);
+        else Gio::Application::unset_default();
+    });
+    auto prefs = Preferences::get();
+    auto &keys = Shortcuts::getInstance(false);
+    auto reset_keys = scope_exit([&] { keys.init(); });
+    auto restore = prefs->temporaryPreferences();
+    auto load = [&](char const *file) {
+        prefs->setString("/options/kbshortcuts/shortcutfile", std::string(INKSCAPE_SHARE_DIR "/keys/") + file);
+        keys.init();
+    };
+    load("default.xml");
+    using UI::Tools::TextTool;
+    auto ctrl = GDK_CONTROL_MASK;
+    auto both = static_cast<GdkModifierType>(ctrl | GDK_SHIFT_MASK);
+    auto all = static_cast<GdkModifierType>(both | GDK_ALT_MASK);
+    for (unsigned key : {GDK_KEY_equal, GDK_KEY_plus, GDK_KEY_KP_Add}) {
+        EXPECT_EQ(TextTool::scriptAction(key, both), "win.text-superscript");
+        EXPECT_EQ(TextTool::scriptAction(key, all), "win.text-subscript");
+        EXPECT_TRUE(TextTool::scriptAction(key, ctrl).empty());
+        EXPECT_TRUE(TextTool::scriptAction(key, GDK_SHIFT_MASK).empty());
+        EXPECT_TRUE(TextTool::scriptAction(key, static_cast<GdkModifierType>(0)).empty());
+    }
+    EXPECT_TRUE(TextTool::scriptAction(GDK_KEY_b, both).empty());
+    EXPECT_TRUE(keys.get_triggers("win.text-all-caps").empty());
+    EXPECT_TRUE(keys.get_triggers("win.text-small-caps").empty());
+    auto trigger = [](char const *key) { return Gtk::AccelKey(key).get_abbrev(); };
+    EXPECT_EQ(keys.get_actions(trigger("<Primary>plus")), std::vector<Glib::ustring>{"app.path-union"});
+    EXPECT_EQ(keys.get_actions(trigger("<Primary>equal")), std::vector<Glib::ustring>{"win.canvas-zoom-in"});
+    load("inkscape.xml");
+    EXPECT_TRUE(TextTool::scriptAction(GDK_KEY_plus, both).empty());
+    EXPECT_TRUE(TextTool::scriptAction(GDK_KEY_KP_Add, all).empty());
+}
+
+TEST_F(TypeSelectionCues, CharacterActionsAtCaretAndAcrossMixedRuns)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='260' height='110'>"
+        "<text id='type' x='10' y='40' font-size='20'>a"
+        "<tspan style='text-transform:uppercase;font-variant-position:super'>b</tspan>"
+        "<tspan style='font-variant-caps:small-caps;font-variant-position:sub'>c</tspan>de</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("type"));
+    ASSERT_TRUE(item);
+    activate();
+    desktop->getSelection()->set(item);
+    desktop->setTool("/tools/text");
+    auto tool = SP_TEXT_CONTEXT(desktop->getTool());
+    ASSERT_TRUE(tool && tool->textItem() == item);
+    UI::Toolbar::TextToolbar toolbar;
+    toolbar.setDesktop(desktop.get());
+    auto cleanup = scope_exit([&] { toolbar.setDesktop(nullptr); desktop->setTool("/tools/select"); });
+    auto actions = Gio::SimpleActionGroup::create();
+    UI::Toolbar::TextToolbar::add_character_actions(*actions, [&] { return &toolbar; });
+    toolbar.insert_action_group("win", actions);
+    auto select = [&](int a, int b) {
+        auto layout = te_get_layout(item);
+        tool->text_sel_start = layout->charIndexToIterator(a);
+        tool->text_sel_end = layout->charIndexToIterator(b);
+        desktop->emit_text_cursor_moved(tool);
+    };
+    auto state = [&](int index) {
+        auto style = sp_te_style_at_position(item, te_get_layout(item)->charIndexToIterator(index));
+        return (style->text_transform.computed == SP_CSS_TEXT_TRANSFORM_UPPERCASE ? 1 : 0) |
+               (style->font_variant_caps.computed == SP_CSS_FONT_VARIANT_CAPS_SMALL ? 2 : 0) |
+               (style->font_variant_position.computed == SP_CSS_FONT_VARIANT_POSITION_SUPER ? 4 : 0) |
+               (style->font_variant_position.computed == SP_CSS_FONT_VARIANT_POSITION_SUB ? 8 : 0);
+    };
+    ASSERT_EQ(state(1), 1 | 4);
+    ASSERT_EQ(state(2), 2 | 8);
+    auto original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto undo = [&] {
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    };
+
+    struct Toggle { char const *action; int flag; };
+    for (auto [action, flag] : {Toggle{"win.text-all-caps", 1}, Toggle{"win.text-small-caps", 2},
+                               Toggle{"win.text-superscript", 4}, Toggle{"win.text-subscript", 8}}) {
+        SCOPED_TRACE(action);
+        auto const mask = flag < 4 ? 3 : 12;
+        select(4, 4);
+        ASSERT_TRUE(toolbar.activate_action(action));
+        EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+        tool->insertText("q+=7");
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_te_get_string_multiline(item), "abcdq+=7e");
+        for (int i = 4; i < 8; ++i) EXPECT_EQ(state(i), flag);
+        EXPECT_EQ(state(3), 0);
+        EXPECT_EQ(state(8), 0);
+        undo();
+
+        select(4, 1);
+        ASSERT_TRUE(toolbar.activate_action(action));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_te_get_string_multiline(item), "abcde");
+        EXPECT_EQ(state(0), 0);
+        EXPECT_EQ(state(1), flag | ((1 | 4) & ~mask));
+        EXPECT_EQ(state(2), flag | ((2 | 8) & ~mask));
+        EXPECT_EQ(state(3), flag);
+        EXPECT_EQ(state(4), 0);
+        undo();
+    }
+
+    // As in the live control, selecting the complete story applies the
+    // button to the existing letters. A second press clears that mode.
+    select(0, 5);
+    ASSERT_TRUE(toolbar.activate_action("win.text-all-caps"));
+    doc->ensureUpToDate();
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(state(i) & 3, 1);
+    ASSERT_TRUE(toolbar.activate_action("win.text-all-caps"));
+    doc->ensureUpToDate();
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(state(i) & 3, 0);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    undo();
+
+    select(4, 4);
+    ASSERT_TRUE(toolbar.activate_action("win.text-superscript"));
+    ASSERT_TRUE(toolbar.activate_action("win.text-subscript"));
+    ASSERT_TRUE(toolbar.activate_action("win.text-all-caps"));
+    tool->insertText("x");
+    doc->ensureUpToDate();
+    EXPECT_EQ(state(4), 1 | 8);
+    tool->placeCursor(item, te_get_layout(item)->begin());
+    tool->insertText("+");
+    doc->ensureUpToDate();
+    EXPECT_EQ(state(0), 0);
+    EXPECT_EQ(sp_te_get_string_multiline(item), "+abcdxe");
+}
 
 TEST_F(TypeSelectionCues, FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles)
 {

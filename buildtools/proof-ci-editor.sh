@@ -807,6 +807,8 @@ case "$scope" in
             LiveCorners.DragPreviewUsesLimitedPeerEndpointsAndClearsUnusedMarkers
         INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
+            TypeSelectionCues.CharacterShortcutsRespectTheActiveKeymap \
+            TypeSelectionCues.CharacterActionsAtCaretAndAcrossMixedRuns \
             TypeSelectionCues.MissingGlyphCueTracksTypingUndoAndPreference \
             TypeSelectionCues.FallbackGlyphFollowsTheChosenFont \
             TypeSelectionCues.GlyphCuesIgnoreStaleHintsAndInvisibleCharacters \

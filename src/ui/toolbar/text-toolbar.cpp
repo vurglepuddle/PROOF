@@ -28,6 +28,8 @@
 
 #include "text-toolbar.h"
 
+#include <cstring>
+
 #include <ranges>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/label.h>
@@ -338,6 +340,35 @@ void TextToolbar::setDesktop(SPDesktop *desktop)
     }
 }
 
+void TextToolbar::add_character_actions(Gio::ActionMap &actions, std::function<TextToolbar *()> current)
+{
+    // Resolve the toolbar at activation, as switching tabs or tools can
+    // destroy it. Use the same toggle handlers as a click.
+    auto add = [&](char const *name, auto button) {
+        actions.add_action(name, [current, button] {
+            auto toolbar = current();
+            if (!toolbar || toolbar->_freeze || !toolbar->_desktop) return;
+            auto tool = SP_TEXT_CONTEXT(toolbar->_desktop->getTool());
+            if (!tool || (!tool->textItem() && !tool->atInsertionPoint())) return;
+            auto &toggle = button(*toolbar);
+            toggle.set_active(!toggle.get_active());
+        });
+    };
+    add("text-all-caps", [](TextToolbar &t) -> auto & { return t._all_caps_btn; });
+    add("text-small-caps", [](TextToolbar &t) -> auto & { return t._small_caps_btn; });
+    add("text-superscript", [](TextToolbar &t) -> auto & { return t._superscript_btn; });
+    add("text-subscript", [](TextToolbar &t) -> auto & { return t._subscript_btn; });
+}
+
+void TextToolbar::apply_character_style(SPCSSAttr *css, Util::Internal::ContextString undo_label)
+{
+    if (auto tool = SP_TEXT_CONTEXT(_desktop->getTool()); tool && tool->atInsertionPoint()) {
+        tool->setCharacterStyle(css);
+    } else if (mergeDefaultStyle(css)) {
+        DocumentUndo::done(_desktop->getDocument(), undo_label, INKSCAPE_ICON("draw-text"));
+    }
+}
+
 void TextToolbar::setup_derived_spin_button(UI::Widget::SpinButton &btn, Glib::ustring const &name,
                                             double default_value, ValueChangedMemFun value_changed_mem_fun)
 {
@@ -555,9 +586,7 @@ void TextToolbar::caps_changed(int mode)
     SPCSSAttr *css = sp_repr_css_attr_new();
     sp_repr_css_set_property(css, "text-transform", on && mode == 0 ? "uppercase" : "none");
     sp_repr_css_set_property(css, "font-variant-caps", on && mode == 1 ? "small-caps" : "normal");
-    if (mergeDefaultStyle(css)) {
-        DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Text: Change capitals"), INKSCAPE_ICON("draw-text"));
-    }
+    apply_character_style(css, RC_("Undo", "Text: Change capitals"));
     sp_repr_css_attr_unref(css);
 
     _freeze = false;
@@ -766,9 +795,7 @@ void TextToolbar::script_changed(int mode)
         sp_repr_css_set_property(css, "font-size", "");
     }
 
-    if (mergeDefaultStyle(css)) {
-        DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Text: Change superscript or subscript"), INKSCAPE_ICON("draw-text"));
-    }
+    apply_character_style(css, RC_("Undo", "Text: Change superscript or subscript"));
     sp_repr_css_attr_unref(css);
 
     _freeze = false;
@@ -1745,6 +1772,18 @@ void TextToolbar::_selectionChanged(Selection *selection) // don't bother to upd
         bool const all_caps = same_transform && query.text_transform.computed == SP_CSS_TEXT_TRANSFORM_UPPERCASE;
         _all_caps_btn.set_active(all_caps);
         _small_caps_btn.set_active(!all_caps && same_caps && query.font_variant_caps.computed == SP_CSS_FONT_VARIANT_CAPS_SMALL);
+        if (auto tool = SP_TEXT_CONTEXT(desktop->getTool())) {
+            if (auto pending = tool->pendingCharacterStyle()) {
+                if (auto position = sp_repr_css_property(pending, "font-variant-position", nullptr)) {
+                    _superscript_btn.set_active(!std::strcmp(position, "super"));
+                    _subscript_btn.set_active(!std::strcmp(position, "sub"));
+                }
+                if (auto transform = sp_repr_css_property(pending, "text-transform", nullptr)) {
+                    _all_caps_btn.set_active(!std::strcmp(transform, "uppercase"));
+                    _small_caps_btn.set_active(!std::strcmp(sp_repr_css_property(pending, "font-variant-caps", ""), "small-caps"));
+                }
+            }
+        }
 
         // Alignment
 

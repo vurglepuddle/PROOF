@@ -28,10 +28,13 @@
  * Released under GNU GPL v2+, read the file 'COPYING' for more information.
  */
 
+#include <functional>
+#include <giomm/actionmap.h>
 #include "object/weakptr.h"
 #include "style.h"
 #include "text-editing.h"
 #include "toolbar.h"
+#include "util-string/context-string.h"
 
 namespace Gtk {
 class Builder;
@@ -67,6 +70,7 @@ public:
     ~TextToolbar() override;
 
     void setDesktop(SPDesktop *desktop) override;
+    static void add_character_actions(Gio::ActionMap &actions, std::function<TextToolbar *()> current);
 
 private:
     TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder);
@@ -134,6 +138,7 @@ private:
     void subselection_wrap_toggle(bool start);
     void fontstyle_value_changed();
     void caps_changed(int mode);
+    void apply_character_style(SPCSSAttr *css, Util::Internal::ContextString undo_label);
     void script_changed(int mode);
     void decoration_changed(Gtk::ToggleButton &button);
     void update_decorations();

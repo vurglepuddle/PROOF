@@ -23,6 +23,7 @@
 #include "object/weakptr.h"
 #include "ui/tools/tool-base.h"
 #include "util/delete-with.h"
+#include "util-string/context-string.h"
 
 class SPShape;
 
@@ -54,6 +55,12 @@ public:
     void insertText(const Glib::ustring& text);
 
     SPItem *textItem() const { return text; }
+
+    // A Character toggle at an insertion point affects only subsequent typing.
+    static Glib::ustring scriptAction(unsigned key, GdkModifierType state);
+    bool atInsertionPoint() const;
+    void setCharacterStyle(SPCSSAttr const *css);
+    SPCSSAttr *pendingCharacterStyle() const;
 
     // Insertion point position
     // Fixme: Public due to hack used by text toolbar.
@@ -141,6 +148,7 @@ private:
     void _insertUnichar();
     void _showCurrUnichar();
     void _insertText(const Glib::ustring& text);
+    void _typeText(char const *string, Util::Internal::ContextString undo_label);
 
     void _selectionChanged(Selection *selection);
     void _selectionModified(Selection *selection, unsigned flags);
@@ -148,6 +156,8 @@ private:
     int _styleQueried(SPStyle *style, int property);
 
     std::unique_ptr<SPCSSAttr, Util::Deleter<sp_repr_css_attr_unref>> _pending_style;
+    decltype(_pending_style) _character_style;
+    int _character_at = -1;
 };
 
 Glib::ustring get_selected_text(TextTool const &tool);

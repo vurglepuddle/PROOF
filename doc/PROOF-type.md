@@ -202,7 +202,16 @@ path type with an explanation.
 - **Four Character buttons in the text toolbar:** All Caps, Small Caps,
   Superscript, Subscript. Each shows whether the selected text is that. All
   caps and small caps are one or neither, as are superscript and subscript.
-  With nothing selected they set what is typed next.
+  At a blinking caret these buttons change the next letters you type.
+  Existing letters stay as they were. Move the caret to pick up the style
+  at its new position. Select a range to style it, or press Ctrl+A while
+  editing a story to style all its letters. One Undo restores the range.
+- **Keyboard.** In the Illustrator keymap use Ctrl+Shift+= for Superscript
+  and Ctrl+Alt+Shift+= for Subscript. The keypad plus also works with those
+  modifiers. Assign All Caps and Small Caps in Preferences > Interface >
+  Keyboard if you want keys for them. The Windows Illustrator defaults
+  supply no keys for those two actions. All four follow the active text
+  tool. Plain plus and equals remain text, and Ctrl+= still zooms.
 - **The text keeps what was typed and its size.** All caps and small caps
   don't change the characters, and superscript and subscript don't change the
   font size: the size field goes on showing the type's own size, as in
@@ -307,6 +316,7 @@ font.
 | The Missing Fonts window | `src/ui/dialog/font-substitution.cpp` |
 | The highlight | `src/display/control/font-highlight.h` |
 | The buttons | `src/ui/toolbar/text-toolbar.cpp` (`caps_changed`, `script_changed`) |
+| Character actions | `src/actions/actions-edit-window.cpp`, `src/ui/tools/text-tool.cpp`, `share/keys/adobe-illustrator-cc2024.xml` |
 | What the buttons read | `src/desktop-style.cpp` (`objects_query_fontvariants`) |
 
 ## Checks
@@ -317,6 +327,11 @@ window at opening and from the menu, the highlight on stand-in type and on no
 other, Replace with its highlight and its saved style, Undo, and each of the
 four buttons with what it writes, how the text then measures on the canvas,
 and whether the button shows down.
+
+In `test_type-selection-cues`, `CharacterShortcutsRespectTheActiveKeymap`
+checks the two shipped maps. `CharacterActionsAtCaretAndAcrossMixedRuns`
+activates each action at the caret and on a backwards selection, checks
+Undo against the saved XML and verifies ordinary punctuation.
 
 Unit tests, in `test_ai-native-import`:
 

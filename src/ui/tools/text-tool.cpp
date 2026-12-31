@@ -19,6 +19,7 @@
 
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
+#include <gtkmm/accelerator.h>
 #include <gtkmm/settings.h>
 
 #include "context-fns.h"
@@ -46,6 +47,7 @@
 #include "ui/icon-names.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/shape-editor.h"
+#include "ui/shortcuts.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/events/debug.h"
 #include "util/callback-converter.h"
@@ -347,15 +349,7 @@ void TextTool::_insertUnichar() {
 }
 
 void TextTool::_insertText(const Glib::ustring& str) {
-    if (!text) { // printable key; create text if none (i.e. if nascent_object)
-        _setupText();
-        nascent_object = false; // we don't need it anymore, having created a real <text>
-    }
-
-    text_sel_start = text_sel_end = sp_te_replace(text, text_sel_start, text_sel_end, str.c_str());
-    _updateCursor();
-    _updateTextSelection();
-    DocumentUndo::done(_desktop->getDocument(), RC_("Undo", "Insert Unicode character"), INKSCAPE_ICON("draw-text"));
+    _typeText(str.c_str(), RC_("Undo", "Insert Unicode character"));
 }
 
 static void hex_to_printable_utf8_buf(char const *const ehex, char *utf8)
@@ -821,6 +815,14 @@ bool TextTool::root_handler(CanvasEvent const &event)
                         Geom::Rect const d = _desktop->get_display_area().bounds();
                         screenlines = static_cast<int>(std::floor(d.height() / spacing)) - 1;
                         screenlines = std::max(screenlines, 1);
+                    }
+
+                    if (auto action = scriptAction(group0_keyval, static_cast<GdkModifierType>(event.modifiers));
+                        !action.empty()) {
+                        if (auto window = _desktop->getInkscapeWindow()) {
+                            ret = window->activate_action(action);
+                            if (ret) return;
+                        }
                     }
 
                     // Neither unimode nor IM consumed key; process text tool shortcuts.
@@ -1497,6 +1499,7 @@ bool TextTool::deleteSelection()
 void TextTool::_selectionChanged(Selection *selection)
 {
     _pending_style.reset();
+    _character_style.reset();
 
     g_assert(selection);
     auto item = selection->singleItem();
@@ -1834,6 +1837,7 @@ void TextTool::_updateCursor(bool scroll_to_see)
         }
     }
 
+    if (!pendingCharacterStyle()) _character_style.reset();
     _desktop->emit_text_cursor_moved(this);
 }
 
@@ -1877,6 +1881,7 @@ void TextTool::_blinkCursor()
 void TextTool::_forgetText()
 {
     _pending_style.reset();
+    _character_style.reset();
     if (!text) {
         return;
     }
@@ -1904,37 +1909,96 @@ void TextTool::_forgetText()
 */
 }
 
+Glib::ustring TextTool::scriptAction(unsigned key, GdkModifierType state)
+{
+    // On many layouts Shift turns '=' into '+'. GTK then consumes
+    // Shift and the global binding would run Path Union on the text.
+    if ((key != GDK_KEY_plus && key != GDK_KEY_equal && key != GDK_KEY_KP_Add) ||
+        !(state & GDK_CONTROL_MASK) || !(state & GDK_SHIFT_MASK)) return {};
+
+    auto &shortcuts = Shortcuts::getInstance();
+    auto const mods = static_cast<Gdk::ModifierType>(state) & Gtk::Accelerator::get_default_mod_mask();
+    auto lookup = [&](unsigned keyval, Gdk::ModifierType modifiers) {
+        return shortcuts.get_actions(Gtk::AccelKey(keyval, modifiers).get_abbrev());
+    };
+    auto bindings = lookup(key == GDK_KEY_plus ? GDK_KEY_equal : key, mods);
+    if (bindings.size() != 1 ||
+        (bindings.front() != "win.text-superscript" && bindings.front() != "win.text-subscript")) return {};
+    if (key == GDK_KEY_plus) {
+        // Leave a custom binding for plus alone. The inherited Path Union
+        // remains available everywhere outside of text editing.
+        for (auto mask : {mods, mods & ~Gdk::ModifierType::SHIFT_MASK}) {
+            auto actual = lookup(key, mask);
+            if (!actual.empty() && actual.front() != "app.path-union" && actual.front() != bindings.front()) return {};
+        }
+    }
+    return bindings.front();
+}
+
+bool TextTool::atInsertionPoint() const
+{
+    return text ? text == _desktop->getSelection()->singleItem() && text_sel_start == text_sel_end
+                : nascent_object;
+}
+
+SPCSSAttr *TextTool::pendingCharacterStyle() const
+{
+    if (!_character_style || !atInsertionPoint()) return nullptr;
+    if (text) {
+        auto layout = te_get_layout(text);
+        if (!layout || layout->iteratorToCharIndex(text_sel_end) != _character_at) return nullptr;
+    }
+    return _character_style.get();
+}
+
+void TextTool::setCharacterStyle(SPCSSAttr const *css)
+{
+    if (!atInsertionPoint()) return;
+    if (!pendingCharacterStyle()) _character_style.reset(sp_repr_css_attr_new());
+    sp_repr_css_merge(_character_style.get(), css);
+    auto layout = text ? te_get_layout(text) : nullptr;
+    _character_at = layout ? layout->iteratorToCharIndex(text_sel_end) : -1;
+    _desktop->emit_text_cursor_moved(this);
+}
+
 void TextTool::_commit(GtkIMContext *, char *string)
 {
-    if (!text) {
-        auto saved_style = std::move(_pending_style); // _setupText() clears _pending_style
+    _typeText(string, RC_("Undo", "Type text"));
+}
 
+void TextTool::_typeText(char const *string, Util::Internal::ContextString undo_label)
+{
+    // Keep these local during layout and selection notifications, including
+    // the initial _setupText(), which clears the selection's pending style.
+    if (!pendingCharacterStyle()) _character_style.reset();
+    auto characters = std::move(_character_style);
+    auto style = std::move(_pending_style);
+    if (!text) {
         _setupText();
         nascent_object = false;
-
-        _pending_style = std::move(saved_style);
     }
 
     assert(text);
-    if (!text) {
-        return; // Safety check
-    }
+    if (!text) return;
 
-    // Store the current selection
-    auto const old_start = text_sel_start;
-
-    // Insert the new text
+    auto const start = std::min(text_sel_start, text_sel_end);
     text_sel_start = text_sel_end = sp_te_replace(text, text_sel_start, text_sel_end, string);
-
-    // Apply pending style if it exists
-    if (_pending_style) {
-        sp_te_apply_style(text, old_start, text_sel_end, _pending_style.get());
-        // Keep pending style for future typing
+    if (characters && style) {
+        auto combined = decltype(style)(sp_repr_css_attr_new());
+        sp_repr_css_merge(combined.get(), style.get());
+        sp_repr_css_merge(combined.get(), characters.get());
+        sp_te_apply_style(text, start, text_sel_end, combined.get());
+    } else if (style || characters) {
+        sp_te_apply_style(text, start, text_sel_end, style ? style.get() : characters.get());
     }
-
+    _pending_style = std::move(style);
+    if (characters) {
+        _character_style = std::move(characters);
+        _character_at = te_get_layout(text)->iteratorToCharIndex(text_sel_end);
+    }
     _updateCursor();
     _updateTextSelection();
-    DocumentUndo::done(text->document, RC_("Undo", "Type text"), INKSCAPE_ICON("draw-text"));
+    DocumentUndo::done(text->document, undo_label, INKSCAPE_ICON("draw-text"));
 }
 
 void TextTool::placeCursor(SPObject *other_text, Text::Layout::iterator where)

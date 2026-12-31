@@ -201,7 +201,13 @@
     <bind gaction="app.path-break-apart"                   keys="&lt;Primary&gt;&lt;Shift&gt;&lt;Alt&gt;8, &lt;Primary&gt;&lt;Shift&gt;&lt;Alt&gt;KP_8" />
     <bind gaction="app.path-flatten"                       keys="&lt;Shift&gt;f" />
 
-    <!-- Text -->
+    <!-- Text. Shift can produce plus on the equals key. The text tool
+         handles that case locally so Path Union remains available elsewhere.
+         Illustrator has no default shortcuts for All Caps or Small Caps. -->
+    <bind gaction="win.text-all-caps" />
+    <bind gaction="win.text-small-caps" />
+    <bind gaction="win.text-superscript" keys="&lt;Primary&gt;&lt;Shift&gt;equal, &lt;Primary&gt;&lt;Shift&gt;KP_Add" />
+    <bind gaction="win.text-subscript" keys="&lt;Primary&gt;&lt;Shift&gt;&lt;Alt&gt;equal, &lt;Primary&gt;&lt;Shift&gt;&lt;Alt&gt;KP_Add" />
     <bind gaction="app.text-unkern" 			   keys="&lt;Primary&gt;&lt;Alt&gt;q" />
 
     <!-- Extensions: Mostly these are unbound references to extensions used in other keys -->

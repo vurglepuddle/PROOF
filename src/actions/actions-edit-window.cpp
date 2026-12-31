@@ -20,6 +20,8 @@
 #include "inkscape-window.h"
 #include "desktop.h"
 #include "selection-chemistry.h"
+#include "ui/toolbar/text-toolbar.h"
+#include "ui/widget/desktop-widget.h"
 
 void
 paste(InkscapeWindow* win)
@@ -62,6 +64,10 @@ const Glib::ustring SECTION = NC_("Action Section", "Edit");
 std::vector<std::vector<Glib::ustring>> raw_data_edit_window =
 {
     // clang-format off
+    {"win.text-all-caps",                N_("All Caps"),                     NC_("Action Section", "Text"), N_("Toggle capitals without changing the typed letters")},
+    {"win.text-small-caps",              N_("Small Caps"),                   NC_("Action Section", "Text"), N_("Toggle small capitals")},
+    {"win.text-superscript",             N_("Superscript"),                  NC_("Action Section", "Text"), N_("Toggle raised type using this document's type settings")},
+    {"win.text-subscript",               N_("Subscript"),                    NC_("Action Section", "Text"), N_("Toggle lowered type using this document's type settings")},
     {"win.paste",                        N_("Paste"),                        SECTION, N_("Paste objects from clipboard to mouse point, or paste text")},
     {"win.paste-in-place",               N_("Paste In Place"),               SECTION, N_("Paste objects from clipboard to the original position of the copied objects")},
     {"win.paste-on-page",                N_("Paste On Page"),                 SECTION, N_("Paste objects from clipboard into the same place on the selected page.")},
@@ -78,6 +84,14 @@ add_actions_edit_window(InkscapeWindow* win)
     win->add_action(        "paste-on-page",                   sigc::bind(sigc::ptr_fun(&paste_on_page), win));
     win->add_action(        "path-effect-parameter-next",      sigc::bind(sigc::ptr_fun(&path_effect_parameter_next), win));
     // clang-format on
+
+    using Inkscape::UI::Toolbar::TextToolbar;
+    TextToolbar::add_character_actions(*win, [win]() -> TextToolbar * {
+        auto widget = win->get_desktop_widget();
+        auto focus = win->get_focus();
+        if (!widget || (focus && (GTK_IS_EDITABLE(focus->gobj()) || GTK_IS_TEXT_VIEW(focus->gobj())))) return nullptr;
+        return dynamic_cast<TextToolbar *>(widget->get_current_toolbar());
+    });
 
     auto app = InkscapeApplication::instance();
     if (!app) {
