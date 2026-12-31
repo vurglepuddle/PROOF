@@ -24,6 +24,7 @@
 #include <hb-ot.h>
 
 #include "colors/cms/profile.h"
+#include "colors/cms/standard-rgb.h"
 #include "colors/color.h"
 #include "colors/document-colors.h"
 #include "colors/manager.h"
@@ -979,6 +980,23 @@ std::optional<CapyPDF_IccColorSpaceId> Document::get_icc_profile(std::shared_ptr
                                   profile->getComponentCount());
     }
     _icc_cache.emplace(bytes, id);
+    return id;
+}
+
+// Shading functions carry the original components. A nonstandard RGB
+// profile must accompany those numbers just as it does on a flat fill.
+std::optional<CapyPDF_IccColorSpaceId> Document::shading_profile(std::shared_ptr<Colors::Space::AnySpace> const &space)
+{
+    auto const cms = std::dynamic_pointer_cast<Colors::Space::CMS>(space);
+    if (!cms || !cms->hasValidCmsProfile()) return {};
+    if (cms->getComponentType() != Colors::Space::Type::RGB) return foreign_cmyk(space);
+    auto const profile = cms->getProfile();
+    auto const bytes = _profiles.freeze(profile);
+    if (!bytes) throw std::runtime_error("Could not read the RGB shading profile.");
+    if (auto it = _rgb_shadings.find(bytes); it != _rgb_shadings.end()) return it->second;
+    std::optional<CapyPDF_IccColorSpaceId> id;
+    if (!Colors::CMS::is_standard_srgb(*profile)) id = get_icc_profile(cms);
+    _rgb_shadings.emplace(bytes, id);
     return id;
 }
 

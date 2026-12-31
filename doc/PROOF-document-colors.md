@@ -141,6 +141,14 @@ four channels as the spaced form inside `style`. The profile name ends
 at the first comma. A short list of channels cannot be used with a
 known profile. The supplied RGB fallback then applies if present.
 
+A PDF linear or radial gradient or Coons mesh uses the RGB profile
+selected for its shading when that profile differs from the two
+recognised sRGB encodings. It carries the profile with the original
+channels, just like a solid fill. Standard sRGB shadings keep their
+DeviceRGB encoding. The independent editable AI restrictions still
+apply. Test with `pdf-press-numbers-smoke.py --rgb-shadings` using a
+control profile that swaps red and green and a standard sRGB control.
+
 When a profile named by a fill, stroke or gradient stop is unavailable,
 PDF export warns with the profile name and uses the SVG fallback colour.
 Restore the profile before relying on the separations. A fallback cannot

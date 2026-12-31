@@ -63,7 +63,7 @@ struct ProfiledShading : Shading {
 #ifdef PROOF_CAPYPDF_ICC_SEPARATION
         capypdf::proof::set_shading_profile(*this, *profile);
 #else
-        throw std::runtime_error("Cannot keep the shading's CMYK profile.");
+        throw std::runtime_error("Cannot keep the shading's color profile.");
 #endif
     }
 };
@@ -1018,7 +1018,7 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
     }
     if (!box || box->width() == 0 || box->height() == 0) return {};
     ProfiledShading<capypdf::Type6Shading> shading(color_space, box->left(), box->top(), box->right(), box->bottom());
-    if (!opacity) shading.set_profile(foreign_cmyk(space));
+    if (!opacity) shading.set_profile(shading_profile(space));
 
     for (unsigned i = 0; i < array.patch_rows(); i++) {
         for (unsigned j = 0; j < array.patch_columns(); j++) {
@@ -1219,7 +1219,7 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     // Update the caller on what the color space should be for this gradient
     if (!opacity) {
         *pdf_space = get_colorspace(color_space);
-        icc = foreign_cmyk(color_space);
+        icc = shading_profile(color_space);
     }
     std::vector<double> offsets;
     for (auto const &stop : vector.stops) offsets.push_back(stop.offset);

@@ -200,6 +200,11 @@ if [[ $scope == plates ]]; then
         --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" --black-only \
         --output "$(cygpath -am "$run/mask-black")" | tr -d '\r' | tee "$run/mask-black.log"
     grep -Fxq 'PASS original black mask untouched' "$run/mask-black.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/pdf-press-numbers-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" --rgb-shadings \
+        --output "$(cygpath -am "$run/rgb-shadings")" | tr -d '\r' | tee "$run/rgb-shadings.log"
+    test "$(grep -c '^PASS ' "$run/rgb-shadings.log")" -eq 6
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/knockout-output-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \

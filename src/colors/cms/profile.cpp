@@ -9,14 +9,21 @@
  */
 
 #include "profile.h"
+#include "standard-rgb.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <codecvt>
+#include <cstdint>
 #include <fcntl.h>
 #include <glib/gstdio.h>
 #include <glibmm.h>
 #include <glibmm/checksum.h>
 #include <iomanip>
 #include <map>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <unistd.h>
 
@@ -105,6 +112,100 @@ std::shared_ptr<Profile> Profile::create_gray()
 std::shared_ptr<Profile> Profile::create_srgb()
 {
     return Profile::create(cmsCreate_sRGBProfile());
+}
+
+namespace {
+
+/// The classic IEC encoding: its quantized D50 matrix, D65 media white, zero
+/// black point and the exact sRGB transfer function in a 1024-entry 16-bit table.
+/// Generated from the colour definition; no installed profile or artwork is needed.
+std::shared_ptr<Profile> classic_srgb_profile()
+{
+    auto handle = cmsCreate_sRGBProfile();
+    if (!handle) return {};
+    cmsSetProfileVersion(handle, 2.1);
+    cmsCIEXYZ white{.9504547119140625, 1, 1.08905029296875}, black{0, 0, 0};
+    std::array<cmsCIEXYZ, 3> matrix{{
+        {.436065673828125, .2224884033203125, .013916015625},
+        {.3851470947265625, .7168731689453125, .097076416015625},
+        {.14306640625, .06060791015625, .7140960693359375}
+    }};
+    std::array<cmsUInt16Number, 1024> samples;
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        double const x = double(i) / (samples.size() - 1);
+        double const linear = x <= .04045 ? x / 12.92 : std::pow((x + .055) / 1.055, 2.4);
+        samples[i] = static_cast<cmsUInt16Number>(std::round(linear * 65535));
+    }
+    auto curve = cmsBuildTabulatedToneCurve16(nullptr, samples.size(), samples.data());
+    bool const written = curve && cmsWriteTag(handle, cmsSigChromaticAdaptationTag, nullptr) &&
+        cmsWriteTag(handle, cmsSigChromaticityTag, nullptr) && cmsWriteTag(handle, cmsSigMediaWhitePointTag, &white) &&
+        cmsWriteTag(handle, cmsSigMediaBlackPointTag, &black) &&
+        cmsWriteTag(handle, cmsSigRedColorantTag, &matrix[0]) &&
+        cmsWriteTag(handle, cmsSigGreenColorantTag, &matrix[1]) &&
+        cmsWriteTag(handle, cmsSigBlueColorantTag, &matrix[2]) &&
+        cmsWriteTag(handle, cmsSigRedTRCTag, curve) && cmsWriteTag(handle, cmsSigGreenTRCTag, curve) &&
+        cmsWriteTag(handle, cmsSigBlueTRCTag, curve);
+    if (curve) cmsFreeToneCurve(curve);
+    if (!written) {
+        cmsCloseProfile(handle);
+        return {};
+    }
+    return Profile::create(handle);
+}
+
+} // namespace
+
+/// Compare the two supported sRGB encodings by colour data, not name/profile ID.
+/// Creation dates and descriptions vary; extra colour/LUT tags fail closed.
+bool is_standard_srgb(Profile const &profile)
+{
+    static std::array const references{Profile::create_srgb(), classic_srgb_profile()};
+    auto const descriptive = [](cmsTagSignature tag, bool classic) {
+        return tag == cmsSigProfileDescriptionTag || tag == cmsSigCopyrightTag ||
+               tag == cmsSigDeviceMfgDescTag || tag == cmsSigDeviceModelDescTag ||
+               (classic && (tag == cmsSigLuminanceTag || tag == cmsSigMeasurementTag || tag == cmsSigTechnologyTag ||
+                            tag == cmsSigViewingConditionsTag || tag == cmsSigViewingCondDescTag));
+    };
+    // Read the preserved profile bytes. lcms may re-encode a tag after a
+    // transform has parsed it; that representation is not the file's definition.
+    using Tags = std::map<cmsTagSignature, std::vector<unsigned char>>;
+    auto const colour_tags = [&](std::vector<unsigned char> const &data, bool classic) -> std::optional<Tags> {
+        if (data.size() < 132) return {};
+        auto const u32 = [&](std::size_t at) {
+            return (std::uint32_t(data[at]) << 24) | (std::uint32_t(data[at + 1]) << 16) |
+                   (std::uint32_t(data[at + 2]) << 8) | data[at + 3];
+        };
+        auto const size = u32(0), count = u32(128);
+        if (size < 132 || size > data.size() || count > (size - 132) / 12) return {};
+        Tags out;
+        std::set<cmsTagSignature> seen;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            auto const entry = 132 + 12 * i;
+            auto const tag = static_cast<cmsTagSignature>(u32(entry));
+            auto const offset = u32(entry + 4), length = u32(entry + 8);
+            if (!seen.insert(tag).second || offset < 132 + 12 * count || offset > size || length < 8 || length > size - offset) return {};
+            if (!descriptive(tag, classic)) out.emplace(tag, std::vector<unsigned char>(data.begin() + offset, data.begin() + offset + length));
+        }
+        return out;
+    };
+    static auto const reference_tags = [&] {
+        return std::array{references[0] ? colour_tags(references[0]->dumpData(), false) : std::nullopt,
+                          references[1] ? colour_tags(references[1]->dumpData(), true) : std::nullopt};
+    }();
+    auto const handle = profile.getHandle();
+    if (profile.getColorSpace() != cmsSigRgbData) return false;
+    auto const bytes = profile.dumpData(); // Includes the PCS illuminant in header bytes 68..79.
+    if (bytes.size() < 128) return false;
+    for (std::size_t n = 0; n < references.size(); ++n) {
+        auto const &reference = references[n];
+        if (!reference || !reference_tags[n] || profile.getProfileClass() != reference->getProfileClass() ||
+            cmsGetPCS(handle) != cmsGetPCS(reference->getHandle()) ||
+            cmsGetProfileVersion(handle) != cmsGetProfileVersion(reference->getHandle())) continue;
+        auto const reference_bytes = reference->dumpData();
+        if (!std::equal(bytes.begin() + 68, bytes.begin() + 80, reference_bytes.begin() + 68)) continue;
+        if (colour_tags(bytes, n == 1) == reference_tags[n]) return true;
+    }
+    return false;
 }
 
 /**

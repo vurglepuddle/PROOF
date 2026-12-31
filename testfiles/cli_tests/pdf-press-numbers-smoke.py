@@ -163,11 +163,78 @@ def profiles(out, run, program, gs):
     print('PASS RGB filter rasterization reported')
 
 
+def rgb_shadings(out, run, args):
+    """The profile that swaps red and green makes a bare DeviceRGB shading conspicuous."""
+    standard = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+    swapped = (Path(__file__).resolve().parents[1] / 'data/colors/SwappedRedAndGreen.icc').read_bytes()
+    first = '#ff00ff icc-color(TestSpace,1,0,0)'
+    last = '#ffff00 icc-color(TestSpace,0,1,0)'
+    stops = f'<stop stop-color="{first}"/><stop offset="1" stop-color="{last}"/>'
+    for label, data in [('swapped', swapped), ('standard', standard)]:
+        icc = out / (label + '.icc')
+        icc.write_bytes(data)
+        svg = out / (label + '.svg')
+        svg.write_text(f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+            width="100" height="80">
+          <defs>
+            <color-profile id="test" name="TestSpace" rendering-intent="relative-colorimetric" xlink:href="{icc.as_uri()}"/>
+            <linearGradient id="line">{stops}</linearGradient>
+            <radialGradient id="circle">{stops}</radialGradient>
+            <meshgradient id="patch" x="0" y="60" gradientUnits="userSpaceOnUse"><meshrow><meshpatch>
+              <stop path="l100,0" stop-color="{first}"/><stop path="l0,20" stop-color="{last}"/>
+              <stop path="l-100,0" stop-color="{last}"/><stop path="l0,-20" stop-color="{first}"/>
+            </meshpatch></meshrow></meshgradient>
+          </defs>
+          <rect width="50" height="20" fill="{first}"/><rect x="50" width="50" height="20" fill="{last}"/>
+          <rect y="20" width="100" height="20" fill="url(#line)"/>
+          <rect y="40" width="100" height="20" fill="url(#circle)"/>
+          <rect y="60" width="100" height="20" fill="url(#patch)"/>
+        </svg>""", encoding='utf-8')
+        source = out / (label + '-canvas.png')
+        run(args.inkscape, svg, f'--export-filename={source}')
+        pdf = out / (label + '.pdf')
+        log = run(args.inkscape, svg, f'--export-filename={pdf}')
+        assert 'Error [' not in log and 'fallback color' not in log, log[-800:]
+        reader = PdfReader(pdf, strict=True)
+        objects = (reader.get_object(IndirectObject(n, 0, reader))
+                   for n in set(reader.xref[0]) | set(reader.xref_objStm) if n)
+        shadings = [o for o in objects if isinstance(o, dict) and '/ShadingType' in o]
+        assert {o['/ShadingType'] for o in shadings} == {2, 3, 6}
+        for shading in shadings:
+            cs = shading['/ColorSpace']
+            if label == 'standard':
+                assert cs == '/DeviceRGB', cs
+            else:
+                assert cs[0] == '/ICCBased' and cs[1].get_object()['/N'] == 3, cs
+                assert cs[1].get_object().get_data() == data
+        print('PASS', label, 'RGB profile and all three shading types', flush=True)
+
+        run(args.pdftocairo, '-png', '-singlefile', '-r', '96', pdf, out / (label + '-poppler'))
+        run(args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=png16m', '-r96',
+            f'-sOutputFile={out / (label + "-gs.png")}', pdf)
+        with Image.open(source) as image:
+            before = image.convert('RGB')
+        assert before.getpixel((1, 10))[1 if label == 'swapped' else 0] >= 250
+        for engine in ('poppler', 'gs'):
+            with Image.open(out / (label + '-' + engine + '.png')) as image:
+                after = image.convert('RGB')
+            for p in ((x, y) for y in (10, 30, 50, 70) for x in (1, 25, 48, 75, 98)):
+                ref, got = before.getpixel(p), after.getpixel(p)
+                assert max(abs(a - b) for a, b in zip(ref, got)) <= 5, (label, engine, p, ref, got)
+            print('PASS', label, engine, 'RGB flat fill, linear, radial and mesh', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output', 'sample'):
+    for key in ('inkscape', 'gs', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    focus = parser.add_mutually_exclusive_group(required=True)
+    focus.add_argument('--sample', type=Path)
+    focus.add_argument('--rgb-shadings', action='store_true')
+    parser.add_argument('--pdftocairo', type=Path)
     args = parser.parse_args()
+    if args.rgb_shadings and not args.pdftocairo:
+        parser.error('--rgb-shadings requires --pdftocairo')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, LANG='C', LC_ALL='C', INKSCAPE_PROFILE_DIR=str(out / 'profile'),
@@ -181,6 +248,9 @@ def main():
         if r.returncode:
             raise RuntimeError(r.stderr.decode('utf-8', 'replace'))
         return (r.stdout + r.stderr).decode('utf-8', 'replace')
+
+    if args.rgb_shadings:
+        return rgb_shadings(out, run, args)
 
     def plates(path, tag):
         run(args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',

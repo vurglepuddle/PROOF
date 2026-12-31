@@ -347,6 +347,8 @@ private:
     Ink::Detail::Sources _profiles;
     Ink::ProfileRef _press;
     std::map<Ink::ProfileRef, std::optional<CapyPDF_IccColorSpaceId>> _icc_cache;
+    std::map<Ink::ProfileRef, std::optional<CapyPDF_IccColorSpaceId>> _rgb_shadings;
+    std::optional<CapyPDF_IccColorSpaceId> shading_profile(std::shared_ptr<Colors::Space::AnySpace> const &space);
     std::optional<CapyPDF_IccColorSpaceId> foreign_cmyk(std::shared_ptr<Colors::Space::AnySpace> const &space);
     std::optional<CapyPDF_LabColorSpaceId> _lab;
     std::optional<CapyPDF_SeparationId> _registration_ink;
