@@ -956,6 +956,9 @@ case "$scope" in
             AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
             AiNativeImportTest.MissingPictureComparesTheCompositeAtTheKeptResolution \
+            AiNativeImportTest.MissingLinkUsesOnlyTheMatchedPagePixelsUntilRelink \
+            AiNativeImportTest.MissingLinkUsesTheImageAloneAndChecksOverlaidArtwork \
+            AiNativeImportTest.MissingLinkRejectsUncertainPageMatches \
             AiNativeImportTest.MissingPictureSamplingRespectsRotationAndUnavailablePreviews \
             AiNativeImportTest.ALinkedPictureThatIsGoneIsLeftOutOfTheComparison \
             AiNativeImportTest.LegacyPicturesKeepOpaquePixelsTransformsAndFitting \

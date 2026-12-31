@@ -252,6 +252,7 @@ if(WITH_POPPLER)
         internal/pdfinput/svg-builder.cpp
         internal/pdfinput/ai-native-open.cpp
         internal/pdfinput/ai-picture-interpolation.cpp
+        internal/pdfinput/ai-link-preview.cpp
         internal/pdfinput/rgb-overprint.cpp
         internal/pdfinput/ai-native-foreign.cpp
         internal/pdfinput/ai-private-data.cpp

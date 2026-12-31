@@ -22,6 +22,7 @@
 #include "document.h"
 #include "io/link-policy.h"
 #include "io/split-path.h"
+#include "object/link-preview.h"
 #include "object/sp-image.h"
 #include "object/sp-object.h"
 #include "ui/icon-names.h"
@@ -329,7 +330,7 @@ bool fixBrokenLinks(SPDocument *doc)
                         ir->removeAttribute("sodipodi:absref"); // Remove this attribute
                     }
                     // PROOF: the file is found: what stood in for it has no more to do.
-                    ir->removeAttribute(SPImage::LINK_PREVIEW_ATTRIBUTE);
+                    clear_link_previews(ir);
 
                     SPObject *updated = doc->getObjectByRepr(ir);
                     if (updated) {

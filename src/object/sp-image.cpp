@@ -15,6 +15,7 @@
  */
 
 #include "sp-image.h"
+#include "link-preview.h"
 
 #include <algorithm>
 #include <charconv>
@@ -304,7 +305,11 @@ void SPImage::update(SPCtx *ctx, unsigned int flags) {
                 missing = true;
                 // PROOF: what the document keeps of the picture stands in for it.
                 if (auto const *preview = getRepr()->attribute(LINK_PREVIEW_ATTRIBUTE)) {
-                    pb = readImage(preview, nullptr, nullptr, svgdpi);
+                    if (auto const *page = getRepr()->attribute(Inkscape::LINK_PAGE_PREVIEW_ATTRIBUTE);
+                        page && g_str_has_prefix(page, "data:image/png;base64,iVBORw0KGgo")) {
+                        pb = Inkscape::Pixbuf::create_from_data_uri(page, svgdpi);
+                    }
+                    if (!pb) pb = readImage(preview, nullptr, nullptr, svgdpi);
                 }
                 if (!pb) {
                     // Passing in our previous size allows us to preserve the image's expected size.
@@ -705,7 +710,7 @@ void SPImage::relink(std::string const &file)
     Inkscape::setHrefAttribute(*repr, uri ? uri : file.c_str());
     g_free(uri);
     repr->setAttribute("sodipodi:absref", file);
-    repr->removeAttribute(LINK_PREVIEW_ATTRIBUTE);
+    Inkscape::clear_link_previews(repr);
     // The picture that was there filled its box. Another of the same shape fills it too; one
     // of another shape would be pulled out of its own, and is fitted inside the box.
     if (picture && width._set && height._set && width.computed > 0 && height.computed > 0 && aspect_set &&

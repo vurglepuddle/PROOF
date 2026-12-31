@@ -29,6 +29,7 @@
 #include "generic/text-entry.h"
 #include "inkscape.h"
 #include "io/link-policy.h"
+#include "object/link-preview.h"
 #include "object/sp-image.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog/choose-file.h"
@@ -419,7 +420,7 @@ void ImageProperties::set_href(Glib::ustring const &href)
     // PROOF: what was kept for the link before isn't this one's: the place its file was
     // last seen in, and the picture that stands in for a file that can't be found.
     repr->removeAttribute("sodipodi:absref");
-    repr->removeAttribute(SPImage::LINK_PREVIEW_ATTRIBUTE);
+    clear_link_previews(repr);
 
     // SPImage modifies size when href changes; trigger it now before undo concludes
     // TODO: this needs to be fixed in SPImage

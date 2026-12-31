@@ -77,6 +77,8 @@
 #define SEEN_EXTENSION_INTERNAL_AI_NATIVE_IMPORT_H
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -122,6 +124,7 @@ struct MissingLink
     std::array<Geom::Point, 4> box;
     bool preview = false; ///< Whether the document keeps a picture of it, which then shows there.
     int preview_width = 0, preview_height = 0; ///< Pixel dimensions of the actual stand-in.
+    bool from_page = false; ///< An independently matched PDF image can be compared at full resolution.
 };
 
 /// A linked picture that shows, whose file is found, and of which the document keeps the
@@ -162,6 +165,14 @@ struct Built
     std::string profile;
 };
 
+struct PagePicture
+{
+    int width, height;
+    std::vector<std::uint8_t> rgb;
+};
+
+using PictureLookup = std::function<std::optional<PagePicture>(std::array<Geom::Point, 4> const &, Preview const &)>;
+
 /// Where the records came from, for what they refer to outside themselves.
 struct Source
 {
@@ -174,6 +185,8 @@ struct Source
     std::string profile;
     /// Every matched PROOF picture, including any coverage, explicitly requests nearest-neighbour.
     bool nearest_matched_pictures = false;
+    /// Optional lookup for an embedded copy of a missing link. Valid only during build().
+    PictureLookup page_picture;
 };
 
 /**

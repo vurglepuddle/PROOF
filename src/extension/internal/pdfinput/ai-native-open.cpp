@@ -51,6 +51,7 @@
 #include <2geom/transforms.h>
 
 #include "ai-offboard.h"
+#include "ai-link-preview.h"
 #include "ai-picture-interpolation.h"
 #include "ai-private-data.h"
 #include "colors/document-colors.h"
@@ -1434,6 +1435,9 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     bool const allow_unchecked = intact && !ai->incomplete_artboards;
     bool const cmyk_pictures = proof && intact && ai->cmyk && !ai->images.empty() && source.profile.empty();
     source.nearest_matched_pictures = proof && intact && proof_nearest_pictures(*pdf, *ai);
+    if (allow_unchecked && !ai->placed.empty() && !ai->cmyk && source.profile.empty()) {
+        source.page_picture = linked_page_pictures(*pdf, *ai);
+    }
     auto built = AiNative::build(*ai, error, source);
     ai.reset();
     if (!built) {
@@ -1486,6 +1490,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     bool sampled_previews = false, excluded_missing = false;
     for (auto const &link : built->missing_links) {
         result.missing_links.push_back(link.name);
+        if (link.from_page) continue; // Compare the entire composite at normal resolution.
         if (auto area = preview_area(link)) {
             previews.push_back(*area);
         } else {

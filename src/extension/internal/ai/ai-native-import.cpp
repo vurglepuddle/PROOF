@@ -61,6 +61,7 @@
 #include "object/color-profile.h"
 #include "object/sp-defs.h"
 #include "object/sp-guide.h"
+#include "object/link-preview.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
 #include "object/sp-namedview.h"
@@ -585,6 +586,7 @@ private:
     std::set<StoryKey> _unsupported_hidden_text, _glyphs_missing, _substituted_shown;
     std::string _folder;       ///< The .ai file's folder, for linked pictures.
     bool _nearest_matched_pictures;
+    PictureLookup const &_page_picture;
     std::size_t _hidden = 0;   ///< How many of the objects being built into don't show.
     std::size_t _in_tile = 0;  ///< How many pattern tiles are being built into.
     bool _in_opacity_mask = false; ///< Greys are coverage, not black printing ink.
@@ -603,6 +605,7 @@ Builder::Builder(Document const &ai, SPDocument *doc, TextCheck text, Source con
     , _substituted_shown(std::move(text.substituted_shown))
     , _folder(source.folder)
     , _nearest_matched_pictures(source.nearest_matched_pictures)
+    , _page_picture(source.page_picture)
 {
     // CMYK pictures are shown through the document's CMYK profile; in an RGB document, through
     // the one DeviceCMYK paint is shown through (DocumentColors::showDeviceCMYK), as Illustrator
@@ -2284,6 +2287,16 @@ XML::Node *Builder::placed(Node const &n)
                 link.preview_height = p.preview.height;
             }
             for (unsigned i = 0; i < 4; ++i) link.box[i] = p.box.corner(i) * m;
+            if (preview && _page_picture && p.page == 1 && !_in_opacity_mask) {
+                if (auto page = _page_picture(link.box, p.preview)) {
+                    if (auto const data = png(page->rgb, page->width, page->height, 3)) {
+                        e->setAttribute(LINK_PAGE_PREVIEW_ATTRIBUTE, "data:image/png;base64," + base64(*data));
+                        link.from_page = true;
+                        link.preview_width = page->width;
+                        link.preview_height = page->height;
+                    }
+                }
+            }
             missing_links.push_back(std::move(link));
         }
     }
@@ -2621,9 +2634,10 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
         auto const &links = b.missing_links;
         // A few names say which; a document can link dozens, and one file many times.
         std::vector<std::string> distinct;
-        std::size_t kept = 0;
+        std::size_t kept = 0, from_page = 0;
         for (auto const &link : links) {
             kept += link.preview;
+            from_page += link.from_page;
             if (std::find(distinct.begin(), distinct.end(), link.name) == distinct.end()) distinct.push_back(link.name);
         }
         std::string names;
@@ -2631,7 +2645,12 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
         if (distinct.size() > 3) names += " and " + std::to_string(distinct.size() - 3) + " more";
         bool const one = links.size() == 1;
         std::string shows;
-        if (!kept) {
+        if (from_page) {
+            shows = one ? "a sharper preview from the PDF page shows in its place"
+                        : count(from_page, "picture uses", "pictures use") + " a sharper preview from the PDF page";
+            if (kept > from_page) shows += ", others use the small preview";
+            if (kept < links.size()) shows += ", and a marked box indicates a missing preview";
+        } else if (!kept) {
             shows = one ? "a marked box shows in its place" : "a marked box shows in the place of each";
         } else {
             shows = std::string("the small picture the document keeps of ") + (one ? "it" : "each") + " shows in its place";

@@ -6003,6 +6003,179 @@ TEST_F(AiNativeImportTest, ALinkedPictureThatChangedSinceTheSaveIsLeftOutOfTheCo
     EXPECT_TRUE(Extension::Internal::open_ai_native(fixture(reshaped, {old_page}), reason)) << reason;
 }
 
+namespace {
+struct MissingPageLink
+{
+    std::string thumbnail;
+    std::string rgb;
+    std::string placement = "q 40 0 0 20 10 60 cm /Image Do Q\n";
+    std::string missing = "Q:\\Jobs\\missing-page-picture.png";
+
+    MissingPageLink()
+    {
+        // Eight pixels square per thumbnail sample. The alternating lines of
+        // fine detail survive only in the picture on the PDF page.
+        for (int y = 0; y < 48; ++y) {
+            for (int x = 0; x < 96; ++x) {
+                int const r = 55 + 9 * (x / 8), g = 100 + 16 * (y / 8), b = 180 - 6 * (x / 8);
+                if (x % 8 == 0 && y % 8 == 0) thumbnail += argb(255, r, g, b);
+                int const edge = y % 2 ? 10 : -10;
+                rgb += std::string{char(r + edge), char(g + edge), char(b + edge)};
+            }
+        }
+    }
+
+    std::string file(std::string data, std::string page, std::string extra = {}, bool zip = false,
+                     std::string resources = {}, std::string artwork = {}) const
+    {
+        if (zip) {
+            uLongf size = compressBound(data.size());
+            std::string compressed(size, '\0');
+            EXPECT_EQ(compress(reinterpret_cast<Bytef *>(compressed.data()), &size,
+                               reinterpret_cast<Bytef const *>(data.data()), data.size()), Z_OK);
+            data = compressed.substr(0, size);
+            extra += " /Filter /FlateDecode";
+        }
+        auto const image = "<< /Type /XObject /Subtype /Image /Width 96 /Height 48 /ColorSpace /DeviceRGB "
+                           "/BitsPerComponent 8 " + extra + " /Length " + std::to_string(data.size()) +
+                           " >>\nstream\n" + data + "\nendstream";
+        auto const native = records(layer(linked(missing, {}, kept_preview(12, 6, thumbnail)) + artwork), {}, false);
+        return fixture(native, {page}, "/MediaBox [0 0 200 100]", {}, {}, {}, resources, image);
+    }
+};
+} // namespace
+
+TEST_F(AiNativeImportTest, MissingLinkUsesOnlyTheMatchedPagePixelsUntilRelink)
+{
+    MissingPageLink example;
+    for (bool zip : {false, true}) {
+        SCOPED_TRACE(zip);
+        std::string reason;
+        auto opened = Extension::Internal::open_ai_native(example.file(example.rgb, example.placement, {}, zip), reason);
+        ASSERT_TRUE(opened) << reason;
+        EXPECT_EQ(opened->missing_links, std::vector<std::string>{"missing-page-picture.png"});
+        auto *doc = opened->document.get();
+        doc->ensureUpToDate();
+        auto const links = sp_images_missing(doc);
+        ASSERT_EQ(links.size(), 1u);
+        auto *link = links.front();
+        ASSERT_TRUE(link->pixbuf);
+        EXPECT_TRUE(link->linkMissing());
+        EXPECT_EQ(link->pixbuf->width(), 96);
+        EXPECT_EQ(link->pixbuf->height(), 48);
+        auto *repr = link->getRepr();
+        EXPECT_EQ(attr(repr, "sodipodi:absref"), example.missing);
+        EXPECT_NE(attr(repr, "xlink:href").substr(0, 5), "data:");
+        EXPECT_TRUE(repr->attribute("proof:link-page-preview"));
+        int w, h;
+        pixels_of(attr(repr, SPImage::LINK_PREVIEW_ATTRIBUTE), w, h);
+        EXPECT_EQ(w, 12);
+        EXPECT_EQ(h, 6);
+        bool warned = false;
+        for (auto const &note : opened->notes) {
+            warned |= note.find("linked picture can't be found") != std::string::npos &&
+                      note.find("PDF page") != std::string::npos;
+            EXPECT_EQ(note.find("kept picture resolution"), std::string::npos);
+        }
+        EXPECT_TRUE(warned);
+        auto const native = AN::write_records(doc);
+        ASSERT_TRUE(native.refused.empty()) << native.refused.front();
+        EXPECT_NE(native.records.find("12 6 48 32 17 " + example.thumbnail), std::string::npos);
+
+        auto again = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+        ASSERT_TRUE(again);
+        again->ensureUpToDate();
+        auto const saved = sp_images_missing(again.get());
+        ASSERT_EQ(saved.size(), 1u);
+        auto *copy = saved.front();
+        ASSERT_TRUE(copy->pixbuf);
+        EXPECT_EQ(copy->pixbuf->width(), 96);
+        auto const folder = temporary_folder();
+        ASSERT_FALSE(folder.empty());
+        auto const path = folder + G_DIR_SEPARATOR_S + "replacement.png";
+        write_picture(path);
+        DocumentUndo::setUndoSensitive(again.get(), true);
+        DocumentUndo::done(again.get(), RC_("Undo", "Open missing picture"), "");
+        EXPECT_EQ(sp_images_relink(copy, path), 1u);
+        DocumentUndo::done(again.get(), RC_("Undo", "Relink picture"), "");
+        again->ensureUpToDate();
+        EXPECT_FALSE(copy->linkMissing());
+        EXPECT_FALSE(copy->getRepr()->attribute(SPImage::LINK_PREVIEW_ATTRIBUTE));
+        EXPECT_FALSE(copy->getRepr()->attribute("proof:link-page-preview"));
+        ASSERT_TRUE(copy->pixbuf);
+        EXPECT_EQ(copy->pixbuf->width(), 4);
+        EXPECT_TRUE(DocumentUndo::undo(again.get()));
+        again->ensureUpToDate();
+        EXPECT_TRUE(copy->linkMissing());
+        ASSERT_TRUE(copy->pixbuf);
+        EXPECT_EQ(copy->pixbuf->width(), 96);
+        EXPECT_TRUE(DocumentUndo::redo(again.get()));
+        again->ensureUpToDate();
+        EXPECT_FALSE(copy->linkMissing());
+        EXPECT_FALSE(copy->getRepr()->attribute("proof:link-page-preview"));
+        g_remove(path.c_str());
+        g_rmdir(folder.c_str());
+    }
+}
+
+TEST_F(AiNativeImportTest, MissingLinkUsesTheImageAloneAndChecksOverlaidArtwork)
+{
+    MissingPageLink example;
+    std::string const vector = "0 g\n15 63 m 15 77 L 45 77 L 45 63 L h f\n";
+    auto const page = example.placement + "0 g 15 63 30 14 re f\n";
+    std::string reason;
+    auto const bytes = example.file(example.rgb, page, {}, false, {}, vector);
+    auto opened = Extension::Internal::open_ai_native(bytes, reason);
+    ASSERT_TRUE(opened) << reason;
+    opened->document->ensureUpToDate();
+    auto const links = sp_images_missing(opened->document.get());
+    ASSERT_EQ(links.size(), 1u);
+    auto *image = links.front();
+    ASSERT_TRUE(image->pixbuf);
+    ASSERT_EQ(image->pixbuf->width(), 96);
+    ASSERT_EQ(image->pixbuf->height(), 48);
+    Inkscape::Pixbuf pixels(*image->pixbuf);
+    auto *raw = pixels.getPixbufRaw(true);
+    ASSERT_TRUE(raw);
+    // The black rectangle covers these lines. It must not be in the image.
+    auto const *rows = gdk_pixbuf_get_pixels(raw);
+    for (int y : {24, 25}) {
+        auto const *pixel = rows + y * gdk_pixbuf_get_rowstride(raw) + 48 * gdk_pixbuf_get_n_channels(raw);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(pixel[c], static_cast<unsigned char>(example.rgb[(y * 96 + 48) * 3 + c]));
+        }
+    }
+    EXPECT_FALSE(Extension::Internal::open_ai_native(example.file(example.rgb, page), reason));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+}
+
+TEST_F(AiNativeImportTest, MissingLinkRejectsUncertainPageMatches)
+{
+    MissingPageLink example;
+    auto check = [&](std::string const &bytes) {
+        std::string reason;
+        auto opened = Extension::Internal::open_ai_native(bytes, reason);
+        ASSERT_TRUE(opened) << reason;
+        opened->document->ensureUpToDate();
+        auto const links = sp_images_missing(opened->document.get());
+        ASSERT_EQ(links.size(), 1u);
+        auto *link = links.front();
+        ASSERT_TRUE(link->pixbuf);
+        EXPECT_EQ(link->pixbuf->width(), 12);
+        EXPECT_FALSE(link->getRepr()->attribute("proof:link-page-preview"));
+    };
+    auto const &data = example.rgb;
+    auto const &place = example.placement;
+    check(example.file(data, place + place));
+    check(example.file(data, "q 40 0 0 20 10.1 60 cm /Image Do Q\n"));
+    check(example.file(data, place, "/Decode [0 1 0 1 0 1]"));
+    check(example.file(data, "q 10 60 40 20 re W n " + place + "Q\n"));
+    auto other = data;
+    for (auto &c : other) c = char(static_cast<unsigned char>(c) - 8);
+    check(example.file(other, place));
+    check(example.file(data + "x", place));
+}
+
 TEST_F(AiNativeImportTest, MissingPictureComparesTheCompositeAtTheKeptResolution)
 {
     std::string gray;

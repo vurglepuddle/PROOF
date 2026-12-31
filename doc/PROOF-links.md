@@ -39,8 +39,22 @@ neither searches disks nor contacts a server.
   in while that file can't be found. A link from a document that keeps none
   (older Illustrator files, or any SVG) shows as Inkscape's marked box, white
   with a red frame and cross.
-- **Checking the artwork on open.** For a missing Illustrator link with
-  a saved preview at least three pixels wide and high, PROOF compares
+- **A sharper preview.** An Illustrator file's PDF page sometimes includes
+  a larger copy of a missing picture. When PROOF can match it to the
+  placement and the saved thumbnail, it shows those pixels in the original
+  box. The link stays in Missing Links. Relink to the real file before
+  printing. Saving an SVG keeps both previews. Writing Illustrator records
+  preserves the original thumbnail.
+- **How PROOF checks the match.** This works for a directly placed, opaque
+  8-bit RGB image on a simple page in an RGB file without a custom profile.
+  PROOF checks the four corners in order, scales the picture down and
+  compares every thumbnail pixel. A flat or translucent thumbnail,
+  ambiguous placement, clip, mask or color conversion leaves the small
+  preview in place. PROOF takes the image itself, so type and paths on top
+  stay separate. It checks the drawing against the page at normal resolution
+  where it recovered a larger copy.
+- **Checking a small preview on open.** For a missing Illustrator link with
+  only a saved preview at least three pixels wide and high, PROOF compares
   the drawing and its PDF page at the preview's resolution in that area.
   That includes artwork over the picture, even when the picture fills
   the artboard. The comparison follows the placement's rotation and
@@ -80,10 +94,9 @@ neither searches disks nor contacts a server.
 Check [Print Preflight](PROOF-preflight.md) before printing. The canvas
 preview cannot guarantee a picture in the output. The save and export
 dialogs offer to resolve missing links. Continuing to PDF with a missing
-link can leave a blank space even when the preview looks complete. The
-Links panel does not recover a full-size picture from an Illustrator
-file's PDF page or extend the [native writer](PROOF-ai-interchange.md)
-to linked PDF or Illustrator pages.
+link can leave a blank space even when the preview looks complete.
+The [native writer](PROOF-ai-interchange.md) still declines linked PDF
+or Illustrator pages.
 
 ## Links on other computers (2026-10-21)
 
