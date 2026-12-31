@@ -49,9 +49,52 @@ void draw(cairo_t *cr, PlatePath const &path, Geom::Affine const &to_tile)
     }
 }
 
+// The printed side of a hard stop depends on rasterisation. Only assess a
+// pixel whose entire footprint lies between the same two jumps. The radial
+// circles are nested because the focus lies inside the outer circle.
+bool clear_of_jumps(InkGradient const &ramp, std::span<double const> jumps, Geom::Point const &point,
+                    Geom::Affine const &matrix, double t)
+{
+    auto const next = std::ranges::upper_bound(jumps, t);
+    auto const &g = ramp.geometry;
+    auto const x = Geom::Point(matrix[0], matrix[1]) * .5;
+    auto const y = Geom::Point(matrix[2], matrix[3]) * .5;
+    auto const extent = [&](Geom::Point const &axis) {
+        return std::abs(Geom::dot(x, axis)) + std::abs(Geom::dot(y, axis));
+    };
+    constexpr double padding = 1e-6; // allow for rounding of the PDF function bounds
+    if (!ramp.radial) {
+        auto const d = Geom::Point(g[2] - g[0], g[3] - g[1]);
+        auto const half = extent(d) / Geom::dot(d, d) + padding;
+        return (next == jumps.begin() || t - half > *(next - 1)) &&
+               (next == jumps.end() || t + half < *next);
+    }
+
+    auto const focus = Geom::Point(g[3], g[4]);
+    auto const axis = Geom::Point(g[0], g[1]) - focus;
+    if (next != jumps.begin()) {
+        // Keep the whole pixel beyond a tangent to the smaller circle.
+        double const u = *(next - 1) + padding;
+        auto const q = point - focus - axis * u;
+        auto const square = Geom::dot(q, q);
+        if (!(square - extent(q) > g[2] * u * std::sqrt(square))) return false;
+    }
+    if (next != jumps.end()) {
+        // The larger circle must contain all four transformed corners.
+        double const u = *next - padding;
+        auto const q = point - focus - axis * u;
+        auto const radius = g[2] * u;
+        for (auto const &v : {q + x + y, q + x - y, q - x + y, q - x - y}) {
+            if (!(radius > 0 && Geom::dot(v, v) < radius * radius)) return false;
+        }
+    }
+    return true;
+}
+
 // Intersect a ray from the focus with the expanding circle. The capture
 // step requires a zero focal radius and a focus inside the outer circle.
 std::optional<double> sample_gradient(InkGradient const &ramp, Geom::Point const &point,
+                                      Geom::Affine const &matrix, std::span<double const> jumps,
                                       std::span<InkId const> plates, std::span<double> tints)
 {
     auto const &g = ramp.geometry;
@@ -70,8 +113,9 @@ std::optional<double> sample_gradient(InkGradient const &ramp, Geom::Point const
         auto const d = Geom::Point(g[2], g[3]) - from;
         t = Geom::dot(point - from, d) / Geom::dot(d, d);
     }
-    if (!std::isfinite(t)) return {};
+    if (!std::isfinite(t) || (!jumps.empty() && !clear_of_jumps(ramp, jumps, point, matrix, t))) return {};
     auto const &stops = ramp.stops;
+    // Interpolate up to the first coincident stop and from the last one.
     auto const after = std::ranges::upper_bound(stops, t, {}, &InkGradient::Stop::offset);
     auto const &first = after == stops.begin() ? stops.front() : *(after - 1);
     auto const &last = after == stops.end() ? stops.back() : *after;
@@ -220,7 +264,8 @@ InkTile render_tile(PlateScene const &scene, int width, int height, Geom::Affine
                 auto const &ramp = *std::get<std::shared_ptr<InkGradient const>>(paint->ink.value);
                 auto const matrix = to_tile.inverse() * *paint->to_gradient;
                 canvas.paint_samples([&](std::size_t x, std::size_t y, auto plates, auto tints) {
-                    return sample_gradient(ramp, Geom::Point(x + .5, y + .5) * matrix, plates, tints);
+                    return sample_gradient(ramp, Geom::Point(x + .5, y + .5) * matrix, matrix, paint->jumps,
+                                           plates, tints);
                 }, coverage, paint->ink.alpha);
             } else {
                 canvas.paint_unknown(coverage);

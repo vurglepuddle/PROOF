@@ -91,7 +91,8 @@ Geom::OptRect paint_bounds(PlatePath const &outline)
 
 // The PDF operand lists may have implicit caps. Compare all of their values
 // with the end stops and compare the original offsets and midpoints exactly.
-// A repeated offset can introduce a narrow interval in the PDF.
+// The PDF writer omits zero-width pieces inside a ramp. At 0 or 1 it
+// can insert a narrow constant piece instead, so still exclude those.
 bool match_stops(InkGradient const &ramp, auto const &printed, auto matches)
 {
     auto const lead = std::size_t(ramp.stops.front().offset > 0);
@@ -100,8 +101,12 @@ bool match_stops(InkGradient const &ramp, auto const &printed, auto matches)
     for (std::size_t i = 0; i < printed.size(); ++i) {
         auto const &src = ramp.stops[std::clamp(i, lead, end - 1) - lead];
         auto const offset = i < lead ? 0. : i == end ? 1. : src.offset;
-        if (printed[i].offset != offset || (i && offset <= printed[i - 1].offset) ||
-            !(src.alpha >= 0 && src.alpha <= 1) || !matches(src, i, i >= lead && i < end)) return false;
+        if (printed[i].offset != offset || !(src.alpha >= 0 && src.alpha <= 1) ||
+            !matches(src, i, i >= lead && i < end)) return false;
+        if (i) {
+            auto const previous = printed[i - 1].offset;
+            if (offset < previous || (offset == previous && !(offset > 0 && offset < 1))) return false;
+        }
     }
     return true;
 }
@@ -367,12 +372,23 @@ struct Capture {
             }
             auto const bounds = paint_bounds(outline);
             std::optional<Geom::Affine> to_gradient;
+            std::vector<double> jumps;
             auto const *ramp = std::get_if<std::shared_ptr<InkGradient const>>(&paint.value);
             if (!op && ramp && *ramp) {
                 to_gradient = gradient_placement(shape, stroke, **ramp, *resolver.context().inks);
-                if (to_gradient) spots.insert((*ramp)->spots.begin(), (*ramp)->spots.end());
+                if (to_gradient) {
+                    spots.insert((*ramp)->spots.begin(), (*ramp)->spots.end());
+                    auto const &stops = (*ramp)->stops;
+                    for (std::size_t i = 1; i < stops.size(); ++i) {
+                        auto const offset = stops[i].offset;
+                        if (offset == stops[i - 1].offset && (jumps.empty() || jumps.back() != offset)) {
+                            jumps.push_back(offset);
+                        }
+                    }
+                }
             }
-            scene.ops.emplace_back(PlatePaint{std::move(outline), std::move(paint), op, mode, bounds, to_gradient});
+            scene.ops.emplace_back(PlatePaint{std::move(outline), std::move(paint), op, mode, bounds, to_gradient,
+                                              std::move(jumps)});
         }
     }
 

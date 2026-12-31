@@ -2,8 +2,8 @@
 """Sample synthetic CMYK gradients and compare the supported marks with PDF separations.
 
 Derive expected ink levels from the chart geometry and check the sampled
-plates and Ghostscript's separations from the PDF. Only the gradients on
-the refusal sheet should be marked unknown.
+plates and Ghostscript's separations from the PDF. Only pixels crossing
+a jump and the unsupported gradients on the refusal sheet are unknown.
 """
 import argparse
 from bisect import bisect_right
@@ -125,6 +125,25 @@ SPOT_DEFS = f"""
     <stop offset="1" stop-color="device-cmyk(0 .8 0 .4)" stop-opacity=".5"/>
   </linearGradient>
   <radialGradient id="radial" xlink:href="#pair"/>
+  <linearGradient id="cut">
+    <stop offset=".5" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset=".5" stop-color="device-cmyk(0 .8 0 .4)"/>
+  </linearGradient>
+  <radialGradient id="ring-cut" xlink:href="#cut"/>
+  <linearGradient id="slant-cut" xlink:href="#cut" x2="1" y2="1"/>
+  <radialGradient id="rings" fx=".25" fy=".5">
+    <stop offset=".375" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset=".375" stop-color="device-cmyk(0 0 1 0)"/>
+    <stop offset=".375" stop-color="device-cmyk(0 .8 0 .4)"/>
+    <stop offset=".75" stop-color="device-cmyk(0 .8 0 .4)"/>
+    <stop offset=".75" stop-color="device-cmyk(1 0 0 0)"/>
+  </radialGradient>
+  <linearGradient id="reverse-cut" x1="1" x2="0">
+    {START}
+    <stop offset=".5" {MIX}/>
+    <stop offset=".5" stop-color="device-cmyk(0 1 0 0)" {ORCHID} stop-opacity=".5"/>
+    {RIGHT}
+  </linearGradient>
   <linearGradient id="capped">
     <stop offset=".25" {MIX}/>
     <stop offset=".50" stop-color="device-cmyk(0 1 0 0)" {ORCHID}/>
@@ -139,6 +158,23 @@ def pair(t, alpha=1):
 def capped(t):
     p, a = max(0, min(1, 2 - 4*t)), max(0, min(1, 4*t - 2))
     return .2*p, 0, .6*p, .4*p, .8*a, 1 - p - a
+
+
+def cut(t):
+    return (1, 0, 0, 0, 0, 0) if t < .5 else (0, .8, 0, .4, 0, 0)
+
+
+def rings(t):
+    # From the focus at x=96 to the rim is 80 left and 240 right.
+    radius = (t - .25) / .75 if t > .25 else (.25 - t) / .25
+    return cut(1 if .375 < radius < .75 else 0)
+
+
+def reverse_cut(t):
+    u = 1 - t
+    if u < .5:
+        return .4*u, 0, 1.2*u, .8*u, 0, 0
+    return pair(2*u - 1, u)
 
 
 def process_alpha(t):
@@ -165,19 +201,39 @@ SPOT_ROWS = (
     ('capped', '', capped),
     ('process-alpha', '', process_alpha),
 )
-SPOT_SIZE = 352, 32 * len(SPOT_ROWS)
-SPOT_CHART = svg(*SPOT_SIZE, SPOT_DEFS,
-                 f'<rect width="352" height="{SPOT_SIZE[1]}" fill="device-cmyk(0 0 0 .2)"/>'
-                 + ''.join(f'<rect x="16.5" y="{32*i+4}.5" width="320" height="24" fill="url(#{gid})" {attr}/>'
-                           for i, (gid, attr, _) in enumerate(SPOT_ROWS)))
+
+CUT_ROWS = (
+    ('cut', cut, {176}),
+    ('ring-cut', lambda t: cut(abs(2*t - 1)), {96, 256}),
+    ('reverse-cut', reverse_cut, {176}),
+    ('rings', rings, {36, 66, 186, 276}),
+    # The sides of the pixel project to (1 + 320/24)/2 pixels along this row.
+    ('slant-cut', cut, set(range(169, 184))),
+)
+
+
+def spot_chart(rows):
+    size = 352, 32 * len(rows)
+    drawing = svg(*size, SPOT_DEFS,
+                  f'<rect width="352" height="{size[1]}" fill="device-cmyk(0 0 0 .2)"/>'
+                  + ''.join(f'<rect x="16.5" y="{32*i+4}.5" width="320" height="24" fill="url(#{gid})" {attr}/>'
+                            for i, (gid, attr, _) in enumerate(rows)))
+    return drawing, size
+
+
 SPOT_CASES = {f'{gid} {attr}'.strip(): {(x, 32*i + 16): fn((x-16)/320)
                                          for x in (48, 96, 136, 176, 216, 255, 256, 304)}
               for i, (gid, attr, fn) in enumerate(SPOT_ROWS)}
+CUT_CASES = {gid: {(x, 32*i + 16): fn((x-16)/320)
+                   for x in sorted({48, 96, 136, 176, 216, 255, 256, 304}
+                                   | {e + step for e in edge for step in (-1, 1)}) if x not in edge}
+             for i, (gid, fn, edge) in enumerate(CUT_ROWS)}
 
 
 EXCLUDED = {
     'reflect through href': 'fill="url(#reflect)"',
-    'hard stop': 'fill="url(#hard)"',
+    'hard start': 'fill="url(#hard-start)"',
+    'hard end': 'fill="url(#hard-end)"',
     'process name': 'fill="url(#reserved)"',
     'negative tint': 'fill="url(#negative)"',
     'conflicting definitions': 'fill="url(#conflict)"',
@@ -193,9 +249,15 @@ REFUSED_SIZE = (60 * len(EXCLUDED) + 10, 80)
 REFUSED = svg(*REFUSED_SIZE, RAMP + f"""
   <linearGradient id="mirror" xlink:href="#ramp" spreadMethod="reflect"/>
   <linearGradient id="reflect" xlink:href="#mirror" x2=".25"/>
-  <linearGradient id="hard">
-    <stop offset=".5" stop-color="device-cmyk(1 0 0 0)"/>
-    <stop offset=".5" stop-color="device-cmyk(0 .8 0 .4)"/>
+  <linearGradient id="hard-start">
+    <stop offset="0" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset="0" stop-color="device-cmyk(0 .8 0 .4)"/>
+    {END}
+  </linearGradient>
+  <linearGradient id="hard-end">
+    {START}
+    <stop offset="1" stop-color="device-cmyk(1 0 0 0)"/>
+    <stop offset="1" stop-color="device-cmyk(0 .8 0 .4)"/>
   </linearGradient>
   <linearGradient id="reserved"><stop offset="0" stop-color="device-cmyk(1 0 0 0)"
       proof:ink="Cyan" proof:ink-alternate="device-cmyk(1 0 0 0)"/>{RIGHT}</linearGradient>
@@ -306,7 +368,14 @@ def main():
                    f'--actions=export-dpi:96;export-ink-plates:{folder};export-filename:{pdf};export-do')
         planes, unknown, status = read_planes(folder, size, names)
         got = (code, status, unknown.getbbox())
-        check(f'{tag} sampled in full', [] if got == (0, 'complete', None) else [f'exit, status, unknown area: {got}'])
+        if tag == 'cuts':
+            check('hard edges give partial plates', [] if (code, status) == (1, 'partial') else [str(got)])
+            for i, (gid, _, edge) in enumerate(CUT_ROWS):
+                y = 32*i + 16
+                hidden = {x for x in range(size[0]) if unknown.getpixel((x, y))}
+                check(gid + ' boundary', [] if hidden == edge else [f'unexpected pixels {hidden ^ edge}'])
+        else:
+            check(f'{tag} sampled in full', [] if got == (0, 'complete', None) else [f'exit, status, unknown area: {got}'])
 
         if tag == 'chart':
             check_midpoints(pdf)
@@ -338,7 +407,8 @@ def main():
             check(label, problems, f'({len(probes)} points, largest gap from the PDF {furthest}/255)')
 
     compare('chart', CHART, CHART_SIZE, INKS, CASES)
-    compare('spots', SPOT_CHART, SPOT_SIZE, SPOT_INKS, SPOT_CASES)
+    compare('spots', *spot_chart(SPOT_ROWS), SPOT_INKS, SPOT_CASES)
+    compare('cuts', *spot_chart([(gid, '', fn) for gid, fn, _ in CUT_ROWS]), SPOT_INKS, CUT_CASES)
 
     source, folder = out / 'refused.svg', out / 'refused-plates'
     source.write_text(REFUSED, encoding='utf-8')
@@ -364,6 +434,7 @@ def main():
         raise SystemExit(f'FAIL {len(failed)}: ' + ', '.join(failed))
     print('PASS CMYK gradient plates')
     print('PASS spot gradient plates and changing opacity')
+    print('PASS interior jumps and their pixel boundaries')
 
 
 if __name__ == '__main__':

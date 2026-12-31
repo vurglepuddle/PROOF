@@ -258,9 +258,18 @@ The sampler matches inks by name. It interpolates the straight tints and
 stop opacity separately before applying fill or stroke opacity. It
 includes the flat ends and the curve on each side of a gradient midpoint.
 
+Where stops share a position inside the ramp, the map shows the inks
+on both sides. A pixel that straddles the sharp change stays unassessed.
+The renderer checks the footprint of the whole pixel in gradient space,
+including on a transformed ellipse. This can leave a narrow conservative
+margin around the edge. A plate export with these pixels is partial.
+At either end of the ramp the PDF may insert a short constant interval,
+so a jump at 0% or 100% still leaves the whole paint unassessed.
+**Gradient steps** continues to omit gradients with jumps.
+
 Conflicting definitions, spot names reserved for process plates, a mix
 with RGB and a process component too small to be emitted in a DeviceN
-shading leave the area unknown. So do hard stops, overprinting gradients,
+shading leave the area unknown. So do overprinting gradients,
 repeating or reflected ramps, perceptual mixing and radial gradients with
 a focal radius or a focus that needs moving.
 
@@ -302,3 +311,10 @@ both sides of a tile boundary. All expected tints are checked within half
 an eight-bit step plus float noise. Two points inside curved intervals
 differ by four steps in Ghostscript. For these intervals the test also
 evaluates the PDF functions directly, to a tolerance of 0.000001.
+
+A separate chart tests sharp transitions along an axis, on a diagonal,
+in reverse with two spots and variable opacity, and on centred and
+off-centre ellipses. It checks every pixel of each middle row against
+the expected boundary mask. The 52 ink samples outside those boundaries
+must agree with the PDF separations within one eight-bit step. The
+refusal sheet includes jumps at both ends.

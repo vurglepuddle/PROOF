@@ -41,6 +41,7 @@ struct PlatePaint {
     unsigned mode;
     Geom::OptRect bounds; // conservative document bounds, absent disables tile culling
     std::optional<Geom::Affine> to_gradient; // per use, even for a shared gradient
+    std::vector<double> jumps; // distinct hard-stop offsets, in increasing order
 };
 
 struct PlatePicture {

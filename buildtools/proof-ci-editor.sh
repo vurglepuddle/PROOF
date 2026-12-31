@@ -184,6 +184,7 @@ if [[ $scope == plates ]]; then
         | tr -d '\r' | tee "$run/process-ramps.log"
     grep -Fxq 'PASS CMYK gradient plates' "$run/process-ramps.log"
     grep -Fxq 'PASS spot gradient plates and changing opacity' "$run/process-ramps.log"
+    grep -Fxq 'PASS interior jumps and their pixel boundaries' "$run/process-ramps.log"
     python -sPB testfiles/cli_tests/ink-picture-plates-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --gs "$prefix/bin/gswin64c.exe" --output "$(cygpath -am "$run/picture-plates")" \
