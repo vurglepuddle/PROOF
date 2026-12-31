@@ -671,6 +671,93 @@ TEST(AiNativeReader, PaletteSettlesInks)
     EXPECT_EQ(fill.kind, Paint::Kind::Gradient);
 }
 
+TEST(AiNativeReader, InkNamesPreserveExactDefinitionAndStopFallbackOrder)
+{
+    // A spot and a global colour can share both spelling and CMYK numbers.
+    // The third entry has a Lab definition and a different process proxy.
+    std::string setup =
+        "%AI5_BeginPalette\n0 0 Pb\n"
+        "0 1 0 0 (Ink) 0 0 Xk\n(Ink) Pc\n"
+        "0 1 0 0 (Ink) 0 0 Xx\n(Ink) Pc\n"
+        "0 0 1 0 86 0 73 (Ink) 0 2 Xx\n(Ink) Pc\n"
+        "0 1 0 0 (ink) 0 0 Xx\n(ink) Pc\nPB\n%AI5_EndPalette\n"
+        "%AI5_BeginGradient: (G)\n(G) 0 4 Bd\n[\n"
+        "0 1 0 0 (Ink) 0 3 50 0 Bs\n"
+        "0 0 1 0 (Ink) 0 3 50 30 Bs\n"
+        "0 0 0 1 (Ink) 0 3 50 70 Bs\n"
+        "0 1 0 0 (ink) 0 3 50 100 Bs\nBD\n%AI5_EndGradient\n";
+    auto const path = rect(0, 0, 1, 1) + "f\n";
+    auto doc = read_ok(records(layer("L", "0 1 0 0 (Ink) 0.25 0 Xk\n" + path +
+                                     "0 1 0 0 (Ink) 0.5 0 Xx\n" + path +
+                                     "1 0 0 0 86 0 73 (Ink) 0 2 Xx\n" + path), setup));
+    ASSERT_EQ(doc.inks.size(), 4u);
+    ASSERT_EQ(doc.gradients.size(), 1u);
+    auto const &stops = doc.gradients.front().stops;
+    ASSERT_EQ(stops.size(), 4u);
+    EXPECT_EQ(stops[0].ink, 1); // Exact spot beats an earlier CMYK match.
+    EXPECT_EQ(stops[1].ink, 2); // Same CMYK proxy beats the first same-name entry.
+    EXPECT_EQ(stops[2].ink, 0); // Name alone resolves to the first definition.
+    EXPECT_EQ(stops[3].ink, 3); // Case matters.
+    ASSERT_EQ(doc.layers.size(), 1u);
+    auto const &items = doc.layers.front().children;
+    ASSERT_EQ(items.size(), 3u);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(items[i].fill);
+        EXPECT_EQ(items[i].fill->ink, i);
+    }
+    EXPECT_EQ(items[0].fill->tint, .75);
+    EXPECT_EQ(items[1].fill->tint, .5);
+}
+
+TEST(AiNativeReader, InkNamesReplaceAProvisionalStopAtTheLimit)
+{
+    std::string setup =
+        "%AI5_BeginGradient: (G)\n(G) 0 2 Bd\n[\n"
+        "0 0 1 0 (Gold) 0 3 50 0 Bs\n0 0 1 0 (Gold) 0.5 3 50 100 Bs\nBD\n%AI5_EndGradient\n"
+        "%AI5_BeginPalette\n0 0 Pb\n0 0 1 0 86 0 73 (Gold) 0 2 Xx\n(Gold) Pc\nPB\n%AI5_EndPalette\n";
+    auto const art = "0 0 1 0 86 0 73 (Gold) 0 2 Xx\n" + rect(0, 0, 1, 1) + "f\n";
+    Limits one;
+    one.max_inks = 1;
+    std::string error;
+    auto doc = read(records(layer("L", art), setup), error, one);
+    ASSERT_TRUE(doc) << error;
+    ASSERT_EQ(doc->inks.size(), 1u);
+    EXPECT_EQ(doc->inks[0].color, Color::lab(86, 0, 73));
+    ASSERT_EQ(doc->gradients.size(), 1u);
+    auto const &stops = doc->gradients[0].stops;
+    ASSERT_EQ(stops.size(), 2u);
+    EXPECT_EQ(stops[0].ink, 0);
+    EXPECT_EQ(stops[1].ink, 0);
+    EXPECT_EQ(stops[1].tint, .5);
+
+    // Once settled, another definition of the same name needs a new ink.
+    auto const different = art + "0 1 0 0 (Gold) 0 0 Xx\n" + rect(1, 1, 2, 2) + "f\n";
+    EXPECT_FALSE(read(records(layer("L", different), setup), error, one));
+    EXPECT_NE(error.find("too many named colours"), std::string::npos) << error;
+}
+
+TEST(AiNativeReader, InkNamesKeepIndicesAcrossALargeReusedPalette)
+{
+    constexpr int count = 4096;
+    auto paint = [](int i) { return "0 0 1 0 (Ink " + std::to_string(10000 + i) + ") 0 0 Xx\n"; };
+    std::string setup = "%AI5_BeginPalette\n0 0 Pb\n";
+    for (int i = 0; i < count; ++i) setup += paint(i);
+    setup += "PB\n%AI5_EndPalette\n";
+    std::string art;
+    auto const path = rect(1, 1, 2, 2) + "f\n";
+    for (int i = count - 1; i >= 0; --i) art += paint(i) + path;
+    auto doc = read_ok(records(layer("L", art), setup));
+    ASSERT_EQ(doc.inks.size(), count);
+    ASSERT_EQ(doc.layers.size(), 1u);
+    auto const &items = doc.layers.front().children;
+    ASSERT_EQ(items.size(), count);
+    for (int i = 0; i < count; ++i) {
+        ASSERT_TRUE(items[i].fill);
+        ASSERT_EQ(items[i].fill->ink, count - i - 1);
+        ASSERT_EQ(doc.inks[i].name, "Ink " + std::to_string(10000 + i));
+    }
+}
+
 TEST(AiNativeReader, CoincidentStopsKeepTheLinearAndRadialPaintOrder)
 {
     for (bool const radial : {false, true}) {

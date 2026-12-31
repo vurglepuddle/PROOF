@@ -656,7 +656,11 @@ private:
     std::optional<std::pair<double, double>> _art_size, _template_center;
     std::map<std::string, int> _gradient_index;
     std::optional<GradientDef> _gradient_def;
-    std::set<std::size_t> _stop_inks; ///< Inks known only from a gradient stop so far.
+    struct InkMatches {
+        std::vector<int> indices; ///< Definitions of one exact name in document order.
+        bool provisional = false; ///< Only a gradient stop has supplied this name so far.
+    };
+    std::map<std::string, InkMatches> _inks_by_name;
     std::optional<Instance> _instance;
     std::optional<Paint> _pending_fill, _pending_stroke;
     bool _raster = false;
@@ -2377,35 +2381,33 @@ void Reader::layer_attrs(Values const &vals)
 
 int Reader::ink_index(Named const &n, bool by_name)
 {
-    if (!by_name) {
-        // Gradients are defined before the Swatches panel is listed, so a stop may have met
-        // the name first. Its guess becomes the swatch: the stop keeps pointing at it.
-        for (auto const i : _stop_inks) {
-            if (_doc.inks[i].name == n.name) {
-                _doc.inks[i] = {n.name, n.kind, n.color, n.cmyk};
-                _stop_inks.erase(i);
-                return static_cast<int>(i);
-            }
-        }
+    auto &matches = _inks_by_name[n.name];
+    if (!by_name && matches.provisional) {
+        // Stops can introduce a name before the palette lists it. They all
+        // share this first index, so replace the guess without moving it.
+        auto const i = matches.indices.front();
+        _doc.inks[i] = {n.name, n.kind, n.color, n.cmyk};
+        matches.provisional = false;
+        return i;
     }
-    for (std::size_t i = 0; i < _doc.inks.size(); ++i) {
+    for (auto const i : matches.indices) {
         auto const &ink = _doc.inks[i];
-        if (ink.name == n.name && ink.kind == n.kind && ink.color == n.color) return static_cast<int>(i);
+        if (ink.kind == n.kind && ink.color == n.color) return i;
     }
-    // A gradient stop names its colour in CMYK form only, without saying whether it is
-    // a spot ink or a global process colour: it is the swatch of that name.
-    if (by_name) {
-        for (std::size_t i = 0; i < _doc.inks.size(); ++i) {
-            if (_doc.inks[i].name == n.name && _doc.inks[i].cmyk == n.cmyk) return static_cast<int>(i);
+    // Stops may supply only the CMYK approximation of a named colour.
+    // Prefer the first matching approximation, then the first definition.
+    if (by_name && !matches.indices.empty()) {
+        for (auto const i : matches.indices) {
+            if (_doc.inks[i].cmyk == n.cmyk) return i;
         }
-        for (std::size_t i = 0; i < _doc.inks.size(); ++i) {
-            if (_doc.inks[i].name == n.name) return static_cast<int>(i);
-        }
+        return matches.indices.front();
     }
     if (_doc.inks.size() >= _limits.max_inks) fail("it has too many named colours");
+    auto const i = static_cast<int>(_doc.inks.size());
     _doc.inks.push_back({n.name, n.kind, n.color, n.cmyk});
-    if (by_name) _stop_inks.insert(_doc.inks.size() - 1);
-    return static_cast<int>(_doc.inks.size() - 1);
+    matches.indices.push_back(i);
+    matches.provisional = by_name;
+    return i;
 }
 
 void Reader::color(std::string_view w, Values const &vals)
