@@ -5,7 +5,10 @@
  */
 #include "font-highlight.h"
 
+#include <algorithm>
 #include <cstring>
+#include <optional>
+#include <string_view>
 
 #include <glibmm/main.h>
 
@@ -14,8 +17,11 @@
 #include "document.h"
 #include "extension/internal/ai/ai-native-fonts.h"
 #include "libnrtype/Layout-TNG.h"
+#include "libnrtype/font-instance.h"
+#include "libnrtype/text-paint.h"
 #include "object/sp-image.h"
 #include "object/sp-item.h"
+#include "style.h"
 #include "text-editing.h"
 #include "xml/node.h"
 #include "xml/repr.h"
@@ -27,6 +33,75 @@ namespace AiNative = Inkscape::Extension::Internal::AiNative;
 
 // Illustrator's pink. As a highlighter's mark it tints the paper and leaves dark type dark.
 constexpr uint32_t PINK = 0xff9fd0ff;
+
+bool text_element(char const *name)
+{
+    return name && (!std::strcmp(name, "svg:text") || !std::strcmp(name, "svg:flowRoot"));
+}
+
+// A deliberate list of alternatives or a generic family does not promise a
+// particular face. Only check fallback when we can identify the chosen face.
+std::shared_ptr<FontInstance> chosen_face(Text::Layout::InputStreamTextSource const &source)
+{
+    if (!source.style) return {};
+    auto const *raw = source.style->font_family.value();
+    if (!raw || std::strchr(raw, ',')) return {};
+    std::string_view name(raw);
+    auto const start = name.find_first_not_of(" \t'\"");
+    if (start == name.npos) return {};
+    name = name.substr(start, name.find_last_not_of(" \t'\"") + 1 - start);
+    auto font = source.styleGetFontInstance();
+    if (!font || !font->get_font()) return {};
+    auto *desc = pango_font_describe(font->get_font());
+    auto const *family = pango_font_description_get_family(desc);
+    bool const matches = family && name.size() == std::strlen(family) &&
+                         !g_ascii_strncasecmp(name.data(), family, name.size());
+    pango_font_description_free(desc);
+    return matches ? font : nullptr;
+}
+
+// Layout has one glyph per shaped mark, not per source character. A missing
+// glyph and a glyph drawn with a substitute are both visible problems. Check
+// only independent characters so a ligature or a combining sequence never
+// gets a pink box across just part of its shape.
+void missing_characters(Text::Layout const &layout, std::vector<std::pair<unsigned, unsigned>> &ranges)
+{
+    if (!layout.outputExists()) return;
+    auto const &inputs = layout.input_stream();
+    struct Source {
+        bool visible = false;
+        std::shared_ptr<FontInstance> requested;
+    };
+    std::vector<std::optional<Source>> sources(inputs.size());
+    auto const end = static_cast<unsigned>(layout.iteratorToCharIndex(layout.end()));
+    for (auto const &glyph : layout.glyphs()) {
+        auto const index = glyph.in_character;
+        if (index >= end || glyph.hidden || glyph.glyph == PANGO_GLYPH_EMPTY || glyph.line(&layout).hidden) continue;
+        auto const &span = glyph.span(&layout);
+        auto const i = span.in_input_stream_item;
+        if (i >= inputs.size()) continue;
+        auto &check = sources[i];
+        if (!check) {
+            auto const *source = dynamic_cast<Text::Layout::InputStreamTextSource const *>(inputs[i]);
+            check.emplace();
+            if (source && source->style && Text::span_paints(*source)) {
+                check->visible = true;
+                check->requested = chosen_face(*source);
+            }
+        }
+        if (!check->visible) continue;
+        bool const unknown = !glyph.glyph || (glyph.glyph & PANGO_GLYPH_UNKNOWN_FLAG);
+        if (!unknown && (!check->requested || !span.font || check->requested == span.font ||
+                         check->requested->get_font() == span.font->get_font())) continue;
+        auto const first = layout.charIndexToIterator(index);
+        auto const c = layout.characterAt(first);
+        if (g_unichar_isspace(c) || g_unichar_iscntrl(c) || g_unichar_ismark(c) ||
+            g_unichar_type(c) == G_UNICODE_FORMAT || !layout.isCursorPosition(first) ||
+            !layout.isCursorPosition(layout.charIndexToIterator(index + 1))) continue;
+        if (!unknown && (check->requested->MapUnicodeChar(c) || !span.font->MapUnicodeChar(c))) continue;
+        if (glyph.characters(&layout).size() == 1) ranges.emplace_back(index, index + 1);
+    }
+}
 
 bool near(Geom::Point const &a, Geom::Point const &b)
 {
@@ -40,7 +115,15 @@ std::vector<Geom::Point> font_highlight_shape(SPItem const *text)
     std::vector<Geom::Point> out;
     auto const *layout = text ? te_get_layout(text) : nullptr;
     if (!layout) return out;
-    for (auto const &[first, last] : AiNative::standing_in(text)) {
+    auto ranges = AiNative::standing_in(text);
+    missing_characters(*layout, ranges);
+    std::sort(ranges.begin(), ranges.end());
+    for (std::size_t r = 0; r < ranges.size(); ++r) {
+        // Never darken a character twice when its whole font is missing too.
+        auto [first, last] = ranges[r];
+        while (r + 1 < ranges.size() && ranges[r + 1].first <= last) {
+            last = std::max(last, ranges[++r].second);
+        }
         // A box to each run of one style: its corners go round from the top left.
         auto const boxes = layout->createSelectionShape(layout->charIndexToIterator(first),
                                                         layout->charIndexToIterator(last), Geom::identity());
@@ -113,7 +196,8 @@ void FontHighlight::notifyChildAdded(XML::Node &, XML::Node &child, XML::Node *)
     bool found = false;
     sp_repr_visit_descendants(&child, [&](XML::Node *node) {
         auto const *name = node->name();
-        found = found || node->attribute(AiNative::FONT_MISSING_ATTRIBUTE) || (name && !strcmp(name, "svg:image"));
+        found = found || text_element(name) || node->attribute(AiNative::FONT_MISSING_ATTRIBUTE) ||
+                (name && !std::strcmp(name, "svg:image"));
         return !found;
     });
     if (found) scan_later();
@@ -150,9 +234,14 @@ void FontHighlight::scan()
         entry.released = item->connectRelease([this, item](SPObject *) { _texts.erase(item); });
         draw(item);
     };
-    for (auto const &font : AiNative::missing_fonts(_document)) {
-        for (auto *text : font.texts) watch(text);
-    }
+    // Ordinary text may acquire its first unsupported character at any edit.
+    // Listen on the text object so typing only rechecks the affected layout.
+    if (_root) sp_repr_visit_descendants(_root, [&](XML::Node *node) {
+        if (text_element(node->name())) {
+            if (auto *item = cast<SPItem>(_document->getObjectByRepr(node))) watch(item);
+        }
+        return true;
+    });
     for (auto *picture : sp_images_missing(_document)) watch(picture);
 }
 

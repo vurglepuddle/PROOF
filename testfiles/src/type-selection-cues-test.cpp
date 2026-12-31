@@ -20,11 +20,14 @@
 #include "desktop.h"
 #include "display/control/canvas-item-drawing.h"
 #include "display/control/canvas-item-group.h"
+#include "display/control/font-highlight.h"
 #include "display/drawing.h"
 #include "document-undo.h"
 #include "document.h"
 #include "inkscape.h"
 #include "layer-manager.h"
+#include "libnrtype/Layout-TNG.h"
+#include "text-editing.h"
 #include "message-stack.h"
 #include "object/sp-clippath.h"
 #include "object/sp-item.h"
@@ -290,6 +293,105 @@ TEST_F(TypeSelectionCues, FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezier
     ASSERT_TRUE(at(top) && at(right));
     EXPECT_TRUE(points.segmentSelected(at(top), at(right)));
     check(4, false);
+}
+
+TEST_F(TypeSelectionCues, MissingGlyphCueTracksTypingUndoAndPreference)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    using namespace Inkscape::Display;
+    Preferences::get()->setBool(FontHighlight::PREFERENCE, true);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<text id='label' x='24' y='100' font-family='Arial' font-size='26'>AXB</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto *label = cast<SPItem>(doc->getObjectById("label"));
+    ASSERT_TRUE(label);
+    ASSERT_TRUE(font_highlight_shape(label).empty());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const *layout = te_get_layout(label);
+    ASSERT_TRUE(layout);
+    // A supplementary-plane private-use character absent from the text font.
+    sp_te_replace(label, layout->charIndexToIterator(1), layout->charIndexToIterator(2), "\xf4\x8f\xbf\xbd");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Type a character"), "");
+    doc->ensureUpToDate();
+    auto const saved = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_EQ(saved.find("glyphs-missing"), std::string::npos);
+    layout = te_get_layout(label);
+    auto const expected = layout->createSelectionShape(layout->charIndexToIterator(1), layout->charIndexToIterator(2),
+                                                        Geom::identity());
+    ASSERT_EQ(expected.size(), 4u);
+    EXPECT_EQ(font_highlight_shape(label), expected);
+    auto const center = ((expected[0] + expected[2]) / 2.) * label->i2dt_affine();
+    ASSERT_TRUE(Geom::Rect(0, 0, width - 1, height - 1).contains(center));
+    auto tinted = [&] {
+        auto image = render(*desktop->getCanvasSketch());
+        auto const value = pixel(*image, int(center.x()), int(center.y()));
+        return (value >> 24) && ((value >> 16) & 255) > ((value >> 8) & 255);
+    };
+    EXPECT_TRUE(tinted());
+    Preferences::get()->setBool(FontHighlight::PREFERENCE, false);
+    EXPECT_FALSE(tinted());
+    Preferences::get()->setBool(FontHighlight::PREFERENCE, true);
+    EXPECT_TRUE(tinted());
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), saved);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_TRUE(font_highlight_shape(label).empty());
+    EXPECT_FALSE(tinted());
+    ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(font_highlight_shape(label), expected);
+    EXPECT_TRUE(tinted());
+}
+
+TEST_F(TypeSelectionCues, FallbackGlyphFollowsTheChosenFont)
+{
+    using namespace Inkscape::Display;
+    // Arial does not contain the snowman. Segoe UI Symbol does.
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='200'>"
+        "<text id='label' x='24' y='100' font-family='Arial' font-size='26'>A&#x2603;B</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto *label = cast<SPItem>(doc->getObjectById("label"));
+    ASSERT_TRUE(label);
+    auto const *layout = te_get_layout(label);
+    ASSERT_TRUE(layout);
+    auto const expected = layout->createSelectionShape(layout->charIndexToIterator(1), layout->charIndexToIterator(2),
+                                                        Geom::identity());
+    ASSERT_EQ(expected.size(), 4u);
+    EXPECT_EQ(font_highlight_shape(label), expected);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    label->getRepr()->setAttribute("font-family", "Segoe UI Symbol");
+    DocumentUndo::done(doc.get(), RC_("Undo", "Choose a font"), "");
+    doc->ensureUpToDate();
+    EXPECT_TRUE(font_highlight_shape(label).empty());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(font_highlight_shape(label), expected);
+    label->getRepr()->setAttribute("font-family", "Arial, Segoe UI Symbol");
+    doc->ensureUpToDate();
+    EXPECT_TRUE(font_highlight_shape(label).empty());
+}
+
+TEST_F(TypeSelectionCues, GlyphCuesIgnoreStaleHintsAndInvisibleCharacters)
+{
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:proof='urn:x-proof:document:1' width='320' height='200'>"
+        "<text id='label' x='24' y='100' font-family='Arial' proof:glyphs-missing='true'>"
+        "office e&#x301; &#x200B; A&#xFE0F; <tspan opacity='0'>&#x10FFFD;</tspan>"
+        "<tspan visibility='hidden'>&#x10FFFD;</tspan></text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto *label = cast<SPItem>(doc->getObjectById("label"));
+    ASSERT_TRUE(label);
+    auto const saved = sp_repr_save_buf(doc->getReprDoc()).raw();
+    EXPECT_TRUE(Inkscape::Display::font_highlight_shape(label).empty());
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()).raw(), saved);
 }
 
 TEST_F(TypeSelectionCues, PureCyanOneDevicePixelAndDeselect)

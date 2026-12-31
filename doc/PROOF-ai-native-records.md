@@ -874,6 +874,8 @@ than a quarter of an artboard is left out, a note says so.
 
 Characters a font doesn't have are treated alike: another font draws them, the
 text is marked `proof:glyphs-missing`, and the check leaves it out.
+That import note describes the original records. The [canvas highlight](PROOF-type.md)
+checks the current text layout after edits and font changes.
 
 **Pictures that are turned** were placed wrongly. An image's matrix is written
 for rows counted upwards, and a picture's rows count down. For an upright

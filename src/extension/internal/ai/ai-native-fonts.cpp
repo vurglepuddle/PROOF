@@ -691,7 +691,7 @@ std::vector<std::pair<unsigned, unsigned>> standing_in(SPItem const *text)
         if (auto const *node = object->getRepr()) {
             if (node->attribute(FONT_MISSING_ATTRIBUTE)) {
                 standing = stands_in(node);
-            } else if (declares_font(node)) {
+            } else if (standing && declares_font(node)) {
                 standing = false;
             }
         }

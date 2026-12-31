@@ -190,6 +190,15 @@ path type with an explanation.
   Preferences > Text switches it off. What stands in for a linked picture that
   can't be found has the same highlight
   ([PROOF-links.md](PROOF-links.md)).
+- **A missing character.** A letter or symbol can turn pink on its own
+  when its font cannot draw it. Type a replacement or choose a font that
+  covers it to clear the mark. Undo restores it. The view checks the
+  current layout, even in a document that came from SVG. The original
+  `proof:glyphs-missing` import note stays as a record of the import.
+  PROOF checks missing glyphs and unexpected fallback from one named,
+  installed font. It leaves deliberate fallback lists and generic families
+  alone when they supply a working glyph. It skips invisible characters
+  and avoids marking part of a combined character or ligature.
 - **Four Character buttons in the text toolbar:** All Caps, Small Caps,
   Superscript, Subscript. Each shows whether the selected text is that. All
   caps and small caps are one or neither, as are superscript and subscript.
@@ -219,9 +228,6 @@ Not yet:
 - **Justifying type in the editor.** Inkscape's own justification of type in a
   shape isn't Illustrator's and isn't saved natively, and an imported justified
   line keeps its spacing when edited.
-- **Highlighting single characters a font lacks.** Text with such characters
-  is marked (`proof:glyphs-missing`) when it is imported, and that mark isn't
-  kept up when the text is edited.
 - **Other software.** A browser draws `font-variant-position` at full size
   unless the font has superiors of its own, so superscripts and subscripts
   saved as plain SVG look different there. PDF and PNG output come from the
