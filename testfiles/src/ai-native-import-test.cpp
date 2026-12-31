@@ -88,6 +88,9 @@
 #include "extension/internal/pdfinput/ai-private-data.h"
 #include "extension/internal/pdfinput/poppler-transition-api.h"
 #endif
+#include "object/clip-actions.h"
+#include "object/object-set.h"
+#include "object/sp-clippath.h"
 #include "object/sp-defs.h"
 #include "object/sp-image.h"
 #include "psd-fixture.h"
@@ -2943,12 +2946,17 @@ TEST_F(AiNativeImportTest, GuidesAndDrawnLooks)
     EXPECT_EQ(attr(groups[1], "proof:drawn-look"), "true");
 }
 
+std::string painted_clip_records()
+{
+    // The three copies are the background, geometric clip and foreground stroke.
+    std::string const frame = "10 20 m\n10 60 L\n90 60 L\n90 20 L\n10 20 L\nh\nW\n";
+    return records(layer("q\n0 1 0 0 k\n0 30 m\n100 30 L\n100 50 L\n0 50 L\nf\nu\n0 0 0 1 k\n" + frame + "f\n" + frame +
+                         "n\n0 R\n1 0 0 0 K\n4 w\n" + frame + "s\nU\n9 () XW\nQ\n9 () XW\n"));
+}
+
 TEST_F(AiNativeImportTest, AClippingPathsFillLiesUnderWhatItClipsAndItsStrokeOverIt)
 {
-    // What is clipped, then the clipping path: filled, itself, stroked.
-    std::string const frame = "10 20 m\n10 60 L\n90 60 L\n90 20 L\n10 20 L\nh\nW\n";
-    auto b = make(records(layer("q\n0 1 0 0 k\n0 30 m\n100 30 L\n100 50 L\n0 50 L\nf\nu\n0 0 0 1 k\n" + frame + "f\n" + frame +
-                                "n\n0 R\n1 0 0 0 K\n4 w\n" + frame + "s\nU\n9 () XW\nQ\n9 () XW\n")));
+    auto b = make(painted_clip_records());
     ASSERT_TRUE(b);
     auto *root = b->document->getReprRoot();
     auto const paths = elements(root, "svg:path");
@@ -2969,6 +2977,88 @@ TEST_F(AiNativeImportTest, AClippingPathsFillLiesUnderWhatItClipsAndItsStrokeOve
     EXPECT_EQ(drawn[2]->parent(), drawn[0]->parent()->parent());
     EXPECT_NE(style(drawn[2]).find("fill:none"), std::string::npos) << style(drawn[2]);
     EXPECT_NE(style(drawn[2]).find("stroke-width:4"), std::string::npos) << style(drawn[2]);
+}
+
+TEST_F(AiNativeImportTest, PaintedClipKeepsTheEditedBorderAndOrderAcrossNativeSave)
+{
+    auto b = make(painted_clip_records());
+    ASSERT_TRUE(b);
+    auto doc = b->document.get();
+    doc->ensureUpToDate();
+    auto const paths = elements(doc->getReprRoot(), "svg:path");
+    ASSERT_EQ(paths.size(), 4u);
+    // A definition can carry its own SVG paint. It must not repaint the
+    // geometric clip on export or replace the edited, visible border.
+    auto const clips = elements(doc->getDefs()->getRepr(), "svg:clipPath");
+    ASSERT_EQ(clips.size(), 1u);
+    auto edge = elements(clips.front(), "svg:path").at(0);
+    edge->setAttribute("style", "fill:#ff0000;stroke:#00ff00;stroke-width:21");
+    auto border = paths.back();
+    ASSERT_NE(border, edge);
+    auto const style = "fill:none;stroke:device-cmyk(0.125 0.25 0.5 0);stroke-width:6";
+    border->setAttribute("style", style);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    for (auto const version : {AN::RecordsVersion::Modern, AN::RecordsVersion::Illustrator7}) {
+        SCOPED_TRACE(static_cast<int>(version));
+        auto const written = AN::write_records(doc, version);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        std::string error;
+        auto ai = AN::read(written.records, error);
+        ASSERT_TRUE(ai) << error;
+        std::vector<AN::Node const *> paint;
+        auto visit = [&](auto &&self, AN::Node const &node) -> void {
+            if (node.clipping || node.fill || node.stroke) paint.push_back(&node);
+            for (auto const &child : node.children) self(self, child);
+        };
+        for (auto const &layer : ai->layers) for (auto const &node : layer.children) visit(visit, node);
+        ASSERT_EQ(paint.size(), 4u);
+        EXPECT_TRUE(paint[0]->clipping && !paint[0]->fill && !paint[0]->stroke);
+        ASSERT_TRUE(paint[1]->fill && !paint[1]->stroke);
+        ASSERT_TRUE(paint[2]->fill && !paint[2]->stroke);
+        ASSERT_TRUE(!paint[3]->fill && paint[3]->stroke);
+        EXPECT_EQ(paint[1]->fill->color.v, (std::array<double, 4>{0, 0, 0, 1}));
+        EXPECT_EQ(paint[2]->fill->color.v, (std::array<double, 4>{0, 1, 0, 0}));
+        EXPECT_EQ(paint[3]->stroke->color.model, AN::Color::Model::Cmyk);
+        EXPECT_EQ(paint[3]->stroke->color.v, (std::array<double, 4>{.125, .25, .5, 0}));
+        EXPECT_DOUBLE_EQ(paint[3]->stroke_style.width, 6);
+
+        auto again = make(written.records);
+        ASSERT_TRUE(again);
+        auto copy = again->document.get();
+        copy->ensureUpToDate();
+        std::vector<XML::Node *> visible;
+        for (auto p : elements(copy->getReprRoot(), "svg:path")) {
+            if (std::string_view(p->parent()->name()) != "svg:clipPath") visible.push_back(p);
+        }
+        ASSERT_EQ(visible.size(), 3u);
+        auto group = visible[0]->parent();
+        ASSERT_FALSE(attr(group, "clip-path").empty());
+        EXPECT_EQ(group, visible[1]->parent());
+        EXPECT_EQ(visible[2]->parent(), group->parent());
+        auto owner = cast<SPItem>(copy->getObjectByRepr(group));
+        auto line = cast<SPItem>(copy->getObjectByRepr(visible[2]));
+        ASSERT_TRUE(owner && line && owner->getClipObject());
+        ASSERT_TRUE(line->style->stroke.isColor() && line->style->fill.isNone());
+        EXPECT_EQ(line->style->stroke.getColor().getValues(), (std::vector<double>{.125, .25, .5, 0}));
+        ObjectSet selection(copy);
+        selection.set(owner);
+        DocumentUndo::setUndoSensitive(copy, true);
+        DocumentUndo::clearUndo(copy);
+        auto const original = sp_repr_save_buf(copy->getReprDoc());
+        ClipActions::release(selection, true);
+        DocumentUndo::done(copy, RC_("Undo", "Release clipping path"), "");
+        copy->ensureUpToDate();
+        EXPECT_FALSE(owner->getClipObject());
+        auto released = cast<SPItem>(owner->getNext());
+        ASSERT_TRUE(released && released != line);
+        EXPECT_TRUE(released->style->fill.isNone() && released->style->stroke.isNone());
+        EXPECT_TRUE(line->style->stroke.isColor());
+        ASSERT_TRUE(DocumentUndo::undo(copy));
+        copy->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(copy->getReprDoc()), original);
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
 }
 
 TEST_F(AiNativeImportTest, ABrushStrokeIsWhatTheBrushDrewWithoutThePathUnderIt)

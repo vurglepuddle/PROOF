@@ -993,6 +993,8 @@ case "$scope" in
             AiNativeImportTest.ALinkedPictureThatIsGoneIsLeftOutOfTheComparison \
             AiNativeImportTest.RepeatedNativePicturesShareOnlyIdenticalDecodedSamples \
             AiNativeImportTest.RepeatedNativePicturesRespectInkAndDocumentBoundaries \
+            AiNativeImportTest.AClippingPathsFillLiesUnderWhatItClipsAndItsStrokeOverIt \
+            AiNativeImportTest.PaintedClipKeepsTheEditedBorderAndOrderAcrossNativeSave \
             AiNativeImportTest.UnclippedPathGrowsThroughItsMaskInOneUndo \
             AiNativeImportTest.EditedOrSharedMaskBackdropStaysFinite \
             AiNativeImportTest.UnclippedOpacityMaskBackdropIncludesOffboardArtworkAndStrokes \
@@ -1078,6 +1080,11 @@ case "$scope" in
             --pdftocairo "$prefix/bin/pdftocairo.exe" --growth-only --output "$(cygpath -am "$placed/growth")" \
             | tr -d '\r' | tee "$placed/growth.log"
         grep -Fq 'PASS embedded shows growth and keeps the gap' "$placed/growth.log"
+        PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/ai-interchange-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --pdftoppm "$prefix/bin/pdftoppm.exe" --painted-clip-only --output "$(cygpath -am "$placed/painted")" \
+            | tr -d '\r' | tee "$placed/painted.log"
+        grep -Fxq '10/10 painted clip checks passed.' "$placed/painted.log"
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/placed-page-export-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --pdftoppm "$prefix/bin/pdftoppm.exe" --native-only --output "$(cygpath -am "$placed/result")" \

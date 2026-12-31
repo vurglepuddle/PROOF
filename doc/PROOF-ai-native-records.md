@@ -1572,6 +1572,16 @@ now, where they were joined into a clipping path with no paint at all. In the
 document the clipped art goes in a group of its own, with the stroked path
 after it.
 
+The painted paths are independently editable. Changing the geometric
+clip alone leaves the fill and border in place. On native save, the
+clip itself has no paint. The separate background, clipped artwork
+and full border keep their order. Releasing the clip gives you an
+unpainted outline and leaves the visible border in place.
+`ai-interchange-smoke.py --painted-clip-only` checks both edges of
+the border after an edit, on the exported PDF and embedded page and
+after native reopen. The import test also checks CMYK amounts, width,
+Release and Undo through both native writers.
+
 **A compound path is painted as its last path.** A gradient is written around
 the last path of a compound path alone:
 

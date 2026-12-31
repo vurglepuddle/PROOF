@@ -25,7 +25,9 @@ def main():
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--pdftoppm", required=True, type=Path)
     ap.add_argument("--output", required=True, type=Path)
-    ap.add_argument("--corpus", type=Path)
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument("--corpus", type=Path)
+    scope.add_argument("--painted-clip-only", action="store_true")
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -62,6 +64,100 @@ def main():
         run(name, [args.pdftoppm.resolve(), "-f", "1", "-singlefile", "-scale-to", "800", "-png", pdf, prefix])
         return prefix.with_suffix(".png")
 
+    def native_fixture(path, page, art="0 g\n10 20 m 10 60 L 90 60 L 90 20 L 10 20 L\nf\n"):
+        records = ("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 200 100\n%AI3_Cropmarks: 0 0 200 100\n%AI5_RulerUnits: 1\n"
+                   "%AI9_ColorModel: 1\n%%EndComments\n%%BeginSetup\n%%EndSetup\n"
+                   "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb\n(Artwork) Ln\n0 A 0 Xw\n"
+                   + art + "LB\n%AI5_EndLayer--\n"
+                   "%%PageTrailer\nshowpage\n%%EOF\n")
+        stream = lambda s: f"<< /Length {len(s)} >>\nstream\n{s}\nendstream"
+        objects = {
+            1: "<< /Type /Catalog /Pages 2 0 R >>",
+            2: "<< /Type /Pages /Kids [5 0 R] /Count 1 >>",
+            3: "<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 >>",
+            4: stream(records),
+            5: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /TrimBox [0 0 200 100] "
+               "/Resources << /Font << /F1 7 0 R >> >> "
+               "/Contents 6 0 R /PieceInfo << /Illustrator << /Private 3 0 R >> >> >>",
+            6: stream(page),
+            7: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        }
+        pdf = "%PDF-1.5\n"
+        offsets = {}
+        for n, body in objects.items():
+            offsets[n] = len(pdf)
+            pdf += f"{n} 0 obj\n{body}\nendobj\n"
+        xref = len(pdf)
+        pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n"
+        pdf += "".join(f"{offsets[n]:010d} 00000 n \n" for n in sorted(objects))
+        pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        path.write_bytes(pdf.encode("ascii"))
+
+    if args.painted_clip_only:
+        # Three coincident private paths describe the fill, clipping edge
+        # and stroke of one frame. Produce the reference page independently.
+        frame = "30 20 m\n30 80 L\n170 80 L\n170 20 L\n30 20 L\nh\nW\n"
+        art = ("q\n0 1 0 Xa\n10 40 m\n190 40 L\n190 60 L\n10 60 L\nf\nu\n0 0 1 Xa\n" +
+               frame + "f\n" + frame + "n\n0 R\n1 0 0 XA\n10 w\n" + frame + "s\nU\n9 () XW\nQ\n9 () XW\n")
+        page = ("0 0 1 rg 30 20 140 60 re f q 30 20 140 60 re W n 0 1 0 rg 10 40 180 20 re f Q "
+                "1 0 0 RG 10 w 30 20 140 60 re S")
+        src = out / "frame.ai"
+        native_fixture(src, page, art)
+        digest = hashlib.sha256(src.read_bytes()).digest()
+
+        def inspect(path, label, border):
+            with Image.open(path) as im:
+                image = im.convert("RGB")
+            # The art crosses the frame. Sample on both sides of all
+            # four edges to catch a half stroke or a border under the art.
+            probes = {(100, 30): (0, 0, 255), (100, 50): (0, 255, 0),
+                      (15, 50): (255, 255, 255), (185, 50): (255, 255, 255)}
+            for d in (-3, 3):
+                for point in ((30 + d, 50), (170 + d, 50), (100, 20 + d), (100, 80 + d)):
+                    probes[point] = border
+            errors = {}
+            for (x, y), expected in probes.items():
+                actual = image.getpixel((int(x * image.width / 200), int(y * image.height / 100)))
+                if max(abs(p - q) for p, q in zip(actual, expected)) > 3:
+                    errors[f"{x},{y}"] = actual
+            check(label + " keeps the background, clipped artwork and full border", not errors, errors)
+
+        def open_native(ai, label, border):
+            svg = out / (label + ".svg")
+            run(label, [exe, ai, f"--export-filename={svg}"])
+            log = (out / (label + ".log")).read_bytes()
+            root = ET.parse(svg).getroot()
+            clips = root.findall(".//{http://www.w3.org/2000/svg}clipPath")
+            check(label + " retains an editable clip from the native records",
+                  b"opens from its PDF page" not in log and len(clips) == 1 and
+                  len(root.findall(".//{http://www.w3.org/2000/svg}path")) == 4)
+            png = out / (label + ".png")
+            run(label + "-paint", [exe, svg, "--export-background=white", "--export-width=800",
+                                   f"--export-filename={png}"])
+            inspect(png, label, border)
+            return svg
+
+        red, magenta = (255, 0, 0), (255, 0, 255)
+        inspect(render(src, "reference"), "independent PDF", red)
+        opened = open_native(src, "opened", red)
+        svg_text = opened.read_text(encoding="utf-8")
+        check("a single editable red border", svg_text.count("stroke:#ff0000") == 1)
+        edited = out / "edited.svg"
+        edited.write_text(svg_text.replace("stroke:#ff0000", "stroke:#ff00ff"), encoding="utf-8")
+        pdf = out / "printed.pdf"
+        run("print", [exe, edited, f"--export-filename={pdf}"])
+        inspect(render(pdf, "printed"), "PDF export", magenta)
+        ai = out / "edited.ai"
+        run("native", [exe, edited, "--export-extension=org.inkscape.output.ai.native", f"--export-filename={ai}"])
+        check("editable records written", "/Illustrator" in PdfReader(ai).pages[0]["/PieceInfo"])
+        inspect(render(ai, "embedded"), "embedded page", magenta)
+        open_native(ai, "reopened", magenta)
+        check("source untouched", hashlib.sha256(src.read_bytes()).digest() == digest)
+        passed = sum(c["passed"] for c in checks)
+        (out / "report.json").write_text(json.dumps(checks, indent=2), encoding="utf-8")
+        print(f"{passed}/{len(checks)} painted clip checks passed.")
+        raise SystemExit(0 if passed == len(checks) else 1)
+
     source = Path(__file__).parent / "testcases/ai-interchange.svg"
     original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     ai = out / "fixture.ai"
@@ -93,35 +189,6 @@ def main():
     # from its page when they don't. The second crashed PROOF until 2026-10-16, on the page's
     # first font: drawing the page for the comparison left Poppler without its settings for
     # the page import.
-    def native_fixture(path, page):
-        records = ("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 200 100\n%AI3_Cropmarks: 0 0 200 100\n%AI5_RulerUnits: 1\n"
-                   "%AI9_ColorModel: 1\n%%EndComments\n%%BeginSetup\n%%EndSetup\n"
-                   "%AI5_BeginLayer\n1 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb\n(Artwork) Ln\n0 A 0 Xw\n"
-                   "0 g\n10 20 m 10 60 L 90 60 L 90 20 L 10 20 L\nf\nLB\n%AI5_EndLayer--\n"
-                   "%%PageTrailer\nshowpage\n%%EOF\n")
-        stream = lambda s: f"<< /Length {len(s)} >>\nstream\n{s}\nendstream"
-        objects = {
-            1: "<< /Type /Catalog /Pages 2 0 R >>",
-            2: "<< /Type /Pages /Kids [5 0 R] /Count 1 >>",
-            3: "<< /AIPrivateData1 4 0 R /NumBlock 1 /ContainerVersion 11 /CreatorVersion 16 /RoundtripVersion 16 >>",
-            4: stream(records),
-            5: "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /TrimBox [0 0 200 100] "
-               "/Resources << /Font << /F1 7 0 R >> >> "
-               "/Contents 6 0 R /PieceInfo << /Illustrator << /Private 3 0 R >> >> >>",
-            6: stream(page),
-            7: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        }
-        pdf = "%PDF-1.5\n"
-        offsets = {}
-        for n, body in objects.items():
-            offsets[n] = len(pdf)
-            pdf += f"{n} 0 obj\n{body}\nendobj\n"
-        xref = len(pdf)
-        pdf += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n"
-        pdf += "".join(f"{offsets[n]:010d} 00000 n \n" for n in sorted(objects))
-        pdf += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-        path.write_bytes(pdf.encode("ascii"))
-
     for label, page, native in (("native-matching", "0 g 10 20 80 40 re f", True),
                                 ("native-differing", "0 g 110 20 80 40 re f BT /F1 12 Tf 120 70 Td (PROOF) Tj ET", False)):
         source_ai = out / (label + ".ai")
