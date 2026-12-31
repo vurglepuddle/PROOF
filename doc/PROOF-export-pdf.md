@@ -103,9 +103,10 @@ with its own hidden options.
 
 ## Copy settings from a .joboptions file
 
-Choose **Copy from File…** beside the PDF preset list. Select a local
-`.joboptions` file, read **Review PDF Settings** and choose **Apply** to
-edit the current options. Cancel leaves them as they were. To reuse the
+Choose **Copy from File…** beside the PDF preset list and select one local
+`.joboptions` file. You can also drop the file onto that button. Both
+routes open **Review PDF Settings**. Choose **Apply** to edit the
+current options. Cancel leaves them as they were. To reuse the
 result under a name, choose **Save Preset** and accept the main PDF window.
 The source file, drawing and existing presets are left alone.
 
@@ -480,7 +481,10 @@ right, bottom and left independently in points, from 0 to 1440 pt per
 side. These physical amounts apply to every exported artboard. **Link
 sides** applies your next valid edit to all four sides. Turning the link
 on or typing a value that is rejected leaves the other amounts alone.
-Loading a preset unlinks the fields.
+Loading a preset unlinks the fields. Applying a `.joboptions` file keeps
+**Link sides** as it is unless the bleed mode or amounts change. In that
+case the fields become independent, so you can adjust one side without
+overwriting the others.
 
 Each named preset and Export row keeps its own amounts. Older settings
 with document bleed off keep zero on every side. An export that drops any

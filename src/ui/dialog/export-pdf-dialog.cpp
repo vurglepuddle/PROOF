@@ -15,6 +15,7 @@
 #include <set>
 #include <string_view>
 #include <utility>
+#include <giomm/file.h>
 #include <glibmm/i18n.h>
 #include <glibmm/main.h>
 #include <gtk/gtk.h>
@@ -25,6 +26,7 @@
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/dialog.h>
+#include <gtkmm/droptarget.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/frame.h>
@@ -1253,8 +1255,13 @@ public:
         preset_row->append(_preset);
         auto copy_from = Gtk::make_managed<Gtk::Button>(_("Copy from _File…"), true);
         copy_from->set_name("PdfCopyJobOptions");
-        copy_from->set_tooltip_text(_("Review settings from a .joboptions file before copying them into these options."));
-        copy_from->signal_clicked().connect(sigc::mem_fun(*this, &ExportPdfDialog::copy_settings));
+        copy_from->set_tooltip_text(_("Choose or drop one local .joboptions file here. Review its settings before applying them."));
+        copy_from->signal_clicked().connect([this] {
+            if (!_review_drop.connected()) copy_settings();
+        });
+        auto drop = Gtk::DropTarget::create(GDK_TYPE_FILE_LIST, Gdk::DragAction::COPY);
+        drop->signal_drop().connect(sigc::mem_fun(*this, &ExportPdfDialog::drop_settings), false);
+        copy_from->add_controller(drop);
         preset_row->append(*copy_from);
         preset_row->append(*save_as);
         _manage.set_name("PdfManagePresets");
@@ -1830,7 +1837,7 @@ private:
     }
 
     /// Put every option in its control, also in those that are hidden just now.
-    void set_controls(PdfExportSettings const &settings)
+    void set_controls(PdfExportSettings const &settings, bool link_bleed = false)
     {
         _compatibility.set_active_id(settings.version);
         _text.set_active_id(settings.text);
@@ -1848,7 +1855,7 @@ private:
         _jpeg_rgb.set_active_id(settings.jpeg_rgb);
         _jpeg_gray.set_active_id(settings.jpeg_gray);
         _bleed.set_active(settings.page_bleed);
-        _link_bleed.set_active(false);
+        _link_bleed.set_active(link_bleed);
         for (unsigned i = 0; i < _bleed_amounts.size(); ++i) {
             _bleed_amounts[i].set_value(settings.custom_bleed[i]);
         }
@@ -1980,7 +1987,26 @@ private:
         return nullptr;
     }
 
-    void copy_settings()
+    bool drop_settings(Glib::ValueBase const &value, double, double)
+    {
+        if (_review_drop.connected() || !get_mapped() || !is_sensitive() ||
+            !G_VALUE_HOLDS(value.gobj(), GDK_TYPE_FILE_LIST)) return false;
+        auto const list = static_cast<GdkFileList *>(g_value_get_boxed(value.gobj()));
+        auto const files = list ? gdk_file_list_get_files(list) : nullptr;
+        if (!files || files->next || !G_IS_FILE(files->data)) return false;
+        auto file = Glib::wrap(G_FILE(files->data), true);
+        if (!JobOptions::local_settings_path(*file)) return false;
+
+        // End the native drag before opening a modal review. Closing the
+        // PDF window disconnects this idle and releases the file.
+        _review_drop = Glib::signal_idle().connect([this, file] {
+            if (get_mapped() && is_sensitive()) copy_settings(file);
+            return false;
+        });
+        return true;
+    }
+
+    void copy_settings(Glib::RefPtr<Gio::File> file = {})
     {
         if (!read_typed()) return;
         auto const draft = JobOptions::choose(*this, _settings, {
@@ -1995,12 +2021,15 @@ private:
             .bleed_marks = _can_add_bleed_marks,
             .downsample_gray = _can_downsample_gray,
             .jpeg_gray = _can_encode_gray_jpeg,
-        });
+        }, std::move(file));
         if (!draft) return;
 
-        // As with a manual edit, keep the original preset and the one-save viewer choice.
+        // A partial edit keeps the original preset and one-save viewer
+        // choice. Only a change to bleed should unlink the fields.
+        bool const keep_link = _link_bleed.get_active() && draft->page_bleed == _settings.page_bleed &&
+                               draft->custom_bleed == _settings.custom_bleed;
         _restoring = true;
-        set_controls(*draft);
+        set_controls(*draft, keep_link);
         _restoring = false;
         update();
     }
@@ -2374,6 +2403,7 @@ private:
     Gtk::ComboBoxText _preset;
     Gtk::Button _manage{_("Mana_ge…"), true};
     sigc::scoped_connection _remove_modified;
+    sigc::scoped_connection _review_drop;
     Gtk::ComboBoxText _compatibility;
     Gtk::ComboBoxText _text;
     Gtk::CheckButton _strokes;

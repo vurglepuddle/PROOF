@@ -10,7 +10,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <giomm/file.h>
 #include <glib/gstdio.h>
+#include <glibmm/fileutils.h>
 #include <glibmm/i18n.h>
 #include <glibmm/miscutils.h>
 #include <glibmm/main.h>
@@ -2143,6 +2145,109 @@ TEST_F(PdfExportSettingsTest, ExportRowsKeepTheirLayersChoice)
     rows = decode_rows(encode(old, "org.inkscape.output.ai.native"));
     ASSERT_EQ(rows.size(), 1u);
     EXPECT_EQ(rows[0].options, old);
+}
+
+TEST_F(PdfExportSettingsTest, ReviewDroppedSettingsPreservesUnrelatedBleedEdits)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto original = PdfExportSettings::defaults(*out);
+    original.page_bleed = false;
+    original.custom_bleed.fill(3);
+    original.apply(*out);
+    auto const dir = g_dir_make_tmp("proof-review-XXXXXX", nullptr);
+    ASSERT_TRUE(dir);
+    auto const path = Glib::build_filename(dir, "Print settings.JOBOPTIONS");
+    auto cleanup = scope_exit([&] {
+        g_unlink(path.c_str());
+        g_rmdir(dir);
+        g_free(dir);
+    });
+    auto const file = Gio::File::create_for_path(path);
+    bool const accepted = run_options(*out, "PdfCancel", [&](Gtk::Dialog &dialog) {
+        auto button = control<Gtk::Button>(dialog, "PdfCopyJobOptions");
+        auto link = control<Gtk::CheckButton>(dialog, "PdfLinkBleedSides");
+        auto thumbs = control<Gtk::CheckButton>(dialog, "PdfEmbedThumbnails");
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        std::array fields{control<Gtk::SpinButton>(dialog, "PdfBleedTop"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedRight"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedBottom"),
+                          control<Gtk::SpinButton>(dialog, "PdfBleedLeft")};
+        ASSERT_TRUE(button && link && thumbs && sections);
+        for (auto field : fields) ASSERT_TRUE(field);
+        sections->select_row(*sections->get_row_at_index(2));
+        link->set_active(true);
+        ASSERT_FALSE(thumbs->get_active());
+
+        auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(button->gobj()));
+        auto release = scope_exit([&] { g_object_unref(controllers); });
+        GtkDropTarget *target = nullptr;
+        for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+            auto control = g_list_model_get_item(controllers, i);
+            if (GTK_IS_DROP_TARGET(control)) target = GTK_DROP_TARGET(control);
+            g_object_unref(control); // The button owns its controllers.
+        }
+        ASSERT_TRUE(target);
+        EXPECT_EQ(gtk_drop_target_get_actions(target), GDK_ACTION_COPY);
+        auto drop = [&](std::vector<GFile *> files) {
+            GValue value = G_VALUE_INIT;
+            g_value_init(&value, GDK_TYPE_FILE_LIST);
+            g_value_take_boxed(&value, gdk_file_list_new_from_array(files.data(), files.size()));
+            gboolean handled = false;
+            g_signal_emit_by_name(target, "drop", &value, 1., 1., &handled);
+            g_value_unset(&value);
+            return bool(handled);
+        };
+        EXPECT_FALSE(drop({file->gobj(), file->gobj()}));
+        EXPECT_FALSE(drop({Gio::File::create_for_path(path + ".txt")->gobj()}));
+        EXPECT_FALSE(drop({Gio::File::create_for_uri("https://example.invalid/file.joboptions")->gobj()}));
+
+        auto review = [&](std::string const &bytes, char const *choice) {
+            Glib::file_set_contents(path, bytes);
+            ASSERT_TRUE(drop({file->gobj()}));
+            EXPECT_FALSE(drop({file->gobj()}));
+            EXPECT_FALSE(open_window("PdfJobOptionsReview"));
+            bool seen = false;
+            auto response = Glib::signal_timeout().connect([&] {
+                auto modal = open_window("PdfJobOptionsReview");
+                if (!modal) return true;
+                seen = true;
+                if (!click(*modal, choice)) modal->response(Gtk::ResponseType::CANCEL);
+                return false;
+            }, 50);
+            auto const end = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+            while (!seen && g_get_monotonic_time() < end) Glib::MainContext::get_default()->iteration(true);
+            response.disconnect();
+            EXPECT_TRUE(seen);
+            EXPECT_EQ(Glib::file_get_contents(path), bytes);
+        };
+        auto const preview = "<< /DoThumbnails true >> setdistillerparams";
+        review(preview, "PdfJobOptionsCancel");
+        EXPECT_TRUE(link->get_active() && !thumbs->get_active());
+        review(preview, "PdfJobOptionsApply");
+        EXPECT_TRUE(link->get_active() && thumbs->get_active());
+        fields[0]->set_value(6);
+        for (auto field : fields) EXPECT_DOUBLE_EQ(field->get_value(), 6);
+        review("<< /OtherNamespaces [ << /Namespace [(Adobe)(CreativeSuite)(2.0)] "
+               "/BleedOffset [1 2 3 4] >> ] >> setdistillerparams", "PdfJobOptionsApply");
+        EXPECT_FALSE(link->get_active());
+        std::array const sides{1, 4, 3, 2};
+        for (unsigned i = 0; i < fields.size(); ++i) EXPECT_DOUBLE_EQ(fields[i]->get_value(), sides[i]);
+        fields[0]->set_value(8);
+        EXPECT_DOUBLE_EQ(fields[3]->get_value(), 2);
+        // Closing the PDF dialog before the idle must discard the queued file.
+        EXPECT_TRUE(drop({file->gobj()}));
+    });
+    EXPECT_FALSE(accepted);
+    expect_settings(PdfExportSettings::load(*out), original);
+    auto context = Glib::MainContext::get_default();
+    for (int i = 0; i < 60 && context->pending(); ++i) context->iteration(false);
+    EXPECT_FALSE(open_window("PdfJobOptionsReview"));
 }
 
 TEST_F(PdfExportSettingsTest, ReviewJobOptionsRequiresExplicitApply)

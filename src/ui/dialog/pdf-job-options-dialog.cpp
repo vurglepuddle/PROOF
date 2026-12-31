@@ -22,9 +22,8 @@
 #endif
 
 namespace Inkscape::UI::Dialog::JobOptions {
-namespace {
 
-bool local_file(Gio::File const &file)
+bool local_settings_path(Gio::File const &file)
 {
     if (!file.is_native() || file.get_uri_scheme() != "file") return false;
     auto const path = file.get_path();
@@ -40,14 +39,17 @@ bool local_file(Gio::File const &file)
     auto const type = GetDriveTypeA(drive);
     if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK) return false;
 #endif
-    return file.query_file_type(Gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS) == Gio::FileType::REGULAR;
+    return true;
 }
+
+namespace {
 
 Preview load_local(Gio::File &file, PdfExportSettings const &current, Capabilities available)
 {
     Preview failed;
     failed.error = _("Choose a local .joboptions file.");
-    if (!local_file(file)) return failed;
+    if (!local_settings_path(file) ||
+        file.query_file_type(Gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS) != Gio::FileType::REGULAR) return failed;
 
     auto input = file.read();
     auto const info = input->query_info("standard::type,standard::size");
@@ -156,18 +158,21 @@ bool review(Gtk::Window &parent, Preview const &draft)
     return UI::dialog_run(dialog) == Gtk::ResponseType::APPLY && draft.can_apply();
 }
 
-std::optional<PdfExportSettings> choose(Gtk::Window &parent, PdfExportSettings const &current, Capabilities available)
+std::optional<PdfExportSettings> choose(Gtk::Window &parent, PdfExportSettings const &current, Capabilities available,
+                                        Glib::RefPtr<Gio::File> file)
 {
-    auto filters = Gio::ListStore<Gtk::FileFilter>::create();
-    auto filter = Gtk::FileFilter::create();
-    filter->set_name(_("PDF settings (*.joboptions)"));
-    filter->add_suffix("joboptions");
-    filters->append(filter);
-    std::string folder;
     Preview draft;
     try {
-        auto file = choose_file_open(_("Copy PDF Settings"), &parent, filters, folder, _("_Review"));
-        if (!file) return {};
+        if (!file) {
+            auto filters = Gio::ListStore<Gtk::FileFilter>::create();
+            auto filter = Gtk::FileFilter::create();
+            filter->set_name(_("PDF settings (*.joboptions)"));
+            filter->add_suffix("joboptions");
+            filters->append(filter);
+            std::string folder;
+            file = choose_file_open(_("Copy PDF Settings"), &parent, filters, folder, _("_Review"));
+            if (!file) return {};
+        }
         draft = read_file(*file, current, available);
     } catch (Glib::Error const &) {
         draft.error = _("The .joboptions file could not be read.");

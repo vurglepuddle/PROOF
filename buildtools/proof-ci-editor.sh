@@ -552,6 +552,9 @@ case "$scope" in
             PdfTrimMarksTest.BleedMarksFollowUnevenAndSmallBleeds \
             PdfTrimMarksTest.BleedMarksClearTheOtherMarksAndFitTheSheet \
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
+        INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_pdf-export-settings \
+            PdfExportSettingsTest.ZeroBleedExplainsWhySelectedMarksDoNotPrint \
+            PdfExportSettingsTest.ReviewDroppedSettingsPreservesUnrelatedBleedEdits
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
             ExportWindow.StoredHintNearAPresetKeepsItsPixels \
