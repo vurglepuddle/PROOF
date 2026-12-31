@@ -7,7 +7,12 @@
 
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <glib.h>
+#include <glibmm/base64.h>
+#include <glibmm/convert.h>
+#include <glibmm/i18n.h>
+#include <glibmm/markup.h>
 #include <glib/gstdio.h>
 #include <memory>
 #include <gtest/gtest.h>
@@ -16,7 +21,16 @@
 #include <vector>
 
 #include "colors/cms/profile.h"
+#include "colors/document-colors.h"
 #include "display/cairo-utils.h"
+#include "display/drawing-context.h"
+#include "display/drawing-surface.h"
+#include "display/drawing.h"
+#include "doc-per-case-test.h"
+#include "document-undo.h"
+#include "io/file.h"
+#include "object/sp-image.h"
+#include "object/sp-root.h"
 
 using namespace Inkscape;
 
@@ -397,6 +411,85 @@ TEST(TiffPixels, CmykShowsThroughTheDocumentsProfileNotItsOwn)
     cairo_surface_destroy(none);
     cairo_surface_destroy(none_tagged);
     cairo_surface_destroy(fogra);
+}
+
+class TiffPlacement : public DocPerCaseTest {};
+
+TEST_F(TiffPlacement, AssigningAnotherPressRepaintsExistingLinksAndEmbeds)
+{
+    auto const gracol = Colors::CMS::Profile::create_from_uri(GRACOL);
+    auto const fogra = Colors::CMS::Profile::create_from_uri(FOGRA);
+    if (!gracol || !fogra) GTEST_SKIP() << "CoatedGRACoL2006.icc and CoatedFOGRA39.icc are needed";
+
+    Shape s;
+    s.planar = PLANARCONFIG_SEPARATE;
+    s.spp = 5;
+    s.extras = {EXTRASAMPLE_UNASSALPHA};
+    auto const bytes = make_tiff(s, {
+        0, 0, 0, 0, 255,  128, 60, 110, 40, 255,  0, 0, 0, 0, 0,  255, 0, 0, 0, 64,
+        0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255,
+    });
+    auto const pixels = read_tiff(bytes);
+    ASSERT_TRUE(pixels);
+    IO::TempFilename file("proof-linked-XXXXXX.tif");
+    ASSERT_FALSE(file.get_filename().empty());
+    ASSERT_TRUE(std::ofstream(file.get_filename(), std::ios::binary).write(bytes.data(), bytes.size()));
+    std::string const uri = Glib::filename_to_uri(file.get_filename());
+    std::string const embedded = "data:image/tiff;base64," + Glib::Base64::encode(bytes);
+    auto doc = SPDocument::createNewDocFromMem(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='2'>"
+        "<image id='link' width='4' height='2' href='" + Glib::Markup::escape_text(uri).raw() + "'/>"
+        "<image id='embed' x='4' width='4' height='2' href='" + embedded + "'/></svg>");
+    ASSERT_TRUE(doc);
+    auto assign = [&](auto const &profile) {
+        auto error = Colors::DocumentColors::assign(doc.get(), Colors::Space::Type::CMYK, profile,
+                                                   Colors::RenderingIntent::RELATIVE_COLORIMETRIC);
+        EXPECT_TRUE(error.empty()) << error;
+        DocumentUndo::done(doc.get(), RC_("Undo", "Assign press"), "");
+        doc->ensureUpToDate();
+    };
+    assign(gracol);
+
+    // Keep the same drawing alive through the change and the history steps.
+    Drawing drawing;
+    unsigned const key = SPItem::display_key_new(1);
+    drawing.setRoot(doc->getRoot()->invoke_show(drawing, key, SP_ITEM_SHOW_DISPLAY));
+    drawing.setCacheBudget(2u << 20);
+    auto check = [&](auto const &profile) {
+        doc->ensureUpToDate();
+        drawing.update();
+        auto const area = Geom::IntRect::from_xywh(0, 0, 8, 2);
+        auto page = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, 8, 2);
+        {
+            DrawingSurface surface(page->cobj(), area.min());
+            DrawingContext context(surface);
+            drawing.render(context, area);
+        }
+        page->flush();
+        auto *expected = raster_surface(*pixels, profile);
+        ASSERT_TRUE(expected);
+        for (int y = 0; y < 2; ++y) {
+            auto const *row = page->get_data() + y * page->get_stride();
+            auto const *ref = cairo_image_surface_get_data(expected) + y * cairo_image_surface_get_stride(expected);
+            EXPECT_EQ(std::memcmp(row, ref, 16), 0) << "linked row " << y;
+            EXPECT_EQ(std::memcmp(row + 16, ref, 16), 0) << "embedded row " << y;
+        }
+        cairo_surface_destroy(expected);
+        auto *link = cast<SPImage>(doc->getObjectById("link"));
+        auto *embed = cast<SPImage>(doc->getObjectById("embed"));
+        ASSERT_TRUE(link && !link->missing && link->href);
+        ASSERT_TRUE(embed && !embed->missing && embed->href);
+        EXPECT_EQ(link->href, uri);
+        EXPECT_EQ(embed->href, embedded);
+    };
+    check(gracol);
+    assign(fogra);
+    check(fogra);
+    EXPECT_TRUE(DocumentUndo::undo(doc.get()));
+    check(gracol);
+    EXPECT_TRUE(DocumentUndo::redo(doc.get()));
+    check(fogra);
+    doc->getRoot()->invoke_hide(key);
 }
 
 TEST(TiffPixels, UntaggedCutoutsKeepTheirAlphaAndPremultiplyOnce)

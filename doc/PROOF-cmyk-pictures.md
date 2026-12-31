@@ -576,12 +576,16 @@ samples under transparent pixels.
 
 ## Checks
 
-- `testfiles/src/tiff-pixels-test.cpp` (`test_tiff-pixels`, 10): premultiplied
+- `testfiles/src/tiff-pixels-test.cpp` (`test_tiff-pixels`, 11): premultiplied
   CMYK read straight, 16-bit tiled CMYK exact, extra channels left out, RGB and
   gray with transparency, other kinds refused, the screen through the given
   profile and not the picture's own, and a pixbuf with its transparency.
   Separate planes match interleaved samples across partial tiles and strips.
   The cutout checks cover 8- and 16-bit alpha in both layouts.
+  With Coated GRACoL 2006 and Coated FOGRA39 installed, the placement
+  check keeps a drawing open through a change of press, Undo and Redo.
+  The linked and embedded cutouts must match the assigned profile at
+  every pixel, with their original references and bytes unchanged.
 - `testfiles/cli_tests/tiff-export-smoke.py` (60 checks, in
   `tools\run-focused-suites.ps1`): linked, as data and as kept samples, 8 and
   16 bits, with and without a profile, an RGB cut-out; `DeviceCMYK`, the
