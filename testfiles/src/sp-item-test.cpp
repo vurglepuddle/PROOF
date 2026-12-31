@@ -14,6 +14,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <2geom/pathvector.h>
@@ -476,6 +477,62 @@ TEST_F(SPItemTest, DecorationsCrossSeveralBendsWithoutBridgingIndependentRuns)
         SCOPED_TRACE(id);
         EXPECT_TRUE(Text::missing_path_decoration(layout(id), 0));
         EXPECT_FALSE(Text::path_decoration_gap(layout(id), 0));
+    }
+}
+
+TEST_F(SPItemTest, InheritedDecorationKeepsBothEndsOfAMiddleRun)
+{
+    // Size the horizontal leg for the active font. Both changes of
+    // letter colour must fall on corners, without relying on a font name.
+    auto make = [](double middle) {
+        std::string const svg = R"(<svg xmlns="http://www.w3.org/2000/svg"
+            xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="140" font-size="24" text-anchor="middle">
+            <defs><path id="p" d="M10 85 l80 -60 h)" + std::to_string(middle) + R"( l80 60"/></defs>
+            <text id="whole" text-decoration="underline line-through"><textPath
+                xlink:href="#p" startOffset="50%">HHHHHHHHH</textPath></text>
+            <text id="split" text-decoration="underline line-through"><textPath
+                xlink:href="#p" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan><tspan fill="#3a0">HHH</tspan></textPath></text>
+            <text id="separate"><textPath xlink:href="#p" startOffset="50%"><tspan
+                style="text-decoration:line-through #c00">HHH</tspan><tspan
+                style="text-decoration:line-through #c00">HHH</tspan><tspan
+                style="text-decoration:line-through #c00">HHH</tspan></textPath></text>
+            </svg>)";
+        auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+        if (doc) doc->ensureUpToDate();
+        return doc;
+    };
+    auto probe = make(60);
+    ASSERT_TRUE(probe);
+    auto const &spans = cast<SPText>(probe->getObjectById("split"))->layout.spans();
+    ASSERT_EQ(spans.size(), 3u);
+    auto doc = make(spans[1].x_end - spans[1].x_start);
+    ASSERT_TRUE(doc);
+    auto const &split = cast<SPText>(doc->getObjectById("split"))->layout;
+    auto const &separate = cast<SPText>(doc->getObjectById("separate"))->layout;
+    auto const whole = cast<SPText>(doc->getObjectById("whole"))->layout.decoration(0);
+    ASSERT_EQ(split.spans().size(), 3u);
+    ASSERT_EQ(separate.spans().size(), 3u);
+    auto check = [](Geom::PathVector const &single, Geom::PathVector const &part, unsigned leg) {
+        ASSERT_EQ(single.size(), 1u);
+        ASSERT_EQ(part.size(), 1u);
+        auto const &outline = single.front();
+        auto const &piece = part.front();
+        ASSERT_EQ(outline.size_open(), 7u);
+        ASSERT_EQ(piece.size_open(), 3u);
+        // The two long edges end on exactly the same miters as the
+        // single-colour decoration, on both sides of the middle run.
+        for (auto [i, j] : {std::pair{0u, leg}, std::pair{2u, 6u - leg}}) {
+            EXPECT_NEAR(Geom::distance(piece[i].initialPoint(), outline[j].initialPoint()), 0., 1e-4);
+            EXPECT_NEAR(Geom::distance(piece[i].finalPoint(), outline[j].finalPoint()), 0., 1e-4);
+        }
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        SCOPED_TRACE(i);
+        auto const part = split.decoration(i);
+        check(whole.under, part.under, i);
+        check(whole.over, part.over, i);
+        EXPECT_FALSE(Text::path_decoration_gap(split, i));
+        EXPECT_EQ(Text::path_decoration_gap(separate, i), i < 2);
     }
 }
 

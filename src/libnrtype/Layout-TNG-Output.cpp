@@ -878,54 +878,67 @@ struct SplitBend
     unsigned begin, end;
 };
 
-// When only the letter paint changes at a bend, give the two outlines
-// the same miter. Check the whole pair including any other bends so
-// neither span can extend its cap when the other cannot safely meet it.
+// A letter-colour change at a corner does not end a line inherited from
+// the same parent. Qualify the whole chain so a middle span uses the same
+// two miter cuts as its neighbours. Independently styled lines stay separate.
 std::optional<SplitBend> split_bend(Layout const &layout, std::vector<Layout::Character> const &characters,
                                     unsigned index, DecorationPolyline const &path)
 {
     auto const &spans = layout.spans();
     auto const &span = spans[index];
-    bool const incoming = path.joint_at(span.x_end);
-    if (incoming && index + 1 >= spans.size()) return {};
-    if (!incoming && (!index || !path.joint_at(span.x_start))) return {};
-    auto const &first = spans[incoming ? index : index - 1];
-    auto const &last = spans[incoming ? index + 1 : index];
-    auto const i = path.between(first, last);
-    // Handle a single shared join. A third run meeting the other end
-    // at a corner would need to qualify together with this pair.
-    if (!i || path.joint_at(first.x_start) || path.joint_at(last.x_end) ||
-        first.in_chunk != last.in_chunk || first.font != last.font || first.font_size != last.font_size ||
-        first.line_height.getTypoAscent() != last.line_height.getTypoAscent() ||
-        first.line_height.getTypoDescent() != last.line_height.getTypoDescent() ||
-        Geom::are_near(path.legs[i - 1].axis, path.legs[i].axis, 1e-7)) return {};
-
-    auto const source = [&](Layout::Span const &s) {
-        return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[s.in_input_stream_item]);
+    if (!path.joint_at(span.x_start) && !path.joint_at(span.x_end)) return {};
+    auto const source = [&](unsigned i) {
+        return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[spans[i].in_input_stream_item]);
     };
-    auto const a = source(first), b = source(last);
-    if (!a || !b || !a->style || !b->style || a->style->font_size.computed != b->style->font_size.computed ||
-        !a->style->text_decoration.style_td ||
-        a->style->text_decoration.style_td != b->style->text_decoration.style_td) return {};
-    auto const &request = a->style->text_decoration_line;
-    auto const &next = b->style->text_decoration_line;
-    if (next.underline != request.underline || next.line_through != request.line_through ||
-        !plain_decorated_span(layout, first, *a, path, &characters) ||
-        !plain_decorated_span(layout, last, *b, path, &characters)) return {};
-    auto const left = Layout::decorationStyle(*a->style), right = Layout::decorationStyle(*b->style);
-    if (!left->fill.isColor() || !right->fill.isColor() || left->fill.getColor() != right->fill.getColor() ||
-        !left->stroke.isNone() || !right->stroke.isNone() || left->fill.getColor().getOpacity() != 1 ||
-        right->fill.getColor().getOpacity() != 1 ||
-        left->fill_opacity.value != SP_SCALE24_MAX || right->fill_opacity.value != SP_SCALE24_MAX) return {};
-
-    auto base = path.portion(first.x_start, last.x_end);
-    auto const end = static_cast<unsigned>(base.size());
-    for (unsigned join = 1; join < end; ++join) {
-        if (base[join].initialPoint() == path.legs[i].start) {
-            return SplitBend{std::move(base), incoming ? 0u : join, incoming ? join : end};
-        }
+    auto const origin = source(index);
+    if (!origin || !origin->style || !origin->style->text_decoration.style_td) return {};
+    auto const same_line = [&](unsigned i) {
+        auto const src = source(i);
+        return src && src->style && src->style->text_decoration.style_td == origin->style->text_decoration.style_td &&
+               span.in_chunk == spans[i].in_chunk;
+    };
+    unsigned first = index, last = index;
+    while (first && path.between(spans[first - 1], spans[first]) && same_line(first - 1)) {
+        --first;
+        if (last - first >= path.count) return {};
     }
-    return {};
+    while (last + 1 < spans.size() && path.between(spans[last], spans[last + 1]) && same_line(last + 1)) {
+        ++last;
+        if (last - first >= path.count) return {};
+    }
+    if (first == last) return {};
+
+    auto const &request = origin->style->text_decoration_line;
+    auto const paint = Layout::decorationStyle(*origin->style);
+    for (unsigned i = first; i <= last; ++i) {
+        auto const &s = spans[i];
+        auto const src = source(i);
+        auto const &line = src->style->text_decoration_line;
+        if (s.font != span.font || s.font_size != span.font_size ||
+            s.line_height.getTypoAscent() != span.line_height.getTypoAscent() ||
+            s.line_height.getTypoDescent() != span.line_height.getTypoDescent() ||
+            src->style->font_size.computed != origin->style->font_size.computed ||
+            line.underline != request.underline || line.line_through != request.line_through ||
+            !plain_decorated_span(layout, s, *src, path, &characters)) return {};
+        auto const style = Layout::decorationStyle(*src->style);
+        if (!style->fill.isColor() || !paint->fill.isColor() || style->fill.getColor() != paint->fill.getColor() ||
+            !style->stroke.isNone() || style->fill.getColor().getOpacity() != 1 ||
+            style->fill_opacity.value != SP_SCALE24_MAX) return {};
+    }
+
+    auto base = path.portion(spans[first].x_start, spans[last].x_end);
+    auto const count = static_cast<unsigned>(base.size());
+    unsigned begin = 0, end = count, join = 1;
+    for (unsigned i = first; i < last; ++i) {
+        auto const vertex = path.between(spans[i], spans[i + 1]);
+        if (!vertex || Geom::are_near(path.legs[vertex - 1].axis, path.legs[vertex].axis, 1e-7)) return {};
+        while (join < count && base[join].initialPoint() != path.legs[vertex].start) ++join;
+        if (join == count) return {};
+        if (i == index) end = join;
+        if (i + 1 == index) begin = join;
+        ++join;
+    }
+    return SplitBend{std::move(base), begin, end};
 }
 
 // Intersect the two offsets at each joint. A miter projects to one

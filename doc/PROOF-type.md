@@ -157,11 +157,10 @@ path of up to 32 straight segments, an unshifted solid line can cross
 several bends. Each turn must be at most 90°. The occupied parts must
 progress in one direction with enough room for the edges to meet at
 each corner. Extra bends outside the lettering do not interrupt the line.
-A change of letter colour exactly at a bend can keep a single
-inherited, opaque line continuous even when the letters on either side
-cross other bends. Both sides must have matching metrics and plain
-upright lettering. Separately styled lines keep
-their own ends. On the outside of a bend they can leave a gap while
+You can change the colour of the letters at successive corners and keep
+a single inherited, opaque line continuous. The lettering must be plain
+and upright with matching metrics across all the changes. Separately
+styled lines keep their own ends. On the outside of a bend they can leave a gap while
 both sides print. To keep a line continuous, set the decoration once
 on the parent and change only the colour of the letters on each side.
 Inspect offsets and hidden letters at the join.
