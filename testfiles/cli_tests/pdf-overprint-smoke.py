@@ -452,6 +452,21 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
                 'xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK" '
                 f'width="300" height="144" viewBox="0 0 150 72" {attributes}>{content}</svg>')
 
+    def compare_partial(label, svg, size, expected):
+        doc = out / (label + '.svg')
+        doc.write_text(svg, encoding='utf-8')
+        folder = out / label
+        pdf = out / (label + '.pdf')
+        refuse(label, doc, f'export-ink-plates:{folder};export-filename:{pdf};export-do')
+        planes, mask = read_planes(folder, size, 96, expected, 'partial')
+        run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
+            '-r96', f'-sOutputFile={out / label}.tif', pdf)
+        for name, plane in planes.items():
+            with Image.open(out / f'{label}({name}).tif') as ref:
+                assessed = ImageChops.subtract(ImageChops.difference(plane, ref.convert('L')), mask)
+                assert assessed.getextrema()[1] <= 1, (label, name, assessed.getbbox(), assessed.getextrema())
+        return planes, mask
+
     def peak_at(folder, expected):
         node = ET.parse(out / folder / 'plates.xml').find('process-coverage')
         actual = (float(node.get('peak-percent')), int(node.get('peak-x')), int(node.get('peak-y')))
@@ -471,6 +486,43 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
     compare('coverage', coverage, (300, 144), 96, (*names[:4], 'Foil'))
     peak_at('plates-coverage', (300.01, 256, 8))
     assert b'300.01' in (out / 'coverage.log').read_bytes()
+    # A process amount that becomes zero in the PDF under OPM 1
+    # leaves the backdrop alone. The same zero knocks it out in mode 0.
+    rounded = scene("""
+        <rect width="150" height="72" fill="device-cmyk(1 0 0 0)"/>
+        <rect x="12" y="8" width="40" height="32" fill="device-cmyk(.0000001 0 0 1)" proof:overprint="fill"/>
+        <rect x="64" y="8" width="40" height="32" fill="device-cmyk(.0000001 0 0 1)" proof:overprint="fill" proof:overprint-mode="0"/>
+        <rect x="112" y="8" width="32" height="32" fill="device-cmyk(.004 0 0 1)" proof:overprint="fill"/>
+        <rect y="48" width="150" height="16" fill="device-cmyk(1 0 0 .5)"/>
+        <path d="M12 56 H144" fill="none" stroke="device-cmyk(.0000001 0 0 .5)" stroke-width="8" proof:overprint="stroke"/>
+        """)
+    planes = compare('opm-rounding', rounded, (300, 144), 96, names[:4])
+    peak_at('plates-opm-rounding', (200, 24, 16))
+    assert planes['Cyan'].getpixel((50, 40)) == 0
+    assert planes['Cyan'].getpixel((150, 40)) == 255
+    assert planes['Cyan'].getpixel((254, 40)) == 254
+    assert planes['Cyan'].getpixel((50, 112)) == 0
+
+    # A tiny component may survive PDF serialization but round to zero
+    # before a RIP decides which plates the overprint replaces.
+    fine = scene("""
+        <rect width="150" height="72" fill="device-cmyk(1 0 0 0)"/>
+        <rect x="12" y="8" width="40" height="32" fill="device-cmyk(.0001 0 0 1)" proof:overprint="fill"/>
+        <rect x="64" y="8" width="40" height="32" fill="device-cmyk(.0001 0 0 1)" proof:overprint="fill" proof:overprint-mode="0"/>
+        <rect x="112" y="8" width="32" height="32" fill="device-cmyk(.001961 0 0 1)" proof:overprint="fill"/>
+        <rect y="48" width="150" height="16" fill="device-cmyk(1 0 0 .5)"/>
+        <path d="M12 56 H144" fill="none" stroke="device-cmyk(.00196 0 0 .5)" stroke-width="8" proof:overprint="stroke"/>
+        """)
+    planes, mask = compare_partial('opm-small', fine, (300, 144), names[:4])
+    assert mask.getpixel((50, 40)) == mask.getpixel((50, 112)) == 255
+    assert mask.histogram()[255] == 80 * 64 + 264 * 16
+    assert mask.getpixel((150, 40)) == mask.getpixel((254, 40)) == 0
+    assert planes['Cyan'].getpixel((150, 40)) == 255
+    assert planes['Cyan'].getpixel((254, 40)) == 254
+    page = PdfReader(out / 'opm-small.pdf').pages[0]
+    data = b''.join(obj.get_object().get_data() for obj in page['/Resources']['/XObject'].values())
+    assert b'0.000100 0.000000 0.000000 1.000000 k' in data
+    check('PDF zeroes and uncertain overprint below half an 8-bit step', True, 'fill and stroke')
     for label, paint in [('paper', 'device-cmyk(0 0 0 0)'), ('unmeasured', '#0f0')]:
         doc = out / (label + '.svg')
         doc.write_text(scene(f'<rect width="150" height="72" fill="{paint}"/>'), encoding='utf-8')
@@ -547,21 +599,6 @@ def sampled_planes(out, inkscape, gs, env, run, check, coverage_only=False):
     peak_at('plates-sheet', (60, 8, 8))
     assert page['Cyan'].getextrema() == (255, 255)
     assert ImageOps.invert(page['Black']).getbbox() == (8, 8, 56, 32)
-
-    def compare_partial(label, svg, size, expected):
-        doc = out / (label + '.svg')
-        doc.write_text(svg, encoding='utf-8')
-        folder = out / label
-        pdf = out / (label + '.pdf')
-        refuse(label, doc, f'export-ink-plates:{folder};export-filename:{pdf};export-do')
-        planes, mask = read_planes(folder, size, 96, expected, 'partial')
-        run(label + '-pdf', gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
-            '-r96', f'-sOutputFile={out / label}.tif', pdf)
-        for name, plane in planes.items():
-            with Image.open(out / f'{label}({name}).tif') as ref:
-                assessed = ImageChops.subtract(ImageChops.difference(plane, ref.convert('L')), mask)
-                assert assessed.getextrema()[1] <= 1, (label, name, assessed.getbbox(), assessed.getextrema())
-        return planes, mask
 
     # None, a bad Registration alternate and a stop-only ink can fall back
     # to preview colour in the PDF. A valid spot inside a translucent group

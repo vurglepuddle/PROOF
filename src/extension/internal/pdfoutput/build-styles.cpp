@@ -641,6 +641,14 @@ std::variant<Ink::InkColour, Ink::UnknownPaint> qualify_overprint(
             default: return reject(_("Choose a solid CMYK colour or ink."));
         }
     }
+    // CapyPDF writes k/K operands with six decimal places. In OPM 1 a
+    // value rounded to zero leaves the whole plate underneath untouched.
+    // Qualify the exported copy before both the plate scene and PDF use it.
+    if (mode == 1 && colour->source == SourceSpace::DeviceCMYK) {
+        for (auto &v : colour->process) {
+            if (v > 0 && v < 1e-6 && std::format("{:f}", v) == "0.000000") v = 0;
+        }
+    }
     auto const device = EffectiveSpace::DeviceCMYK;
     auto set = painted_colourants(*colour, PaintClass::Flat, true, mode, {device, device}, context.target);
     if (std::holds_alternative<UnknownPaint>(set)) return reject(_("Check which inks will print on this press."));

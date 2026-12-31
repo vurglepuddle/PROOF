@@ -57,7 +57,16 @@ An ordinary opaque spot fill clears the process plates underneath it.
 With Overprint Fill, the same spot changes just its own plate. A 0% tint
 still names the spot, so it can clear earlier paint on that plate.
 For flat DeviceCMYK paint in overprint mode 1, a zero process component
-leaves the plate alone. Mode 0 replaces all four process components.
+leaves the plate alone. Ink Coverage uses the zeroes written by the PDF
+exporter. For example, a cyan amount of 0.0000001 becomes 0.000000 in
+the PDF, so the cyan underneath stays visible. The source color keeps
+its original precision. Mode 0 replaces all four process components.
+
+A nonzero PDF amount below half an 8-bit step (about 0.1961%) can give
+different results depending on whether the output device rounds before
+checking for zero. For mode 1, the map marks that fill or stroke as
+unknown. The PDF keeps the nonzero amount. Check the separation on the
+intended output device before relying on such a pale overprint.
 Registration paints every plate. None adds neither ink nor shape.
 
 Group opacity and a soft mask's value scale the amount of a group's paint.

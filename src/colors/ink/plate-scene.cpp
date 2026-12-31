@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -344,6 +345,18 @@ struct Capture {
                 // ancestor only blocks overprint, not the ink itself.
                 auto result = PDF::qualify_overprint(resolver, shape, style, stroke, mode, op && blocked);
                 std::visit([&](auto &value) { paint.value = std::move(value); }, result);
+                // In mode 1 the order of rounding and testing for zero can
+                // change a whole plate. Some 8-bit RIPs test the quantized
+                // amount. A nonzero PDF operand below half an 8-bit step
+                // is ambiguous there. Keep this uncertainty local to the
+                // affected shape, without changing the PDF or its paint.
+                auto const *flat = std::get_if<InkColour>(&paint.value);
+                if (op && mode == 1 && flat && flat->source == SourceSpace::DeviceCMYK &&
+                    std::ranges::any_of(flat->process, [](double v) {
+                        return v > 0 && v < .002 && std::format("{:f}", v) < "0.001961";
+                    })) {
+                    paint.value = UnknownPaint{"Overprint depends on output precision."};
+                }
 #else
                 paint.value = UnknownPaint{"PDF ink qualification unavailable."};
 #endif
