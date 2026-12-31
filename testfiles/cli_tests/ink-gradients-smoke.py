@@ -685,6 +685,10 @@ def capture(home, env, label, command, timeout=120):
             if target:
                 size = f'{target.stat().st_size} bytes' if target.is_file() else 'absent'
                 state = f', {target.name} {size}'
+                if target.suffix == '.pdf' and target.is_file():
+                    with target.open('rb') as stream:
+                        stream.seek(max(0, target.stat().st_size - 128))
+                        state += ', PDF end marker ' + ('present' if b'%%EOF' in stream.read() else 'absent')
             tail = log[-500:].decode('utf-8', 'replace')
             raise TimeoutError(f'{label} exceeded {timeout}s{state}: {tail}') from exc
         out.seek(0)
@@ -718,7 +722,10 @@ def main():
         stops, options = controls[name]
         home = out / name
         home.mkdir()
+        # Each command opens its own document. Skip the startup probe of
+        # the desktop editor's application ID, including on Windows workers.
         env = dict(os.environ, LANG='C', LC_ALL='C', INKSCAPE_PROFILE_DIR=str(home / 'profile'),
+                   INKSCAPE_APP_ID_TAG=f'GradientCheck{os.getpid()}',
                    INKSCAPE_DATADIR=str(args.data_dir.resolve()),
                    PATH=str(args.dll_dir.resolve()) + os.pathsep + os.environ['PATH'])
         wrong = []
