@@ -321,26 +321,79 @@ std::optional<double> process_percent(InkTile const &tile, std::size_t x, std::s
     return total_at(tile, index);
 }
 
-std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit)
+namespace {
+
+std::optional<ProcessCoverage> scan(InkTile const &tile, std::optional<double> percent_limit,
+                                    PlatePreview *map, std::function<void()> const &checkpoint)
 {
     if (!process_layout(tile) || (percent_limit && !(*percent_limit >= 0 && *percent_limit <= 400))) return {};
     ProcessCoverage result;
     if (percent_limit) result.above_limit = 0;
-    for (std::size_t i = 0; i < tile.unknown.size(); ++i) {
-        if (tile.unknown[i]) {
-            ++result.unknown;
-            continue;
+    auto const size = tile.unknown.size();
+    for (std::size_t y = 0; y < tile.height; ++y) {
+        if (checkpoint) checkpoint();
+        auto const row = map ? (y * map->height / tile.height) * map->width : 0;
+        for (std::size_t x = 0; x < tile.width; ++x) {
+            auto const i = y * tile.width + x;
+            auto const cell = map ? row + x * map->width / tile.width : 0;
+            if (tile.unknown[i]) {
+                ++result.unknown;
+                if (map) map->flags[cell] |= PlatePreview::Unassessed;
+                continue;
+            }
+            auto const percent = total_at(tile, i);
+            if (!percent) return {};
+            ++result.assessed;
+            if (!result.peak || *percent > result.peak->percent) {
+                result.peak = ProcessCoverage::Peak{*percent, x, y};
+            }
+            if (percent_limit && *percent > *percent_limit) {
+                ++*result.above_limit;
+                if (map) map->flags[cell] |= PlatePreview::OverLimit;
+            }
+            if (!map) continue;
+            if (map->peaks.empty()) map->peaks.resize(1 + tile.plates.size(), {0., x, y});
+            auto save = [&](std::size_t layer, double amount, double maximum) {
+                auto &value = map->density[layer * map->flags.size() + cell];
+                auto const tint = static_cast<std::uint8_t>(std::ceil(amount * 255 / maximum));
+                value = std::max(value, tint);
+                if (amount > map->peaks[layer].percent) map->peaks[layer] = {amount, x, y};
+            };
+            save(0, *percent, 400);
+            for (std::size_t j = 0; j < tile.plates.size(); ++j) {
+                auto const t = tile.data[j * size + i];
+                if (!(t >= -1e-4f && t <= 1 + 1e-4f)) return {};
+                save(j + 1, 100. * std::clamp(t, 0.f, 1.f), 100);
+            }
         }
-        auto const percent = total_at(tile, i);
-        if (!percent) return {};
-        ++result.assessed;
-        if (!result.peak || *percent > result.peak->percent) {
-            result.peak = ProcessCoverage::Peak{*percent, i % tile.width, i / tile.width};
-        }
-        if (percent_limit && *percent > *percent_limit) ++*result.above_limit;
     }
     if ((tile.status == RenderStatus::CompleteWithUnknown) != (result.unknown != 0)) return {};
     return result;
+}
+
+} // namespace
+
+std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit)
+{
+    return scan(tile, percent_limit, nullptr, {});
+}
+
+std::optional<PlatePreview> preview_plates(InkTile const &tile, std::optional<double> percent_limit,
+                                          std::size_t max_side, std::function<void()> const &checkpoint)
+{
+    if (!process_layout(tile) || !max_side || max_side > 768 || tile.plates.size() > 32 ||
+        tile.width > 16384 || tile.height > 16384) return {};
+    PlatePreview map;
+    auto const side = std::max({tile.width, tile.height, max_side});
+    auto scaled = [&](std::size_t length) { return (length * max_side + side - 1) / side; };
+    map.width = scaled(tile.width);
+    map.height = scaled(tile.height);
+    map.flags.resize(map.width * map.height);
+    map.density.resize(map.flags.size() * (1 + tile.plates.size()));
+    auto const summary = scan(tile, percent_limit, &map, checkpoint);
+    if (!summary) return {};
+    map.coverage = *summary;
+    return map;
 }
 
 } // namespace Inkscape::Ink

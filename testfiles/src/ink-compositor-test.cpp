@@ -96,6 +96,64 @@ TEST(InkCompositorTest, ProcessCoverageMeasuresCompositedPixelsAndKeepsSpotsSepa
     EXPECT_FALSE(without_limit->above_limit);
 }
 
+TEST(InkCompositorTest, PlatePreviewKeepsThinPeaksLimitsAndUnknownRegionsIndependent)
+{
+    InkCompositor page(5, 2, spots);
+    page.paint(process(1, .8, .7, .5));
+    auto mask = [](std::array<std::uint8_t, 10> const &a) { return InkCoverage{1, a, 5}; };
+    page.paint(spot(S, 1), mask({255}), 1, true);
+    page.paint(spot(V, .25), mask({0, 0, 0, 0, 0, 255}));
+    page.paint_unknown(mask({0, 0, 0, 255}));
+    page.paint(registration(1), mask({0, 0, 0, 0, 0, 0, 0, 0, 0, 255}));
+    auto tile = std::move(page).finish();
+    auto view = preview_plates(tile, 300., 2);
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view->width, 2u);
+    EXPECT_EQ(view->height, 1u);
+    ASSERT_EQ(view->flags.size(), 2u);
+    EXPECT_EQ(view->flags[0], 0u); // Exactly at the threshold.
+    EXPECT_EQ(view->flags[1], PlatePreview::Unassessed | PlatePreview::OverLimit);
+    EXPECT_EQ(view->coverage.unknown, 1u);
+    EXPECT_EQ(view->coverage.assessed, 9u);
+    EXPECT_EQ(view->coverage.above_limit, 1u);
+    ASSERT_EQ(view->peaks.size(), 7u);
+    EXPECT_DOUBLE_EQ(view->peaks[0].percent, 400.);
+    EXPECT_EQ(view->peaks[0].x, 4u);
+    EXPECT_EQ(view->peaks[0].y, 1u);
+    EXPECT_EQ(view->peaks[5].x, 0u);
+    EXPECT_EQ(view->peaks[6].x, 4u);
+    ASSERT_EQ(view->density.size(), 14u);
+    EXPECT_EQ(view->density[0], 192u);
+    EXPECT_EQ(view->density[1], 255u);
+    EXPECT_EQ(view->density[2], 255u);
+    EXPECT_EQ(view->density[8], 128u);
+    EXPECT_EQ(view->density[10], 255u); // S then V, even with reversed registry IDs.
+    EXPECT_EQ(view->density[12], 64u);
+
+    auto full = preview_plates(tile);
+    ASSERT_TRUE(full);
+    EXPECT_EQ(full->width, 5u);
+    EXPECT_EQ(full->height, 2u);
+    EXPECT_FALSE(full->coverage.above_limit);
+    EXPECT_EQ(full->flags[3], PlatePreview::Unassessed);
+    EXPECT_EQ(full->flags[9], 0u);
+    EXPECT_EQ(full->density[5], 0u); // Plain spot knocks out all process ink.
+    EXPECT_EQ(full->density[3], 0u);
+    EXPECT_FALSE(preview_plates(tile, {}, 0));
+    EXPECT_FALSE(preview_plates(tile, {}, 769));
+    EXPECT_FALSE(preview_plates(tile, 401));
+    struct Stopped {};
+    EXPECT_THROW(preview_plates(tile, {}, 512, [] { throw Stopped{}; }), Stopped);
+    tile.data.back() = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_FALSE(preview_plates(tile)); // Even spot planes must be valid.
+    tile.unknown.assign(tile.unknown.size(), 1);
+    auto missing = preview_plates(tile, 300, 1);
+    ASSERT_TRUE(missing);
+    EXPECT_TRUE(missing->peaks.empty());
+    EXPECT_FALSE(missing->coverage.peak);
+    EXPECT_EQ(missing->flags.at(0), PlatePreview::Unassessed);
+}
+
 TEST(InkCompositorTest, ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages)
 {
     auto page = InkCompositor(1, 1).finish();

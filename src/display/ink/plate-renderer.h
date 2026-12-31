@@ -28,4 +28,23 @@ struct ProcessCoverage {
 std::optional<double> process_percent(InkTile const &tile, std::size_t x, std::size_t y);
 std::optional<ProcessCoverage> measure_process(InkTile const &tile, std::optional<double> percent_limit = {});
 
+struct PlatePreview {
+    ProcessCoverage coverage;
+    std::size_t width = 0, height = 0;
+    enum Flag : std::uint8_t { Unassessed = 1, OverLimit = 2 };
+    std::vector<std::uint8_t> flags; // per cell, both flags may be set
+
+    // First is total CMYK (0 to 400%), then the tile's plates (0 to 100%).
+    // Density is the maximum in each cell scaled to 0..255, plane by plane.
+    // Read exact percentages from the original tile. Peaks use that tile's
+    // coordinates and are absent when the entire page is unassessed.
+    std::vector<std::uint8_t> density;
+    std::vector<ProcessCoverage::Peak> peaks;
+};
+
+// Produce a small overview in the same pass as the coverage statistics.
+// Preserve even isolated over-limit and unknown samples in the overview.
+std::optional<PlatePreview> preview_plates(InkTile const &tile, std::optional<double> percent_limit = {},
+                                          std::size_t max_side = 512, std::function<void()> const &checkpoint = {});
+
 } // namespace Inkscape::Ink
