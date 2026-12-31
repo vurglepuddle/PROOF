@@ -400,7 +400,83 @@ TEST_F(SPItemTest, DecorationsUseOnlyTheOccupiedBend)
     };
     joined(left.under, right.under);
     joined(left.over, right.over);
-    EXPECT_TRUE(Text::missing_path_decoration(layout("multiple"), 0));
+    EXPECT_FALSE(Text::missing_path_decoration(layout("multiple"), 0));
+    auto const multiple = layout("multiple").decoration(0).over;
+    ASSERT_EQ(multiple.size(), 1u);
+    ASSERT_EQ(multiple.front().size_open(), 7u);
+    EXPECT_NEAR(multiple.front()[0].finalPoint().y(), multiple.front()[1].finalPoint().y(), 1e-6);
+}
+
+TEST_F(SPItemTest, DecorationsCrossSeveralBendsWithoutBridgingIndependentRuns)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(<svg xmlns="http://www.w3.org/2000/svg"
+        xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="160" font-size="24" text-anchor="middle">
+        <defs>
+            <path id="three" d="M20 62 H136 L160 44 L184 62 H300"/>
+            <path id="reverse" d="M300 62 H184 L160 44 L136 62 H20"/>
+            <path id="narrow" d="M20 76 L159.9 25 H160.1 L300 76"/>
+            <path id="turn" d="M20 50 H170 L150 40 H300"/>
+        </defs>
+        <text id="whole" text-decoration="underline line-through"><textPath
+            xlink:href="#three" startOffset="50%">HHHHHH</textPath></text>
+        <text id="shared" text-decoration="underline line-through"><textPath
+            xlink:href="#three" startOffset="50%">HHH<tspan fill="#06c">HHH</tspan></textPath></text>
+        <text id="separate"><textPath xlink:href="#three" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan
+            style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        <text id="inside"><textPath xlink:href="#reverse" startOffset="50%"><tspan
+            style="text-decoration:line-through #c00">HHH</tspan><tspan
+            style="text-decoration:line-through #06c">HHH</tspan></textPath></text>
+        <text id="short" text-decoration="line-through"><textPath
+            xlink:href="#narrow" startOffset="50%">HHHHHH</textPath></text>
+        <text id="backtrack" text-decoration="line-through"><textPath
+            xlink:href="#turn" startOffset="50%">HHHHHH</textPath></text>
+        </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const layout = [&](char const *id) -> Text::Layout const & {
+        return cast<SPText>(doc->getObjectById(id))->layout;
+    };
+    auto const whole = layout("whole").decoration(0);
+    auto const left = layout("shared").decoration(0);
+    auto const right = layout("shared").decoration(1);
+    auto const check = [](Geom::PathVector const &all, Geom::PathVector const &a, Geom::PathVector const &b) {
+        ASSERT_EQ(all.size(), 1u);
+        ASSERT_EQ(a.size(), 1u);
+        ASSERT_EQ(b.size(), 1u);
+        auto const &p = all.front(), &l = a.front(), &r = b.front();
+        ASSERT_EQ(p.size_open(), 9u);
+        ASSERT_EQ(l.size_open(), 5u);
+        ASSERT_EQ(r.size_open(), 5u);
+        // The inherited line meets at the same two points as the unbroken outline.
+        EXPECT_NEAR(Geom::distance(p[1].finalPoint(), l[1].finalPoint()), 0., 1e-6);
+        EXPECT_NEAR(Geom::distance(p[1].finalPoint(), r.initialPoint()), 0., 1e-6);
+        EXPECT_NEAR(Geom::distance(p[6].finalPoint(), l[2].finalPoint()), 0., 1e-6);
+        EXPECT_NEAR(Geom::distance(p[6].finalPoint(), r[4].finalPoint()), 0., 1e-6);
+        // The first edge keeps its perpendicular offset across every joint.
+        auto const offset = p.initialPoint().y() - 62;
+        for (auto const &q : {p[0].finalPoint(), p[1].finalPoint()}) {
+            EXPECT_NEAR(Geom::dot(q - Geom::Point(160, 44), Geom::Point(.6, .8)), offset, 1e-6);
+        }
+        for (auto const &q : {p[1].finalPoint(), p[2].finalPoint()}) {
+            EXPECT_NEAR(Geom::dot(q - Geom::Point(160, 44), Geom::Point(-.6, .8)), offset, 1e-6);
+        }
+        EXPECT_NEAR(p[2].finalPoint().y(), 62 + offset, 1e-6);
+        EXPECT_EQ(p.winding((p[1].finalPoint() + p[6].finalPoint()) / 2), 1);
+    };
+    check(whole.under, left.under, right.under);
+    check(whole.over, left.over, right.over);
+    for (auto id : {"separate", "shared", "inside"}) {
+        SCOPED_TRACE(id);
+        EXPECT_FALSE(Text::missing_path_decoration(layout(id), 0));
+        EXPECT_FALSE(Text::missing_path_decoration(layout(id), 1));
+        EXPECT_EQ(Text::path_decoration_gap(layout(id), 0), id == "separate"sv);
+    }
+    for (auto id : {"short", "backtrack"}) {
+        SCOPED_TRACE(id);
+        EXPECT_TRUE(Text::missing_path_decoration(layout(id), 0));
+        EXPECT_FALSE(Text::path_decoration_gap(layout(id), 0));
+    }
 }
 
 TEST_F(SPItemTest, DecorationBendsAllowLargeCoordinatesAndRedundantNodes)

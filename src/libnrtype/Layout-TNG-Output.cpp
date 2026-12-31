@@ -187,78 +187,143 @@ bool missing_path_decoration(Layout const &layout, unsigned index, Layout::Decor
 
 namespace {
 
-struct DecorationBend
+// Group collinear commands before cutting the run. Keep distances in the
+// same units as the layout's span advances and cap positions.
+struct DecorationPolyline
 {
-    unsigned incoming, outgoing; // Zero-based segment indices at the joint.
-    Geom::Point joint, incoming_axis, outgoing_axis;
-    double start, distance, end; // Distances from the beginning of the full path.
-    bool first, last;
-    double epsilon, position_epsilon;
-
-    bool contains_pair(Layout::Span const &left, Layout::Span const &right) const
-    {
-        // Both calls to split_bend must see the same, unambiguous vertex.
-        return (first ? left.x_start >= 0 : left.x_start > start + epsilon) &&
-               (last ? right.x_end <= end : right.x_end < end - epsilon) &&
-               left.x_start < distance && right.x_end > distance &&
-               Geom::are_near(left.x_end, distance, epsilon) && Geom::are_near(right.x_start, distance, epsilon);
-    }
-};
-
-// Find the one joint touched by the decoration, including either cap.
-// A bend elsewhere on the path does not affect the two occupied legs.
-std::optional<DecorationBend> decoration_bend(std::vector<PathDescr *> const &commands,
-                                              double from, double to, double font_size)
-{
-    // The cap and the glyph coordinates are floats in layout. Allow for
-    // rounding far along a path or across a large page, separately. Cap
-    // either allowance at a thousandth of an em.
-    auto const tolerance = [font_size](double scale) {
-        double const minimum = std::min(1e-4, font_size * 1e-5);
-        return std::clamp(2 * std::numeric_limits<float>::epsilon() * scale, minimum, font_size * 1e-3);
-    };
     struct Leg {
-        unsigned first, last;
         Geom::Point start, axis;
         double distance;
     };
-    std::array<Leg, 32> legs;
-    if (commands.size() < 3 || commands.size() > legs.size() + 1 || !(font_size > 0)) return {};
+    std::array<Leg, 32> legs{};
+    unsigned count = 0;
+    double length = 0;
+    double font_size = 0;
+
+    // The cap and glyph coordinates are floats. Account for rounding
+    // across a large page and far along a path, up to a thousandth of an em.
+    double tolerance(double scale) const
+    {
+        double const minimum = std::min(1e-4, font_size * 1e-5);
+        return std::clamp(2 * std::numeric_limits<float>::epsilon() * scale, minimum, font_size * 1e-3);
+    }
+
+    // Zero is never a joint. Two very close joints cannot share a cap.
+    unsigned joint_at(double distance) const
+    {
+        unsigned result = 0;
+        for (unsigned i = 1; i < count; ++i) {
+            auto const d = legs[i].distance;
+            if (!Geom::are_near(distance, d, tolerance(d))) continue;
+            if (result) return 0;
+            result = i;
+        }
+        return result;
+    }
+
+    unsigned between(Layout::Span const &left, Layout::Span const &right) const
+    {
+        auto const i = joint_at(left.x_end);
+        if (!i || i != joint_at(right.x_start) || !(left.x_start >= 0 && right.x_end <= length &&
+            left.x_start < legs[i].distance && right.x_end > legs[i].distance)) return 0;
+        return i;
+    }
+
+    Geom::Point point(double distance) const
+    {
+        unsigned i = 0;
+        while (i + 1 < count && distance >= legs[i + 1].distance) ++i;
+        return legs[i].start + legs[i].axis * (distance - legs[i].distance);
+    }
+
+    Geom::Path portion(double from, double to) const
+    {
+        // A cut a few millionths past a fractional vertex would leave a
+        // sliver too short to carry a miter. Give a cap at the vertex to
+        // the leg occupied by the visible run.
+        if (auto i = joint_at(from); i && to > legs[i].distance + tolerance(legs[i].distance)) {
+            from = legs[i].distance;
+        }
+        if (auto i = joint_at(to); i && from < legs[i].distance - tolerance(legs[i].distance)) {
+            to = legs[i].distance;
+        }
+        Geom::Path base{point(from)};
+        for (unsigned i = 1; i < count; ++i) {
+            if (from < legs[i].distance && legs[i].distance < to) base.appendNew<Geom::LineSegment>(legs[i].start);
+        }
+        base.appendNew<Geom::LineSegment>(point(to));
+        return base;
+    }
+
+    // A glyph crossing another joint follows its advance chord. Check the
+    // actual origin and rotation just as on a single straight leg.
+    bool follows(Layout const &layout, Layout::Glyph const &glyph, double x) const
+    {
+        auto const chord = point(x + glyph.advance) - point(x);
+        auto const width = chord.length();
+        if (!(width > Geom::EPSILON)) return false;
+        auto const axis = chord / width;
+        auto const centre = point(x + glyph.advance / 2);
+        auto const allowance = tolerance(std::max({x, std::abs(centre.x()), std::abs(centre.y())}));
+        return Geom::are_near(Geom::Point(std::cos(glyph.rotation), std::sin(glyph.rotation)), axis, 1e-6) &&
+               Geom::are_near(glyph.transform(layout).translation(), centre - axis * (glyph.advance / 2), allowance);
+    }
+};
+
+std::optional<DecorationPolyline> decoration_polyline(std::vector<PathDescr *> const &commands, double font_size)
+{
+    DecorationPolyline path;
+    if (commands.size() < 3 || commands.size() > path.legs.size() + 1 || !(font_size > 0)) return {};
     auto const start = dynamic_cast<PathDescrMoveTo const *>(commands.front());
     if (!start) return {};
+    path.font_size = font_size;
     auto point = start->p;
-    unsigned count = 0;
-    double distance = 0;
     for (unsigned i = 1; i < commands.size(); ++i) {
         auto const line = dynamic_cast<PathDescrLineTo const *>(commands[i]);
         if (!line) return {};
         if (line->p == point) continue;
         auto const delta = line->p - point;
         auto const length = delta.length();
-        auto const end = distance + length;
-        if (!(length > Geom::EPSILON && end > distance && std::isfinite(end))) return {};
+        auto const end = path.length + length;
+        if (!(length > Geom::EPSILON && end > path.length && std::isfinite(end))) return {};
         auto const axis = delta / length;
-        if (count && Geom::are_near(legs[count - 1].axis, axis, 1e-12)) {
-            legs[count - 1].last = i - 1;
-        } else {
-            legs[count++] = {i - 1, i - 1, point, axis, distance};
+        if (!path.count || !Geom::are_near(path.legs[path.count - 1].axis, axis, 1e-12)) {
+            path.legs[path.count++] = {point, axis, path.length};
         }
-        distance = end;
+        path.length = end;
         point = line->p;
     }
-    std::optional<DecorationBend> result;
-    for (unsigned i = 1; i < count; ++i) {
-        auto const &left = legs[i - 1], &right = legs[i];
-        auto const epsilon = tolerance(right.distance);
-        if (from - epsilon > right.distance || to + epsilon < right.distance) continue;
-        if (result) return {};
-        bool const last = i + 1 == count;
-        auto const position = tolerance(std::max(std::abs(right.start.x()), std::abs(right.start.y())));
-        result = DecorationBend{left.last, right.first, right.start, left.axis, right.axis, left.distance,
-                                right.distance, last ? distance : legs[i + 1].distance, i == 1, last,
-                                epsilon, std::max(position, epsilon)};
+    if (path.count < 2) return {};
+    return path;
+}
+
+// Apply the same positioning checks both to joining an inherited line
+// and reporting a gap between independent lines. Joining also requires
+// each advance to have an unambiguous character at its start.
+bool plain_decorated_span(Layout const &layout, Layout::Span const &s, Layout::InputStreamTextSource const &src,
+                          DecorationPolyline const &path, std::vector<Layout::Character> const *characters = nullptr)
+{
+    auto const &line = src.style->text_decoration_line;
+    auto const &pattern = src.style->text_decoration_style;
+    if (s.direction != Layout::LEFT_TO_RIGHT || s.block_progression != Layout::TOP_TO_BOTTOM ||
+        s.y_offset || s.baseline_shift || src.position_shift || src.style->baseline_shift.computed ||
+        span_paint(src) != SpanPaint::Visible || pattern.isdouble || pattern.dotted || pattern.dashed ||
+        pattern.wavy || line.overline || line.blink) return false;
+    auto const glyphs = glyphs_of_span(layout, s);
+    if (glyphs.empty() || glyphs.size() > 4096) return false;
+    double x = s.x_start;
+    for (auto const &g : glyphs) {
+        if (g.hidden || !(g.advance > 0) || g.vertical_scale != 1 || !path.follows(layout, g, x)) return false;
+        if (characters) {
+            auto const &c = (*characters)[g.in_character];
+            if (c.in_glyph != &g - layout.glyphs().data() ||
+                !Geom::are_near(double(s.x_start) + c.x, x, path.tolerance(x))) return false;
+        } else if (g.glyph == PANGO_GLYPH_EMPTY) {
+            return false;
+        }
+        x += g.advance;
     }
-    return result;
+    return Geom::are_near(x, s.x_end, path.tolerance(x));
 }
 
 } // namespace
@@ -303,45 +368,30 @@ bool path_decoration_gap(Layout const &layout, unsigned index)
     };
     auto const path = owner(*a->style);
     if (!path || !path->originalPath || path != owner(*b->style)) return false;
-    auto const bend = decoration_bend(path->originalPath->descr_cmd, first.x_start, last.x_end, first.font_size);
-    if (!bend || !bend->contains_pair(first, last)) return false;
-    auto const tolerance = bend->epsilon;
-    auto const u = bend->incoming_axis, v = bend->outgoing_axis;
+    auto const poly = decoration_polyline(path->originalPath->descr_cmd, first.font_size);
+    if (!poly) return false;
+    auto const i = poly->between(first, last);
+    if (!i) return false;
+    auto const joint = poly->legs[i].start;
+    auto const tolerance = poly->tolerance(poly->legs[i].distance);
+    auto const u = poly->legs[i - 1].axis, v = poly->legs[i].axis;
     if (!(Geom::dot(u, v) >= 0) || Geom::are_near(u, v, 1e-7)) return false;
 
-    auto const eligible = [&](Layout::Span const &s, Layout::InputStreamTextSource const &src, Geom::Point axis) {
-        auto const &line = src.style->text_decoration_line;
-        auto const &pattern = src.style->text_decoration_style;
-        if (s.direction != Layout::LEFT_TO_RIGHT || s.block_progression != Layout::TOP_TO_BOTTOM ||
-            s.y_offset || s.baseline_shift || src.position_shift || src.style->baseline_shift.computed ||
-            span_paint(src) != SpanPaint::Visible || pattern.isdouble || pattern.dotted || pattern.dashed ||
-            pattern.wavy || line.overline || line.blink) return false;
-        auto const glyphs = glyphs_of_span(layout, s);
-        if (glyphs.empty() || glyphs.size() > 4096) return false;
-        double x = s.x_start;
-        for (auto const &g : glyphs) {
-            if (g.hidden || g.glyph == PANGO_GLYPH_EMPTY || !(g.advance > 0) || g.vertical_scale != 1 ||
-                !Geom::are_near(Geom::Point(std::cos(g.rotation), std::sin(g.rotation)), axis, 1e-6) ||
-                !Geom::are_near(g.transform(layout).translation(), bend->joint + axis * (x - bend->distance),
-                                bend->position_epsilon)) {
-                return false;
-            }
-            x += g.advance;
-        }
-        if (!Geom::are_near(x, s.x_end, tolerance)) return false;
+    auto const eligible = [&](Layout::Span const &s, Layout::InputStreamTextSource const &src) {
+        if (!plain_decorated_span(layout, s, src, *poly)) return false;
         auto const paint = Layout::decorationStyle(*src.style);
         return paint->stroke.isNone() && paint->fill.isColor() && paint->fill.getColor().getOpacity() == 1 &&
                paint->fill_opacity.value == SP_SCALE24_MAX;
     };
-    if (!eligible(first, *a, u) || !eligible(last, *b, v)) return false;
+    if (!eligible(first, *a) || !eligible(last, *b)) return false;
 
     // Project both filled outlines onto the average tangent. They must lie
     // strictly on opposite sides of the bend. Inside a turn the caps can overlap.
     auto const apart = [&](Geom::PathVector const &lines, Geom::Point direction) {
         if (lines.size() != 1 || lines.front().empty() || !lines.front().closed()) return false;
         for (auto const &edge : lines.front()) {
-            if (!edge.isLineSegment() || !(Geom::dot(edge.initialPoint() - bend->joint, direction) > tolerance) ||
-                !(Geom::dot(edge.finalPoint() - bend->joint, direction) > tolerance)) return false;
+            if (!edge.isLineSegment() || !(Geom::dot(edge.initialPoint() - joint, direction) > tolerance) ||
+                !(Geom::dot(edge.finalPoint() - joint, direction) > tolerance)) return false;
         }
         return true;
     };
@@ -822,33 +872,33 @@ bool single_numeric_shift(SPStyle const &style)
     return false;
 }
 
-enum class BendPart { Whole, Incoming, Outgoing };
-
 struct SplitBend
 {
     Geom::Path base;
-    BendPart part;
+    unsigned begin, end;
 };
 
-// When only the letter paint changes at the bend, each span still owns
-// its own outline. Give the two outlines the same edge at the miter.
+// When only the letter paint changes at a bend, give the two outlines
+// the same miter. Check the whole pair including any other bends so
+// neither span can extend its cap when the other cannot safely meet it.
 std::optional<SplitBend> split_bend(Layout const &layout, std::vector<Layout::Character> const &characters,
-                                    unsigned index, DecorationBend const &bend)
+                                    unsigned index, DecorationPolyline const &path)
 {
-    auto const joint = bend.joint;
-    auto const length = bend.distance;
     auto const &spans = layout.spans();
     auto const &span = spans[index];
-    auto const tolerance = bend.epsilon;
-    bool const incoming = Geom::are_near(span.x_end, length, tolerance);
+    bool const incoming = path.joint_at(span.x_end);
     if (incoming && index + 1 >= spans.size()) return {};
-    if (!incoming && (!index || !Geom::are_near(span.x_start, length, tolerance))) return {};
+    if (!incoming && (!index || !path.joint_at(span.x_start))) return {};
     auto const &first = spans[incoming ? index : index - 1];
     auto const &last = spans[incoming ? index + 1 : index];
-    if (first.in_chunk != last.in_chunk || first.font != last.font || first.font_size != last.font_size ||
+    auto const i = path.between(first, last);
+    // Handle a single shared join. A third run meeting the other end
+    // at a corner would need to qualify together with this pair.
+    if (!i || path.joint_at(first.x_start) || path.joint_at(last.x_end) ||
+        first.in_chunk != last.in_chunk || first.font != last.font || first.font_size != last.font_size ||
         first.line_height.getTypoAscent() != last.line_height.getTypoAscent() ||
         first.line_height.getTypoDescent() != last.line_height.getTypoDescent() ||
-        !bend.contains_pair(first, last)) return {};
+        Geom::are_near(path.legs[i - 1].axis, path.legs[i].axis, 1e-7)) return {};
 
     auto const source = [&](Layout::Span const &s) {
         return dynamic_cast<Layout::InputStreamTextSource const *>(layout.input_stream()[s.in_input_stream_item]);
@@ -858,85 +908,80 @@ std::optional<SplitBend> split_bend(Layout const &layout, std::vector<Layout::Ch
         !a->style->text_decoration.style_td ||
         a->style->text_decoration.style_td != b->style->text_decoration.style_td) return {};
     auto const &request = a->style->text_decoration_line;
-    // Recheck both sides symmetrically. A clipped, shifted or rotated run
-    // must never extend the flat cap of an otherwise eligible neighbour.
-    auto const eligible = [&](Layout::Span const &s, Layout::InputStreamTextSource const &src, Geom::Point axis) {
-        auto const &line = src.style->text_decoration_line;
-        auto const &pattern = src.style->text_decoration_style;
-        if (s.direction != Layout::LEFT_TO_RIGHT || s.block_progression != Layout::TOP_TO_BOTTOM ||
-            s.y_offset || s.baseline_shift || src.position_shift || src.style->baseline_shift.computed ||
-            span_paint(src) != SpanPaint::Visible || pattern.isdouble || pattern.dotted || pattern.dashed ||
-            pattern.wavy || line.overline || line.blink || line.underline != request.underline ||
-            line.line_through != request.line_through) return false;
-        auto const glyphs = glyphs_of_span(layout, s);
-        if (glyphs.empty() || glyphs.size() > 4096) return false;
-        double x = s.x_start;
-        for (auto const &g : glyphs) {
-            auto const &c = characters[g.in_character];
-            if (g.hidden || !(g.advance > 0) || g.vertical_scale != 1 ||
-                c.in_glyph != &g - layout.glyphs().data() ||
-                !Geom::are_near(double(s.x_start) + c.x, x, tolerance) ||
-                !Geom::are_near(Geom::Point(std::cos(g.rotation), std::sin(g.rotation)), axis, 1e-6) ||
-                !Geom::are_near(g.transform(layout).translation(), joint + axis * (x - length), bend.position_epsilon)) return false;
-            x += g.advance;
-        }
-        return Geom::are_near(x, s.x_end, tolerance);
-    };
-    auto const u = bend.incoming_axis, v = bend.outgoing_axis;
-    if (Geom::are_near(u, v, 1e-7) || !eligible(first, *a, u) || !eligible(last, *b, v)) return {};
+    auto const &next = b->style->text_decoration_line;
+    if (next.underline != request.underline || next.line_through != request.line_through ||
+        !plain_decorated_span(layout, first, *a, path, &characters) ||
+        !plain_decorated_span(layout, last, *b, path, &characters)) return {};
     auto const left = Layout::decorationStyle(*a->style), right = Layout::decorationStyle(*b->style);
     if (!left->fill.isColor() || !right->fill.isColor() || left->fill.getColor() != right->fill.getColor() ||
         !left->stroke.isNone() || !right->stroke.isNone() || left->fill.getColor().getOpacity() != 1 ||
         right->fill.getColor().getOpacity() != 1 ||
         left->fill_opacity.value != SP_SCALE24_MAX || right->fill_opacity.value != SP_SCALE24_MAX) return {};
 
-    Geom::Path base{joint + u * (first.x_start - length)};
-    base.appendNew<Geom::LineSegment>(joint);
-    base.appendNew<Geom::LineSegment>(joint + v * (last.x_end - length));
-    return SplitBend{std::move(base), incoming ? BendPart::Incoming : BendPart::Outgoing};
+    auto base = path.portion(first.x_start, last.x_end);
+    auto const end = static_cast<unsigned>(base.size());
+    for (unsigned join = 1; join < end; ++join) {
+        if (base[join].initialPoint() == path.legs[i].start) {
+            return SplitBend{std::move(base), incoming ? 0u : join, incoming ? join : end};
+        }
+    }
+    return {};
 }
 
-// One open bend formed by two straight segments. The miter projects to
-// one unit on both normals, so the edges meet at their exact offsets.
+// Intersect the two offsets at each joint. A miter projects to one
+// unit on both normals, so each edge keeps its perpendicular distance.
 void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width,
-                     BendPart part = BendPart::Whole)
+                     unsigned begin, unsigned end)
 {
     if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
-    auto const joint = base[0].finalPoint();
-    auto const incoming = joint - base.initialPoint();
-    auto const outgoing = base.finalPoint() - joint;
-    auto const first = incoming.length();
-    auto const last = outgoing.length();
-    if (!(first > Geom::EPSILON && last > Geom::EPSILON && std::isfinite(first + last))) return;
-    auto const u = incoming / first;
-    auto const v = outgoing / last;
-    auto const cosine = Geom::dot(u, v);
-    if (!(cosine >= 0)) return; // Turn at most 90 degrees, miter length at most sqrt(2).
-    auto const miter = Geom::rot90(u + v) / (1 + cosine);
-    auto const reach = (std::abs(offset) + width / 2) * std::abs(Geom::dot(miter, u));
-    if (!(reach + Geom::EPSILON < std::min(first, last))) return; // Clear both end caps.
-
-    auto edge = [&](double d) {
-        return std::array{base.initialPoint() + Geom::rot90(u) * d, joint + miter * d,
-                          base.finalPoint() + Geom::rot90(v) * d};
+    auto const count = base.size();
+    if (count < 2 || count > 32 || begin >= end || end > count) return;
+    auto axis = base.finalPoint() - base.initialPoint();
+    if (!(axis.length() > Geom::EPSILON)) return;
+    axis.normalize();
+    std::array<Geom::Point, 33> a, b;
+    auto const edge = [&](unsigned i, Geom::Point point, Geom::Point normal) {
+        a[i] = point + normal * (offset - width / 2);
+        b[i] = point + normal * (offset + width / 2);
     };
-    auto const a = edge(offset - width / 2);
-    auto const b = edge(offset + width / 2);
-    // Require two strictly convex strips with the same winding. Their common
-    // edge is traversed in opposite directions, so they cannot overlap.
-    for (unsigned i = 0; i < 2; ++i) {
+    auto const distance = std::abs(offset) + width / 2;
+    double previous_reach = 0;
+    auto u = base[0].unitTangentAt(0);
+    edge(0, base.initialPoint(), Geom::rot90(u));
+    for (unsigned i = 0; i < count; ++i) {
+        auto const leg = base[i].finalPoint() - base[i].initialPoint();
+        auto const length = leg.length();
+        if (!(length > Geom::EPSILON && std::isfinite(length) && Geom::dot(axis, leg) > Geom::EPSILON)) return;
+        bool const last = i + 1 == count;
+        auto const v = last ? u : base[i + 1].unitTangentAt(0);
+        auto const cosine = Geom::dot(u, v);
+        if (!(cosine >= 0)) return; // Turn at most 90 degrees, miter length at most sqrt(2).
+        auto const normal = last ? Geom::rot90(u) : Geom::rot90(u + v) / (1 + cosine);
+        auto const reach = last ? 0. : distance * std::abs(Geom::dot(normal, u));
+        if (!(previous_reach + reach + Geom::EPSILON < length)) return; // Clear both neighbours.
+        edge(i + 1, base[i].finalPoint(), normal);
+        previous_reach = reach;
+        u = v;
+
+        // Adjacent strips are strictly convex with a common edge and
+        // the same winding. Separate non-neighbours by requiring the
+        // complete cross-sections to advance along a common axis.
         for (auto j : {i, i + 1}) {
             auto const across = b[j] - a[j];
             auto const left = Geom::cross(a[i + 1] - a[i], across);
             auto const right = Geom::cross(b[i + 1] - b[i], across);
             if (!(left > 0 && right > 0 && std::isfinite(left + right))) return;
         }
+        if (count > 2) {
+            for (auto from : {a[i], b[i]}) {
+                if (!(Geom::dot(axis, a[i + 1] - from) > Geom::EPSILON &&
+                      Geom::dot(axis, b[i + 1] - from) > Geom::EPSILON)) return;
+            }
+        }
     }
-    int const begin = part == BendPart::Outgoing ? 1 : 0;
-    int const end = part == BendPart::Incoming ? 1 : 2;
     Geom::Path line{a[begin]};
-    for (int i = begin + 1; i <= end; ++i) line.appendNew<Geom::LineSegment>(a[i]);
-    for (int i = end; i >= begin; --i) line.appendNew<Geom::LineSegment>(b[i]);
+    for (unsigned i = begin + 1; i <= end; ++i) line.appendNew<Geom::LineSegment>(a[i]);
+    for (unsigned i = end + 1; i > begin; --i) line.appendNew<Geom::LineSegment>(b[i - 1]);
     line.close();
     out.push_back(std::move(line));
 }
@@ -944,7 +989,7 @@ void add_corner_line(Geom::PathVector &out, Geom::Path const &base, double offse
 // The two parallel curves run along the actual baseline in its own direction.
 // Close their ends with flat caps so an adjacent undecorated span stays clear.
 void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offset, double width,
-                     bool loop, bool two_lines)
+                     bool loop)
 {
     if (!(width > Geom::EPSILON) || !std::isfinite(offset) || !std::isfinite(width)) return;
     auto axis = base.finalPoint() - base.initialPoint();
@@ -959,11 +1004,7 @@ void add_curved_line(Geom::PathVector &out, Geom::Path const &base, double offse
                    !(Geom::dot(axis, curve.finalPoint() - curve.initialPoint()) > Geom::EPSILON)) {
             return;
         }
-        // Only the single straight-segment join has a bounded corner construction.
-        if (previous && !Geom::are_near(*previous, curve.unitTangentAt(0), 1e-7)) {
-            if (two_lines) add_corner_line(out, base, offset, width);
-            return;
-        }
+        if (previous && !Geom::are_near(*previous, curve.unitTangentAt(0), 1e-7)) return;
         previous = curve.unitTangentAt(1);
     }
     auto side = [&](double d) {
@@ -1096,24 +1137,7 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
         auto from = time(cuts[0]), to = time(cuts[count - 1]);
         // A glyph straddling the join follows its chord. A shifted miter
         // would move farther than the glyph along that normal.
-        auto const bend = !loop && !shift ? decoration_bend(commands, distances.front(), distances.back(), span.font_size)
-                                         : std::nullopt;
-        if (bend) {
-            // Positions and glyph advances come from floats. Cutting at a
-            // fractional vertex can leave a few millionths of a pixel on
-            // the opposite leg, too short to carry a miter. Give a cap
-            // at the vertex to the leg occupied by the visible run.
-            auto const joint = bend->joint;
-            auto const length = bend->distance;
-            auto const epsilon = bend->epsilon;
-            if (Geom::are_near(distances.front(), length, epsilon) && distances.back() > length + epsilon &&
-                Geom::are_near(path.pointAt(from), joint, epsilon)) {
-                from = Geom::PathTime(bend->outgoing, 0);
-            } else if (Geom::are_near(distances.back(), length, epsilon) && distances.front() < length - epsilon &&
-                       Geom::are_near(path.pointAt(to), joint, epsilon)) {
-                to = Geom::PathTime(bend->incoming, 1);
-            }
-        }
+        auto const poly = !loop && !shift ? decoration_polyline(commands, span.font_size) : std::nullopt;
         if (wrapped ? !(to < from) : !(from < to)) return {};
         auto const em = span.font_size;
         auto const tolerance = em * std::min(underline, through) / 500;
@@ -1123,22 +1147,18 @@ Layout::Decoration Layout::decoration(unsigned span_index) const
                                            lines.line_through ? std::abs(data.line_through_position) + through / 2 : 0.);
             if (!whole || !convex_loop(*whole, em * distance + std::abs(shift))) return {};
         }
-        auto base = smooth_baseline(path.portion(from, to, wrapped != 0), tolerance, loop);
+        auto base = poly ? std::optional(poly->portion(distances.front(), distances.back()))
+                         : smooth_baseline(path.portion(from, to, wrapped != 0), tolerance, loop);
         if (!base) return {};
-        if (bend && base->size() > 1) {
-            // Only straight legs were accepted. Extra collinear anchors
-            // between the letters do not create additional corners.
-            Geom::Path simple{base->initialPoint()};
-            if (distances.front() < bend->distance - bend->epsilon && distances.back() > bend->distance + bend->epsilon) {
-                simple.appendNew<Geom::LineSegment>(bend->joint);
-            }
-            simple.appendNew<Geom::LineSegment>(base->finalPoint());
-            base = std::move(simple);
-        }
-        auto const split = bend ? split_bend(*this, _characters, span_index, *bend) : std::nullopt;
+        auto const split = poly ? split_bend(*this, _characters, span_index, *poly) : std::nullopt;
         auto const draw = [&](Geom::PathVector &out, double offset, double width) {
-            if (split) add_corner_line(out, split->base, offset, width, split->part);
-            if (out.empty()) add_curved_line(out, *base, offset, width, loop, bend && base->size() == 2);
+            if (split) add_corner_line(out, split->base, offset, width, split->begin, split->end);
+            if (!out.empty()) return;
+            if (poly && base->size() > 1) {
+                add_corner_line(out, *base, offset, width, 0, base->size());
+            } else {
+                add_curved_line(out, *base, offset, width, loop);
+            }
         };
         Decoration result;
         if (lines.underline) draw(result.under, shift + data.underline_position * em, underline * em);

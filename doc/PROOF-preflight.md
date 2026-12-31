@@ -211,9 +211,10 @@ receive ink. Inspect a finished PDF before approving its separations.
   styled underlines or strikethroughs can stop short of one another.
   The warning names the incoming run when both solid shapes lie clear
   of the join. It checks matching opaque lines on upright left-to-right
-  text that changes style at one bend up to a right angle. The runs
-  must fit on the two adjacent legs of an open path of up to 32
-  straight segments. Overlapping ends do not trigger this warning.
+  text that changes style at a bend up to a right angle. Either run
+  can cross other bends on an open path of up to 32 straight segments.
+  The two line shapes must be visibly separated at the join.
+  Overlapping ends do not trigger this warning.
   Check other joins, shifted letters, effects, clips and masks separately.
 - **Warnings** include RGB paint or pictures, white overprint, a font
   substitution, a changed link and sizes below the chosen limits. A
