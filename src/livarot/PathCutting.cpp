@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include <glib.h>
@@ -56,38 +57,26 @@ void  Path::DashPolyline(float head,float tail,float body,int nbD, const float d
   }
 }
 
-void  Path::DashPolyline(std::vector<double> array_values, double offset, float scale, float min_len)
+void Path::DashPolyline(std::vector<double> array_values, double offset, float scale, float min_len)
 {
-    double dlen = 0.0;
-    // Find total length
-    for (auto & value : array_values) {
-        dlen += value * scale;
+    // An odd SVG list repeats twice before returning to the same paint
+    // state. Wrap the phase against that full period, including negatives.
+    auto const count = array_values.size();
+    if (!count || !std::isfinite(offset)) return;
+    auto const length = count % 2 ? 2 * count : count;
+    double period = 0;
+    std::vector<float> dashes;
+    dashes.reserve(length);
+    for (size_t i = 0; i < length; ++i) {
+        period += array_values[i % count] * scale;
+        if (!std::isfinite(period) || period > std::numeric_limits<float>::max()) return;
+        dashes.push_back(period);
     }
+    if (period <= 0 || period < min_len) return;
 
-    if (dlen >= min_len) {
-        // Extract out dash pattern (relative positions)
-        double dash_offset = offset * scale;
-
-        size_t n_dash = array_values.size();
-        std::vector<double> dash(n_dash);
-        for (unsigned i = 0; i < n_dash; i++) {
-            dash[i] = array_values[i] * scale;
-        }
-
-        // Convert relative positions to absolute positions
-        int nbD = n_dash;
-        std::vector<float> dashes(n_dash);
-        if (dlen > 0) {
-            while (dash_offset >= dlen) dash_offset -= dlen;
-        }
-        dashes[0] = dash[0];
-        for (int i = 1; i < nbD; ++i) {
-            dashes[i] = dashes[i-1] + dash[i];
-        }
-
-        // modulo dlen
-        DashPolyline(0.0, 0.0, dlen, nbD, dashes.data(), true, dash_offset);
-    }
+    auto phase = std::fmod(offset * scale, period);
+    if (phase < 0) phase += period;
+    DashPolyline(0, 0, dashes.back(), dashes.size(), dashes.data(), true, phase);
 }
 
 

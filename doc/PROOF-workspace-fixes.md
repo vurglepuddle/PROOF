@@ -326,6 +326,13 @@ A drawing made from cubic curves stays a drawing made from cubic curves
 even if it looks circular. See the `TransformStrokeTest.CircularStroke*`
 checks for radii, winding, a forty-piece ring, reopening, Undo and Redo.
 
+For dashed paths, conversion measures the pattern in the same coordinates
+as the path. A scale on the object no longer scales the pattern twice.
+Negative offsets wrap around the entire pattern, including a second copy
+of an odd-length dash list. Tiny local paths and pens are scaled together
+while computing the outline to reduce rounding on the polygon grid. The
+general outline is still an approximation.
+
 ## Shift moves along 45 degrees too (2026-12-24)
 
 Shift+drag with the Selection tool keeps to the nearest of eight directions,

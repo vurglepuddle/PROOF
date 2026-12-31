@@ -857,6 +857,48 @@ TEST_F(TransformStrokeTest, CircularStrokeSurvivesExtremeScaleAndUndo)
     check(*doc);
 }
 
+TEST_F(TransformStrokeTest, OutlinedDashesUseLocalLengthsAndWrapThePhase)
+{
+    // Four ways of drawing the same 120-unit rule, plus the phase and
+    // odd-length equivalents. Check the actual paint at each unit midpoint.
+    struct Example {
+        char const *attrs;
+        int period;
+        int painted;
+        int offset;
+    };
+    for (auto const &[attrs, period, painted, offset] : std::vector<Example>{
+            {"d='M0 0H120' stroke-width='6' stroke-dasharray='20 10'", 30, 20, 0},
+            {"d='M0 0H600' stroke-width='30' stroke-dasharray='100 50' transform='scale(.2)'", 30, 20, 0},
+            {"d='M0 0H30' stroke-width='1.5' stroke-dasharray='5 2.5' transform='scale(4)'", 30, 20, 0},
+            {"d='M0 0H.0012' stroke-width='.00006' stroke-dasharray='.0002 .0001' transform='scale(100000)'", 30, 20, 0},
+            {"d='M0 0H120' stroke-dasharray='20 10' stroke-dashoffset='-5'", 30, 20, 25},
+            {"d='M0 0H120' stroke-dasharray='20 10' stroke-dashoffset='85'", 30, 20, 25},
+            {"d='M0 0H120' stroke-dasharray='10' stroke-dashoffset='15'", 20, 10, 15},
+            {"d='M0 0H120' stroke-dasharray='10 10' stroke-dashoffset='15'", 20, 10, 15},
+            {"d='M0 0H120' stroke-dasharray='10' stroke-dashoffset='-45'", 20, 10, 15}}) {
+        SCOPED_TRACE(attrs);
+        auto doc = load(std::string("<path id='item' ") + attrs + "/>");
+        doc->ensureUpToDate();
+        auto item = cast<SPItem>(doc->getObjectById("item"));
+        ASSERT_TRUE(item);
+        Geom::PathVector fill, stroke;
+        ASSERT_TRUE(item_find_paths(item, fill, stroke));
+        stroke *= item->i2doc_affine();
+        ASSERT_FALSE(stroke.empty());
+        for (int x = 0; x < 120; ++x) {
+            auto const expected = (x + offset) % period < painted;
+            if ((stroke.winding({x + .5, 0}) != 0) != expected) {
+                ADD_FAILURE() << "Wrong paint at " << x + .5;
+                break;
+            }
+        }
+        auto box = stroke.boundsExact();
+        ASSERT_TRUE(box);
+        EXPECT_NEAR(box->height(), 6, .002);
+    }
+}
+
 TEST_F(TransformStrokeTest, ReplaceMoveUndoAndOutline)
 {
     auto doc = load("<g id='item' transform='scale(2,1)'><path id='p' d='M 0,0 H 80 V 50'/></g>");

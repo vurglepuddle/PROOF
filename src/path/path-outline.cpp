@@ -16,6 +16,7 @@
  *
  */
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -186,10 +187,28 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
     Path *origin = new Path; // Fill
     Path *offset = new Path;
 
-    Geom::Affine const transform(item->transform);
-    double const scale = transform.descrim();
-
     if (!pen.isIdentity()) pathv *= pen;
+
+    // The dash pattern and the spine are both in pen coordinates. Scaling
+    // just the pattern by the object transform would apply it twice. For
+    // small paths, lift both away from Livarot's fixed polygon grid, then
+    // undo only this numerical change of units on the finished outline.
+    double units = 1;
+    auto normalize = Geom::identity();
+    if (dashed) {
+        if (auto box = Geom::bounds_fast(pathv)) {
+            auto const size = std::max({box->width(), box->height(), stroke_width});
+            // Keep at least 256 working units along the longest dimension
+            // when possible, using powers of two so lengths scale exactly.
+            while (size * units < 256 && units < 0x1p20) units *= 2;
+            if (units > 1) {
+                normalize = Geom::Translate(-box->midpoint()) * Geom::Scale(units);
+                pathv *= normalize;
+                stroke_width *= units;
+                miter *= units;
+            }
+        }
+    }
     origin->LoadPathVector(pathv);
     offset->SetBackData(false);
 
@@ -197,7 +216,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
         // We have dashes!
         origin->ConvertWithBackData(0.005); // Approximate by polyline
         origin->DashPolyline(style->stroke_dasharray.get_computed(), style->stroke_dashoffset.computed,
-                             pen.isIdentity() ? scale : 1., 0);
+                             units, 0);
         auto bounds = Geom::bounds_fast(pathv);
         if (bounds) {
             double size = Geom::L2(bounds->dimensions());
@@ -225,6 +244,7 @@ item_find_paths(const SPItem *item, Geom::PathVector& fill, Geom::PathVector& st
         stroke = origin->MakePathVector(); // Note origin was replaced above by stroke!
     }
 
+    if (units > 1) stroke *= normalize.inverse();
     if (!pen.isIdentity()) stroke *= pen.inverse();
     delete origin;
     delete offset;
