@@ -6,6 +6,11 @@ in front; click either exposed square to activate it, or double-click to open
 the existing native paint editor. Mixed paints have an indicator rather than
 an averaged colour. Gradients retain their paint when the editor is opened.
 
+The mixed-paint indicator compares mesh patch arrays, including
+placements that reference the same mesh. Text spans count their
+inherited gradients in both fill and stroke. Reversing the order of
+the selected objects leaves the result unchanged.
+
 The shared Fill and Stroke pickers follow the window and panel that
 opened them. Two drawings may reuse the same SVG swatch ID. Loading
 the other drawing's Properties panel in the background leaves the

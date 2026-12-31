@@ -42,6 +42,7 @@
 #include "object/sp-flowtext.h"
 #include "object/sp-hatch.h"
 #include "object/sp-linear-gradient.h"
+#include "object/sp-mesh-gradient.h"
 #include "object/sp-path.h"
 #include "object/sp-pattern.h"
 #include "object/sp-radial-gradient.h"
@@ -499,7 +500,7 @@ objects_query_fillstroke (const std::vector<SPItem*> &objects, SPStyle *style_re
             return QUERY_STYLE_MULTIPLE_DIFFERENT;  // different types of paint
         }
 
-        if (paint_res->set && paint->set && paint_res->isPaintserver()) {
+        if (!paintImpossible && paint_res->set && paint_effectively_set && paint_res->isPaintserver()) {
             // both previous paint and this paint were a server, see if the servers are compatible
 
             SPPaintServer *server_res = isfill ? style_res->getFillPaintServer() : style_res->getStrokePaintServer();
@@ -555,6 +556,15 @@ objects_query_fillstroke (const std::vector<SPItem*> &objects, SPStyle *style_re
                 if (hat_res != hat) {
                     return QUERY_STYLE_MULTIPLE_DIFFERENT; // different hatch roots
                 }
+            } else if (auto mesh_res = cast<SPMeshGradient>(server_res)) {
+                // Mesh placements can share the same patch array through
+                // href, just as linear gradients share their stop vector.
+                auto mesh = cast<SPMeshGradient>(server);
+                if (!mesh || mesh->getArray() != mesh_res->getArray()) {
+                    return QUERY_STYLE_MULTIPLE_DIFFERENT;
+                }
+            } else if (server != server_res) {
+                return QUERY_STYLE_MULTIPLE_DIFFERENT;
             }
         }
 

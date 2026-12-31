@@ -197,6 +197,60 @@ TEST_F(ObjectTest, StyleFontSizes) {
     EXPECT_FLOAT_EQ(eight->style->stroke_width.computed, 118.58541);
 }
 
+TEST(TextPaintSources, ServerIdentityIsIndependentOfSelectionOrder)
+{
+    auto doc = SPDocument::createNewDocFromMem(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="a"><stop stop-color="#ff0000"/><stop offset="1" stop-color="#000000"/></linearGradient>
+    <linearGradient id="b"><stop stop-color="#00ff00"/><stop offset="1" stop-color="#000000"/></linearGradient>
+    <linearGradient id="also-a" xlink:href="#a"/>
+    <meshgradient id="grid"><meshrow><meshpatch>
+      <stop path="l40,0" stop-color="#ff0000"/><stop path="l0,30" stop-color="#ffffff"/>
+      <stop path="l-40,0" stop-color="#000000"/><stop path="l0,-30" stop-color="#0000ff"/>
+    </meshpatch></meshrow></meshgradient>
+    <meshgradient id="grid-two"><meshrow><meshpatch>
+      <stop path="l40,0" stop-color="#00ff00"/><stop path="l0,30" stop-color="#ffffff"/>
+      <stop path="l-40,0" stop-color="#000000"/><stop path="l0,-30" stop-color="#0000ff"/>
+    </meshpatch></meshrow></meshgradient>
+    <meshgradient id="also-grid" xlink:href="#grid" gradientTransform="translate(4 5)"/>
+  </defs>
+  <rect id="mesh" width="40" height="30" fill="url(#grid)" stroke="url(#grid)"/>
+  <rect id="placed" width="40" height="30" fill="url(#also-grid)" stroke="url(#also-grid)"/>
+  <rect id="other" width="40" height="30" fill="url(#grid-two)" stroke="url(#grid-two)"/>
+  <rect id="line" width="40" height="30" fill="url(#a)" stroke="url(#a)"/>
+  <text id="explicit"><tspan fill="url(#also-a)" stroke="url(#also-a)">Hi</tspan></text>
+  <text id="inherited" fill="url(#b)" stroke="url(#b)"><tspan>Hi</tspan></text>
+  <text id="same" fill="url(#a)" stroke="url(#a)"><tspan>Hi</tspan></text>
+</svg>)svg"sv);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto check = [&](char const *left, char const *right, int expected) {
+        SCOPED_TRACE(left);
+        SCOPED_TRACE(right);
+        auto first = cast<SPItem>(doc->getObjectById(left));
+        auto second = cast<SPItem>(doc->getObjectById(right));
+        ASSERT_TRUE(first && second);
+        for (int pass = 0; pass < 2; ++pass) {
+            SCOPED_TRACE(pass);
+            auto const sources = sp_desktop_paint_sources({first, second});
+            ASSERT_EQ(sources.size(), 2u);
+            for (auto prop : {QUERY_STYLE_PROPERTY_FILL, QUERY_STYLE_PROPERTY_STROKE}) {
+                SCOPED_TRACE(prop);
+                SPStyle query(doc.get());
+                EXPECT_EQ(sp_desktop_query_style_from_list(sources, &query, prop), expected);
+            }
+            std::swap(first, second);
+        }
+    };
+    check("mesh", "explicit", QUERY_STYLE_MULTIPLE_DIFFERENT);
+    check("mesh", "other", QUERY_STYLE_MULTIPLE_DIFFERENT);
+    check("mesh", "placed", QUERY_STYLE_MULTIPLE_SAME);
+    check("line", "inherited", QUERY_STYLE_MULTIPLE_DIFFERENT);
+    check("line", "same", QUERY_STYLE_MULTIPLE_SAME);
+    check("line", "explicit", QUERY_STYLE_MULTIPLE_SAME);
+}
+
 /*
  * A text's fill and stroke are those of its characters: the paint panels query the spans
  * holding them, not the <text> element, which can say none while its spans are painted.
