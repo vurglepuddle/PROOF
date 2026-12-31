@@ -14,8 +14,19 @@
 
 #include "sp-mask.h"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <2geom/transforms.h>
+
+#include "colors/spaces/base.h"
+#include "imported-mask.h"
+#include "paint-visibility.h"
+#include "sp-item-group.h"
+#include "sp-path.h"
+#include "sp-rect.h"
+#include "style.h"
+#include "svg/css-ostringstream.h"
 
 #include "display/drawing-group.h"
 
@@ -25,6 +36,71 @@
 #include "sp-defs.h"                                 // for SPDefs
 #include "sp-item.h"                                 // for SPItem, SP_ITEM_...
 #include "xml/document.h"                            // for Document
+
+namespace {
+
+constexpr char const *extent_names[] = {"x", "y", "width", "height"};
+
+std::string extent_of(SPObject const &object)
+{
+    std::string extent;
+    for (auto key : extent_names) {
+        auto value = object.getAttribute(key);
+        if (!value || !*value) return {};
+        if (!extent.empty()) extent += ' ';
+        extent += value;
+    }
+    return extent;
+}
+
+} // namespace
+
+void Inkscape::grow_imported_mask(SPMask &mask, SPGroup const &owner)
+{
+    // Clip off leaves the target visible beyond the mask art. Imported
+    // paths already use the wrapper's coordinates. Moving one independently
+    // by transform, sharing its mask or editing its backdrop opts out.
+    auto marker = mask.getAttribute("proof:mask-auto-extent");
+    if (!marker || !*marker || mask.cloned || mask.hrefcount != 1 || mask.document->isSeeking() ||
+        owner.children.size() != 1 || owner.hrefcount || mask.getAttribute("transform") ||
+        g_strcmp0(mask.getAttribute("proof:ai-mask-clipping"), "false") ||
+        g_strcmp0(mask.getAttribute("maskUnits"), "userSpaceOnUse") ||
+        g_strcmp0(mask.getAttribute("maskContentUnits"), "userSpaceOnUse")) return;
+
+    auto path = cast<SPPath>(owner.firstChild());
+    auto bg = cast<SPRect>(mask.firstChild());
+    if (!path || path->cloned || path->getAttribute("transform") || !path->transform.isIdentity() || path->hrefcount ||
+        !bg || bg->cloned || bg->hrefcount || bg->getAttribute("transform") || !bg->transform.isIdentity() ||
+        bg->getClipObject() || bg->getMaskObject() || paint_hidden(*bg) ||
+        bg->rx.computed || bg->ry.computed || g_strcmp0(bg->getAttribute("proof:mask-backdrop"), "white") ||
+        extent_of(mask) != marker || extent_of(*bg) != marker) return;
+
+    auto style = bg->style;
+    if (!style->fill.isColor() || !style->stroke.isNone() ||
+        style->opacity.as_double() != 1 || style->fill_opacity.as_double() != 1 ||
+        style->mix_blend_mode.value != SP_CSS_BLEND_NORMAL || style->getFilter()) return;
+    // Do not round a slightly edited colour to white at display precision.
+    auto const &colour = style->fill.getColor();
+    if (!colour.getSpace() || colour.getSpace()->getComponentType() != Colors::Space::Type::RGB ||
+        colour.size() < 3 || colour.getOpacity() != 1 || colour[0] != 1 || colour[1] != 1 || colour[2] != 1) return;
+
+    // Use the same unmasked painted bounds as the writer. Grow both
+    // regions in the path's transaction, independent of any canvas views.
+    auto painted = owner.visualBounds(Geom::identity(), true, true, false);
+    auto area = bg->geometricBounds(bg->transform);
+    if (!painted || !area || area->contains(*painted)) return;
+    painted->expandBy(std::max(1.0, std::max(painted->width(), painted->height()) * 0.1));
+    area.unionWith(painted);
+    double const values[] = {area->left(), area->top(), area->width(), area->height()};
+    for (auto value : values) if (!std::isfinite(value)) return;
+    for (unsigned i = 0; i < std::size(values); ++i) {
+        CSSOStringStream value;
+        value << values[i];
+        mask.getRepr()->setAttribute(extent_names[i], value.str());
+        bg->getRepr()->setAttribute(extent_names[i], value.str());
+    }
+    mask.getRepr()->setAttribute("proof:mask-auto-extent", extent_of(mask));
+}
 
 SPMask::SPMask()
 {

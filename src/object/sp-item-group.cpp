@@ -32,6 +32,7 @@
 #include "sp-defs.h"
 #include "sp-desc.h"
 #include "sp-flowtext.h"
+#include "imported-mask.h"
 #include "sp-mask.h"
 #include "sp-offset.h"
 #include "nested-root.h"
@@ -190,6 +191,11 @@ void SPGroup::update(SPCtx *ctx, unsigned int flags) {
 void SPGroup::modified(guint flags) {
     //std::cout << "SPGroup::modified(): " << (getId()?getId():"null") << std::endl;
     SPLPEItem::modified(flags);
+    // The children's geometry is current. Unlike update(), modified()
+    // runs with Undo active, so one step restores path and mask together.
+    if (!cloned && (flags & SP_OBJECT_CHILD_MODIFIED_FLAG)) {
+        if (auto mask = getMaskObject()) Inkscape::grow_imported_mask(*mask, *this);
+    }
     if (flags & SP_OBJECT_MODIFIED_FLAG) {
         flags |= SP_OBJECT_PARENT_MODIFIED_FLAG;
     }

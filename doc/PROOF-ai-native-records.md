@@ -1814,11 +1814,18 @@ for ordinary colour and mask coverage. A gradient used in both contexts keeps
 its original CMYK channels outside the mask. Nested construction restores the
 previous coverage-colour context rather than unconditionally leaving it.
 
-**Editing limit:** the mask region and white backdrop are finite, sized at
-import time. Moving or transforming the wrapper carries them with the art;
-later anchor or stroke edits that expand beyond the initial region can need
-the region/backdrop enlarged. Save/reopen and mask colour edits are checked;
-this is not a certification of every subsequent editing operation.
+**Growing a path.** For a new import with Clip off and a single path in the
+wrapper's coordinates, extending the path or widening its stroke also grows
+the mask region and generated white backdrop. They grow together, never
+shrink around a later edit and are part of the same Undo. The recorded
+`proof:mask-auto-extent` must still match both rectangles. Moving or
+transforming the wrapper carries everything together. A separately
+transformed path, shared mask, edited backdrop or region, other target
+types and older SVGs without the recorded extent retain finite bounds.
+
+`ai-mask-output-smoke.py --growth-only` makes a native file, reopens it,
+extends a stroke through its original boundary and checks the remaining
+gap on the canvas, in the native copy and on both PDF pages.
 
 Inverted or unlinked masks, coloured/named-ink paints, raster, pattern, mesh,
 text, symbol or foreign artwork in a mask, other blend modes and knockout

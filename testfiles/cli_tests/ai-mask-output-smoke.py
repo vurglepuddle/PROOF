@@ -17,7 +17,6 @@ import re
 import subprocess
 import xml.etree.ElementTree as ET
 
-import numpy as np
 from PIL import Image
 
 SVG = '{http://www.w3.org/2000/svg}'
@@ -151,6 +150,7 @@ def group_control():
 
 
 def pixels(png):
+    import numpy as np
     with Image.open(png) as im:
         return np.asarray(im.convert('RGB'), dtype=np.int16)
 
@@ -158,6 +158,7 @@ def pixels(png):
 def compare(a_png, b_png, scale=1.0, reach=3, regions=None):
     """Per region: the largest channel difference, the mean, the share of pixels more than 24 apart,
     and the shift of b (in pixels, within `reach`) that matches a best."""
+    import numpy as np
     a, b = pixels(a_png), pixels(b_png)
     out = {}
     for name, (x0, y0, x1, y1) in (regions or REGIONS).items():
@@ -224,6 +225,7 @@ def main():
     ap.add_argument('--pdftoppm', type=Path)
     ap.add_argument('--pdftocairo', type=Path, help="default: beside --pdftoppm")
     ap.add_argument('--output', required=True, type=Path)
+    ap.add_argument('--growth-only', action='store_true', help='only a path extended inside an imported Clip-off mask')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -271,6 +273,55 @@ def main():
         png = out / f'{label}.png'
         run(label + '-draw', exe, svg, '--export-background=white', f'--export-filename={png}')
         return png
+
+    if args.growth_only:
+        # Start in SVG, make an actual Illustrator file, then edit its
+        # imported path. Keep a black stripe between the two visible ends.
+        if not args.pdftocairo:
+            ap.error('--growth-only requires --pdftocairo')
+        source = out / 'start.svg'
+        source.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" '
+            'width="200pt" height="100pt" viewBox="0 0 200 100">'
+            '<defs><mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" '
+            'proof:ai-mask-clipping="false" x="0" y="30" width="64" height="40">'
+            '<rect x="0" y="30" width="64" height="40" fill="white" proof:mask-backdrop="white"/>'
+            '<path d="M32 30 H42 V70 H32 Z" fill="black"/></mask></defs>'
+            '<g mask="url(#m)"><path d="M20 50 H55" style="stroke:#000;stroke-width:2;fill:none"/></g>'
+            '</svg>', encoding='utf-8')
+        initial, svg = out / 'initial.ai', out / 'import.svg'
+        run('initial', exe, source, native, f'--export-filename={initial}')
+        p = run('import', exe, initial, f'--export-filename={svg}')
+        check('unclipped path opens natively', opens_natively(p) and
+              records_of(initial).count(b'%_0 /Bool (Clipping) ,') == 1)
+        root = ET.parse(svg).getroot()
+        path = next(g.find(SVG + 'path') for g in root.iter(SVG + 'g') if g.get('mask'))
+        actions = (f'--actions=select-by-id:{path.attrib["id"]};object-set-attribute:d,M20 50 H140;'
+                   'object-set-property:stroke-width,30;select-clear')
+        edited = out / 'grown.svg'
+        run('grow', exe, svg, actions, f'--export-filename={edited}')
+        ai, pdf = out / 'grown.ai', out / 'grown.pdf'
+        run('save', exe, edited, native, f'--export-filename={ai}')
+        run('pdf', exe, edited, f'--export-filename={pdf}')
+        check('native copy keeps Clip off', records_of(ai).count(b'%_0 /Bool (Clipping) ,') == 1)
+        check('PDF carries a luminosity mask', soft_masks(pdf) == 1)
+        for name, src in [('canvas', edited), ('native', ai), ('pdf', pdf), ('embedded', ai)]:
+            png = out / f'{name}.png'
+            if name in ('canvas', 'native'):
+                p = run(name + '-draw', exe, src, '--export-background=white', '--export-width=200',
+                        f'--export-filename={png}')
+                if name == 'native':
+                    check('grown path reopens natively', opens_natively(p))
+            else:
+                run(name + '-render', args.pdftocairo, '-scale-to-x', '200', '-scale-to-y', '100',
+                    '-png', '-singlefile', src, out / name)
+            with Image.open(png) as image:
+                im = image.convert('L')
+                values = [im.getpixel(pt) for pt in ((25, 50), (25, 39), (130, 50), (130, 61),
+                                                     (37, 50), (37, 39), (145, 50), (80, 69))]
+                check(name + ' shows growth and keeps the gap',
+                      max(values[:4]) < 20 and min(values[4:]) > 235, values)
+        return int(not all(c['passed'] for c in checks))
 
     source = out / 'control.svg'
     source.write_text(control(), encoding='utf-8')

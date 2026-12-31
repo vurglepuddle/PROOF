@@ -8155,6 +8155,92 @@ TEST_F(AiNativeImportTest, PerceptualCmykKeepsEditableInksWhileReseparatingTheRe
     EXPECT_EQ(stops.back().color, AN::Color::cmyk(0, 0, 1, 0));
 }
 
+TEST_F(AiNativeImportTest, UnclippedPathGrowsThroughItsMaskInOneUndo)
+{
+    auto const line = std::string("0 G 2 w\n20 50 m 55 50 L S\n");
+    for (bool stroke : {false, true}) {
+        SCOPED_TRACE(stroke ? "stroke" : "anchor");
+        auto b = make(records(layer(line + vector_mask("", 0)), {}, false));
+        auto control = make(records(layer(line), {}, false));
+        ASSERT_TRUE(b && control);
+        auto doc = b->document.get();
+        auto ref = control->document.get();
+        auto paths = elements(doc->getReprRoot(), "svg:path");
+        auto bare = elements(ref->getReprRoot(), "svg:path");
+        ASSERT_EQ(paths.size(), 1u);
+        ASSERT_EQ(bare.size(), 1u);
+        auto masks = elements(doc->getDefs()->getRepr(), "svg:mask");
+        ASSERT_EQ(masks.size(), 1u);
+        auto mask = masks.front();
+        auto backgrounds = elements(mask, "svg:rect");
+        ASSERT_EQ(backgrounds.size(), 1u);
+        auto bg = backgrounds.front();
+        auto const prior = page_pixels(doc);
+        ASSERT_LE(largest_difference(prior, page_pixels(ref)), 2);
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        DocumentUndo::setUndoSensitive(doc, true);
+        auto const edit = [stroke](XML::Node *path) {
+            if (stroke) path->setAttribute("style", attr(path, "style") + ";stroke-width:30");
+            else path->setAttribute("d", "M20,50 H140");
+        };
+        edit(paths.front());
+        edit(bare.front());
+        DocumentUndo::done(doc, RC_("Undo", "Extend masked path"), "");
+        auto const full = page_pixels(ref);
+        ASSERT_GT(largest_difference(prior, full), 100);
+        EXPECT_LE(largest_difference(full, page_pixels(doc)), 2);
+        for (auto name : {"x", "y", "width", "height"}) EXPECT_EQ(attr(bg, name), attr(mask, name));
+
+        auto const saved = AN::write_records(doc);
+        ASSERT_TRUE(saved.refused.empty()) << saved.refused.front();
+        EXPECT_EQ(occurrences(saved.records, "%_0 /Bool (Clipping) ,\n"), 1u);
+        auto reopened = make(saved.records);
+        ASSERT_TRUE(reopened);
+        EXPECT_LE(largest_difference(full, page_pixels(reopened->document.get())), 2);
+        ASSERT_TRUE(DocumentUndo::undo(doc));
+        EXPECT_EQ(page_pixels(doc), prior);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        ASSERT_TRUE(DocumentUndo::redo(doc));
+        EXPECT_LE(largest_difference(full, page_pixels(doc)), 2);
+    }
+}
+
+TEST_F(AiNativeImportTest, EditedOrSharedMaskBackdropStaysFinite)
+{
+    for (std::string_view change : {"rect", "region", "paint", "transform", "shared", "ordinary"}) {
+        SCOPED_TRACE(change);
+        auto b = make(records(layer("0 G 2 w\n20 50 m 55 50 L S\n" + vector_mask("", 0)), {}, false));
+        ASSERT_TRUE(b);
+        auto doc = b->document.get();
+        auto paths = elements(doc->getReprRoot(), "svg:path");
+        auto masks = elements(doc->getDefs()->getRepr(), "svg:mask");
+        ASSERT_EQ(paths.size(), 1u);
+        ASSERT_EQ(masks.size(), 1u);
+        auto mask = masks.front();
+        auto backgrounds = elements(mask, "svg:rect");
+        ASSERT_EQ(backgrounds.size(), 1u);
+        auto bg = backgrounds.front();
+        auto path = paths.front();
+        if (change == "rect") bg->setAttribute("width", "20");
+        if (change == "region") mask->setAttribute("height", "1");
+        if (change == "paint") bg->setAttribute("style", "fill:#808080");
+        if (change == "transform") bg->setAttribute("transform", "translate(2)");
+        if (change == "ordinary") mask->removeAttribute("proof:mask-auto-extent");
+        if (change == "shared") {
+            auto copy = path->parent()->duplicate(doc->getReprDoc());
+            path->parent()->parent()->appendChild(copy);
+            Inkscape::GC::release(copy);
+        }
+        doc->ensureUpToDate();
+        auto const width = attr(bg, "width");
+        auto const region = attr(mask, "width");
+        path->setAttribute("d", "M20,50 H140");
+        doc->ensureUpToDate();
+        EXPECT_EQ(attr(bg, "width"), width);
+        EXPECT_EQ(attr(mask, "width"), region);
+    }
+}
+
 TEST_F(AiNativeImportTest, WrittenOpacityMasksReadBackAndDrawAsTheyDid)
 {
     // Masks as Illustrator writes them, in a CMYK document: Clip on and off, greys and a K-only

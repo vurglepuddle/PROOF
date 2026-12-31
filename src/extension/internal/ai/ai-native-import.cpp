@@ -1190,6 +1190,12 @@ XML::Node *Builder::masked(XML::Node *art, std::vector<Node> const &mask, bool c
     m->setAttribute("y", num(box.top()));
     m->setAttribute("width", num(box.width()));
     m->setAttribute("height", num(box.height()));
+    // Only these paths share the wrapper's exact local coordinates.
+    // Record the generated extent so a deliberate resize opts out.
+    if (!clipped && std::string_view(art->name()) == "svg:path" && !art->attribute("transform")) {
+        m->setAttribute("proof:mask-auto-extent", num(box.left()) + " " + num(box.top()) + " " +
+                                                  num(box.width()) + " " + num(box.height()));
+    }
     auto const was_mask = std::exchange(_in_opacity_mask, true);
     children(m, mask, false);
     _in_opacity_mask = was_mask;

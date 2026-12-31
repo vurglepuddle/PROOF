@@ -974,6 +974,13 @@ case "$scope" in
             AiNativeImportTest.ALinkedPictureThatIsGoneIsLeftOutOfTheComparison \
             AiNativeImportTest.RepeatedNativePicturesShareOnlyIdenticalDecodedSamples \
             AiNativeImportTest.RepeatedNativePicturesRespectInkAndDocumentBoundaries \
+            AiNativeImportTest.UnclippedPathGrowsThroughItsMaskInOneUndo \
+            AiNativeImportTest.EditedOrSharedMaskBackdropStaysFinite \
+            AiNativeImportTest.UnclippedOpacityMaskBackdropIncludesOffboardArtworkAndStrokes \
+            AiNativeImportTest.UnclippedOpacityMasksCompositeOnWhiteAndKeepNestedCoverage \
+            AiNativeImportTest.WrittenOpacityMasksReadBackAndDrawAsTheyDid \
+            AiNativeImportTest.MasksMadeInProofAreWrittenWithClipOn \
+            AiNativeImportTest.MasksOutsideTheWrittenSubsetAreRefusedByName \
             AiNativeImportTest.LegacyPicturesKeepOpaquePixelsTransformsAndFitting \
             AiNativeImportTest.LegacyPicturesKeepGrayAndCmykSamples \
             AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \
@@ -1047,6 +1054,11 @@ case "$scope" in
         run_pdf_check calibrated-grey 1 --reprint-icc
         run_pdf_check spot16 6
         placed=$(mktemp -d "$build/placed.XXXXXXXX")
+        PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/ai-mask-output-smoke.py \
+            --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+            --pdftocairo "$prefix/bin/pdftocairo.exe" --growth-only --output "$(cygpath -am "$placed/growth")" \
+            | tr -d '\r' | tee "$placed/growth.log"
+        grep -Fq 'PASS embedded shows growth and keeps the gap' "$placed/growth.log"
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/placed-page-export-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
             --pdftoppm "$prefix/bin/pdftoppm.exe" --native-only --output "$(cygpath -am "$placed/result")" \

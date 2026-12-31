@@ -30,7 +30,9 @@ partial text opacity from an unsupported combination.
 
 **Inks** checks fitted mesh copies, whole-mesh previews, Eyedropper
 gestures, protected styles, changes through linked meshes and the
-line-length handle on positioned text. Direct Selection checks cover
+line-length handle on positioned text. It tests all four Character actions
+at the caret and across runs, including Undo and switching keymaps.
+Direct Selection checks cover
 foreground picks, transformed clipping paths, shared placements,
 document replacement and Undo in the mask and its contents. Separate
 examples check release positions and legacy text frames made with a
@@ -43,7 +45,9 @@ after retracting a handle. The grouped
 popup checks open a local window on an isolated desktop. They cover
 numeric entry and cancelling a preview if either shape goes away
 or its outline changes.
-**Pictures** checks independent smoothing on pictures and masks. Its native
+**Pictures** checks independent smoothing on pictures and masks. It also
+extends a path in an imported opacity mask and checks Undo, the editable
+copy and both PDF pages against the visible stroke and gap. Its native
 save checks include four-decimal CMYK channels through SVG and two native
 saves, with profile, preview and rendering intent controls. The Links panel
 checks use a simulated file chooser to cover selection, relinking, Undo
