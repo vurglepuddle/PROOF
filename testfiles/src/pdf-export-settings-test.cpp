@@ -4663,6 +4663,59 @@ TEST_F(PdfExportSettingsTest, PageInformationUsesOffsetWithoutOtherMarks)
     expect_settings(PdfExportSettings::load(*out), settings);
 }
 
+TEST_F(PdfExportSettingsTest, ZeroBleedExplainsWhySelectedMarksDoNotPrint)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto expected = PdfExportSettings::defaults(*out);
+    expected.page_bleed = false;
+    expected.bleed_marks = true;
+    expected.apply(*out);
+    bool const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto all = control<Gtk::CheckButton>(dialog, "PdfAllPrinterMarks");
+        auto trim = control<Gtk::CheckButton>(dialog, "PdfTrimMarks");
+        auto bleed = control<Gtk::CheckButton>(dialog, "PdfBleedMarks");
+        auto document = control<Gtk::CheckButton>(dialog, "PdfUsePageBleed");
+        auto right = control<Gtk::SpinButton>(dialog, "PdfBleedRight");
+        auto mode = control<Gtk::ComboBoxText>(dialog, "PdfTextMode");
+        auto summary = control<Gtk::Label>(dialog, "PdfSummary");
+        ASSERT_TRUE(sections && all && trim && bleed && document && right && mode && summary);
+        sections->select_row(*sections->get_row_at_index(2));
+        auto const omitted = _("No bleed marks will be drawn, because the bleed is 0 pt on every side.");
+        auto const none = _("No printer’s marks");
+        auto const marks = Glib::ustring::compose(_("Bleed marks on pages with bleed, %1 pt offset and %2 pt weight"),
+                                                  expected.trim_mark_offset, expected.trim_mark_weight);
+        auto shows = [&](Glib::ustring const &line) { return summary->get_text().find(line) != Glib::ustring::npos; };
+        EXPECT_TRUE(bleed->get_active() && all->get_inconsistent());
+        EXPECT_TRUE(shows(omitted) && shows(none) && !shows(marks));
+        trim->set_active(true);
+        EXPECT_TRUE(shows(omitted) && !shows(none) && !shows(marks));
+        trim->set_active(false);
+        right->set_value(0.01);
+        EXPECT_TRUE(!shows(omitted) && !shows(none) && shows(marks));
+        right->set_value(0);
+        EXPECT_TRUE(shows(omitted) && shows(none));
+        document->set_active(true);
+        EXPECT_TRUE(!shows(omitted) && !shows(none) && shows(marks));
+        document->set_active(false);
+        mode->set_active_id("LaTeX");
+        EXPECT_TRUE(!shows(omitted) && shows(none) && !shows(marks));
+        mode->set_active_id("embed");
+        EXPECT_TRUE(bleed->get_active() && shows(omitted) && shows(none));
+        bleed->set_active(false);
+        EXPECT_TRUE(!shows(omitted) && shows(none) && !shows(marks));
+        bleed->set_active(true);
+    });
+    ASSERT_TRUE(accepted);
+    expect_settings(PdfExportSettings::load(*out), expected);
+}
+
 TEST_F(PdfExportSettingsTest, AllPrinterMarksFollowsTheAvailableChoices)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

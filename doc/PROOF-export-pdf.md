@@ -521,6 +521,11 @@ would overlap a bleed line, one line marks both edges. With bleed marks
 alone you see the four sides of the bleed box, including any sides
 that meet the trim.
 
+If you set all four bleed amounts to zero, both **Marks and Bleeds** and
+**Summary** explain why the bleed marks will be omitted. The checkbox
+stays on. Enter a positive amount on any side to include them again.
+Other marks still print as selected.
+
 The offset stays a minimum measured from the trim. Where the page has
 bleed marks, all the marks also clear the bleed by at least 2 pt.
 Check the sheet size if the printer has a tight paper limit.

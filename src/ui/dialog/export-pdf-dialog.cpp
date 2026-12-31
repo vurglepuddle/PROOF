@@ -2183,7 +2183,14 @@ private:
         _registration.set_visible(!latex);
         _colour_bar.set_visible(_can_add_colour_bar && !latex);
         _page_information.set_visible(_can_add_page_information && !latex);
-        bool const any = trim || bleed_marks || registration || colour_bar || info;
+        // Keep the requested marks and their editable sizes. A zero
+        // override rules out bleed marks on every page, unlike document
+        // bleed, which can vary from one artboard to another.
+        bool const other_marks = trim || registration || colour_bar || info;
+        bool const any = other_marks || bleed_marks;
+        bool const omit_bleed_marks = bleed_marks && _settings.trim_only();
+        bool const prints_marks = other_marks || (bleed_marks && !omit_bleed_marks);
+        auto const omitted = _("No bleed marks will be drawn, because the bleed is 0 pt on every side.");
         bool const all = trim && (!_can_add_bleed_marks || bleed_marks) && registration &&
                          (!_can_add_colour_bar || colour_bar) &&
                          (!_can_add_page_information || info);
@@ -2203,15 +2210,20 @@ private:
                 marks += Glib::ustring::compose(_("Each corner gets two Roman trim marks, %1 pt long and %2 pt thick. "),
                                                 TrimMarks::LENGTH, _settings.trim_mark_weight);
             }
-            if (bleed_marks) {
+            if (omit_bleed_marks) {
+                marks += omitted;
+                if (other_marks) marks += " ";
+            } else if (bleed_marks) {
                 marks += _("Bleed marks follow the outer edge of the included bleed. "
                            "A trim line doubles as a bleed mark where the two would overlap. ");
             }
             if (registration) marks += _("Registration targets sit at the middle of each side. ");
             if (colour_bar) marks += _("The bar shows each process ink at full and half strength below the page. ");
             if (info) marks += _page_information.get_tooltip_text() + " ";
-            marks += Glib::ustring::compose(_("Marks start at least %1 pt from trim and clear the bleed. "
-                                              "Only pages can have marks."), _settings.trim_mark_offset);
+            if (!omit_bleed_marks || other_marks) {
+                marks += Glib::ustring::compose(_("Marks start at least %1 pt from trim and clear the bleed. "
+                                                  "Only pages can have marks."), _settings.trim_mark_offset);
+            }
         }
         _marks_detail.set_text(marks);
         _settings.rasterize = _rasterize.get_active();
@@ -2277,7 +2289,9 @@ private:
             text += "\n" + Glib::ustring::compose(_("Trim marks with %1 pt offset and %2 pt weight"),
                                                   _settings.trim_mark_offset, _settings.trim_mark_weight);
         }
-        if (bleed_marks) {
+        if (omit_bleed_marks) {
+            text += "\n" + Glib::ustring(omitted);
+        } else if (bleed_marks) {
             text += "\n" + Glib::ustring::compose(_("Bleed marks on pages with bleed, %1 pt offset and %2 pt weight"),
                                                   _settings.trim_mark_offset, _settings.trim_mark_weight);
         }
@@ -2290,7 +2304,7 @@ private:
         if (info) {
             text += "\n" + Glib::ustring::compose(_("Page information with %1 pt offset"), _settings.trim_mark_offset);
         }
-        if (!any) text += "\n" + Glib::ustring(_("No printer’s marks"));
+        if (!prints_marks) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
         text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Omit layer switches"));
         if (_can_embed_thumbnails) {
