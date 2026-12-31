@@ -6003,6 +6003,96 @@ TEST_F(AiNativeImportTest, ALinkedPictureThatChangedSinceTheSaveIsLeftOutOfTheCo
     EXPECT_TRUE(Extension::Internal::open_ai_native(fixture(reshaped, {old_page}), reason)) << reason;
 }
 
+TEST_F(AiNativeImportTest, MissingPictureComparesTheCompositeAtTheKeptResolution)
+{
+    std::string gray;
+    for (int i = 0; i < 200; ++i) gray += argb(255, 128, 128, 128);
+    auto picture = linked("Q:\\Jobs\\missing-thumbnail.png", {}, kept_preview(20, 10, gray));
+    std::string const old = "10 20 50 40 4 4 0";
+    auto const box = picture.find(old);
+    ASSERT_NE(box, std::string::npos);
+    picture.replace(box, old.size(), "0 0 200 100 4 4 0");
+    auto const src = records(layer(picture), {}, false);
+    // Half black and half white in every thumbnail pixel. A direct
+    // high-resolution comparison sees stripes, the kept preview sees gray.
+    std::string stripes = "0 g";
+    for (int x = 0; x < 200; x += 10) stripes += " " + std::to_string(x) + " 0 5 100 re f";
+    std::string reason;
+    auto good = Extension::Internal::open_ai_native(fixture(src, {stripes}), reason);
+    ASSERT_TRUE(good) << reason;
+    EXPECT_EQ(good->missing_links, std::vector<std::string>{"missing-thumbnail.png"});
+    ASSERT_EQ(good->differences.size(), 1u);
+    EXPECT_LT(good->differences[0].lightness, .001);
+    EXPECT_LT(good->differences[0].colour, .001);
+    bool sampled = false, warned = false;
+    for (auto const &note : good->notes) {
+        sampled |= note.find("kept picture resolution") != std::string::npos;
+        warned |= note.find("linked picture can't be found") != std::string::npos;
+        EXPECT_EQ(note.find("wasn't compared with the page"), std::string::npos);
+    }
+    EXPECT_TRUE(sampled && warned);
+    auto images = elements(good->document->getReprRoot(), "svg:image");
+    ASSERT_EQ(images.size(), 1u);
+    EXPECT_NE(attr(images.front(), "xlink:href").find("missing-thumbnail.png"), std::string::npos);
+    int w = 0, h = 0;
+    auto const pixels = pixels_of(attr(images.front(), SPImage::LINK_PREVIEW_ATTRIBUTE), w, h);
+    EXPECT_EQ(w, 20);
+    EXPECT_EQ(h, 10);
+    ASSERT_EQ(pixels.size(), 800u);
+    EXPECT_EQ(static_cast<unsigned char>(pixels[0]), 128);
+
+    // Both directions matter. The missing link covers the entire page.
+    auto const overlay = "0 g\n40 20 m 40 80 L 160 80 L 160 20 L h f\n";
+    auto const changed = records(layer(picture + overlay), {}, false);
+    auto const on_page = stripes + " 0 g 40 20 120 60 re f";
+    EXPECT_TRUE(Extension::Internal::open_ai_native(fixture(changed, {on_page}), reason)) << reason;
+    auto const lost = fixture(changed, {stripes});
+    EXPECT_FALSE(Extension::Internal::open_ai_native(lost, reason));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+    auto kept = Extension::Internal::open_ai_native(lost, reason, Extension::Internal::AiKeepDiffering::All);
+    ASSERT_TRUE(kept && kept->differing);
+    EXPECT_GT(kept->differences[0].lightness, .30);
+    EXPECT_FALSE(Extension::Internal::open_ai_native(fixture(src, {on_page}), reason));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+}
+
+TEST_F(AiNativeImportTest, MissingPictureSamplingRespectsRotationAndUnavailablePreviews)
+{
+    std::string gray;
+    for (int i = 0; i < 200; ++i) gray += argb(255, 128, 128, 128);
+    auto make = [&](std::string const &preview, std::string const &placement) {
+        auto picture = linked("Q:\\Jobs\\missing-placement.png", {}, preview);
+        std::string const old = "[1 0 0 -1 0 100] 10 20 50 40";
+        picture.replace(picture.find(old), old.size(), placement);
+        return records(layer(picture), {}, false);
+    };
+    // A quarter turn maps the thumbnail's 20 columns to the page's rows.
+    std::string pattern = "0 g";
+    for (int y = 0; y < 100; y += 5) pattern += " 0 " + std::to_string(y) + " 200 2.5 re f";
+    std::string reason;
+    std::string const placement = "[0 1 1 0 0 0] 0 0 100 200";
+    auto const turned = make(kept_preview(20, 10, gray), placement);
+    auto good = Extension::Internal::open_ai_native(fixture(turned, {pattern}), reason);
+    ASSERT_TRUE(good) << reason;
+    EXPECT_LT(good->differences[0].lightness, .002);
+    EXPECT_FALSE(Extension::Internal::open_ai_native(fixture(turned, {pattern + " 0 0 100 100 re f"}), reason));
+    EXPECT_NE(reason.find("draws differently"), std::string::npos) << reason;
+
+    // No useful thumbnail. Preserve the missing link and the exclusion note.
+    for (auto const &preview : {std::string(), kept_preview(1, 1, argb(255, 255, 0, 0))}) {
+        auto const src = make(preview, "[1 0 0 -1 0 100] 0 0 200 100");
+        auto fallback = Extension::Internal::open_ai_native(fixture(src, {pattern}), reason);
+        ASSERT_TRUE(fallback) << reason;
+        EXPECT_EQ(fallback->missing_links.size(), 1u);
+        bool excluded = false;
+        for (auto const &note : fallback->notes) {
+            excluded |= note.find("wasn't compared with the page") != std::string::npos;
+            EXPECT_EQ(note.find("kept picture resolution"), std::string::npos);
+        }
+        EXPECT_TRUE(excluded);
+    }
+}
+
 TEST_F(AiNativeImportTest, ALinkedPictureThatIsGoneIsLeftOutOfTheComparison)
 {
     // The page has the picture, mid grey, in its box. The records link a file that is gone,

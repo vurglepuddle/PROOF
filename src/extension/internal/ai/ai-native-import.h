@@ -121,6 +121,7 @@ struct MissingLink
     /// Where the picture lies: its four corners in the document's user units.
     std::array<Geom::Point, 4> box;
     bool preview = false; ///< Whether the document keeps a picture of it, which then shows there.
+    int preview_width = 0, preview_height = 0; ///< Pixel dimensions of the actual stand-in.
 };
 
 /// A linked picture that shows, whose file is found, and of which the document keeps the

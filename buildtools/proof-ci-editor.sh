@@ -955,6 +955,9 @@ case "$scope" in
             AiNativeImportTest.EndpointPaddingUsesIllustratorsFirstEndStop \
             AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
+            AiNativeImportTest.MissingPictureComparesTheCompositeAtTheKeptResolution \
+            AiNativeImportTest.MissingPictureSamplingRespectsRotationAndUnavailablePreviews \
+            AiNativeImportTest.ALinkedPictureThatIsGoneIsLeftOutOfTheComparison \
             AiNativeImportTest.LegacyPicturesKeepOpaquePixelsTransformsAndFitting \
             AiNativeImportTest.LegacyPicturesKeepGrayAndCmykSamples \
             AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \

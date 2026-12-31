@@ -23,6 +23,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -496,7 +497,8 @@ AiPageDifference weigh(Picture const &a, Picture const &b)
  *
  * @return how many pixels that is.
  */
-std::size_t leave_out(Picture &p, std::vector<std::array<Geom::Point, 4>> const &boxes, Geom::Rect const &board, double scale)
+std::size_t leave_out(Picture &p, std::vector<std::array<Geom::Point, 4>> const &boxes,
+                      Geom::Rect const &board, double scale, std::vector<bool> *excluded = nullptr)
 {
     constexpr double MARGIN = 2.0;
     std::vector<bool> out(std::size_t(p.w) * p.h, false);
@@ -540,8 +542,106 @@ std::size_t leave_out(Picture &p, std::vector<std::array<Geom::Point, 4>> const 
         ++count;
         p.rgb[i * 3] = p.rgb[i * 3 + 1] = p.rgb[i * 3 + 2] = 255;
     }
+    if (excluded) *excluded = std::move(out);
     return count;
 }
+
+// A saved link thumbnail describes a sampling grid in the placed picture's
+// coordinates. Compare the two whole composites on that grid so vectors over
+// the picture still count. Neither the editor's pixbuf nor the PDF cache is
+// resampled. The same grid is used for the coarse and finer comparisons.
+struct PreviewArea {
+    Geom::Point corner, across, down;
+    int width, height;
+    double area_per_sample;
+};
+
+std::optional<PreviewArea> preview_area(AiNative::MissingLink const &link)
+{
+    // matched() needs a one-pixel neighbourhood on both axes. Very small
+    // icons and placeholders cannot establish even one interior match.
+    if (!link.preview || link.preview_width < 3 || link.preview_height < 3) return {};
+    for (auto const &p : link.box) {
+        if (!std::isfinite(p.x()) || !std::isfinite(p.y())) return {};
+    }
+    auto const x = link.box[1] - link.box[0];
+    auto const y = link.box[3] - link.box[0];
+    auto const area = std::abs(Geom::cross(x, y));
+    if (!std::isfinite(area) || area < 1e-9) return {};
+    return PreviewArea{link.box[0], x, y, link.preview_width, link.preview_height,
+                       area / link.preview_width / link.preview_height};
+}
+
+class PreviewSampling
+{
+public:
+    PreviewSampling(std::vector<PreviewArea> const &areas, Geom::Rect const &board, double scale, int w, int h,
+                    std::vector<bool> const &excluded)
+        : _w(w), _h(h)
+    {
+        if (areas.empty()) return;
+        // Bounded by the 600-pixel comparison side, independent of the
+        // file's original resolution and of the number of placements.
+        _at.resize(std::size_t(w) * h, -1);
+        std::size_t assigned = 0;
+        for (auto const &a : areas) {
+            if (assigned == _at.size()) break;
+            auto const origin = (a.corner - board.min()) * scale;
+            auto const across = a.across * scale, down = a.down * scale;
+            auto const det = Geom::cross(across, down);
+            if (!std::isfinite(det) || !det) continue;
+            auto bounds = Geom::Rect(origin, origin + across + down);
+            bounds.expandTo(origin + across);
+            bounds.expandTo(origin + down);
+            if (!bounds.isFinite()) continue;
+            int const left = std::clamp(std::floor(bounds.left()), 0., double(w));
+            int const right = std::clamp(std::ceil(bounds.right()), 0., double(w));
+            int const top = std::clamp(std::floor(bounds.top()), 0., double(h));
+            int const bottom = std::clamp(std::ceil(bounds.bottom()), 0., double(h));
+            std::unordered_map<std::uint64_t, int> cells;
+            for (int y = top; y < bottom; ++y) {
+                for (int x = left; x < right; ++x) {
+                    auto const i = std::size_t(y) * w + x;
+                    // Areas are ordered coarsest first. A pixel contributes
+                    // once, even when two missing pictures overlap.
+                    if (_at[i] >= 0 || (!excluded.empty() && excluded[i])) continue;
+                    auto const point = Geom::Point(x + .5, y + .5) - origin;
+                    auto const u = Geom::cross(point, down) / det;
+                    auto const v = Geom::cross(across, point) / det;
+                    if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) continue;
+                    auto const key = std::uint64_t(v * a.height) * a.width + std::uint64_t(u * a.width);
+                    auto const [pos, inserted] = cells.try_emplace(key, _count);
+                    if (inserted) ++_count;
+                    _at[i] = pos->second;
+                    ++assigned;
+                }
+            }
+        }
+    }
+
+    bool used() const { return _count != 0; }
+
+    void apply(Picture &picture) const
+    {
+        if (!used() || picture.w != _w || picture.h != _h) return;
+        std::vector<std::array<unsigned, 4>> sums(_count);
+        for (std::size_t i = 0; i < _at.size(); ++i) {
+            if (_at[i] < 0) continue;
+            auto &sum = sums[_at[i]];
+            for (int k = 0; k < 3; ++k) sum[k] += picture.rgb[i * 3 + k];
+            ++sum[3];
+        }
+        for (std::size_t i = 0; i < _at.size(); ++i) {
+            if (_at[i] < 0) continue;
+            auto const &sum = sums[_at[i]];
+            for (int k = 0; k < 3; ++k) picture.rgb[i * 3 + k] = (sum[k] + sum[3] / 2) / sum[3];
+        }
+    }
+
+private:
+    int _w, _h, _count = 0;
+    std::vector<int> _at;
+};
 
 double difference_score(AiPageDifference const &d)
 {
@@ -1379,12 +1479,23 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     result.missing_fonts = built->missing_fonts;
     result.profile = built->profile;
     // Type set by a font other than its own can't look like the page: where it lies isn't
-    // weighed, on either side. Nor is where a linked picture lies whose file is gone.
+    // weighed, on either side. A missing picture with a usable thumbnail
+    // can still be compared, including paths and type that cover it.
     auto unweighed = built->substituted_type;
+    std::vector<PreviewArea> previews;
+    bool sampled_previews = false, excluded_missing = false;
     for (auto const &link : built->missing_links) {
         result.missing_links.push_back(link.name);
-        unweighed.push_back(link.box);
+        if (auto area = preview_area(link)) {
+            previews.push_back(*area);
+        } else {
+            unweighed.push_back(link.box);
+            excluded_missing = true;
+        }
     }
+    std::stable_sort(previews.begin(), previews.end(), [](auto const &a, auto const &b) {
+        return a.area_per_sample > b.area_per_sample;
+    });
     // Nor where a linked picture lies that changed since the file was saved: the page keeps it
     // as it was (Illustrator: "Some of the linked objects have been updated").
     std::set<std::string> changed;
@@ -1478,13 +1589,18 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
             result.timings = std::move(timings);
             return result;
         }
+        std::vector<bool> excluded;
         if (!unweighed.empty()) {
-            double const share = double(leave_out(page_picture, unweighed, board, scale)) / std::max(1.0, double(w) * h);
+            auto const omitted = leave_out(page_picture, unweighed, board, scale, previews.empty() ? nullptr : &excluded);
+            double const share = double(omitted) / std::max(1.0, double(w) * h);
             if (share > most_unweighed) {
                 most_unweighed = share;
                 most_unweighed_board = i;
             }
         }
+        PreviewSampling sampling(previews, board, scale, w, h, excluded);
+        sampled_previews |= sampling.used();
+        sampling.apply(page_picture);
         Picture native_picture;
         AiPageDifference d;
         // The art against `page`, each drawn by `draw`; also without the layers that don't
@@ -1493,6 +1609,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
             auto draw = [&] {
                 auto picture = draw_art();
                 if (!unweighed.empty()) leave_out(picture, unweighed, board, scale);
+                sampling.apply(picture);
                 return picture;
             };
             auto picture = draw();
@@ -1534,6 +1651,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                 store.keep(fine_name, fine_page, fine_seconds);
             }
             if (!unweighed.empty()) leave_out(fine_page, unweighed, board, scale);
+            sampling.apply(fine_page);
             auto [e, fine_native] = weigh_art(fine_page, [&] {
                 return averaged(view->draw(board, scale * FINER, w * FINER, h * FINER, true), FINER);
             });
@@ -1582,10 +1700,14 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                                (changed.size() == 1 ? "it" : "them") + " as before, so where " +
                                (changed.size() == 1 ? "it lies" : "they lie") + " wasn't compared with the page");
     }
+    if (sampled_previews) {
+        result.notes.emplace_back("areas with missing links were checked at the kept picture resolution, "
+                                  "so finer details may differ");
+    }
     if (most_unweighed > 0.25) {
         std::vector<std::string> kinds;
         if (!built->substituted_type.empty()) kinds.emplace_back("type set in another font than its own");
-        if (!built->missing_links.empty()) kinds.emplace_back("linked pictures that can't be found");
+        if (excluded_missing) kinds.emplace_back("linked pictures that can't be found");
         if (!changed.empty()) kinds.emplace_back("linked pictures that changed since it was saved");
         std::string what;
         for (std::size_t k = 0; k < kinds.size(); ++k) {

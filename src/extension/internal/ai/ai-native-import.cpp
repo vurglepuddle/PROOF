@@ -2279,6 +2279,10 @@ XML::Node *Builder::placed(Node const &n)
             MissingLink link;
             link.name = name;
             link.preview = preview;
+            if (preview) {
+                link.preview_width = p.preview.width;
+                link.preview_height = p.preview.height;
+            }
             for (unsigned i = 0; i < 4; ++i) link.box[i] = p.box.corner(i) * m;
             missing_links.push_back(std::move(link));
         }

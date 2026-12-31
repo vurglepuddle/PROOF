@@ -39,6 +39,15 @@ neither searches disks nor contacts a server.
   in while that file can't be found. A link from a document that keeps none
   (older Illustrator files, or any SVG) shows as Inkscape's marked box, white
   with a red frame and cross.
+- **Checking the artwork on open.** For a missing Illustrator link with
+  a saved preview at least three pixels wide and high, PROOF compares
+  the drawing and its PDF page at the preview's resolution in that area.
+  That includes artwork over the picture, even when the picture fills
+  the artboard. The comparison follows the placement's rotation and
+  scale. It can miss details finer than the preview. Where two previews
+  overlap, the coarser grid takes precedence. Missing or smaller previews
+  still leave an unchecked area. The drawing keeps its missing link and
+  the original preview in either case.
 - **Pink highlight.** What stands in for a missing picture has the same pink
   over it on the canvas as type set in a stand-in font. It is drawn over the
   canvas only, so exports, prints and saved files never have it. Preferences >
@@ -171,7 +180,9 @@ Other targeted checks cover link handling in the reader, importer and exporter.
 - `test_ai-native-import`:
   `ALinkedPictureThatIsGoneKeepsItsLinkAndShowsWhatTheDocumentKeepsOfIt`,
   `PicturesThatAreGoneAreLinkedAgainFromOneFolder`,
-  `LinkedPictureThatDoesNotShowOrCannotBeRead`, and
+  `LinkedPictureThatDoesNotShowOrCannotBeRead`,
+  `MissingPictureComparesTheCompositeAtTheKeptResolution`,
+  `MissingPictureSamplingRespectsRotationAndUnavailablePreviews`, and
   `ALinkedPictureThatIsGoneIsLeftOutOfTheComparison` against an independently
   written PDF page.
 - Links on other computers, in the same suite: `LinkPolicy.PathsNameTheirNetworkShare`,
