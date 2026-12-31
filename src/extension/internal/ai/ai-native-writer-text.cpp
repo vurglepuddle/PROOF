@@ -9,6 +9,7 @@
 #include "ai-native-writer-text.h"
 #include "ai-native-fonts.h"
 #include "ai-native-import.h"
+#include "ai-native-justification.h"
 #include "ai-native-lexer.h"
 #include "ai-native-text.h"
 #include "ai-native-writer-ink.h"
@@ -687,6 +688,9 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         unsigned alignment = 0;
         /// An import's justified paragraph: Illustrator's alignment for it, 3 to 6; else 0.
         unsigned justification = 0;
+        bool measured = false;
+        bool seen_space = false, interior_space = false;
+        std::optional<double> justified_end;
         unsigned layout_line = 0;
         unsigned paragraph = 0; ///< The layout's paragraph.
         /// A line feed or a line separator typed at its end, which Inkscape's layout keeps as a
@@ -794,6 +798,11 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             std::optional<unsigned> alignment;
             if (area && !flowed) {
                 alignment = frame_alignment(string->parent, text, &line.justification);
+                if (line.justification) {
+                    for (auto o = string->parent; o && o != text; o = o->parent) {
+                        if (o->getAttribute(JUSTIFIED_WIDTH_ATTRIBUTE)) line.measured = true;
+                    }
+                }
             } else {
                 auto const a = layout.paragraphAlignment(it);
                 if (a != Text::Layout::FULL) alignment = a == Text::Layout::RIGHT ? 1 : a == Text::Layout::CENTER ? 2 : 0;
@@ -822,6 +831,13 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         line.extent_left = std::min(line.extent_left, layout.characterBoundingBox(it).left());
         line.extent_right = std::max(line.extent_right, layout.characterBoundingBox(it).right());
         line.last_spacing = string->parent->style->letter_spacing.computed;
+        if (line.measured) {
+            if (!g_unichar_isspace(c)) {
+                line.justified_end = line.right - line.last_spacing;
+                line.interior_space = line.seen_space;
+            }
+            if (c == ' ') line.seen_space = true;
+        }
     }
     for (auto &[index, line] : lines) {
         if (line.ordered_rtl) {
@@ -1382,6 +1398,17 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             auto const &spacing = c.owner->style->word_spacing;
             if (!stretched && !spacing.normal && spacing.computed != 0) {
                 why.insert("word spacing on type");
+                return finish();
+            }
+        }
+        // The writer has no per-line boxes. A marked line will be set
+        // across the remaining rectangular measure on reopen. Decline
+        // stale spacing and edits that would need a different break.
+        if (stretched && p.line && p.line->justified_end) {
+            double const target = outline->boundsExact()->right() - margins[2];
+            double const delta = *p.line->justified_end - target;
+            if (delta > .01 || (p.line->interior_space && delta < -.01)) {
+                why.insert("a justified line no longer fits its frame (adjust its text or spacing)");
                 return finish();
             }
         }

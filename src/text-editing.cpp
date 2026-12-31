@@ -23,6 +23,7 @@
 
 #include "document.h"
 #include "extension/internal/ai/ai-native-import.h"
+#include "extension/internal/ai/ai-native-justification.h"
 #include "inkscape.h"
 #include "object/sp-flowdiv.h"
 #include "object/sp-flowregion.h"
@@ -72,10 +73,12 @@ std::vector<Geom::LineSegment> sp_te_baseline_segments(SPItem const *item)
 
 static void te_update_layout_now (SPItem *item)
 {
-    if (is<SPText>(item))
-        cast<SPText>(item)->rebuildLayout();
-    else if (is<SPFlowtext>(item))
+    if (auto text = cast<SPText>(item)) {
+        text->rebuildLayout();
+        if (Extension::Internal::AiNative::refit_justified_lines(*text)) text->rebuildLayout();
+    } else if (is<SPFlowtext>(item)) {
         cast<SPFlowtext>(item)->rebuildLayout();
+    }
     item->updateRepr();
 }
 

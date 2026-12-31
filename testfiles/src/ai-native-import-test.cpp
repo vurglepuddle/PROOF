@@ -3481,6 +3481,63 @@ TEST_F(AiNativeImportTest, JustifiedAreaTypeMatchesIndependentPdf)
                 "/MediaBox [0 0 200 100]", "CourierNewPSMT"), reason));
 }
 
+TEST_F(AiNativeImportTest, EditingJustifiedAreaTypeRefitsItsExistingLineAndCanUndo)
+{
+    auto *courier = FontFactory::get().parsePostscriptName("CourierNewPSMT", false);
+    if (!courier) GTEST_SKIP() << "CourierNewPSMT isn't installed";
+    pango_font_description_free(courier);
+    auto b = make(records(layer("/AI11Text :\n0 /StoryIndex ,\n;\n"),
+                          text_setup(area_text_document("(aaa bbb\\003ccc ddd eee\\r)", 20, {{0, 12, 8}, {0, 26, 12}},
+                                                        "CourierNewPSMT", {}, aligned_paragraph(20, 3)))));
+    ASSERT_TRUE(b);
+    auto doc = b->document.get();
+    auto repr = elements(doc->getReprRoot(), "svg:text").at(0);
+    auto text = cast<SPText>(doc->getObjectByRepr(repr));
+    ASSERT_TRUE(text);
+    auto const before = set_characters(doc, repr);
+    ASSERT_EQ(before.size(), 18u);
+    auto check = [&](unsigned added) {
+        doc->ensureUpToDate();
+        auto const chars = set_characters(doc, repr);
+        ASSERT_EQ(chars.size(), before.size() + added);
+        // With the same last letter and the same end, the last B holds
+        // its place. Nothing spills into, or moves, the paragraph's last line.
+        for (unsigned i = 6; i < before.size(); ++i) {
+            EXPECT_EQ(chars[i + added].first, before[i].first);
+            EXPECT_NEAR(Geom::distance(chars[i + added].second, before[i].second), 0., .001);
+        }
+        auto const written = AN::write_records(doc);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto again = make(written.records);
+        ASSERT_TRUE(again);
+        expect_characters_where_they_were(doc, repr, again->document.get(),
+                                          elements(again->document->getReprRoot(), "svg:text").at(0));
+    };
+    DocumentUndo::setUndoSensitive(doc, true);
+    DocumentUndo::clearUndo(doc);
+    auto insert = [&](unsigned index, char const *bytes) {
+        auto result = sp_te_insert(text, text->layout.charIndexToIterator(index), bytes);
+        EXPECT_EQ(text->layout.iteratorToCharIndex(result), index + std::strlen(bytes));
+        DocumentUndo::done(doc, RC_("Undo", "Type"), "");
+    };
+    insert(3, "abcdefg"); // 14 Courier letters and spaces need a slightly tighter gap.
+    check(7);
+    ASSERT_TRUE(DocumentUndo::undo(doc));
+    check(0);
+    ASSERT_TRUE(DocumentUndo::redo(doc));
+    check(7);
+    insert(3, "X"); // 15 would need more than 90% shrinkage.
+    doc->ensureUpToDate();
+    auto const refused = AN::write_records(doc);
+    ASSERT_FALSE(refused.refused.empty());
+    EXPECT_NE(refused.refused.front().find("justified line"), std::string::npos) << refused.refused.front();
+    iterator_pair pair;
+    ASSERT_TRUE(sp_te_delete(text, text->layout.charIndexToIterator(3), text->layout.charIndexToIterator(11), pair));
+    check(0);
+    insert(3, " a"); // Share the remaining width across two word spaces.
+    check(2);
+}
+
 TEST_F(AiNativeImportTest, WrittenJustifiedAreaTypeKeepsItsJustification)
 {
     auto *courier = FontFactory::get().parsePostscriptName("CourierNewPSMT", false);

@@ -3,6 +3,7 @@
  * PROOF: make a document from Illustrator's native records. See ai-native-import.h.
  */
 #include "ai-native-import.h"
+#include "ai-native-justification.h"
 #include "ai-native-fonts.h"
 #include "ai-native-text.h"
 #include "extension/internal/pdfinput/ai-offboard.h"
@@ -77,6 +78,7 @@
 #include "xml/document.h"
 #include "xml/node.h"
 #include "xml/repr.h"
+#include "xml/sp-css-attr.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -998,8 +1000,12 @@ XML::Node *Builder::text(Node const &n)
         span->setAttribute("style", std::string("text-anchor:") + anchor + ";" +
                                         (story.area && !one_alignment ? std::string("text-align:") + align_of(line) + ";" : ""));
         if (story.area && !one_alignment && line.justification) span->setAttribute(TEXT_ALIGN_LAST_ATTRIBUTE, last_of(line));
-        // A justified line is stretched across its measure once the document can lay it out.
-        if (line.justified_width) justified_lines.emplace_back(span, *line.justified_width);
+        // Keep the measured length for edits. A line box can be
+        // narrower than its frame even on a rectangular story.
+        if (line.justified_width) {
+            span->setAttribute(JUSTIFIED_WIDTH_ATTRIBUTE, num(*line.justified_width));
+            justified_lines.emplace_back(span, *line.justified_width);
+        }
         if (line.end == TextLine::End::Wrap) span->setAttribute(LINE_END_ATTRIBUTE, "wrap");
         if (line.end == TextLine::End::Break) span->setAttribute(LINE_END_ATTRIBUTE, "break");
         if (story.area && !one_hyphenation && line.hyphenate) span->setAttribute(HYPHENATE_ATTRIBUTE, "true");
@@ -2404,70 +2410,142 @@ std::size_t add_guides(SPDocument *doc, std::vector<Geom::Path> const &paths)
  * holds them adds the rest. Illustrator 29.2.1's glyph places in its own control (2026-10-24)
  * show both. Nothing when every line then reaches its measure; why not otherwise.
  */
-std::string justify(SPDocument *doc, std::vector<std::pair<XML::Node *, double>> const &lines)
+struct FixedLine
 {
-    if (lines.empty()) return {};
-    struct Laid
+    struct Gaps
     {
-        SPObject *line;
-        double start, end;                                    ///< Where its letters start and end.
-        std::map<SPObject *, std::pair<double, unsigned>> spaces; ///< Its word spaces' widths, by holder.
+        double width = 0; // Natural space advances including tracking.
+        unsigned count = 0;
     };
-    auto measure = [](SPObject *line) -> std::optional<Laid> {
-        auto *text = line ? cast<SPText>(line->parent) : nullptr;
-        if (!text) return {};
-        Laid out{line, 0, 0, {}};
-        auto const &layout = text->layout;
-        std::vector<std::tuple<gunichar, SPObject *, Geom::Rect>> chars;
-        for (auto it = layout.begin(); it != layout.end(); it.nextCharacter()) {
-            SPObject *source = nullptr;
-            Glib::ustring::iterator at;
-            layout.getSourceOfCharacter(it, &source, &at);
-            auto const *string = cast<SPString>(source);
-            if (!string || !string->parent) continue;
-            bool inside = false;
-            for (auto *o = string->parent; o && o != text && !inside; o = o->parent) inside = o == line;
-            if (inside) chars.emplace_back(*at, string->parent, layout.characterBoundingBox(it));
-        }
-        auto const last = std::find_if(chars.rbegin(), chars.rend(), [](auto const &c) { return !g_unichar_isspace(std::get<0>(c)); });
-        if (last == chars.rend()) return {};
-        out.start = std::get<2>(chars.front()).left();
-        out.end = std::get<2>(*last).right() - std::get<1>(*last)->style->letter_spacing.computed;
+    double measure = 0;
+    double start = 0, end = 0, previous = 0;
+    std::map<SPObject *, Gaps> gaps;
+    std::vector<std::tuple<gunichar, SPObject *, Geom::Rect>> chars;
+
+    // Word spacing has already affected the laid-out advance. Take
+    // it out of both the space widths and the line before refitting.
+    double fit()
+    {
+        auto const last = std::find_if(chars.rbegin(), chars.rend(), [](auto const &c) {
+            return !g_unichar_isspace(std::get<0>(c));
+        });
+        if (last == chars.rend()) return 0;
+        start = std::get<2>(chars.front()).left();
+        end = std::get<2>(*last).right() - std::get<1>(*last)->style->letter_spacing.computed;
+        double total = 0;
         for (auto c = chars.begin(); c != last.base() - 1; ++c) {
-            auto const [unichar, holder, box] = *c;
+            auto const &[unichar, holder, box] = *c;
             if (unichar != ' ') continue;
-            auto const *st = holder->style;
-            auto &[width, count] = out.spaces[holder];
-            width += box.width() - (st->word_spacing.normal ? 0.0 : st->word_spacing.computed);
-            ++count;
+            auto const &spacing = holder->style->word_spacing;
+            double const old = spacing.normal ? 0. : spacing.computed;
+            auto &own = gaps[holder];
+            own.width += box.width() - old;
+            ++own.count;
+            total += box.width() - old;
+            previous += old;
         }
-        return out;
-    };
-    for (auto const &[repr, width] : lines) {
-        auto const laid = measure(doc->getObjectByRepr(repr));
-        if (!laid) continue;
-        double spaces = 0;
-        for (auto const &[holder, sum] : laid->spaces) spaces += sum.first;
-        if (spaces <= 0) continue; // A word alone, or none: its letters aren't spaced out.
-        double const share = (width - (laid->end - laid->start)) / spaces;
-        if (!std::isfinite(share) || share < -0.9) return "a justified line is too long for its frame";
-        for (auto const &[holder, sum] : laid->spaces) {
-            auto *own = holder->getRepr();
-            auto const *style = own->attribute("style");
-            own->setAttribute("style", std::string(style ? style : "") + "word-spacing:" + num(share * sum.first / sum.second) + ";");
+        return total > 0 ? (measure - (end - start - previous)) / total : 0;
+    }
+};
+
+using FixedLines = std::map<SPObject *, FixedLine>;
+
+// One traversal per story, including when several styled rows are edited.
+void collect_characters(SPText const &text, FixedLines &lines)
+{
+    auto const &layout = text.layout;
+    for (auto it = layout.begin(); it != layout.end(); it.nextCharacter()) {
+        SPObject *source = nullptr;
+        Glib::ustring::iterator at;
+        layout.getSourceOfCharacter(it, &source, &at);
+        auto const *string = cast<SPString>(source);
+        if (!string || !string->parent) continue;
+        auto row = string->parent;
+        while (row && row->parent != &text) row = row->parent;
+        if (auto line = lines.find(row); line != lines.end()) {
+            line->second.chars.emplace_back(*at, string->parent, layout.characterBoundingBox(it));
+        }
+    }
+}
+
+std::string justify(SPDocument *doc, std::vector<std::pair<XML::Node *, double>> const &requested)
+{
+    if (requested.empty()) return {};
+    std::map<SPText *, FixedLines> stories;
+    for (auto const &[repr, width] : requested) {
+        auto line = doc->getObjectByRepr(repr);
+        if (auto text = line ? cast<SPText>(line->parent) : nullptr) {
+            stories[text][line].measure = width;
+        }
+    }
+    for (auto &[text, lines] : stories) {
+        collect_characters(*text, lines);
+        for (auto &[row, line] : lines) {
+            double const share = line.fit();
+            if (!std::isfinite(share) || share < -0.9) return "a justified line is too long for its frame";
+            for (auto const &[holder, gap] : line.gaps) {
+                auto *own = holder->getRepr();
+                auto const *style = own->attribute("style");
+                own->setAttribute("style", std::string(style ? style : "") + "word-spacing:" +
+                                          num(share * gap.width / gap.count) + ";");
+            }
+            auto const measure = line.measure;
+            line = {};
+            line.measure = measure;
         }
     }
     doc->ensureUpToDate();
-    for (auto const &[repr, width] : lines) {
-        auto const laid = measure(doc->getObjectByRepr(repr));
-        if (laid && !laid->spaces.empty() && std::abs(laid->end - laid->start - width) > 0.01) {
-            return "justified type its fonts here can't set across its frame";
+    for (auto &[text, lines] : stories) {
+        collect_characters(*text, lines);
+        for (auto &[row, line] : lines) {
+            line.fit();
+            if (!line.gaps.empty() && std::abs(line.end - line.start - line.measure) > 0.01) {
+                return "justified type its fonts here can't set across its frame";
+            }
         }
     }
     return {};
 }
 
 } // namespace
+
+bool refit_justified_lines(SPText &text)
+{
+    if (!text.getAttribute(TEXT_FRAME_ATTRIBUTE) || text.style->direction.computed == SP_CSS_DIRECTION_RTL ||
+        text.style->shape_inside.set || text.has_inline_size()) return false;
+    FixedLines lines;
+    for (auto &row : text.children) {
+        auto value = row.getAttribute(JUSTIFIED_WIDTH_ATTRIBUTE);
+        if (!value || !row.style || row.style->text_align.computed != SP_CSS_TEXT_ALIGN_JUSTIFY) continue;
+        auto const last = row.style->text_align.set ? row.getAttribute(TEXT_ALIGN_LAST_ATTRIBUTE)
+                                                    : text.getAttribute(TEXT_ALIGN_LAST_ATTRIBUTE);
+        auto end = row.getAttribute(LINE_END_ATTRIBUTE);
+        if (g_strcmp0(end, "wrap") && g_strcmp0(end, "break") && g_strcmp0(last, "justify")) continue;
+        char *tail = nullptr;
+        double const width = g_ascii_strtod(value, &tail);
+        if (!*tail && width > 0 && width < 1e6) lines[&row].measure = width;
+    }
+    if (lines.empty()) return false;
+    collect_characters(text, lines);
+    bool changed = false;
+    for (auto &[row, line] : lines) {
+        double const share = line.fit();
+        if (line.gaps.empty() || !std::isfinite(share)) continue;
+        // An overlong edit remains visible at natural spacing. The
+        // native writer reports it until it fits again.
+        for (auto const &[holder, gap] : line.gaps) {
+            double const target = share < -0.9 ? 0. : share * gap.width / gap.count;
+            auto const &old = holder->style->word_spacing;
+            if (std::abs(target - (old.normal ? 0. : old.computed)) < 1e-5) continue;
+            auto css = sp_repr_css_attr_new();
+            sp_repr_css_set_property(css, "word-spacing", num(target).c_str());
+            sp_repr_css_change(holder->getRepr(), css, "style");
+            sp_repr_css_attr_unref(css);
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 std::optional<Built> build(Document const &ai, std::string &error, Source const &source)
 {

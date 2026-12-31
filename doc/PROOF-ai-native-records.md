@@ -3348,8 +3348,15 @@ and the last line's alignment in `proof:text-align-last` (`start`, `end`,
 `center`, `justify`). Once the document is laid out it sets `word-spacing` on what
 holds each stretched line's word spaces, so that the line reaches its measure, and
 checks that it does (`justify`, `ai-native-import.cpp`). A line of one word isn't
-stretched. An edited line keeps its spacing: the lines don't move when area type
-is edited.
+stretched. Each stretchable line from a new import also keeps its measure
+in `proof:justified-width`. When typing or deleting text, PROOF removes the
+previous spacing from the measured advances and shares the new difference
+across the interior word spaces. Editing and spacing share one Undo step.
+A change of text does not move words to other lines. When the spaces
+would shrink by more than 90%, the text stays visible with natural spacing.
+Native saving reports a marked line that no longer fits the measure it
+would have after reopening. Older SVGs without the measure retain their
+existing spacing.
 
 Native saving writes the paragraph's alignment, 3 to 6, from `text-align` and
 `proof:text-align-last`, and leaves the stretching to Illustrator: the word spacing
