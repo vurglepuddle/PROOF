@@ -42,6 +42,7 @@
 #include "colors/spaces/base.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-perceptual.h"
+#include "object/mask-paint.h"
 #include "object/sp-gradient-reference.h"
 #include "object/sp-linear-gradient.h"
 #include "object/sp-mesh-gradient.h"
@@ -463,6 +464,7 @@ std::optional<double> coverage_grey(Colors::Color const &color)
 {
     auto const space = color.getSpace();
     if (!space) return {};
+    if (auto grey = MaskPaint::black_coverage(color)) return grey;
     // Standard sRGB in a profile (as the import gives a mask's greys) is its own numbers: converted,
     // white came out a few millionths over 1.
     bool raw = space->getType() == Type::RGB || space->getType() == Type::CSSNAME;

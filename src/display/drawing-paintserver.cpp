@@ -9,6 +9,7 @@
 #include "object/sp-paint-server.h"
 #include "object/sp-gradient.h"
 #include "object/gradient-rendering.h"
+#include "object/mask-paint.h"
 
 namespace Inkscape {
 
@@ -28,9 +29,12 @@ void to_srgb(std::optional<Colors::Color> &color)
 /// Perceptual gradient's in Oklab: object/gradient-rendering.h), in sRGB. A change of the
 /// working colours restyles every object, which builds these again
 /// (Colors::DocumentColors::refresh).
-SPGradientVector canvas_stops(SPPaintServer *ps)
+SPGradientVector canvas_stops(SPPaintServer *ps, bool mask)
 {
     auto const *gradient = cast<SPGradient>(ps);
+    if (mask) {
+        if (auto vector = MaskPaint::coverage_ramp(gradient, true)) return std::move(*vector);
+    }
     auto vector = gradient ? GradientRendering::canvas_vector(gradient) : *ps->getGradientVector();
     for (auto &stop : vector.stops) {
         to_srgb(stop.color);
@@ -53,7 +57,7 @@ SPGradientMesh canvas_patches(SPPaintServer *ps)
 
 } // namespace
 
-std::unique_ptr<Inkscape::DrawingPaintServer> create_drawing_paintserver(SPPaintServer *ps)
+std::unique_ptr<Inkscape::DrawingPaintServer> create_drawing_paintserver(SPPaintServer *ps, bool mask)
 {
     switch (ps->getPaintType()) {
         case PaintServerType::SOLID_COLOR:
@@ -61,13 +65,13 @@ std::unique_ptr<Inkscape::DrawingPaintServer> create_drawing_paintserver(SPPaint
             break;
         case PaintServerType::LINEAR_GRADIENT:
         {
-            auto vector = canvas_stops(ps);
+            auto vector = canvas_stops(ps, mask);
             return std::make_unique<Inkscape::DrawingLinearGradient>(ps->getSpread(), ps->getUnits(), ps->getGradientTransform(), &vector);
         }
             break;
         case PaintServerType::RADIAL_GRADIENT:
         {
-            auto vector = canvas_stops(ps);
+            auto vector = canvas_stops(ps, mask);
             return std::make_unique<Inkscape::DrawingRadialGradient>(ps->getSpread(), ps->getUnits(), ps->getGradientTransform(), &vector);
         }
             break;

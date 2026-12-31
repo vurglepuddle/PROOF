@@ -15,6 +15,7 @@
 #include "colors/spaces/base.h"
 #include "colors/spaces/cms.h"
 #include "gradient-perceptual.h"
+#include "mask-paint.h"
 #include "sp-gradient.h"
 #include "sp-stop.h"
 #include "spot-ink.h"
@@ -847,3 +848,47 @@ SPGradientMesh canvas_mesh(SPDocument *document, SPGradientMesh const &mesh)
 }
 
 } // namespace Inkscape::GradientRendering
+
+namespace Inkscape::MaskPaint {
+
+// A mask reopened from native AI carries its greys as tagged RGB.
+// Resolve them here so a PDF viewer does not apply a press profile
+// while computing luminosity. Coloured input keeps its usual route.
+std::optional<double> neutral_coverage(Colors::Color const &color)
+{
+    if (auto coverage = black_coverage(color)) return coverage;
+    using Type = Colors::Space::Type;
+    auto const &space = color.getSpace();
+    if (!space || !space->hasValidCmsProfile() || space->getComponentType() != Type::RGB ||
+        color.size() < 3 || color[0] != color[1] || color[1] != color[2]) return {};
+    auto const rgb = color.converted(Type::RGB);
+    if (!rgb || std::abs((*rgb)[0] - (*rgb)[1]) > 1e-4 || std::abs((*rgb)[1] - (*rgb)[2]) > 1e-4) return {};
+    auto const grey = 0.2125 * (*rgb)[0] + 0.7154 * (*rgb)[1] + 0.0721 * (*rgb)[2];
+    if (!(grey >= -1e-4 && grey <= 1.0001)) return {};
+    return std::clamp(grey, 0., 1.);
+}
+
+std::optional<SPGradientVector> coverage_ramp(SPGradient const *gradient, bool canvas)
+{
+    if (!gradient || PerceptualGradient::enabled(gradient) || gradient->getAttribute("proof:ink")) return {};
+    auto const source = gradient->getVector();
+    if (!source || source->getAttribute("proof:ink")) return {};
+    for (auto const &node : source->children) {
+        if (node.getAttribute("proof:ink")) return {};
+    }
+    auto vector = *gradient->getGradientVector();
+    if (vector.stops.empty()) return {};
+    for (auto &stop : vector.stops) {
+        if (!stop.color) return {};
+        auto const &color = *stop.color;
+        auto const coverage = neutral_coverage(color);
+        if (!coverage) return {};
+        stop.color = grey(*coverage, color.getOpacity());
+    }
+    // Interpolate the coverage in neutral RGB, without the document's
+    // CMYK conversion. Coincident stops and stop alpha are still present.
+    if (canvas) return GradientRendering::bent(nullptr, vector, PerceptualGradient::midpoints(gradient));
+    return vector;
+}
+
+} // namespace Inkscape::MaskPaint

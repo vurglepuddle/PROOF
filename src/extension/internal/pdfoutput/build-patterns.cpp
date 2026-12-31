@@ -34,6 +34,7 @@
 #include "object/sp-gradient.h"
 #include "object/gradient-perceptual.h"
 #include "object/gradient-rendering.h"
+#include "object/mask-paint.h"
 #include "object/sp-hatch.h"
 #include "object/sp-hatch-path.h"
 #include "object/sp-linear-gradient.h"
@@ -76,10 +77,24 @@ static std::string calculator_number(double v)
     return s;
 }
 
+// An unresolved ICC name keeps its fallback for screen display. It
+// cannot be used as the destination of a shading conversion.
+static Colors::Color shading_stop(std::optional<Colors::Color> const &value,
+                                  std::shared_ptr<Colors::Space::AnySpace> const &space)
+{
+    if (value && value->getSpace()) {
+        if (auto color = value->converted(space)) return *color;
+    }
+    throw std::runtime_error("Cannot convert a gradient color. Check the profiles used by its stops.");
+}
+
 // Shared with the diagnostic pass: retain the existing mixed-model selection exactly.
 static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector const &vector, SPDocument *document)
 {
     if (vector.stops.empty()) return Colors::Manager::get().find(Colors::Space::Type::RGB);
+    if (!vector.stops[0].color || !vector.stops[0].color->getSpace()) {
+        throw std::runtime_error("Missing the first gradient color.");
+    }
     auto color_space = vector.stops[0].color->getSpace();
     // PROOF: stops of more than one colour model (CMYK or a spot ink's Lab beside RGB: an .ai
     // gradient's stops each have a model of their own) blend in the document's colour mode, as
@@ -100,6 +115,9 @@ static std::shared_ptr<Colors::Space::AnySpace> gradient_space(SPGradientVector 
         color_space = first != vector.stops.end() ? first->color->getSpace() : Colors::Manager::get().find(mode);
     }
 
+    if (!color_space || !color_space->hasValidCmsProfile()) {
+        return Colors::Manager::get().find(Colors::Space::Type::RGB);
+    }
     return color_space;
 }
 
@@ -205,6 +223,12 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
         auto const ink = SpotInk::read(object->getRepr());
         if (auto const *stop = cast<SPStop>(object)) {
             auto const name = stop->getAttribute("proof:ink");
+            auto const space = stop->getColor().getSpace();
+            if (!opacity && space && !space->hasValidCmsProfile()) {
+                report.add(current_object, Glib::ustring::compose(
+                    _("Profile %1 is unavailable. The gradient uses its SVG fallback color."), space->getName()).raw(),
+                    Severity::Warning);
+            }
             if (name && *name && !(plated && ink) && !SpotInk::recoloured(stop->getRepr())) inks.emplace(name);
             lab = lab || (stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB && !(plated && ink));
         }
@@ -357,6 +381,7 @@ std::optional<CapyPDF_PatternId> Document::get_pattern(SPPaintServer const *pain
         // same precision as the placement, even within a single percent.
         placement << " @mask " << *opacity;
     }
+    if (frame.luminosity && !opacity) placement << " @luminosity";
     cache_key += placement.str();
 
     if (auto const it = _pattern_cache.find(cache_key); it != _pattern_cache.end()) {
@@ -807,7 +832,7 @@ std::optional<CapyPDF_PatternId> Document::get_linear_pattern(SPLinearGradient c
     if (!opacity && linear->fetchSpread() == SP_GRADIENT_SPREAD_PAD && along != Geom::Point() && !cm.isSingular()) {
         domain = linear_pad_domain(linear, from, along);
     }
-    if (auto func = gradient_function(linear, opacity, color_space, icc, domain)) {
+    if (auto func = gradient_function(linear, opacity, color_space, icc, domain, frame.luminosity)) {
         auto [d1, d2] = domain;
         auto p1 = d1 == 0 ? from : from - along, p2 = from + along * d2;
 
@@ -880,7 +905,7 @@ std::optional<CapyPDF_PatternId> Document::get_radial_pattern(SPRadialGradient c
     }
 
     std::optional<CapyPDF_IccColorSpaceId> icc;
-    if (auto func = gradient_function(radial, opacity, color_space, icc)) {
+    if (auto func = gradient_function(radial, opacity, color_space, icc, {0, 1}, frame.luminosity)) {
         if (!(r > 0)) {
             // Only its last colour, as a linear gradient that has ended before the object starts.
             auto const [p1, p2] = before(cover, to_object);
@@ -964,7 +989,12 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
     }
 
     // The first node is given as the color space of the whole gradient
-    auto space = mesh->array.nodes[0][0]->color->getSpace();
+    auto const &first = mesh->array.nodes[0][0]->color;
+    if (!first || !first->getSpace()) {
+        throw std::runtime_error("Cannot read the first mesh color. Check its profile.");
+    }
+    auto space = first->getSpace();
+    if (!space->hasValidCmsProfile()) space = Colors::Manager::get().find(Colors::Space::Type::RGB);
     auto &array = mesh->drawnArray(space);
     if (!opacity) {
         color_space = get_colorspace(space);
@@ -1007,7 +1037,7 @@ std::optional<CapyPDF_PatternId> Document::get_mesh_pattern(SPMeshGradient const
                     coords.emplace_back(p[X]);
                     coords.emplace_back(p[Y]);
                 }
-                colors.push_back(get_shading_color(*patch.getColor(k)->converted(space), opacity));
+                colors.push_back(get_shading_color(shading_stop(patch.getColor(k), space), opacity));
             }
 
             shading.add_patch(coords.data(), coords.size(), colors.data(), colors.size());
@@ -1136,8 +1166,14 @@ std::optional<CapyPDF_PatternId> Document::get_hatch_pattern(SPHatch const *hatc
 std::optional<CapyPDF_FunctionId> Document::gradient_function(SPGradient const *gradient, std::optional<double> opacity,
                                                               CapyPDF_Device_Colorspace &color_space,
                                                               std::optional<CapyPDF_IccColorSpaceId> &icc,
-                                                              std::array<double, 2> domain)
+                                                              std::array<double, 2> domain, bool luminosity)
 {
+    if (luminosity && !opacity) {
+        if (auto ramp = MaskPaint::coverage_ramp(gradient, false)) {
+            return get_gradient_function(*ramp, PerceptualGradient::midpoints(gradient), {}, &color_space,
+                                         gradient->document, icc, domain);
+        }
+    }
     if (auto const inks = opacity ? std::nullopt : ink_shading(gradient)) {
         icc = inks->space;
         return get_ramp_function(inks->offsets, inks->midpoints, [&](std::size_t stop) {
@@ -1188,7 +1224,7 @@ std::optional<CapyPDF_FunctionId> Document::get_gradient_function(SPGradientVect
     std::vector<double> offsets;
     for (auto const &stop : vector.stops) offsets.push_back(stop.offset);
     return get_ramp_function(offsets, midpoints, [&](std::size_t stop) {
-        return get_shading_color(*vector.stops[stop].color->converted(color_space), opacity);
+        return get_shading_color(shading_stop(vector.stops[stop].color, color_space), opacity);
     }, domain);
 }
 

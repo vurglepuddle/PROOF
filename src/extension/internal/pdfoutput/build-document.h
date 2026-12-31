@@ -93,6 +93,7 @@ struct PaintFrame
     /// From the object's coordinates to those of the content stream it is painted in, not counting the
     /// form's own matrix. A PDF pattern doesn't follow the `cm`s before it.
     Geom::Affine to_stream;
+    bool luminosity = false; ///< Paint used by an SVG opacity mask.
 };
 
 CapyPDF_Blend_Mode get_blendmode(SPBlendMode mode);
@@ -285,7 +286,7 @@ private:
     std::optional<CapyPDF_FunctionId> gradient_function(SPGradient const *gradient, std::optional<double> opacity,
                                                         CapyPDF_Device_Colorspace &color_space,
                                                         std::optional<CapyPDF_IccColorSpaceId> &icc,
-                                                        std::array<double, 2> domain = {0, 1});
+                                                        std::array<double, 2> domain = {0, 1}, bool luminosity = false);
     /// PROOF: a gradient on its inks' plates: the colour space of its shading, and what each stop has of
     /// every colorant in it.
     struct InkShading

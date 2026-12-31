@@ -141,6 +141,11 @@ four channels as the spaced form inside `style`. The profile name ends
 at the first comma. A short list of channels cannot be used with a
 known profile. The supplied RGB fallback then applies if present.
 
+When a profile named by a fill, stroke or gradient stop is unavailable,
+PDF export warns with the profile name and uses the SVG fallback colour.
+Restore the profile before relying on the separations. A fallback cannot
+recover the original ink values.
+
 Two different profiles can have the same description. The second one gets a
 number, so each object keeps its own (since 2026-12-24).
 

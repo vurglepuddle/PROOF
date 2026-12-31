@@ -31,6 +31,7 @@
 #include "colors/spaces/cmyk.h"
 #include "colors/spaces/lab.h"
 #include "object/sp-gradient.h"
+#include "object/mask-paint.h"
 #include "object/sp-root.h"
 #include "object/paint-visibility.h"
 #include "object/sp-shape.h"
@@ -818,8 +819,20 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
         return {};
     }
 
+    // The mask has its own RGB luminosity group. Opacity-only passes
+    // still describe the alpha of this paint, independently of its K.
+    auto flat = [&](Colors::Color const &value) {
+        if (frame.luminosity && !opacity) {
+            if (auto coverage = MaskPaint::neutral_coverage(value)) {
+                capypdf::Color grey;
+                grey.set_rgb(*coverage, *coverage, *coverage);
+                return grey;
+            }
+        }
+        return get_color(value, opacity);
+    };
     if (paint.isColor()) {
-        return get_color(paint.getColor(), opacity);
+        return flat(paint.getColor());
     }
 
     if (empty_paint(paint)) {
@@ -842,9 +855,9 @@ std::optional<capypdf::Color> Document::get_paint(SPIPaint const &paint, SPStyle
             // A plain swatch is flat paint. Its RGB preview loses Lab and press numbers.
             auto const *vector = swatch->getGradientVector();
             if (!ink && vector && !vector->stops.empty() && vector->stops[0].color &&
-                (vector->stops[0].color->getSpace()->getType() == Colors::Space::Type::LAB ||
+                (frame.luminosity || vector->stops[0].color->getSpace()->getType() == Colors::Space::Type::LAB ||
                  vector->stops[0].color->getSpace()->getComponentType() == Colors::Space::Type::CMYK)) {
-                return get_color(*vector->stops[0].color, opacity);
+                return flat(*vector->stops[0].color);
             }
             return get_color(swatch->getPreviewAverageColor(), opacity);
         } else if (auto pattern_id = get_pattern(paint.href ? paint.href->getObject() : nullptr, opacity, frame)) {
@@ -881,6 +894,16 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
     } else if (auto cmyk = std::dynamic_pointer_cast<Colors::Space::DeviceCMYK>(space)) {
         out.set_cmyk(color[0], color[1], color[2], color[3]);
     } else if (auto cms = std::dynamic_pointer_cast<Colors::Space::CMS>(space)) {
+        if (!cms->hasValidCmsProfile()) {
+            // An unresolved profile stores the three fallback channels in
+            // front of the original components. They aren't one ICC colour.
+            auto const rgb = color.converted(Colors::Space::Type::RGB);
+            if (!rgb) throw std::runtime_error("Could not read the SVG fallback color.");
+            report.add(current_object, Glib::ustring::compose(
+                _("Profile %1 is unavailable. The SVG fallback color was used."), cms->getName()).raw(),
+                Severity::Warning);
+            return get_color(*rgb, {});
+        }
         if (auto icc_id = cms->getComponentType() == Colors::Space::Type::CMYK
                              ? foreign_cmyk(cms) : get_icc_profile(cms)) {
             auto vals = color.getValues();
@@ -934,7 +957,9 @@ capypdf::Color Document::get_shading_color(Colors::Color const &color, std::opti
                 return out;
             }
             // Other profile models use the same RGB fallback as get_colorspace().
-            return get_color(*color.converted(Colors::Space::Type::RGB), opacity);
+            auto rgb = color.converted(Colors::Space::Type::RGB);
+            if (!rgb) throw std::runtime_error("Could not convert the shading color to RGB.");
+            return get_color(*rgb, opacity);
         }
     }
     return get_color(color, opacity);
@@ -1025,13 +1050,15 @@ void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
         }
         return frame.box && !(style->object && is<SPShape>(style->object) && zero_coverage(*style, stroke));
     };
+    auto placement = frame;
+    if (auto const item = cast<SPItem>(style->object); item && item->isInMask()) placement.luminosity = true;
     if (use_paint(style->fill, false)) {
-        if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), frame)) {
+        if (auto color = _doc.get_paint(style->fill, context_style, get_softmask(style->fill_opacity.as_double()), placement)) {
             _ctx.set_nonstroke(*color);
         }
     }
     if (use_paint(style->stroke, true)) {
-        if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), frame)) {
+        if (auto color = _doc.get_paint(style->stroke, context_style, get_softmask(style->stroke_opacity.as_double()), placement)) {
             _ctx.set_stroke(*color);
         }
     }

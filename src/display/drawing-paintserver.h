@@ -155,7 +155,7 @@ private:
     std::vector<std::vector<SPGradientPatch>> patchdata;
 };
 
-std::unique_ptr<Inkscape::DrawingPaintServer> create_drawing_paintserver(SPPaintServer *ps);
+std::unique_ptr<Inkscape::DrawingPaintServer> create_drawing_paintserver(SPPaintServer *ps, bool mask = false);
 
 } // namespace Inkscape
 

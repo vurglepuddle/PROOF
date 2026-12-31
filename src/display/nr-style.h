@@ -80,8 +80,8 @@ struct NRStyleData
 
         void clear();
         void set(Colors::Color const &c);
-        void set(SPPaintServer *ps);
-        void set(SPIPaint const *paint);
+        void set(SPPaintServer *ps, bool mask = false);
+        void set(SPIPaint const *paint, bool mask = false);
         bool ditherable() const;
     };
 

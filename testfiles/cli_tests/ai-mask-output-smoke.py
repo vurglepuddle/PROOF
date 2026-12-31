@@ -217,15 +217,54 @@ def mask_art_lines(records):
     return lines
 
 
+def black_mask_control():
+    """Print black as paint and as coverage, through the same press profile."""
+    profile = Path(__file__).resolve().parents[1] / 'data/colors/default_cmyk.icc'
+    steps = ''.join(f'<rect x="{40 * i}" width="40" height="80" fill="device-cmyk(0 0 0 {k})"/>'
+                    for i, k in enumerate((0, .25, .5, 1)))
+    stops = ('<stop offset="0" stop-color="device-cmyk(0 0 0 0)"/>'
+             '<stop offset="1" stop-color="device-cmyk(0 0 0 1)"/>')
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+        xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:proof="urn:x-proof:document:1"
+        proof:color-mode="CMYK" proof:color-profile="Press" width="400" height="160" viewBox="0 0 400 160">
+      <defs>
+        <color-profile id="press" name="Press" rendering-intent="relative-colorimetric" xlink:href="{profile.as_uri()}"/>
+        <linearGradient id="fade">{stops}</linearGradient>
+        <radialGradient id="circle">
+          <stop offset="0" stop-color="#ff0000 icc-color(Press,0,0,0,0)"/>
+          <stop offset="1" stop-color="#ff0000 icc-color(Press,0,0,0,1)"/>
+        </radialGradient>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="80">
+          {steps}
+          <g opacity=".5"><rect x="160" width="40" height="80" fill="device-cmyk(0 0 0 .5)"/></g>
+          <path d="M200 40 H240" fill="none" stroke="device-cmyk(0 0 0 .5)" stroke-width="40"/>
+          <rect x="240" width="80" height="80" fill="url(#fade)"/>
+          <rect x="320" width="80" height="80" fill="url(#circle)"/>
+        </mask>
+      </defs>
+      <g inkscape:groupmode="layer" inkscape:label="Masks">
+        <rect width="400" height="80" fill="device-cmyk(0 0 0 1)" mask="url(#m)"/>
+        <g transform="translate(0 80)">
+          <rect width="240" height="80" fill="device-cmyk(0 0 0 .5)"/>
+          <rect x="240" width="80" height="80" fill="url(#fade)"/>
+          <rect x="320" width="80" height="80" fill="url(#circle)"/>
+        </g>
+      </g>
+    </svg>"""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--inkscape', required=True, type=Path)
     ap.add_argument('--dll-dir', required=True, type=Path)
     ap.add_argument('--data-dir', type=Path)
     ap.add_argument('--pdftoppm', type=Path)
+    ap.add_argument('--gs', type=Path, help='Ghostscript for --black-only')
     ap.add_argument('--pdftocairo', type=Path, help="default: beside --pdftoppm")
     ap.add_argument('--output', required=True, type=Path)
-    ap.add_argument('--growth-only', action='store_true', help='only a path extended inside an imported Clip-off mask')
+    focus = ap.add_mutually_exclusive_group()
+    focus.add_argument('--black-only', action='store_true', help='only K-only mask coverage with a press profile')
+    focus.add_argument('--growth-only', action='store_true', help='only a path extended inside an imported Clip-off mask')
     args = ap.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -273,6 +312,104 @@ def main():
         png = out / f'{label}.png'
         run(label + '-draw', exe, svg, '--export-background=white', f'--export-filename={png}')
         return png
+
+    if args.black_only:
+        if not args.pdftocairo or not args.gs:
+            ap.error('--black-only requires --pdftocairo and --gs')
+        source = out / 'black.svg'
+        original = black_mask_control()
+        source.write_text(original, encoding='utf-8')
+
+        def inspect(label, path, pdf=False):
+            png = out / f'{label}.png'
+            if pdf:
+                run(label, args.pdftocairo, '-png', '-transp', '-singlefile', '-scale-to-x', '400',
+                    '-scale-to-y', '160', path, png.with_suffix(''))
+            else:
+                run(label, exe, path, '--export-width=400', '--export-height=160', f'--export-filename={png}')
+            with Image.open(png) as image:
+                rgba = image.convert('RGBA')
+            flat = [rgba.getpixel((x, 40))[3] for x in range(20, 240, 40)]
+            check(f'{label} black mask steps, group opacity and stroke',
+                  all(abs(a - b) <= 2 for a, b in zip(flat, [255, 191, 128, 0, 64, 128])), flat)
+            linear = [rgba.getpixel((x, 40))[3] for x in (249, 279, 309)]
+            radial = [rgba.getpixel((x, 40))[3] for x in (361, 379, 395)]
+            check(f'{label} linear and radial opacity ramps',
+                  all(abs(a - b) <= 5 for a, b in zip(linear + radial, [225, 129, 33, 245, 131, 29])),
+                  [linear, radial])
+            # Normal artwork keeps its press appearance, including the shared ramps.
+            normal = [rgba.getpixel((x, 120)) for x in (120, 279, 379)]
+            check(f'{label} ordinary half black still uses the press',
+                  all(p[3] == 255 and all(135 < c < 165 for c in p[:3]) for p in normal), normal)
+            if pdf:
+                run(label + '-plates', args.gs, '-q', '-dBATCH', '-dNOPAUSE', '-dSAFER', '-sDEVICE=tiffsep',
+                    '-r96', f'-sOutputFile={out / label}.tif', path)
+                probes = [(x, 40) for x in (20, 60, 100, 140, 180, 220, 249, 279, 309, 361, 379, 395)]
+                probes.extend((x, 120) for x in (120, 279, 379))
+                black = [255, 191, 128, 0, 64, 128, 225, 129, 33, 245, 131, 29, 128, 126, 124]
+                for plate in ('Cyan', 'Magenta', 'Yellow', 'Black'):
+                    with Image.open(out / f'{label}({plate}).tif') as image:
+                        gray = image.convert('L')
+                    values = [255 - gray.getpixel(point) for point in probes]
+                    expected = black if plate == 'Black' else [0] * len(probes)
+                    check(f'{label} {plate} plate', all(abs(a - b) <= 3 for a, b in zip(values, expected)), values)
+
+        inspect('canvas', source)
+        pdf = out / 'print.pdf'
+        run('print', exe, source, f'--export-filename={pdf}')
+        inspect('pdf', pdf, True)
+        ai = out / 'editable.ai'
+        run('save', exe, source, native, f'--export-filename={ai}')
+        records = records_of(ai)
+        art = mask_art_lines(records)
+        check('native mask carries exact half and quarter black',
+              all(line in art for line in (b'%_0.5 g', b'%_0.75 g', b'%_0.5 G', b'%_0 g')))
+        inspect('embedded', ai, True)
+        back = out / 'back.svg'
+        result = run('reopen', exe, ai, f'--export-filename={back}')
+        check('black mask stays editable', opens_natively(result) and masks_in(back) == 1)
+        inspect('reopened', back)
+        # Reopened masks carry RGB greys under the original press.
+        again = out / 'again.pdf'
+        run('again-export', exe, back, f'--export-filename={again}')
+        inspect('again', again, True)
+        bad = out / 'colored.svg'
+        bad.write_text(original.replace('fill="device-cmyk(0 0 0 0.25)"', 'fill="device-cmyk(1 0 0 0)"', 1),
+                       encoding='utf-8')
+        before = ai.read_bytes()
+        refusal = run('colored', exe, bad, native, f'--export-filename={ai}', ok=False)
+        check('colored mask still refused without replacing the good save',
+              refusal.returncode != 0 and b'colours other than grey' in refusal.stdout + refusal.stderr
+              and ai.read_bytes() == before)
+        # Missing profiles still have SVG fallback colours. The mask
+        # must keep its fade, and a flat fallback must not turn black.
+        missing = out / 'missing.svg'
+        missing.write_text("""<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">
+          <defs><linearGradient id="fade">
+            <stop stop-color="#ffffff icc-color(Unlinked,1,1,1)"/>
+            <stop offset="1" stop-color="#000000 icc-color(Unlinked,0,0,0)"/>
+          </linearGradient>
+          <mask id="lost"><rect id="unlinked-ramp" width="100" height="20" fill="url(#fade)"/></mask></defs>
+          <rect width="100" height="20" mask="url(#lost)" fill="#0000ff"/>
+          <rect id="unlinked-flat" y="20" width="100" height="20" fill="#ff0000 icc-color(Unlinked,1,0,0)"/>
+        </svg>""", encoding='utf-8')
+        fallback = out / 'fallback.pdf'
+        result = run('fallback', exe, missing, f'--export-filename={fallback}')
+        report = result.stdout + result.stderr
+        check('missing profiles reported on both objects',
+              all(tag in report for tag in (b'[unlinked-ramp]', b'[unlinked-flat]', b'Unlinked', b'fallback'))
+              and b'Error [' not in report)
+        run('fallback-render', args.pdftocairo, '-png', '-transp', '-singlefile', '-r', '96', fallback, out / 'fallback')
+        with Image.open(out / 'fallback.png') as image:
+            rgba = image.convert('RGBA')
+        alpha = [rgba.getpixel((x, 10))[3] for x in (9, 49, 89)]
+        check('missing mask profile keeps the SVG fallback ramp',
+              all(abs(a - b) <= 4 for a, b in zip(alpha, [231, 129, 27])), alpha)
+        check('missing flat profile keeps the SVG fallback fill', rgba.getpixel((50, 30)) == (255, 0, 0, 255))
+
+        check('original black mask untouched', source.read_text(encoding='utf-8') == original)
+        (out / 'checks.json').write_text(json.dumps(checks, indent=2), encoding='utf-8')
+        return int(not all(c['passed'] for c in checks))
 
     if args.growth_only:
         # Start in SVG, make an actual Illustrator file, then edit its

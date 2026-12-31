@@ -197,6 +197,23 @@ combinations. The canvas has limited support for CMYK transparency and
 [knockout](PROOF-clip-blending.md#knockout-groups) even when the
 editable file retains the settings.
 
+### Black in an opacity mask
+
+A process colour with zero cyan, magenta and yellow in a vector
+opacity mask supplies one minus its black fraction as coverage.
+Half black reveals half of the artwork. Full black hides it. A
+separate 50% opacity on the half-black paint brings coverage to 25%.
+Ordinary black paint outside the mask keeps its press appearance,
+even if the same linear or radial gradient serves both roles.
+
+The canvas and PDF use neutral values for these Classic ramps, with
+the original midpoints. The modern editable writer stores greys in
+the supported masks. Reopening the AI and exporting it again keeps
+that coverage. Coloured mask art remains outside the editable subset.
+The synthetic `ai-mask-output-smoke.py --black-only` check compares
+canvas alpha, the PDF page, native records, the reopened drawing and
+the four process plates.
+
 <a id="native-oklab-gradients-2026-10-22"></a>
 ### Oklab / Perceptual gradients
 

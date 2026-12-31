@@ -23,7 +23,9 @@
 #include "display/drawing-surface.h"
 #include "display/stroke-transform.h"
 
+#include "object/mask-paint.h"
 #include "object/sp-gradient.h"
+#include "object/sp-item.h"
 #include "object/sp-paint-server.h"
 #include "object/sp-stop.h"
 #include "spot-ink.h"
@@ -100,22 +102,29 @@ void NRStyleData::Paint::set(Colors::Color const &c)
     color = c;
 }
 
-void NRStyleData::Paint::set(SPPaintServer *ps)
+void NRStyleData::Paint::set(SPPaintServer *ps, bool mask)
 {
     clear();
     if (ps) {
         type = PaintType::SERVER;
-        server = create_drawing_paintserver(ps);
+        server = create_drawing_paintserver(ps, mask);
         spot = spot_preview(ps);
     }
 }
 
-void NRStyleData::Paint::set(SPIPaint const *paint)
+void NRStyleData::Paint::set(SPIPaint const *paint, bool mask)
 {
+    if (mask && paint->isColor() && !paint->isPaintserver()) {
+        auto const &value = paint->getColor();
+        if (auto coverage = MaskPaint::black_coverage(value)) {
+            set(MaskPaint::grey(*coverage, value.getOpacity()));
+            return;
+        }
+    }
     if (paint->isPaintserver()) {
         SPPaintServer* server = paint->href->getObject();
         if (server && server->isValid()) {
-            set(server);
+            set(server, mask);
         } else if (paint->isColor()) {
             set(paint->getColor());
         } else {
@@ -175,7 +184,9 @@ NRStyleData::NRStyleData(SPStyle const *style, SPStyle const *context_style)
         }
     }
 
-    fill.set(style_fill);
+    auto const item = cast<SPItem>(style->object);
+    bool const mask = item && item->isInMask();
+    fill.set(style_fill, mask);
     fill.opacity = style->fill_opacity.as_double();
 
     switch (style->fill_rule.as_enum()) {
@@ -204,7 +215,7 @@ NRStyleData::NRStyleData(SPStyle const *style, SPStyle const *context_style)
         }
     }
 
-    stroke.set(style_stroke);
+    stroke.set(style_stroke, mask);
     stroke.opacity = style->stroke_opacity.as_double();
     stroke_width = style->stroke_width.as_double();
     hairline = style->stroke_extensions.hairline;

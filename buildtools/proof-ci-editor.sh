@@ -195,6 +195,11 @@ if [[ $scope == plates ]]; then
         --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
         --clones --output "$(cygpath -am "$run/clone-blend")" | tr -d '\r' | tee "$run/clone-blend.log"
     grep -Fq '6/6 checks passed.' "$run/clone-blend.log"
+    PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/ai-mask-output-smoke.py \
+        --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
+        --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" --black-only \
+        --output "$(cygpath -am "$run/mask-black")" | tr -d '\r' | tee "$run/mask-black.log"
+    grep -Fxq 'PASS original black mask untouched' "$run/mask-black.log"
     PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB testfiles/cli_tests/knockout-output-smoke.py \
         --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
         --pdftoppm "$prefix/bin/pdftoppm.exe" --pdftocairo "$prefix/bin/pdftocairo.exe" --gs "$prefix/bin/gswin64c.exe" \
@@ -976,7 +981,8 @@ case "$scope" in
             ColorsSpacesCms.FourDecimalProcessChannels ColorsSpacesCms.printColor \
             ColorsSpacesCms.realColor ColorsSpacesCms.renderingIntent
         run_suite test_colors_document-cms \
-            ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSDefsTest.loadDocument \
+            ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSObjsTest.compactProfileComponents \
+            ColorDocumentCMSDefsTest.loadDocument \
             ColorDocumentCMSDefsTest.FourDecimalCmykStopKeepsProfileOnReload
         direct_form_cases=()
         if pkg-config --atleast-version=26.8 poppler; then
