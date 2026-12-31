@@ -206,6 +206,9 @@ still store RGB. Keep the original SVG for the profile and values.
 Run `pdf-prepress-colors-smoke.py --only profile-lab` with the usual
 paths to check the PDF, the page in the Illustrator copy and its native
 reopen. The control uses the same paint through all five routes.
+For Lab profile colours in gradients, meshes and rasterized filters,
+`--only profile-effects` checks the conversion notices. These paints
+can become RGB even when a flat swatch stays Lab on the PDF page.
 
 The flat colour case in `pdf-prepress-colors-smoke.py` checks the paint
 used to draw a path and two text runs. All five Lab colours reach both

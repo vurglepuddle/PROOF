@@ -230,7 +230,7 @@ std::optional<CapyPDF_SeparationId> Document::spot_plate(std::string const &name
         report.error(current_object, _("Spot ink name is empty."));
         return {};
     }
-    if (alternate.getSpace() && alternate.getSpace()->getType() == Type::LAB) {
+    if (alternate.getSpace() && alternate.getSpace()->getComponentType() == Type::LAB) {
         report.add(current_object, document && Colors::DocumentColors::mode(document) == Type::CMYK
             ? _("Lab spot alternate was converted to CMYK.") : _("Lab spot alternate was converted to RGB."), Severity::Warning);
     }
@@ -949,7 +949,7 @@ capypdf::Color Document::get_color(Colors::Color const &color, std::optional<dou
 
 capypdf::Color Document::get_shading_color(Colors::Color const &color, std::optional<double> opacity)
 {
-    if (color.getSpace()->getType() == Colors::Space::Type::LAB) {
+    if (color.getSpace()->getComponentType() == Colors::Space::Type::LAB) {
         // E2 will supply a shading colour-space reference. Until then retain the RGB fallback.
         report.add(current_object, _("Lab colour was converted to RGB."), Severity::Warning);
         auto rgb = color.converted(Colors::Space::Type::RGB);

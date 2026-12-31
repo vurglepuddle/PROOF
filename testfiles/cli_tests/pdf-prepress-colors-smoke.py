@@ -147,14 +147,28 @@ def serialized(pdf):
     return data
 
 
-def profiled_lab():
+def profiled_lab(effects=False):
     """An embedded D50 Lab profile, with a visibly different SVG fallback."""
     from PIL import ImageCms
     raw = ImageCms.ImageCmsProfile(ImageCms.createProfile('LAB')).tobytes()
     icc = base64.b64encode(raw).decode('ascii')
     color = '#9162bc icc-color(SampleLab, 0.55, 0.64, 0.38)'
-    return (f'<defs><color-profile id="profile" name="SampleLab" rendering-intent="relative-colorimetric" '
-            f'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:application/vnd.iccprofile;base64,{icc}"/>'
+    profile = ('<defs><color-profile id="profile" name="SampleLab" rendering-intent="relative-colorimetric" '
+               f'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:application/vnd.iccprofile;base64,{icc}"/>')
+    if effects:
+        patch = ''.join(f'<stop path="{path}" stop-color="{color}"/>' for path in
+                        ('l35,0', 'l0,35', 'l-35,0', 'l0,-35'))
+        return (profile +
+                f'<linearGradient id="g"><stop stop-color="{color}"/><stop offset="1" stop-color="{color}"/></linearGradient>'
+                f'<radialGradient id="r"><stop stop-color="{color}"/><stop offset="1" stop-color="red"/></radialGradient>'
+                '<meshgradient id="m" x="110" y="10" gradientUnits="userSpaceOnUse"><meshrow><meshpatch>'
+                f'{patch}</meshpatch></meshrow></meshgradient>'
+                '<filter id="fx"><feGaussianBlur stdDeviation="1"/></filter></defs>'
+                '<rect id="linear" x="10" y="10" width="35" height="35" fill="url(#g)"/>'
+                '<rect id="mixed" x="60" y="10" width="35" height="35" fill="url(#r)"/>'
+                '<rect id="mesh" x="110" y="10" width="35" height="35" fill="url(#m)"/>'
+                f'<rect id="blur" x="160" y="10" width="35" height="35" fill="{color}" filter="url(#fx)"/>')
+    return (profile +
             f'<linearGradient id="sw" inkscape:swatch="solid"><stop stop-color="{color}"/></linearGradient></defs>'
             f'<rect id="flat" x="2" y="2" width="33" height="33" fill="{color}" stroke="{color}" stroke-width="2"/>'
             f'<rect id="current" x="40" width="35" height="35" color="{color}" fill="currentColor"/>'
@@ -260,6 +274,8 @@ def main():
     }
     if not args.only or 'profile-lab' in args.only:
         cases['profile-lab'] = profiled_lab()
+    if not args.only or 'profile-effects' in args.only:
+        cases['profile-effects'] = profiled_lab(effects=True)
     if args.only and set(args.only) - cases.keys():
         ap.error('unknown case: ' + ', '.join(sorted(set(args.only) - cases.keys())))
     for label, body in cases.items():
@@ -273,6 +289,10 @@ def main():
         if not pdf.is_file():
             continue
         data = serialized(pdf)
+        if label == 'profile-effects':
+            check('profile Lab effects identify each RGB conversion once',
+                  all(text.count(f'Warning [{owner}]: Lab colour was converted to RGB.') == 1
+                      for owner in ('linear', 'mixed', 'mesh', 'blur')), text)
         if label == 'profile-lab':
             check('Lab profile conversion named', 'Lab profile SampleLab was converted to D50 Lab for PDF.' in text)
             check_profiled_lab(run, check, source, pdf, out)

@@ -231,10 +231,10 @@ void Document::note_gradient(SPGradient const *gradient, std::optional<double> o
                     Severity::Warning);
             }
             if (name && *name && !(plated && ink) && !SpotInk::recoloured(stop->getRepr())) inks.emplace(name);
-            lab = lab || (stop->getColor().getSpace()->getType() == Colors::Space::Type::LAB && !(plated && ink));
+            lab = lab || (space && space->getComponentType() == Colors::Space::Type::LAB && !(plated && ink));
         }
         if (ink && !plated) {
-            lab = lab || ink->alternate.getSpace()->getType() == Colors::Space::Type::LAB;
+            lab = lab || ink->alternate.getSpace()->getComponentType() == Colors::Space::Type::LAB;
         }
         for (auto const &child : object->children) self(self, &child);
     };

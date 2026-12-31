@@ -408,7 +408,7 @@ void DrawContext::paint_item_to_raster(SPItem const *item, Geom::Affine const &t
             _doc.current_object = get_id(painted);
             SPIPaint const *paints[] = {&painted->style->fill, &painted->style->stroke};
             for (auto const *paint : paints) {
-                if (paint->isColor() && paint->getColor().getSpace()->getType() == Colors::Space::Type::LAB) {
+                if (paint->isColor() && paint->getColor().getSpace()->getComponentType() == Colors::Space::Type::LAB) {
                     _doc.report.add(_doc.current_object, _("Lab colour was converted to RGB."), Severity::Warning);
                 } else if (paint->isPaintserver() && paint->href) self(self, paint->href->getObject());
             }
