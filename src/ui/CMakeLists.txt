@@ -532,6 +532,7 @@ target_sources(inkscape_base PRIVATE
 	tools/lpe-tool.h
 	tools/measure-tool.h
 	tools/mesh-tool.h
+	tools/clip-edit.h
 	tools/node-tool.h
 	tools/object-picker-tool.h
 	tools/pages-tool.h

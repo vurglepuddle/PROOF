@@ -34,7 +34,10 @@
 #include "inkscape-window.h"
 #include "layer-manager.h"
 #include "object/object-set.h"
+#include "object/sp-clippath.h"
 #include "object/sp-root.h"
+#include "ui/tools/clip-edit.h"
+#include "ui/tools/node-tool.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
 #include "ui/builder-utils.h"
@@ -1077,6 +1080,31 @@ ObjectsPanel::ObjectsPanel()
 
     _page.append(header);
     _page.append(_scroller);
+    // A clipping path lives in defs. Keep the two edit targets out of
+    // the tree's drag, rename and reorder operations on ordinary artwork.
+    _clip_editor.set_name("ClipEditor");
+    _clip_editor.set_visible(false);
+    _clip_editor.set_margin(4);
+    _clip_label.set_xalign(0);
+    _clip_label.set_wrap(true);
+    _clip_label.set_max_width_chars(28);
+    _clip_label.add_css_class("heading");
+    _clip_label.set_name("ClipTarget");
+    _clip_editor.append(_clip_label);
+    auto actions = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 4);
+    actions->set_homogeneous(true);
+    _clip_outline.set_name("ClipOutline");
+    _clip_outline.set_label(_("Edit Outline"));
+    _clip_contents.set_name("ClipContents");
+    _clip_contents.set_label(_("Edit Contents"));
+    _clip_outline.set_focus_on_click(false);
+    _clip_contents.set_focus_on_click(false);
+    _clip_outline.signal_clicked().connect([this] { editClip(false); });
+    _clip_contents.signal_clicked().connect([this] { editClip(true); });
+    actions->append(_clip_outline);
+    actions->append(_clip_contents);
+    _clip_editor.append(*actions);
+    _page.append(_clip_editor);
     _popoverbin.setChild(&_page);
     _popoverbin.set_expand();
     append(_popoverbin);
@@ -1128,6 +1156,8 @@ void ObjectsPanel::desktopReplaced()
 
 void ObjectsPanel::documentReplaced()
 {
+    _clip_changes.disconnect();
+    updateClipEditor();
     setRootWatcher();
 }
 
@@ -1223,8 +1253,64 @@ ObjectWatcher *ObjectsPanel::unpackToObject(SPObject *item)
 // Same definition as in 'document.cpp'
 #define SP_DOCUMENT_UPDATE_PRIORITY (G_PRIORITY_HIGH_IDLE - 2)
 
+void ObjectsPanel::updateClipEditor()
+{
+    auto desktop = getDesktop();
+    auto selection = getSelection();
+    auto owner = selection ? selection->singleItem() : nullptr;
+    auto clip = owner ? owner->getClipObject() : nullptr;
+    if (!desktop || !clip || owner->document != getDocument() || desktop->getDocument() != getDocument()) {
+        _clip_changes.disconnect();
+        _clip_owner.reset();
+        _clip_definition.reset();
+        _clip_editor.set_visible(false);
+        return;
+    }
+    // An ancestor can be locked or a second reference added without
+    // modifying the selected item. Watch only while the controls are shown.
+    if (!_clip_changes.connected()) {
+        _clip_changes = getDocument()->connectModified([this](unsigned) { updateClipEditor(); });
+    }
+    if (_clip_owner.get() != owner) _clip_owner = owner;
+    if (_clip_definition.get() != clip) _clip_definition = clip;
+    auto const can = Tools::clip_edit_availability(*desktop, *owner);
+    bool const shared = clip->hrefcount > 1;
+    auto const text = shared ? _("Shared clipping path. Outline edits affect all uses.") : _("Clipping path");
+    if (_clip_label.get_text() != text) _clip_label.set_text(text);
+    _clip_outline.set_sensitive(can.outline);
+    _clip_contents.set_sensitive(can.contents);
+    auto tip = [](Gtk::Button &button, char const *text) {
+        if (button.get_tooltip_text() != text) button.set_tooltip_text(text);
+    };
+    tip(_clip_outline, !can.outline
+        ? _("Select a visible, unlocked object with an editable clipping path on this layer.")
+        : shared ? _("Edit the clipping path in this position. All objects sharing it will change.")
+                 : _("Edit the clipping path without moving its contents."));
+    tip(_clip_contents, can.contents
+        ? _("Edit the artwork inside this clipping path.")
+        : _("There are no editable, visible paths or text here on this layer."));
+    _clip_editor.set_visible(true);
+}
+
+void ObjectsPanel::editClip(bool contents)
+{
+    using Tools::NodeTool;
+    // The row or its definition may have disappeared since the last refresh.
+    auto owner = _clip_owner.get();
+    auto selection = getSelection();
+    if (!getDesktop() || !owner || !selection || selection->singleItem() != owner ||
+        owner->document != getDocument() || !_clip_definition || owner->getClipObject() != _clip_definition.get()) return;
+    NodeTool::clipAction(getDesktop(), contents ? NodeTool::ClipAction::EditContents : NodeTool::ClipAction::EditMask);
+}
+
+void ObjectsPanel::selectionModified(Selection *, guint)
+{
+    updateClipEditor();
+}
+
 void ObjectsPanel::selectionChanged(Selection *selected /* not used */)
 {
+    updateClipEditor();
     if (!_idle_connection.connected()) {
         auto handler = sigc::mem_fun(*this, &ObjectsPanel::_selectionChanged);
         int priority = SP_DOCUMENT_UPDATE_PRIORITY + 1;
@@ -1279,6 +1365,7 @@ bool ObjectsPanel::_selectionChanged()
  */
 void ObjectsPanel::layerChanged(SPObject *layer)
 {
+    updateClipEditor();
     root_watcher->setSelectedBitRecursive(LAYER_FOCUS_CHILD | LAYER_FOCUSED, false);
 
     if (!layer || !layer->getRepr()) return;

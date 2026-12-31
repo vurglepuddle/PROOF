@@ -15,7 +15,9 @@
 #ifndef SEEN_OBJECTS_PANEL_H
 #define SEEN_OBJECTS_PANEL_H
 
+#include <gtkmm/button.h>
 #include <gtkmm/gesture.h>
+#include <gtkmm/label.h>
 #include <gtkmm/treerowreference.h>
 #include <gtkmm/treeview.h>
 
@@ -88,6 +90,9 @@ private:
     void documentReplaced() override;
     void layerChanged(SPObject *obj);
     void selectionChanged(Selection *selected) override;
+    void selectionModified(Selection *, guint) override;
+    void updateClipEditor();
+    void editClip(bool contents);
     ObjectWatcher *unpackToObject(SPObject *item);
 
     // Accessed by ObjectWatcher directly (friend class)
@@ -147,6 +152,13 @@ private:
     Gtk::SearchEntry2& _searchBox;
     Gtk::ScrolledWindow _scroller;
     Gtk::Box _page;
+    Gtk::Box _clip_editor{Gtk::Orientation::VERTICAL, 4};
+    Gtk::Label _clip_label;
+    Gtk::Button _clip_outline;
+    Gtk::Button _clip_contents;
+    SPWeakPtr<SPItem> _clip_owner;
+    SPWeakPtr<SPObject> _clip_definition;
+    sigc::scoped_connection _clip_changes;
     sigc::scoped_connection _tree_style;
     Gtk::TreeRow _clicked_item_row;
     UI::Widget::PopoverBin _popoverbin;

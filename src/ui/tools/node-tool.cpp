@@ -12,6 +12,7 @@
  */
 
 #include "ui/tools/node-tool.h"
+#include "ui/tools/clip-edit.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -432,14 +433,16 @@ static bool editable_clip_owner(SPDesktop &desktop, SPItem const &item)
 
 // Expose ordinary controls without selecting children of the selected
 // owner or also picking up its clip and opacity mask from toolbar toggles.
-static void clip_contents(SPDesktop &desktop, SPItem &item, std::set<ShapeRecord> &shapes, bool &skipped)
+static void clip_contents(SPDesktop &desktop, SPItem &item, std::set<ShapeRecord> &shapes, bool &skipped,
+                          bool first_only = false)
 {
     if (!item.style || item.isLocked() || desktop.itemIsHidden(&item) || desktop.layerManager().isLayer(&item) ||
         item.style->visibility.computed != SP_CSS_VISIBILITY_VISIBLE || item.transform.isSingular()) {
         skipped = true;
     } else if (is<SPGroup>(&item)) {
         for (auto &child : item.children) {
-            if (auto content = cast<SPItem>(&child)) clip_contents(desktop, *content, shapes, skipped);
+            if (auto content = cast<SPItem>(&child)) clip_contents(desktop, *content, shapes, skipped, first_only);
+            if (first_only && !shapes.empty()) break;
         }
     } else if (auto const shape = cast<SPShape>(&item);
                (shape && shape->curve() && shape->curve()->curveCount()) || is<SPText>(&item)) {
@@ -991,6 +994,24 @@ static bool editable_clip_shapes(SPObject &parent)
     return found;
 }
 
+static bool editable_clip_target(SPDesktop &desktop, SPItem &item)
+{
+    auto clip = item.getClipObject();
+    auto layer = desktop.layerManager().currentLayer();
+    return clip && layer && &item != layer && !clip->clippath_units() && !clip->getClipObject() &&
+           editable_clip_owner(desktop, item) && desktop.layerManager().layerForObject(&item) == layer &&
+           editable_clip_to_desktop(item) && editable_clip_shapes(*clip);
+}
+
+ClipEditAvailability clip_edit_availability(SPDesktop &desktop, SPItem &owner)
+{
+    if (!editable_clip_target(desktop, owner)) return {};
+    bool skipped = false;
+    std::set<ShapeRecord> shapes;
+    clip_contents(desktop, owner, shapes, skipped, true);
+    return {true, !shapes.empty()};
+}
+
 bool NodeTool::clipAction(SPDesktop *desktop, ClipAction action)
 {
     if (!desktop || !desktop->getDocument() || !desktop->getTool() || !desktop->getSelection() ||
@@ -1019,9 +1040,7 @@ bool NodeTool::clipAction(SPDesktop *desktop, ClipAction action)
     std::unordered_set<SPObject *> owners, definitions;
     for (auto item : candidates) {
         auto const clip = item->getClipObject();
-        if (!clip || clip->clippath_units() || clip->getClipObject() || !editable_clip_owner(*desktop, *item) ||
-            desktop->layerManager().layerForObject(item) != layer || item == layer ||
-            !editable_clip_to_desktop(*item) || !editable_clip_shapes(*clip)) {
+        if (!editable_clip_target(*desktop, *item)) {
             if (!select) {
                 return reject(_("Select only visible, unlocked objects with editable clipping paths on this layer."));
             }

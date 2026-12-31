@@ -10,7 +10,9 @@
 #include <gtest/gtest.h>
 #include <giomm/simpleactiongroup.h>
 #include <glibmm/main.h>
+#include <glibmm/i18n.h>
 #include <gtkmm/application.h>
+#include <gtkmm/button.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/init.h>
 #include <gtkmm/label.h>
@@ -31,6 +33,7 @@
 #include "libnrtype/Layout-TNG.h"
 #include "text-editing.h"
 #include "message-stack.h"
+#include "object/clip-actions.h"
 #include "object/sp-clippath.h"
 #include "object/sp-item.h"
 #include "object/sp-namedview.h"
@@ -42,6 +45,7 @@
 #include "selection-chemistry.h"
 #include "selection.h"
 #include "svg/svg.h"
+#include "ui/dialog/objects.h"
 #include "ui/knot/knot.h"
 #include "ui/knot/knot-holder.h"
 #include "ui/knot/knot-holder-entity.h"
@@ -1236,6 +1240,160 @@ TEST_F(TypeSelectionCues, ClipHoverFollowsTheGrabAreaAndDocument)
     owner->deleteObject();
     doc->ensureUpToDate();
     EXPECT_FALSE(shows_near_outline(100));
+}
+
+TEST_F(TypeSelectionCues, ObjectsPanelEditsTheSelectedClipPlacement)
+{
+    using UI::Tools::NodeTool;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/dialogs/objects/layers_only", false);
+    Preferences::get()->setBool("/dialogs/objects/expand_to_layer", false);
+    Preferences::get()->setBool("/tools/nodes/edit_clipping_paths", false);
+    constexpr std::string_view svg = R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"
+             xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+          <defs>
+            <clipPath id="clip"><path d="M10 10 H80 L45 70 Z"/></clipPath>
+            <clipPath id="relative" clipPathUnits="objectBoundingBox"><path d="M0 0 H1 V1 Z"/></clipPath>
+          </defs>
+          <g id="parent">
+            <g id="first" clip-path="url(#clip)"><path d="M0 0 H100 V80 H0Z"/></g>
+            <g id="second" transform="translate(145 10)" clip-path="url(#clip)">
+              <path id="art" d="M0 0 H100 V80 H0Z"/>
+            </g>
+          </g>
+          <path id="box" d="M20 100 L40 135 L80 120 Z" clip-path="url(#relative)"/>
+          <path id="plain" d="M30 150 H75"/>
+        </svg>)svg";
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto selection = desktop->getSelection();
+    auto nodes = dynamic_cast<NodeTool *>(desktop->getTool());
+    ASSERT_TRUE(selection && nodes);
+    desktop->getCanvasDrawing()->get_drawing()->update();
+    UI::Dialog::ObjectsPanel panel;
+    panel.setDesktop(desktop.get());
+    auto unbind = scope_exit([&] { panel.setDesktop(nullptr); });
+    auto find = [](auto &&self, Gtk::Widget &widget, char const *name) -> Gtk::Widget * {
+        if (widget.get_name() == name) return &widget;
+        for (auto child = widget.get_first_child(); child; child = child->get_next_sibling()) {
+            if (auto hit = self(self, *child, name)) return hit;
+        }
+        return nullptr;
+    };
+    auto section = find(find, panel, "ClipEditor");
+    auto caption = dynamic_cast<Gtk::Label *>(find(find, panel, "ClipTarget"));
+    auto outline = dynamic_cast<Gtk::Button *>(find(find, panel, "ClipOutline"));
+    auto contents = dynamic_cast<Gtk::Button *>(find(find, panel, "ClipContents"));
+    ASSERT_TRUE(section && caption && outline && contents);
+    auto sync = [&] {
+        doc->ensureUpToDate();
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        auto context = Glib::MainContext::get_default();
+        for (int i = 0; i < 120 && context->pending(); ++i) context->iteration(false);
+    };
+    auto item = [&](char const *id) { return cast<SPItem>(doc->getObjectById(id)); };
+    auto first = item("first");
+    auto second = item("second");
+    auto parent = item("parent");
+    auto art = item("art");
+    ASSERT_TRUE(first && second && parent && art);
+    ASSERT_FALSE(section->get_visible());
+    selection->set(item("box"));
+    sync();
+    EXPECT_TRUE(section->get_visible());
+    EXPECT_FALSE(outline->get_sensitive());
+    EXPECT_FALSE(contents->get_sensitive());
+    selection->setList(std::vector{first, second});
+    sync();
+    EXPECT_FALSE(section->get_visible());
+
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    for (auto owner : {second, first}) {
+        selection->set(owner);
+        sync();
+        ASSERT_TRUE(section->get_visible());
+        ASSERT_TRUE(outline->get_sensitive() && contents->get_sensitive());
+        EXPECT_EQ(caption->get_text(), _("Shared clipping path. Outline edits affect all uses."));
+        g_signal_emit_by_name(outline->gobj(), "clicked");
+        EXPECT_EQ(selection->singleItem(), owner);
+        ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+        for (auto point : nodes->_selected_nodes->allPoints()) {
+            EXPECT_EQ(point->position().x() > desktop->doc2dt({120, 0}).x(), owner == second);
+        }
+        g_signal_emit_by_name(contents->gobj(), "clicked");
+        EXPECT_EQ(selection->singleItem(), owner);
+        ASSERT_EQ(nodes->_selected_nodes->allPoints().size(), 4u);
+        for (auto point : nodes->_selected_nodes->allPoints()) {
+            EXPECT_EQ(point->position().x() > desktop->doc2dt({120, 0}).x(), owner == second);
+        }
+    }
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    selection->set(second);
+    art->setHidden(true);
+    sync();
+    EXPECT_TRUE(outline->get_sensitive());
+    EXPECT_FALSE(contents->get_sensitive());
+    art->setHidden(false);
+    sync();
+    EXPECT_TRUE(contents->get_sensitive());
+    parent->setLocked(true);
+    sync();
+    EXPECT_FALSE(outline->get_sensitive());
+    EXPECT_FALSE(contents->get_sensitive());
+    parent->setLocked(false);
+    sync();
+    ASSERT_TRUE(outline->get_sensitive() && contents->get_sensitive());
+    g_signal_emit_by_name(outline->gobj(), "clicked");
+    ASSERT_EQ(selection->singleItem(), second);
+    ClipActions::release(*selection, true);
+    DocumentUndo::done(doc.get(), RC_("Undo", "Release clipping path"), "");
+    sync();
+    second = item("second");
+    ASSERT_TRUE(second);
+    EXPECT_FALSE(second->getClipObject());
+    EXPECT_FALSE(section->get_visible());
+    selection->set(first);
+    sync();
+    EXPECT_EQ(caption->get_text(), _("Clipping path"));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    sync();
+    second = item("second");
+    ASSERT_TRUE(second && second->getClipObject());
+    selection->set(second);
+    sync();
+    EXPECT_TRUE(section->get_visible() && outline->get_sensitive());
+    EXPECT_EQ(caption->get_text(), _("Shared clipping path. Outline edits affect all uses."));
+    selection->set(item("plain"));
+    sync();
+    EXPECT_FALSE(section->get_visible());
+
+    selection->set(second);
+    sync();
+    auto next = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(next);
+    next->ensureUpToDate();
+    desktop->setDocument(next.get());
+    doc = std::move(next);
+    sync();
+    EXPECT_FALSE(section->get_visible());
+    g_signal_emit_by_name(outline->gobj(), "clicked");
+    EXPECT_TRUE(selection->isEmpty());
+    EXPECT_TRUE(nodes->_selected_nodes->allPoints().empty());
+    selection->set(item("first"));
+    sync();
+    ASSERT_TRUE(section->get_visible() && outline->get_sensitive());
+    g_signal_emit_by_name(outline->gobj(), "clicked");
+    EXPECT_EQ(selection->singleItem(), item("first"));
+    EXPECT_EQ(nodes->_selected_nodes->allPoints().size(), 3u);
+    panel.setDesktop(nullptr);
+    EXPECT_FALSE(section->get_visible());
 }
 
 TEST_F(TypeSelectionCues, ClipCommandsSwitchControlsWithoutChangingArtwork)

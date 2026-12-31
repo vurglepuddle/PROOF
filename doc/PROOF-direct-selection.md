@@ -99,6 +99,15 @@ and cancel, a rotated baseline, deselection and the handle at two grab sizes.
     so the Selection tool's picks in groups follow the clip too.
   - The document keeps SVG's form, a `<clipPath>` in `<defs>`: only the path
     there changes. Clipping paths in `objectBoundingBox` units are not picked.
+  - In **Layers and Objects**, select a single clipped object. The
+    **Clipping path** section below the list offers **Edit Outline** and
+    **Edit Contents**. They use the same controls and restrictions as the
+    menu commands. Choosing the outline does not move it into the layer
+    stack. For a shared clipping path the panel warns that outline edits
+    affect every use. The handles appear on the placement you selected.
+    Edit Contents targets only that placement's artwork.
+    Some imported borders and fills are [separate painted paths](PROOF-ai-native-records.md).
+    Changing the clip does not move those paths.
   - With a clipped object selected, use **Object > Clip > Edit Mask**
     for its outline, or **Edit Contents** for the artwork it frames.
     Both switch to Direct Selection and leave the owner selected.
