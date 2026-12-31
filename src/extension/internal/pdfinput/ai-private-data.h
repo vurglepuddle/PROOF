@@ -18,6 +18,8 @@
 #include <string>
 #include <string_view>
 
+#include "ai-native-open.h"
+
 namespace Inkscape::Extension::Internal {
 
 struct AiNativeRecords
@@ -35,9 +37,11 @@ struct AiNativeRecords
  *                    The result ends at the marker. Later data is not checked.
  * @param limit       maximum decoded bytes, including plain headers and any stop marker.
  * @param error       receives a short reason when nothing could be read.
+ * @param progress    optional cancellation checks between input and output buffers.
  */
 std::optional<AiNativeRecords> read_ai_native_records(std::string const &path, std::string_view stop_marker,
-                                                      std::size_t limit, std::string &error);
+                                                      std::size_t limit, std::string &error,
+                                                      AiOpenProgress const *progress = nullptr);
 
 } // namespace Inkscape::Extension::Internal
 

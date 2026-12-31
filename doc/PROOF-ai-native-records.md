@@ -14,7 +14,7 @@ native `.ai` writer ([AI interchange](PROOF-ai-interchange.md)).
 | Illustrator EPS | After `%%EOF`, between `%AI9_PrivateDataBegin` and `%AI9_PrivateDataEnd` |
 | PostScript `.ai` (Illustrator 8 and older) | The file itself |
 
-The joined streams may start with plain header comments and a thumbnail. After
+The streams in order may start with plain header comments and a thumbnail. After
 that comes `%AI12_CompressedData` followed by zlib (CS2 to CC 2019), or
 `%AI24_ZStandard_Data` followed by Zstandard (2020 and later). Older files keep
 plain records. The marker can be more than 4 KB into the data, so search the
@@ -28,6 +28,15 @@ page is available, it remains an alternative after a damaged native read.
 A swatch-only read can finish at the palette terminator and does not
 validate the remaining art. The size limit includes the plain header
 and the terminator, even when a single chunk straddles the boundary.
+
+PROOF feeds up to 64 KiB at a time from the PDF into one decoder. A
+marker, frame or checksum can cross a buffer boundary or the boundary
+between two PDF objects. Cancel is checked both as input arrives and
+as the decoded output grows. The limits remain 512 MiB of private
+streams, 2 GiB decoded for a full open and 512 MiB decoded for swatches.
+The lexer still needs a contiguous string for the decoded records. This
+change saves the compressed copy while the decoder runs. It does not
+bound the memory needed to construct the drawing or compare pages.
 
 ## The records
 

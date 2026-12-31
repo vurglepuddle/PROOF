@@ -2362,10 +2362,12 @@ namespace {
 
 constexpr auto palette_end = "%AI5_EndPalette"sv;
 
-std::string private_pdf(std::string const &data, std::string keys = "/AIPrivateData1 4 0 R")
+std::string private_pdf(std::string const &data, std::string keys = "/AIPrivateData1 4 0 R",
+                        std::size_t split = std::string::npos)
 {
     std::string pdf = "%PDF-1.5\n";
-    std::string xref = "xref\n0 5\n0000000000 65535 f \n";
+    auto const count = split == std::string::npos ? "5"s : "6"s;
+    std::string xref = "xref\n0 " + count + "\n0000000000 65535 f \n";
     auto object = [&](int n, std::string const &body) {
         xref += std::format("{:010} 00000 n \n", pdf.size());
         pdf += std::format("{} 0 obj\n{}\nendobj\n", n, body);
@@ -2374,8 +2376,13 @@ std::string private_pdf(std::string const &data, std::string keys = "/AIPrivateD
     object(2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
     object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> "
               "/PieceInfo << /Illustrator << /Private << " + keys + " >> >> >> >>");
-    object(4, std::format("<< /Length {} >>\nstream\n{}\nendstream", data.size(), data));
-    return pdf + xref + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + std::to_string(pdf.size()) + "\n%%EOF\n";
+    auto stream = [&](int id, std::string_view bytes) {
+        object(id, std::format("<< /Length {} >>\nstream\n{}\nendstream", bytes.size(), bytes));
+    };
+    stream(4, std::string_view(data).substr(0, split));
+    if (split != std::string::npos) stream(5, std::string_view(data).substr(split));
+    return pdf + xref + "trailer\n<< /Size " + count + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(pdf.size()) + "\n%%EOF\n";
 }
 
 std::string zstd_frame(std::string const &data)
@@ -2471,6 +2478,51 @@ TEST_F(AiPrivateData, ExactLimitIncludesHeadersAndPaletteTerminator)
         EXPECT_TRUE(palette->stopped_early);
         EXPECT_EQ(palette->text, before);
         EXPECT_FALSE(decode(data, before.size() - 1, palette_end));
+    }
+}
+
+TEST_F(AiPrivateData, SplitHeadersAndFramesSurvivePdfBlockBoundaries)
+{
+    std::string const header = "%!PS\n" + std::string(65521, 'a') + "\n";
+    std::string payload(213907, 'b');
+    // Deterministic bytes large enough to cross several input buffers even when compressed.
+    unsigned seed = 42;
+    for (auto &byte : payload) {
+        seed = 1664525u * seed + 1013904223u;
+        byte = static_cast<char>(seed >> 24);
+    }
+    for (auto const &encoded : {zstd + zstd_frame(payload), zlib + zlib_frame(payload)}) {
+        std::string const all = header + encoded;
+        for (auto offset : {1u, 19u, 20u, 21u, 22u, 23u, 98735u, static_cast<unsigned>(encoded.size() - 1)}) {
+            SCOPED_TRACE(offset);
+            auto parts = private_pdf(all, "/AIPrivateData1 4 0 R /AIPrivateData2 5 0 R", header.size() + offset);
+            auto result = decode(parts, header.size() + payload.size());
+            ASSERT_TRUE(result) << error;
+            EXPECT_TRUE(result->text == header + payload);
+            EXPECT_FALSE(result->stopped_early);
+        }
+    }
+}
+
+TEST_F(AiPrivateData, CancelDuringReadReleasesTheFileForAnotherOpen)
+{
+    using namespace Inkscape::Extension::Internal;
+    struct Stop : AiOpenProgress {
+        mutable int remaining = 0;
+        bool _keepgoing() const override { return --remaining > 0; }
+        bool _report(AiOpenStep const &) override { return true; }
+    } stop;
+    std::string const data = "%!PS-3.0\n" + std::string(1024 * 1024, 'z');
+    for (auto const &bytes : {data, private_pdf(data), private_pdf(zstd + zstd_frame(data)),
+                              private_pdf(zlib + zlib_frame(data))}) {
+        ASSERT_TRUE(g_file_set_contents(path, bytes.data(), bytes.size(), nullptr));
+        stop.remaining = bytes == data ? 3 : 6;
+        EXPECT_THROW(read_ai_native_records(path, {}, data.size(), error, &stop), Inkscape::Async::CancelledException);
+        EXPECT_EQ(stop.remaining, 0);
+        EXPECT_TRUE(error.empty());
+        auto result = decode(bytes, data.size());
+        ASSERT_TRUE(result) << error;
+        EXPECT_TRUE(result->text == data);
     }
 }
 

@@ -1360,7 +1360,7 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
         }
     }
     if (!records) {
-        records = read_ai_native_records(path, "", RECORDS_LIMIT, error);
+        records = read_ai_native_records(path, "", RECORDS_LIMIT, error, progress);
         if (records && cache && !cache->records_directory.empty()) {
             g_mkdir_with_parents(cache->records_directory.c_str(), 0700);
             write_cached(cache->records_directory + "/records.txt", records->text);
