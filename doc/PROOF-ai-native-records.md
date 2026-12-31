@@ -3255,6 +3255,15 @@ left/centre/right Illustrator controls retain nine generated hyphens and exact
 stories on Save As. A cached inventory of the historical 60 type cases found
 seven affected area lines, all in two documents; exact saves/returns retain them.
 
+A return added with Enter can have a paragraph span without a printable
+character. For point or positioned area type containing visible text, the
+writer follows these spans on the laid-out baselines, including their
+vertical offsets. An empty first paragraph, gaps and repeated final
+returns retain their paragraph settings. Previously positioned empty
+lines and forced breaks can sit inside the wrapper that Enter creates.
+An empty paragraph without a separate baseline needs a spacing adjustment.
+Shape flow, text on a path and completely empty stories remain separate.
+
 Explicit empty spans before/after visible lines are also written. Point type's
 anchor includes its first empty baseline; paragraph alignment and indents use
 the empty span's metadata. This preserves six final U+0003 breaks in the exact

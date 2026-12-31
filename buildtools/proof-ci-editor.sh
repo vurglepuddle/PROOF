@@ -1074,6 +1074,9 @@ case "$scope" in
             AiNativeImportTest.FinalAreaBreaksStayWithTheirOwnStories \
             AiNativeImportTest.EmptyAreaWrapCannotInsertAParagraph \
             AiNativeImportTest.EmptyAreaLinesKeepHyphenationAcrossForcedBreaks \
+            AiNativeImportTest.JustifiedAreaTypeStillFitsEarlierRowsAfterEnter \
+            AiNativeImportTest.ParagraphSpansKeepEmptyLinesAndTheirOwnSettings \
+            AiNativeImportTest.EnterKeepsPositionedEmptyRowsInTheOriginalParagraphs \
             AiNativeImportTest.SolidSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.GradientSpotTintsKeepFourDecimalPercent \
             AiNativeImportTest.StrokeDashLimitRoundTripsOrRefuses \

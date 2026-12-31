@@ -3683,6 +3683,28 @@ TEST_F(AiNativeImportTest, JustifiedAreaTypeStillFitsEarlierRowsAfterEnter)
     ASSERT_TRUE(text);
     auto at = text->layout.end();
     sp_te_insert_line(text, at);
+    doc->ensureUpToDate();
+    auto written = AN::write_records(doc);
+    for (int pass = 0; pass < 2; ++pass) {
+        SCOPED_TRACE(pass);
+        ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+        auto const stories = AN::read_text_document(written.records, {});
+        ASSERT_TRUE(stories->stories.at(0)) << stories->errors.at(0);
+        auto const &lines = stories->stories[0]->lines;
+        ASSERT_EQ(lines.size(), 3u);
+        EXPECT_EQ(lines[0].end, AN::TextLine::End::Wrap);
+        EXPECT_EQ(lines[1].end, AN::TextLine::End::Paragraph);
+        EXPECT_EQ(lines[2].end, AN::TextLine::End::Paragraph);
+        EXPECT_TRUE(lines[2].runs.empty());
+        // The second chunk of the first layout line has its own y offset.
+        // Omitting that offset puts the return just one unit below the text.
+        EXPECT_GT(lines[2].origin.y() - lines[1].origin.y(), 5);
+        auto reopened = make(written.records);
+        ASSERT_TRUE(reopened);
+        auto next = reopened->document.get();
+        expect_characters_where_they_were(doc, repr, next, elements(next->getReprRoot(), "svg:text").at(0));
+        if (!pass) written = AN::write_records(next);
+    }
     auto before = set_characters(doc, repr);
     ASSERT_GE(before.size(), 7u);
     sp_te_insert(text, text->layout.charIndexToIterator(1), "x");
@@ -10866,6 +10888,78 @@ TEST_F(AiNativeImportTest, AutomaticAreaHyphensDrawWithoutEnteringTheEditableSto
     native.replace(where, 7, "/9 false");
     auto const invalid = AN::read_text_document(text_setup(native), Geom::Point(100, 50));
     EXPECT_FALSE(invalid->stories.at(0));
+}
+
+TEST_F(AiNativeImportTest, ParagraphSpansKeepEmptyLinesAndTheirOwnSettings)
+{
+    for (bool area : {false, true}) {
+        SCOPED_TRACE(area);
+        auto doc = svg_document("<text id='t' x='20' y='15' style='font-family:Arial;font-size:12px'>"
+            "<tspan sodipodi:role='line'/>"
+            "<tspan sodipodi:role='line'>First</tspan>"
+            "<tspan sodipodi:role='line' style='text-align:center' proof:hyphenate='true'/>"
+            "<tspan sodipodi:role='line'>Last</tspan></text>");
+        ASSERT_TRUE(doc);
+        auto t = cast<SPText>(doc->getObjectById("t"));
+        ASSERT_TRUE(t);
+        if (area) t->setAttribute(AN::TEXT_FRAME_ATTRIBUTE, "M0 0 H200 V220 H0 Z");
+        doc->ensureUpToDate();
+        for (int i = 0; i < 2; ++i) {
+            auto at = t->layout.end();
+            sp_te_insert_line(t, at);
+            doc->ensureUpToDate();
+        }
+        auto written = AN::write_records(doc.get());
+        for (int pass = 0; pass < 2; ++pass) {
+            SCOPED_TRACE(pass);
+            ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+            auto const parsed = AN::read_text_document(written.records, {});
+            ASSERT_TRUE(parsed->stories.at(0)) << parsed->errors.at(0);
+            auto const &lines = parsed->stories[0]->lines;
+            ASSERT_EQ(lines.size(), 6u);
+            for (unsigned i = 0; i < lines.size(); ++i) {
+                EXPECT_EQ(lines[i].runs.empty(), i != 1 && i != 3) << i;
+                EXPECT_EQ(lines[i].end, AN::TextLine::End::Paragraph) << i;
+                if (i) {
+                    EXPECT_GT(lines[i].origin.y(), lines[i - 1].origin.y()) << i;
+                }
+            }
+            if (area) {
+                EXPECT_EQ(lines[2].paragraph_alignment, 2u);
+                EXPECT_TRUE(lines[2].hyphenate);
+            }
+            auto reopened = make(written.records);
+            ASSERT_TRUE(reopened);
+            auto next = reopened->document.get();
+            expect_characters_where_they_were(doc.get(), t->getRepr(), next,
+                                              elements(next->getReprRoot(), "svg:text").at(0));
+            if (!pass) written = AN::write_records(next);
+        }
+    }
+}
+
+TEST_F(AiNativeImportTest, EnterKeepsPositionedEmptyRowsInTheOriginalParagraphs)
+{
+    auto doc = svg_document("<text id='t' proof:text-frame='M0 0 H190 V120 H0 Z' style='font-family:Arial;font-size:12px'>"
+        "<tspan x='10' y='15'>First</tspan>"
+        "<tspan x='10' y='30' proof:line-end='break'/>"
+        "<tspan x='10' y='45'>Next</tspan></text>");
+    ASSERT_TRUE(doc);
+    auto t = cast<SPText>(doc->getObjectById("t"));
+    ASSERT_TRUE(t);
+    doc->ensureUpToDate();
+    auto at = t->layout.end();
+    sp_te_insert_line(t, at);
+    doc->ensureUpToDate();
+    auto const written = AN::write_records(doc.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto const parsed = AN::read_text_document(written.records, {});
+    ASSERT_TRUE(parsed->stories.at(0)) << parsed->errors.at(0);
+    auto const &lines = parsed->stories[0]->lines;
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[1].end, AN::TextLine::End::Break);
+    EXPECT_TRUE(lines[1].runs.empty());
+    EXPECT_TRUE(lines[3].runs.empty());
 }
 
 TEST_F(AiNativeImportTest, WrittenPointTypeKeepsLeadingAndTrailingEmptyLines)

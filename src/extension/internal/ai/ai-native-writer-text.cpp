@@ -719,7 +719,9 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         }
         if (!why.empty()) return finish();
     }
-    for (auto it = layout.begin(); it != layout.end() && why.empty(); it.nextCharacter()) {
+    // begin() starts at glyph zero even when the first character is a
+    // paragraph control. Start at the character's actual glyph index.
+    for (auto it = layout.charIndexToIterator(0); it != layout.end() && why.empty(); it.nextCharacter()) {
         SPObject *source = nullptr;
         Glib::ustring::iterator at;
         layout.getSourceOfCharacter(it, &source, &at);
@@ -995,7 +997,31 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         if (!share || path) return l.anchor;
         return Geom::Point(l.left + share * (l.right - l.left - l.last_spacing), l.anchor.y());
     };
+    // An empty line created with Enter has a paragraph span but no
+    // printable character. Use the caret's actual line and y offset. A
+    // positioned import can place several baselines on one layout line.
+    std::map<unsigned, Row> blanks;
+    if (!path && !flowed && !lines.empty()) {
+        auto printed = lines.begin();
+        for (auto const &span : layout.spans()) {
+            auto const *owner = cast<SPTSpan>(layout.input_stream()[span.in_input_stream_item]->source);
+            if (!owner || owner->parent != text || owner->role != SP_TSPAN_ROLE_LINE) continue;
+            // A control span also ends a nonempty line. Both sequences
+            // follow layout order, even when a paragraph contains RTL text.
+            auto const index = span.chunk(&layout).in_line;
+            while (printed != lines.end() && printed->second.layout_line < index) ++printed;
+            if (printed != lines.end() && printed->second.layout_line == index) continue;
+            auto const y = span.line(&layout).baseline_y + span.y_offset;
+            blanks.try_emplace(index, Row{nullptr, y, End::Paragraph, owner});
+        }
+    }
     auto first = lines.empty() ? Geom::Point() : aligned_at(lines.begin()->second);
+    if (!blanks.empty()) {
+        for (auto const &[index, row] : blanks) {
+            if (index >= lines.begin()->second.layout_line) break;
+            rows.push_back(row);
+        }
+    }
     for (auto it = lines.begin(); it != lines.end(); ++it) {
         auto const &line = it->second;
         if (!area && std::abs(aligned_at(line).x() - first.x()) * horizontal > 1e-3) {
@@ -1011,19 +1037,34 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
             } else if (down < 0) {
                 why.insert("lines of type that don't each lie below the one before");
             }
-            // Empty lines of Inkscape's are layout lines without a chunk, evenly between.
+            // Fall back to evenly spaced rows for implicit gaps without a paragraph span.
             auto const steps = std::max(1u, line.layout_line - std::min(line.layout_line, before.layout_line));
             for (unsigned k = 1; k < steps; ++k) {
-                rows.push_back({nullptr, before.anchor.y() + (line.anchor.y() - before.anchor.y()) * k / steps});
+                if (auto const blank = blanks.find(before.layout_line + k); blank != blanks.end()) {
+                    rows.push_back(blank->second);
+                } else {
+                    rows.push_back({nullptr, before.anchor.y() + (line.anchor.y() - before.anchor.y()) * k / steps});
+                }
             }
         }
         rows.push_back({&line, line.anchor.y()});
     }
+    if (!blanks.empty()) {
+        for (auto it = blanks.upper_bound(lines.rbegin()->second.layout_line); it != blanks.end(); ++it) {
+            rows.push_back(it->second);
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (!std::isfinite(rows[i].y) || (i && !((rows[i].y - rows[i - 1].y) * s > .01))) {
+                why.insert("an empty paragraph without a separate baseline (adjust the line spacing)");
+                break;
+            }
+        }
+    }
     if (!why.empty()) return finish();
     // An empty line of plain SVG text is an element placed by its own y with nothing in it.
-    for (auto const &child : text->children) {
+    auto positioned_row = [&](SPObject const &child) {
         auto const *span = cast<SPTSpan>(&child);
-        if (!span || span->role != SP_TSPAN_ROLE_UNSPECIFIED || !child.getAttribute("y")) continue;
+        if (!span || span->role != SP_TSPAN_ROLE_UNSPECIFIED || !child.getAttribute("y")) return;
         bool typed = false;
         std::function<void(SPObject const *)> look_in = [&](SPObject const *o) {
             if (auto const *string = cast<SPString>(o); string && !string->string.empty()) typed = true;
@@ -1031,11 +1072,20 @@ WrittenStory TextStories::add(SPText const *text, Geom::Affine const &to_canvas)
         };
         look_in(span);
         SVGLength y;
-        if (typed || !y.read(child.getAttribute("y"))) continue;
+        if (typed || !y.read(child.getAttribute("y"))) return;
         auto const at = std::find_if(rows.begin(), rows.end(), [&](Row const &r) { return r.y > y.computed; });
         if ((at == rows.begin() || (at - 1)->y < y.computed) &&
             (at == rows.end() || y.computed < at->y)) {
             rows.insert(at, {nullptr, y.computed, says(&child, text, LINE_END_ATTRIBUTE, "break") ? End::Break : End::Paragraph, &child});
+        }
+    };
+    for (auto const &child : text->children) {
+        // Enter wraps previously positioned lines in a shared paragraph.
+        auto const *span = cast<SPTSpan>(&child);
+        if (span && span->role == SP_TSPAN_ROLE_LINE && !path && !flowed) {
+            for (auto const &inner : child.children) positioned_row(inner);
+        } else {
+            positioned_row(child);
         }
     }
     // Empty positioned lines still belong to the story. Point type's anchor is
