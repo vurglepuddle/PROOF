@@ -2604,6 +2604,23 @@ The corrected-page cache suffix is rgb-overprint-3; unrelated heavy-page entries
 remain valid. Seven focused import/cache/thread tests and 133 checks across
 seven exact synthetic controls pass. No corpus, census, lite or live UI run.
 
+### Nested Forms beside RGB overprint pairs (2026-12-31)
+
+The page comparison and editable PDF importer can now keep the correction
+when an unrelated Form calls another Form through its own XObject dictionary.
+Each child must resolve any graphics state and XObject names locally.
+The scanner processes one stream at a time and charges every placement,
+including repeated children, to the same 64-call, 8 MiB and one-million-token
+limits. Eight levels are allowed including the page's direct Form. A ninth
+level, an ambiguous lookup or a cycle leaves the page uncorrected.
+
+The `RgbOverprintNestedForms` tests cover a child painting over red, a child
+with its own image and the call and depth limits. The `form-nested`,
+`form-nested-own` and `form-nested-inherited` cases in
+`pdf-rgb-overprint-smoke.py` check editable import, colour and re-export.
+Corrected reference pages now use `rgb-overprint-4`, including multi-page
+files which already qualified on another page.
+
 <a id="point-type-written-2026-10-23"></a>
 ## Point type written (2026-10-23)
 

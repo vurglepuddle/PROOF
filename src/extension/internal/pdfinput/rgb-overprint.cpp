@@ -84,25 +84,47 @@ bool full_state(Object const &s, bool overprint)
     return !s.dictLookup("SMask").isNull();
 }
 
-/// Leaf Forms may paint paths, shadings and ordinary images. Collect inherited gs names so
-/// the page never changes a state that a Form also uses. Own state dictionaries stay original.
-/// Text/patterns, nested Forms, inline images and mask-bearing states need a wider resource walk.
-std::optional<std::set<std::string>> leaf_form_states(Object &form, Object const &page_states,
-                                                     Object const &page_images, XRef *xref,
-                                                     std::size_t &bytes_left, unsigned &tokens_left)
+// Count placements, not distinct streams. A cycle or a wide tree of repeated
+// calls must stay inside the same page-wide limits as ordinary leaf Forms.
+struct FormCalls {
+    struct Call {
+        Object stream;
+        unsigned depth;
+    };
+    bool add(Object stream, unsigned depth)
+    {
+        if (calls.size() == 64 || depth > 8) return false;
+        calls.push_back({std::move(stream), depth});
+        return true;
+    }
+
+    std::vector<Call> calls;
+    std::size_t bytes_left = CONTENT_LIMIT;
+    unsigned tokens_left = 1'000'000;
+};
+
+/// Inspect one stream. The caller moves it out of the queue before we add
+/// children. Parse them only after this parser has released the parent stream.
+std::optional<std::set<std::string>> form_states(FormCalls::Call call, FormCalls &forms, Object const &page_states,
+                                                Object const &page_images, XRef *xref)
 {
-    if (!bounded_contents(form, false, &bytes_left)) return {};
+    auto &form = call.stream;
+    if (!bounded_contents(form, false, &forms.bytes_left)) return {};
     auto resources = form.getStream()->getDict()->lookup("Resources");
     if (!resources.isNull() && !resources.isDict()) return {};
-    auto lookup = [&](char const *kind, char const *name, Object const &fallback) {
+    struct Resource { Object object; bool inherited = false; };
+    auto lookup = [&](char const *kind, char const *name, Object const &fallback) -> Resource {
         if (resources.isDict()) {
             auto local = resources.dictLookup(kind);
             if (local.isDict()) {
                 auto object = local.dictLookup(name);
-                if (!object.isNull()) return object;
-            } else if (!local.isNull()) return local;
+                if (!object.isNull()) return {std::move(object)};
+            } else if (!local.isNull()) return {};
         }
-        return fallback.isDict() ? fallback.dictLookup(name) : fallback.copy();
+        // Only direct placements can fall back to the page. At a deeper
+        // level a parent could supply a different resource under this name.
+        if (call.depth != 1 || !fallback.isDict()) return {};
+        return {fallback.dictLookup(name), true};
     };
     static std::set<std::string_view> const allowed = {
         "q", "Q", "cm", "w", "J", "j", "M", "d", "ri", "i",
@@ -114,7 +136,8 @@ std::optional<std::set<std::string>> leaf_form_states(Object &form, Object const
     std::vector<Object> args;
     std::set<std::string> inherited;
     unsigned saves = 0;
-    for (; tokens_left; --tokens_left) {
+    while (forms.tokens_left) {
+        --forms.tokens_left;
         auto object = parser.getObj();
         if (object.isEOF()) {
             if (!args.empty() || saves) return {};
@@ -137,15 +160,18 @@ std::optional<std::set<std::string>> leaf_form_states(Object &form, Object const
         } else if (op == "gs") {
             if (args.size() != 1 || !args[0].isName()) return {};
             auto const *name = args[0].getName();
-            auto state = lookup("ExtGState", name, page_states);
+            auto [state, from_page] = lookup("ExtGState", name, page_states);
             if ((!full_state(state, false) && !full_state(state, true)) ||
                 !state.dictLookup("SMask").isName("None")) return {};
-            auto local = resources.isDict() ? resources.dictLookup("ExtGState") : resources.copy();
-            if (!local.isDict() || local.dictLookup(name).isNull()) inherited.insert(name);
+            if (from_page) inherited.insert(name);
         } else if (op == "Do") {
             if (args.size() != 1 || !args[0].isName()) return {};
-            auto image = lookup("XObject", args[0].getName(), page_images);
-            if (!image.isStream() || !image.getStream()->getDict()->lookup("Subtype").isName("Image")) return {};
+            auto [child, from_page] = lookup("XObject", args[0].getName(), page_images);
+            if (!child.isStream()) return {};
+            auto subtype = child.getStream()->getDict()->lookup("Subtype");
+            if (subtype.isName("Form")) {
+                if (from_page || !forms.add(std::move(child), call.depth + 1)) return {};
+            } else if (!subtype.isName("Image")) return {};
         }
         args.clear();
     }
@@ -173,7 +199,7 @@ std::set<std::string> pair_states(Page &page, XRef *xref)
     std::vector<Pair> pairs;
     std::vector<int> marks;
     std::vector<std::string> saves;
-    std::vector<Object> forms;
+    FormCalls forms;
     std::string current;
     std::map<std::string, std::vector<int>> uses;
     ::Parser parser(xref, &contents, false);
@@ -191,10 +217,8 @@ std::set<std::string> pair_states(Page &page, XRef *xref)
             if (!args.empty() || !marks.empty() || !saves.empty()) return {};
             // Parse Forms after the page: a malformed file may alias their streams.
             // Bound the extra work across all Forms, including repeated placements.
-            std::size_t form_bytes = CONTENT_LIMIT;
-            unsigned form_tokens = 1'000'000;
-            for (auto &form : forms) {
-                auto inherited = leaf_form_states(form, states, xobjects, xref, form_bytes, form_tokens);
+            for (std::size_t i = 0; i < forms.calls.size(); ++i) {
+                auto inherited = form_states(std::move(forms.calls[i]), forms, states, xobjects, xref);
                 if (!inherited) return {};
                 for (auto const &name : *inherited) uses[name].push_back(-1);
             }
@@ -248,9 +272,8 @@ std::set<std::string> pair_states(Page &page, XRef *xref)
                 if (!object.isStream()) return {};
                 auto subtype = object.getStream()->getDict()->lookup("Subtype");
                 if (subtype.isName("Form")) {
-                    if (forms.size() == 64) return {};
                     if (!current.empty() && !states.dictLookup(current.c_str()).dictLookup("SMask").isName("None")) return {};
-                    forms.push_back(std::move(object));
+                    if (!forms.add(std::move(object), 1)) return {};
                 } else if (!subtype.isName("Image")) return {};
                 if (!current.empty()) uses[current].push_back(-1);
             } else if (op == "sh" && in >= 0) {

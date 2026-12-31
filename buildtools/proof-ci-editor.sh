@@ -922,6 +922,13 @@ case "$scope" in
             ColorDocumentCMSObjsTest.applyConversion ColorDocumentCMSDefsTest.loadDocument \
             ColorDocumentCMSDefsTest.FourDecimalCmykStopKeepsProfileOnReload
         run_suite test_ai-native-import \
+            AiNativeImportTest.RgbOverprintPageChecksItsCombinedColourWithoutChangingTheSource \
+            AiNativeImportTest.RgbOverprintPreviewOnlyChangesExclusivelyMarkedPairs \
+            AiNativeImportTest.RgbOverprintOnAPageWithAnImageKeepsItsPixelsAndRejectsInheritedForms \
+            AiNativeImportTest.RgbOverprintLeafFormsKeepTheirPaintAndLocalStates \
+            AiNativeImportTest.RgbOverprintLeafFormsRejectInheritedInkAndUninspectedDrawing \
+            AiNativeImportTest.RgbOverprintNestedFormsKeepIndependentPaintBesideAPair \
+            AiNativeImportTest.RgbOverprintNestedFormsShareThePageBudgetAndRejectAmbiguousStates \
             AiNativeImportTest.EndpointPaddingUsesIllustratorsFirstEndStop \
             AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \

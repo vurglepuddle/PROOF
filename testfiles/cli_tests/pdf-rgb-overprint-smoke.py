@@ -78,12 +78,16 @@ def control(path, masked=False, marked=True, shared=False, picture=False, pictur
                 original = writer._add_object(states['/Ink'])
                 states[NameObject('/Ink')] = original
                 object[NameObject('/Resources')] = dictionary(ExtGState=dictionary(Ink=original))
-            elif form_state in ('nested', 'image'):
+            elif form_state in ('nested', 'nested-own', 'nested-inherited', 'image'):
                 child = DecodedStreamObject()
-                if form_state == 'nested':
-                    child.set_data(body)
+                if form_state != 'image':
+                    child.set_data(body if form_state == 'nested' else b'/Ink gs ' + body)
                     child.update(dictionary(Type=NameObject('/XObject'), Subtype=NameObject('/Form'),
-                                            BBox=array([0, 0, 1, 1]), Resources=DictionaryObject()))
+                                            BBox=array([0, 0, 1, 1])))
+                    if form_state == 'nested-own':
+                        original = writer._add_object(states['/Ink'])
+                        states[NameObject('/Ink')] = original
+                        child[NameObject('/Resources')] = dictionary(ExtGState=dictionary(Ink=original))
                 else:
                     child.set_data(bytes([204, 51, 128]))
                     child.update(dictionary(Type=NameObject('/XObject'), Subtype=NameObject('/Image'),
@@ -100,7 +104,7 @@ def control(path, masked=False, marked=True, shared=False, picture=False, pictur
         picture_state = state(False)
         picture_state[NameObject('/SMask')] = NameObject('/None')
         states[NameObject('/Picture')] = picture_state
-        content = 'q /Picture gs 0.6 0.7 0.8 rg 10 86 20 8 re f Q\n' if form_state == 'own' else ''
+        content = 'q /Picture gs 0.6 0.7 0.8 rg 10 86 20 8 re f Q\n' if form_state in ('own', 'nested-own') else ''
         content += f'q /{"Ink" if picture_shared else "Picture"} gs 20 0 0 8 10 86 cm /Picture Do Q\n'
     for name, x in [('L', 10), ('R', 110)]:
         content += '/MultiChannelPaint << >> BDC\n' if marked else ''
@@ -130,6 +134,8 @@ def main():
              'form-inherited-state': dict(picture=True, form=True, form_state='base'),
              'form-inherited-ink': dict(picture=True, form=True, form_state='ink'),
              'form-nested': dict(picture=True, form=True, form_state='nested'),
+             'form-nested-own': dict(picture=True, form=True, form_state='nested-own'),
+             'form-nested-inherited': dict(picture=True, form=True, form_state='nested-inherited'),
              'form-image': dict(picture=True, form=True, form_state='image')}
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--case', action='append', choices=list(cases))
@@ -164,7 +170,7 @@ def main():
         picture = options.get('picture', False)
         form = options.get('form', False)
         supported = marked and not any(options.get(k, False) for k in ('shared', 'picture_shared'))
-        supported = supported and options.get('form_state') not in ('ink', 'nested')
+        supported = supported and options.get('form_state') not in ('ink', 'nested-inherited')
         source = out / (case + '.pdf')
         control(source, **options)
         digest = hashlib.sha256(source.read_bytes()).hexdigest()

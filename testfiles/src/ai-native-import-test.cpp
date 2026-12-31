@@ -358,7 +358,8 @@ std::string fixture(std::string const &native, std::vector<std::string> const &c
                     std::string const &boxes = "/MediaBox [0 0 200 100] /TrimBox [0 0 200 100]",
                     std::string const &font = {}, std::string const &profile = {}, std::string const &shading = {},
                     std::string const &extra_resources = {}, std::string const &xobject = {},
-                    std::string const &xobject_name = "Image", bool roundtrip = false)
+                    std::string const &xobject_name = "Image", bool roundtrip = false,
+                    std::vector<std::string> const &children = {})
 {
     std::map<int, std::string> objects;
     objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
@@ -390,6 +391,7 @@ std::string fixture(std::string const &native, std::vector<std::string> const &c
         objects[id] = xobject;
         resources += " /XObject << /" + xobject_name + " " + std::to_string(id) + " 0 R >>";
     }
+    for (auto const &child : children) objects[next++] = child;
     resources = "<<" + resources + extra_resources + " >>";
     for (std::size_t i = 0; i < contents.size(); ++i) {
         int const p = 5 + int(i) * 2;
@@ -6342,6 +6344,11 @@ TEST_F(AiNativeImportTest, IndependentThresholdsCheckedOnEveryPage)
 }
 
 namespace {
+std::string overprint_form(std::string const &body, std::string const &resources = "")
+{
+    return "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] " + resources +
+           " /Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
+}
 std::string overprint_resources()
 {
     auto state = [](bool op) {
@@ -6456,10 +6463,6 @@ TEST_F(AiNativeImportTest, RgbOverprintOnAPageWithAnImageKeepsItsPixelsAndReject
 
 TEST_F(AiNativeImportTest, RgbOverprintLeafFormsKeepTheirPaintAndLocalStates)
 {
-    auto form = [](std::string const &body, std::string const &resources = "") {
-        return "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] " + resources +
-               " /Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream";
-    };
     std::string const body = "0.2 0.4 0.8 rg 0 0 1 1 re f";
     std::string const picture = " q /Base gs 1 0 0 rg 120 20 8 8 re f 8 0 0 8 120 20 cm /Image Do Q";
     std::string const native = records(layer("0.1 0.4 0.2 Xa\n" + rect +
@@ -6473,9 +6476,9 @@ TEST_F(AiNativeImportTest, RgbOverprintLeafFormsKeepTheirPaintAndLocalStates)
         EXPECT_LT(opened->differences[0].colour, .001);
         EXPECT_LT(opened->differences[0].lightness, .001);
     };
-    check(form(body)); // Inherited resources, but no state lookup.
-    check(form("/Base gs " + body)); // An inherited state not changed by the preview.
-    check(form("/Ink gs " + body, "/Resources << /ExtGState << /Ink "
+    check(overprint_form(body)); // Inherited resources, but no state lookup.
+    check(overprint_form("/Base gs " + body)); // An inherited state not changed by the preview.
+    check(overprint_form("/Ink gs " + body, "/Resources << /ExtGState << /Ink "
         "<< /Type /ExtGState /BM /Normal /CA 1 /ca 1 /OPM 1 /SMask /None /op true /OP true >> >> >>"));
     // A local /Ink shadows the page's /Ink and must stay Normal over the red backdrop.
 }
@@ -6503,6 +6506,65 @@ TEST_F(AiNativeImportTest, RgbOverprintLeafFormsRejectInheritedInkAndUninspected
     std::string calls;
     for (unsigned i = 0; i < 65; ++i) calls += " q /Base gs /Image Do Q";
     EXPECT_FALSE(preview("0 g 0 0 1 1 re f", overprint_pair + calls));
+}
+
+TEST_F(AiNativeImportTest, RgbOverprintNestedFormsKeepIndependentPaintBesideAPair)
+{
+    // On a single page, the outer Form is object 7 and its child is object 8.
+    auto const parent = overprint_form("q /Child Do Q", "/Resources << /XObject << /Child 8 0 R >> >>");
+    auto const resources = "/Resources <<" + overprint_resources() + " >>";
+    std::string const picture = " q /Base gs 1 0 0 rg 120 20 8 8 re f 8 0 0 8 120 20 cm /Image Do Q";
+    std::string const native = records(layer("0.1 0.4 0.2 Xa\n" + rect +
+        "0.2 0.4 0.8 Xa\n120 20 m 120 28 L 128 28 L 128 20 L h f\n"), {}, false);
+    auto check = [&](std::vector<std::string> const &children) {
+        auto const path = fixture(native, {overprint_pair + picture}, overprint_boxes,
+                                  {}, {}, {}, overprint_resources(), parent, "Image", false, children);
+        std::string reason;
+        auto opened = Extension::Internal::open_ai_native(path, reason);
+        ASSERT_TRUE(opened) << reason;
+        EXPECT_LT(opened->differences[0].colour, .001);
+        EXPECT_LT(opened->differences[0].lightness, .001);
+    };
+    // Even a locally named /Ink must keep Normal over the sibling's red paint.
+    check({overprint_form("/Ink gs 0.2 0.4 0.8 rg 0 0 1 1 re f", resources)});
+    check({overprint_form("0.2 0.4 0.8 rg 0 0 1 1 re f")});
+    check({overprint_form("/Photo Do", "/Resources << /XObject << /Photo 9 0 R >> >>"),
+           "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 "
+           "/BitsPerComponent 8 /ColorSpace /DeviceRGB /Length 3 >>\nstream\n" +
+           std::string("\x33\x66\xcc", 3) + "\nendstream"});
+}
+
+TEST_F(AiNativeImportTest, RgbOverprintNestedFormsShareThePageBudgetAndRejectAmbiguousStates)
+{
+    auto preview = [&](std::string const &parent, std::vector<std::string> const &children) {
+        auto const file = fixture({}, {overprint_pair + " q /Base gs /Image Do Q"},
+                                  overprint_boxes, {}, {}, {}, overprint_resources(), parent, "Image", false, children);
+        auto pdf = _POPPLER_MAKE_SHARED_PDFDOC(file.c_str());
+        return bool(Extension::Internal::rgb_overprint_preview(*pdf));
+    };
+    auto resources = [](int target) {
+        return "/Resources << /XObject << /Child " + std::to_string(target) + " 0 R >> >>";
+    };
+    auto const parent = overprint_form("/Child Do", resources(8));
+    auto const path = overprint_form("0.25 g 0 0 1 1 re f");
+    EXPECT_TRUE(preview(parent, {path}));
+    EXPECT_FALSE(preview(parent, {overprint_form("/Ink gs 0 g 0 0 1 1 re f")}));
+    EXPECT_FALSE(preview(parent, {overprint_form("/Ink gs 0 g", "/Resources << /ExtGState << /Ink << /op true >> >> >>")}));
+    EXPECT_FALSE(preview(parent, {overprint_form("q 0 g")}));
+    EXPECT_FALSE(preview(parent, {overprint_form("BI /W 1 /H 1 ID x EI")}));
+    EXPECT_FALSE(preview(parent, {overprint_form("/Missing Do")}));
+    EXPECT_FALSE(preview(parent, {overprint_form("/Child Do", resources(7))})); // cycle
+    std::string calls;
+    for (int i = 0; i < 63; ++i) calls += " /Child Do";
+    EXPECT_TRUE(preview(overprint_form(calls, resources(8)), {path}));
+    EXPECT_FALSE(preview(overprint_form(calls + " /Child Do", resources(8)), {path}));
+    std::vector<std::string> chain;
+    for (int i = 9; i <= 14; ++i) chain.push_back(overprint_form("/Child Do", resources(i)));
+    chain.push_back(path);
+    EXPECT_TRUE(preview(parent, chain)); // eight levels including the parent
+    chain.back() = overprint_form("/Child Do", resources(15));
+    chain.push_back(path);
+    EXPECT_FALSE(preview(parent, chain));
 }
 
 TEST_F(AiNativeImportTest, DiagnosticCachesReuseAndRecoverFromDamage)
