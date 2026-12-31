@@ -7374,6 +7374,38 @@ TEST_F(AiNativeImportTest, RgbOverprintDirectFormRequiresAnUnambiguousLocalPair)
 }
 #endif
 
+TEST_F(AiNativeImportTest, DiagnosticRecordsBudgetChecksBeforeWritingAndPermitsReuse)
+{
+    auto const path = fixture(records(layer("0 g\n" + rect)), {"0 g 10 20 80 40 re f"});
+    Extension::Internal::AiNativeCache cache;
+    cache.records_directory = path.substr(0, path.find_last_of("/\\")) + "/bounded-records";
+    auto const filename = cache.records_directory + "/records.txt";
+    std::string reason;
+    auto open = [&](std::uint64_t bytes) {
+        cache.records_write_budget = bytes;
+        return Extension::Internal::open_ai_native(path, reason, Extension::Internal::AiKeepDiffering::No, {}, &cache);
+    };
+    ASSERT_TRUE(open(0)) << reason;
+    auto const needed = cache.records_bytes_needed;
+    ASSERT_GT(needed, 64u);
+    EXPECT_FALSE(g_file_test(cache.records_directory.c_str(), G_FILE_TEST_EXISTS));
+    ASSERT_TRUE(open(needed - 1)) << reason;
+    EXPECT_FALSE(g_file_test(cache.records_directory.c_str(), G_FILE_TEST_EXISTS));
+    ASSERT_TRUE(open(needed)) << reason;
+    EXPECT_TRUE(g_file_test(filename.c_str(), G_FILE_TEST_IS_REGULAR));
+    EXPECT_TRUE(g_file_test((filename + ".sha256").c_str(), G_FILE_TEST_IS_REGULAR));
+    ASSERT_TRUE(open(0)) << reason;
+    EXPECT_EQ(cache.records_reused, 1u);
+    EXPECT_EQ(cache.records_bytes_needed, 0u);
+    // Never overwrite a partial pair when opened read-only.
+    ASSERT_TRUE(g_file_set_contents(filename.c_str(), "partial", 7, nullptr));
+    ASSERT_TRUE(open(0)) << reason;
+    EXPECT_EQ(cache.records_reused, 0u);
+    EXPECT_EQ(cache.records_bytes_needed, needed);
+    ASSERT_TRUE(open(0)) << reason;
+    EXPECT_EQ(cache.records_reused, 0u);
+}
+
 TEST_F(AiNativeImportTest, DiagnosticCachesReuseAndRecoverFromDamage)
 {
     auto const path = fixture(records(layer("0 g\n" + rect)), {"0 g 10 20 80 40 re f"});
@@ -7561,7 +7593,18 @@ TEST_F(AiNativeImportTest, Corpus)
         auto const start = std::chrono::steady_clock::now();
         auto const *pictures = g_getenv("PROOF_AI_PICTURES");
         Extension::Internal::AiNativeCache cache;
-        if (auto const *dir = g_getenv("PROOF_AI_RECORDS_CACHE")) cache.records_directory = dir;
+        // Use a distinct variable for bounded runs. Older binaries will
+        // skip record caching instead of ignoring the limit.
+        if (auto const *dir = g_getenv("PROOF_AI_BUDGETED_RECORDS_CACHE")) {
+            ASSERT_EQ(files.size(), 1u) << "A record budget applies to one selected file";
+            auto const *value = g_getenv("PROOF_AI_RECORDS_WRITE_BYTES");
+            guint64 bytes = 0;
+            ASSERT_TRUE(value && g_ascii_string_to_unsigned(value, 10, 0, G_MAXUINT64, &bytes, nullptr));
+            cache.records_directory = dir;
+            cache.records_write_budget = bytes;
+        } else if (auto const *dir = g_getenv("PROOF_AI_RECORDS_CACHE")) {
+            cache.records_directory = dir;
+        }
         if (auto const *dir = g_getenv("PROOF_AI_REFERENCE_CACHE")) cache.reference_directory = dir;
         auto result = Extension::Internal::open_ai_native(utf8(path), reason, Extension::Internal::AiKeepDiffering::All,
                                                           pictures ? pictures : "", &cache);
@@ -7581,6 +7624,9 @@ TEST_F(AiNativeImportTest, Corpus)
         std::printf("AI_RESULT\t%s\t%.6f\t%.6f\t%lld\t%s\t%s\n", accepted ? "NATIVE" : "PAGE", light, colour,
                     static_cast<long long>(ms), utf8(path).c_str(), reason.c_str());
         std::printf("AI_CACHE\t%u\t%u\n", cache.records_reused, cache.references_reused);
+        if (cache.records_write_budget) {
+            std::printf("AI_RECORDS_BYTES_NEEDED\t%llu\n", static_cast<unsigned long long>(cache.records_bytes_needed));
+        }
         if (result) for (auto const &note : result->notes) std::printf("AI_NOTE\t%s\n", note.c_str());
         if (result) for (auto const &[part, seconds] : result->timings) std::printf("AI_TIME\t%s\t%.3f\n", part.c_str(), seconds);
         // What both writers would make of the document as read (tools/ai-writer-census.py): what each

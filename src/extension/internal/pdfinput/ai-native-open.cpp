@@ -1337,7 +1337,10 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
                                          std::string const &diagnostic_directory, AiNativeCache *cache, AiOpenProgress *progress)
 {
     reason.clear();
-    if (cache) cache->records_reused = cache->references_reused = 0;
+    if (cache) {
+        cache->records_reused = cache->references_reused = 0;
+        cache->records_bytes_needed = 0;
+    }
 #ifndef HAVE_POPPLER_CAIRO
     reason = "this build can't draw the PDF page to check the art against";
     return {};
@@ -1362,8 +1365,11 @@ std::optional<AiNativeOpen> open_checked(std::string const &path, std::string &r
     if (!records) {
         records = read_ai_native_records(path, "", RECORDS_LIMIT, error, progress);
         if (records && cache && !cache->records_directory.empty()) {
-            g_mkdir_with_parents(cache->records_directory.c_str(), 0700);
-            write_cached(cache->records_directory + "/records.txt", records->text);
+            cache->records_bytes_needed = records->text.size() + 64;
+            if (!cache->records_write_budget || cache->records_bytes_needed <= *cache->records_write_budget) {
+                g_mkdir_with_parents(cache->records_directory.c_str(), 0700);
+                write_cached(cache->records_directory + "/records.txt", records->text);
+            }
         }
     }
     if (!records) {

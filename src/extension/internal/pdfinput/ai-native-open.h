@@ -36,6 +36,7 @@
 #define SEEN_EXTENSION_INTERNAL_PDFINPUT_AI_NATIVE_OPEN_H
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -119,6 +120,10 @@ struct AiNativeCache
     std::string reference_directory;
     unsigned records_reused = 0;
     unsigned references_reused = 0;
+    // Remaining allowance for a new decoded file and its 64-byte digest.
+    // A zero allowance still permits reads. Neither option limits decoding.
+    std::optional<std::uint64_t> records_write_budget;
+    std::uint64_t records_bytes_needed = 0;
 };
 
 /**
