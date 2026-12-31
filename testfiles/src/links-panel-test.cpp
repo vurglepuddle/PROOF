@@ -14,6 +14,7 @@
 #include "desktop.h"
 #include "document.h"
 #include "document-undo.h"
+#include "inkscape-application.h"
 #include "inkscape.h"
 #include "object/sp-image.h"
 #include "object/sp-namedview.h"
@@ -51,6 +52,10 @@ protected:
             if (!Application::exists()) Application::create(false);
             gtk_init();
             Gtk::init_gtkmm_internals();
+            // The desktop queries tool shortcuts. Keep the test application
+            // local to this process, without registering with another editor.
+            g_setenv("INKSCAPE_APP_ID_TAG", "LinksPanelTest", true);
+            static InkscapeApplication application;
             UI::Widget::register_all();
             return true;
         }();
