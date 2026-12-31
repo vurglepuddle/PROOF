@@ -481,6 +481,94 @@ TEST_F(PlateSceneTest, GradientStepsMeasureAcrossTheBandsPerFill)
     EXPECT_THROW(gradient_steps(scene, [] { throw Stopped{}; }), Stopped);
 }
 
+TEST_F(PlateSceneTest, GradientStepsJoinAcrossStopsAndRespectReversalsAndHolds)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg width="100mm" height="40mm" viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"
+           xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK">
+        <defs>
+          <linearGradient id="through">
+            <stop stop-color="device-cmyk(0 1 0 0)"/>
+            <stop offset=".5" stop-color="device-cmyk(.5 .5 .2 0)"/>
+            <stop offset="1" stop-color="device-cmyk(1 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="hold">
+            <stop stop-color="device-cmyk(0 0 .4 0)"/>
+            <stop offset=".25" stop-color="device-cmyk(.004 1 .4 .002)"/>
+            <stop offset=".75" stop-color="device-cmyk(.004 1 .4 .002)"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 .4 0)"/>
+          </linearGradient>
+          <linearGradient id="mirror">
+            <stop stop-color="device-cmyk(0 0 0 0)" proof:gradient-midpoint=".7"/>
+            <stop offset=".5" stop-color="device-cmyk(.1 0 0 0)" proof:gradient-midpoint=".3"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="exact">
+            <stop stop-color="device-cmyk(0 .4 0 0)"/>
+            <stop offset=".5" stop-color="device-cmyk(.2 .2 0 0)"/>
+            <stop offset="1" stop-color="device-cmyk(.4 0 0 0)"/>
+          </linearGradient>
+        </defs>
+        <rect width="100" height="8" fill="url(#through)"/>
+        <rect y="10" width="100" height="8" fill="url(#hold)"/>
+        <rect y="20" width="100" height="8" fill="url(#mirror)"/>
+        <rect y="30" width="100" height="8" fill="url(#exact)"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const report = gradient_steps(PlateScene::capture(*doc, 1));
+    ASSERT_EQ(report.fills.size(), 4u);
+    auto const &through = report.fills[0];
+    EXPECT_EQ(through.stops, 3u);
+    for (auto k : {0, 1}) {
+        // Splitting either direction at 50% must not split its central band.
+        EXPECT_EQ(through.channels[k].bands, 255u);
+        EXPECT_NEAR(through.channels[k].widest_mm, 100. / 255, .001);
+        EXPECT_NEAR(through.channels[k].position, .5 / 255, .0001);
+        // A stop exactly on the 51st threshold must count it once.
+        EXPECT_EQ(report.fills[3].channels[k].bands, 102u);
+        EXPECT_NEAR(report.fills[3].channels[k].widest_mm, 100. / 102, .001);
+    }
+    EXPECT_EQ(through.channels[2].bands, 101u); // Merely touches 51/255.
+    EXPECT_NEAR(through.channels[2].widest_mm, 100. / 51, .001);
+    EXPECT_NEAR(through.channels[2].position, .5, .0001);
+    EXPECT_EQ(through.channels[3].bands, 0u);
+
+    auto const &hold = report.fills[1];
+    EXPECT_EQ(hold.stops, 4u);
+    EXPECT_EQ(hold.channels[0].bands, 3u);
+    EXPECT_NEAR(hold.channels[0].widest_mm, 100. - 50. / (255 * .004), .001);
+    EXPECT_NEAR(hold.channels[0].position, .5, .0001);
+    EXPECT_EQ(hold.channels[1].bands, 511u); // 255 up, a solid interval at 100%, 255 down.
+    EXPECT_NEAR(hold.channels[1].widest_mm, 50., .001);
+    EXPECT_EQ(hold.channels[2].bands, 0u);
+    EXPECT_EQ(hold.channels[3].bands, 1u);
+    EXPECT_NEAR(hold.channels[3].widest_mm, 100., .001);
+
+    auto const &mirror = report.fills[2].channels[0];
+    EXPECT_EQ(mirror.bands, 51u);
+    EXPECT_NEAR(mirror.widest_mm, 9.445, .003);
+    EXPECT_NEAR(mirror.position, .047225, .0001);
+}
+
+TEST_F(PlateSceneTest, GradientStepsCanCancelInsideOneLongRamp)
+{
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="20"
+        xmlns:proof="urn:x-proof:document:1" proof:color-mode="CMYK"><defs><linearGradient id="many">)svg";
+    for (int i = 0; i <= 32; ++i) {
+        svg += "<stop offset='" + std::to_string(i / 32.) + "' stop-color='device-cmyk(0 0 0 " +
+               (i % 2 ? "1" : "0") + ")'/>";
+    }
+    svg += R"svg(</linearGradient></defs><rect width="100" height="20" fill="url(#many)"/></svg>)svg";
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(svg));
+    ASSERT_TRUE(doc);
+    auto const scene = PlateScene::capture(*doc, 1);
+    ASSERT_EQ(scene.ops.size(), 1u);
+    ASSERT_EQ(gradient_steps(scene).fills.size(), 1u);
+    struct Stopped {};
+    int checks = 0;
+    EXPECT_THROW(gradient_steps(scene, [&] { if (++checks == 2) throw Stopped{}; }), Stopped);
+}
+
 TEST_F(PlateSceneTest, GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundTheList)
 {
     std::string svg = R"svg(
@@ -493,7 +581,13 @@ TEST_F(PlateSceneTest, GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundThe
           </linearGradient>
           <linearGradient id="jump">
             <stop stop-color="device-cmyk(0 0 0 1)"/>
+            <stop offset=".5" stop-color="device-cmyk(0 0 0 .8)"/>
             <stop offset=".5" stop-color="device-cmyk(0 0 0 .5)"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="translucent">
+            <stop stop-color="device-cmyk(0 0 0 1)"/>
+            <stop offset=".5" stop-color="device-cmyk(0 0 0 .5)" stop-opacity=".5"/>
             <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
           </linearGradient>
           <clipPath id="cut"><rect width="4" height="4"/></clipPath>
@@ -504,6 +598,7 @@ TEST_F(PlateSceneTest, GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundThe
         <rect width="32" height="8" fill-opacity=".5" fill="url(#k)"/>
         <rect width="32" height="8" fill="none" stroke="url(#k)"/>
         <rect width="32" height="8" fill="url(#jump)"/>
+        <rect width="32" height="8" fill="url(#translucent)"/>
         <rect width="32" height="8" clip-path="url(#cut)" fill="url(#k)"/>)svg";
     for (int n = 0; n <= 13; ++n) {
         if (n == 0 || n >= 12) {

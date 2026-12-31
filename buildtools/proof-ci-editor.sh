@@ -747,6 +747,8 @@ case "$scope" in
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \
             PlateSceneTest.GradientStepsMeasureAcrossTheBandsPerFill \
+            PlateSceneTest.GradientStepsJoinAcrossStopsAndRespectReversalsAndHolds \
+            PlateSceneTest.GradientStepsCanCancelInsideOneLongRamp \
             PlateSceneTest.GradientStepsExcludeUnsupportedAndOffPageFillsAndBoundTheList \
             PlateSceneTest.CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose \
             PlateSceneTest.KnockoutKeepsOnlyTheTopTintAndItsBackdrop \

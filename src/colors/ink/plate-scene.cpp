@@ -434,7 +434,7 @@ struct Capture {
 
 // An axial gradient's parameter is linear in document space. Measure
 // perpendicular to its bands, which need not follow the transformed handle.
-static std::optional<GradientSteps> estimate_steps(PlatePaint const &paint)
+static std::optional<GradientSteps> estimate_steps(PlatePaint const &paint, std::function<void()> const &checkpoint)
 {
     if (!paint.to_gradient || paint.overprint || paint.shape.pen || paint.ink.alpha != 1) return {};
     auto const *ptr = std::get_if<std::shared_ptr<InkGradient const>>(&paint.ink.value);
@@ -443,11 +443,7 @@ static std::optional<GradientSteps> estimate_steps(PlatePaint const &paint)
     auto const &g = ramp.geometry;
     if (ramp.radial || ramp.perceptual || ramp.spread != SP_GRADIENT_SPREAD_PAD ||
         g.size() != 4 || ramp.process != SourceSpace::DeviceCMYK || !ramp.spots.empty() ||
-        ramp.stops.size() != 2) return {};
-    auto const &a = ramp.stops.front();
-    auto const &b = ramp.stops.back();
-    if (a.offset != 0 || b.offset != 1 || a.alpha != 1 || b.alpha != 1 ||
-        !(a.midpoint >= PerceptualGradient::MIDPOINT_MIN && a.midpoint <= PerceptualGradient::MIDPOINT_MAX)) return {};
+        ramp.stops.size() < 2 || ramp.stops.front().offset != 0 || ramp.stops.back().offset != 1) return {};
 
     auto const &m = *paint.to_gradient;
     double const dx = g[2] - g[0], dy = g[3] - g[1];
@@ -458,30 +454,68 @@ static std::optional<GradientSteps> estimate_steps(PlatePaint const &paint)
 
     GradientSteps result;
     result.length_mm = mm;
-    bool changed = false;
-    for (unsigned k = 0; k < FirstSpot; ++k) {
-        double const start = a.colour.process[k], end = b.colour.process[k];
-        if (!(start >= 0 && start <= 1 && end >= 0 && end <= 1)) return {};
-        if (start == end) continue;
-        changed = true;
-        auto &channel = result.channels[k];
-        double previous = 0;
-        // Each strictly interior j/255 threshold is crossed once. Do not
-        // count isolated endpoint values as bands, even on a descending ramp.
-        for (int j = 1; j < 255; ++j) {
-            double const threshold = (start < end ? j : 255 - j) / 255.;
-            double const amount = (threshold - start) / (end - start);
-            if (amount <= 0 || amount >= 1) continue;
-            double const at = PerceptualGradient::place_of(a.midpoint, amount);
-            if (!(at > previous && at < 1)) return {};
-            channel.widest_mm = std::max(channel.widest_mm, (at - previous) * mm);
-            ++channel.bands;
-            previous = at;
+    result.stops = ramp.stops.size();
+    std::array<bool, FirstSpot> changed{};
+    std::array<int, FirstSpot> level;
+    level.fill(-1);
+    std::array<double, FirstSpot> band_start{};
+    for (std::size_t i = 1; i < ramp.stops.size(); ++i) {
+        if (checkpoint && i % 16 == 0) checkpoint();
+        auto const &a = ramp.stops[i - 1];
+        auto const &b = ramp.stops[i];
+        if (!(b.offset > a.offset) || a.alpha != 1 || b.alpha != 1 ||
+            !(a.midpoint >= PerceptualGradient::MIDPOINT_MIN && a.midpoint <= PerceptualGradient::MIDPOINT_MAX)) {
+            return {};
         }
-        ++channel.bands;
-        channel.widest_mm = std::max(channel.widest_mm, (1 - previous) * mm);
+        for (unsigned k = 0; k < FirstSpot; ++k) {
+            double const start = a.colour.process[k], end = b.colour.process[k];
+            if (!(start >= 0 && start <= 1 && end >= 0 && end <= 1)) return {};
+            changed[k] |= start != end;
+            auto &channel = result.channels[k];
+            double previous = a.offset;
+            // The first positive-width interval is below the starting
+            // threshold when descending, at or above it otherwise.
+            int step = 0, high = 256;
+            while (step + 1 < high) {
+                int const j = (step + high) / 2;
+                if (j / 255. < start || (j / 255. == start && end >= start)) step = j;
+                else high = j;
+            }
+            auto extend = [&](double at) {
+                // Crossing a stop is not itself a change in ink level. A
+                // reversal can turn inside one band, and an intentional
+                // constant stretch belongs to its own 8-bit level.
+                if (step != level[k]) {
+                    level[k] = step;
+                    band_start[k] = previous;
+                    ++channel.bands;
+                }
+                auto const width = (at - band_start[k]) * mm;
+                if (!channel.widest_mm || width > channel.widest_mm + mm * 1e-12) {
+                    channel.widest_mm = width;
+                    channel.position = (at + band_start[k]) * .5;
+                }
+                previous = at;
+            };
+            if (start != end) {
+                int const direction = start < end ? 1 : -1;
+                for (int j = step + (direction > 0); j > 0 && j < 255; j += direction) {
+                    auto const threshold = j / 255.;
+                    if (direction > 0 ? threshold >= end : threshold <= end) break;
+                    auto const t = PerceptualGradient::place_of(a.midpoint, (threshold - start) / (end - start));
+                    auto const at = std::lerp(double(a.offset), double(b.offset), t);
+                    if (!(at > previous && at < b.offset)) return {};
+                    extend(at);
+                    step += direction;
+                }
+            }
+            extend(b.offset);
+        }
     }
-    if (!changed) return {};
+    if (std::ranges::none_of(changed, [](bool value) { return value; })) return {};
+    for (unsigned k = 0; k < FirstSpot; ++k) {
+        if (!changed[k]) result.channels[k] = {};
+    }
     result.id = ramp.id;
     return result;
 }
@@ -500,7 +534,7 @@ GradientReport gradient_steps(PlateScene const &scene, std::function<void()> con
             auto const *paint = std::get_if<PlatePaint>(&op);
             if (!paint || !paint->bounds || paint->bounds->hasZeroArea(0) ||
                 !scene.area.interiorIntersects(*paint->bounds)) continue;
-            if (auto estimate = estimate_steps(*paint)) {
+            if (auto estimate = estimate_steps(*paint, checkpoint)) {
                 if (report.fills.size() == 12) {
                     report.more = true;
                     break;

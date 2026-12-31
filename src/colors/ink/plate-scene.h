@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -72,11 +73,13 @@ struct PlateScene {
 /// Only channels with a nonconstant source tint are listed.
 struct GradientSteps {
     struct Channel {
-        unsigned bands = 0;
+        std::size_t bands = 0;
         double widest_mm = 0;
+        double position = 0; ///< Center of the first widest band, from 0 to 1.
     };
     std::string id;
     double length_mm = 0;
+    std::size_t stops = 0;
     std::array<Channel, FirstSpot> channels{};
 };
 

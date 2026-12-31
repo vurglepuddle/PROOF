@@ -30,6 +30,9 @@ CASES = {
     'perceptual': [(0, PAPER), (1, TINT)],
     'return': [(0, PAPER), (.5, TINT), (1, PAPER)],
     'combined': [(0, '0 0 .023 0'), (1, '.1 .07 0 .03')],
+    'through': [(0, '0 1 0 0'), (.5, '.5 .5 .2 0'), (1, '1 0 0 0')],
+    'exact': [(0, '0 .4 0 0'), (.5, '.2 .2 0 0'), (1, '.4 0 0 0')],
+    'hold': [(0, '0 0 .4 0'), (.25, '.004 1 .4 .002'), (.75, '.004 1 .4 .002'), (1, '0 0 .4 0')],
 }
 
 
@@ -81,20 +84,26 @@ def decode(shading, index):
 
 def edges(pieces, k):
     """Every interior j/255 crossing in a monotone piece, including descending ones."""
-    last = None
+    def adjacent(tint, towards):
+        # Level just inside a piece. The isolated value at the knot has
+        # no width, but a constant piece on a threshold does.
+        value = tint * 255
+        return int(value) - int(towards < tint and value == int(value))
+
+    last = previous_level = None
     changes, jumps = [], []
     for lo, hi, a, b, n, reverse in pieces:
         start, end = (b[k], a[k]) if reverse else (a[k], b[k])
-        if last is not None and last != start:
-            jumps.append(lo)
-        last = end
-        # A stop exactly on an interior threshold needs a separate grazing
-        # convention. Refuse to silently count it twice or to skip it.
-        for value in (start, end):
-            scaled = value * 255
-            assert not (0 < value < 1 and scaled == int(scaled)), value
+        if last is not None:
+            if last != start:
+                jumps.append(lo)
+            elif previous_level != adjacent(start, end):
+                changes.append(lo)
+        last, previous_level = end, adjacent(end, start)
         low, high = sorted((a[k], b[k]))
-        for j in range(int(low * 255) + 1, min(int(high * 255) + 1, 255)):
+        for j in range(int(low * 255) + 1, 255):
+            if j >= high * 255:
+                break
             t = (D(j) / 255 - a[k]) / (b[k] - a[k])
             u = t if n == 1 else t ** (1 / n)
             position = lo + (hi - lo) * (1 - u if reverse else u)
@@ -141,6 +150,18 @@ def written(pdf):
     assert all(50 < x < 50.011 for x in cyan('narrow')['edges_mm'])
     assert data['perceptual']['pieces'] > 1 and not cyan('perceptual')['jumps_mm']
     assert [data['combined'][k]['crossings'] for k in PLATES] == [25, 17, 5, 7]
+    # Independent of the C++ estimate. Adding an intermediate stop on a
+    # straight line must preserve the same positive-width levels.
+    for plate in ('Cyan', 'Magenta'):
+        assert data['through'][plate]['crossings'] == 254
+        assert data['exact'][plate]['crossings'] == 101
+        assert abs(data['exact'][plate]['widest_mm'] - 100 / 102) < 1e-8
+    turn = data['through']['Yellow']
+    assert turn['crossings'] == 100 and abs(turn['widest_mm'] - 100 / 51) < 1e-8
+    assert abs(sum(turn['edges_mm'][49:51]) / 2 - 50) < 1e-8
+    assert cyan('hold')['crossings'] == 2 and abs(cyan('hold')['widest_mm'] - (100 - 50 / 1.02)) < 1e-8
+    assert data['hold']['Magenta']['crossings'] == 510 and data['hold']['Magenta']['widest_mm'] == 50
+    assert not data['hold']['Black']['crossings']
     print('PASS decoded CMYK crossings, mirrored midpoint, close stops and distinct jumps')
     return data
 
@@ -169,6 +190,8 @@ def raster(out, gs, env, dpi):
         assert rows['linear'][plate]['levels'] == 1 and rows['linear'][plate]['runs'][0][0] == 0
     assert all(rows['combined'][p]['levels'] > 1 for p in PLATES)
     assert rows['perceptual']['Cyan']['levels'] > 5
+    assert rows['through']['Cyan']['levels'] >= 245 and rows['through']['Magenta']['levels'] >= 245
+    assert 49 <= rows['hold']['Magenta']['widest_mm'] <= 51
     print(f'PASS four plates at {dpi} dpi, linear cyan {linear["levels"]} levels, '
           f'widest {linear["widest_mm"]:.3f} mm')
     return rows

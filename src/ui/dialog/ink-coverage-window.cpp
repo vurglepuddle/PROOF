@@ -63,8 +63,9 @@ struct Sample {
 
 Glib::ustring describe_steps(Ink::GradientReport const &report)
 {
-    Glib::ustring text = _("Uncalibrated estimate at 8 bits per ink. Only simple two-stop CMYK fills are listed. "
-                          "Widths cover the full gradient before cropping or overlap. Printed results depend on your printer.");
+    Glib::ustring text = _("Uncalibrated estimate at 8 bits per ink for simple linear CMYK fills. "
+                          "Widths include flat stretches before cropping or overlap. Positions run from the first stop "
+                          "to the last. Printed results depend on your printer.");
     if (report.more) text += Glib::ustring::compose(_(" Showing the first %1 fills."), report.fills.size());
     auto const mm = [](double value) -> Glib::ustring {
         if (value < .01) return _("under 0.01 mm");
@@ -74,16 +75,16 @@ Glib::ustring describe_steps(Ink::GradientReport const &report)
     for (auto const &fill : report.fills) {
         Glib::ustring id = fill.id;
         if (id.size() > 64) id = id.substr(0, 63) + "…";
-        text += Glib::ustring::compose(_("\n\n%1 · %2 across"), id.empty() ? Glib::ustring(_("Gradient")) : id,
-                                       mm(fill.length_mm));
+        text += Glib::ustring::compose(_("\n\n%1 · %2 across · %3 stops"), id.empty() ? Glib::ustring(_("Gradient")) : id,
+                                       mm(fill.length_mm), fill.stops);
         for (unsigned k = 0; k < Ink::FirstSpot; ++k) {
             auto const &channel = fill.channels[k];
             if (!channel.bands) continue;
             if (channel.bands == 1) {
                 text += Glib::ustring::compose(_("\n%1 · no step within the gradient"), names[k]);
             } else {
-                text += Glib::ustring::compose(_("\n%1 · %2 bands · widest %3"), names[k], channel.bands,
-                                               mm(channel.widest_mm));
+                text += Glib::ustring::compose(_("\n%1 · %2 bands · widest %3 near %4"), names[k], channel.bands,
+                                               mm(channel.widest_mm), std::format("{:.1f}%", 100 * channel.position));
             }
         }
     }

@@ -79,29 +79,36 @@ This comparison does not change the artwork, export or normal canvas.
 
 Expand **Gradient steps** below the map to inspect up to 12 simple
 gradient fills on the measured page. Each entry names the gradient and
-gives its length in millimeters, measured across the bands. Reusing one
-gradient at two sizes gives two entries. For each changing ink, compare
-the band count and the widest band. A small tint change over a large
+gives its stop count and length in millimeters, measured across the bands.
+Reusing one gradient at two sizes gives two entries. For each changing
+ink, compare the number of bands and the widest band. Its position is the
+center of the first widest band, measured from the first stop (0%) to the
+last (100%). A small tint change over a large
 distance or a midpoint close to one end can leave long stretches of
 nearly the same color.
 
 This is an uncalibrated estimate from the source stops at 8 bits per
 ink. It counts intervals between successive interior multiples of 1/255
-and includes the intervals at both ends. An endpoint value alone has
-no width. The estimate covers the full gradient before the shape,
+and includes the intervals at both ends. A stop inside a band does not
+split it. A ramp can cross a threshold, touch it and turn back, or hold
+one tint over a stretch. A crossing starts a new band. Touching a value
+at a single point has no width. A flat stretch at a threshold counts at
+the higher level. Intentional holds can therefore be the widest band.
+The estimate covers the full gradient before the shape,
 page edges or overlapping objects hide any part of it. Changing the
 sampling resolution has no effect on these numbers.
 
-Only opaque, two-stop Classic linear fills running from 0% to 100% in
-process CMYK qualify. Clipped fills, overprints, transparency groups,
-strokes, repeating gradients and spot colors are excluded. The section
+Only opaque Classic linear fills in process CMYK qualify. Stops must
+run from 0% to 100% in strictly increasing order. The estimate skips
+hard edges, clipped fills, overprints, transparency groups,
+strokes, repeating gradients and spot colors. The section
 stays hidden when no fill qualifies. Check a print sample to judge
 visible banding. The estimate does not change any color or add noise.
 
 ## Measuring a print strip
 
 `testfiles/cli_tests/pdf-gradient-bands-smoke.py` accepts `--inkscape`, `--data-dir`,
-`--dll-dir`, `--gs` and a new `--output` directory. It exports eight opaque
+`--dll-dir`, `--gs` and a new `--output` directory. It exports eleven opaque
 100 mm strips. It reads the actual DeviceCMYK functions and their
 directions from the PDF, including the pieces of a Perceptual ramp.
 `bands.json` separates crossings of an assumed 8-bit ink scale at
@@ -114,6 +121,12 @@ thresholds. Its widest interval is about 3.92 mm. With the midpoint at
 18.89 mm. One 600 dpi run measured 3.94 and 17.91 mm respectively. The
 two renderings of a 0.01 mm transition and a hard stop looked alike
 at 300 dpi. Only one of the two PDF functions had a jump.
+
+The three additional strips cross a middle stop, reverse at a threshold
+and hold a constant tint. On a 100 mm ramp from paper to 20% yellow
+and back, the middle band spans 1.96 mm in the model. Ghostscript
+gave 1.02 mm at all three resolutions in one check. A deliberate
+50 mm hold at 100% magenta measured 50.21 mm at 600 dpi.
 
 These comparisons exercise the simple, unclipped strips at their
 declared length. A renderer may sample the function differently.

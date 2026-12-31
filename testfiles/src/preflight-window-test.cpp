@@ -609,15 +609,20 @@ TEST(PreflightWindowTest, InkCoverageEstimatesSourceGradientStepsPerPage)
         <svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
              xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:proof="urn:x-proof:document:1"
              width="200mm" height="30mm" viewBox="0 0 200 30" proof:color-mode="CMYK">
-          <sodipodi:namedview>
-            <inkscape:page x="0" y="0" width="200" height="30"/>
-            <inkscape:page x="220" y="0" width="200" height="30"/>
-          </sodipodi:namedview>
-          <defs><linearGradient id="sky">
+          <defs>
+          <view viewBox="0 0 200 30"/>
+          <view viewBox="220 0 200 30"/>
+          <linearGradient id="sky">
             <stop stop-color="device-cmyk(0 0 0 0)"/>
             <stop offset="1" stop-color="device-cmyk(.1 0 0 0)"/>
+          </linearGradient>
+          <linearGradient id="returning">
+            <stop stop-color="device-cmyk(0 0 0 0)"/>
+            <stop offset=".5" stop-color="device-cmyk(0 0 .2 0)"/>
+            <stop offset="1" stop-color="device-cmyk(0 0 0 0)"/>
           </linearGradient></defs>
           <rect width="100" height="15" fill="url(#sky)"/>
+          <rect y="15" width="100" height="15" fill="url(#returning)"/>
           <rect x="230" width="10" height="10" fill="device-cmyk(0 0 0 1)"/>
         </svg>)svg"));
     ASSERT_TRUE(doc);
@@ -647,7 +652,8 @@ TEST(PreflightWindowTest, InkCoverageEstimatesSourceGradientStepsPerPage)
     auto details = dynamic_cast<Gtk::Label *>(widget("CoverageStepDetails"));
     ASSERT_TRUE(details);
     auto const text = details->get_text().raw();
-    for (auto phrase : {"8 bits", "sky", "100.00 mm", "Cyan", "26 bands", "3.92 mm"}) {
+    for (auto phrase : {"8 bits", "sky", "100.00 mm", "Cyan", "26 bands", "3.92 mm", "returning",
+                        "3 stops", "Yellow", "101 bands", "1.96 mm near 50.0%"}) {
         EXPECT_NE(text.find(phrase), std::string::npos) << text;
     }
     page->set_text("2");
