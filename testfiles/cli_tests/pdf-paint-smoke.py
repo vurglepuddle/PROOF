@@ -336,7 +336,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True)
     names = list(dict.fromkeys(args.only or CASES))
-    reopen = {"marker-context-pattern-box", "marker-context-pattern-transform"} & set(names)
+    reopen = {"p-box", "p-boxes", "marker-context-pattern-box", "marker-context-pattern-transform"} & set(names)
     # In a scoped run rasterize only the rows and columns actually used.
     W, H = min(COLS, len(names)) * 100, ((len(names) + COLS - 1) // COLS) * 100
     svg = out / "sheet.svg"
@@ -386,9 +386,15 @@ def main():
     with ThreadPoolExecutor(args.jobs) as pool:
         screen, *shots = pool.map(picture, ("screen", *kinds))
     wrong = []
-    # Sample inside the markers and away from the line, so losing the
-    # markers in all outputs cannot make their comparison pass.
+    # Sample away from edges. Agreement alone cannot catch a misplaced
+    # tile or missing marker shared by the canvas and every output.
     samples = {
+        # The box starts at (10, 15), with 20 by 30 tiles. Check the
+        # first and last columns of both rows at known offsets.
+        "p-box": ((-5, 20, (204, 51, 0)), (5, 20, (255, 255, 255)), (5, 30, (0, 102, 204)),
+                  (-5, 50, (204, 51, 0)), (5, 50, (255, 255, 255)), (5, 60, (0, 102, 204))),
+        "p-boxes": ((-5, 20, (204, 51, 0)), (5, 20, (255, 255, 255)), (-5, 34, (255, 255, 255)),
+                    (-5, 50, (204, 51, 0)), (5, 50, (255, 255, 255)), (-5, 64, (255, 255, 255))),
         "marker-context-pattern": ((-5, 15, (0, 102, 204)), (5, 25, (204, 51, 0)),
                                    (5, 38, (204, 51, 0)), (5, 85, (0, 136, 85))),
         # Vertical stripes are six units wide on each 24-unit marker, fifteen on its owner.
