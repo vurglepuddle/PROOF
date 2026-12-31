@@ -3,6 +3,7 @@
 
 #include <2geom/bezier-curve.h>
 #include <2geom/line.h>
+#include <2geom/svg-path-writer.h>
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -41,6 +42,215 @@ double timeAtDistance(Geom::Curve const &curve, double distance, bool from_end)
         else high = mid;
     }
     return (low + high) / 2;
+}
+
+// An Absolute corner between curves needs two different trim distances.
+// Find the centre where the two signed offsets meet. Limit this to
+// simple sides that progress along their chords, away from a fold of
+// either offset. A loop can have several centres for the same radius.
+bool simple_side(Geom::Curve const &side)
+{
+    if (side.isLineSegment()) return true;
+    auto cubic = dynamic_cast<Geom::CubicBezier const *>(&side);
+    if (!cubic) return false;
+    auto const chord = side.finalPoint() - side.initialPoint();
+    if (!(chord.length() > epsilon)) return false;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (Geom::dot((*cubic)[i + 1] - (*cubic)[i], chord) < 0) return false;
+    }
+    return true;
+}
+
+bool curved(Geom::Curve const &in, Geom::Curve const &out)
+{
+    return !in.isLineSegment() || !out.isLineSegment();
+}
+
+bool fit_candidate(Model const &model, Corner const &corner)
+{
+    if (corner.rounding != Rounding::Absolute || corner.handle_factor != 1 ||
+        corner.path >= model.source.size()) return false;
+    auto const &path = model.source[corner.path];
+    auto const n = count(path);
+    if (n < 2 || corner.node >= n || (!path.closed() && !corner.node)) return false;
+    auto const &in = path[(corner.node + n - 1) % n];
+    auto const &out = path[corner.node];
+    return curved(in, out) && simple_side(in) && simple_side(out);
+}
+
+struct Contact {
+    Geom::Point centre, tangent;
+    double speed;
+};
+
+std::optional<Contact> offset_contact(Geom::Curve const &side, double t, double radius)
+{
+    if (!(t > 0 && t < 1)) return {};
+    auto const d = side.pointAndDerivatives(t, 2);
+    auto const speed = d[1].length();
+    if (!(speed > epsilon)) return {};
+    auto const tangent = d[1] / speed;
+    // d(C + r N)/dt = (1 - r k) C'. A zero or reversed derivative
+    // folds the offset back on itself, so this branch is unsafe.
+    auto const scale = 1 - radius * Geom::cross(tangent, d[2]) / (speed * speed);
+    if (!(scale > 1e-5 && std::isfinite(scale))) return {};
+    return Contact{d[0] + radius * Geom::rot90(tangent), tangent, speed * scale};
+}
+
+struct Trims {
+    double incoming = 1, outgoing = 0;
+};
+
+std::optional<Trims> circle_contacts(Geom::Curve const &in, Geom::Curve const &out,
+                                    double radius, double distance)
+{
+    auto const a = in.unitTangentAt(1), b = out.unitTangentAt(0);
+    double const sign = Geom::cross(a, b) > 0 ? 1 : -1;
+    double const r = sign * radius;
+    Trims t;
+    if (in.isLineSegment() != out.isLineSegment()) {
+        // Intersect the curved offset with the parallel to the straight
+        // side first. Its first handle can be very short, in which case
+        // the tangent estimate can land behind a fold of the offset.
+        bool const line_first = in.isLineSegment();
+        auto const &curve = line_first ? out : in;
+        auto const axis = line_first ? a : b;
+        auto const vertex = in.finalPoint();
+        auto const project = [&](double u) {
+            auto const v = line_first ? u : 1 - u;
+            return curve.pointAt(v) - vertex + r * Geom::rot90(curve.unitTangentAt(v));
+        };
+        auto const reached = [&](double u) { return sign * Geom::cross(axis, project(u)) >= radius; };
+        double low = 0, high = 1. / 16;
+        while (high < 1 && !reached(high)) {
+            low = high;
+            high += 1. / 16;
+        }
+        if (!reached(high)) return {};
+        for (unsigned i = 0; i < 32; ++i) {
+            double const mid = (low + high) / 2;
+            if (reached(mid)) high = mid;
+            else low = mid;
+        }
+        auto const u = (low + high) / 2;
+        auto const projection = Geom::dot(axis, project(u));
+        t = line_first ? Trims{1 + projection / in.length(), u}
+                       : Trims{1 - u, projection / out.length()};
+    } else {
+        // A fraction of a cubic's parameter is not the same fraction of
+        // its length. Seed both contacts by distance along the actual sides.
+        t.incoming = timeAtDistance(in, std::min(distance, in.length() * .99), true);
+        t.outgoing = timeAtDistance(out, std::min(distance, out.length() * .99), false);
+    }
+    for (unsigned step = 0; step < 18; ++step) {
+        auto const left = offset_contact(in, t.incoming, r);
+        auto const right = offset_contact(out, t.outgoing, r);
+        if (!left || !right) return {};
+        auto const det = Geom::cross(left->tangent, right->tangent);
+        if (!(sign * det > 1e-4 && Geom::dot(a, left->tangent) > 0 &&
+              Geom::dot(b, right->tangent) > 0)) return {};
+        auto const delta = right->centre - left->centre;
+        if (delta.length() <= std::max(1e-10, radius * 1e-10)) return t;
+        // Solve the two tangent equations, staying on both source segments.
+        auto const du = Geom::cross(delta, right->tangent) / (det * left->speed);
+        auto const dv = Geom::cross(delta, left->tangent) / (det * right->speed);
+        auto const step_limit = [](double x, double dx) {
+            if (x + dx <= 0) return -0.5 * x / dx;
+            if (x + dx >= 1) return 0.5 * (1 - x) / dx;
+            return 1.;
+        };
+        auto const factor = std::min(step_limit(t.incoming, du), step_limit(t.outgoing, dv));
+        t.incoming += factor * du;
+        t.outgoing += factor * dv;
+    }
+    return {};
+}
+
+struct PathTrims {
+    std::vector<std::optional<std::size_t>> index;
+    std::vector<Trims> times;
+    bool valid = true;
+};
+
+PathTrims path_trims(Model const &model, std::size_t p, bool fit_circles = true)
+{
+    auto const &path = model.source[p];
+    auto const n = count(path);
+    PathTrims result;
+    auto &index = result.index;
+    index.resize(n);
+    result.times.resize(n);
+    auto const &corners = model.corners;
+    std::vector<double> distances(n, 0);
+    for (std::size_t c = 0; c < corners.size(); ++c) {
+        auto const &corner = corners[c];
+        if (corner.path != p || corner.node >= n || corner.radius <= epsilon) continue;
+        if (auto info = model.geometry(corner)) {
+            // Use the tangent estimate for the initial side budget.
+            distances[corner.node] = corner.rounding == Rounding::Relative
+                ? corner.radius : corner.radius / std::tan(info->angle / 2);
+            distances[corner.node] = std::min(distances[corner.node],
+                info->maximum / std::tan(info->angle / 2));
+            index[corner.node] = c;
+        }
+    }
+    // Keep equal trims for old records and Relative radii. A fitted
+    // round reserves space using its actual contacts below.
+    auto const fitted = [&](std::size_t i) {
+        return fit_circles && index[i] && corners[*index[i]].circular;
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        auto next = (i + 1) % n;
+        if (fitted(i) || fitted(next)) continue;
+        double end = (!path.closed() && i + 1 == n) ? 0 : distances[next];
+        double requested = distances[i] + end;
+        double available = path[i].length() * (1 - 1e-6);
+        if (requested > available && requested > epsilon) {
+            double factor = available / requested;
+            distances[i] *= factor;
+            if (path.closed() || i + 1 < n) distances[next] *= factor;
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!index[i] || distances[i] <= epsilon) {
+            index[i].reset();
+            continue;
+        }
+        auto const &in = path[(i + n - 1) % n];
+        auto const &out = path[i];
+        auto const &corner = corners[*index[i]];
+        if (fitted(i) && corner.rounding == Rounding::Absolute) {
+            if (auto fit = circle_contacts(in, out, corner.radius, distances[i])) {
+                result.times[i] = *fit;
+                continue;
+            }
+            result.valid = false;
+            return result;
+        }
+        // Relative and existing live records keep the original equal trims.
+        result.times[i] = {timeAtDistance(in, distances[i], true), timeAtDistance(out, distances[i], false)};
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i + 1 == n && !path.closed()) break;
+        auto const next = (i + 1) % n;
+        if (fitted(i) || fitted(next)) {
+            // A curved side can consume more room than its tangent predicts.
+            if (!(result.times[i].outgoing + 1e-7 < result.times[next].incoming)) result.valid = false;
+        }
+    }
+    return result;
+}
+
+bool contacts_fit(Model const &model)
+{
+    std::vector<bool> checked(model.source.size(), false);
+    for (auto const &corner : model.corners) {
+        if (!corner.circular || corner.radius <= epsilon) continue;
+        if (!fit_candidate(model, corner)) return false;
+        if (!checked[corner.path] && !path_trims(model, corner.path).valid) return false;
+        checked[corner.path] = true;
+    }
+    return true;
 }
 
 bool same(Geom::Curve const &a, Geom::Curve const &b)
@@ -144,51 +354,24 @@ Model::Rendered Model::build(NodeMap *nodes) const
             result.pieces.emplace_back();
             continue;
         }
-        std::vector<double> distances(n, 0);
-        std::vector<std::optional<std::size_t>> index(n);
-        for (std::size_t c = 0; c < corners.size(); ++c) {
-            auto const &corner = corners[c];
-            if (corner.path != p || corner.node >= n || corner.radius <= epsilon) continue;
-            if (auto info = geometry(corner)) {
-                // Relative specifies equal distance along the sides at a given
-                // value; Absolute specifies the same circle radius at every angle.
-                distances[corner.node] = corner.rounding == Rounding::Relative
-                    ? corner.radius : corner.radius / std::tan(info->angle / 2);
-                distances[corner.node] = std::min(distances[corner.node],
-                    info->maximum / std::tan(info->angle / 2));
-                index[corner.node] = c;
-            }
-        }
-        // Adjacent corners share a segment. Reduce both proportionately, then
-        // use the smaller budget on both sides of each individual corner.
-        for (std::size_t i = 0; i < n; ++i) {
-            auto next = (i + 1) % n;
-            double end = (!path.closed() && i + 1 == n) ? 0 : distances[next];
-            double requested = distances[i] + end;
-            double available = path[i].length() * (1 - 1e-6);
-            if (requested > available && requested > epsilon) {
-                double factor = available / requested;
-                distances[i] *= factor;
-                if (path.closed() || i + 1 < n) distances[next] *= factor;
-            }
-        }
+        auto trims = path_trims(*this, p);
+        if (!trims.valid) trims = path_trims(*this, p, false);
+        auto const &index = trims.index;
         Geom::Path output;
         std::vector<Piece> pieces;
         for (std::size_t i = 0; i < n; ++i) {
             auto next = (i + 1) % n;
-            double from = timeAtDistance(path[i], distances[i], false);
-            double end_distance = (!path.closed() && i + 1 == n) ? 0 : distances[next];
-            double to = timeAtDistance(path[i], end_distance, true);
-            to = std::max(from, to);
+            auto const from = trims.times[i].outgoing;
+            auto const to = std::max(from, (!path.closed() && i + 1 == n) ? 1. : trims.times[next].incoming);
             std::unique_ptr<Geom::Curve> kept(path[i].portion(from, to));
             if (i == 0) output.start(kept->initialPoint());
             else kept->setInitial(output.finalPoint());
             output.append(*kept);
             pieces.push_back(Piece{i, {}, from, to});
-            if (!index[next] || end_distance <= epsilon || (!path.closed() && i + 1 == n)) continue;
+            if (!index[next] || (!path.closed() && i + 1 == n)) continue;
             auto const &corner = corners[*index[next]];
             auto const &following = path[next];
-            auto end_t = timeAtDistance(following, distances[next], false);
+            auto const end_t = trims.times[next].outgoing;
             auto start = output.finalPoint(), end = following.pointAt(end_t);
             if (corner.style == Style::Chamfer) {
                 output.appendNew<Geom::LineSegment>(end);
@@ -290,10 +473,34 @@ bool Model::hasRounding() const
     return std::any_of(corners.begin(), corners.end(), [](auto const &c) { return c.radius > epsilon; });
 }
 
+bool Model::approximateRadius(std::size_t index) const
+{
+    if (index >= corners.size()) return false;
+    auto const &corner = corners[index];
+    if (corner.radius <= epsilon || corner.rounding != Rounding::Absolute || corner.circular ||
+        corner.path >= source.size()) return false;
+    auto const &path = source[corner.path];
+    auto const n = count(path);
+    return corner.node < n && curved(path[(corner.node + n - 1) % n], path[corner.node]);
+}
+
 double Model::setRadius(std::vector<std::size_t> const &selected, double requested)
 {
     if (!std::isfinite(requested)) return 0;
     double maximum = std::max(0., requested);
+    std::vector<bool> changing(corners.size(), false);
+    for (auto c : selected) {
+        if (c >= corners.size()) continue;
+        changing[c] = true;
+        corners[c].circular = fit_candidate(*this, corners[c]);
+        if (corners[c].circular) {
+            // The two contacts cannot be farther apart than both sides
+            // together. The solver requires a sine of at least 1e-4.
+            auto const &path = source[corners[c].path];
+            auto const i = corners[c].node, n = count(path);
+            maximum = std::min(maximum, (path[(i + n - 1) % n].length() + path[i].length()) * 1e4);
+        }
+    }
     for (std::size_t p = 0; p < source.size(); ++p) {
         auto const &path = source[p];
         auto n = count(path);
@@ -303,17 +510,42 @@ double Model::setRadius(std::vector<std::size_t> const &selected, double request
                 auto const &corner = corners[c];
                 if (corner.path != p || (corner.node != i &&
                     (corner.node != (i + 1) % n || (!path.closed() && i + 1 == n)))) continue;
+                if (corner.circular) continue;
                 auto info = geometry(corner);
                 if (!info) continue;
                 double factor = corner.rounding == Rounding::Relative ? 1 : 1 / std::tan(info->angle / 2);
-                if (std::find(selected.begin(), selected.end(), c) != selected.end()) coefficient += factor;
+                if (changing[c]) coefficient += factor;
                 else occupied += corner.radius * factor;
             }
             if (coefficient > 0) maximum = std::min(maximum,
                 std::max(0., path[i].length() * (1 - 1e-6) - occupied) / coefficient);
         }
     }
-    for (auto c : selected) if (c < corners.size()) corners[c].radius = maximum;
+    for (auto c : selected) {
+        if (c >= corners.size()) continue;
+        auto &corner = corners[c];
+        corner.radius = maximum;
+        if (maximum <= epsilon) corner.circular = false;
+    }
+    // The common limit must account for both contacts of each selected
+    // round and the actual contact of its unselected neighbour.
+    if (maximum > epsilon && !contacts_fit(*this)) {
+        auto const assign = [&](double value) {
+            for (auto c : selected) if (c < corners.size()) corners[c].radius = value;
+        };
+        double low = 0, high = maximum;
+        for (unsigned i = 0; i < 60 && high - low > std::max(1e-9, high * 1e-9); ++i) {
+            auto const trial = (low + high) / 2;
+            assign(trial);
+            if (contacts_fit(*this)) low = trial;
+            else high = trial;
+        }
+        maximum = low > epsilon ? low : 0;
+        assign(maximum);
+        if (!maximum) {
+            for (auto c : selected) if (c < corners.size()) corners[c].circular = false;
+        }
+    }
     return maximum;
 }
 
@@ -323,17 +555,29 @@ double setSharedRadius(std::vector<RadiusGroup> const &groups, double requested)
     for (auto const &group : groups) {
         if (!group.model || !std::isfinite(group.display_scale) || group.display_scale <= 0) return 0;
     }
+    if (groups.size() == 1) {
+        auto const &g = groups.front();
+        return g.model->setRadius(g.corners, requested / g.display_scale) * g.display_scale;
+    }
     std::vector<Model> before;
     for (auto const &group : groups) before.push_back(*group.model);
+    // Curved sides can impose a new contact constraint at another
+    // object's limit. Revalidate the common radius on every object.
     double applied = std::max(0., requested);
-    for (auto const &group : groups) {
-        applied = std::min(applied, group.model->setRadius(group.corners, requested / group.display_scale) * group.display_scale);
+    for (unsigned pass = 0; pass < 8; ++pass) {
+        double common = applied;
+        for (auto const &g : groups) {
+            auto const limit = g.model->setRadius(g.corners, applied / g.display_scale);
+            common = std::min(common, limit * g.display_scale);
+        }
+        if (applied - common < 1e-9) return common;
+        applied = common;
     }
-    for (std::size_t i = 0; i < groups.size(); ++i) {
-        *groups[i].model = std::move(before[i]);
-        groups[i].model->setRadius(groups[i].corners, applied / groups[i].display_scale);
-    }
-    return applied;
+    // Never commit a different amount on each member of a group.
+    for (std::size_t i = 0; i < groups.size(); ++i) *groups[i].model = std::move(before[i]);
+    auto const &first = groups.front();
+    return !first.corners.empty() && first.corners.front() < first.model->corners.size()
+        ? first.model->corners[first.corners.front()].radius * first.display_scale : 0;
 }
 
 bool Model::reconcile(Geom::PathVector const &edited)
@@ -533,9 +777,13 @@ std::string Model::write() const
     })) return {};
     std::ostringstream stream;
     stream.imbue(std::locale::classic());
-    stream << std::setprecision(17) << "1|" << sp_svg_write_path(source) << '|';
+    auto const fitted = std::any_of(corners.begin(), corners.end(), [](auto const &c) { return c.circular; });
+    // At the common limit, rounding the source a second time can leave
+    // too little space for the saved contacts. Preserve the exact inputs.
+    stream << std::setprecision(17) << (fitted ? "2|" : "1|")
+           << (fitted ? Geom::write_svg_path(source, -1, false, false) : sp_svg_write_path(source)) << '|';
     for (auto const &c : corners) {
-        stream << c.path << ',' << c.node << ',' << c.radius << ',' << int(c.style) << ',' << int(c.rounding);
+        stream << c.path << ',' << c.node << ',' << c.radius << ',' << int(c.style) << ',' << (c.circular ? 2 : int(c.rounding));
         if (std::abs(c.handle_factor - 1) > epsilon) stream << ',' << c.handle_factor;
         stream << ';';
     }
@@ -548,7 +796,8 @@ std::optional<Model> Model::read(char const *text)
 {
     if (!text || std::char_traits<char>::length(text) > 1024 * 1024) return {};
     auto parts = split(text, '|');
-    if ((parts.size() != 3 && parts.size() != 4) || parts[0] != "1") return {};
+    if ((parts.size() != 3 && parts.size() != 4) || (parts[0] != "1" && parts[0] != "2")) return {};
+    bool const fitted = parts[0] == "2";
     try {
         Model result = fromPath(sp_svg_read_pathv(parts[1].c_str()));
         std::vector<bool> seen(result.corners.size(), false);
@@ -581,9 +830,11 @@ std::optional<Model> Model::read(char const *text)
             if (!radius || !radius.eof() || !std::isfinite(corner.radius) || corner.radius < 0) return {};
             int style, rounding;
             if (!integer(values[3], style) || !integer(values[4], rounding)) return {};
-            if (style < 0 || style > 2 || rounding < 0 || rounding > 1) return {};
+            if (style < 0 || style > 2 || rounding < 0 || rounding > (fitted ? 2 : 1)) return {};
             corner.style = Style(style);
-            corner.rounding = Rounding(rounding);
+            corner.circular = rounding == 2;
+            corner.rounding = corner.circular ? Rounding::Absolute : Rounding(rounding);
+            if (corner.circular && corner.radius <= epsilon) return {};
             if (values.size() == 6) {
                 std::istringstream factor(values[5]);
                 factor.imbue(std::locale::classic());
@@ -600,6 +851,8 @@ std::optional<Model> Model::read(char const *text)
             seen[index] = true;
             *match = corner;
         }
+        if (fitted && (std::none_of(result.corners.begin(), result.corners.end(), [](auto const &c) { return c.circular; }) ||
+                       !contacts_fit(result))) return {};
         return result;
     } catch (std::exception const &) { return {}; }
 }

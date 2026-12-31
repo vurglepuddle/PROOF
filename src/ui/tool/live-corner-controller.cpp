@@ -100,6 +100,10 @@ protected:
         auto unit = _owner._pm._desktop->getNamedView()->getDisplayUnit();
         auto const amount = _owner._model.corners[_corner].radius * _owner.displayScale();
         auto const abbreviation = unit ? unit->abbr.c_str() : "px";
+        if (_owner.hasApproximateRadius()) {
+            return format_tip(_owner._limit_preview ? _("Approximate radius limited to %.2f %s")
+                                                   : _("Approximate radius %.2f %s"), amount, abbreviation);
+        }
         if (_owner._limit_preview) return format_tip(_("Radius limited to %.2f %s"), amount, abbreviation);
         return format_tip(_("Corner radius: %.2f %s"), amount, abbreviation);
     }
@@ -416,6 +420,14 @@ std::vector<LiveCornerController *> LiveCornerController::groupControllers()
     return result;
 }
 
+bool LiveCornerController::hasApproximateRadius()
+{
+    for (auto peer : groupControllers()) {
+        for (auto i : peer->_editing) if (peer->_model.approximateRadius(i)) return true;
+    }
+    return false;
+}
+
 double LiveCornerController::updateGroupRadius(double displayed_amount)
 {
     auto peers = groupControllers();
@@ -602,7 +614,7 @@ void LiveCornerController::open(std::size_t c, Geom::Point const &at)
 {
     begin(c);
     _updating = true;
-    _title.set_text(_("Corners"));
+    _title.set_text(hasApproximateRadius() ? _("Approximate radius") : _("Corners"));
     auto const &corner = _model.corners[c];
     auto unit = _pm._desktop->getNamedView()->getDisplayUnit();
     _radius_label.set_text(Glib::ustring(_("Radius")) + " (" + (unit ? unit->abbr : "px") + ")");
@@ -621,15 +633,33 @@ void LiveCornerController::open(std::size_t c, Geom::Point const &at)
 void LiveCornerController::applyFields()
 {
     if (_updating || !_dragging || _editing.empty()) return;
-    for (auto peer : groupControllers()) {
+    auto const peers = groupControllers();
+    auto const rounding = Rounding(_rounding.get_selected());
+    bool resize = false;
+    for (auto peer : peers) {
         for (auto c : peer->_editing) {
-            peer->_model.corners[c].style = Style(_type.get_selected());
-            peer->_model.corners[c].rounding = Rounding(_rounding.get_selected());
+            auto &corner = peer->_model.corners[c];
+            resize |= corner.rounding != rounding ||
+                      std::abs(corner.radius * peer->displayScale() - _radius.get_value()) > 1e-8;
+            corner.style = Style(_type.get_selected());
+            corner.rounding = rounding;
         }
+    }
+    // Like Alt-click, a style-only change keeps the split anchors.
+    // In particular, do not refit a saved version 1 round here.
+    if (!resize) {
+        for (auto peer : peers) {
+            if (peer->_limit_preview) {
+                peer->_limit_preview->set_bpath(peer->_model.roundedCurves(peer->_editing) * peer->_pm._getTransform());
+            }
+            peer->_pm.previewCorners(peer->_model.render());
+        }
+        return;
     }
     auto amount = updateGroupRadius(_radius.get_value());
     _updating = true;
-    _title.set_text(_limit_preview ? _("Radius limit reached") : _("Corners"));
+    _title.set_text(_limit_preview ? _("Radius limit reached") :
+                    hasApproximateRadius() ? _("Approximate radius") : _("Corners"));
     _radius.set_value(amount);
     _displayed_radius = _radius.get_text();
     _updating = false;

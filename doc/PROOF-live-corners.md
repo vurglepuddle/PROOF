@@ -31,9 +31,9 @@ deleting an anchor therefore updates its corner widgets in the same edit.
 
 Alt-click cycles Round, Inverted Round and Chamfer. Double-click opens Corners,
 with a numeric radius in the document's display units, corner type, and Absolute
-or Relative rounding. Absolute specifies a circular radius at straight-sided
-corners; Relative specifies the distance along each side. Enter accepts the
-popup, Escape cancels it. If the requested radius is too large, the
+or Relative rounding. Absolute specifies a circular radius on straight sides
+and on supported curves. Relative specifies the distance along each side.
+Enter accepts the popup, Escape cancels it. If the requested radius is too large, the
 status bar shows the largest value that fits. The affected widgets
 and curves turn red. The popup also says **Radius limit reached**
 and shows the applied value in the drawing's units. Typing a new
@@ -63,8 +63,16 @@ Auxiliary `inkscape:live-corners` data stores the source outline, each corner's
 radius/type/rounding, and an affine frame. The version 1 format is
 `1|source SVG path|path,node,radius,type,rounding[,handle-factor];…|a,b,c,d,e,f`.
 The optional factor retains a native rectangle's original cubic approximation.
-Plain SVG viewers use the expanded `d`; removing the auxiliary data leaves the
-artwork intact.
+
+When you set an Absolute radius on a supported curve, the auxiliary
+record for that path uses version 2. It stores the source at full precision and uses
+rounding value 2 for the new contact calculation. Values 0 and 1 still
+mean the original Absolute and Relative calculations. Opening an old
+drawing or changing just the corner type preserves the original split
+points. Older builds that only read version 1 can edit the expanded SVG
+outline but cannot adjust the live parameters on a version 2 path.
+Plain SVG viewers use the expanded `d`. Removing the auxiliary data leaves
+the artwork intact.
 Save/reopen and Undo/Redo preserve the live parameters. A whole-object affine
 change preserves corners even when a rotation, scale, reflection or skew is
 baked into `d`. Nonuniform transforms retain the transformed round geometry.
@@ -92,10 +100,19 @@ widgets to avoid crowding; selecting fewer anchors reveals their widgets.
 [Selected widget groups](PROOF-corner-groups.md) now work across objects, with
 one displayed amount, a shared geometric limit and one Undo step.
 
-Straight-sided rounds use the standard cubic approximation to a circle.
-Corners between curved sides use trimmed side portions and a cubic fitted to
-their endpoint tangents; their numeric radius is an approximation. Exact
-offset-circle intersection for arbitrary curves remains follow-up work.
+For an Absolute round on a line and a cubic or on two cubics, PROOF
+looks for a centre one radius from both sides, perpendicular to each
+tangent. The two cuts can be different distances from the original
+anchor. A neighbouring round remains in place. Each round still uses
+the same cubic approximation to a circular arc as a straight-sided
+corner. Inverted Round reflects that arc and Chamfer joins its endpoints.
+
+The fit requires control points that progress along each side's chord
+and a regular contact on each side. PROOF limits the amount if it
+cannot find a safe fit. A doubling-back curve or an older saved round
+can keep the original equal cuts. The popup and drag tip say
+**Approximate radius** in that case. Relative rounding continues to
+measure equal distances along the two sides.
 [Ellipse arc handles](PROOF-ellipse-arcs.md), [explicit segment selection](PROOF-segment-selection.md),
 [anchor Align](PROOF-anchor-alignment.md) and [widget visibility/angle limits](PROOF-corner-display.md)
 are implemented as separate features from the owner's brief.

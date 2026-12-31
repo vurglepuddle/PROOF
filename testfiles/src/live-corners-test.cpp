@@ -278,6 +278,239 @@ TEST(LiveCorners, OpenEndpointsAndSmoothJunctionsHaveNoWidgets)
     EXPECT_TRUE(smooth.corners.empty());
 }
 
+TEST(LiveCorners, AbsoluteRoundsMeetBothSidesAtTheSpecifiedRadius)
+{
+    // The two normals at the split points must reach the same centre
+    // at the requested distance, on both turns of an open path.
+    for (auto path : {"M0 0 H100 C100 30 160 70 140 100",
+                      "M0 30 C30 30 70 0 100 0 C100 30 160 70 140 100",
+                      "M140 100 C160 70 100 30 100 0 C70 0 30 30 0 30",
+                      "M0 0 C30 5 70 0 100 0 C100 30 60 70 60 100",
+                      "M0 0 H100 C100 0 100 60 160 100"}) {
+        SCOPED_TRACE(path);
+        auto model = Model::fromPath(sp_svg_read_pathv(path));
+        ASSERT_EQ(model.corners.size(), 1u);
+        constexpr double radius = 10;
+        ASSERT_DOUBLE_EQ(model.setRadius({0}, radius), radius);
+        EXPECT_TRUE(model.corners[0].circular);
+        EXPECT_FALSE(model.approximateRadius(0));
+        auto result = model.render();
+        ASSERT_EQ(result[0].size_open(), 3u);
+        auto const &arc = result[0][1];
+        auto const a = result[0][0].unitTangentAt(1);
+        auto const b = result[0][2].unitTangentAt(0);
+        EXPECT_LT(Geom::distance(a, arc.unitTangentAt(0)), 1e-7);
+        EXPECT_LT(Geom::distance(b, arc.unitTangentAt(1)), 1e-7);
+        double const sign = a.x() * b.y() - a.y() * b.x() > 0 ? 1 : -1;
+        auto const start = arc.initialPoint() + Geom::Point(-a.y(), a.x()) * (sign * radius);
+        auto const end = arc.finalPoint() + Geom::Point(-b.y(), b.x()) * (sign * radius);
+        EXPECT_LT(Geom::distance(start, end), 1e-6);
+        // The outline remains a standard cubic approximation to the arc.
+        for (double t : {.2, .5, .8}) {
+            EXPECT_NEAR(Geom::distance(arc.pointAt(t), start), radius, .02);
+        }
+        auto restored = Model::read(model.write().c_str());
+        ASSERT_TRUE(restored);
+        expectEqual(restored->render(), result);
+    }
+}
+
+TEST(LiveCorners, OldCurvedRoundsAndRelativeTrimsKeepTheirGeometry)
+{
+    auto old = Model::read("1|M0 0 H100 C100 30 160 70 140 100|0,1,10,0,0;|1,0,0,1,0,0");
+    ASSERT_TRUE(old);
+    ASSERT_EQ(old->corners.size(), 1u);
+    EXPECT_TRUE(old->approximateRadius(0));
+    auto const before = old->render();
+    ASSERT_EQ(before[0].size_open(), 3u);
+    EXPECT_NEAR(before[0][1].initialPoint().x(), 90., 1e-6);
+    EXPECT_TRUE(old->reconcile(before));
+    EXPECT_TRUE(old->write().starts_with("1|"));
+    auto relative = *old;
+    relative.corners[0].rounding = Rounding::Relative;
+    EXPECT_DOUBLE_EQ(relative.setRadius({0}, 10), 10);
+    EXPECT_FALSE(relative.approximateRadius(0));
+    expectEqual(relative.render(), before);
+
+    ASSERT_DOUBLE_EQ(old->setRadius({0}, 11), 11);
+    ASSERT_TRUE(old->corners[0].circular);
+    EXPECT_FALSE(old->approximateRadius(0));
+    EXPECT_TRUE(old->write().starts_with("2|"));
+    auto const round = old->render();
+    for (auto style : {Style::Round, Style::Inverted, Style::Chamfer}) {
+        old->corners[0].style = style;
+        auto after = Model::read(old->write().c_str());
+        ASSERT_TRUE(after);
+        auto outline = after->render();
+        ASSERT_EQ(outline[0].size_open(), 3u);
+        EXPECT_LT(Geom::distance(round[0][1].initialPoint(), outline[0][1].initialPoint()), 1e-7);
+        EXPECT_LT(Geom::distance(round[0][1].finalPoint(), outline[0][1].finalPoint()), 1e-7);
+        outline *= Geom::Affine(-1.2, .1, .25, 2., 60., -25.);
+        ASSERT_TRUE(after->reconcile(outline));
+        ASSERT_TRUE(after->corners[0].circular);
+        expectEqual(after->render(), outline);
+    }
+    old->setRadius({0}, 0);
+    EXPECT_FALSE(old->corners[0].circular);
+    EXPECT_TRUE(old->write().starts_with("1|"));
+}
+
+TEST(LiveCorners, FittedContactsRespectTheirNeighboursAndTheGroupLimit)
+{
+    // Both rounds consume more of the middle curve than the estimate
+    // based on the two right angles at its ends.
+    auto s = Model::fromPath(sp_svg_read_pathv("M-150 0 H100 C100 30 75 70 75 100 H325"));
+    ASSERT_EQ(s.corners.size(), 2u);
+    ASSERT_DOUBLE_EQ(s.setRadius({0}, 20), 20);
+    auto const keep = s.roundedCurves({0});
+    ASSERT_FALSE(keep.empty());
+    auto const limit = s.setRadius({1}, 500);
+    EXPECT_GT(limit, 20);
+    EXPECT_LT(limit, s.source[0][1].length() - 20);
+    EXPECT_DOUBLE_EQ(s.corners[0].radius, 20);
+    expectEqual(s.roundedCurves({0}), keep);
+
+    auto box = rectangle();
+    auto const value = setSharedRadius({{&s, {0, 1}, 2}, {&box, {0}, 1}}, 500);
+    ASSERT_GT(value, 20);
+    EXPECT_LT(value, s.source[0][1].length());
+    EXPECT_NEAR(box.corners[0].radius, value, 1e-7);
+    for (auto const &corner : s.corners) {
+        EXPECT_TRUE(corner.circular);
+        EXPECT_NEAR(corner.radius * 2, value, 1e-7);
+    }
+    auto const visible = s.render();
+    ASSERT_EQ(visible[0].size_open(), 5u);
+    EXPECT_GT(visible[0][2].length(), 0);
+    EXPECT_LT(visible[0][2].length(), .001);
+    auto loaded = Model::read(s.write().c_str());
+    ASSERT_TRUE(loaded);
+    expectEqual(loaded->render(), visible);
+    auto const svg = sp_svg_write_path(visible);
+    ASSERT_TRUE(loaded->reconcile(sp_svg_read_pathv(svg.c_str())));
+    ASSERT_EQ(loaded->corners.size(), 2u);
+    EXPECT_TRUE(loaded->corners[0].circular && loaded->corners[1].circular);
+}
+
+TEST(LiveCorners, AmbiguousSidesStayApproximateAndInvalidContactsAreRejected)
+{
+    auto loop = Model::fromPath(sp_svg_read_pathv("M0 0 H100 C100 90 120 -80 110 100"));
+    ASSERT_EQ(loop.corners.size(), 1u);
+    ASSERT_DOUBLE_EQ(loop.setRadius({0}, 4), 4);
+    EXPECT_TRUE(loop.approximateRadius(0));
+    EXPECT_TRUE(loop.write().starts_with("1|"));
+    auto restored = Model::read(loop.write().c_str());
+    ASSERT_TRUE(restored);
+    expectEqual(loop.render(), restored->render());
+    for (auto bad : {"1|M0 0 H100 C100 30 160 70 140 100|0,1,10,0,2;",
+                     "2|M0 0 H100 V100|0,1,10,0,2;",
+                     "2|M0 0 H100 C100 90 120 -80 110 100|0,1,4,0,2;",
+                     "2|M0 0 H100 C100 30 160 70 140 100|0,1,1000,0,2;",
+                     "2|M0 0 H100 C100 30 160 70 140 100|0,1,0,0,2;",
+                     "2|M0 0 H100 C100 30 160 70 140 100|0,1,4,0,2,.9;",
+                     "2|M-150 0 H100 C100 30 75 70 75 100 H325|0,1,48,0,2;0,2,48,0,2;"}) {
+        SCOPED_TRACE(bad);
+        EXPECT_FALSE(Model::read(bad));
+    }
+}
+
+TEST(LiveCorners, ShortFirstHandleKeepsContinuousAndSharedRadii)
+{
+    // A parameter proportional to the length misses the usable branch
+    // of this offset around radius 10, but reaches it at radius 16.
+    auto model = Model::fromPath(sp_svg_read_pathv("M0 0 H100 C100 10 70 10 70 100"));
+    ASSERT_EQ(model.corners.size(), 1u);
+    double previous = 0;
+    for (double requested : {2., 4., 5., 6., 8., 10., 12., 14., 16., 18., 20.}) {
+        SCOPED_TRACE(requested);
+        EXPECT_DOUBLE_EQ(model.setRadius({0}, requested), requested);
+        auto path = model.render();
+        ASSERT_EQ(path[0].size_open(), 3u);
+        EXPECT_GT(path[0][1].finalPoint().y(), previous);
+        previous = path[0][1].finalPoint().y();
+    }
+    auto box = Model::fromPath(sp_svg_read_pathv("M0 0 H10 V30 H0 Z"));
+    std::vector<RadiusGroup> group{{&model, {0}, 1}, {&box, {0}, 1}};
+    for (unsigned i = 0; i < 2; ++i) {
+        auto const applied = setSharedRadius(group, 20);
+        EXPECT_NEAR(applied, 10., .001);
+        EXPECT_NEAR(box.corners[0].radius, applied, 1e-7);
+        EXPECT_NEAR(model.corners[0].radius, applied, 1e-7);
+        std::reverse(group.begin(), group.end());
+    }
+}
+
+TEST(LiveCorners, ACurvingSideCanFitMoreThanTheTangentEstimate)
+{
+    for (auto const path : {"M0 0 H100 C100 30 160 70 240 100",
+                            "M240 100 C160 70 100 30 100 0 H0"}) {
+        auto model = Model::fromPath(sp_svg_read_pathv(path));
+        ASSERT_EQ(model.corners.size(), 1u);
+        EXPECT_DOUBLE_EQ(model.setRadius({0}, 150), 150);
+        auto const outline = model.render();
+        ASSERT_EQ(outline[0].size_open(), 3u);
+        auto const &arc = outline[0][1];
+        auto const line = arc.initialPoint().y() < 1e-6 ? arc.initialPoint() : arc.finalPoint();
+        EXPECT_NEAR(line.x(), 24.654, .005);
+        Geom::Point const centre(line.x(), 150);
+        EXPECT_NEAR(Geom::distance(centre, arc.initialPoint()), 150., 1e-6);
+        EXPECT_NEAR(Geom::distance(centre, arc.finalPoint()), 150., 1e-6);
+    }
+}
+
+TEST(LiveCorners, CurvedSeamAndShortHandlesKeepTheirVisibleSplit)
+{
+    auto closed = Model::fromPath(sp_svg_read_pathv("M100 0 C100 30 160 70 140 100 H0 V0 Z"));
+    ASSERT_EQ(closed.corners.front().node, 0u);
+    ASSERT_DOUBLE_EQ(closed.setRadius({0}, 10), 10);
+    Model::NodeMap map;
+    auto const result = closed.render(&map);
+    ASSERT_EQ(map.size(), 1u);
+    ASSERT_TRUE(map[0].anchors[0].split());
+    EXPECT_EQ(map[0].anchors[0].outgoing, 0u);
+    EXPECT_EQ(map[0].anchors[0].incoming + 1, map[0].count);
+    EXPECT_TRUE(closed.corners.front().circular);
+    auto saved = Model::read(closed.write().c_str());
+    ASSERT_TRUE(saved);
+    auto const svg = sp_svg_write_path(result);
+    ASSERT_TRUE(saved->reconcile(sp_svg_read_pathv(svg.c_str())));
+    EXPECT_TRUE(saved->corners.front().circular);
+
+    auto sides = Model::fromPath(sp_svg_read_pathv("M0 25 C30 25 70 0 100 0 C100 10 70 10 70 100"));
+    ASSERT_EQ(sides.corners.size(), 1u);
+    double y = 0;
+    for (double r : {2., 4., 6., 8., 10., 12., 14., 16., 18., 20.}) {
+        SCOPED_TRACE(r);
+        ASSERT_DOUBLE_EQ(sides.setRadius({0}, r), r);
+        auto const path = sides.render();
+        ASSERT_EQ(path[0].size_open(), 3u);
+        auto const &arc = path[0][1];
+        auto const a = path[0][0].unitTangentAt(1);
+        auto const b = path[0][2].unitTangentAt(0);
+        auto const first = arc.initialPoint() + r * Geom::rot90(a);
+        auto const second = arc.finalPoint() + r * Geom::rot90(b);
+        EXPECT_LT(Geom::distance(first, second), 1e-6);
+        EXPECT_GT(arc.finalPoint().y(), y);
+        y = arc.finalPoint().y();
+    }
+}
+
+TEST(LiveCorners, AGeometricLimitKeepsItsUnroundedSourceOnReopen)
+{
+    auto model = Model::fromPath(sp_svg_read_pathv(
+        "M-150 0 H100.00000049 C100.00000049 30.34567672 75 70.2493821 75 100.123454 H325"));
+    ASSERT_EQ(model.corners.size(), 2u);
+    ASSERT_GT(model.setRadius({0, 1}, 500), 20);
+    auto const result = model.render();
+    auto const loaded = Model::read(model.write().c_str());
+    ASSERT_TRUE(loaded);
+    ASSERT_EQ(loaded->source[0].size_open(), 3u);
+    for (double t : {0., .5, 1.}) {
+        EXPECT_LT(Geom::distance(loaded->source[0][1].pointAt(t), model.source[0][1].pointAt(t)), 1e-10);
+    }
+    expectEqual(loaded->render(), result);
+}
+
 TEST(LiveCorners, ACornerBetweenCurvesRetainsTheUntrimmedCurvePortions)
 {
     auto model = Model::fromPath(sp_svg_read_pathv("M0,100 C20,80 80,20 100,0 C100,40 130,60 150,100"));

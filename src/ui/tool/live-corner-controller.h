@@ -46,6 +46,7 @@ private:
     void commit();
     std::vector<LiveCornerController *> groupControllers();
     double updateGroupRadius(double displayed_amount);
+    bool hasApproximateRadius();
     void previewSplitAnchors();
     Geom::Point widgetPosition(std::size_t corner) const;
     double displayScale() const;

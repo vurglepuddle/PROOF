@@ -21,6 +21,7 @@ struct Corner {
     Style style = Style::Round;
     Rounding rounding = Rounding::Absolute;
     double handle_factor = 1; // Preserve a native rectangle's cubic approximation.
+    bool circular = false; // An edited Absolute corner with two fitted contacts.
 };
 
 struct Geometry {
@@ -61,6 +62,7 @@ public:
     // A whole-path translation moves the source and retains all parameters.
     bool reconcile(Geom::PathVector const &edited);
     bool hasRounding() const;
+    bool approximateRadius(std::size_t index) const;
     // Apply one common amount without overlapping a neighbouring corner.
     double setRadius(std::vector<std::size_t> const &selected, double requested);
     std::vector<std::vector<Geom::Point>> nodePoints(NodeMap *nodes = nullptr) const;

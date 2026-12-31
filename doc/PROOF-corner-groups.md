@@ -54,5 +54,7 @@ On 2026-10-13, focused acceptance passes 18/18. The combined group, existing
 corner, native-primitive and display regressions pass 119/119 on the same
 installed candidate. Reports remain local in the workspace.
 
-Exact circular fitting between arbitrary curved sides remains separate work;
-the group feature retains the existing tangent-fit approximation.
+A group can include [rounds on curves](PROOF-live-corners.md). Its
+common radius respects the two contact points of each fitted corner
+and the space its neighbours occupy. The popup reports an approximate
+radius when a member uses the older equal-distance cuts in Absolute mode.

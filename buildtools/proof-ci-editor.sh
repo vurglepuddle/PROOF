@@ -811,6 +811,14 @@ case "$scope" in
             ObjectSetTest.ReleasedMaskUsesEachOwnersContentUnits \
             ObjectSetTest.ReleasedMaskLeavesInternalOrStrokedTemplatesAlone
         run_suite test_live-corners \
+            LiveCorners.AbsoluteRoundsMeetBothSidesAtTheSpecifiedRadius \
+            LiveCorners.OldCurvedRoundsAndRelativeTrimsKeepTheirGeometry \
+            LiveCorners.FittedContactsRespectTheirNeighboursAndTheGroupLimit \
+            LiveCorners.AmbiguousSidesStayApproximateAndInvalidContactsAreRejected \
+            LiveCorners.ShortFirstHandleKeepsContinuousAndSharedRadii \
+            LiveCorners.ACurvingSideCanFitMoreThanTheTangentEstimate \
+            LiveCorners.CurvedSeamAndShortHandlesKeepTheirVisibleSplit \
+            LiveCorners.AGeometricLimitKeepsItsUnroundedSourceOnReopen \
             LiveCorners.DragPreviewTracksTheEditedSplitThroughBothTransforms \
             LiveCorners.DragPreviewMapsClosedSeamAndOpenEndsToTheSource \
             LiveCorners.DragPreviewKeepsTheFinalCubicLoopAtACoincidentSeam \

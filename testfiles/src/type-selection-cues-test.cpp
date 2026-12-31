@@ -1974,6 +1974,136 @@ TEST_F(TypeSelectionCues, LiveCornerClickTogglesOneMemberAcrossObjects)
     groupedCorners(CornerAction::Click);
 }
 
+TEST_F(TypeSelectionCues, CurvedCornerPopupFitsAndReopensOneRound)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    using namespace UI::LiveCorners;
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool(show_widgets_preference, true);
+    Preferences::get()->setDouble(maximum_angle_preference, 180.);
+    auto old = Model::fromPath(sp_svg_read_pathv("M20 40 H120 C120 70 180 110 160 140"));
+    ASSERT_EQ(old.corners.size(), 1u);
+    old.corners[0].radius = 10;
+    auto const legacy = old.render();
+    auto const svg = std::string(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:inkscape='http://www.inkscape.org/namespaces/inkscape'"
+        " width='320' height='200'><path id='curve' d='M20 40 H120 C120 70 180 110 160 140'/>"
+        "<path id='loop' d='M180 40 H260 C260 130 280 -40 270 140'/>"
+        "<path id='legacy' d='") + sp_svg_write_path(legacy) + "' inkscape:live-corners='" + old.write() + "'/></svg>";
+    doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    auto context = Glib::MainContext::get_default();
+    auto flush = [&] {
+        doc->ensureUpToDate();
+        for (int i = 0; i < 200 && context->pending(); ++i) context->iteration(false);
+    };
+    desktop->getSelection()->set(doc->getObjectById("curve"));
+    flush();
+    Gtk::Window host;
+    host.set_default_size(320, 200);
+    host.set_child(*desktop->getCanvas());
+    auto detach = scope_exit([&] {
+        gtk_window_set_focus(host.gobj(), nullptr);
+        host.set_visible(false);
+        flush();
+        host.unset_child();
+    });
+    host.present();
+    flush();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    for (auto id : {"curve", "loop", "legacy"}) {
+        bool const approximate = std::string_view(id) != "curve";
+        bool const restyle = std::string_view(id) == "legacy";
+        SCOPED_TRACE(id);
+        auto item = doc->getObjectById(id);
+        ASSERT_TRUE(item);
+        if (desktop->getSelection()->singleItem() != item) desktop->getSelection()->set(item);
+        desktop->getCanvasDrawing()->get_drawing()->update();
+        flush();
+        DocumentUndo::clearUndo(doc.get());
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        auto const offset = 21. / std::sqrt(2.) / desktop->current_zoom();
+        auto const at = restyle ? (legacy[0][1].initialPoint() + legacy[0][1].finalPoint()) / 2
+                                : Geom::Point(approximate ? 260. : 120., 40.);
+        auto const pos = desktop->doc2dt(at + Geom::Point(-offset, offset));
+        controls->update(true);
+        auto widget = controls->pick_item(pos * desktop->getCanvas()->get_geom_affine());
+        ASSERT_TRUE(widget);
+        ASSERT_EQ(widget->get_name(), "CanvasItemCtrl:LiveCorner");
+        ButtonPressEvent press;
+        press.button = 1;
+        press.pos = desktop->d2w(pos);
+        ASSERT_TRUE(widget->handle_event(press));
+        press.num_press = 2;
+        ASSERT_TRUE(widget->handle_event(press));
+        ButtonReleaseEvent release;
+        release.button = 1;
+        release.modifiers = GDK_BUTTON1_MASK;
+        release.pos = press.pos;
+        ASSERT_TRUE(widget->handle_event(release));
+        flush();
+        Gtk::Popover *popup = nullptr;
+        for (auto child = desktop->getCanvas()->get_first_child(); child; child = child->get_next_sibling()) {
+            if (auto pop = dynamic_cast<Gtk::Popover *>(child); pop && pop->get_visible()) popup = pop;
+        }
+        ASSERT_TRUE(popup && popup->get_child());
+        Gtk::SpinButton *radius = nullptr;
+        for (auto child = popup->get_child()->get_first_child(); child; child = child->get_next_sibling()) {
+            if (auto spin = dynamic_cast<Gtk::SpinButton *>(child)) radius = spin;
+        }
+        auto title = dynamic_cast<Gtk::Label *>(popup->get_child()->get_first_child());
+        ASSERT_TRUE(radius && title);
+        if (restyle) {
+            EXPECT_EQ(title->get_text(), _("Approximate radius"));
+            Gtk::DropDown *style = nullptr;
+            for (auto child = title->get_next_sibling(); child; child = child->get_next_sibling()) {
+                if ((style = dynamic_cast<Gtk::DropDown *>(child))) break;
+            }
+            ASSERT_TRUE(style);
+            style->set_selected(unsigned(Style::Inverted));
+        } else {
+            radius->set_text("10");
+            radius->update();
+        }
+        EXPECT_EQ(title->get_text(), approximate ? _("Approximate radius") : _("Corners"));
+        // End entry focus on the private window before the next selection
+        // destroys the old path's popup and Windows input context.
+        gtk_window_set_focus(host.gobj(), nullptr);
+        popup->popdown();
+        flush();
+
+        auto const saved = sp_repr_save_buf(doc->getReprDoc());
+        auto reopened = SPDocument::createNewDocFromMem(saved.raw());
+        ASSERT_TRUE(reopened);
+        reopened->ensureUpToDate();
+        auto copy = reopened->getObjectById(id);
+        ASSERT_TRUE(copy && copy->getAttribute("d"));
+        auto model = Model::read(copy->getAttribute(attribute));
+        ASSERT_TRUE(model);
+        ASSERT_TRUE(model->reconcile(sp_svg_read_pathv(copy->getAttribute("d"))));
+        ASSERT_EQ(model->corners.size(), 1u);
+        EXPECT_NEAR(model->corners[0].radius, 10, 1e-6);
+        EXPECT_EQ(model->approximateRadius(0), approximate);
+        EXPECT_EQ(model->corners[0].circular, !approximate);
+        if (restyle) {
+            EXPECT_EQ(model->corners[0].style, Style::Inverted);
+            auto const after = model->render();
+            ASSERT_EQ(after[0].size_open(), 3u);
+            EXPECT_LT(Geom::distance(legacy[0][1].initialPoint(), after[0][1].initialPoint()), 1e-5);
+            EXPECT_LT(Geom::distance(legacy[0][1].finalPoint(), after[0][1].finalPoint()), 1e-5);
+        }
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        flush();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        ASSERT_TRUE(DocumentUndo::redo(doc.get()));
+        flush();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), saved);
+    }
+}
+
 TEST_F(TypeSelectionCues, GroupedCornersPopupChangesBothObjectsInOneUndo)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
