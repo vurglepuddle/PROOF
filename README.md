@@ -53,8 +53,12 @@ may offer fewer controls.
    to sample overlapping artwork on a CMYK page. Check the peak, the
    count above the limit and any areas PROOF could not measure.
    Pick a point on the map and switch plates to compare process and spot inks.
-   Press **Enter** on an object finding to
-   locate it. Edit the drawing and choose **Recheck**.
+   In **View > Ink Coverage**, expand
+   **[Gradient steps](doc/PROOF-ink-plates.md#gradient-steps)** to estimate
+   the widest band in each changing ink of a simple two-stop CMYK fill.
+   The 8-bit estimate helps you choose where to check a printed sample.
+   In Preflight, press **Enter** on a finding to locate the object.
+   Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,
    choose artboards, layers or selected objects. Set raster sizes and
    filename suffixes by format. Review the filenames and replacements.
@@ -96,6 +100,9 @@ its separations against the printer’s requirements before production.
   and adjust [Live Corners](doc/PROOF-live-corners.md) on the canvas.
   A dot marks each chosen corner. Drag to see the two new anchors
   move, or double-click to enter a radius for the group.
+  With **Absolute** rounding on a curve, watch for **Approximate radius**.
+  Older builds can display the new fitted outline but cannot adjust its
+  live settings.
   With a clipped object selected, use **Object > Clip > Edit Mask**
   to adjust its outline or **Edit Contents** to work on the artwork.
   Properties follows the selection. Stroke and Layers can dock alongside it.
@@ -115,9 +122,14 @@ its separations against the printer’s requirements before production.
   Plain embedded grayscale PNGs can stay on one channel in an editable
   Illustrator file. Those records use 8-bit samples. Read the export
   report for reductions and profile changes.
+  Open **[File > Links](doc/PROOF-links.md)** to check placed pictures.
+  An Illustrator file can supply a sharp preview from its PDF even when
+  the original is missing. Relink before printing.
 - **Type.** Edit point, area and ordinary path type, with support for
-  selected Arabic and Hebrew layouts and variable-font instances. PDF
-  text can stay searchable and selectable, including supported CFF and
+  selected Arabic and Hebrew layouts and variable-font instances.
+  Pink behind one character can mean the chosen font lacks that glyph.
+  Select a font that covers it to check again. PDF text can stay
+  searchable and selectable, including supported CFF and
   variable fonts. See [Type and fonts](doc/PROOF-type.md).
 
 ## Illustrator file exchange
