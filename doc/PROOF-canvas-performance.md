@@ -174,8 +174,31 @@ starts doing one piece per low-priority idle call: the fill and stroke
 editors, giving each the document, then rectangle, path, group, ellipse,
 star, text, image, clone and multiple-selection sections. The pieces take
 about 50, 50, 470, 4 and then 110 to 160 ms each, while nothing else waits.
-The 470 ms step is the one-time pattern-library load. Splitting it further
-would mean reworking Inkscape's pattern editor.
+The 470 ms step included the one-time pattern library load.
+
+### Stock pattern previews (2026-12-31)
+
+Properties now reads one stock SVG per idle turn. Attaching the
+document builds the list with selectable tiles and loading icons.
+The previews appear in small batches between input events. Each batch
+aims for 4 ms, but finishing one preview can take longer. Opening the
+chooser early reads the remaining libraries immediately so all categories
+and their order are available. Changing the preview size or showing names
+preserves the chosen tile without applying any paint.
+
+In three fresh Windows processes per version, attaching a document to the
+pattern editor previously took a median 583 ms, with all 151 thumbnails
+drawn before control returned. With the work split up, the median totals
+were 146 ms to read ten libraries, 5 ms to attach and 381 ms to fill the
+tiles. The longest individual file took 27 ms and the longest turn while
+drawing previews took 43 ms across these three runs. The timings cover
+only the gallery. Startup includes other work.
+
+`StrokeStyleTest.StockPatternPreviewsYieldWithoutChangingSelection`
+checks that selection works before the thumbnails finish and prints
+the timings. Run it alone for a cold library. The companion
+`StockPatternRefreshKeepsTheChosenTile` covers changing categories,
+names and size while the queue is active.
 
 ## Measuring
 

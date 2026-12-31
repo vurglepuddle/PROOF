@@ -35,25 +35,34 @@
 StockPaintDocuments::StockPaintDocuments()
 {
     using namespace Inkscape::IO::Resource;
-    auto files = get_filenames(SYSTEM, PAINT, {".svg"});
-    auto share = get_filenames(SHARED, PAINT, {".svg"});
-    auto user  = get_filenames(USER,   PAINT, {".svg"});
-    files.insert(files.end(), user.begin(), user.end());
-    files.insert(files.end(), share.begin(), share.end());
-    for (auto const &file : files) {
-        if (Glib::file_test(file, Glib::FileTest::IS_REGULAR)) {
-            if (auto doc = SPDocument::createNewDoc(file.c_str())) {
-                doc->ensureUpToDate(); // update, so patterns referencing clippaths render properly
-                documents.push_back(std::move(doc));
-            } else {
-                g_warning("File %s not loaded.", file.c_str());
-            }
+    for (auto domain : {SYSTEM, USER, SHARED}) {
+        for (auto &file : get_filenames(domain, PAINT, {".svg"})) {
+            pending.push_back(std::move(file));
         }
     }
 }
 
+bool StockPaintDocuments::preload_one()
+{
+    if (pending.empty()) return false;
+    auto const file = std::move(pending.front());
+    pending.pop_front();
+    if (Glib::file_test(file, Glib::FileTest::IS_REGULAR)) {
+        if (auto doc = SPDocument::createNewDoc(file.c_str())) {
+            doc->ensureUpToDate(); // update, so patterns referencing clippaths render properly
+            documents.push_back(std::move(doc));
+        } else {
+            g_warning("File %s not loaded.", file.c_str());
+        }
+    }
+    return true;
+}
+
 std::vector<SPDocument *> StockPaintDocuments::get_paint_documents(std::function<bool (SPDocument *)> const &filter)
 {
+    // A request before the idle pass finishes needs the complete list
+    // and exactly the same category order as a later request.
+    while (preload_one()) {}
     std::vector<SPDocument *> out;
 
     for (auto const &doc : documents) {

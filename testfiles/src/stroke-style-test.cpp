@@ -15,7 +15,12 @@
 #include <glibmm/i18n.h>
 #include <gtest/gtest.h>
 #include <gtkmm/eventcontrollerfocus.h>
+#include <gtkmm/checkbutton.h>
+#include <gtkmm/comboboxtext.h>
+#include <gtkmm/flowbox.h>
+#include <gtkmm/scale.h>
 #include <gtkmm/gridview.h>
+#include <gtkmm/image.h>
 #include <gtkmm/init.h>
 #include <gtkmm/menubutton.h>
 #include <gtkmm/popover.h>
@@ -52,6 +57,7 @@
 #include "ui/widget/creation-paint.h"
 #include "ui/widget/creation-pattern.h"
 #include "ui/widget/paint-switch.h"
+#include "ui/widget/pattern-editor.h"
 #include "ui/widget/selection-paint.h"
 #include "ui/widget/dash-selector.h"
 #include "ui/widget/events/canvas-event.h"
@@ -1594,6 +1600,137 @@ TEST_F(StrokeStyleTest, PaintControlsCopyEmbeddedStockTileWithoutExternalLinks)
         }
     }
     FAIL() << "Expected a bundled pattern with one embedded image";
+}
+
+TEST_F(StrokeStyleTest, StockPatternPreviewsYieldWithoutChangingSelection)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/test-pattern-tiles/currentSet", 0);
+    prefs->setInt("/test-pattern-tiles/tileSize", 55);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto editor = std::make_unique<PatternEditor>("/test-pattern-tiles", PatternManager::get());
+    int changed = 0;
+    editor->signal_changed().connect([&] { ++changed; });
+    auto const begin = g_get_monotonic_time();
+    gint64 longest_file = 0;
+    int files = 0;
+    for (;;) {
+        auto const here = g_get_monotonic_time();
+        if (!StockPaintDocuments::get().preload_one()) break;
+        longest_file = std::max(longest_file, g_get_monotonic_time() - here);
+        ++files;
+    }
+    auto const start = g_get_monotonic_time();
+    editor->set_document(doc.get());
+    auto const attached = g_get_monotonic_time();
+    auto const selected = editor->get_selected_stock_pattern();
+    ASSERT_FALSE(selected.first.empty());
+    ASSERT_TRUE(selected.second);
+    auto const prepared = g_get_monotonic_time();
+    auto ready = [&] {
+        int tiles = 0, images = 0;
+        for (auto gallery : collect<Gtk::FlowBox>(*editor)) {
+            for (auto image : collect<Gtk::Image>(*gallery)) {
+                ++tiles;
+                images += gtk_image_get_storage_type(image->gobj()) == GTK_IMAGE_PAINTABLE;
+            }
+        }
+        return std::pair{tiles, images};
+    };
+    auto const [total, initial] = ready();
+    ASSERT_GT(total, 10);
+    EXPECT_LT(initial, total);
+    auto const context = Glib::MainContext::get_default();
+    int iterations = 0;
+    gint64 slowest = 0;
+    while (context->pending() && iterations++ < 1000) {
+        auto const here = g_get_monotonic_time();
+        context->iteration(false);
+        slowest = std::max(slowest, g_get_monotonic_time() - here);
+        if (iterations == 1) EXPECT_LT(ready().second, total);
+    }
+    auto const elapsed = g_get_monotonic_time() - prepared;
+    std::cout << "Stock gallery: " << files << " files in " << (start - begin) / 1000.
+              << " ms, longest file " << longest_file / 1000. << " ms, attach "
+              << (attached - start) / 1000. << " ms, selection "
+              << (prepared - attached) / 1000. << " ms, ready " << initial << "/" << total
+              << ", deferred " << elapsed / 1000. << " ms, longest turn " << slowest / 1000. << " ms\n";
+    EXPECT_EQ(ready(), std::make_pair(total, total));
+    EXPECT_EQ(editor->get_selected_stock_pattern(), selected);
+    EXPECT_EQ(changed, 0);
+    editor.reset();
+    // Closing the second instance while a different tile size is pending
+    // must not leave callbacks that touch its images.
+    prefs->setInt("/test-pattern-tiles/tileSize", 60);
+    {
+        PatternEditor another("/test-pattern-tiles", PatternManager::get());
+        another.set_document(doc.get());
+        EXPECT_EQ(another.get_selected_stock_pattern(), selected);
+        context->iteration(false);
+    }
+    pump();
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
+TEST_F(StrokeStyleTest, StockPatternRefreshKeepsTheChosenTile)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/test-pattern-redraw/currentSet", 0);
+    prefs->setInt("/test-pattern-redraw/tileSize", 40);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view("<svg xmlns='http://www.w3.org/2000/svg'/>"));
+    ASSERT_TRUE(doc);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    PatternEditor editor("/test-pattern-redraw", PatternManager::get());
+    int changes = 0;
+    editor.signal_changed().connect([&] { ++changes; });
+    // A request partway through startup must still see all the categories.
+    StockPaintDocuments::get().preload_one();
+    editor.set_document(doc.get());
+    auto const first = editor.get_selected_stock_pattern();
+    ASSERT_TRUE(first.second);
+    auto named = [](Gtk::Widget &widget, std::string_view name) {
+        auto id = gtk_buildable_get_buildable_id(GTK_BUILDABLE(widget.gobj()));
+        return id && id == name;
+    };
+    Gtk::FlowBox *stock = nullptr;
+    Gtk::ComboBoxText *category = nullptr;
+    Gtk::CheckButton *names = nullptr;
+    Gtk::Scale *slider = nullptr;
+    for (auto list : collect<Gtk::FlowBox>(editor)) if (named(*list, "flowbox")) stock = list;
+    for (auto combo : collect<Gtk::ComboBoxText>(editor)) if (named(*combo, "pattern-combo")) category = combo;
+    for (auto toggle : collect<Gtk::CheckButton>(editor)) if (named(*toggle, "show-names")) names = toggle;
+    for (auto scale : collect<Gtk::Scale>(editor)) if (named(*scale, "tile-slider")) slider = scale;
+    ASSERT_TRUE(stock && category && names && slider);
+    auto const count = collect<Gtk::Image>(*stock).size();
+    ASSERT_GT(count, 10u);
+    category->set_active(1);
+    EXPECT_NE(collect<Gtk::Image>(*stock).size(), count);
+    category->set_active(0);
+    EXPECT_EQ(collect<Gtk::Image>(*stock).size(), count);
+    ASSERT_TRUE(stock->get_child_at_index(4));
+    stock->select_child(*stock->get_child_at_index(4));
+    auto const choice = editor.get_selected_stock_pattern();
+    ASSERT_NE(choice, first);
+    names->set_active(!names->get_active());
+    EXPECT_EQ(editor.get_selected_stock_pattern(), choice);
+    gboolean handled = false;
+    g_signal_emit_by_name(slider->gobj(), "change-value", GTK_SCROLL_JUMP, 8.0, &handled);
+    EXPECT_TRUE(handled);
+    pump();
+    auto const tiles = collect<Gtk::Image>(*stock);
+    EXPECT_EQ(tiles.size(), count);
+    for (auto tile : tiles) {
+        ASSERT_EQ(tile->get_pixel_size(), 70);
+        ASSERT_TRUE(tile->get_paintable());
+    }
+    EXPECT_EQ(editor.get_selected_stock_pattern(), choice);
+    EXPECT_EQ(changes, 0);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
 }
 
 TEST_F(StrokeStyleTest, PaintControlsChooseAPatternBeforeTheFirstShape)

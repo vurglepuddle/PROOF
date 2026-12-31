@@ -55,6 +55,7 @@
 #include "filter-chemistry.h"
 #include "filter-enums.h"
 #include "filter-effects-dialog.h"
+#include "helper/stock-items.h"
 #include "id-clash.h"
 #include "layer-manager.h"
 #include "livepatheffect-editor.h"
@@ -2590,8 +2591,9 @@ bool ObjectAttributes::prebuild_step() {
     static constexpr int kinds[] = {tag_of<SPRect>, tag_of<SPPath>, tag_of<SPGroup>, tag_of<SPGenericEllipse>,
                                     tag_of<SPStar>, tag_of<SPText>, tag_of<SPImage>, tag_of<SPUse>};
     auto framecheck = FrameCheck::maybe("props_prebuild");
-    // The shared fill and stroke editors are slow to make and to load a document into the
-    // first time (pattern previews): one step each, so no step holds things up for long.
+    // Load at most one stock library per idle before attaching the
+    // document. The paint editors draw the previews in smaller batches.
+    if (_paint_prebuilt == 2 && StockPaintDocuments::get().preload_one()) return true;
     auto &paint = UI::Widget::PaintPopoverManager::get();
     switch (_paint_prebuilt++) {
         case 0: paint.get_switch(true); return true;

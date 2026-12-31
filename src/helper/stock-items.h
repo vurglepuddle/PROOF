@@ -12,7 +12,9 @@
 #ifndef SEEN_INK_STOCK_ITEMS_H
 #define SEEN_INK_STOCK_ITEMS_H
 
+#include <deque>
 #include <functional>
+#include <string>
 #include <memory>
 #include <vector>
 #include "libnrtype/font-factory.h"
@@ -25,12 +27,15 @@ class StockPaintDocuments
     : public Inkscape::Util::EnableSingleton<StockPaintDocuments, Inkscape::Util::Depends<FontFactory>>
 {
 public:
+    /// Read at most one library on the main thread. False once none are pending.
+    bool preload_one();
     std::vector<SPDocument *> get_paint_documents(std::function<bool (SPDocument *)> const &filter);
 
 private:
     StockPaintDocuments();
     friend class EnableSingleton;
 
+    std::deque<std::string> pending;
     std::vector<std::unique_ptr<SPDocument>> documents;
 };
 

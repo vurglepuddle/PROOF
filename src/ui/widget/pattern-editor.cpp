@@ -11,6 +11,7 @@
 
 #include <iomanip>
 #include <glibmm/i18n.h>
+#include <glibmm/main.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/comboboxtext.h>
 #include <gtkmm/flowbox.h>
@@ -106,7 +107,7 @@ PatternEditor::PatternEditor(const char* prefs, PatternManager& manager) :
             _tile_slider.set_value(tile_to_slider(size));
             // change pattern tile size
             _tile_size = size;
-            update_pattern_tiles();
+            update_pattern_tiles(true);
             Preferences::get()->setInt(_prefs + "/tileSize", size);
         }
         return true;
@@ -115,9 +116,7 @@ PatternEditor::PatternEditor(const char* prefs, PatternManager& manager) :
     auto show_labels = Preferences::get()->getBool(_prefs + "/showLabels", false);
     _show_names.set_active(show_labels);
     _show_names.signal_toggled().connect([this]{
-        // toggle pattern labels
-        _stock_pattern_store.store.refresh();
-        _doc_pattern_store.store.refresh();
+        update_pattern_tiles(false);
         Preferences::get()->setBool(_prefs + "/showLabels", _show_names.get_active());
     });
 
@@ -229,7 +228,9 @@ void PatternEditor::bind_store(Gtk::FlowBox& list, PatternStore& pat) {
 
     list.bind_list_store(pat.store.get_store(), [&pat, this](const Glib::RefPtr<PatternItem>& item){
         auto const box = Gtk::make_managed<Box>(Gtk::Orientation::VERTICAL);
-        auto const image = Gtk::make_managed<Gtk::Image>(to_texture(item->pix));
+        auto const image = Gtk::make_managed<Gtk::Image>();
+        if (&pat == &_stock_pattern_store) bind_stock_preview(*image, item);
+        else if (item->pix) image->set(to_texture(item->pix));
         image->set_size_request(_tile_size, _tile_size);
         image->set_pixel_size(_tile_size);
         box->append(*image);
@@ -344,19 +345,6 @@ void sort_patterns(std::vector<Glib::RefPtr<PatternItem>>& list) {
     });
 }
 
-// given a pattern/hatch, create a PatternItem instance that describes it;
-// the input pattern/hatch can be a link or a root pattern/hatch
-Glib::RefPtr<PatternItem> create_pattern_item(PatternManager& manager, SPPaintServer* paint, int tile_size, double scale) {
-    auto item = manager.get_item(paint);
-    if (item && scale > 0) {
-        // check if any existing cached image needs to be regenerated
-        if (!item->pix || tile_size != item->pix->get_width() || scale != item->pix->get_device_scale()) {
-            item->pix = manager.get_image(paint, tile_size, tile_size, scale);
-        }
-    }
-    return item;
-}
-
 void PatternEditor::set_initial_selection() {
     auto [id, doc] = get_selected();
     if (id.empty()) return;
@@ -364,7 +352,7 @@ void PatternEditor::set_initial_selection() {
     auto scoped(_update.block());
     auto element = doc ? doc->getObjectById(id) : (_current_document ? _current_document->getObjectById(id) : nullptr);
     if (auto paint = cast<SPPaintServer>(element)) {
-        auto item = create_pattern_item(_manager, paint, 0, 0);
+        auto item = _manager.get_item(paint);
         update_widgets_from_pattern(item);
     }
 }
@@ -397,7 +385,7 @@ void PatternEditor::_set_selected(SPPaintServer* link_paint, SPPaintServer* root
         _current_pattern.offset = {};
     }
 
-    auto item = create_pattern_item(_manager, link_paint, 0, 0);
+    auto item = _manager.get_item(link_paint);
 
     update_widgets_from_pattern(item);
 
@@ -422,13 +410,13 @@ void PatternEditor::_set_selected(SPPaintServer* link_paint, SPPaintServer* root
     _preview.queue_draw();
 }
 
-// generate preview images for patterns
-std::vector<Glib::RefPtr<PatternItem>> create_pattern_items(PatternManager& manager, const std::vector<SPPaintServer*>& list, int tile_size, double device_scale) {
+// Build the sorted, selectable list independently of its previews.
+static std::vector<Glib::RefPtr<PatternItem>> create_pattern_items(PatternManager& manager, const std::vector<SPPaintServer*>& list) {
     std::vector<Glib::RefPtr<PatternItem>> output;
     output.reserve(list.size());
 
     for (auto pat : list) {
-        if (auto item = create_pattern_item(manager, pat, tile_size, device_scale)) {
+        if (auto item = manager.get_item(pat)) {
             output.push_back(item);
         }
     }
@@ -443,7 +431,7 @@ std::vector<Glib::RefPtr<PatternItem>> PatternEditor::update_doc_pattern_list(SP
     list.insert(list.begin(), hatch.begin(), hatch.end());
     const double device_scale = get_scale_factor();
     // create pattern items (cheap), but skip preview generation (expensive)
-    auto patterns = create_pattern_items(_manager, list, 0, 0);
+    auto patterns = create_pattern_items(_manager, list);
     bool modified = false;
     for (auto&& item : patterns) {
         auto it = _cached_items.find(item->id);
@@ -471,13 +459,12 @@ void PatternEditor::set_document(SPDocument* document) {
     _current_document = document;
     _cached_items.clear();
     update_doc_pattern_list(document);
-    set_initial_selection();
+    if (document || _initial_selection_done) set_initial_selection();
 }
 
 // populate store with stock patterns
 void PatternEditor::set_stock_patterns(const std::vector<SPPaintServer*>& list) {
-    const double device_scale = get_scale_factor();
-    auto patterns = create_pattern_items(_manager, list, _tile_size, device_scale);
+    auto patterns = create_pattern_items(_manager, list);
     sort_patterns(patterns);
     update_store(patterns, _stock_gallery, _stock_pattern_store);
 }
@@ -530,7 +517,7 @@ void PatternEditor::set_active(Gtk::FlowBox& gallery, PatternStore& pat, Glib::R
                 if (auto pattern = pat.widgets_to_pattern[box]) {
                     if (pattern->id == item->id && pattern->collection == item->collection) {
                         gallery.select_child(*box);
-                        if (item->pix) {
+                        if (&pat == &_doc_pattern_store && item->pix) {
                             // update preview, it might be stale
                             for_each_descendant(*box, [&](Widget &widget){
                                 if (auto const image = dynamic_cast<Gtk::Image *>(&widget)) {
@@ -653,20 +640,74 @@ static SPPaintServer* get_pattern(const PatternItem& item, SPDocument* document)
     return cast<SPPaintServer>(doc->getObjectById(item.id));
 }
 
-void regenerate_tile_images(PatternManager& manager, PatternStore& pat_store, int tile_size, double device_scale, SPDocument* current) {
-    auto& patterns = pat_store.store.get_items();
-    for (auto& item : patterns) {
-        if (auto pattern = get_pattern(*item.get(), current)) {
-            item->pix = manager.get_image(pattern, tile_size, tile_size, device_scale);
-        }
-    }
-    pat_store.store.refresh();
+static bool matches_tile(PatternItem const &item, int size, int scale)
+{
+    return item.pix && item.pix->get_width() == size * scale && item.pix->get_height() == size * scale &&
+           item.pix->get_device_scale() == scale;
 }
 
-void PatternEditor::update_pattern_tiles() {
-    const double device_scale = get_scale_factor();
-    regenerate_tile_images(_manager, _doc_pattern_store, _tile_size, device_scale, _current_document);
-    regenerate_tile_images(_manager, _stock_pattern_store, _tile_size, device_scale, nullptr);
+void PatternEditor::bind_stock_preview(Gtk::Image &image, Glib::RefPtr<PatternItem> const &item)
+{
+    if (matches_tile(*item, _tile_size, get_scale_factor())) {
+        image.set(to_texture(item->pix));
+        return;
+    }
+
+    // The label, tooltip and selection already work. Track the image so
+    // replacing the category, search results or tile size cancels its job.
+    image.set_from_icon_name("image-loading-symbolic");
+    _stock_previews.emplace_back(sigc::track_object([this, &image, item] {
+        auto const scale = get_scale_factor();
+        // Another editor may have filled the shared cache in the meantime.
+        if (!matches_tile(*item, _tile_size, scale)) {
+            if (auto source = get_pattern(*item, nullptr)) {
+                item->pix = _manager.get_image(source, _tile_size, _tile_size, scale);
+            }
+        }
+        if (item->pix) image.set(to_texture(item->pix));
+        else image.set_from_icon_name("image-missing-symbolic");
+    }, image));
+    if (!_stock_idle) {
+        _stock_idle = Glib::signal_idle().connect(sigc::mem_fun(*this, &PatternEditor::draw_stock_previews),
+                                                 Glib::PRIORITY_LOW);
+    }
+}
+
+bool PatternEditor::draw_stock_previews()
+{
+    // The preview renderer updates an SVG document on the GTK thread.
+    // Yield after a small batch, even if no input is pending just yet.
+    auto const until = g_get_monotonic_time() + 4000;
+    while (!_stock_previews.empty()) {
+        auto draw = std::move(_stock_previews.front());
+        _stock_previews.pop_front();
+        if (draw) draw();
+        if (g_get_monotonic_time() >= until) break;
+    }
+    return !_stock_previews.empty();
+}
+
+void PatternEditor::update_pattern_tiles(bool resize)
+{
+    auto scoped = _update.block();
+    // Replacing the flow box children loses the selected tile. Retain
+    // both the resource id and its library, even during a redraw.
+    auto const stock = get_active(_stock_gallery, _stock_pattern_store);
+    auto const local = get_active(_doc_gallery, _doc_pattern_store);
+    if (resize) {
+        for (auto const &item : _doc_pattern_store.store.get_items()) {
+            if (auto pattern = get_pattern(*item, _current_document)) {
+                item->pix = _manager.get_image(pattern, _tile_size, _tile_size, get_scale_factor());
+            }
+        }
+    }
+    _stock_previews.clear();
+    _stock_pattern_store.widgets_to_pattern.clear();
+    _doc_pattern_store.widgets_to_pattern.clear();
+    _stock_pattern_store.store.refresh();
+    _doc_pattern_store.store.refresh();
+    set_active(_stock_gallery, _stock_pattern_store, stock);
+    set_active(_doc_gallery, _doc_pattern_store, local);
 }
 
 void PatternEditor::draw_preview(const Cairo::RefPtr<Cairo::Context>& ctx, int width, int height) {

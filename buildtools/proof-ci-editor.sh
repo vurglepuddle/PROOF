@@ -756,6 +756,8 @@ case "$scope" in
             StrokeStyleTest.PaintControlsFitIndependentMeshesFromOneDefault \
             StrokeStyleTest.PaintControlsStartANewMeshOnEachOutline \
             StrokeStyleTest.PaintControlsShareTilesAndKeepEachPlacementIndependent \
+            StrokeStyleTest.StockPatternPreviewsYieldWithoutChangingSelection \
+            StrokeStyleTest.StockPatternRefreshKeepsTheChosenTile \
             StrokeStyleTest.PaintControlsDeferStockPatternsAndResolveConflictingIds \
             StrokeStyleTest.PaintControlsChooseAPatternBeforeTheFirstShape \
             StrokeStyleTest.PaintControlsCopyEmbeddedStockTileWithoutExternalLinks \

@@ -10,6 +10,8 @@
 #ifndef SEEN_PATTERN_EDITOR_H
 #define SEEN_PATTERN_EDITOR_H
 
+#include <deque>
+
 #include "pattern-manager.h"
 #include "ink-property-grid.h"
 #include "resizing-separator.h"
@@ -27,6 +29,7 @@ class Entry;
 class FlowBox;
 class Grid;
 class Label;
+class Image;
 class Paned;
 class Scale;
 class SearchEntry2;
@@ -99,7 +102,9 @@ private:
     void set_stock_patterns(const std::vector<SPPaintServer*>& patterns);
     void select_pattern_set(int index);
     void apply_filter(bool stock);
-    void update_pattern_tiles();
+    void update_pattern_tiles(bool resize);
+    void bind_stock_preview(Gtk::Image &image, Glib::RefPtr<PatternItem> const &item);
+    bool draw_stock_previews();
     void draw_preview(const Cairo::RefPtr<Cairo::Context>& ctx, int width, int height);
     void on_map() override;
     void initial_select();
@@ -151,6 +156,8 @@ private:
     // plus current translation offset, so we can preserve it
     struct { Glib::ustring id; Glib::ustring link_id; Geom::Point offset; } _current_pattern;
     bool _initial_selection_done = false;
+    std::deque<sigc::slot<void()>> _stock_previews;
+    sigc::scoped_connection _stock_idle;
 };
 
 } // namespace Inkscape::UI::Widget
