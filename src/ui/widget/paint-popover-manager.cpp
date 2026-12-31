@@ -18,6 +18,7 @@
 
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/popover-utils.h"
+#include "util/scope_exit.h"
 
 namespace Inkscape::UI::Widget {
 
@@ -52,6 +53,7 @@ void PaintPopoverManager::Registration::dismiss() {
     if (!_mgr || !_btn) return;
     auto &data = _fill ? _mgr->_fill_data : _mgr->_stroke_data;
     if (!data.popover || data.popover->get_parent() != _btn) return;
+    data.binding.reset();
     data.clear_connections();
     data.popover->popdown();
     data.paint_switch->set_desktop(nullptr);
@@ -74,6 +76,7 @@ PaintPopoverManager::Registration PaintPopoverManager::register_button(Gtk::Menu
 
         // Reparenting can move focus and commit an old entry. An edit
         // must never be forwarded to a target that is being replaced.
+        data.binding.reset();
         data.clear_connections();
         if (data.popover->get_parent() != btn_ptr) {
             if (auto old = dynamic_cast<Gtk::MenuButton*>(data.popover->get_parent())) {
@@ -82,7 +85,10 @@ PaintPopoverManager::Registration PaintPopoverManager::register_button(Gtk::Menu
             btn_ptr->set_popover(*data.popover);     
         }
         if(setup) setup();
-        if(connect) data.connections = connect();
+        if (connect) {
+            data.binding = std::make_shared<ConnectCallback>(connect);
+            data.connections = connect();
+        }
         auto pop = data.popover.get();
         data.connections.push_back(
             pop->signal_map().connect([pop, btn_ptr]() {
@@ -109,11 +115,34 @@ void PaintPopoverManager::unregister_button(Gtk::MenuButton& btn, bool is_fill) 
     auto& data = is_fill ? _fill_data : _stroke_data;
     btn.unset_create_popup_func();
     if (data.popover && data.popover->get_parent() == &btn) {
+        data.binding.reset();
         data.clear_connections();
         btn.unset_popover();
         data.paint_switch->set_desktop(nullptr);
         data.paint_switch->set_document(nullptr);
     }
+}
+
+PaintPopoverManager::SampleCallback PaintPopoverManager::bind_sample(Gtk::Widget const &picker, SampleCallback apply)
+{
+    for (auto data : {&_fill_data, &_stroke_data}) {
+        if (!data->paint_switch || !picker.is_ancestor(*data->paint_switch)) continue;
+        std::weak_ptr<ConnectCallback> owner = data->binding;
+        return [data, owner, apply = std::move(apply)](Colors::Color const &color) {
+            auto binding = owner.lock();
+            if (!binding || binding != data->binding) return;
+
+            // Closing the popup releases the canvas grab. Restore its listeners
+            // just during delivery, unless the close idle has yet to run.
+            bool const resume = data->connections.empty();
+            if (resume) data->connections = (*binding)();
+            auto restore = scope_exit([&] {
+                if (resume && binding == data->binding) data->clear_connections();
+            });
+            apply(color);
+        };
+    }
+    return apply; // Standalone picker.
 }
 
 PaintSwitch* PaintPopoverManager::get_switch(bool is_fill) {

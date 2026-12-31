@@ -53,6 +53,7 @@
 #include "style.h"
 #include "text-editing.h"
 #include "svg/svg.h"
+#include "ui/tools/dropper-tool.h"
 #include "ui/tools/freehand-base.h"
 #include "ui/tools/text-tool.h"
 #include "ui/widget/creation-paint.h"
@@ -826,6 +827,103 @@ std::string gradient_art(std::string const &color)
         "<rect id='bare' y='40' width='20' height='10' style='fill:none;stroke:none'/>"
         "<rect id='target' x='50' y='50' width='40' height='30' style='fill:#123456;fill-opacity:0.6;"
         "stroke:#654321;stroke-opacity:0.4;stroke-width:4;opacity:0.7'/></svg>";
+}
+
+TEST_F(StrokeStyleTest, PaintPopoverPicksOnceAndCannotPaintADifferentWindow)
+{
+    if (!std::getenv("PROOF_SHOW_WINDOWS")) GTEST_SKIP() << "Mapped color picker requires a private desktop";
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setBool("/tools/dropper/gradientdrag", false);
+    auto one = SPDocument::createNewDocFromMem(gradient_art("#ff0000"));
+    auto two = SPDocument::createNewDocFromMem(gradient_art("#0000ff"));
+    ASSERT_TRUE(one && two);
+    one->ensureUpToDate();
+    two->ensureUpToDate();
+    auto target = cast<SPItem>(one->getObjectById("target"));
+    auto other = cast<SPItem>(two->getObjectById("target"));
+    ASSERT_TRUE(target && other);
+    SPDesktop desktop(one->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    desktop.getSelection()->set(target);
+    desktop.setTool("/tools/dropper");
+    auto dropper = dynamic_cast<UI::Tools::DropperTool *>(desktop.getTool());
+    ASSERT_TRUE(dropper);
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(one.get());
+    paint.set_desktop(&desktop);
+    paint.update_from_object(target);
+    Gtk::Window window;
+    window.set_child(grid);
+    window.present();
+    pump();
+    auto close = scope_exit([&] {
+        window.hide();
+        window.unset_child();
+        paint.update_from_object(nullptr);
+        paint.set_desktop(nullptr);
+        paint.set_document(nullptr);
+        pump();
+    });
+    Gtk::MenuButton *menu = nullptr;
+    for (auto button : collect<Gtk::MenuButton>(grid)) {
+        if (button->get_tooltip_text() == _("Fill paint")) menu = button;
+    }
+    ASSERT_TRUE(menu);
+    auto shared = PaintPopoverManager::get().get_switch(true);
+    auto arm = [&] {
+        menu->popup();
+        pump();
+        Gtk::Button *pick = nullptr;
+        for (auto button : collect<Gtk::Button>(*shared)) {
+            auto icon = gtk_button_get_icon_name(button->gobj());
+            if (button->get_mapped() && icon && std::string_view(icon) == "color-picker") pick = button;
+        }
+        ASSERT_TRUE(pick);
+        g_signal_emit_by_name(pick->gobj(), "clicked");
+        pump();
+        ASSERT_FALSE(dropper->onetimepick_signal.empty());
+        ASSERT_FALSE(menu->get_popover()->get_visible());
+    };
+    auto sample = *Colors::Color::parse("#24a350");
+    auto deliver = [&] {
+        dropper->onetimepick_signal.emit(sample);
+        dropper->onetimepick_signal.clear();
+        pump();
+    };
+    DocumentUndo::setUndoSensitive(one.get(), true);
+    DocumentUndo::clearUndo(one.get());
+    auto original = target->style->fill.getColor().toRGBA();
+    ASSERT_NO_FATAL_FAILURE(arm());
+    deliver();
+    EXPECT_EQ(target->style->fill.getColor().toRGBA(), sample.toRGBA());
+    shared->get_flat_color_changed().emit(*Colors::Color::parse("#ffff00"));
+    EXPECT_EQ(target->style->fill.getColor().toRGBA(), sample.toRGBA());
+    if (DocumentUndo::undo(one.get())) {
+        one->ensureUpToDate();
+        EXPECT_EQ(target->style->fill.getColor().toRGBA(), original);
+    } else {
+        ADD_FAILURE() << "Sampling a new color must record one edit";
+    }
+    EXPECT_FALSE(DocumentUndo::undo(one.get()));
+
+    // The sample from A arrives after the same editor has opened for B.
+    ASSERT_NO_FATAL_FAILURE(arm());
+    paint.set_desktop(nullptr);
+    paint.set_document(two.get());
+    paint.update_from_object(other);
+    menu->popup();
+    pump();
+    auto const before = sp_repr_save_buf(two->getReprDoc());
+    deliver();
+    EXPECT_EQ(sp_repr_save_buf(two->getReprDoc()), before);
+    EXPECT_EQ(target->style->fill.getColor().toRGBA(), original);
+    EXPECT_FALSE(DocumentUndo::undo(one.get()));
+    EXPECT_FALSE(DocumentUndo::undo(two.get()));
+    menu->popdown();
+    pump();
 }
 
 TEST_F(StrokeStyleTest, PaintPopoverStaysWithTheOpeningDocument)

@@ -20,6 +20,10 @@ swatch belongs to its own document's Undo history. Stock patterns and
 arrowhead markers are imported directly into the drawing that owns the
 picker. The active window can be showing a different drawing.
 
+The eyedropper closes the popup so you can click the canvas. The sampled
+colour applies once, with one Undo. Switching the popup to another object
+or drawing cancels the pending sample.
+
 Each square is 20 px, about as large as a tool's icon, and the stroke's lies
 10 px down and right of the fill's: 30 px for the pair. Illustrator's are 18,
 10 and 28 beside tools of that size. (They were 32, 14 and 46 until 2026-10-11.)

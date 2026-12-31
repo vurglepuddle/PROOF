@@ -18,7 +18,8 @@
 #include <vector>
 #include <sigc++/connection.h>
 
-namespace Gtk { class MenuButton; class Popover; }
+namespace Gtk { class MenuButton; class Popover; class Widget; }
+namespace Inkscape::Colors { class Color; }
 
 namespace Inkscape::UI::Widget {
 
@@ -90,6 +91,10 @@ public:
      */
     Gtk::Popover* get_popover(bool is_fill);
 
+    /// A canvas sample can outlive the popup, but never the target that requested it.
+    using SampleCallback = std::function<void(Colors::Color const &)>;
+    SampleCallback bind_sample(Gtk::Widget const &picker, SampleCallback apply);
+
     private:
     /**
      * @brief Unregisters a button, cleaning up its association with the shared popover.
@@ -105,6 +110,7 @@ public:
     struct SharedData {
       std::unique_ptr<Gtk::Popover> popover;      // The shared popover container.
       std::unique_ptr<PaintSwitch> paint_switch;            // The shared PaintSwitch.
+      std::shared_ptr<ConnectCallback> binding; // Unique to this opening of the editor.
       std::vector<sigc::connection> connections;  // Active signal connections for the current button.
 
       /**

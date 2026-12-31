@@ -168,6 +168,9 @@ public:
         _connection_desktop_gradient_stop_selected.disconnect();
         _desktop_destroyed.disconnect();
         _desktop = desktop;
+        _flat_color.get_picker().set_desktop(desktop);
+        _gradient.get_picker().set_desktop(desktop);
+        _swatch.get_picker().set_desktop(desktop);
         // DialogBase may have supplied a selection before the desktop.
         _gradient.set_ink_target(desktop, _gradient_target);
 

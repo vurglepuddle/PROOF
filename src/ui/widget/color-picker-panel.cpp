@@ -21,6 +21,7 @@
 #include "generic/icon-combobox.h"
 #include "generic/spin-button.h"
 #include "inkscape.h"
+#include "paint-popover-manager.h"
 #include "colors/color.h"
 #include "colors/manager.h"
 #include "colors/spaces/base.h"
@@ -299,9 +300,10 @@ void ColorPickerPanelImpl::pick_color() {
 
     Tools::sp_toggle_dropper(desktop);
     if (auto tool = dynamic_cast<Tools::DropperTool*>(desktop->getTool())) {
-        _color_picking = tool->onetimepick_signal.connect([this](auto& color) {
+        auto sample = PaintPopoverManager::get().bind_sample(*this, [this](auto const &color) {
             _color_set->setAll(color);
         });
+        _color_picking = tool->onetimepick_signal.connect(std::move(sample));
         // Close parent popover to release input grab
         UI::close_parent_popover(*this);
     }
