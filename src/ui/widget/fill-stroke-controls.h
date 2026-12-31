@@ -28,13 +28,15 @@ public:
 
 private:
     struct Preview {
-        enum class Kind { None, Solid, Mixed, Gradient, Other };
+        enum class Kind { None, Solid, Mixed, Gradient, Mesh, Other };
         Kind kind = Kind::None;
         uint32_t rgba = 0xffffffff;
+        Cairo::RefPtr<Cairo::Surface> image;
         std::vector<std::pair<double, uint32_t>> stops;
     };
     void refresh(bool remember_fill = false, bool remember_stroke = false);
     void bindSelection();
+    void updatePaintLabels();
     void closePopovers();
     void setActive(bool fill);
     void setupPaint(bool fill);

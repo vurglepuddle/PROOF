@@ -12,6 +12,7 @@ namespace Inkscape::UI::Widget {
 // Call between finishing its geometry and committing the creation.
 void apply_creation_paints(SPDesktop *desktop, SPItem *item, char const *tool_path);
 bool set_creation_gradient(SPDesktop *desktop, bool fill, SPGradient *vector, bool radial);
+bool set_creation_mesh(SPDesktop *desktop, bool fill, SPGradient *mesh);
 
 } // namespace Inkscape::UI::Widget
 #endif

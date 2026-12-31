@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include <format>
+#include <variant>
 #include <glibmm/main.h>
 #include <glibmm/i18n.h>
 #include <gtkmm/cssprovider.h>
@@ -40,6 +41,7 @@
 #include "ui/widget/creation-paint.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/selection-paint.h"
+#include "util/object-renderer.h"
 #include "util/scope_exit.h"
 #include "util/units.h"
 #include "xml/document.h"
@@ -217,10 +219,54 @@ struct DrawingGradient
     }
 };
 
+struct DrawingMesh
+{
+    // Choosing Mesh creates a fresh grid. A missing named mesh is never
+    // interchangeable with that choice, even if its id has been reused.
+    bool fresh;
+    SPWeakPtr<SPMeshGradient> source;
+    SPWeakPtr<SPGradient> array;
+
+    bool valid(SPDocument *doc) const
+    {
+        if (fresh) return true;
+        if (!source || !array || source->document != doc || array->document != doc) return false;
+        auto id = source->getAttribute("id");
+        return id && doc->getObjectById(id) == source.get() && source->getArray() == array.get();
+    }
+
+    void apply(SPItem *item, bool fill) const
+    {
+        if (!valid(item->document)) return;
+        // A tool can start from stroke:none. The mesh helper sees the
+        // pre-paint box. Allow for the full pen once the outline exists.
+        auto before = fill ? Geom::OptRect{} : item->visualBounds();
+        if (!sp_item_apply_mesh(item, source.get(), item->document, fill ? FILL : STROKE) || !before) return;
+        item->document->ensureUpToDate();
+        auto after = item->visualBounds();
+        auto placed = cast<SPMeshGradient>(item->style->getStrokePaintServer());
+        if (placed && after && *before != *after && after->width() > 0 && after->height() > 0 &&
+            after->dimensions().isFinite() && after->min().isFinite()) {
+            sp_gradient_transform_multiply(placed, before->transformTo(*after), false);
+        }
+    }
+};
+
+using DrawingPaint = std::variant<DrawingGradient, DrawingMesh>;
+
+char const *drawing_paint_label(DrawingPaint const &paint, bool fill)
+{
+    if (auto mesh = std::get_if<DrawingMesh>(&paint)) {
+        if (mesh->fresh) return fill ? _("New mesh fill for each shape") : _("New mesh stroke for each shape");
+        return fill ? _("Copy mesh to new fills") : _("Copy mesh to new strokes");
+    }
+    return fill ? _("Gradient fill for new shapes") : _("Gradient stroke for new shapes");
+}
+
 struct DrawingPaints
 {
     unsigned long document = 0;
-    std::array<std::shared_ptr<DrawingGradient>, 2> gradients;
+    std::array<std::shared_ptr<DrawingPaint>, 2> targets;
 };
 
 DrawingPaints &drawing_paints(SPDesktop *desktop)
@@ -234,7 +280,7 @@ DrawingPaints &drawing_paints(SPDesktop *desktop)
     }
     auto const serial = desktop->getDocument()->serial();
     if (paints->document != serial) {
-        paints->gradients = {};
+        paints->targets = {};
         paints->document = serial;
     }
     return *paints;
@@ -262,8 +308,19 @@ bool set_creation_gradient(SPDesktop *desktop, bool fill, SPGradient *vector, bo
     }
     if (!ramp || !ramp->valid(doc)) return false;
     ramp->radial = radial;
-    auto paint = std::make_shared<DrawingGradient>(std::move(*ramp), SPWeakPtr<SPGradient>(vector));
-    drawing_paints(desktop).gradients[fill ? 0 : 1] = std::move(paint);
+    auto paint = std::make_shared<DrawingPaint>(DrawingGradient{std::move(*ramp), SPWeakPtr<SPGradient>(vector)});
+    drawing_paints(desktop).targets[fill ? 0 : 1] = std::move(paint);
+    return true;
+}
+
+bool set_creation_mesh(SPDesktop *desktop, bool fill, SPGradient *mesh)
+{
+    if (!desktop || !desktop->getSelection()->isEmpty() || editing_part(desktop)) return false;
+    auto source = cast<SPMeshGradient>(mesh);
+    if (mesh && (!source || source->document != desktop->getDocument())) return false;
+    DrawingMesh choice{!mesh, SPWeakPtr<SPMeshGradient>(source), SPWeakPtr<SPGradient>(source ? source->getArray() : nullptr)};
+    if (!choice.valid(desktop->getDocument())) return false;
+    drawing_paints(desktop).targets[fill ? 0 : 1] = std::make_shared<DrawingPaint>(choice);
     return true;
 }
 
@@ -271,14 +328,16 @@ void apply_creation_paints(SPDesktop *desktop, SPItem *item, char const *tool_pa
 {
     if (!desktop || !item || !item->style || !item->document || item->document != desktop->getDocument() ||
         !desktop->getCurrentOrToolStylePath(tool_path).raw().starts_with("/desktop/")) return;
-    auto const paints = drawing_paints(desktop).gradients;
+    auto const paints = drawing_paints(desktop).targets;
     if (!paints[0] && !paints[1]) return;
     auto const bounds = item->geometricBounds();
     if (!bounds || !(bounds->width() > 0) || !(bounds->height() > 0) ||
         !std::isfinite(bounds->width()) || !std::isfinite(bounds->height())) return;
     // Fit the fill with the final stroke width already present.
     for (bool fill : {false, true}) {
-        if (auto paint = paints[fill ? 0 : 1]) paint->apply(item, fill);
+        if (auto paint = paints[fill ? 0 : 1]) {
+            std::visit([&](auto &choice) { choice.apply(item, fill); }, *paint);
+        }
     }
 }
 
@@ -347,10 +406,7 @@ FillStrokeControls::FillStrokeControls() : Gtk::Box(Gtk::Orientation::VERTICAL, 
     _stroke_preview.set_draw_func([this](auto const &cr, int w, int h) { draw(cr, w, h, false); });
     _targets.put(_stroke, overlap, above + overlap);
     _targets.put(_fill, 0, above);
-    _fill.set_tooltip_text(_("Fill: click to activate, double-click to edit (X switches target)"));
-    _stroke.set_tooltip_text(_("Stroke: click to activate, double-click to edit (X switches target)"));
-    gtk_accessible_update_property(GTK_ACCESSIBLE(_fill.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Fill paint"), -1);
-    gtk_accessible_update_property(GTK_ACCESSIBLE(_stroke.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, _("Stroke paint"), -1);
+    updatePaintLabels();
 
     for (bool fill : {true, false}) {
         auto &button = fill ? _fill : _stroke;
@@ -438,9 +494,9 @@ void FillStrokeControls::setDesktop(SPDesktop *desktop)
     _text_cursor = _desktop->connect_text_cursor_moved([this](auto) { updateCommands(); });
     _style_changed = _desktop->connectSetStyle([this](SPCSSAttr const *css, bool) {
         if (css && _desktop->getSelection()->isEmpty()) {
-            auto &gradients = drawing_paints(_desktop).gradients;
-            if (css->attribute("fill")) gradients[0].reset();
-            if (css->attribute("stroke")) gradients[1].reset();
+            auto &targets = drawing_paints(_desktop).targets;
+            if (css->attribute("fill")) targets[0].reset();
+            if (css->attribute("stroke")) targets[1].reset();
             refresh(css->attribute("fill"), css->attribute("stroke"));
         }
         return false; // Let the canvas/tool handle the style change.
@@ -543,11 +599,21 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
         target.using_solid = target.using_ramp = false;
         auto &preview = _preview[fill ? 0 : 1];
         preview.stops.clear();
+        preview.image.reset();
         SPStyle style(_desktop->getDocument());
         if (!selected) {
-            auto &choice = drawing_paints(_desktop).gradients[fill ? 0 : 1];
-            if (choice) {
-                if (auto ramp = choice->current(_desktop->getDocument())) {
+            auto &choice = drawing_paints(_desktop).targets[fill ? 0 : 1];
+            if (auto mesh = choice ? std::get_if<DrawingMesh>(choice.get()) : nullptr) {
+                if (mesh->valid(_desktop->getDocument())) {
+                    preview.kind = Preview::Kind::Mesh;
+                    if (mesh->source) {
+                        preview.image = object_renderer{}.render(*mesh->source.get(), tile, tile, get_scale_factor());
+                    }
+                    continue;
+                }
+                choice.reset();
+            } else if (auto gradient = choice ? std::get_if<DrawingGradient>(choice.get()) : nullptr) {
+                if (auto ramp = gradient->current(_desktop->getDocument())) {
                     queryStyle(style, fill);
                     auto opacity = fill ? style.fill_opacity.as_double() : style.stroke_opacity.as_double();
                     preview.kind = Preview::Kind::Gradient;
@@ -576,6 +642,9 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
                 }
                 preview.kind = Preview::Kind::Solid;
                 preview.rgba = paint.getColor().toRGBA(opacity);
+            } else if (paint.isPaintserver() && is<SPMeshGradient>(paint.href->getObject())) {
+                preview.kind = Preview::Kind::Mesh;
+                preview.image = object_renderer{}.render(*paint.href->getObject(), tile, tile, get_scale_factor());
             } else if (paint.isPaintserver() && is<SPGradient>(paint.href->getObject())) {
                 preview.kind = Preview::Kind::Gradient;
                 auto gradient = cast<SPGradient>(paint.href->getObject());
@@ -591,7 +660,27 @@ void FillStrokeControls::refresh(bool remember_fill, bool remember_stroke)
     }
     _fill_preview.queue_draw();
     _stroke_preview.queue_draw();
+    updatePaintLabels();
     updateCommands();
+}
+
+void FillStrokeControls::updatePaintLabels()
+{
+    for (bool fill : {true, false}) {
+        auto &button = fill ? _fill : _stroke;
+        char const *label = fill ? _("Fill paint") : _("Stroke paint");
+        Glib::ustring tooltip = fill ? _("Fill: click to activate, double-click to edit (X switches target)")
+                                     : _("Stroke: click to activate, double-click to edit (X switches target)");
+        if (_desktop && _desktop->getSelection()->isEmpty()) {
+            if (auto &choice = drawing_paints(_desktop).targets[fill ? 0 : 1]) {
+                label = drawing_paint_label(*choice, fill);
+                tooltip = Glib::ustring(label) + "\n" + tooltip;
+            }
+        }
+        if (button.get_tooltip_text() == tooltip) continue;
+        button.set_tooltip_text(tooltip);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(button.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    }
 }
 
 void FillStrokeControls::setupPaint(bool fill)
@@ -625,10 +714,11 @@ void FillStrokeControls::showPaint(bool fill)
         paint_switch->show_placeholder(_("Multiple styles"), true);
         return;
     }
-    if (_desktop->getSelection()->isEmpty() && drawing_paints(_desktop).gradients[fill ? 0 : 1]) {
-        paint_switch->show_placeholder(fill ? _("Gradient fill for new shapes")
-                                            : _("Gradient stroke for new shapes"), true);
-        return;
+    if (_desktop->getSelection()->isEmpty()) {
+        if (auto &choice = drawing_paints(_desktop).targets[fill ? 0 : 1]) {
+            paint_switch->show_placeholder(drawing_paint_label(*choice, fill), true);
+            return;
+        }
     }
     auto &paint = *style.getFillOrStroke(fill);
     paint_switch->set_mode(get_mode_from_paint(paint));
@@ -676,6 +766,23 @@ void FillStrokeControls::draw(Cairo::RefPtr<Cairo::Context> const &cr, int width
     if (preview.kind == Preview::Kind::Solid) {
         rgba(cr, preview.rgba);
         cr->paint();
+    } else if (preview.image) {
+        cr->set_source(preview.image, 0, 0);
+        cr->paint();
+    } else if (preview.kind == Preview::Kind::Mesh) {
+        // A fresh grid has no stops until a shape exists. It must still
+        // be recognisable inside the five-pixel band of a stroke.
+        cr->set_source_rgb(1, 1, 1);
+        cr->paint();
+        cr->set_source_rgb(0.05, 0.05, 0.05);
+        cr->set_line_width(1.5);
+        for (double p : {5.5, 10.5, 15.5}) {
+            cr->move_to(p, 0);
+            cr->line_to(p, height);
+            cr->move_to(0, p);
+            cr->line_to(width, p);
+        }
+        cr->stroke();
     } else if (preview.kind == Preview::Kind::Gradient && !preview.stops.empty()) {
         auto gradient = Cairo::LinearGradient::create(0, 0, width, height);
         for (auto const &[offset, c] : preview.stops) {
@@ -823,8 +930,8 @@ void FillStrokeControls::restorePaint(bool gradient)
     if (gradient) {
         if (!target.ramp || !target.ramp->valid(doc)) return;
         if (items.empty()) {
-            drawing_paints(_desktop).gradients[fill ? 0 : 1] =
-                std::make_shared<DrawingGradient>(*target.ramp, SPWeakPtr<SPGradient>());
+            drawing_paints(_desktop).targets[fill ? 0 : 1] =
+                std::make_shared<DrawingPaint>(DrawingGradient{*target.ramp, {}});
             refresh();
             return;
         }
@@ -929,7 +1036,7 @@ void FillStrokeControls::swapPaint()
     } else {
         // The style signal clears both drawing paints. Keep their values
         // across the write and swap them with the solid fallback colours.
-        auto gradients = drawing_paints(_desktop).gradients;
+        auto targets = drawing_paints(_desktop).targets;
         // Copy strings first: changing desktop->current invalidates borrowed values.
         auto fill = std::string(sp_repr_css_property(_desktop->current, "fill", "#000000"));
         auto stroke = std::string(sp_repr_css_property(_desktop->current, "stroke", "none"));
@@ -944,8 +1051,8 @@ void FillStrokeControls::swapPaint()
         sp_repr_css_attr_unref(css);
         remember_default_paint(_desktop, true);
         remember_default_paint(_desktop, false);
-        std::swap(gradients[0], gradients[1]);
-        drawing_paints(_desktop).gradients = std::move(gradients);
+        std::swap(targets[0], targets[1]);
+        drawing_paints(_desktop).targets = std::move(targets);
     }
     refresh();
 }

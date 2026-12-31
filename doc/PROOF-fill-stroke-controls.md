@@ -98,7 +98,16 @@ Undo removes a new shape and its placement together. The saved shapes keep
 their paints on reopening. The drawing defaults last only in this view of
 this document. Paths, text and fixed-style tools keep their usual settings.
 
-Pattern and mesh choices still require selected objects.
+### A mesh for new shapes
+
+Double-click the fill or stroke tile with nothing selected and choose **Mesh**.
+The grid in the tile means each new shape gets a fresh mesh. Pick an existing
+mesh instead to see its colours in the tile and start each shape with a fitted
+copy. The new meshes are independent. Moving a corner or changing a colour
+on one leaves the other shapes and the original mesh alone. Deleting the
+source cancels that choice, even if a replacement has the same name.
+
+Pattern choices still require selected objects.
 
 ## Stroke width units
 

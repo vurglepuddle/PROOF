@@ -109,7 +109,10 @@ std::vector<sigc::connection> connect_selection_paint(
         if (blocked() || !desktop()) return;
         auto doc = desktop()->getDocument();
         auto items = desktop()->getSelection()->items_vector();
-        if (items.empty()) return;
+        if (items.empty()) {
+            if (set_creation_mesh(desktop(), is_fill, mesh) && changed) changed();
+            return;
+        }
         FillOrStroke kind = is_fill ? FILL : STROKE;
 
         bool applied = false;

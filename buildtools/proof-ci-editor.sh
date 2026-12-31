@@ -746,6 +746,8 @@ case "$scope" in
             StrokeStyleTest.PaintControlsStartAGradientWithoutArtwork \
             StrokeStyleTest.PaintControlsDrawTwoShapesFromOneGradientDefault \
             StrokeStyleTest.PaintControlsFitWhenEachShapeToolFinishes \
+            StrokeStyleTest.PaintControlsFitIndependentMeshesFromOneDefault \
+            StrokeStyleTest.PaintControlsStartANewMeshOnEachOutline \
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \

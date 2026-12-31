@@ -31,6 +31,7 @@
 #include "inkscape.h"
 #include "object/sp-item.h"
 #include "object/sp-linear-gradient.h"
+#include "object/sp-mesh-gradient.h"
 #include "object/sp-namedview.h"
 #include "object/sp-object.h"
 #include "object/sp-radial-gradient.h"
@@ -1147,6 +1148,184 @@ TEST_F(StrokeStyleTest, PaintControlsDoNotRepaintAWholeStoryThroughSelectedLette
     doc->ensureUpToDate();
     EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
     EXPECT_TRUE(type->style->fill.isNone());
+}
+
+// Finish a shape the same way as the four drag tools, including the
+// selection changes and the single Undo boundary.
+SPItem *finish_painted_rect(SPDesktop &desktop, char const *id, char const *x, char const *width)
+{
+    auto doc = desktop.getDocument();
+    auto node = doc->getReprDoc()->createElement("svg:rect");
+    node->setAttribute("id", id);
+    node->setAttribute("x", x);
+    node->setAttribute("width", width);
+    node->setAttribute("height", "24");
+    node->setAttribute("style", "fill:#34aabc;stroke:none;stroke-width:4");
+    doc->getReprRoot()->appendChild(node);
+    GC::release(node);
+    auto item = cast<SPItem>(doc->getObjectById(id));
+    doc->ensureUpToDate();
+    apply_creation_paints(&desktop, item, "/tools/shapes/rect");
+    desktop.getSelection()->set(item);
+    DocumentUndo::done(doc, RC_("Undo", "Create rectangle"), "");
+    desktop.getSelection()->clear();
+    doc->ensureUpToDate();
+    return item;
+}
+
+constexpr std::string_view drawing_mesh_svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+      <defs>
+        <meshgradient id="grid" color="#00aaff" gradientUnits="userSpaceOnUse">
+          <meshrow><meshpatch>
+            <stop id="point" path="l 40,0" style="stop-color:currentColor;stop-opacity:0.375"/>
+            <stop path="l 0,30" style="stop-color:#ffffff"/>
+            <stop path="l -40,0" style="stop-color:#aabbcc"/>
+            <stop path="l 0,-30" style="stop-color:#808080"/>
+          </meshpatch></meshrow>
+        </meshgradient>
+        <meshgradient id="view" xlink:href="#grid" gradientUnits="userSpaceOnUse"/>
+      </defs>
+      <rect id="source" width="40" height="30" fill="url(#view)"/>
+    </svg>)svg";
+
+TEST_F(StrokeStyleTest, PaintControlsFitIndependentMeshesFromOneDefault)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    auto doc = SPDocument::createNewDocFromMem(drawing_mesh_svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto chooser = PaintSwitch::create(true, true, true);
+    chooser->set_desktop(&desktop);
+    chooser->set_document(doc.get());
+    int refreshed = 0;
+    auto connections = connect_selection_paint(*chooser, true, [&] { return &desktop; },
+                                                [] { return false; }, 0, [&] { ++refreshed; });
+    auto source = cast<SPMeshGradient>(doc->getObjectById("view"));
+    ASSERT_TRUE(source);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    chooser->get_mesh_changed().emit(source);
+    EXPECT_EQ(refreshed, 1);
+    for (auto &connection : connections) connection.disconnect();
+    chooser->set_desktop(nullptr);
+    chooser->set_document(nullptr);
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    ASSERT_TRUE(finish_painted_rect(desktop, "narrow", "48", "12"));
+    auto const once = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(finish_painted_rect(desktop, "wide", "70", "78"));
+    auto check = [](SPDocument &doc) {
+        doc.ensureUpToDate();
+        auto previous = cast<SPStop>(doc.getObjectById("point"));
+        ASSERT_TRUE(previous);
+        for (auto id : {"narrow", "wide"}) {
+            auto shape = cast<SPItem>(doc.getObjectById(id));
+            ASSERT_TRUE(shape);
+            auto applied = cast<SPMeshGradient>(shape->style->getFillPaintServer());
+            ASSERT_TRUE(applied);
+            EXPECT_FALSE(shape->style->getStrokePaintServer());
+            EXPECT_EQ(applied->getArray(), applied);
+            applied->ensureArray();
+            ASSERT_FALSE(applied->array.corners.empty());
+            auto copied = applied->array.corners.front()->stop;
+            ASSERT_TRUE(copied);
+            EXPECT_NE(copied, previous);
+            EXPECT_EQ(copied->getColor().toRGBA() >> 8, 0x00aaffu);
+            EXPECT_NEAR(copied->getColor().getOpacity(), .375, 1e-5);
+            auto bounds = (applied->array.outline_path() * applied->gradientTransform).boundsExact();
+            auto box = shape->geometricBounds();
+            ASSERT_TRUE(bounds && box);
+            EXPECT_NEAR(bounds->left(), box->left(), 1e-4);
+            EXPECT_NEAR(bounds->width(), box->width(), 1e-4);
+            EXPECT_NEAR(bounds->height(), box->height(), 1e-4);
+            previous = copied;
+        }
+    };
+    check(*doc);
+    auto reopened = SPDocument::createNewDocFromMem(sp_repr_save_buf(doc->getReprDoc()).raw());
+    ASSERT_TRUE(reopened);
+    check(*reopened);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), once);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    auto foreign = cast<SPMeshGradient>(reopened->getObjectById("grid"));
+    ASSERT_TRUE(foreign);
+    EXPECT_FALSE(set_creation_mesh(&desktop, true, foreign));
+    // A new resource with the same id cannot take the old mesh's place.
+    auto repr = source->getRepr();
+    auto replacement = repr->duplicate(doc->getReprDoc());
+    auto parent = repr->parent();
+    parent->removeChild(repr);
+    parent->appendChild(replacement);
+    GC::release(replacement);
+    auto plain = finish_painted_rect(desktop, "plain", "90", "26");
+    ASSERT_TRUE(plain);
+    EXPECT_FALSE(plain->style->getFillPaintServer());
+}
+
+TEST_F(StrokeStyleTest, PaintControlsStartANewMeshOnEachOutline)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setString("/tools/shapes/rect/usecurrent", "1");
+    prefs->setInt("/tools/mesh/mesh_geometry", SP_MESH_GEOMETRY_NORMAL);
+    prefs->setInt("/tools/mesh/mesh_rows", 1);
+    prefs->setInt("/tools/mesh/mesh_cols", 1);
+    auto doc = SPDocument::createNewDocFromMem(drawing_mesh_svg);
+    auto next = SPDocument::createNewDocFromMem(drawing_mesh_svg);
+    ASSERT_TRUE(doc && next);
+    doc->ensureUpToDate();
+    next->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(set_creation_mesh(&desktop, false, nullptr));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+    SPMeshGradient *previous = nullptr;
+    for (auto id : {"a", "b", "named"}) {
+        if (std::string_view(id) == "named") {
+            auto source = cast<SPMeshGradient>(doc->getObjectById("view"));
+            ASSERT_TRUE(source);
+            ASSERT_TRUE(set_creation_mesh(&desktop, false, source));
+        }
+        auto item = finish_painted_rect(desktop, id, "2", "40");
+        ASSERT_TRUE(item);
+        EXPECT_EQ(item->style->fill.getColor().toRGBA(), 0x34aabcffu);
+        auto stroke = cast<SPMeshGradient>(item->style->getStrokePaintServer());
+        ASSERT_TRUE(stroke);
+        EXPECT_NE(stroke, previous);
+        previous = stroke;
+        stroke->ensureArray();
+        auto bounds = (stroke->array.outline_path() * stroke->gradientTransform).boundsExact();
+        auto box = item->visualBounds();
+        ASSERT_TRUE(bounds && box);
+        EXPECT_NEAR(bounds->left(), box->left(), 1e-4);
+        EXPECT_NEAR(bounds->width(), box->width(), 1e-4);
+        EXPECT_NEAR(bounds->height(), box->height(), 1e-4);
+    }
+    ASSERT_TRUE(set_creation_mesh(&desktop, true, cast<SPMeshGradient>(doc->getObjectById("view"))));
+    desktop.setDocument(next.get());
+    pump();
+    doc.reset();
+    auto plain = finish_painted_rect(desktop, "plain", "4", "52");
+    ASSERT_TRUE(plain);
+    EXPECT_FALSE(plain->style->getFillPaintServer());
+    EXPECT_FALSE(plain->style->getStrokePaintServer());
 }
 
 TEST_F(StrokeStyleTest, PaintControlsStartAGradientWithoutArtwork)
