@@ -21,6 +21,7 @@ SVG = """<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/
 <rect x="170" y="10" width="24" height="24" visibility="visible" fill="device-cmyk(0 1 0 0)"/></g>
 <use xlink:href="#original" x="210" y="10" visibility="hidden"/>
 <use xlink:href="#original" x="250" y="10"/>
+<rect x="250" y="36" width="24" height="6" fill="device-cmyk(1 0 0 0)"/>
 <rect width="360" height="90" fill="device-cmyk(0 0 0 1)" clip-path="url(#cut)"/>
 <path d="M10 64H50" fill="none" stroke="rgba(0,0,0,.6)" stroke-opacity=".5" stroke-width="16"/>
 <rect x="70" y="50" width="40" height="28" fill="rgba(0,0,0,.4)" fill-opacity=".5"
@@ -49,7 +50,6 @@ PROBES = [
     ('hidden by its group', 142, 22, BLANK),
     ('visible in a hidden group', 182, 22, COLOUR),
     ('hidden clone', 222, 22, BLANK),
-    ('visible clone', 262, 22, COLOUR),
     ('hidden part of a clip', 302, 22, BLANK),
     ('visible part of a clip', 342, 22, SOLID),
     ('stroke alone', 30, 64, black(.6 * .5)),
@@ -66,6 +66,15 @@ PROBES = [
 # The darkest interior of a bold letter avoids sampling hinted edges.
 LETTERS = [('single letter', 192, black(.5)), ('letter with fill opacity', 232, black(.2)),
            ('first span', 272, black(.6)), ('opaque sibling', 312, SOLID)]
+
+
+def solid_cyan_clone(clone, direct):
+    """A clone and a directly painted swatch must print the same ink."""
+    # Full cyan can be RGB (0,255,255) without a working press profile.
+    # Its grey level is 179. Compare channels in the same rendering instead.
+    r, g, b, a = direct
+    return (r <= 64 and g >= 96 and b >= 160 and a == clone[3] == 255 and
+            all(abs(c - d) <= 1 for c, d in zip(clone, direct)))
 
 
 def main():
@@ -104,6 +113,10 @@ def main():
         if pixels.size != SIZE:
             failures.append(f'{kind}: size {pixels.size}, expected {SIZE}')
             continue
+        clone = pixels.getpixel((262, 22))
+        direct = pixels.getpixel((262, 39))
+        if not solid_cyan_clone(clone, direct):
+            failures.append(f'{kind}: visible clone at 262,22 is {clone}, direct cyan is {direct}')
         grey = Image.alpha_composite(Image.new('RGBA', SIZE, 'white'), pixels).convert('L')
         for label, x, y, (low, high) in PROBES:
             value = grey.getpixel((x, y))
@@ -115,7 +128,7 @@ def main():
                 failures.append(f'{kind}: {label} is {value}, expected {low:.0f} to {high:.0f}')
     if failures:
         raise SystemExit('FAIL\n' + '\n'.join(failures))
-    print(f'PASS {len(PROBES) + len(LETTERS)} visibility and alpha probes each on canvas, PDF and PostScript')
+    print(f'PASS {len(PROBES) + len(LETTERS) + 1} visibility and alpha probes each on canvas, PDF and PostScript')
 
 
 if __name__ == '__main__':
