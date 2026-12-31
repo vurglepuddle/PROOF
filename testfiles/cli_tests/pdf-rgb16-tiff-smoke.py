@@ -2,6 +2,7 @@
 """Keep full RGB TIFF precision and ICC bytes in printed pages and modern AI previews."""
 import argparse
 import base64
+from functools import partial
 import ctypes.util
 import os
 from pathlib import Path
@@ -51,10 +52,30 @@ def check_page(path, expected, pdf_images):
             assert '/SMask' not in image, name
 
 
+def big_tiff(endian):
+    """A tiny BigTIFF with valid 64-bit strip offsets and three separate planes."""
+    tags = [(256, [8]), (257, [8]), (258, [8] * 3), (259, [1]), (262, [2]),
+            (273, []), (277, [3]), (278, [8]), (279, []), (284, [2])]
+    first = 16 + 8 + len(tags) * 20 + 8
+    pos = first + 48
+    def pack(fmt, *values):
+        return struct.pack(endian + fmt, *values)
+
+    header = (b'II' if endian == '<' else b'MM') + pack('HHHQQ', 43, 8, 0, 16, len(tags))
+    for tag, values in tags:
+        if values:
+            header += pack('HHQ', tag, 3, len(values)) + pack('H' * len(values), *values).ljust(8, b'\0')
+        else:
+            header += pack('HHQQ', tag, 16, 3, first if tag == 273 else first + 24)
+    header += pack('7Q', 0, pos, pos + 64, pos + 128, 64, 64, 64)
+    return header + b'\x11' * 64 + b'\x82' * 64 + b'\xfe' * 64
+
+
 def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--separate', action='store_true', help='store TIFF samples in individual planes')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -80,7 +101,7 @@ def main():
     def helper(script, name):
         return runpy.run_path(str(Path(__file__).with_name(script)))[name]
 
-    tiff = helper('tiff-export-smoke.py', 'tiff')
+    tiff = partial(helper('tiff-export-smoke.py', 'tiff'), separate=args.separate)
     pdf_images = helper('pdf-calibrated-grey-smoke.py', 'pdf_images')
     library = dll / 'liblcms2-2.dll' if os.name == 'nt' else ctypes.util.find_library('lcms2')
     rgb, grey = helper('pdf-picture-profiles-smoke.py', 'profiles')(library)
@@ -105,16 +126,19 @@ def main():
         check_page(out / dst, expected, pdf_images)
         print('PASS', dst, '12 linked and embedded RGB16, RGBA16, RGB8 placements with exact colours, alpha and ICC')
 
+    if args.separate:
+        # The linked records keep links. The embedded XI records have
+        # eight-bit colour followed by a separate straight alpha plane.
+        records = helper('ai-picture-loss-smoke.py', 'records')(out / 'native.ai', dll, False)
+        reduced = bytes((v + 128) // 257 for pixel in RGB for v in pixel)
+        mask = bytes((v + 128) // 257 for v in ALPHA)
+        rgb8 = bytes(v >> 8 for pixel in RGB for v in pixel)
+        assert records == [reduced, reduced, reduced + mask, reduced + mask, rgb8, rgb8]
+        print('PASS six embedded editable XI records, including rounded RGB and alpha')
+
     # Preserve refusals for an unhandled orientation, extra channel or wrong
     # profile. Keep one known-good placement on the partial PDF page.
-    oriented = bytearray(tiff(RGB, 3, bits=16, photometric=2))
-    offset, = struct.unpack_from('<I', oriented, 4)
-    count, = struct.unpack_from('<H', oriented, offset)
-    by_tag = {struct.unpack_from('<H', oriented, pos)[0]: pos
-              for pos in range(offset + 2, offset + 2 + count * 12, 12)}
-    # Replace PlanarConfiguration (default 1) with a horizontal mirror.
-    oriented[by_tag[277] + 12:by_tag[284] + 12] = oriented[by_tag[277]:by_tag[284]]
-    struct.pack_into('<HHII', oriented, by_tag[277], 274, 3, 1, 2)
+    oriented = tiff(RGB, 3, bits=16, photometric=2, separate=False, orientation=2)
     extra = tiff([p + (1,) for p in RGB], 4, bits=16, photometric=2, extras=(0,))
     wrong = tiff(RGB, 3, bits=16, photometric=2, icc=grey)
     source(out / 'limits.svg', [('mirror', data_uri(oriented)), ('extra', data_uri(extra)),
@@ -129,6 +153,23 @@ def main():
     source(out / 'page-limits.svg', [('mirror', data_uri(oriented)), ('wrong', data_uri(wrong)), rows[-1]])
     export('page-limits.svg', 'page-limits.ai', NATIVE, refusal='PDF page is incomplete')
     print('PASS mirror, extra channel and mismatched ICC keep error reporting and native refusal')
+
+    if args.separate:
+        rgb8 = [tuple(v >> 8 for v in p) for p in RGB]
+        invalid = [('rotated-planes', data_uri(tiff(rgb8, 3, photometric=2, orientation=2))),
+                   ('short-planes', data_uri(tiff(rgb8, 3, photometric=2)[:-64]))]
+        for label, endian in (('le', '<'), ('be', '>')):
+            data = big_tiff(endian)
+            path = out / ('big-' + label + '.tif')
+            path.write_bytes(data)
+            invalid.extend([('big-' + label, data_uri(data)), ('linked-' + label, path.as_uri())])
+        source(out / 'unsupported.svg', invalid + [rows[-1]])
+        log = export('unsupported.svg', 'unsupported.pdf')
+        for oid, _ in invalid:
+            assert f'Error [{oid}]' in log, (oid, log[-1200:])
+        assert 'Linked picture is missing' not in log, log[-1200:]
+        check_page(out / 'unsupported.pdf', expected[-1:], pdf_images)
+        print('PASS incomplete or rotated planes and both BigTIFF byte orders stay off the partial page')
 
 
 if __name__ == '__main__':

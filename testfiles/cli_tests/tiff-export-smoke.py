@@ -27,10 +27,13 @@ W = H = 8
 GRACOL = Path("C:/Windows/System32/spool/drivers/color/CoatedGRACoL2006.icc")
 
 
-def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b"", ink_names=()):
-    """An uncompressed little-endian TIFF of one strip. `pixels`: a list of sample tuples."""
-    fmt = "<" + ("B" if bits == 8 else "H") * spp
-    data = b"".join(struct.pack(fmt, *p) for p in pixels)
+def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b"", ink_names=(), separate=False, orientation=None):
+    """An uncompressed little-endian TIFF with one strip per plane."""
+    channels = spp if separate else 1
+    fmt = "<" + ("B" if bits == 8 else "H")
+    samples = zip(*pixels) if separate else pixels
+    data = b"".join(struct.pack(fmt, value) for row in samples for value in row)
+    stride = len(data) // channels
     entries = []
 
     def tag(t, typ, values):
@@ -41,11 +44,13 @@ def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b"", ink_names=()):
     tag(258, 3, [bits] * spp)
     tag(259, 3, [1])
     tag(262, 3, [photometric])
-    tag(273, 4, [0])  # filled in below
+    tag(273, 4, [0] * channels)  # filled in below
+    if orientation is not None:
+        tag(274, 3, [orientation])
     tag(277, 3, [spp])
     tag(278, 4, [H])
-    tag(279, 4, [len(data)])
-    tag(284, 3, [1])
+    tag(279, 4, [stride] * channels)
+    tag(284, 3, [2 if separate else 1])
     if photometric == 5:
         tag(332, 3, [2 if ink_names else 1])
         if ink_names:
@@ -73,7 +78,9 @@ def tiff(pixels, spp, bits=8, photometric=5, extras=(), icc=b"", ink_names=()):
     out = bytearray(b"II*\0" + struct.pack("<I", head) + struct.pack("<H", len(entries)))
     for t, typ, values in entries:
         if t == 273:
-            values = [data_at]
+            values = [data_at + index * stride for index in range(channels)]
+            if channels > 1:
+                struct.pack_into("<" + "I" * channels, extra, blobs[t] - base, *values)
         size = {2: 1, 3: 2, 4: 4, 7: 1}[typ] * len(values)
         if size > 4:
             field = struct.pack("<I", blobs[t])

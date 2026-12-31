@@ -113,8 +113,7 @@ std::string check_link(std::string const &path)
         bytes.starts_with(std::string_view("MM\0\x2a", 4)) ||
         bytes.starts_with(std::string_view("8BPS\0\1", 6))) return {};
     if (bytes.starts_with("8BPS")) return "linked Photoshop versions other than PSD";
-    if (bytes.starts_with(std::string_view("II\x2b\0", 4)) ||
-        bytes.starts_with(std::string_view("MM\0\x2b", 4))) return "linked BigTIFF pictures";
+    if (is_bigtiff(bytes)) return "linked BigTIFF pictures";
     return "linked pictures other than PNG, JPEG, TIFF or Photoshop";
 }
 
@@ -365,7 +364,9 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
         }
         if (auto const why = check_link(link); !why.empty()) return refused(why);
         if (!image->pixbuf || image->missing) {
-            if (unsupported_link_inks(*image)) return refused("TIFF pictures with an ink set other than CMYK");
+            if (unreadable_link_issue(*image) == Preflight::PictureIssue::OtherInks) {
+                return refused("TIFF pictures with an ink set other than CMYK");
+            }
             return refused("missing or unreadable linked pictures");
         }
         GStatBuf status;
@@ -461,11 +462,14 @@ WrittenPicture write_picture(SPImage const *image, Geom::Affine const &item_to_a
     // its retained grey TIFF so the reader can verify nearest sampling.
     bool const keep_gray_alpha = !legacy && samples && samples->type == 1 && !kept.ink;
     if (!samples) {
-        auto own = read_tiff(*bytes);
+        if (is_bigtiff(*bytes)) return refused("embedded BigTIFF pictures");
+        bool separate = false;
+        auto own = read_tiff(*bytes, nullptr, &separate);
         if (!own && looks_like_tiff(*bytes)) {
             auto const channels = tiff_channels(*bytes);
             if (channels == PictureChannels::OtherInks) return refused("TIFF pictures with an ink set other than CMYK");
             if (channels == PictureChannels::Extra) return refused("TIFF pictures with extra channels");
+            if (separate) return refused("unsupported or incomplete separate-plane TIFF pictures");
         }
         if (!own) own = read_psd(*bytes);
         if (own && own->left_out) {

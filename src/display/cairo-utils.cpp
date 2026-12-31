@@ -194,8 +194,13 @@ Pixbuf *Pixbuf::create_from_own_pixels(guchar *data, gsize len, std::shared_ptr<
     cairo_surface_t *surface = nullptr;
     if (looks_like_psd(bytes)) {
         pixels = read_psd(bytes);
-    } else if (is_cmyk_tiff(bytes)) {
-        pixels = read_tiff(bytes);
+    } else if (looks_like_tiff(bytes)) {
+        // Keep straight samples until we paint them. The generic loader can lose
+        // gray alpha or apply it twice to gray and RGB cutouts. Leave orientation
+        // transforms to that loader as before for non-CMYK pictures.
+        std::uint16_t orientation = 0;
+        tiff_embedded_profile(bytes, &orientation);
+        if (orientation == 1 || is_cmyk_tiff(bytes)) pixels = read_tiff(bytes);
     } else if (bytes.starts_with("\xff\xd8")) {
         pixels = read_cmyk_jpeg(bytes);
 #ifdef WITH_POPPLER
@@ -209,7 +214,8 @@ Pixbuf *Pixbuf::create_from_own_pixels(guchar *data, gsize len, std::shared_ptr<
     auto *pixbuf = new Pixbuf(surface);
     auto format = bytes.starts_with("\xff\xd8") ? "jpeg" :
                   pixels && pixels->model == RasterPixels::Model::CMYK ?
-                  (looks_like_psd(bytes) ? "cmyk-psd" : "cmyk-tiff") : "own";
+                  (looks_like_psd(bytes) ? "cmyk-psd" : "cmyk-tiff") :
+                  looks_like_tiff(bytes) ? "tiff" : "own";
     pixbuf->_setMimeData(data, len, format);
     return pixbuf;
 }
@@ -287,7 +293,7 @@ Pixbuf *Pixbuf::create_from_data_uri(gchar const *uri_data, double svgdpi,
     if ((*data) && type == Base64Data::RASTER) {
         gsize decoded_len = 0;
         guchar *decoded = g_base64_decode(data, &decoded_len);
-        // PROOF: a CMYK TIFF in the document's own CMYK; a Photoshop file.
+        // Use the same TIFF samples as print, and the merged image of a Photoshop file.
         if (auto *own = create_from_own_pixels(decoded, decoded_len, cmyk, pdf_page)) {
             return own;
         }
@@ -480,8 +486,7 @@ Pixbuf *Pixbuf::create_from_buffer(std::string const &buffer, double svgdpi, std
 Pixbuf *Pixbuf::create_from_buffer(gchar *&&data, gsize len, double svgdpi, std::string const &fn,
                                    std::shared_ptr<Colors::CMS::Profile> const &cmyk, int pdf_page)
 {
-    // PROOF: a CMYK TIFF in the document's own CMYK, with its transparency; a Photoshop file's
-    // merged image.
+    // Use the same TIFF samples as print, and the merged image of a Photoshop file.
     if (auto *own = create_from_own_pixels(reinterpret_cast<guchar *>(data), len, cmyk, pdf_page)) {
         own->_path = fn;
         return own;

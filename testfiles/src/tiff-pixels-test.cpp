@@ -32,6 +32,8 @@ struct Shape
     bool tiled = false;
     bool lzw = true; // with the horizontal predictor, as Photoshop writes
     std::uint16_t planar = PLANARCONFIG_CONTIG;
+    std::uint16_t orientation = ORIENTATION_TOPLEFT;
+    bool omit_last_plane = false;
     std::string icc;
 };
 
@@ -50,6 +52,7 @@ std::string make_tiff(Shape const &s, std::vector<std::uint8_t> const &samples)
     TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
     TIFFSetField(t, TIFFTAG_PHOTOMETRIC, s.photometric);
     TIFFSetField(t, TIFFTAG_PLANARCONFIG, s.planar);
+    TIFFSetField(t, TIFFTAG_ORIENTATION, s.orientation);
     if (s.photometric == PHOTOMETRIC_SEPARATED) TIFFSetField(t, TIFFTAG_INKSET, INKSET_CMYK);
     if (!s.extras.empty()) TIFFSetField(t, TIFFTAG_EXTRASAMPLES, std::uint16_t(s.extras.size()), s.extras.data());
     if (s.lzw) {
@@ -58,28 +61,34 @@ std::string make_tiff(Shape const &s, std::vector<std::uint8_t> const &samples)
     }
     if (!s.icc.empty()) TIFFSetField(t, TIFFTAG_ICCPROFILE, std::uint32_t(s.icc.size()), s.icc.data());
     std::size_t const pixel = std::size_t(s.spp) * s.bits / 8;
+    bool const separate = s.planar == PLANARCONFIG_SEPARATE;
+    auto const planes = separate ? s.spp : 1;
+    auto const stride = separate ? pixel / s.spp : pixel;
     if (s.tiled) {
         TIFFSetField(t, TIFFTAG_TILEWIDTH, 16);
         TIFFSetField(t, TIFFTAG_TILELENGTH, 16);
-        std::vector<std::uint8_t> tile(16 * 16 * pixel, 0);
-        for (std::uint32_t y = 0; y < s.h; y += 16) {
-            for (std::uint32_t x = 0; x < s.w; x += 16) {
-                std::fill(tile.begin(), tile.end(), 0);
-                for (std::uint32_t r = 0; r < 16 && y + r < s.h; ++r) {
-                    for (std::uint32_t c = 0; c < 16 && x + c < s.w; ++c) {
-                        std::memcpy(tile.data() + (r * 16 + c) * pixel,
-                                    samples.data() + ((y + r) * s.w + x + c) * pixel, pixel);
+    } else {
+        TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, 2);
+    }
+    auto const width = s.tiled ? 16u : s.w;
+    auto const height = s.tiled ? 16u : 1u;
+    std::vector<std::uint8_t> block(width * height * stride);
+    for (int p = 0; p < planes - s.omit_last_plane; ++p) {
+        for (std::uint32_t y = 0; y < s.h; y += height) {
+            for (std::uint32_t x = 0; x < s.w; x += width) {
+                std::fill(block.begin(), block.end(), 0);
+                for (std::uint32_t r = 0; r < height && y + r < s.h; ++r) {
+                    for (std::uint32_t c = 0; c < width && x + c < s.w; ++c) {
+                        std::memcpy(block.data() + (r * width + c) * stride,
+                                    samples.data() + ((y + r) * s.w + x + c) * pixel + p * stride, stride);
                     }
                 }
-                TIFFWriteTile(t, tile.data(), x, y, 0, 0);
+                if (s.tiled) {
+                    EXPECT_GE(TIFFWriteTile(t, block.data(), x, y, 0, p), 0);
+                } else {
+                    EXPECT_EQ(TIFFWriteScanline(t, block.data(), y, p), 1);
+                }
             }
-        }
-    } else {
-        TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, 1);
-        std::vector<std::uint8_t> row(s.w * pixel);
-        for (std::uint32_t y = 0; y < s.h; ++y) {
-            std::memcpy(row.data(), samples.data() + y * s.w * pixel, row.size());
-            TIFFWriteScanline(t, row.data(), y, 0);
         }
     }
     TIFFClose(t);
@@ -240,40 +249,97 @@ TEST(TiffPixels, RgbAndGrayWithTransparency)
     EXPECT_EQ(t->colour[2], 128); // 50 of 100 is half
 }
 
+TEST(TiffPixels, SeparatePlanesMatchInterleavedSamplesAcrossBlocks)
+{
+    for (auto model : {PHOTOMETRIC_MINISBLACK, PHOTOMETRIC_RGB, PHOTOMETRIC_SEPARATED}) {
+        for (auto bits : {8, 16}) {
+            for (bool tiled : {false, true}) {
+                Shape s;
+                s.w = 19;
+                s.h = 17;
+                s.photometric = model;
+                s.spp = (model == PHOTOMETRIC_RGB ? 3 : model == PHOTOMETRIC_SEPARATED ? 4 : 1) + 2;
+                s.bits = bits;
+                s.extras = {EXTRASAMPLE_UNSPECIFIED, EXTRASAMPLE_UNASSALPHA};
+                s.icc = "opaque test profile bytes";
+                s.tiled = tiled;
+                SCOPED_TRACE(testing::Message() << model << " " << bits << " " << tiled);
+                std::vector<std::uint8_t> pixels(s.w * s.h * s.spp * bits / 8);
+                for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = (i * 31 + i / 9) % 256;
+                auto reference = read_tiff(make_tiff(s, pixels));
+                ASSERT_TRUE(reference);
+                s.planar = PLANARCONFIG_SEPARATE;
+                std::string error;
+                auto image = read_tiff(make_tiff(s, pixels), &error);
+                ASSERT_TRUE(image) << error;
+                EXPECT_EQ(image->model, reference->model);
+                EXPECT_EQ(image->bits, bits);
+                EXPECT_EQ(image->left_out, 1u);
+                EXPECT_EQ(image->profile, s.icc);
+                EXPECT_EQ(image->colour, reference->colour);
+                EXPECT_EQ(image->alpha, reference->alpha);
+            }
+        }
+    }
+}
+
+TEST(TiffPixels, SeparateCmykAndPremultipliedTransparency)
+{
+    Shape s;
+    s.planar = PLANARCONFIG_SEPARATE;
+    s.lzw = false;
+    std::vector<std::uint8_t> inks(8 * 4, 10);
+    auto image = read_tiff(make_tiff(s, inks));
+    ASSERT_TRUE(image);
+    EXPECT_EQ(image->colour, inks);
+    EXPECT_TRUE(image->alpha.empty());
+
+    s.spp = 5;
+    s.extras = {EXTRASAMPLE_ASSOCALPHA};
+    std::vector<std::uint8_t> p(8 * 5);
+    std::uint8_t const samples[] = {0, 57, 35, 0, 58, 10, 20, 30, 40, 255};
+    std::memcpy(p.data(), samples, sizeof(samples));
+    image = read_tiff(make_tiff(s, p));
+    ASSERT_TRUE(image);
+    EXPECT_TRUE(image->premultiplied);
+    std::vector<std::uint8_t> expected(8 * 4);
+    std::uint8_t const straight[] = {0, 251, 154, 0, 10, 20, 30, 40};
+    std::memcpy(expected.data(), straight, sizeof(straight));
+    EXPECT_EQ(image->colour, expected);
+    EXPECT_EQ(image->alpha, (std::vector<std::uint8_t>{58, 255, 0, 0, 0, 0, 0, 0}));
+}
+
 TEST(TiffPixels, OtherKindsAreRefused)
 {
     std::string error;
     EXPECT_FALSE(read_tiff("not a TIFF at all", &error));
     EXPECT_FALSE(error.empty());
-    Shape planar;
-    planar.planar = PLANARCONFIG_SEPARATE;
-    planar.lzw = false;
-    // Written with the samples a plane apart, which isn't read here.
-    std::vector<std::uint8_t> px(8 * 4, 10);
-    gchar *path = nullptr;
-    int fd = g_file_open_tmp("proof-tiff-XXXXXX.tif", &path, nullptr);
-    g_close(fd, nullptr);
-    TIFF *t = TIFFOpen(path, "w");
-    TIFFSetField(t, TIFFTAG_IMAGEWIDTH, 4);
-    TIFFSetField(t, TIFFTAG_IMAGELENGTH, 2);
-    TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, 4);
-    TIFFSetField(t, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_SEPARATED);
-    TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_SEPARATE);
-    std::vector<std::uint8_t> row(4, 10);
-    for (std::uint16_t plane = 0; plane < 4; ++plane) {
-        for (std::uint32_t y = 0; y < 2; ++y) TIFFWriteScanline(t, row.data(), y, plane);
+    Shape s;
+    s.planar = PLANARCONFIG_SEPARATE;
+    s.lzw = false;
+    auto refused = [&](Shape const &shape) {
+        error.clear();
+        std::vector<std::uint8_t> data(shape.w * shape.h * shape.spp * shape.bits / 8, 23);
+        bool separate = false;
+        EXPECT_FALSE(read_tiff(make_tiff(shape, data), &error, &separate));
+        EXPECT_TRUE(separate);
+        EXPECT_FALSE(error.empty());
+    };
+    s.bits = 32;
+    refused(s);
+    s.bits = 8;
+    s.orientation = ORIENTATION_TOPRIGHT;
+    refused(s);
+    s.orientation = ORIENTATION_TOPLEFT;
+    s.omit_last_plane = true;
+    for (int channels : {4, 5}) {
+        s.spp = channels;
+        if (channels == 5) s.extras = {EXTRASAMPLE_UNASSALPHA};
+        s.tiled = false;
+        refused(s);
+        s.tiled = true;
+        refused(s);
     }
-    TIFFClose(t);
-    gchar *data = nullptr;
-    gsize len = 0;
-    g_file_get_contents(path, &data, &len, nullptr);
-    error.clear();
-    EXPECT_FALSE(read_tiff(std::string_view(data, len), &error));
-    EXPECT_FALSE(error.empty());
-    g_free(data);
-    g_unlink(path);
-    g_free(path);
 }
 
 TEST(TiffPixels, CmykShowsThroughTheDocumentsProfileNotItsOwn)
@@ -331,6 +397,43 @@ TEST(TiffPixels, CmykShowsThroughTheDocumentsProfileNotItsOwn)
     cairo_surface_destroy(none);
     cairo_surface_destroy(none_tagged);
     cairo_surface_destroy(fogra);
+}
+
+TEST(TiffPixels, UntaggedCutoutsKeepTheirAlphaAndPremultiplyOnce)
+{
+    for (auto model : {PHOTOMETRIC_MINISBLACK, PHOTOMETRIC_RGB}) {
+        bool const gray = model == PHOTOMETRIC_MINISBLACK;
+        for (auto bits : {8, 16}) {
+            for (auto layout : {PLANARCONFIG_CONTIG, PLANARCONFIG_SEPARATE}) {
+                SCOPED_TRACE(testing::Message() << model << " " << bits << " " << layout);
+                Shape s;
+                s.photometric = model;
+                s.planar = layout;
+                s.bits = bits;
+                s.spp = gray ? 2 : 4;
+                s.extras = {EXTRASAMPLE_UNASSALPHA};
+                std::vector<std::uint8_t> p(8 * s.spp);
+                p[0] = 200;
+                if (!gray) {
+                    p[1] = 120;
+                    p[2] = 40;
+                }
+                p[s.spp - 1] = 128;
+                if (bits == 16) {
+                    std::vector<std::uint16_t> words;
+                    for (auto v : p) words.push_back(v * 257);
+                    p = bytes16(words);
+                }
+                auto const data = make_tiff(s, p);
+                std::unique_ptr<Pixbuf> pb(Pixbuf::create_from_buffer(data, 0, "cutout.tif", {}));
+                ASSERT_TRUE(pb);
+                auto const *row = reinterpret_cast<std::uint32_t const *>(
+                    cairo_image_surface_get_data(pb->getSurfaceRaw()));
+                EXPECT_EQ(row[0], gray ? 0x80646464u : 0x80643c14u);
+                EXPECT_EQ(row[1], 0u);
+            }
+        }
+    }
 }
 
 TEST(TiffPixels, APixbufOfACmykTiffKeepsItsTransparency)

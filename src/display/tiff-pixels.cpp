@@ -92,65 +92,82 @@ bool fail(std::string *error, char const *why)
     return false;
 }
 
-/// Its pixels, every sample of a pixel together, rows top to bottom, into `out`.
-bool read_samples(TIFF *tif, std::uint32_t w, std::uint32_t h, std::size_t pixel_bytes, std::vector<std::uint8_t> &out,
-                  std::string *error)
+// libtiff returns decoded samples in native byte order. Stream rows or
+// tiles into the final colour and alpha buffers. A separate-plane TIFF
+// needs only one block of one plane in scratch space, even with extras.
+bool read_samples(TIFF *tif, RasterPixels &out, unsigned spp, unsigned colours, int alpha_at,
+                  bool separate, std::string *error)
 {
-    out.assign(std::size_t(w) * h * pixel_bytes, 0);
-    std::size_t const row_bytes = std::size_t(w) * pixel_bytes;
-    if (TIFFIsTiled(tif)) {
-        std::uint32_t tw = 0, th = 0;
-        TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tw);
-        TIFFGetField(tif, TIFFTAG_TILELENGTH, &th);
-        if (!tw || !th) return fail(error, "its tiles have no size");
-        std::vector<std::uint8_t> tile(TIFFTileSize64(tif));
-        if (tile.size() < std::size_t(tw) * th * pixel_bytes) return fail(error, "its tiles are smaller than their size");
-        for (std::uint32_t y = 0; y < h; y += th) {
-            for (std::uint32_t x = 0; x < w; x += tw) {
-                if (TIFFReadTile(tif, tile.data(), x, y, 0, 0) < 0) return fail(error, "a tile can't be read");
-                std::uint32_t const cw = std::min(tw, w - x), ch = std::min(th, h - y);
-                for (std::uint32_t r = 0; r < ch; ++r) {
-                    std::memcpy(out.data() + (y + r) * row_bytes + x * pixel_bytes,
-                                tile.data() + std::size_t(r) * tw * pixel_bytes, cw * pixel_bytes);
+    auto const w = out.width, h = out.height;
+    bool const tiled = TIFFIsTiled(tif);
+    std::uint32_t bw = w, bh = 1;
+    if (tiled) {
+        if (!TIFFGetField(tif, TIFFTAG_TILEWIDTH, &bw) || !TIFFGetField(tif, TIFFTAG_TILELENGTH, &bh) ||
+            !bw || !bh || std::uint64_t(bw) * bh > MAX_PIXELS) {
+            return fail(error, "invalid TIFF tile size");
+        }
+    }
+    std::size_t const bytes = out.bits / 8;
+    std::size_t const step = (separate ? 1 : spp) * bytes;
+    auto const block_size = tiled ? TIFFTileSize64(tif) : TIFFScanlineSize64(tif);
+    if (block_size != std::uint64_t(bw) * bh * step || block_size > (std::uint64_t(1) << 31)) {
+        return fail(error, "invalid TIFF sample block size");
+    }
+
+    std::vector<std::uint8_t> block(block_size);
+    std::size_t const pixels = std::size_t(w) * h;
+    out.colour.resize(pixels * colours * bytes);
+    if (alpha_at >= 0) out.alpha.resize(pixels * bytes);
+    auto const planes = separate ? spp : 1u;
+    for (unsigned plane = 0; plane < planes; ++plane) {
+        bool const alpha = static_cast<int>(plane) == alpha_at;
+        if (separate && plane >= colours && !alpha) continue; // counted in left_out
+        for (std::uint32_t y = 0; y < h; y += bh) {
+            for (std::uint32_t x = 0; x < w; x += bw) {
+                if (tiled) {
+                    auto const read = TIFFReadTile(tif, block.data(), x, y, 0, plane);
+                    if (read < 0 || std::uint64_t(read) != block_size) return fail(error, "a tile can't be read");
+                } else if (TIFFReadScanline(tif, block.data(), y, plane) != 1) {
+                    return fail(error, "a row can't be read");
+                }
+
+                // Ignore padding in the last tile at the right and bottom.
+                auto const width = std::min(bw, w - x), height = std::min(bh, h - y);
+                for (std::uint32_t row = 0; row < height; ++row) {
+                    std::size_t const first = std::size_t(y + row) * w + x;
+                    auto const *source = block.data() + std::size_t(row) * bw * step;
+                    auto *dest = out.colour.data() + first * colours * bytes;
+                    if (separate && alpha) {
+                        std::memcpy(out.alpha.data() + first * bytes, source, width * bytes);
+                    } else if (step == colours * bytes) {
+                        std::memcpy(dest, source, width * step);
+                    } else {
+                        for (std::uint32_t i = 0; i < width; ++i, source += step, dest += colours * bytes) {
+                            std::memcpy(dest + plane * bytes, source, separate ? bytes : colours * bytes);
+                            if (!separate && alpha_at >= 0) {
+                                std::memcpy(out.alpha.data() + (first + i) * bytes, source + alpha_at * bytes, bytes);
+                            }
+                        }
+                    }
                 }
             }
         }
-        return true;
-    }
-    if (std::size_t(TIFFScanlineSize64(tif)) < row_bytes) return fail(error, "its rows are shorter than its width");
-    std::vector<std::uint8_t> line(TIFFScanlineSize64(tif));
-    for (std::uint32_t y = 0; y < h; ++y) {
-        if (TIFFReadScanline(tif, line.data(), y, 0) < 0) return fail(error, "a row can't be read");
-        std::memcpy(out.data() + y * row_bytes, line.data(), row_bytes);
     }
     return true;
 }
 
+// The alpha plane can follow all the colours. Divide it out only when
+// every required block is present.
 template <typename T>
-void split(std::vector<std::uint8_t> const &all, unsigned spp, unsigned colours, int alpha_at, bool premultiplied,
-           RasterPixels &out)
+void unpremultiply(RasterPixels &out, unsigned colours)
 {
-    auto const *in = reinterpret_cast<T const *>(all.data());
-    std::size_t const n = std::size_t(out.width) * out.height;
-    out.colour.resize(n * colours * sizeof(T));
-    auto *c = reinterpret_cast<T *>(out.colour.data());
-    T *a = nullptr;
-    if (alpha_at >= 0) {
-        out.alpha.resize(n * sizeof(T));
-        a = reinterpret_cast<T *>(out.alpha.data());
-    }
+    auto *colour = reinterpret_cast<T *>(out.colour.data());
+    auto const *alpha = reinterpret_cast<T const *>(out.alpha.data());
     constexpr double top = std::numeric_limits<T>::max();
-    for (std::size_t i = 0; i < n; ++i, in += spp) {
-        T const alpha = alpha_at >= 0 ? in[alpha_at] : T(top);
-        for (unsigned k = 0; k < colours; ++k) {
-            T v = in[k];
-            if (premultiplied) {
-                // Premultiplied towards no ink (CMYK) or black (RGB, gray): divided back out.
-                v = alpha ? T(std::min(top, std::round(v * top / alpha))) : T(0);
-            }
-            c[i * colours + k] = v;
+    for (std::size_t i = 0; i < out.alpha.size() / sizeof(T); ++i) {
+        for (unsigned k = 0; k < colours; ++k, ++colour) {
+            *colour = alpha[i] ? T(std::min(top, std::round(*colour * top / alpha[i]))) : T(0);
         }
-        if (a) a[i] = alpha;
     }
 }
 
@@ -245,8 +262,9 @@ std::string tiff_embedded_profile(std::string_view data, std::uint16_t *orientat
     return {};
 }
 
-std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
+std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error, bool *separate_planes)
 {
+    if (separate_planes) *separate_planes = false;
     if (!looks_like_tiff(data)) {
         fail(error, "it isn't a TIFF");
         return {};
@@ -261,6 +279,9 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
     RasterPixels out;
     std::uint16_t bits = 0, spp = 0, photometric = 0, planar = PLANARCONFIG_CONTIG, format = SAMPLEFORMAT_UINT;
     std::uint16_t inkset = INKSET_CMYK;
+    TIFFGetFieldDefaulted(tif.get(), TIFFTAG_PLANARCONFIG, &planar);
+    bool const separate = planar == PLANARCONFIG_SEPARATE;
+    if (separate_planes) *separate_planes = separate;
     if (!TIFFGetField(tif.get(), TIFFTAG_IMAGEWIDTH, &out.width) ||
         !TIFFGetField(tif.get(), TIFFTAG_IMAGELENGTH, &out.height) ||
         !TIFFGetField(tif.get(), TIFFTAG_PHOTOMETRIC, &photometric)) {
@@ -269,7 +290,14 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
     }
     TIFFGetFieldDefaulted(tif.get(), TIFFTAG_BITSPERSAMPLE, &bits);
     TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLESPERPIXEL, &spp);
-    TIFFGetFieldDefaulted(tif.get(), TIFFTAG_PLANARCONFIG, &planar);
+    if (separate) {
+        std::uint16_t orientation = ORIENTATION_TOPLEFT;
+        TIFFGetFieldDefaulted(tif.get(), TIFFTAG_ORIENTATION, &orientation);
+        if (orientation != ORIENTATION_TOPLEFT) {
+            fail(error, "its separate planes need an orientation transform");
+            return {};
+        }
+    }
     TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLEFORMAT, &format);
     TIFFGetFieldDefaulted(tif.get(), TIFFTAG_INKSET, &inkset);
     unsigned colours = 0;
@@ -292,8 +320,8 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
         fail(error, "its samples aren't 8 or 16 bits");
         return {};
     }
-    if (spp < colours || planar != PLANARCONFIG_CONTIG) {
-        fail(error, "its samples aren't kept a pixel together");
+    if (spp < colours || (!separate && planar != PLANARCONFIG_CONTIG)) {
+        fail(error, "invalid TIFF channel count or layout");
         return {};
     }
     if (!out.width || !out.height || std::uint64_t(out.width) * out.height > MAX_PIXELS) {
@@ -319,12 +347,10 @@ std::optional<RasterPixels> read_tiff(std::string_view data, std::string *error)
     if (TIFFGetField(tif.get(), TIFFTAG_ICCPROFILE, &icc_size, &icc) && icc && icc_size) {
         out.profile.assign(static_cast<char const *>(icc), icc_size);
     }
-    std::vector<std::uint8_t> all;
-    if (!read_samples(tif.get(), out.width, out.height, std::size_t(spp) * bits / 8, all, error)) return {};
-    if (bits == 8) {
-        split<std::uint8_t>(all, spp, colours, alpha_at, out.premultiplied, out);
-    } else {
-        split<std::uint16_t>(all, spp, colours, alpha_at, out.premultiplied, out);
+    if (!read_samples(tif.get(), out, spp, colours, alpha_at, separate, error)) return {};
+    if (out.premultiplied) {
+        if (bits == 8) unpremultiply<std::uint8_t>(out, colours);
+        else unpremultiply<std::uint16_t>(out, colours);
     }
     return out;
 }

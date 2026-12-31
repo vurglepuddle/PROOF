@@ -2,6 +2,7 @@
 """Check extra TIFF and Photoshop channels in PDF and editable Illustrator exports."""
 import argparse
 import base64
+from functools import partial
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ def main():
     parser = argparse.ArgumentParser()
     for key in ('inkscape', 'dll-dir', 'data-dir', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--separate', action='store_true', help='store TIFF samples in individual planes')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -32,7 +34,7 @@ def main():
         return runpy.run_path(str(Path(__file__).with_name(name + '-smoke.py')))
 
     helpers = fixture('tiff-export')
-    tiff = helpers['tiff']
+    tiff = partial(helpers['tiff'], separate=args.separate)
     psd = helpers['psd']
     pdf_images = fixture('pdf-calibrated-grey')['pdf_images']
     words = helpers['cmyk_pixels'](False)
@@ -91,9 +93,15 @@ def main():
         assert 'Error [' not in log, log[-1000:]
         ims = pictures(dst)
         assert len(ims) == len(controls), dst
+        assert ims[0]['/BitsPerComponent'] == 8
+        assert ims[0].get_data() == bytes(v for p in words for v in p[:4]), dst
         for im in ims:
             assert im['/ColorSpace'] == '/DeviceCMYK'
             assert im['/SMask'].get_data() == bytes(p[4] for p in words)
+    if args.separate:
+        records = fixture('ai-picture-loss')['records'](out / 'controls.ai', args.dll_dir.resolve(), False)
+        assert len(records) == 2
+        assert records[0] == bytes(v for p in words for v in p[:4]) + bytes(p[4] for p in words)
     print('PASS marked transparency in CMYK TIFF and PSD survives PDF and AI')
 
     cases = []

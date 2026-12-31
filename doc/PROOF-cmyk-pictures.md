@@ -499,10 +499,18 @@ channels, a merged image compressed with ZIP.
 ## What is read
 
 Gray, RGB and CMYK (`Photometric` 1, 2, 5 with the CMYK ink set), 8 or 16 bits
-a sample, unsigned, in strips or tiles, the samples of a pixel together
-(Photoshop's "Interleaved"), any compression libtiff reads. The first extra
-sample marked as alpha is the transparency; other extra channels (spot
-channels, saved selections) are counted and left out.
+a sample, unsigned, in strips or tiles, with any compression libtiff reads.
+PROOF reads interleaved pixels and upright pictures stored one plane per
+channel (Photoshop's “Per Channel”). The first extra sample marked as
+alpha supplies the transparency. Other extra channels such as spot
+channels and saved selections are counted and left out.
+
+For upright pictures, display and print use the same straight samples,
+including the edges of untagged RGB and gray cutouts. Each strip or tile
+is decoded into the output colours or alpha without a second whole
+interleaved image. An incomplete plane, unsupported separate-plane layout
+or BigTIFF is an export error. A link to an unreadable file also raises
+an error. The existing missing-link policy still applies to absent files.
 
 ### Extra channels in placed TIFF and Photoshop pictures
 
@@ -526,9 +534,12 @@ and an existing destination on a failed save.
 For an upright RGB TIFF with 16 bits per channel and no extra samples,
 PROOF supplies the full pixel data to both the PDF writer and the PDF
 page of a native Illustrator save. This works for links and embedded
-pictures, with or without an RGB profile. The 8-bit RGB route is unchanged.
+pictures, with or without an RGB profile. For 8-bit RGB in separate
+planes the writer also uses the assembled samples directly.
 `pdf-rgb16-tiff-smoke.py` checks the words, profile and straight alpha
-against the input and checks refusals for unsupported files.
+against the input and checks refusals for unsupported files. Run it and
+`pdf-picture-channels-smoke.py` with `--separate` to check the planar
+versions, including the PDF page in an editable Illustrator file.
 
 For linked and embedded 16-bit PNGs, the print PDF and the PDF page in
 an Illustrator save keep the full gray or RGB samples and the picture’s
@@ -557,18 +568,20 @@ samples under transparent pixels.
 - At `.ai` import a linked Photoshop file is read whole to check that its
   merged image can be read, then again to show it.
 - Extra TIFF or Photoshop channels cannot make spot plates. Preflight and export report them.
-- Pictures with planes apart (`PlanarConfiguration` 2), 32-bit or floating
-  samples aren't read here.
+- Separate planes requiring an orientation transform, 32-bit or
+  floating-point samples and BigTIFF aren't read here.
 - PDF and native Illustrator export also report pictures made for another
   press, once per different profile. A CMYK JPEG keeps its compressed data
   and prints in DeviceCMYK.
 
 ## Checks
 
-- `testfiles/src/tiff-pixels-test.cpp` (`test_tiff-pixels`, 7): premultiplied
+- `testfiles/src/tiff-pixels-test.cpp` (`test_tiff-pixels`, 10): premultiplied
   CMYK read straight, 16-bit tiled CMYK exact, extra channels left out, RGB and
   gray with transparency, other kinds refused, the screen through the given
-  profile and not the picture's own, a pixbuf with its transparency.
+  profile and not the picture's own, and a pixbuf with its transparency.
+  Separate planes match interleaved samples across partial tiles and strips.
+  The cutout checks cover 8- and 16-bit alpha in both layouts.
 - `testfiles/cli_tests/tiff-export-smoke.py` (60 checks, in
   `tools\run-focused-suites.ps1`): linked, as data and as kept samples, 8 and
   16 bits, with and without a profile, an RGB cut-out; `DeviceCMYK`, the
