@@ -601,8 +601,14 @@ void Document::write(bool compress_content)
         throw PlacedPagesFailed(error, false);
     }
     _gen.write();
-    if (!splice_placed_pages(_filename, _placed, _ink_pictures, error, _pdf17, compress_content)) {
+    bool conditional_layers = false;
+    PlacedPageOptions const placement{.pdf17 = _pdf17, .compress_content = compress_content, .layer_switches = _layers};
+    if (!splice_placed_pages(_filename, _placed, _ink_pictures, placement, error, conditional_layers)) {
         throw PlacedPagesFailed(error);
+    }
+    if (conditional_layers) {
+        report.add("(document)", _("A linked PDF retains layers that can be hidden on screen or in print. "
+                                   "Remove sensitive artwork from the source before sharing."), Severity::Warning);
     }
     if (!_thumbnails) return;
     try {

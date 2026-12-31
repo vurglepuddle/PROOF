@@ -1352,9 +1352,10 @@ public:
         _layers.set_name("PdfPreserveLayers");
         _layers.set_label(_("Preserve visible _layers"));
         _layers.set_use_underline();
-        _layers.set_tooltip_text(_("Visible layers that have a name can be shown and hidden in PDF viewers that support "
-                                   "layers. Without this, the PDF has the same artwork but no layers. Hidden layers are "
-                                   "never included."));
+        _layers.set_tooltip_text(Glib::ustring(_("Show switches for named, visible layers in PDF viewers. "
+                                                "This drawing’s hidden layers are omitted.")) + "\n" +
+                                 _("Linked PDFs can still contain hidden artwork even with switches off. "
+                                   "Remove sensitive content from the linked files before sharing."));
         // Side by side like the marks, so the page needs no more height.
         auto kept = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 18);
         kept->append(_hyperlinks);
@@ -2291,7 +2292,7 @@ private:
         }
         if (!any) text += "\n" + Glib::ustring(_("No printer’s marks"));
         text += "\n" + Glib::ustring(_settings.hyperlinks ? _("Preserve hyperlinks") : _("Do not preserve hyperlinks"));
-        text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Do not preserve layers"));
+        text += "\n" + Glib::ustring(_settings.layers ? _("Preserve visible layers") : _("Omit layer switches"));
         if (_can_embed_thumbnails) {
             text += "\n" + Glib::ustring(_settings.thumbnails && !latex ? _("Embed page thumbnails")
                                                                         : _("Do not embed page thumbnails"));

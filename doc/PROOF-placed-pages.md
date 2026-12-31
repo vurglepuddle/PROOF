@@ -51,6 +51,30 @@ file would print without the placed pages.
 So spot inks, DeviceN and indexed pictures, embedded fonts and the page's
 transparency go to print as they were in the placed file.
 
+## Layers in a linked PDF
+
+A placed page can contain instructions to show artwork on screen and
+hide it in print. Keeping the page's drawing instructions alone can
+make a hidden overlay reappear. PROOF adds the layers referenced by
+the selected pages to the exported PDF's catalog. Each group keeps
+its initial visibility and the applicable rules for viewing, printing
+and export. Group identity comes from the file and object reference.
+Layers with identical names in separate files stay independent. Placing
+one page twice shares its switches.
+
+With **Preserve visible layers** on, the host document's switches come
+first, followed by those listed by the linked pages. The order is flat.
+A locked layer stays locked. Mutually exclusive groups keep the choices
+that occur in the placed resources. With this option off, the panel list
+is empty. The underlying groups are still needed for correct printing.
+The export report warns once when linked artwork retains hidden or
+conditional layers. Their content can still be recovered. Remove
+confidential material in the source before distributing.
+
+See the [PDF reference, section 4.10](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.6.pdf#page=374)
+for optional content and usage settings. A print rule with no selected
+group cannot affect layers in the host or another linked file.
+
 ## At `.ai` import
 
 The placement's art dictionary gives the page (`AI11 PlacedPDFPageIndex`, from
@@ -111,8 +135,9 @@ decodes/converts the two huge pictures twelve times per page render, about
   a placed page as the picture drawn for the screen, not as the page.
 - On screen a page is drawn at most 4,096 pixels across: zoomed in far, it
   shows its pixels.
-- Layers (optional content) of a placed page aren't listed in the exported
-  PDF's catalog; readers show what they hold.
+- Linked layers use the default configuration. Alternate configurations,
+  nested panel labels and customized viewing intents are outside this
+  support. Viewers can differ in how they honour layer controls.
 - A placed PDF that opens without a password but is encrypted is copied
   decrypted, its streams decoded (larger, the same content).
 - Whether the appended update suits PDF/X hasn't been looked at (PROOF doesn't
@@ -125,19 +150,26 @@ decodes/converts the two huge pictures twelve times per page render, about
   its colour; page 2 survives SVG save/reopen and changing the selection back
   and forth, with separate cached drawings; invalid/unavailable pages,
   another box and a PostScript `.ai` refused with the reason.
-- `testfiles/cli_tests/placed-page-export-smoke.py` (113 checks, in
-  `tools\run-focused-suites.ps1`): three PDFs written there, one with a spot ink,
+- `testfiles/cli_tests/placed-page-export-smoke.py` (149 checks, in
+  `tools\run-focused-suites.ps1`): six PDFs linked together, one with a spot ink,
   CMYK numbers and type and a second page with its own crop, CMYK picture and
   transparency group, one with a separate CMYK picture and one with an
   offset crop shared by three turned pages. The latter checks orientation,
-  a repeated link, a named spot and an asymmetric corner mark. PDF 2.0
-  and 1.7 checks cover one form per repeated page, resources
+  a repeated link, a named spot and an asymmetric corner mark. Three
+  layered PDFs share names but differ in their initial settings and
+  print rules. The optional `--gs` executable adds four Ghostscript checks
+  of the visible and printed colours. PDF 2.0 and 1.7 checks cover one
+  form per repeated page, resources
   shared across pages copied once, its content, the spot ink
   by name and its CMYK, the font, the page's box, the picture's samples, no
   stand-in, an update appended, read strictly, drawn without complaint, and
   where each shows on the printed page and on the canvas; SVG reopen and
   specific notices for unavailable and invalid pages, with both placements
-  omitted from the rendered PDF.
+  omitted from the rendered PDF. Separate examples check an overlay
+  hidden by a membership rule with all switches on and a layout nested
+  beyond the limit. A linked file can use up to 32 levels of layer
+  order and a million entries across its layer controls, counting
+  repeated references. An excess stops export.
   Seven checks use independent native Illustrator records and a PDF page:
   page 2 passes the visual gate, survives SVG save/reopen, retains its original
   PDF vectors and crop, and draws its colours in position. `--native-only`

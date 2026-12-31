@@ -1,11 +1,10 @@
 """Placed PDF pages (linked .pdf and .ai), on the canvas and in the exported PDF (requires Pillow
 and pypdf).
 
-Three small PDFs are written here. They include a spot ink, CMYK numbers and type on page 1,
-a CMYK picture on page 2, a separate CMYK picture and three turned pages with a shared
-spot ink and an offset crop. A drawing places them by link,
-pages 1 and 2 each twice, and is exported with the built editor,
-as PDF 2.0 and PDF 1.7 (both use a cross-reference stream). The page must go into
+Six small PDFs are written here. They include process and spot colours, text, pictures,
+three turns with an offset crop and three sets of same-named layers with distinct visibility.
+A drawing links to them, placing several pages twice. The built editor exports it as PDF
+2.0 and PDF 1.7 (both use a cross-reference stream). The page must go into
 the PDF as it is: the spot ink by its name, the numbers and the picture's samples unchanged, the
 font kept and shared across the pages, one form per repeated page, and no stand-in left (see
 src/extension/internal/pdfoutput/placed-pages.h). The file must read strictly and draw without
@@ -21,6 +20,7 @@ from PIL import Image
 from pypdf import PdfReader
 
 SPOT_CONTENT = b"/CS0 cs 1 scn 0 0 100 100 re f 0 0 1 0 k 100 0 100 50 re f BT /F1 20 Tf 110 70 Td (PROOF) Tj ET"
+LAYER_NOTICE = b"A linked PDF retains layers"
 PICTURE = bytes([0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 255, 0])  # black, cyan / magenta, yellow
 PAGE_TWO_CONTENT = b"q 100 0 0 100 10 20 cm /Im2 Do Q"
 
@@ -82,6 +82,52 @@ def turned_pdf():
         6: b"<< /ColorSpace << /Turn [/Separation /TurnedOrange /DeviceCMYK 8 0 R] >> >>",
         7: stream(TURNED_CONTENT),
         8: b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.6 1 0] /N 1 >>",
+    })
+
+
+def layers_pdf(reverse=False, print_rule=False):
+    # Groups with identical names and opposite visibility in separate files.
+    # The third is listed in the source catalog, but unused on the page.
+    state = b"/BaseState /ON /OFF [10 0 R]" if reverse else b"/BaseState /OFF /ON [10 0 R]"
+    usage = b""
+    # These are resource names, not the page-tree parent or an associated file.
+    overlay = b"/AF" if reverse else b"/Parent"
+    if reverse:
+        state += b" /RBGroups [[10 0 R 11 0 R 12 0 R] [10 0 R 12 0 R]]"
+    elif not print_rule:
+        state += b" /Locked [11 0 R 12 0 R]"
+    if print_rule:
+        state = (b"/BaseState /ON /AS [<< /Event /Print /Category [/Print] /OCGs [11 0 R 12 0 R] >> "
+                 b"<< /Event /View /Category [/View] /OCGs [12 0 R] >>]")
+        usage = b" /Usage << /Print << /PrintState /OFF >> /View << /ViewState /ON >> >>"
+    return pdf({
+        1: b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [10 0 R 11 0 R 12 0 R] "
+           b"/D << " + state + b" /Order [[(Inside) 10 0 R [11 0 R 12 0 R]]] >> >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Contents 4 0 R "
+           b"/Resources << /Properties 9 0 R >> >>",
+        4: stream(b"/OC /Base BDC 1 0 0 0 k 0 0 100 50 re f EMC "
+                  b"/OC " + overlay + b" BDC 0 0 0 1 k 0 0 100 50 re f EMC"),
+        9: b"<< /Base 10 0 R " + overlay + b" 11 0 R >>",
+        10: b"<< /Type /OCG /Name (Cyan base) >>",
+        11: b"<< /Type /OCG /Name (Overlay)" + usage + b" >>",
+        12: b"<< /Type /OCG /Name (Unused) >>",
+    })
+
+
+def membership_pdf(depth=1):
+    # Every group starts ON. The AllOff expression still hides the overlay.
+    order = b"[" * depth + b"10 0 R" + b"]" * depth
+    return pdf({
+        1: b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [10 0 R] "
+           b"/D << /BaseState /ON /Order " + order + b" >> >> >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Contents 4 0 R "
+           b"/Resources << /Properties << /Base 10 0 R /Cover << /Type /OCMD "
+           b"/OCGs [10 0 R] /P /AllOff >> >> >> >>",
+        4: stream(b"/OC /Base BDC 1 0 0 0 k 0 0 100 50 re f EMC "
+                  b"/OC /Cover BDC 0 0 0 1 k 0 0 100 50 re f EMC"),
+        10: b"<< /Type /OCG /Name (Base) >>",
     })
 
 
@@ -166,7 +212,8 @@ def native_control(out, exe, check, run):
     check('native AI: SVG retains selected page', 'proof:pdf-page="2"' in svg.read_text(encoding='utf-8'))
     target = out / 'selected-native.pdf'
     p = run('native-print', [exe, svg, f'--export-filename={target}'])
-    check('native AI: saved SVG exports PDF', p.returncode == 0 and target.is_file())
+    check('native AI: saved SVG exports PDF', p.returncode == 0 and target.is_file() and
+          LAYER_NOTICE not in p.stderr + p.stdout)
     if target.is_file():
         found = [f for f in forms(PdfReader(target, strict=True)) if f.get_data() == PAGE_TWO_CONTENT]
         check('native AI: original page 2 vectors retained', len(found) == 1 and
@@ -195,6 +242,7 @@ def main():
     ap.add_argument("--dll-dir", type=Path)
     ap.add_argument("--data-dir", type=Path)
     ap.add_argument("--pdftoppm", required=True, type=Path)
+    ap.add_argument("--gs", type=Path, help="Compare the layers as viewed and as printed by Ghostscript")
     ap.add_argument("--output", required=True, type=Path)
     ap.add_argument("--native-only", action="store_true", help="Only the independent native-AI page-2 control")
     args = ap.parse_args()
@@ -227,11 +275,14 @@ def main():
         native_control(out, exe, check, run)
         report(out, checks)
     (out / "turned.pdf").write_bytes(turned_pdf())
+    (out / "layers.pdf").write_bytes(layers_pdf())
+    (out / "reverse.pdf").write_bytes(layers_pdf(reverse=True))
+    (out / "screen-only.pdf").write_bytes(layers_pdf(print_rule=True))
     svg = out / "placed.svg"
     image = '<image preserveAspectRatio="none" '
     svg.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
-        'xmlns:proof="urn:x-proof:document:1" '
+        'xmlns:proof="urn:x-proof:document:1" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
         'width="900" height="300" viewBox="0 0 900 300">'
         + image + 'x="0" y="0" width="200" height="100" xlink:href="spot.pdf"/>'
         + image + 'x="0" y="150" width="100" height="50" xlink:href="spot.pdf"/>'
@@ -242,7 +293,12 @@ def main():
         + image + 'x="440" y="200" width="50" height="100" xlink:href="turned.pdf"/>'
         + image + 'x="570" y="0" width="100" height="200" proof:pdf-page="3" xlink:href="turned.pdf"/>'
         + image + 'x="690" y="0" width="200" height="100" proof:pdf-page="2" xlink:href="turned.pdf"/>'
-        + "</svg>", encoding="utf-8")
+        + '<g inkscape:groupmode="layer" inkscape:label="Host">'
+        + image + 'x="570" y="240" width="100" height="50" xlink:href="layers.pdf"/>'
+        + image + 'x="680" y="240" width="100" height="50" xlink:href="layers.pdf"/>'
+        + image + 'x="790" y="240" width="100" height="50" xlink:href="reverse.pdf"/>'
+        + image + 'x="790" y="150" width="100" height="50" xlink:href="screen-only.pdf"/>'
+        + "</g></svg>", encoding="utf-8")
 
     # Where each page shows, in the drawing's units, and what it shows there.
     spots = [("the spot ink", (50, 50), "orange"), ("the CMYK yellow", (150, 75), "yellow"),
@@ -255,7 +311,9 @@ def main():
              ("90 repeat", (465, 223), "orange"), ("90 repeat bottom", (465, 276), "yellow"),
              ("270 top", (620, 50), "yellow"), ("270 bottom", (620, 150), "orange"),
              ("270 mark", (660, 180), "black"), ("180 left", (740, 50), "yellow"),
-             ("180 right", (840, 50), "orange"), ("180 mark", (870, 10), "black")]
+             ("180 right", (840, 50), "orange"), ("180 mark", (870, 10), "black"),
+             ("hidden overlay", (620, 265), "cyan"), ("repeated hidden overlay", (730, 265), "cyan"),
+             ("visible overlay", (840, 265), "black"), ("screen-only overlay", (840, 175), "black")]
 
     def looks(rgb, what):
         r, g, b = rgb
@@ -267,6 +325,7 @@ def main():
         target = out / f"placed-{version}.pdf"
         r = run(f"export-{version}", [exe, svg, f"--export-filename={target}", f"--export-pdf-version={version}"])
         check(f"{name}: exported", r.returncode == 0 and target.is_file() and target.stat().st_size > 100, f"exit {r.returncode}")
+        check(f"{name}: one notice for retained conditional content", (r.stdout + r.stderr).count(LAYER_NOTICE) == 1)
         if not target.is_file():
             continue
         try:
@@ -308,6 +367,44 @@ def main():
         check(f"{name}: turned pages retain the named spot", len(turned) == 3 and all(
               list(form["/Resources"]["/ColorSpace"]["/Turn"][:2]) == ["/Separation", "/TurnedOrange"]
               for form in turned))
+        # Resolve the Form references as well as the names. Combining the
+        # two sets of switches by name would make one placement change colour.
+        properties = reader.trailer["/Root"].get("/OCProperties")
+        props = properties.get_object() if properties else {}
+        names = {ref.idnum: str(ref.get_object()["/Name"]) for ref in props.get("/OCGs", [])}
+        hidden = {ref.idnum for ref in props.get("/D", {}).get("/OFF", [])}
+        check(f"{name}: host and six linked switches, no unused group", sorted(names.values()) ==
+              ["Cyan base"] * 3 + ["Host"] + ["Overlay"] * 3, str(names))
+        check(f"{name}: host stays on", "Host" in names.values() and all(names.get(n) != "Host" for n in hidden))
+        states, screen_only, radio_pairs, locked = [], set(), [], set()
+        for form in all_forms:
+            if b"/OC /Base BDC" in form.get_data():
+                groups = form["/Resources"]["/Properties"]
+                key = "/AF" if "/AF" in groups else "/Parent"
+                base, cover = groups.raw_get("/Base").idnum, groups.raw_get(key).idnum
+                states.append((names.get(base), names.get(cover), base in hidden, cover in hidden))
+                if cover in hidden:
+                    locked.add(cover)
+                if base in hidden:
+                    radio_pairs.append({base, cover})
+                if "/Usage" in groups[key]:
+                    screen_only.add(cover)
+        check(f"{name}: same-named layers stay independent across files", len(hidden) == 2 and len(states) == 3 and
+              set(states) == {("Cyan base", "Overlay", False, True), ("Cyan base", "Overlay", True, False),
+                              ("Cyan base", "Overlay", False, False)}, str(states))
+        defaults = props.get("/D", {})
+        order = [r.idnum for r in defaults.get("/Order", [])]
+        check(f"{name}: host comes first, then listed groups in source order",
+              len(order) == len(set(order)) == 7 and [names.get(n) for n in order] ==
+              ["Host"] + ["Cyan base", "Overlay"] * 3)
+        check(f"{name}: locked switch belongs to the original file",
+              len(locked) == 1 and {r.idnum for r in defaults.get("/Locked", [])} == locked)
+        check(f"{name}: only the surviving mutually exclusive pair",
+              len(radio_pairs) == 1 and [{r.idnum for r in row} for row in defaults.get("/RBGroups", [])] == radio_pairs)
+        rules = defaults.get("/AS", [])
+        check(f"{name}: only the placed screen-only overlay has a print rule",
+              len(rules) == 1 and rules[0]["/Event"] == "/Print" and list(rules[0]["/Category"]) == ["/Print"] and
+              len(screen_only) == 1 and {r.idnum for r in rules[0]["/OCGs"]} == screen_only)
         check(f"{name}: no stand-in left", all(b"/PROOFStandIn" not in f.get_data() for f in all_forms))
         raw = target.read_bytes()
         check(f"{name}: an update appended", raw.count(b"startxref") == 2 and raw.rstrip().endswith(b"%%EOF"))
@@ -322,6 +419,18 @@ def main():
             # 96 drawing units to the inch, 72 points.
             rgb = printed.getpixel((int(x * 0.75), int(y * 0.75)))
             check(f"{name}: printed: {label}", looks(rgb, what), str(rgb))
+
+        if args.gs:
+            for mode in ("true", "false"):
+                label = f"gs-{version}-printed-{mode}"
+                gs_png = out / (label + ".png")
+                r = run(label, [args.gs.resolve(), "-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-sDEVICE=png16m",
+                                "-r96", f"-dPrinted={mode}", f"-sOutputFile={gs_png}", target])
+                pixels = Image.open(gs_png).convert("RGB") if r.returncode == 0 and gs_png.is_file() else None
+                wanted = "cyan" if mode == "true" else "black"
+                check(f"{name}: Ghostscript printed={mode}, only the screen-only overlay changes",
+                      pixels is not None and looks(pixels.getpixel((840, 175)), wanted) and
+                      looks(pixels.getpixel((620, 265)), "cyan") and looks(pixels.getpixel((840, 265)), "black"))
 
     canvas = out / "canvas.png"
     run("canvas", [exe, svg, f"--export-filename={canvas}", "--export-background=white", "--export-background-opacity=1"])
@@ -354,6 +463,52 @@ def main():
     omitted = Image.open(stem.with_suffix(".png")).convert("RGB") if r.returncode == 0 else None
     check("bad selections: no substitution of page 1", omitted is not None and
           all(looks(omitted.getpixel(point), "white") for point in ((275, 175), (137, 162))))
+
+    # Disabling layer switches must not reveal an overlay. Use a private
+    # profile for this last export. The source document stays the same.
+    profile = out / "without-switches-profile"
+    profile.mkdir()
+    env["INKSCAPE_PROFILE_DIR"] = str(profile)
+    (profile / "preferences.xml").write_text(
+        '<inkscape><group id="extensions" org.inkscape.output.pdf.capypdf.preserveLayers="false"/></inkscape>',
+        encoding="utf-8")
+    target = out / "without-switches.pdf"
+    r = run("without-switches", [exe, svg, f"--export-filename={target}", "--export-pdf-version=1.7"])
+    check("layer switches off: exported", r.returncode == 0 and target.is_file())
+    check("layer switches off: one notice for retained content", (r.stdout + r.stderr).count(LAYER_NOTICE) == 1)
+    if target.is_file():
+        properties = PdfReader(str(target), strict=True).trailer["/Root"]["/OCProperties"]
+        defaults = properties["/D"]
+        check("layer switches off: no host layer or listed switches", len(properties["/OCGs"]) == 6 and
+              "/Order" in defaults and not defaults["/Order"])
+        check("layer switches off: hidden groups and print rule retained",
+              len(defaults.get("/OFF", [])) == 2 and len(defaults.get("/AS", [])) == 1)
+        stem = out / "without-switches"
+        r = run("without-switches-view", [args.pdftoppm.resolve(), "-r", "96", "-singlefile", "-png", target, stem])
+        shown = Image.open(stem.with_suffix(".png")).convert("RGB") if r.returncode == 0 else None
+        check("layer switches off: no visible change", shown is not None and
+              all(looks(shown.getpixel(point), colour) for _, point, colour in spots))
+    env["INKSCAPE_PROFILE_DIR"] = str(out / "inkscape_profile_dir")
+
+    def membership(label, depth):
+        (out / (label + ".pdf")).write_bytes(membership_pdf(depth))
+        source = out / (label + ".svg")
+        source.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                          'width="100" height="50"><image width="100" height="50" xlink:href="' + label +
+                          '.pdf"/></svg>', encoding="utf-8")
+        target = out / (label + "-out.pdf")
+        return target, run(label, [exe, source, f"--export-filename={target}"])
+
+    target, r = membership("membership", 1)
+    check("membership: one notice even with all switches on", r.returncode == 0 and target.is_file() and
+          (r.stdout + r.stderr).count(LAYER_NOTICE) == 1)
+    stem = out / "membership-view"
+    r = run("membership-view", [args.pdftoppm.resolve(), "-r", "96", "-singlefile", "-png", target, stem])
+    check("membership: AllOff overlay stays hidden", r.returncode == 0 and
+          looks(Image.open(stem.with_suffix(".png")).convert("RGB").getpixel((25, 20)), "cyan"))
+    target, r = membership("deep-order", 35)
+    check("excessive layer nesting: no partial PDF", r.returncode != 0 and not target.exists() and
+          b"deeply nested layer settings" in r.stdout + r.stderr)
 
     native_control(out, exe, check, run)
     report(out, checks)

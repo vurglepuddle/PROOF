@@ -224,8 +224,10 @@ to check this with printer’s marks and a colour bar.
 are then optional content groups in the PDF. A PDF viewer can offer
 them as switches. Turn the option off to omit these switches. The
 artwork, clipping and blending stay the same. Hidden artwork stays out.
-Ordinary groups and unnamed layers have no switches. Layers embedded
-inside a placed PDF have their own rules.
+Ordinary groups and unnamed layers have no switches. A [linked PDF](PROOF-placed-pages.md#layers-in-a-linked-pdf)
+keeps the layers its placed pages need for visibility and printing,
+even when switches are off. Turning switches off does not strip hidden
+content from linked files.
 
 The choice belongs to the PDF preset and to each PDF row in Export.
 Presets saved before the option was added keep the previous default.

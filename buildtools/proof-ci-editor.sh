@@ -1012,6 +1012,7 @@ case "$scope" in
         fi
         run_suite test_ai-native-import \
             "${direct_form_cases[@]}" \
+            AiNativeImportTest.ALinkedPdfPageShowsTheSelectedPageCroppedToItsCropBox \
             AiNativeImportTest.RgbOverprintPageChecksItsCombinedColourWithoutChangingTheSource \
             AiNativeImportTest.RgbOverprintPreviewOnlyChangesExclusivelyMarkedPairs \
             AiNativeImportTest.RgbOverprintOnAPageWithAnImageKeepsItsPixelsAndRejectsInheritedForms \
@@ -1133,9 +1134,11 @@ case "$scope" in
         grep -Fxq '10/10 painted clip checks passed.' "$placed/painted.log"
         PYTHONPATH="${PROOF_PDF_READER:-}" python -sPB ../../testfiles/cli_tests/placed-page-export-smoke.py \
             --inkscape "$out/bin/inkscape.exe" --dll-dir "$prefix/bin" --data-dir "$INKSCAPE_DATADIR" \
-            --pdftoppm "$prefix/bin/pdftoppm.exe" --native-only --output "$(cygpath -am "$placed/result")" \
+            --pdftoppm "$prefix/bin/pdftoppm.exe" --output "$(cygpath -am "$placed/result")" \
             | tr -d '\r' | tee "$placed/cases.log"
-        grep -Fq '7/7 checks passed.' "$placed/cases.log"
+        # The seven native controls run with the linked PDF crop, orientation and layer checks.
+        test "$(grep -c '^PASS native AI:' "$placed/cases.log")" -eq 7
+        grep -Fq '149/149 checks passed.' "$placed/cases.log"
         run_pdf_check spot16-mask 15 --interpolation-controls
         run_pdf_check spot16-mask 7 --only resave --interpolation-controls hidden-ink \
             --interpolation-controls tint --interpolation-controls missing-mask

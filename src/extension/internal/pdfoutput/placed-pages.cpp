@@ -24,12 +24,16 @@
 #include <sstream>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <glib/gstdio.h>
 #include <zlib.h>
 
 #ifdef WITH_POPPLER
+#include <Array.h>
+#include <Dict.h>
 #include <GlobalParams.h>
 #include <Object.h>
+#include <OptionalContent.h>
 #include <PDFDoc.h>
 #include <Page.h>
 #include <Stream.h>
@@ -61,15 +65,19 @@ std::string number(double v)
     return buf;
 }
 
+enum class DictionaryRole { Regular, Resources, Names };
+
 /// Every object `root` refers to in `xref`, and those they refer to, in the order found. A page
 /// tree's parent isn't followed. False when there are too many.
-bool reach(Object const &root, XRef *xref, std::set<std::pair<int, int>> &seen, std::vector<Ref> &found,
-           std::string *incompatible = nullptr)
+bool reach(Object const &root, DictionaryRole role, XRef *xref,
+           std::set<std::pair<int, int>> &seen, std::vector<Ref> &found,
+           std::string *incompatible = nullptr, bool *membership = nullptr)
 {
-    std::vector<Object> todo;
-    todo.push_back(root.copy());
+    struct Entry { Object object; DictionaryRole role = DictionaryRole::Regular; };
+    std::vector<Entry> todo;
+    todo.push_back({root.copy(), role});
     while (!todo.empty()) {
-        Object o = std::move(todo.back());
+        auto [o, here] = std::move(todo.back());
         todo.pop_back();
         // Poppler writes UTF-8 BOM strings as UTF-16BE, which PDF 1.7 supports.
         if (o.isRef()) {
@@ -77,17 +85,33 @@ bool reach(Object const &root, XRef *xref, std::set<std::pair<int, int>> &seen, 
             if (!seen.insert({r.num, r.gen}).second) continue;
             if (seen.size() > MAX_OBJECTS) return false;
             found.push_back(r);
-            todo.push_back(xref->fetch(r));
+            todo.push_back({xref->fetch(r), here});
         } else if (o.isArray()) {
-            for (int i = 0; i < o.arrayGetLength(); ++i) todo.push_back(o.getArray()->getNF(i).copy());
+            for (int i = 0; i < o.arrayGetLength(); ++i) todo.push_back({o.getArray()->getNF(i).copy()});
         } else if (Dict *d = o.isDict() ? o.getDict() : o.isStream() ? o.getStream()->getDict() : nullptr) {
             for (int i = 0; i < d->getLength(); ++i) {
                 std::string_view const key = d->getKey(i);
+                // A resource name can be /Parent, /AF or /Type. It has
+                // no dictionary-key semantics in a resource mapping.
+                if (here == DictionaryRole::Names) {
+                    todo.push_back({d->getValNF(i).copy()});
+                    continue;
+                }
+                if (membership && key == "Type" && d->getVal(i).isName("OCMD")) *membership = true;
                 if (incompatible && (key == "UseBlackPtComp" || key == "AF" || key == "AFRelationship")) {
                     *incompatible = "/" + std::string(key);
                     return false;
                 }
-                if (std::string_view(d->getKey(i)) != "Parent") todo.push_back(d->getValNF(i).copy());
+                if (key == "Parent") continue;
+                auto child = DictionaryRole::Regular;
+                if (key == "Resources") {
+                    child = DictionaryRole::Resources;
+                } else if (here == DictionaryRole::Resources &&
+                           (key == "Properties" || key == "XObject" || key == "ColorSpace" || key == "Pattern" ||
+                            key == "Shading" || key == "ExtGState" || key == "Font")) {
+                    child = DictionaryRole::Names;
+                }
+                todo.push_back({d->getValNF(i).copy(), child});
             }
         }
     }
@@ -120,6 +144,227 @@ struct Source
     std::shared_ptr<PDFDoc> pdf;
     unsigned offset = 0; ///< Added to the number of every object copied from it.
 };
+
+template <typename T>
+Object pdf_container(XRef *xref)
+{
+#if POPPLER_CHECK_VERSION(26, 3, 0)
+    return Object(std::make_unique<T>(xref));
+#else
+    return Object(new T(xref));
+#endif
+}
+
+// The marked content lives in the copied Form, but its initial layer
+// visibility comes from the source catalog. Without that second half,
+// even an explicitly hidden overlay becomes visible in the printed PDF.
+struct PlacedLayers
+{
+    struct Group { Ref target; bool hidden; };
+    std::vector<Group> groups;
+    std::vector<Object> usage;
+    std::vector<Object> radios;
+    std::vector<Object> order;
+    std::vector<Object> locked;
+};
+
+using LayerMap = std::unordered_map<Ref, Ref>;
+
+/// Only references from the selected pages of this one file can participate.
+Object mapped_layers(Object const &list, LayerMap const &mapped, XRef *target)
+{
+    auto result = pdf_container<Array>(target);
+    if (list.isArray()) {
+        for (int i = 0; i < list.arrayGetLength(); ++i) {
+            auto const &ref = list.getArray()->getNF(i);
+            if (!ref.isRef()) continue;
+            if (auto it = mapped.find(ref.getRef()); it != mapped.end()) result.getArray()->add(Object(it->second));
+        }
+    }
+    return result;
+}
+
+// Also count repeated indirect arrays. A shared list of groups can occur
+// in many separate rules. Stop the export instead of dropping later rules.
+bool count_entries(Object const &list, std::size_t &remaining)
+{
+    if (!list.isArray()) return true;
+    auto const count = static_cast<std::size_t>(list.arrayGetLength());
+    if (count > remaining) return false;
+    remaining -= count;
+    return true;
+}
+
+// A source's display order is a tree. Keep the order of the listed switches,
+// without orphan labels or switches belonging only to an unplaced page.
+// Bound both depth and total visits, including indirect arrays and cycles.
+bool listed_layers(Object const &list, LayerMap const &mapped, std::vector<Object> &order, std::size_t &remaining,
+                   unsigned depth = 0)
+{
+    if (!list.isArray()) return true;
+    if (depth >= 32 || !count_entries(list, remaining)) return false;
+    for (int i = 0; i < list.arrayGetLength(); ++i) {
+        auto const &entry = list.getArray()->getNF(i);
+        if (entry.isRef()) {
+            if (auto it = mapped.find(entry.getRef()); it != mapped.end()) {
+                order.emplace_back(it->second);
+                continue;
+            }
+        }
+        if ((entry.isRef() || entry.isArray()) &&
+            !listed_layers(list.arrayGet(i), mapped, order, remaining, depth + 1)) return false;
+    }
+    return true;
+}
+
+bool collect_layers(Source const &source, std::vector<Ref> const &found, XRef *target, PlacedLayers &layers)
+{
+    auto const *config = source.pdf->getCatalog()->getOptContentConfig();
+    if (!config || !config->isOk()) return true;
+    auto const &groups = config->getOCGs();
+    LayerMap mapped;
+    for (auto const &r : found) {
+        // One entry per copied object. Equal names in two files can have
+        // opposite states, and unplaced pages must not supply extra groups.
+        if (auto const it = groups.find(r); it != groups.end() && it->second) {
+            Ref const to{int(r.num + source.offset), r.gen};
+            mapped.emplace(r, to);
+            layers.groups.push_back({to, it->second->getState() == OptionalContentGroup::Off});
+        }
+    }
+    if (mapped.empty()) return true;
+    auto const catalog = source.pdf->getXRef()->getCatalog();
+    if (!catalog.isDict()) return true;
+    auto const properties = catalog.dictLookup("OCProperties");
+    if (!properties.isDict()) return true;
+    auto const defaults = properties.dictLookup("D");
+    if (!defaults.isDict()) return true;
+    auto remaining = MAX_OBJECTS;
+    if (!listed_layers(defaults.dictLookup("Order"), mapped, layers.order, remaining)) return false;
+    auto const locks = defaults.dictLookup("Locked");
+    if (!count_entries(locks, remaining)) return false;
+    auto locked = mapped_layers(locks, mapped, target);
+    for (int i = 0; i < locked.arrayGetLength(); ++i) {
+        layers.locked.push_back(locked.getArray()->getNF(i).copy());
+    }
+    auto const radios = defaults.dictLookup("RBGroups");
+    if (!count_entries(radios, remaining)) return false;
+    if (radios.isArray()) {
+        for (int i = 0; i < radios.arrayGetLength(); ++i) {
+            auto const list = radios.arrayGet(i);
+            if (!count_entries(list, remaining)) return false;
+            auto members = mapped_layers(list, mapped, target);
+            if (members.arrayGetLength() >= 2) layers.radios.push_back(std::move(members));
+        }
+    }
+    auto const usage = defaults.dictLookup("AS");
+    if (!usage.isArray()) return true;
+    if (!count_entries(usage, remaining)) return false;
+    // Preserve the distinction between viewing, printing and exporting.
+    // The groups already carry /Usage, but it needs the matching rules in
+    // the default configuration. Never let a rule apply to another file.
+    for (int i = 0; i < usage.arrayGetLength(); ++i) {
+        auto const entry = usage.arrayGet(i);
+        if (!entry.isDict()) continue;
+        auto event = entry.dictLookup("Event");
+        auto const affected = entry.dictLookup("OCGs");
+        auto const categories = entry.dictLookup("Category");
+        if (!(event.isName("Print") || event.isName("View") || event.isName("Export")) ||
+            !affected.isArray() || !categories.isArray()) continue;
+        if (!count_entries(affected, remaining) || !count_entries(categories, remaining)) return false;
+        auto refs = mapped_layers(affected, mapped, target);
+        if (!refs.arrayGetLength()) continue;
+        auto names = pdf_container<Array>(target);
+        for (int n = 0; n < categories.arrayGetLength(); ++n) {
+            // Resolve indirect names. Their original object numbers are not valid here.
+            auto name = categories.arrayGet(n);
+            if (name.isName()) names.getArray()->add(std::move(name));
+        }
+        if (!names.arrayGetLength()) continue;
+        auto rule = pdf_container<Dict>(target);
+        rule.dictSet("Event", std::move(event));
+        rule.dictSet("Category", std::move(names));
+        rule.dictSet("OCGs", std::move(refs));
+        layers.usage.push_back(std::move(rule));
+    }
+    return true;
+}
+
+bool write_layers(PdfUpdate &update, XRef *xref, PlacedLayers &layers, bool switches, std::string &error)
+{
+    if (layers.groups.empty()) return true;
+    // This is the catalog CapyPDF has just created. Keep the host's
+    // existing layers and all unrelated catalog entries intact.
+    auto catalog = xref->getCatalog();
+    if (!catalog.isDict()) {
+        error = "the output catalog for placed PDF layers is missing";
+        return false;
+    }
+    auto properties = catalog.dictLookup("OCProperties");
+    if (properties.isNull()) properties = pdf_container<Dict>(xref);
+    if (!properties.isDict()) {
+        error = "the output layer catalog is unreadable";
+        return false;
+    }
+    auto groups = properties.dictLookup("OCGs");
+    if (groups.isNull()) groups = pdf_container<Array>(xref);
+    auto defaults = properties.dictLookup("D");
+    if (defaults.isNull()) defaults = pdf_container<Dict>(xref);
+    if (!groups.isArray() || !defaults.isDict()) {
+        error = "the output layer catalog has invalid defaults";
+        return false;
+    }
+    auto base = defaults.dictLookup("BaseState");
+    auto off = defaults.dictLookup("OFF");
+    if (off.isNull()) off = pdf_container<Array>(xref);
+    if ((!base.isNull() && !base.isName("ON")) || !off.isArray()) {
+        error = "the output layer catalog has an unsupported initial state";
+        return false;
+    }
+    // CapyPDF lists host groups in /OCGs without an explicit /Order.
+    // Include those first when supplying the linked sources' switch order.
+    auto order = defaults.dictLookup("Order");
+    if (order.isNull() || !switches) {
+        order = pdf_container<Array>(xref);
+        for (int i = 0; switches && i < groups.arrayGetLength(); ++i) {
+            order.getArray()->add(groups.getArray()->getNF(i).copy());
+        }
+    }
+    if (!order.isArray()) {
+        error = "the output layer order is invalid";
+        return false;
+    }
+    if (switches) {
+        for (auto &ref : layers.order) order.getArray()->add(std::move(ref));
+    }
+    defaults.dictSet("Order", std::move(order));
+    auto append = [&](char const *key, std::vector<Object> &items) {
+        if (items.empty()) return true;
+        auto array = defaults.dictLookup(key);
+        if (array.isNull()) array = pdf_container<Array>(xref);
+        if (!array.isArray()) return false;
+        for (auto &item : items) array.getArray()->add(std::move(item));
+        defaults.dictSet(key, std::move(array));
+        return true;
+    };
+    if (!append("AS", layers.usage) || !append("Locked", layers.locked) || !append("RBGroups", layers.radios)) {
+        error = "the output layer controls are invalid";
+        return false;
+    }
+    for (auto const &layer : layers.groups) {
+        groups.getArray()->add(Object(layer.target));
+        if (layer.hidden) off.getArray()->add(Object(layer.target));
+    }
+    if (off.arrayGetLength()) defaults.dictSet("OFF", std::move(off));
+    properties.dictSet("OCGs", std::move(groups));
+    properties.dictSet("D", std::move(defaults));
+    catalog.dictSet("OCProperties", std::move(properties));
+    auto const root = xref->getRoot();
+    update.begin(root);
+    PDFDoc::writeObject(&catalog, &update.text(), xref, 0, nullptr, cryptRC4, 0, root, nullptr);
+    update.end();
+    return true;
+}
 
 /// The bytes compressed for /FlateDecode, or nothing when they can't be.
 std::string deflate_bytes(char const *bytes, std::size_t length)
@@ -199,14 +444,14 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
         }
         std::vector<Ref> found;
         std::string incompatible;
-        auto check = [&](Object const &object) {
-            return reach(object, pdf->getXRef(), visited[p.file], found, &incompatible);
+        auto check = [&](Object const &object, DictionaryRole role) {
+            return reach(object, role, pdf->getXRef(), visited[p.file], found, &incompatible);
         };
         bool ok = true;
-        if (auto resources = page->getResourceDictObject()) ok = check(*resources);
+        if (auto resources = page->getResourceDictObject()) ok = check(*resources, DictionaryRole::Resources);
         if (auto group = page->getGroup(); ok && group) {
             Object copy(group->copy(pdf->getXRef()));
-            ok = check(copy);
+            ok = check(copy, DictionaryRole::Regular);
         }
         if (!ok) {
             error = incompatible.empty() ? "a placed page uses too many objects: " + p.file
@@ -218,10 +463,11 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 }
 
 bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const &pages,
-                         std::vector<InkPicture> const &pictures, std::string &error, bool pdf17,
-                         bool compress_content)
+                         std::vector<InkPicture> const &pictures, PlacedPageOptions options,
+                         std::string &error, bool &conditional_layers)
 {
     error.clear();
+    conditional_layers = false;
     if (pages.empty() && pictures.empty()) return true;
     if (!globalParams) globalParams = _POPPLER_NEW_GLOBAL_PARAMS();
     auto out = _POPPLER_MAKE_SHARED_PDFDOC(path.c_str());
@@ -286,6 +532,8 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
 
     // Each placed file's objects, renumbered past what is there.
     std::map<std::string, Source> sources;
+    PlacedLayers layers;
+    bool membership = false;
     for (auto const &p : pages) {
         if (sources.count(p.file)) continue;
         auto pdf = _POPPLER_MAKE_SHARED_PDFDOC(p.file.c_str());
@@ -308,11 +556,13 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
                 return false;
             }
             if (auto *resources = page->getResourceDictObject()) {
-                ok = ok && reach(*resources, pdf->getXRef(), seen, found, pdf17 ? &incompatible : nullptr);
+                ok = ok && reach(*resources, DictionaryRole::Resources, pdf->getXRef(), seen, found,
+                                 options.pdf17 ? &incompatible : nullptr, &membership);
             }
             if (auto *group = page->getGroup()) {
                 Object copy(group->copy(pdf->getXRef()));
-                ok = ok && reach(copy, pdf->getXRef(), seen, found, pdf17 ? &incompatible : nullptr);
+                ok = ok && reach(copy, DictionaryRole::Regular, pdf->getXRef(), seen, found,
+                                 options.pdf17 ? &incompatible : nullptr, &membership);
             }
         }
         if (!ok) {
@@ -321,6 +571,10 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
             return false;
         }
         Source source{pdf, unsigned(next - 1)};
+        if (!collect_layers(source, found, xref, layers)) {
+            error = "a placed PDF has too many or too deeply nested layer settings";
+            return false;
+        }
         int last = next - 1;
         for (auto const &r : found) {
             Object o = pdf->getXRef()->fetch(r);
@@ -353,7 +607,7 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         }
         // We generate the outer Form. Its resource graph above keeps
         // the original streams and filters of the placed PDF.
-        if (compress_content) {
+        if (options.compress_content) {
             content = deflate_bytes(content.data(), content.size());
             if (content.empty()) {
                 error = "a placed page's content can't be compressed";
@@ -388,7 +642,7 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
             Object copy(group->copy(from));
             PDFDoc::writeObject(&copy, &text, from, source.offset, nullptr, cryptRC4, 0, at, nullptr);
         }
-        if (compress_content) text << " /Filter /FlateDecode";
+        if (options.compress_content) text << " /Filter /FlateDecode";
         text << " /Length " << std::to_string(content.size()) << " >>\nstream\n" << content << "\nendstream";
         update.end();
     }
@@ -420,6 +674,7 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         image(stand_ins.at(p.marker), std::to_string(plate.num) + " " + std::to_string(plate.gen) + " R", p.samples, more);
     }
 
+    if (!write_layers(update, xref, layers, options.layer_switches, error)) return false;
     update.finish(next);
     out.reset();
     sources.clear();
@@ -427,6 +682,8 @@ bool splice_placed_pages(std::string const &path, std::vector<PlacedPage> const 
         error = "the placed pages and pictures couldn't be written into the PDF";
         return false;
     }
+    conditional_layers = membership || !layers.usage.empty() ||
+        std::any_of(layers.groups.begin(), layers.groups.end(), [](auto const &group) { return group.hidden; });
     return true;
 }
 #else
@@ -440,8 +697,9 @@ bool placed_pages_pdf17_compatible(std::vector<PlacedPage> const &pages, std::st
 std::string packed_samples(std::vector<std::uint8_t> const &, unsigned, unsigned, unsigned) { return {}; }
 
 bool splice_placed_pages(std::string const &, std::vector<PlacedPage> const &pages, std::vector<InkPicture> const &pictures,
-                         std::string &error, bool, bool)
+                         PlacedPageOptions, std::string &error, bool &conditional_layers)
 {
+    conditional_layers = false;
     if (pages.empty() && pictures.empty()) return true;
     error = "this build can't put placed pages into a PDF";
     return false;

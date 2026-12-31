@@ -378,7 +378,9 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                     EXPECT_TRUE(option->get_mapped() && option->get_active());
                     EXPECT_TRUE(option->get_use_underline() && option->get_label().find("_") != Glib::ustring::npos);
                 }
-                EXPECT_FALSE(layers->get_tooltip_text().empty());
+                EXPECT_TRUE(layers->get_tooltip_text().find(
+                    _("Linked PDFs can still contain hidden artwork even with switches off. "
+                      "Remove sensitive content from the linked files before sharing.")) != Glib::ustring::npos);
                 EXPECT_FALSE(marks->get_active() || registration->get_active());
                 EXPECT_TRUE(marks->get_use_underline() && registration->get_use_underline());
                 EXPECT_TRUE(reminder->get_mapped());
@@ -410,7 +412,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 for (bool keep : {false, true, false}) {
                     layers->set_active(keep);
                     EXPECT_EQ(says(_("Preserve visible layers")), keep);
-                    EXPECT_EQ(says(_("Do not preserve layers")), !keep);
+                    EXPECT_EQ(says(_("Omit layer switches")), !keep);
                     EXPECT_FALSE(links->get_active());
                 }
                 // The second round shows that Cancel left the stored sizes alone.
@@ -472,7 +474,7 @@ TEST_F(PdfExportSettingsTest, DocumentBleedReminderAndCancel)
                 // Unlike the marks, links and layers are still the user's choice with a LaTeX overlay.
                 EXPECT_TRUE(links->get_visible() && links->is_sensitive());
                 EXPECT_TRUE(layers->get_visible() && layers->is_sensitive());
-                EXPECT_TRUE(says(_("Do not preserve hyperlinks")) && says(_("Do not preserve layers")));
+                EXPECT_TRUE(says(_("Do not preserve hyperlinks")) && says(_("Omit layer switches")));
                 mode->set_active_id("embed");
                 EXPECT_FALSE(links->get_active() || layers->get_active());
                 EXPECT_TRUE(bleed->get_visible());
