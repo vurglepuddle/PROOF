@@ -616,6 +616,22 @@ document ICC profile or an artboard name. The combined subset was checked in
 Illustrator 29.2.1 and back into PROOF; actual Illustrator 7 is untested.
 [Full legacy subset and qualifications](PROOF-ai-interchange-history.md#the-illustrator-7-copy-what-it-keeps-and-refuses-2026-10-21).
 
+### Older pictures without a data length
+
+PROOF can read an opaque 8-bit gray, RGB or CMYK picture in a legacy
+`FileFormat` 1–3 drawing when its `XI` record omits the byte-count
+brackets. It requires the original matrix and twelve operands, a complete
+pair of hexadecimal digits for each sample on lines beginning with `%`,
+and a separate `%AI5_EndRaster` line. A truncated picture or ambiguous
+boundary prevents opening the visible artwork from those records.
+Modern records, binary samples and transparency still need their usual
+headers and counts. PROOF continues to write counted records.
+
+The check removed the brackets from copies of two generated version 7
+drawings. Both kept all seven images in place and rendered identically
+in PROOF, including the art after the images. The modified copies have
+not been tested in Illustrator.
+
 ## Qualification and next work
 
 **V1 checkpoint, 2026-10-24:** 871 hash-verified historical copies, 862 native

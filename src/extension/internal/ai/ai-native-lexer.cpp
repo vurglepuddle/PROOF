@@ -349,6 +349,52 @@ std::optional<Token> Lexer::special(std::string_view l)
     return t;
 }
 
+std::optional<std::string> Lexer::legacy_raster(std::size_t bytes)
+{
+    // The old form has no byte count. Require whole %-prefixed hex
+    // lines immediately after XI. Probe with a local cursor so that a
+    // bad picture cannot swallow later art, even on a hidden layer.
+    auto pos = _pos;
+    while (pos < _src.size() && (_src[pos] == ' ' || _src[pos] == '\t')) ++pos;
+    if (pos == _src.size() || !is_eol(_src[pos])) return {};
+
+    std::string samples;
+    int high = -1;
+    bool ended = false;
+    while (pos < _src.size()) {
+        while (pos < _src.size() && is_eol(_src[pos])) ++pos;
+        auto const start = pos;
+        if (pos == _src.size() || _src[pos] != '%') return {};
+        constexpr std::string_view marker = "%AI5_EndRaster";
+        if (_src.substr(pos).starts_with(marker)) {
+            pos += marker.size();
+            while (pos < _src.size() && (_src[pos] == ' ' || _src[pos] == '\t')) ++pos;
+            if ((pos < _src.size() && !is_eol(_src[pos])) || samples.size() != bytes || high >= 0) return {};
+            _pos = start; // let the reader close the raster in the usual way
+            return samples;
+        }
+        ++pos;
+        while (pos < _src.size() && !is_eol(_src[pos])) {
+            auto const c = _src[pos++];
+            if (c == ' ' || c == '\t') continue;
+            if (ended) return {};
+            if (c == '>') {
+                ended = true;
+                continue;
+            }
+            auto const digit = hex_value(c);
+            if (digit < 0 || samples.size() == bytes) return {};
+            if (high < 0) {
+                high = digit;
+            } else {
+                samples.push_back(static_cast<char>((high << 4) | digit));
+                high = -1;
+            }
+        }
+    }
+    return {};
+}
+
 std::optional<Token> Lexer::next()
 {
     while (_pos < _src.size()) {

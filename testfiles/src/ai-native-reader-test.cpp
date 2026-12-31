@@ -947,6 +947,75 @@ TEST(AiNativeReader, UncountedRasterIsRefusedInsteadOfSilentlyDropped)
     EXPECT_EQ(doc.images[0].samples, std::string("\xff\x00\x80", 3));
 }
 
+static std::string old_raster_records(std::string const &layers)
+{
+    auto result = records(layers);
+    auto const version = result.find("%AI5_FileFormat 14.0");
+    result.replace(version, std::string_view("%AI5_FileFormat 14.0").size(), "%AI5_FileFormat 3");
+    return result;
+}
+
+TEST(AiNativeReader, UncountedLegacyRasterKeepsEachImageAndFollowingArt)
+{
+    std::string const begin = "%AI5_BeginRaster\n[0 -1 1 0 10 20] 0 0 2 1 2 1 8 ";
+    auto const art = begin + "1 0 0 0 0 XI\n%00Af\n%AI5_EndRaster\nN\n" +
+                     begin + "3 0 0 0 0\nXI\r\n%Ff 00\r\n%8b 01 2304>\r\n%AI5_EndRaster\r\nN\r\n" +
+                     begin + "4 0 0 0 0\nXI \r%12345678\r%90ABCDEF\r%AI5_EndRaster\rN\r" +
+                     "0 g\n" + rect(10, 20, 30, 40) + "f\n";
+    auto doc = read_ok(old_raster_records(layer("L", art)));
+    ASSERT_EQ(doc.images.size(), 3u);
+    EXPECT_EQ(doc.images[0].samples, "\x00\xaf"s);
+    EXPECT_EQ(doc.images[1].samples, "\xff\x00\x8b\x01\x23\x04"s);
+    EXPECT_EQ(doc.images[2].samples, "\x12\x34\x56\x78\x90\xab\xcd\xef"s);
+    ASSERT_EQ(doc.layers.size(), 1u);
+    auto const &children = doc.layers[0].children;
+    ASSERT_EQ(children.size(), 4u);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(children[i].kind, Node::Kind::Image);
+        EXPECT_EQ(children[i].image, i);
+        EXPECT_EQ(doc.images[i].matrix, Geom::Affine(0, -1, 1, 0, 10, 20));
+        EXPECT_TRUE(doc.images[i].alpha.empty());
+    }
+    EXPECT_EQ(children.back().kind, Node::Kind::Path);
+}
+
+TEST(AiNativeReader, UncountedLegacyRasterRequiresAnUnambiguousEnd)
+{
+    std::string const head = "%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 1 1 8 3 0 0 0 0 XI\n";
+    std::string const tail = "%AI5_EndRaster\nN\n0 g\n" + rect(30, 40, 50, 60) + "f\n";
+    for (auto const bad : {"", "%FF00\n", "%FF008\n", "%FF008800\n", "%Gf00a0\n", "%FF%0080\n",
+                           "%FF00>80\n", "FF0080\n", "%FF0080\n%%EndData\n", "%FF0080\n%AI5_EndRasterExtra\n",
+                           "%FF0080\n0 g\n", "%FF0080\n%_0 g\n", "%FF0080\n%AI5_BeginRaster\n"}) {
+        SCOPED_TRACE(bad);
+        auto error = read_error(old_raster_records(layer("L", head + bad + tail)));
+        EXPECT_NE(error.find("raster data"), std::string::npos) << error;
+    }
+    auto error = read_error(old_raster_records(layer("L", head + "%FF0080\nN\n")));
+    EXPECT_NE(error.find("raster data"), std::string::npos) << error;
+    // A bad picture in a hidden layer does not consume the next visible one.
+    auto hidden = read_ok(old_raster_records(layer("Old", head + "%FF00\n%AI5_EndRaster\nN\n",
+                                                  "0 1 1 1 0 0 0 0 79 128 255 0 50 0 Lb") +
+                                             layer("New", head + "%FF0080\n" + tail)));
+    ASSERT_EQ(hidden.left_out.size(), 1u);
+    ASSERT_EQ(hidden.images.size(), 1u);
+    EXPECT_EQ(hidden.images[0].samples, "\xff\x00\x80"s);
+    ASSERT_EQ(hidden.layers.size(), 2u);
+    EXPECT_EQ(hidden.layers[1].children.size(), 2u);
+}
+
+TEST(AiNativeReader, UncountedLegacyRasterNeedsTheOriginalOpaqueHeader)
+{
+    std::string const tail = " XI\n%FF0080\n%AI5_EndRaster\nN\n";
+    for (auto const values : {"[1 0 0 1 0] 0 0 1 1 1 1 8 3 0 0 0 0", "[1 0 0 1 0 0] 0 0 1 1 1.2 1 8 3 0 0 0 0",
+                              "[1 0 0 1 0 0] 0 0 1 1 1 1 8 3 0 0 1 0", "[1 0 0 1 0 0] 0 0 1 1 1 1 8 3 1 0 0 0",
+                              "[1 0 0 1 0 0] 0 0 1 1 1 1 8 3 0 0 0 0 0", "[1 0 0 1 0 0] 0 0 1 1 1 1 8 3 0 0 0",
+                              "[1 0 0 1 0 0] 0 0 1 1 1 1 8 3 0 0 (bad) 0 0"}) {
+        SCOPED_TRACE(values);
+        auto error = read_error(old_raster_records(layer("L", "%AI5_BeginRaster\n"s + values + tail)));
+        EXPECT_NE(error.find("raster"), std::string::npos) << error;
+    }
+}
+
 TEST(AiNativeReader, LegacyRasterHexMustHaveEverySampleBeforeTheNextObject)
 {
     std::string const header = "%AI5_BeginRaster\n[1 0 0 1 10 20] 0 0 1 1 1 1 8 3 0 0 0 0\n";

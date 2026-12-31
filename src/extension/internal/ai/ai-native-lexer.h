@@ -71,6 +71,10 @@ public:
     /// /Binary dictionary entry). Returns what was skipped.
     std::string_view skip_past(std::string_view needle);
 
+    /// Read exactly this many uncounted XI bytes. Leave EndRaster for next().
+    /// On failure the next token stays where it was.
+    std::optional<std::string> legacy_raster(std::size_t bytes);
+
     std::size_t position() const { return _pos; }
 
 private:

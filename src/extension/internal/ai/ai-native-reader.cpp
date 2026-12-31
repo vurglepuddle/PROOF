@@ -632,7 +632,7 @@ private:
     void paint(std::string_view op, bool hidden, bool guide);
 
     // images
-    void image(std::string_view data, bool hidden);
+    void image(Values const &vals, bool hidden, std::optional<std::string_view> counted = {});
 
     Document finish();
     std::optional<Geom::Rect> sized_board() const;
@@ -701,7 +701,7 @@ private:
     bool _proof_creator = false;
     bool _one_layer = false; ///< That layer is open.
     bool _obj_hidden = false;
-    bool _legacy_strings = false; ///< FileFormat 1 to 3: names are Windows-1252, not guessed UTF-8.
+    bool _legacy_format = false; ///< FileFormat 1 to 3: names are Windows-1252, not guessed UTF-8.
     bool _palette = false; ///< In %AI5_BeginPalette: swatches register their inks.
 };
 
@@ -729,11 +729,11 @@ void Reader::token(Token &t, bool hidden)
 {
     switch (t.kind) {
         case Token::Kind::Number: push(Value::number(t.number)); break;
-        case Token::Kind::String: push(Value::string(std::move(t.string), _legacy_strings)); break;
-        case Token::Kind::Name: push(Value::name(text_of(t.view, _legacy_strings))); break;
+        case Token::Kind::String: push(Value::string(std::move(t.string), _legacy_format)); break;
+        case Token::Kind::Name: push(Value::name(text_of(t.view, _legacy_format))); break;
         case Token::Kind::Word: op(t.view, hidden); break;
         case Token::Kind::Comment: comment(t.view, t.hidden, t.data); break;
-        case Token::Kind::Data: image(t.view, hidden); break;
+        case Token::Kind::Data: image(operands(), hidden, t.view); break;
     }
 }
 
@@ -871,7 +871,7 @@ void Reader::comment(std::string_view c, bool hidden, std::string_view data)
         if (auto r = four(value("AI3_TemplateBox:"))) _template = r;
     } else if (_frames.empty() && (starts("AI5_FileFormat ") || starts("AI5_FileFormat:"))) {
         auto const n = numbers_in(value(starts("AI5_FileFormat:") ? "AI5_FileFormat:" : "AI5_FileFormat"));
-        _legacy_strings = n.size() == 1 && n[0] >= 1 && n[0] <= 3 && n[0] == std::floor(n[0]);
+        _legacy_format = n.size() == 1 && n[0] >= 1 && n[0] <= 3 && n[0] == std::floor(n[0]);
     } else if (starts("AI9_ColorModel:")) {
         auto v = value("AI9_ColorModel:");
         while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
@@ -1472,10 +1472,9 @@ void Reader::op(std::string_view w, bool hidden)
         }
         _raster_amounts = n.size() >= 3 && n[2] == 3.0;
     } else if (w == "XI" && _raster) {
-        // Counted XI data is one lexer Data token, never this operator. A legacy raster
-        // without byte-count brackets would otherwise be skipped as comments, losing the
-        // picture silently in a standalone file with no PDF to compare against.
-        unreadable("raster data without byte-count brackets");
+        // Counted data arrives as one Data token. Only an original
+        // opaque header can determine the length without those brackets.
+        image(vals, hidden);
     }
     // Type in the legacy format.
     else if (w == "To" || w == "TO" || w == "Tp" || w == "TP" || w == "Tx" || w == "TX" || w == "Tj" || w == "Tk") {
@@ -1526,7 +1525,7 @@ void Reader::pattern_section()
     bool headed = false, ended = false;
     auto t = _lex.next();
     if (t && t->kind == Token::Kind::String && !t->hidden) {
-        pattern.name = text_of(t->string, _legacy_strings);
+        pattern.name = text_of(t->string, _legacy_format);
         headed = true;
         for (auto &v : box) {
             t = _lex.next();
@@ -2812,9 +2811,8 @@ void Reader::paint(std::string_view op, bool hidden, bool guide)
 
 // ---- images ------------------------------------------------------------------------------
 
-void Reader::image(std::string_view data, bool hidden)
+void Reader::image(Values const &vals, bool hidden, std::optional<std::string_view> counted)
 {
-    Values vals = operands();
     std::vector<double> m;
     for (auto const &v : vals) {
         if (v.kind == Value::Kind::Arr) {
@@ -2836,6 +2834,12 @@ void Reader::image(std::string_view data, bool hidden)
         unreadable("indexed picture colour tables");
         return;
     }
+    if (!counted && (!_legacy_format || hidden || _indexed || _raster_coloured || !_raster_space.empty() ||
+                     vals.size() != 13 || vals.front().kind != Value::Kind::Arr || vals.front().arr->size() != 6 ||
+                     m.size() != 6 || n.size() != 12)) {
+        unreadable("raster data without byte-count brackets");
+        return;
+    }
     if (m.size() < 6 || n.size() < 11) {
         warn("an image with an incomplete header was left out");
         return;
@@ -2843,6 +2847,10 @@ void Reader::image(std::string_view data, bool hidden)
     double const bits = n[6], kind = n[7], alpha = n[8], binary = n[10];
     bool const legacy_hex = _raster && n.size() == 12 && bits == 8 && (kind == 1 || kind == 3 || kind == 4) &&
                             alpha == 0 && n[9] == 0 && binary == 0 && n[11] == 0;
+    if (!counted && !legacy_hex) {
+        unreadable("raster data without byte-count brackets");
+        return;
+    }
     // Validate before narrowing either dimension or multiplying. A fractional
     // width can otherwise truncate to a seemingly complete row of samples.
     auto const side = [legacy_hex](double value) -> std::uint64_t {
@@ -2867,9 +2875,18 @@ void Reader::image(std::string_view data, bool hidden)
     else channels = kind == 1.0 ? 1 : kind == 4.0 ? 4 : 3;
     std::uint64_t const row = bits == 1.0 ? (w * channels + 7) / 8 : w * channels;
     std::uint64_t const need = row * h;
+    auto const data = counted.value_or(std::string_view{});
     std::string decoded;
     std::string_view bytes = data;
-    if (binary == 0.0) {
+    if (!counted) {
+        auto samples = _lex.legacy_raster(need);
+        if (!samples) {
+            unreadable("incomplete or invalid uncounted hexadecimal raster data");
+            return;
+        }
+        decoded = std::move(*samples);
+        bytes = decoded;
+    } else if (binary == 0.0) {
         // Original opaque XI samples (Illustrator 7, section 8). A byte count
         // bounds the encoded block, but doesn't guarantee a complete picture.
         // Only strip line prefixes and whitespace, never splice across junk.
@@ -2919,7 +2936,8 @@ void Reader::image(std::string_view data, bool hidden)
     img.bits = static_cast<int>(bits);
     img.channels = channels;
     img.space = _raster_space;
-    img.samples.assign(bytes.substr(0, need));
+    if (!counted) img.samples = std::move(decoded);
+    else img.samples.assign(bytes.substr(0, need));
     if (alpha_len && bytes.size() - need >= alpha_len) img.alpha.assign(bytes.substr(need, alpha_len));
     if (_raster_coloured) {
         img.paint = _raster_paint;
