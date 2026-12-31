@@ -22,4 +22,4 @@
 	url = https://gitlab.com/inkscape/devel/libuemf.git
 [submodule "src/3rdparty/capypdf"]
 	path = src/3rdparty/capypdf
-	url = https://github.com/jpakkane/capypdf
+	url = https://github.com/jpakkane/capypdf-old
