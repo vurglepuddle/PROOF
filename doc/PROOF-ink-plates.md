@@ -28,6 +28,29 @@ the four process inks together. Spot and finishing inks stay separate.
 The sample uses the page at its original size, without export scaling or
 bleed. Check the actual PDF and the press requirements before printing.
 
+### Reading the map
+
+**Combined CMYK** shows the process sum. Choose a process or numbered
+spot plate in **View plate** to see that ink on its own. A darker shade
+means more ink. Full black on the map represents 400% for the combined
+view or 100% on an individual plate. These are densities. The map does
+not simulate the colour of a physical print.
+
+At reduced size each area shows its highest sampled value. On the
+combined map red stripes flag a reading over your limit. Yellow hatching
+on any plate means at least one sample could not be assessed. Red and
+yellow checks mean the area includes both. The pixel readout always
+refers to a single sample, so a lower number beside a warning is possible.
+
+- Click the map to read a pixel or use the arrow keys to move one pixel.
+  Hold **Shift** for ten pixels. Coordinates start at zero at the page's
+  top left. Switching plates keeps the same point for comparison.
+- **Home** moves the cyan box to this plate's first measured peak.
+  **Enter** or a double-click zooms to the current point on the canvas.
+  **Show peak** moves both the map cursor and the canvas to the peak.
+- The CMYK limit and count above it always apply to the process sum.
+  A spot reading appears separately when that plate is selected.
+
 ## What the numbers mean
 
 An ordinary opaque spot fill clears the process plates underneath it.

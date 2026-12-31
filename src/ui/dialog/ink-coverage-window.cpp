@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ink-coverage-window.h"
+#include "ink-coverage-map.h"
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <exception>
 #include <format>
 #include <map>
@@ -14,11 +16,16 @@
 #include <glibmm/main.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
+#include <gtkmm/listitem.h>
 #include <gtkmm/scrolledwindow.h>
+#include <gtkmm/signallistitemfactory.h>
+#include <gtkmm/stringlist.h>
+#include <gtkmm/stringobject.h>
 #include <gtkmm/window.h>
 #include <sigc++/scoped_connection.h>
 
@@ -43,7 +50,7 @@ namespace {
 
 struct Sample {
     Ink::InkTile tile;
-    std::optional<Ink::ProcessCoverage> coverage;
+    std::optional<Ink::PlatePreview> view;
     Geom::Rect area;
     std::vector<std::string> names;
     unsigned page = 1, ppi = 96, limit = 0;
@@ -62,7 +69,9 @@ private:
     void complete(std::shared_ptr<Sample> result);
     void clear(Glib::ustring const &message);
     void status(Glib::ustring const &message);
-    void locate();
+    void change_layer();
+    void read_sample(int x, int y);
+    void locate(int x, int y);
 
     SPDesktop *_desktop;
     SPDocument *_doc;
@@ -77,7 +86,10 @@ private:
     Gtk::ScrolledWindow _scroll;
     Gtk::Grid _settings;
     Gtk::Entry _page, _ppi, _limit;
-    Gtk::Label _scope, _peak, _counts, _amounts, _status;
+    Gtk::Label _scope, _peak, _counts, _amounts, _status, _legend;
+    Gtk::Box _preview{Gtk::Orientation::VERTICAL, 6}, _choose{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::DropDown _layer;
+    InkCoverageMap _map;
     Gtk::Box _buttons{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Button _measure{_("_Measure"), true}, _locate{_("Show pea_k"), true}, _close{_("_Close"), true};
 };
@@ -92,7 +104,7 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
     if (desktop.getDesktopWidget()) {
         if (auto parent = desktop.getInkscapeWindow()) set_transient_for(*parent);
     }
-    set_default_size(560, 410);
+    set_default_size(620, 706);
     set_child(_root);
     _root.set_margin(18);
     _scroll.set_child(_body);
@@ -113,22 +125,66 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
     _peak.add_css_class("title-2");
     _counts.set_name("CoverageCounts");
     _amounts.set_name("CoverageAmounts");
+    _amounts.add_css_class("heading");
+    _amounts.set_yalign(0);
     _status.set_name("CoverageStatus");
-    for (auto label : {&_scope, &_peak, &_counts, &_amounts, &_status}) {
+    for (auto label : {&_scope, &_peak, &_counts, &_status, &_amounts, &_legend}) {
         label->set_xalign(0);
         label->set_wrap();
         label->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
         label->set_hexpand();
-        _body.append(*label);
+        if (label == &_amounts || label == &_legend) _preview.append(*label);
+        else _body.append(*label);
     }
     for (auto label : {&_peak, &_counts, &_amounts}) label->set_selectable(true);
+
+    auto caption = Gtk::make_managed<Gtk::Label>(_("_View plate"), true);
+    caption->set_mnemonic_widget(_layer);
+    _layer.set_name("CoverageLayer");
+    _layer.set_hexpand();
+    // Long ink names must never stretch the window. Show the full name
+    // in its popup, where the text can wrap onto multiple lines.
+    auto factory = [](bool whole) {
+        auto list = Gtk::SignalListItemFactory::create();
+        list->signal_setup().connect([whole](Glib::RefPtr<Gtk::ListItem> const &item) {
+            auto name = Gtk::make_managed<Gtk::Label>();
+            name->set_xalign(0);
+            name->set_max_width_chars(36);
+            name->set_wrap(whole);
+            name->set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+            if (!whole) name->set_ellipsize(Pango::EllipsizeMode::END);
+            item->set_child(*name);
+        });
+        list->signal_bind().connect([](Glib::RefPtr<Gtk::ListItem> const &item) {
+            auto const text = std::dynamic_pointer_cast<Gtk::StringObject>(item->get_item());
+            auto name = dynamic_cast<Gtk::Label *>(item->get_child());
+            if (text && name) name->set_text(text->get_string());
+        });
+        return list;
+    };
+    _layer.set_factory(factory(false));
+    _layer.set_list_factory(factory(true));
+    _layer.property_selected().signal_changed().connect([this] { change_layer(); });
+    _choose.append(*caption);
+    _choose.append(_layer);
+    _preview.prepend(_map);
+    _preview.prepend(_choose);
+    _preview.set_visible(false);
+    _body.append(_preview);
+    _legend.set_name("CoverageLegend");
+    _map.signal_sample.connect(sigc::mem_fun(*this, &CoverageWindow::read_sample));
+    _map.signal_locate.connect(sigc::mem_fun(*this, &CoverageWindow::locate));
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_map.gobj()), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                   _amounts.gobj(), _legend.gobj(), nullptr, -1);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(_layer.gobj()), GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                   caption->gobj(), nullptr, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, _peak.gobj(), nullptr, -1);
 
     _root.append(_buttons);
     _measure.set_name("CoverageMeasure");
     _measure.add_css_class("suggested-action");
     _locate.set_name("CoverageLocate");
     _locate.set_sensitive(false);
-    _locate.set_tooltip_text(_("Zoom to the first measured peak and mark it briefly with a cyan box."));
+    _locate.set_tooltip_text(_("Zoom to the first peak of the selected plate and mark it briefly with a cyan box."));
     _close.set_hexpand();
     _close.set_halign(Gtk::Align::END);
     for (auto button : {&_measure, &_locate, &_close}) _buttons.append(*button);
@@ -140,7 +196,13 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
         if (_busy) clear(_("Measurement stopped."));
         else measure();
     });
-    _locate.signal_clicked().connect([this] { locate(); });
+    _locate.signal_clicked().connect([this] {
+        auto const layer = _layer.get_selected();
+        if (!_sample || layer >= _sample->view->peaks.size()) return;
+        auto const peak = _sample->view->peaks[layer];
+        _map.home();
+        locate(peak.x, peak.y);
+    });
     _close.signal_clicked().connect([this] { close(); });
     auto keys = Gtk::EventControllerKey::create();
     keys->signal_key_pressed().connect([this](guint key, guint, Gdk::ModifierType) {
@@ -170,6 +232,7 @@ CoverageWindow::CoverageWindow(SPDesktop &desktop)
         _channel.close();
         _timeout.disconnect();
         _cue.reset();
+        _map.clear();
         _sample.reset();
         _desktop = nullptr;
         _doc = nullptr;
@@ -223,7 +286,10 @@ void CoverageWindow::clear(Glib::ustring const &message)
     _channel.close();
     _timeout.disconnect();
     _cue.reset();
+    _map.clear();
     _sample.reset();
+    _layer.set_model({});
+    _preview.set_visible(false);
     _busy = false;
     _measure.set_label(_("_Measure"));
     _locate.set_sensitive(false);
@@ -276,7 +342,8 @@ void CoverageWindow::start(unsigned page, unsigned ppi, unsigned limit)
                 result->area = scene.area;
                 result->tile = Ink::render_plates(scene, ppi, {}, checkpoint);
                 checkpoint();
-                result->coverage = Ink::measure_process(result->tile, limit ? std::optional<double>(limit) : std::nullopt);
+                auto const maximum = limit ? std::optional<double>(limit) : std::nullopt;
+                result->view = Ink::preview_plates(result->tile, maximum, 512, checkpoint);
                 result->names = std::move(scene.names);
             } catch (Stopped const &) {
                 return;
@@ -300,23 +367,30 @@ void CoverageWindow::complete(std::shared_ptr<Sample> result)
     if (result && result->tile.status == Ink::RenderStatus::LimitExceeded) {
         return status(_("The page exceeds the sample size, ink or group limit. Try a lower resolution."));
     }
-    if (!result || !result->coverage) return status(_("Could not measure the page. Check the artwork and resolution."));
+    if (!result || !result->view || result->names.size() != result->tile.plates.size()) {
+        return status(_("Could not measure the page. Check the artwork and resolution."));
+    }
     _sample = std::move(result);
-    auto const &values = *_sample->coverage;
+    auto const &values = _sample->view->coverage;
+    // Moving between paper, a spot and an unassessed area must not shift
+    // the map under the pointer as the number of reading lines changes.
+    auto rows = _amounts.create_pango_layout(_sample->names.size() > Ink::FirstSpot ? "0\n0\n0" : "0\n0");
+    int w, h;
+    rows->get_pixel_size(w, h);
+    _amounts.set_size_request(-1, h);
+    auto layers = Gtk::StringList::create({_("Combined CMYK"), _("Cyan"), _("Magenta"), _("Yellow"), _("Black")});
+    for (auto i = std::size_t(Ink::FirstSpot); i < _sample->names.size(); ++i) {
+        layers->append(Glib::ustring::compose(_("Spot %1 — %2"), i + 1 - Ink::FirstSpot, _sample->names[i]));
+    }
+    _map.set_page(std::shared_ptr<Ink::PlatePreview const>(_sample, &*_sample->view),
+                  _sample->tile.width, _sample->tile.height);
+    _layer.set_model(layers);
+    _layer.set_selected(0);
+    _preview.set_visible(true);
+    change_layer();
     _counts.set_text(Glib::ustring::compose(_("Page %1 at %2 ppi. %3 pixels measured, %4 unassessed."),
                                             _sample->page, _sample->ppi, values.assessed, values.unknown));
     if (!values.peak) return status(_("No CMYK samples could be assessed on this page."));
-    auto const &peak = *values.peak;
-    _peak.set_text(Glib::ustring::compose(_("Peak measured CMYK %1"), std::format("{}%", peak.percent)));
-    auto const &tile = _sample->tile;
-    auto const index = peak.y * tile.width + peak.x;
-    auto const ink = [&](Ink::InkId id) {
-        return std::format("{:.2f}%", 100. * std::clamp(tile.data[id * tile.unknown.size() + index], 0.f, 1.f));
-    };
-    _amounts.set_text(Glib::ustring::compose(
-        _("First peak at pixel (%1, %2) from the top left, starting at zero.\nC %3    M %4    Y %5    K %6"),
-        peak.x, peak.y, ink(Ink::Cyan), ink(Ink::Magenta), ink(Ink::Yellow), ink(Ink::Black)));
-    _locate.set_sensitive(peak.percent > 0 && _desktop && _desktop->getDesktopWidget());
     Glib::ustring message = values.above_limit
         ? Glib::ustring::compose(_("%1 measured pixels exceed %2."), *values.above_limit, std::to_string(_sample->limit) + "%")
         : _("No process limit set.");
@@ -325,14 +399,81 @@ void CoverageWindow::complete(std::shared_ptr<Sample> result)
     announce_status(_measure, _peak.get_text() + ". " + message);
 }
 
-void CoverageWindow::locate()
+void CoverageWindow::change_layer()
 {
-    if (!_sample || !_sample->coverage->peak || !_desktop || !_desktop->getDesktopWidget()) return;
-    auto const &peak = *_sample->coverage->peak;
+    auto const layer = _layer.get_selected();
+    if (!_sample || layer > _sample->names.size()) return;
+    _cue.reset();
+    _map.set_layer(layer);
+    auto const &view = *_sample->view;
+    if (!view.peaks.empty()) {
+        auto const &peak = view.peaks[layer];
+        auto const percent = std::format("{}%", std::round(peak.percent * 1000) / 1000);
+        auto name = std::dynamic_pointer_cast<Gtk::StringObject>(_layer.get_selected_item());
+        if (layer && name) {
+            _peak.set_text(Glib::ustring::compose(_("Peak on %1 · %2"), name->get_string(), percent));
+        } else {
+            _peak.set_text(Glib::ustring::compose(_("Peak measured CMYK %1"), percent));
+        }
+        _locate.set_sensitive(peak.percent > 0 && _desktop && _desktop->getDesktopWidget());
+    }
+    Glib::ustring key = layer
+        ? _("Darker means more ink on this plate, up to 100%.")
+        : _("Darker means more CMYK, up to 400%.");
+    if (!layer && view.coverage.above_limit && *view.coverage.above_limit) {
+        key += _(" Red stripes mark areas above the CMYK limit.");
+    }
+    if (view.coverage.unknown) {
+        key += _(" Yellow hatching marks unassessed areas.");
+        if (!layer && view.coverage.above_limit && *view.coverage.above_limit) {
+            key += _(" Red and yellow checks mean both.");
+        }
+    }
+    _legend.set_text(key + _("\nClick or use arrow keys to read a pixel. Home finds the peak. Enter zooms to the point."));
+    if (_layer.has_focus()) announce_status(_layer, _peak.get_text());
+}
+
+void CoverageWindow::read_sample(int x, int y)
+{
+    if (!_sample) return;
+    auto const &tile = _sample->tile;
+    auto const total = Ink::process_percent(tile, x, y);
+    if (!total) {
+        _amounts.set_text(Glib::ustring::compose(_("Pixel (%1, %2) · Unassessed"), x, y));
+    } else {
+        auto const index = y * tile.width + x;
+        auto const ink = [&](std::size_t plane) {
+            auto const amount = tile.data[plane * tile.unknown.size() + index];
+            return std::format("{}%", std::round(100000. * std::clamp(amount, 0.f, 1.f)) / 1000);
+        };
+        auto reading = Glib::ustring::compose(_("Pixel (%1, %2) · CMYK %3"), x, y, std::format("{}%", *total));
+        if (_sample->limit && *total > _sample->limit) reading += _(" · Above limit");
+        reading += Glib::ustring::compose(_("\nC %1    M %2    Y %3    K %4"),
+                                          ink(Ink::Cyan), ink(Ink::Magenta), ink(Ink::Yellow), ink(Ink::Black));
+        auto const layer = _layer.get_selected();
+        if (layer > Ink::FirstSpot && layer <= _sample->names.size()) {
+            reading += Glib::ustring::compose(_("\n%1 · %2"), _sample->names[layer - 1], ink(layer - 1));
+        } else if (_sample->names.size() == Ink::FirstSpot + 1) {
+            reading += Glib::ustring::compose(_("\nSpot 1 · %1"), ink(Ink::FirstSpot));
+        } else if (_sample->names.size() > Ink::FirstSpot) {
+            unsigned present = 0;
+            for (std::size_t i = Ink::FirstSpot; i < _sample->names.size(); ++i) {
+                if (tile.data[i * tile.unknown.size() + index] > 0) ++present;
+            }
+            reading += Glib::ustring::compose(_("\nSpot inks here · %1 of %2"), present, _sample->names.size() - Ink::FirstSpot);
+        }
+        _amounts.set_text(reading);
+    }
+    if (_map.has_focus()) announce_status(_map, _amounts.get_text());
+}
+
+void CoverageWindow::locate(int x, int y)
+{
+    if (!_sample || !_desktop || !_desktop->getDesktopWidget()) return;
     // The last sample may cover only part of a pixel at the page edge.
     auto const step = 96. / _sample->ppi;
     auto const centre = [&](std::size_t i, double length) { return (step * i + std::min(length, step * (i + 1))) / 2; };
-    auto const offset = Geom::Point(centre(peak.x, _sample->area.width()), centre(peak.y, _sample->area.height()));
+    auto const offset = Geom::Point(centre(x, _sample->area.width()), centre(y, _sample->area.height()));
     auto const point = _desktop->doc2dt(_sample->area.min() + offset);
     _timeout.disconnect();
     _cue.reset();

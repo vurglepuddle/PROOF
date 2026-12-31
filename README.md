@@ -52,6 +52,7 @@ may offer fewer controls.
    **[Measure coverage](doc/PROOF-ink-plates.md#ink-coverage-in-the-editor)**
    to sample overlapping artwork on a CMYK page. Check the peak, the
    count above the limit and any areas PROOF could not measure.
+   Pick a point on the map and switch plates to compare process and spot inks.
    Press **Enter** on an object finding to
    locate it. Edit the drawing and choose **Recheck**.
 4. **Plan the files.** In **File > [Export](doc/PROOF-export-window.md)**,

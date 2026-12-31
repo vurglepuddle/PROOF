@@ -714,6 +714,7 @@ case "$scope" in
             InkCompositorTest.InvalidOrExcessiveWorkNeverReturnsAPartialTile \
             InkCompositorTest.ProcessCoverageMeasuresCompositedPixelsAndKeepsSpotsSeparate \
             InkCompositorTest.ProcessCoverageDistinguishesPaperFromUnassessedAndInvalidPages \
+            InkCompositorTest.PlatePreviewKeepsThinPeaksLimitsAndUnknownRegionsIndependent \
             InkCompositorTest.VaryingProcessPaintKnocksOutSpotInkAndReportsBadSamples \
             InkCompositorTest.SampledSpotTintsAndOpacityAreIndependentOfShape \
             InkCompositorTest.IndependentStraightColourReference \
@@ -945,6 +946,8 @@ case "$scope" in
             AiNativeImportTest.EndpointPaddingUsesIllustratorsFirstEndStop \
             AiNativeImportTest.InteriorAndMatchingEndStopsSurviveNativeResave \
             AiNativeImportTest.FourDecimalCmykSurvivesSvgAndTwoNativeSaves \
+            AiNativeImportTest.LegacyPicturesKeepOpaquePixelsTransformsAndFitting \
+            AiNativeImportTest.LegacyPicturesKeepGrayAndCmykSamples \
             AiNativeImportTest.ProcessChannelsAndBlackOnlyGray \
             AiNativeImportTest.LabSpotTintAndRegistration \
             AiNativeImportTest.WrittenBoxRotationKeepsNearMatchingGroupsOnBothSidesOfTolerance \

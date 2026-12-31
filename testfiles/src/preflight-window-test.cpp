@@ -347,7 +347,7 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
         settle();
         auto window = visible_coverage();
         ASSERT_TRUE(window);
-        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
         auto page = dynamic_cast<Gtk::Entry *>(widget("CoveragePage"));
         auto ppi = dynamic_cast<Gtk::Entry *>(widget("CoveragePpi"));
         auto limit = dynamic_cast<Gtk::Entry *>(widget("CoverageLimit"));
@@ -377,7 +377,63 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
         EXPECT_FALSE(doc->isModifiedSinceSave());
         EXPECT_EQ(desktop.getSelection()->singleItem(), selected);
 
+        auto layer = dynamic_cast<Gtk::DropDown *>(widget("CoverageLayer"));
+        auto map = widget("CoverageMap");
+        auto legend = dynamic_cast<Gtk::Label *>(widget("CoverageLegend"));
+        ASSERT_TRUE(layer && map && legend);
+        settle();
+        ASSERT_TRUE(map->get_focusable() && map->get_mapped());
+        EXPECT_FALSE(layer->list_mnemonic_labels().empty());
+        ASSERT_EQ(layer->get_model()->get_n_items(), 6u);
+        EXPECT_EQ(layer->get_selected(), 0u);
+        EXPECT_NE(legend->get_text().raw().find("Red stripes"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("Above limit"), std::string::npos);
+        auto const map_height = map->get_height();
+
+        auto key = [map](guint code, GdkModifierType mods = static_cast<GdkModifierType>(0)) {
+            auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(map->gobj()));
+            auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+            for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+                auto controller = g_list_model_get_item(controllers, i);
+                auto unref = scope_exit([&] { g_object_unref(controller); });
+                if (!GTK_IS_EVENT_CONTROLLER_KEY(controller)) continue;
+                gboolean handled = false;
+                g_signal_emit_by_name(controller, "key-pressed", code, 0u, mods, &handled);
+                if (handled) return true;
+            }
+            return false;
+        };
+        map->grab_focus();
+        EXPECT_TRUE(key(GDK_KEY_Left));
+        EXPECT_NE(amounts->get_text().raw().find("(255, 8)"), std::string::npos);
+        EXPECT_EQ(amounts->get_text().raw().find("Above limit"), std::string::npos);
+        EXPECT_TRUE(key(GDK_KEY_Right, GDK_SHIFT_MASK));
+        EXPECT_NE(amounts->get_text().raw().find("(265, 8)"), std::string::npos);
+        EXPECT_FALSE(key(GDK_KEY_Left, GDK_CONTROL_MASK));
+        layer->set_selected(5);
+        EXPECT_NE(peak->get_text().raw().find("Foil"), std::string::npos);
+        EXPECT_NE(peak->get_text().raw().find("100%"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("(265, 8)"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("Foil · 0%"), std::string::npos);
+        EXPECT_TRUE(key(GDK_KEY_Home));
+        EXPECT_NE(amounts->get_text().raw().find("(8, 4)"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("CMYK 250%"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("Foil · 100%"), std::string::npos);
+        EXPECT_EQ(legend->get_text().raw().find("Red stripes"), std::string::npos);
+        settle();
+        EXPECT_EQ(map->get_height(), map_height);
+        layer->set_selected(4);
+        EXPECT_NE(peak->get_text().raw().find("50.01%"), std::string::npos);
+        EXPECT_NE(amounts->get_text().raw().find("(8, 4)"), std::string::npos);
+        EXPECT_EQ(amounts->get_text().raw().find("Foil"), std::string::npos);
+        EXPECT_TRUE(key(GDK_KEY_Home));
+        EXPECT_NE(amounts->get_text().raw().find("(256, 8)"), std::string::npos);
+        layer->set_selected(0);
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_FALSE(doc->isModifiedSinceSave());
+        EXPECT_EQ(desktop.getSelection()->singleItem(), selected);
         page->set_text("2");
+        EXPECT_FALSE(map->get_mapped());
         EXPECT_TRUE(peak->get_text().empty() && counts->get_text().empty() && amounts->get_text().empty());
         click(*measure);
         EXPECT_TRUE(page->has_css_class("error"));
@@ -450,7 +506,7 @@ TEST(PreflightWindowTest, InkCoverageReportsPageRelativeSamplesAndIncompleteArea
     show_ink_coverage(desktop, 60);
     auto window = visible_coverage();
     ASSERT_TRUE(window);
-    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+    auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
     auto page = dynamic_cast<Gtk::Entry *>(widget("CoveragePage"));
     auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
     auto amounts = dynamic_cast<Gtk::Label *>(widget("CoverageAmounts"));
@@ -464,6 +520,25 @@ TEST(PreflightWindowTest, InkCoverageReportsPageRelativeSamplesAndIncompleteArea
     EXPECT_NE(amounts->get_text().raw().find("(8, 8)"), std::string::npos);
     EXPECT_NE(status->get_text().raw().find("0 measured"), std::string::npos);
     EXPECT_NE(status->get_text().raw().find("Unassessed"), std::string::npos);
+    settle();
+    auto map = widget("CoverageMap");
+    ASSERT_TRUE(map && map->get_mapped());
+    auto const height = map->get_height();
+    // A click near the centre of the unassessed 8 by 8 patch on page 2.
+    auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(map->gobj()));
+    auto const scale = std::min((map->get_width() - 22.) / 80, (height - 22.) / 48);
+    for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_GESTURE_CLICK(controller)) {
+            g_signal_emit_by_name(controller, "pressed", 1, map->get_width() / 2. + 24 * scale, height / 2.);
+        }
+        g_object_unref(controller);
+    }
+    g_object_unref(controllers);
+    settle();
+    EXPECT_NE(amounts->get_text().raw().find("Unassessed"), std::string::npos) << amounts->get_text();
+    EXPECT_EQ(amounts->get_text().raw().find("%"), std::string::npos);
+    EXPECT_EQ(map->get_height(), height);
     window->close();
     settle();
     EXPECT_FALSE(visible_coverage());
@@ -487,7 +562,7 @@ TEST(PreflightWindowTest, InkCoverageDoesNotGuessRgbOrUnassessedValues)
         settle();
         auto window = visible_coverage();
         ASSERT_TRUE(window);
-        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, true); };
+        auto widget = [window](char const *name) { return UI::find_widget_by_name(*window, name, false); };
         auto peak = dynamic_cast<Gtk::Label *>(widget("CoveragePeak"));
         auto status = dynamic_cast<Gtk::Label *>(widget("CoverageStatus"));
         auto counts = dynamic_cast<Gtk::Label *>(widget("CoverageCounts"));

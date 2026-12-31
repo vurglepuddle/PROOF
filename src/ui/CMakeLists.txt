@@ -149,6 +149,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/style.cpp
 	dialog/export-window/window.cpp
 	dialog/export-window/views.cpp
+	dialog/ink-coverage-map.cpp
 	dialog/ink-coverage-window.cpp
 	dialog/preflight-window.cpp
 	dialog/export-pdf-dialog.cpp
@@ -409,6 +410,7 @@ target_sources(inkscape_base PRIVATE
 	dialog/export-window/formats.h
 	dialog/export-window/window.h
 	dialog/export-window/views.h
+	dialog/ink-coverage-map.h
 	dialog/ink-coverage-window.h
 	dialog/preflight-window.h
 	dialog/export-pdf-dialog.h
