@@ -35,6 +35,7 @@
 #include "ui/draw-anchor.h"
 #include "ui/tools/lpe-tool.h"    // TODO: Remove in the future
 #include "ui/tools/pencil-tool.h" // TODO: Remove in the future
+#include "ui/widget/creation-paint.h"
 #include "ui/widget/events/canvas-event.h"
 
 using Inkscape::DocumentUndo;
@@ -800,6 +801,15 @@ static void spdc_flush_white(FreehandBase *dc, std::shared_ptr<Geom::PathVector>
                 repr->parent()->removeChild(repr);
                 dc->white_item = nullptr;
             } else {
+                // This is a new path. Continuing an existing one, tablet
+                // pressure and shaped strokes keep their own paint handling.
+                auto const &tool = dc->getPrefsPath();
+                if (previous_shape_type == NONE && (tool == "/tools/freehand/pen" || tool == "/tools/freehand/pencil")) {
+                    auto path = cast<SPPath>(doc->getObjectByRepr(repr));
+                    if (path && !path->hasPathEffectRecursive()) {
+                        Widget::apply_creation_paints(desktop, path, tool.c_str());
+                    }
+                }
                 dc->selection->set(repr);
             }
         }

@@ -344,10 +344,13 @@ void apply_creation_paints(SPDesktop *desktop, SPItem *item, char const *tool_pa
     auto const paints = drawing_paints(desktop).targets;
     if (!paints[0] && !paints[1]) return;
     auto const bounds = item->geometricBounds();
-    if (!bounds || !(bounds->width() > 0) || !(bounds->height() > 0) ||
-        !std::isfinite(bounds->width()) || !std::isfinite(bounds->height())) return;
+    if (!bounds || !bounds->dimensions().isFinite() || !bounds->min().isFinite() ||
+        !(bounds->width() > 0 || bounds->height() > 0)) return;
+    bool const line = bounds->width() == 0 || bounds->height() == 0;
     // Fit the fill with the final stroke width already present.
     for (bool fill : {false, true}) {
+        // A straight line can have a visible stroke but no fill area.
+        if (line && (fill || !(item->style->stroke_width.computed > 0))) continue;
         if (auto paint = paints[fill ? 0 : 1]) {
             std::visit([&](auto &choice) { choice.apply(item, fill); }, *paint);
         }
@@ -940,7 +943,7 @@ void FillStrokeControls::updateCommands()
     set(Glyph::Gradient, enabled && target.ramp.has_value());
     _small[static_cast<int>(Glyph::Gradient)].button.set_tooltip_text(
         selected ? _("Fit the last gradient to the active fill or stroke (.)")
-                 : _("Use the last gradient on new rectangles, ellipses, stars and spirals (.)"));
+                 : _("Use the last gradient on new shapes and plain paths (.)"));
 }
 
 void FillStrokeControls::restorePaint(bool gradient)

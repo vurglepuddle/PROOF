@@ -752,6 +752,7 @@ case "$scope" in
             StrokeStyleTest.PaintControlsDeferStockPatternsAndResolveConflictingIds \
             StrokeStyleTest.PaintControlsChooseAPatternBeforeTheFirstShape \
             StrokeStyleTest.PaintControlsCopyEmbeddedStockTileWithoutExternalLinks \
+            StrokeStyleTest.PaintControlsFitNewPenAndPencilPathsOnly \
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \

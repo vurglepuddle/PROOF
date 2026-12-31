@@ -46,6 +46,8 @@
 #include "selection.h"
 #include "style.h"
 #include "text-editing.h"
+#include "svg/svg.h"
+#include "ui/tools/freehand-base.h"
 #include "ui/tools/text-tool.h"
 #include "ui/widget/creation-paint.h"
 #include "ui/widget/creation-pattern.h"
@@ -1811,6 +1813,89 @@ TEST_F(StrokeStyleTest, PaintControlsDrawTwoShapesFromOneGradientDefault)
     ASSERT_TRUE(plain);
     EXPECT_FALSE(server(plain, true));
     EXPECT_FALSE(server(plain, false));
+}
+
+TEST_F(StrokeStyleTest, PaintControlsFitNewPenAndPencilPathsOnly)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    auto svg = gradient_art("#1478ee");
+    svg.insert(svg.rfind("</svg>"),
+               "<path id='existing' d='M5,54h70' style='fill:none;stroke:#ba33ee;stroke-width:3'/>");
+    auto doc = SPDocument::createNewDocFromMem(svg);
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    FillStrokeControls controls;
+    controls.setDesktop(&desktop);
+    auto source = doc->getObjectById("source");
+    ASSERT_TRUE(source);
+    auto ramp = gradient_stops(*source, true);
+    auto glow = gradient_stops(*source, false);
+    ASSERT_EQ(ramp.size(), 3u);
+    ASSERT_EQ(glow.size(), 2u);
+    ASSERT_TRUE(set_creation_gradient(&desktop, true, cast<SPGradient>(doc->getObjectById("ramp")), false));
+    ASSERT_TRUE(set_creation_gradient(&desktop, false, cast<SPGradient>(doc->getObjectById("glow")), true));
+    auto selection = desktop.getSelection();
+    for (auto kind : {"pen", "pencil"}) {
+        SCOPED_TRACE(kind);
+        auto tool = std::string("/tools/freehand/") + kind;
+        prefs->setString(tool + "/usecurrent", "path");
+        prefs->setInt(tool + "/shape", 0);
+        prefs->setInt(tool + "/freehand-mode", 0);
+        prefs->setBool(tool + "/pressure", false);
+        prefs->setString("/desktop/path/style", "fill:none;stroke:none;stroke-width:4");
+        desktop.setTool(tool);
+        auto dc = dynamic_cast<UI::Tools::FreehandBase *>(desktop.getTool());
+        ASSERT_TRUE(dc);
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        DocumentUndo::clearUndo(doc.get());
+        auto const original = sp_repr_save_buf(doc->getReprDoc());
+        for (auto d : {"M10 18L32 37L70 22Z", "M12 43H75", "M65 11V77"}) {
+            SCOPED_TRACE(d);
+            ASSERT_FALSE(dc->white_item);
+            *dc->green_curve = sp_svg_read_pathv(d);
+            UI::Tools::spdc_concat_colors_and_flush(dc, false);
+            auto path = selection->singleItem();
+            ASSERT_TRUE(path);
+            ASSERT_EQ(gradient_stops(*path, false), glow);
+            auto stroke = cast<SPRadialGradient>(path->style->getStrokePaintServer());
+            ASSERT_TRUE(stroke);
+            auto bounds = path->visualBounds();
+            ASSERT_TRUE(bounds);
+            EXPECT_NEAR(stroke->r.computed, bounds->width() / 2, 1e-4);
+            EXPECT_NEAR(stroke->r.computed * stroke->gradientTransform[3], bounds->height() / 2, 1e-4);
+            if (std::string_view(d).ends_with("Z")) {
+                EXPECT_EQ(gradient_stops(*path, true), ramp);
+            } else {
+                EXPECT_FALSE(path->style->getFillPaintServer());
+            }
+            selection->clear();
+            ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        }
+
+        // Continuing the selected path (including adding a subpath with
+        // Shift) must never pick up either of the new drawing defaults.
+        auto existing = cast<SPItem>(doc->getObjectById("existing"));
+        ASSERT_TRUE(existing);
+        selection->set(existing);
+        ASSERT_EQ(dc->white_item, existing);
+        auto before = std::string(existing->getAttribute("d"));
+        *dc->green_curve = sp_svg_read_pathv("M15 20L48 36");
+        UI::Tools::spdc_concat_colors_and_flush(dc, false);
+        ASSERT_EQ(selection->singleItem(), existing);
+        EXPECT_NE(existing->getAttribute("d"), before);
+        EXPECT_FALSE(existing->style->getFillPaintServer());
+        ASSERT_TRUE(existing->style->stroke.isColor());
+        EXPECT_EQ(existing->style->stroke.getColor().toRGBA(), 0xba33eeffu);
+        selection->clear();
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
 }
 
 TEST_F(StrokeStyleTest, PaintControlsFitWhenEachShapeToolFinishes)

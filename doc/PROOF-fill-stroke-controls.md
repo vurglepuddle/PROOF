@@ -96,7 +96,14 @@ without picking a source starts with two stops in the current colour. Edit
 either stop after drawing. Choosing a paint writes nothing to the artwork.
 Undo removes a new shape and its placement together. The saved shapes keep
 their paints on reopening. The drawing defaults last only in this view of
-this document. Paths, text and fixed-style tools keep their usual settings.
+this document. Text and fixed-style tools keep their usual settings.
+
+### Drawing with the Pen or Pencil
+
+Plain new Pen and Pencil paths also use the drawing paints. Adding a
+subpath or extending a selected path keeps its original paint. Horizontal
+and vertical lines can take a gradient outline without acquiring a fill.
+Brush shapes, pressure and live path effects keep their usual paint handling.
 
 ### A mesh for new shapes
 
