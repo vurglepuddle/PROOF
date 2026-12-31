@@ -514,6 +514,7 @@ public:
     std::size_t gradient_text = 0;
     std::vector<std::string> approximate_pens;
     std::size_t unused_gradient_end_stops = 0;
+    std::size_t named_path_styles = 0;
     std::size_t glyphs_missing_text = 0; ///< Text objects with characters their font lacks.
     std::size_t path_text = 0; ///< Parameter brackets expanded to editable path distances.
     std::size_t path_options = 0; ///< Source options retained; automatic curve spacing approximated.
@@ -697,7 +698,7 @@ void Builder::run()
         auto const counts = std::tuple(hidden_text, empty_text, overflowing_text, optical_kerning, knockouts,
                                        hidden_links_missing, substituted_text, glyphs_missing_text, unordered_text,
                                        gradient_text, paragraph_styled_text, path_text, path_options, mesh_outlines, mesh_cut, mesh_split,
-                                       foreign_objects, hidden_foreign, unused_gradient_end_stops);
+                                       foreign_objects, hidden_foreign, unused_gradient_end_stops, named_path_styles);
         auto const id = pattern_tile(int(i));
         automatic_path_text.resize(auto_paths); // These definitions are not painted with.
         approximate_pens.resize(old_pens);
@@ -708,7 +709,7 @@ void Builder::run()
         foreign_error = foreign;
         std::tie(hidden_text, empty_text, overflowing_text, optical_kerning, knockouts, hidden_links_missing,
                  substituted_text, glyphs_missing_text, unordered_text, gradient_text, paragraph_styled_text, path_text, path_options, mesh_outlines,
-                 mesh_cut, mesh_split, foreign_objects, hidden_foreign, unused_gradient_end_stops) = counts;
+                 mesh_cut, mesh_split, foreign_objects, hidden_foreign, unused_gradient_end_stops, named_path_styles) = counts;
         if (placed) continue;
         for (auto *child = _defs->firstChild(); child; child = child->next()) {
             auto const *child_id = child->attribute("id");
@@ -1239,6 +1240,7 @@ XML::Node *Builder::masked(XML::Node *art, std::vector<Node> const &mask, bool c
 XML::Node *Builder::shape(Node const &n, Geom::PathVector const &pv, std::string const &nodetypes)
 {
     if (pv.empty()) return nullptr;
+    if (n.named_path_style) ++named_path_styles;
     auto e = create("svg:path");
     e->setAttribute("d", sp_svg_write_path(pv * _to_doc));
     if (!nodetypes.empty()) e->setAttribute("sodipodi:nodetypes", nodetypes);
@@ -2591,6 +2593,10 @@ std::optional<Built> build(Document const &ai, std::string &error, Source const 
         notes.push_back(count(b.unused_gradient_end_stops, "unused gradient stop at 100% was left out",
                              "unused gradient stops at 100% were left out") +
                         "; Illustrator extends with the first stop there, where SVG uses the last");
+    }
+    if (b.named_path_styles) {
+        notes.push_back(count(b.named_path_styles, "path kept its fill and stroke", "paths kept their fills and strokes") +
+                        " without a link to the named appearance style");
     }
     if (ai.drawn_looks) {
         notes.push_back(count(ai.drawn_looks, "object", "objects") +

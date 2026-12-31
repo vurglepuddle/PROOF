@@ -1613,6 +1613,40 @@ TEST_F(AiNativeImportTest, TurnedImagesLieWhereTheirMatrixPutsThem)
     EXPECT_TRUE(near(other[0], {50, 60}) && near(other[1], {52, 64})) << other[0] << " " << other[1];
 }
 
+TEST_F(AiNativeImportTest, MatchingAppearanceBecomesOnePathWithEditablePaintsOnReopen)
+{
+    std::string const geometry = "10 20 m 90 20 L 90 60 L 10 60 L";
+    auto const drawn = "u\n0 0.25 0.5 0 k\n" + geometry + " f\n0.75 0 0 0 K\n3 w\n" + geometry + " s\nU\n";
+    auto const original = "%_0 g\n%_" + geometry + " f\n%_/ArtDictionary :\n"
+                          "%_(Emblem) /UnicodeString (AIArtName) ,\n%_(0.5) /String (BBAccumRotation) ,\n%_;\n";
+    auto b = make(records(layer(drawn + original + "1 (Outline style) XW\n")));
+    ASSERT_TRUE(b);
+    ASSERT_EQ(b->notes.size(), 1u);
+    EXPECT_NE(b->notes[0].find("without a link to the named appearance style"), std::string::npos);
+    auto check = [](SPDocument *doc) {
+        auto paths = elements(doc->getReprRoot(), "svg:path");
+        ASSERT_EQ(paths.size(), 1u);
+        auto const *object = doc->getObjectByRepr(paths.front());
+        ASSERT_TRUE(object && object->style);
+        EXPECT_EQ(object->style->fill.getColor().getValues(), (std::vector<double>{0, .25, .5, 0}));
+        EXPECT_EQ(object->style->stroke.getColor().getValues(), (std::vector<double>{.75, 0, 0, 0}));
+        EXPECT_EQ(attr(paths.front(), "inkscape:label"), "Emblem");
+        EXPECT_NE(attr(paths.front(), "style").find("stroke-width:3"), std::string::npos);
+        EXPECT_NEAR(g_ascii_strtod(attr(paths.front(), "proof:box-angle").c_str(), nullptr), -0.5 * 180 / M_PI, 1e-5);
+        EXPECT_TRUE(attr(paths.front()->parent(), "proof:drawn-look").empty());
+    };
+    check(b->document.get());
+    auto const written = AN::write_records(b->document.get());
+    ASSERT_TRUE(written.refused.empty()) << written.refused.front();
+    auto again = make(written.records);
+    ASSERT_TRUE(again);
+    check(again->document.get());
+    auto local = make(records(layer(drawn + original + "1 () XW\n")));
+    ASSERT_TRUE(local);
+    EXPECT_TRUE(local->notes.empty());
+    check(local->document.get());
+}
+
 TEST_F(AiNativeImportTest, AppearanceAndTurnedBox)
 {
     auto b = make(records(layer("1 Xw 1 A 1 O 1 R 0 g 0 G\n1 0.4 1 2 0 Xy\n10 20 m 90 60 L B\n"

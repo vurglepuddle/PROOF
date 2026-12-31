@@ -339,6 +339,8 @@ struct Node
     /// Group: an object with several fills or strokes, effects or a brush, read as
     /// its drawn look.
     bool drawn_look = false;
+    /// Path: editable paints recovered from a named style. There is no live style link.
+    bool named_path_style = false;
     /// Group: what an envelope (Object > Envelope Distort) drew of the object it distorts.
     /// It is a drawn look too. The object itself, type or art, isn't kept.
     bool envelope = false;

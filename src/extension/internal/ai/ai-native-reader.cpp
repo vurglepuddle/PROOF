@@ -2751,6 +2751,47 @@ void settle_type(Node &n, TextDocument const *texts)
     if (every && only_type(n, false)) n.drawn_look = false;
 }
 
+// A plain fill and stroke can be two copies of the same path in an
+// Illustrator appearance. Use the original path for editing, but take
+// every paint attribute from the copies that actually drew it.
+bool simple_path_appearance(Node &object, Node const &look)
+{
+    auto const plain = [](Node const &n) {
+        return !n.guide && !n.clipping && !n.clipped && !n.clip_chain && !n.opacity_mask &&
+               n.transparency.is_default() && !n.overprint_fill && !n.overprint_stroke &&
+               !n.drawn_look && n.plugin.empty() && !n.compound_mode;
+    };
+    if (object.kind != Node::Kind::Path || object.path.empty() || !plain(object) ||
+        look.children.size() != 2 || !plain(look) || !look.visible || look.locked ||
+        !look.name.empty() || look.box_rotation) return false;
+
+    auto const part = [&](Node const &n) -> Node const * {
+        // A single unstyled group around an individual paint is common.
+        auto const standalone = [&](Node const &p) {
+            return plain(p) && !p.commented && p.visible && !p.locked && p.name.empty() && !p.box_rotation;
+        };
+        auto path = &n;
+        if (path->kind == Node::Kind::Group && standalone(*path) && path->children.size() == 1) {
+            path = &path->children.front();
+        }
+        // Exact equality also checks path order, direction, control points
+        // and closure. Equal endpoints alone do not make a stroke closed.
+        if (path->kind != Node::Kind::Path || !standalone(*path) || path->path != object.path) return nullptr;
+        return path;
+    };
+    auto const fill = part(look.children[0]);
+    auto const stroke = part(look.children[1]);
+    if (!fill || !stroke || !fill->fill || fill->stroke || stroke->fill || !stroke->stroke ||
+        fill->fill->kind != Paint::Kind::Solid || stroke->stroke->kind != Paint::Kind::Solid) return false;
+
+    object.commented = false;
+    object.fill = fill->fill;
+    object.evenodd = fill->evenodd;
+    object.stroke = stroke->stroke;
+    object.stroke_style = stroke->stroke_style;
+    return true;
+}
+
 void Reader::style_marker(Values const &vals, bool hidden)
 {
     auto const nums = nums_of(vals);
@@ -2770,6 +2811,13 @@ void Reader::style_marker(Values const &vals, bool hidden)
     auto &look = kids[kids.size() - 2];
     bool const nested = hidden;
     if (!object.commented || look.commented != nested || look.kind != Node::Kind::Group || look.clipped) return;
+    if (!nested && (_frames.back().kind == FrameKind::Layer || _frames.back().kind == FrameKind::Group) &&
+        simple_path_appearance(object, look)) {
+        object.named_path_style = !style.empty();
+        look = std::move(object);
+        kids.pop_back();
+        return;
+    }
     Node obj = std::move(object);
     if (obj.opacity_mask) unreadable("opacity masks on styled source objects");
     kids.pop_back();

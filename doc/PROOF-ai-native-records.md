@@ -1567,6 +1567,20 @@ the loss of editable inputs. An unknown plug-in is left as it was read.
 The transparency written after the marker is the object's own. A blend
 is a knockout group there.
 
+**Single-path appearances (2027-01-01).** For an ordinary path in a
+layer or group, the reader checks whether the appearance is exactly
+one solid fill followed by one solid stroke. Each can be inside one
+plain, unnamed group. The two paths have to match the source exactly,
+including direction, control points and closure. An open stroke with
+its ends touching is different from a closed stroke.
+
+The source supplies geometry, node types, name, turned box and object
+state. The drawn paths supply the paint, tint, fill rule, pen and dashes.
+That gives a single editable path. A named style loses its link and the
+import reports it. Reversed order, extra paints, clipping, non-default
+transparency, overprint, effects and named pieces keep their drawn look.
+The normal comparison with the file's page still applies.
+
 **Reading source paths (2026-12-31).** For the five path plug-ins above,
 the record reader can retain the hidden group in `Node::plugin_source`.
 This is separate from children, painted paths, text stories and appearance

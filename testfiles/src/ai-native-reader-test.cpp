@@ -1507,6 +1507,75 @@ TEST(AiNativeReader, PatternsThatArentReadOnlyCostWhatUsesThem)
     read_ok(records(layer("L", plain), setup + "%AI5_BeginPalette\n0 0 Pb\n(Old) 0 0 1 1 0 0 0 0 0 [1 0 0 1 0 0] p\n(Old) Pc\nPB\n%AI5_EndPalette\n"));
 }
 
+TEST(AiNativeReader, MatchingAppearancePaintsBecomeOneEditablePath)
+{
+    std::string const geometry = "3 4 m\n12 4 17 8 22 14 c\n24 35 L\n";
+    auto const fill = "1 XR\n0 0.5 1 0 (Ink) 0.75 x\n" + geometry + "f\n";
+    auto const stroke = "0 0 0 1 K\n2.5 w\n1 J\n2 j\n[4 2] 1 d\n" + geometry + "s\n";
+    auto const source = hidden("0.5 g\n" + geometry + "f\n/ArtDictionary :\n"
+                               "(Emblem) /UnicodeString (AIArtName) ,\n(0.25) /String (BBAccumRotation) ,\n;\n");
+    for (bool grouped : {false, true}) {
+        auto part = [=](std::string const &paint) { return grouped ? "u\n" + paint + "U\n9 () XW\n" : paint; };
+        auto const art = "u\n" + part(fill) + part(stroke) + "U\n" + source +
+                         "1 (Style) XW\n1 0.15 0 0 0 Xy\n0 g\n" + rect(50, 0, 55, 5) + "f\n";
+        auto const doc = read_ok(records(layer("L", art)));
+        ASSERT_EQ(doc.layers.size(), 1u);
+        auto const &kids = doc.layers[0].children;
+        ASSERT_EQ(kids.size(), 2u);
+        auto const &n = kids.front();
+        ASSERT_EQ(n.kind, Node::Kind::Path);
+        EXPECT_TRUE(n.named_path_style);
+        EXPECT_FALSE(n.drawn_look);
+        EXPECT_EQ(n.name, "Emblem");
+        EXPECT_EQ(n.box_rotation, .25);
+        EXPECT_TRUE(n.evenodd);
+        ASSERT_EQ(n.path.size(), 1u);
+        EXPECT_TRUE(n.path.front().closed());
+        EXPECT_EQ(n.nodetypes, "cscc");
+        ASSERT_TRUE(n.fill && n.stroke);
+        ASSERT_GE(n.fill->ink, 0);
+        EXPECT_EQ(doc.inks.at(n.fill->ink).name, "Ink");
+        EXPECT_EQ(n.fill->tint, .25);
+        EXPECT_EQ(n.stroke->color, Color::cmyk(0, 0, 0, 1));
+        EXPECT_EQ(n.stroke_style.width, 2.5);
+        EXPECT_EQ(n.stroke_style.cap, 1);
+        EXPECT_EQ(n.stroke_style.join, 2);
+        EXPECT_EQ(n.stroke_style.dash, (std::vector<double>{4, 2}));
+        EXPECT_EQ(n.stroke_style.dash_offset, 1.);
+        EXPECT_TRUE(n.transparency.is_default());
+        EXPECT_EQ(kids.back().transparency.opacity, .15);
+        EXPECT_EQ(doc.drawn_looks, 0u);
+        EXPECT_EQ(doc.commented_kept, 0u);
+    }
+}
+
+TEST(AiNativeReader, AppearanceRequiresExactGeometryOrderAndPlainPaints)
+{
+    auto const path = rect(0, 0, 10, 10);
+    auto const fill = "0 g\n" + path + "f\n";
+    auto const stroke = "0 G\n" + path + "s\n";
+    auto const look = "u\n" + fill + stroke + "U\n";
+    auto const source = hidden("0 g\n" + path + "f\n");
+    auto check = [&](std::string const &drawn, std::string const &original) {
+        auto const doc = read_ok(records(layer("L", drawn + original + "1 () XW\n")));
+        ASSERT_EQ(doc.layers.size(), 1u);
+        ASSERT_EQ(doc.layers[0].children.size(), 1u);
+        auto const &n = doc.layers[0].children.front();
+        EXPECT_EQ(n.kind, Node::Kind::Group) << drawn;
+        EXPECT_TRUE(n.drawn_look);
+        EXPECT_EQ(doc.drawn_looks, 1u);
+    };
+    check("u\n" + stroke + fill + "U\n", source);
+    check("u\n" + fill + fill + stroke + "U\n", source);
+    check("u\n" + fill + "0 G\n" + path + "S\nU\n", source); // Open at the same endpoint.
+    check("u\n" + fill + "0 G\n" + rect(0, 0, 10.001, 10) + "s\nU\n", source);
+    check(look, hidden("0 g\n" + rect(0, 0, 9, 10) + "f\n"));
+    check("u\n" + fill + "0 0.5 0 0 0 Xy\n" + stroke + "U\n", source);
+    check("u\n" + fill + "1 R\n" + stroke + "U\n", source);
+    check("u\n" + fill + hidden("/ArtDictionary :\n(Part) /UnicodeString (AIArtName) ,\n;\n") +
+          stroke + "U\n", source);
+}
+
 TEST(AiNativeReader, DrawnLookReplacesItsObject)
 {
     // The drawn look (a group) comes first; the object itself follows on %_ lines.
