@@ -11,6 +11,7 @@
  */
 
 #include "build-drawing.h"
+#include "build-dashes.h"
 #include "build-patterns.h"
 #include "overprint.h"
 #include "object/sp-pattern.h"
@@ -1103,7 +1104,7 @@ void DrawContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
 
 void DrawContext::set_dashes(SPStyle const *style)
 {
-    auto values = style->stroke_dasharray.get_computed();
+    auto values = pdf_dashes(*style);
     if (!values.empty()) {
         _ctx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
     } else if (inherits_dashes(style)) {

@@ -808,6 +808,9 @@ In a PDF:
   line or word had a gradient or pattern of its own, it wasn't printed at all.
 - **A repeating or mirrored gradient** used by more than one object was placed by the box around all of them.
 - **A line set to be solid inside a dashed group** printed dashed. Type with a single dash length printed solid.
+- **A dash could print where the gap belonged** when a pattern had an odd number of lengths.
+  PROOF writes both halves of the repeat so PDF readers can place the starting point correctly.
+  This applies to shape strokes, text and strokes in pattern tiles.
 - **Sharp corners of stroked type** got PDF's miter limit of 10 where nothing sets one, as shapes did before.
 - **A drawing inside the drawing** (an `<svg>` in another, from other programs) ignored its place, size and view box.
 - **A pattern on an object with a fading gradient stroke** let the pattern's colours decide how opaque it was.

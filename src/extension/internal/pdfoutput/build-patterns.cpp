@@ -11,6 +11,7 @@
  */
 
 #include "build-patterns.h"
+#include "build-dashes.h"
 #ifdef PROOF_CAPYPDF_ICC_SEPARATION
 #include "3rdparty/capypdf-version.h"
 #endif
@@ -1143,7 +1144,7 @@ std::optional<CapyPDF_PatternId> Document::get_hatch_pattern(SPHatch const *hatc
             pattern._ctx.cmd_M(style->stroke_miterlimit.value);
             pattern._ctx.cmd_J(get_linecap(style->stroke_linecap.computed));
             pattern._ctx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
-            if (auto dashes = style->stroke_dasharray.get_computed(); !dashes.empty()) {
+            if (auto dashes = pdf_dashes(*style); !dashes.empty()) {
                 pattern._ctx.cmd_d(dashes.data(), dashes.size(), style->stroke_dashoffset.computed);
             }
             if (auto const opacity = style->stroke_opacity.as_double(); opacity < 1.0) {

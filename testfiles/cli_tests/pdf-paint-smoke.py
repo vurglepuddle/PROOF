@@ -107,6 +107,8 @@ CASES.update({
     "paint-order": R.format('fill="#06c" stroke="#d22" stroke-width="14" style="paint-order:stroke"'),
     "paint-order-half": R.format('fill="#06c" stroke="#d22" stroke-width="14" stroke-opacity=".5" style="paint-order:stroke"'),
     "dash": R.format('fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="12 5 3" stroke-dashoffset="7"'),
+    "dash-odd-phase": '<g stroke="#d22" stroke-width="9" stroke-dasharray="10" stroke-dashoffset="15"><path d="M10 20H90"/><path d="M10 50H90" stroke-dasharray="10 10"/><path d="M10 80H90" stroke-dashoffset="-5"/></g>',
+    "dash-three-phase": '<g stroke="#06c" stroke-width="9" stroke-dasharray="6 9 4" stroke-dashoffset="25"><path d="M10 30H90"/><path d="M10 70H90" stroke-dasharray="6 9 4 6 9 4"/></g>',
     "dash-round": R.format('fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="0 12" stroke-linecap="round"'),
     "dash-negative": R.format('fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="12 5" stroke-dashoffset="-7"'),
     "dash-pathlength": R.format('fill="none" stroke="#d22" stroke-width="6" stroke-dasharray="10 7" pathLength="100"'),

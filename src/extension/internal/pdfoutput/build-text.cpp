@@ -11,6 +11,7 @@
  */
 
 #include "build-text.h"
+#include "build-dashes.h"
 
 #include "build-drawing.h"
 #include "export-outlines.h"
@@ -127,7 +128,7 @@ void TextContext::set_paint_style(StyleMap const &map, SPStyle const *style, SPS
         _tx.cmd_j(get_linejoin(style->stroke_linejoin.computed));
     }
     if (map.contains(SPAttr::STROKE_DASHARRAY) || map.contains(SPAttr::STROKE_DASHOFFSET)) {
-        auto values = style->stroke_dasharray.get_computed();
+        auto values = pdf_dashes(*style);
         if (!values.empty()) {
             _tx.cmd_d(values.data(), values.size(), style->stroke_dashoffset.computed);
         } else if (_dashed) {
