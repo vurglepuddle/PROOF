@@ -562,6 +562,51 @@ TEST_F(PreflightReportTest, InvalidAndRecolouredStopsDoNotMakeAnExtraPlate)
     EXPECT_EQ(count(report, Rule::InkDefinition), 1u);
 }
 
+TEST_F(PreflightReportTest, KnockoutNamesThePlacementOncePerAffectedPage)
+{
+    load(R"svg(<defs>
+      <view id="front" viewBox="0 0 192 96"/>
+      <view id="back" viewBox="224 0 80 96"/>
+      <clipPath id="left"><rect width="18" height="96"/></clipPath>
+      <g id="source" proof:knockout="on" opacity=".8">
+        <g><rect width="35" height="15"/><rect width="44" height="12"/></g>
+        <rect x="20" width="22" height="20" opacity=".5"/>
+        <rect x="22" width="12" height="10"/>
+      </g>
+    </defs>
+    <use id="first" xlink:href="#source"/>
+    <use id="second" xlink:href="#source" x="236"/>
+    <use id="third" xlink:href="#source" x="2048"/>
+    <use id="clipped" xlink:href="#source" clip-path="url(#left)"/>
+    <use id="hidden" xlink:href="#source" display="none"/>
+    <use id="transparent" xlink:href="#source" opacity="0"/>
+    <g id="outer" proof:knockout="on">
+       <use id="nested" xlink:href="#source" x="80"/>
+       <rect x="95" width="20" height="30"/>
+    </g>
+    <g id="split" proof:knockout="on">
+      <rect width="18" height="15"/><rect x="235" width="18" height="15"/>
+      <rect width="20" height="18" visibility="hidden"/>
+    </g>
+    <g proof:knockout="neutral"><rect width="9" height="15"/><rect width="13" height="15"/></g>)svg");
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const report = inspect(*doc);
+    ASSERT_EQ(count(report, Rule::KnockoutGroup), 4u) << json(report);
+    auto const check = [&](std::string const &id, std::string const &source, unsigned page) {
+        EXPECT_EQ(std::ranges::count_if(report.findings, [&](auto const &f) {
+            return f.rule == Rule::KnockoutGroup && f.severity == Severity::Warning && f.object == id &&
+                   f.source == source && f.page == page;
+        }), 1);
+    };
+    check("first", "source", 1);
+    check("second", "source", 2);
+    check("nested", "source", 1);
+    check("outer", "outer", 1);
+    EXPECT_NE(json(report).find("\"knockout-group\""), std::string::npos);
+    EXPECT_EQ(json(report), json(inspect(*doc)));
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+}
+
 TEST_F(PreflightReportTest, PageIntersectionsAndClips)
 {
     load(R"svg(<defs>

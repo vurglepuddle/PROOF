@@ -43,7 +43,7 @@ enum class Rule {
     ThinStroke, UnevenStroke, Hairline, StrokeUnknown, BleedQuestion, SolidCrossing,
     BleedOmitted, SolidCrossingOmitted, UnbledEdge, SolidCrossingUnbledEdge, InkConflict, SimilarInkNames, InkDefinition,
     UnknownItem, MissingSource, Limits, PageSize, TextSpanOpacity, HighCmykImage, PictureCmykUnknown,
-    DeviceNPreview, TextPathDecoration, TextPathDecorationGap
+    DeviceNPreview, TextPathDecoration, TextPathDecorationGap, KnockoutGroup
 };
 
 struct Measurement {

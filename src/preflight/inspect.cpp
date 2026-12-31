@@ -118,12 +118,24 @@ struct ObliqueViewport {
     Geom::Affine frame;
 };
 
+// A knockout can change where two different children paint. Share the
+// walk's page, instance and clip decisions, even for a child with many
+// leaves. A null first child means we have already reported this page.
+struct Knockout {
+    Knockout *outer;
+    SPItem const &group;
+    SPItem const &placement;
+    SPItem const *child = nullptr;
+    std::unordered_map<unsigned, SPItem const *> first;
+};
+
 struct Location {
     SPItem const *instance = nullptr;
     SPStyle const *context = nullptr;
     Geom::OptRect clip;
     ObliqueViewport const *viewport = nullptr;
     bool effects = false;
+    Knockout *knockout = nullptr;
 };
 
 // Scan only opaque retained CMYK samples that SPImage has already verified.
@@ -601,6 +613,15 @@ struct Capture {
                 report.findings.back().page = page;
             }
             if (page && bounds && painted) {
+                for (auto *k = where.knockout; k; k = k->outer) {
+                    if (++capture.page_tests > max_page_tests) return capture.stop();
+                    auto [it, fresh] = k->first.try_emplace(page, k->child);
+                    if (fresh || !it->second || it->second == k->child) continue;
+                    if (report.findings.size() >= max_findings) return capture.stop();
+                    report.findings.push_back({Rule::KnockoutGroup, Severity::Warning, name_of(k->placement),
+                                               name_of(k->group), page});
+                    it->second = nullptr;
+                }
                 auto &sheet = capture.sheets[page - 1];
                 auto const &info = report.pages[page - 1];
                 // The trim, even on a sheet with full bleed. These are the
@@ -794,9 +815,17 @@ struct Capture {
                 if (!where.instance) where.instance = &item;
                 where.context = item.style;
             }
+            std::optional<Knockout> knockout;
+            if (auto flag = item.getAttribute("proof:knockout");
+                flag && std::string_view(flag) == "on" && is<SPGroup>(&item)) {
+                where.knockout = &knockout.emplace(Knockout{where.knockout, item, where.instance ? *where.instance : item});
+            }
             for (auto const &child : item.children) {
                 if (result.truncated) break;
-                if (auto part = cast<SPItem>(&child)) walk(*part, where, depth + 1);
+                if (auto part = cast<SPItem>(&child)) {
+                    if (knockout) knockout->child = part;
+                    walk(*part, where, depth + 1);
+                }
             }
         } else {
             leaf(item, where, matrix);
