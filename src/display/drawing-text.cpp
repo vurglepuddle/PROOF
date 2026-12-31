@@ -504,8 +504,7 @@ unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::I
                 dc.transform(_ctm);
             }
             if (has_stroke) {
-                _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
-                                    _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+                _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0);
                 if (_stroke && !style_vector_effect_stroke) {
                     cairo_set_matrix(dc.raw(), &matrix);
                     dc.transform(_stroke->transform);
@@ -522,7 +521,8 @@ unsigned DrawingText::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::I
                     }
                 }
 
-                dc.strokePreserve();
+                _nrstyle.strokePreserve(dc, _stroke ? _stroke->dash_expansion : 1.0,
+                                        _stroke ? _stroke->offset_expansion : 1.0);
             }
         }
         {

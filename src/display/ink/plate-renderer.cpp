@@ -9,6 +9,7 @@
 #include "colors/cms/transform.h"
 #include "util/scope_exit.h"
 #include "colors/ink/plate-scene.h"
+#include "display/stroke-dashes.h"
 #include "object/gradient-perceptual.h"
 
 namespace Inkscape::Ink {
@@ -42,8 +43,7 @@ void draw(cairo_t *cr, PlatePath const &path, Geom::Affine const &to_tile)
         cairo_set_miter_limit(cr, pen->miter_limit);
         cairo_set_line_cap(cr, pen->cap);
         cairo_set_line_join(cr, pen->join);
-        cairo_set_dash(cr, pen->dashes.data(), pen->dashes.size(), pen->dash_offset);
-        cairo_stroke(cr);
+        stroke_with_dashes(cr, pen->dashes, pen->dash_offset, false);
     } else {
         cairo_fill(cr);
     }

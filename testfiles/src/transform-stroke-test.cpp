@@ -857,6 +857,27 @@ TEST_F(TransformStrokeTest, CircularStrokeSurvivesExtremeScaleAndUndo)
     check(*doc);
 }
 
+TEST_F(TransformStrokeTest, EnlargedDashesKeepTheirVisibleGaps)
+{
+    auto doc = load("<path d='M0 0H.0012' stroke-width='.00006' stroke-dasharray='.0002 .0001' "
+                    "stroke-dashoffset='-.00005' transform='translate(20 20) scale(100000)'/>"
+                    "<path d='M0 0H.0012' stroke-width='.00006' stroke-dasharray='.0002 .0001' "
+                    "stroke-dashoffset='-.00005' style='paint-order:stroke fill' "
+                    "transform='translate(140 40) scale(-100000 100000)'/>"
+                    "<path d='M20 60H140'/>");
+    doc->ensureUpToDate();
+    Display display(*doc);
+    auto image = display.pixels();
+    auto painted = [&](int x, int y) { return image[(y * 640 + x) * 4 + 3] > 127; };
+    for (int x : {2, 12, 28, 42, 59, 89, 104, 117}) {
+        SCOPED_TRACE(x);
+        bool on = (x + 25) % 30 < 20;
+        EXPECT_EQ(painted(20 + x, 20), on);
+        EXPECT_EQ(painted(139 - x, 40), on);
+        EXPECT_TRUE(painted(20 + x, 60));
+    }
+}
+
 TEST_F(TransformStrokeTest, OutlinedDashesUseLocalLengthsAndWrapThePhase)
 {
     // Four ways of drawing the same 120-unit rule, plus the phase and

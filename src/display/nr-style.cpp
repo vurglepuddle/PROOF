@@ -22,6 +22,7 @@
 #include "display/drawing-pattern.h"
 #include "display/drawing-surface.h"
 #include "display/stroke-transform.h"
+#include "display/stroke-dashes.h"
 
 #include "object/mask-paint.h"
 #include "object/sp-gradient.h"
@@ -409,8 +410,7 @@ void NRStyle::applyTextDecorationFill(Inkscape::DrawingContext &dc, CairoPattern
     // Fill rule does not matter, no intersections.
 }
 
-void NRStyle::applyStroke(Inkscape::DrawingContext &dc, CairoPatternUniqPtr const &cp, double expansion,
-                          double dash_expansion, double offset_expansion) const
+void NRStyle::applyStroke(Inkscape::DrawingContext &dc, CairoPatternUniqPtr const &cp, double expansion) const
 {
     dc.setSource(cp.get());
     if (data.hairline) {
@@ -421,12 +421,17 @@ void NRStyle::applyStroke(Inkscape::DrawingContext &dc, CairoPatternUniqPtr cons
     dc.setLineCap(data.line_cap);
     dc.setLineJoin(data.line_join);
     dc.setMiterLimit(data.miter_limit);
+}
+
+void NRStyle::strokePreserve(DrawingContext &dc, double dash_expansion, double offset_expansion) const
+{
+    auto const offset = data.dash_offset * offset_expansion;
     if (dash_expansion == 1.0 || data.dash.empty()) {
-        dc.setDash(data.dash, data.dash_offset * offset_expansion);
+        stroke_with_dashes(dc.raw(), data.dash, offset, true);
     } else {
         auto dash = data.dash;
         for (auto &value : dash) value *= dash_expansion;
-        dc.setDash(dash, data.dash_offset * offset_expansion);
+        stroke_with_dashes(dc.raw(), dash, offset, true);
     }
 }
 

@@ -478,6 +478,24 @@ TEST_F(PlateSceneTest, CaptureLeavesTheDocumentAndUndoAloneAndSurvivesClose)
     }
 }
 
+TEST_F(PlateSceneTest, EnlargedCyanDashesKeepTheirVisibleGaps)
+{
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1"
+           width="160" height="40" proof:color-mode="CMYK">
+        <path d="M0 0H.0012" fill="none" stroke="device-cmyk(1 0 0 0)" stroke-width=".00006"
+              stroke-dasharray=".0002 .0001" stroke-dashoffset="-.00005"
+              transform="translate(20 20) scale(100000)"/>
+      </svg>)svg"));
+    ASSERT_TRUE(doc);
+    auto const sheet = render_plates(PlateScene::capture(*doc, 1), 96);
+    ASSERT_EQ(sheet.status, RenderStatus::Complete);
+    ASSERT_EQ(sheet.data.size(), 4u * 160 * 40);
+    for (int x : {2, 12, 28, 42, 59, 89, 104, 117}) {
+        EXPECT_NEAR(sheet.data[160 * 20 + 20 + x], (x + 25) % 30 < 20 ? 1. : 0., .001) << x;
+    }
+}
+
 TEST_F(PlateSceneTest, KnockoutKeepsOnlyTheTopTintAndItsBackdrop)
 {
     auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(

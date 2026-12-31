@@ -228,8 +228,7 @@ void DrawingShape::_renderStroke(DrawingContext &dc, RenderContext &rc, Geom::In
             dc.restore();
             dc.save();
         }
-        _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
-                            _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+        _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0);
         if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
         if (_stroke && !style_vector_effect_stroke) {
             cairo_set_matrix(dc.raw(), &matrix);
@@ -247,7 +246,8 @@ void DrawingShape::_renderStroke(DrawingContext &dc, RenderContext &rc, Geom::In
             }
         }
 
-        dc.strokePreserve();
+        _nrstyle.strokePreserve(dc, _stroke ? _stroke->dash_expansion : 1.0,
+                                _stroke ? _stroke->offset_expansion : 1.0);
         dc.newPath(); // clear path
     }
 }
@@ -321,8 +321,7 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                     dc.save();
                 }
                 if (has_stroke) {
-                    _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0,
-                                        _stroke ? _stroke->dash_expansion : 1.0, _stroke ? _stroke->offset_expansion : 1.0);
+                    _nrstyle.applyStroke(dc, has_stroke, _stroke ? _stroke->width_expansion : 1.0);
                     if (_paint_preview && _paint_preview->stroke) _pinSource(dc, has_stroke.get());
                     if (_stroke && !style_vector_effect_stroke) {
                         cairo_set_matrix(dc.raw(), &matrix);
@@ -340,7 +339,8 @@ unsigned DrawingShape::_renderItem(DrawingContext &dc, RenderContext &rc, Geom::
                         }
                     }
 
-                    dc.strokePreserve();
+                    _nrstyle.strokePreserve(dc, _stroke ? _stroke->dash_expansion : 1.0,
+                                            _stroke ? _stroke->offset_expansion : 1.0);
                 }
                 dc.newPath(); // clear path
             } // has fill or stroke pattern

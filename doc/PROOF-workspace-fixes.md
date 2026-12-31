@@ -333,6 +333,13 @@ of an odd-length dash list. Tiny local paths and pens are scaled together
 while computing the outline to reduce rounding on the polygon grid. The
 general outline is still an approximation.
 
+At high enlargement, a gap can be very small in a path's own coordinates
+and several pixels wide on the page. If Cairo drops those gaps, the canvas
+and ink preview retry with different units for the pen and dash pattern.
+This leaves the path and paint in place. The same stroke appears in
+`TransformStrokeTest.EnlargedDashesKeepTheirVisibleGaps` and
+`PlateSceneTest.EnlargedCyanDashesKeepTheirVisibleGaps`.
+
 ## Shift moves along 45 degrees too (2026-12-24)
 
 Shift+drag with the Selection tool keeps to the nearest of eight directions,
