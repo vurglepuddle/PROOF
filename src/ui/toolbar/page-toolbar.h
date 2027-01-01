@@ -62,8 +62,7 @@ private:
     PageToolbar(Glib::RefPtr<Gtk::Builder> const &builder);
 
     void labelEdited();
-    void bleedsEdited();
-    void marginsEdited();
+    void boxEdited(Gtk::Entry &entry);
     void marginSideEdited(BoxSide side, UI::Widget::SpinButton const &entry);
     void sizeChoose(const std::string &preset_key);
     void sizeChanged();
@@ -109,7 +108,7 @@ private:
     std::unique_ptr<UI::Widget::UnitTracker> _unit_tracker;
     OperationBlocker _blocker;
 
-    double _unit_to_size(std::string number, std::string unit_str, std::string const &backup);
+    Glib::ustring _displayed_size;
 };
 
 } // namespace Toolbar

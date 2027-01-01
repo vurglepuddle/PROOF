@@ -105,6 +105,27 @@ implementation's `output_prefs()` (`nullopt` keeps the generated dialog). Only t
 (`PdfOutput`) answers it, and the writer itself never opens a window: native `.ai` saving calls it
 with its own hidden options.
 
+## Set margins and bleed with the Page tool
+
+Enter **Margins** on the Page toolbar, or use the button inside the
+field to open the four individual margins and **Page Bleed**. Press
+Enter after typing a measurement.
+
+- `3 mm`, `1/8 in` or `2 mm + 2 pt` sets all four sides.
+- For different sides, keep each number and unit together. `3mm 2mm`
+  gives 3 mm at the top and bottom and 2 mm on the left and right.
+  A third length replaces the bottom. A fourth sets the left.
+  A percentage remains relative to the page.
+- In a list, a signed number starts a side. `6px -2px` gives two
+  values. To subtract and use the result everywhere, type `6px - 2px`.
+- Use `0` to clear the measurement. An unfinished edit leaves the
+  drawing unchanged. Reopening a rounded measurement keeps its precision.
+
+For the page size itself, choose a preset or enter width and height.
+`15x10cm` uses centimetres for both. Separate calculated dimensions
+with `x` or `×`, as in `(210mm + 6mm) x 297mm`. In calculations,
+plain numbers use the document display unit.
+
 ## Copy settings from a .joboptions file
 
 Choose **Copy from File…** beside the PDF preset list and select one local

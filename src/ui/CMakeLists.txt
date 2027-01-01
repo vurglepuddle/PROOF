@@ -63,6 +63,7 @@ target_sources(inkscape_base PRIVATE
 	toolbar/mesh-toolbar.cpp
 	toolbar/node-toolbar.cpp
 	toolbar/objectpicker-toolbar.cpp
+	toolbar/page-input.cpp
 	toolbar/page-toolbar.cpp
 	toolbar/paintbucket-toolbar.cpp
 	toolbar/pencil-toolbar.cpp
@@ -499,6 +500,7 @@ target_sources(inkscape_base PRIVATE
 	toolbar/mesh-toolbar.h
 	toolbar/node-toolbar.h
 	toolbar/objectpicker-toolbar.h
+	toolbar/page-input.h
 	toolbar/page-toolbar.h
 	toolbar/paintbucket-toolbar.h
 	toolbar/pencil-toolbar.h

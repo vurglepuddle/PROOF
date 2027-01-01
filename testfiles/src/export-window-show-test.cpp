@@ -20,6 +20,10 @@
 #include "type-settings.h"
 #include "text-editing.h"
 #include "ui/toolbar/text-toolbar.h"
+#include "ui/toolbar/page-toolbar.h"
+#include "page-manager.h"
+#include "object/sp-page.h"
+#include "desktop-test-application.h"
 #include "ui/tools/text-tool.h"
 #include "document.h"
 #include "desktop.h"
@@ -61,9 +65,7 @@ namespace Inkscape::UI::Dialog {
 static void setup_pictures()
 {
     static bool const ready = [] {
-        if (!Application::exists()) Application::create(false);
-        gtk_init();
-        Gtk::init_gtkmm_internals();
+        init_desktop_test_application("ExportWindowPictures");
         UI::Widget::register_all();
         Extension::init();
         return true;
@@ -3379,6 +3381,94 @@ TEST(TextToolbarPictures, HebrewReadingOrder)
     desktop.getSelection()->clear();
     wait_for_paint();
     EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
+}
+
+TEST(PageToolbarPictures, RejectsPartialEntriesAndReadsTheMarginSpin)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg width="200" height="300" viewBox="0 0 100 100" preserveAspectRatio="none"
+             xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+          <sodipodi:namedview inkscape:document-units="px"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    Gtk::Window window;
+    Toolbar::PageToolbar toolbar;
+    toolbar.setDesktop(&desktop);
+    window.set_child(toolbar);
+    auto close = scope_exit([&] {
+        window.unset_focus();
+        toolbar.setDesktop(nullptr);
+        window.unset_child();
+        window.close();
+    });
+    window.set_default_size(1300, 96);
+    window.present();
+    wait_for_paint();
+    auto find = [&](char const *name) { return UI::find_widget_by_name(toolbar, name, false); };
+    auto size = dynamic_cast<Gtk::Entry *>(find("PageSize"));
+    auto margins = dynamic_cast<Gtk::Entry *>(find("PageMargins"));
+    auto bleed = dynamic_cast<Gtk::Entry *>(find("PageBleed"));
+    auto right = dynamic_cast<UI::Widget::InkSpinButton *>(find("PageMarginRight"));
+    ASSERT_TRUE(size && margins && bleed && right);
+    auto enter = [](Gtk::Entry &entry, char const *text) {
+        entry.set_text(text);
+        g_signal_emit_by_name(entry.gobj(), "activate");
+    };
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto &pages = doc->getPageManager();
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    enter(*size, "200px x 300px / 0");
+    EXPECT_TRUE(size->has_css_class("error"));
+    EXPECT_EQ(size->get_text(), "200px x 300px / 0");
+    enter(*margins, "8px invalid");
+    EXPECT_TRUE(margins->has_css_class("error"));
+    EXPECT_EQ(margins->get_text(), "8px invalid");
+    EXPECT_FALSE(pages.hasPages());
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+    enter(*margins, "6px 4px");
+    EXPECT_FALSE(margins->has_css_class("error"));
+    auto page = pages.getSelected();
+    ASSERT_TRUE(page);
+    EXPECT_DOUBLE_EQ(page->getMarginSide(BOX_RIGHT), 2);
+    g_signal_emit_by_name(margins->gobj(), "icon-press", GTK_ENTRY_ICON_PRIMARY);
+    wait_for_paint();
+    ASSERT_TRUE(right->get_mapped());
+    EXPECT_DOUBLE_EQ(right->get_value(), 4);
+    right->set_value(10.);
+    EXPECT_DOUBLE_EQ(page->getMarginSide(BOX_RIGHT), 5);
+    EXPECT_DOUBLE_EQ(page->getMarginSide(BOX_LEFT), 2);
+    EXPECT_DOUBLE_EQ(page->getMarginSide(BOX_TOP), 2);
+    auto const after_margin = sp_repr_save_buf(doc->getReprDoc());
+    enter(*bleed, "1/0");
+    EXPECT_EQ(bleed->get_text(), "1/0");
+    EXPECT_TRUE(bleed->has_css_class("error"));
+    EXPECT_EQ(after_margin, sp_repr_save_buf(doc->getReprDoc()));
+    enter(*bleed, "1/8 in");
+    EXPECT_FALSE(bleed->has_css_class("error"));
+    EXPECT_EQ(bleed->get_text(), page->getBleedLabel());
+    EXPECT_DOUBLE_EQ(page->getBleedSide(BOX_TOP), 4);
+    EXPECT_DOUBLE_EQ(page->getBleedSide(BOX_LEFT), 6);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_EQ(after_margin, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_DOUBLE_EQ(page->getBleedSide(BOX_TOP), 0.);
+    EXPECT_DOUBLE_EQ(page->getBleedSide(BOX_LEFT), 0.);
+    EXPECT_EQ(page->getBleed(), page->getRect());
+    enter(*size, "(150px + 10px) x 120px * 2");
+    doc->ensureUpToDate();
+    EXPECT_FALSE(size->has_css_class("error"));
+    EXPECT_NEAR(pages.getSelectedPageRect().width(), 160, 1e-5);
+    EXPECT_NEAR(pages.getSelectedPageRect().height(), 240, 1e-5);
 }
 
 TEST(DocumentTypePictures, ApplyResetSwitch)

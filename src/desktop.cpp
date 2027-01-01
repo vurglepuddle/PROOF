@@ -1064,8 +1064,12 @@ SPDesktop::scroll_absolute (Geom::Point const &point)
         boxtool->_vpdrag->updateLines();
     }
 
-    _widget->get_canvas_grid()->updateRulers();
-    _widget->get_canvas_grid()->updateScrollbars(_current_affine.getZoom());
+    // A named view can also own a desktop without window controls.
+    // Keep its canvas in sync during a page resize.
+    if (_widget) {
+        _widget->get_canvas_grid()->updateRulers();
+        _widget->get_canvas_grid()->updateScrollbars(_current_affine.getZoom());
+    }
 }
 
 /**
