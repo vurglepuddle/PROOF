@@ -123,9 +123,9 @@ case "$scope" in
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed,window}
                         test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
-                        test_util-expression-evaluator
+                        test_util-expression-evaluator test_page-management test_svg-box test_export-window-show
                         test_pdf-outline test_svg-extension) ;;
-    # Whole suites that no other scope builds.
+    # Whole-suite coverage. Preflight also checks selected page edits.
     suites)    targets=(test_geom-kernel test_path-unite test_boolop-attr test_mcp-{json,protocol,pipe,tools}
                         test_ai-native-reader test_ai-native-writer-gradient test_extensions-pdfoutput
                         test_tiff-pixels test_psd-pixels test_ink-model test_path-print-settings test_clip-blend
@@ -562,6 +562,19 @@ case "$scope" in
             PdfExportSettingsTest.PrintFieldsAcceptLengthsFractionsAndArithmetic \
             PdfExportSettingsTest.RejectedLinkedBleedKeepsTheOtherSides \
             PdfExportSettingsTest.ReviewDroppedSettingsPreservesUnrelatedBleedEdits
+        run_suite test_page-management \
+            MultiPageTest.UndoRemovedInsetsRestoresGeometry \
+            PageInputTest.CustomSizeKeepsShorthandAndEvaluatesBothSides \
+            PageInputTest.EditingOneMarginKeepsAllUntouchedDigits \
+            PageInputTest.RejectedAndZeroInputsKeepTheOriginalDrawing \
+            PageInputTest.OnePhysicalBleedScalesBothAxesAndUndoesAsOneEdit \
+            PageInputTest.ShorthandAndAtomicSideEditsKeepPercentagesAndPrecision
+        run_suite test_svg-box \
+            SvgBoxTest.ZeroSidesAndUnequalDisplayScales
+        INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_export-window-show \
+            ExportWindowPictures.CustomAreaLengthExpressions \
+            PageToolbarPictures.RejectsPartialEntriesAndReadsTheMarginSpin \
+            DocumentTypePictures.PercentageCalculationsValidateBeforeApply
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
             ExportWindow.StoredHintNearAPresetKeepsItsPixels \

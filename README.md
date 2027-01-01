@@ -100,6 +100,10 @@ its separations against the printer’s requirements before production.
 
 ## Editing and output
 
+- **Calculate in a field.** Type `1/8 in` for a [bleed](doc/PROOF-export-pdf.md#set-margins-and-bleed-with-the-page-tool)
+  or corner radius, `2 mm + 3 pt` for a stroke width or `9 pt + 3 pt`
+  for [type](doc/PROOF-type.md#font-size-units). Bare numbers use the unit
+  shown. For [raster export](doc/PROOF-export-window.md), try `1920px / 2`.
 - **Workspace.** Edit anchors with [Direct Selection](doc/PROOF-direct-selection.md)
   and adjust [Live Corners](doc/PROOF-live-corners.md) on the canvas.
   A dot marks each chosen corner. Drag to see the two new anchors
