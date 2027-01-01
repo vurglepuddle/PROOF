@@ -145,6 +145,18 @@ a new colour or name before drawing makes a separate pattern for the new
 shapes, so existing work keeps its previous appearance. Stock patterns with
 clips or gradients keep their own resources. Hatches still need a selection.
 
+## Transform in Properties
+
+Enter a length in X, Y, Width or Height. A bare number uses the displayed
+unit. For instance, entering `1/2 in + 3pt` in Width gives 39 points.
+Positions can also be negative, as in `-1/8 in`. The reference point and
+aspect ratio lock keep their usual meaning.
+
+Rotation accepts degrees, radians, gradians and turns. Try `90° / 2` for
+45 degrees or `0.25 turn` for a quarter turn. Incomplete calculations
+such as `6*`, units of the wrong kind and values outside the control's
+range leave the artwork and its undo history alone.
+
 ## Opacity in Properties
 
 Type a percentage or a calculation in the compact fill, stroke or object

@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 #include <ranges>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/label.h>
@@ -43,7 +42,6 @@
 #include "document.h"
 #include "inkscape.h"
 #include "libnrtype/font-lister.h"
-#include "message-stack.h"
 #include "object/sp-flowdiv.h"
 #include "object/sp-flowtext.h"
 #include "object/sp-root.h"
@@ -55,17 +53,16 @@
 #include "svg/css-ostringstream.h"
 #include "text-decoration.h"
 #include "text-editing.h"
-#include "ui/accessible-status.h"
 #include "ui/builder-utils.h"
 #include "ui/dialog/dialog-container.h"
 #include "ui/icon-names.h"
 #include "ui/tools/text-tool.h"
 #include "ui/util.h"
 #include "ui/widget/combo-box-entry-tool-item.h"
+#include "ui/widget/field-input.h"
 #include "ui/widget/font-size-selector.h"
 #include "ui/widget/spinbutton.h"
 #include "ui/widget/unit-tracker.h"
-#include "util/expression-evaluator.h"
 #include "util/font-collections.h"
 #include "util/scope_exit.h"
 #include "widgets/style-utils.h"
@@ -88,25 +85,6 @@ bool is_relative(Unit const *unit)
 bool is_relative(SPCSSUnit const unit)
 {
     return unit == SP_CSS_UNIT_NONE || unit == SP_CSS_UNIT_EM || unit == SP_CSS_UNIT_EX || unit == SP_CSS_UNIT_PERCENT;
-}
-
-double parse_text_measurement(Glib::ustring const &text, UI::Widget::SpinButton &spin, Unit const &display,
-                              SPDesktop *desktop, char const *message)
-{
-    using Util::ExpressionEvaluator;
-    auto const value = ExpressionEvaluator::evaluateInput(text.raw(), display, ExpressionEvaluator::Syntax::Extended);
-    if (value) {
-        auto const &adjustment = spin.get_adjustment();
-        auto const bounded = std::clamp(*value, adjustment->get_lower(), adjustment->get_upper());
-        // Tolerate only conversion round-off at the endpoints. In particular,
-        // never turn a negative line height into zero.
-        if (std::abs(*value - bounded) <= 8 * std::numeric_limits<double>::epsilon() * std::abs(bounded)) {
-            return bounded;
-        }
-    }
-    if (desktop && desktop->messageStack()) desktop->messageStack()->flash(WARNING_MESSAGE, message);
-    announce_status(spin, message);
-    throw Util::EvaluatorException("Invalid text measurement", nullptr);
 }
 
 // Set property for object, but unset all descendents
@@ -210,7 +188,7 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
         // The tracker deliberately returns the unitless CSS unit for "lines".
         // Allow the menu label in input without ever writing it to the document.
         auto const unit = _tracker->getCurrentLabel() == "lines" ? lines.get() : _tracker->getActiveUnit();
-        return parse_text_measurement(text, _line_height_item, *unit, _desktop,
+        return UI::Widget::parse_measurement(text, _line_height_item, *unit, _desktop,
                                       _("Line height unchanged. Enter 0 to 10000 in the selected unit, or try 3 / 2."));
     });
     _letter_spacing_item.set_tooltip_text(_("Spacing between letters in px. Try -1 pt or 3 px / 2."));
@@ -221,7 +199,7 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
         spin.set_evaluator_function([this, &spin, message](Glib::ustring const &text) {
             // The shift controls read and write local dx/dy. Do not apply
             // canvas zoom or the object's transform a second time.
-            return parse_text_measurement(text, spin, *Util::UnitTable::get().getUnit("px"), _desktop, message);
+            return UI::Widget::parse_measurement(text, spin, *Util::UnitTable::get().getUnit("px"), _desktop, message);
         });
     };
     length_input(_letter_spacing_item,
@@ -234,20 +212,7 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
                  _("Vertical kerning unchanged. Enter a length from -1000 to 1000 px, or try 1/8 in."));
     _rotation_item.set_tooltip_text(_("Character rotation in degrees. Try 90° / 2 or 0.25 turn."));
     _rotation_item.set_evaluator_function([this](Glib::ustring const &text) {
-        // The unit table uses the degree sign. The evaluator reads letter
-        // suffixes, so give both spellings the same radial unit and scale.
-        static auto const degrees = [] {
-            auto unit = *Util::UnitTable::get().getUnit("°");
-            unit.abbr = "deg";
-            return unit;
-        }();
-        auto input = text;
-        if (input.bytes() <= 256) {
-            for (auto pos = input.find("°"); pos != input.npos; pos = input.find("°", pos + 3)) {
-                input.replace(pos, 1, "deg");
-            }
-        }
-        return parse_text_measurement(input, _rotation_item, degrees, _desktop,
+        return UI::Widget::parse_rotation(text, _rotation_item, _desktop,
                                       _("Character rotation unchanged. Enter -180° to 180°, or try 90° / 2."));
     });
 

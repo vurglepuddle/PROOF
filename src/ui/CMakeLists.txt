@@ -613,6 +613,7 @@ target_sources(inkscape_base PRIVATE
 	widget/events/canvas-event.h
 	widget/events/debug.h
 	widget/events/enums.h
+	widget/field-input.h
 	widget/filter-effect-chooser.h
 	widget/font-button.h
 	widget/font-collection-selector.h

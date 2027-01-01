@@ -94,6 +94,7 @@
 #include "message-stack.h"
 #include "ui/accessible-status.h"
 #include "ui/builder-utils.h"
+#include "ui/widget/field-input.h"
 #include "ui/controller.h"
 #include "ui/gridview-utils.h"
 #include "ui/icon-names.h"
@@ -498,15 +499,18 @@ void details::AttributesPanel::add_size_properties() {
     add_header(_("Transform"));
     _show_size_location = true;
     for (auto field : {&_x, &_y, &_width, &_height}) {
-        field->set_evaluator_function([this](Glib::ustring const &text) {
-            auto unit = _document ? _document->getDisplayUnit() : nullptr;
-            auto result = Util::ExpressionEvaluator(text.c_str(), unit).evaluate();
-            if (!std::isfinite(result.value) || (unit && result.dimension != (unit->isAbsolute() ? 1 : 0))) {
-                throw std::invalid_argument("Input dimensions do not match document units");
-            }
-            return result.value;
+        field->set_evaluator_function([this, field](Glib::ustring const &text) {
+            if (!_document) throw Util::EvaluatorException("No document", nullptr);
+            auto const message = field == &_x || field == &_y
+                ? _("Position unchanged. Enter a coordinate, such as -1/8 in or 12 mm + 2 pt.")
+                : _("Size unchanged. Enter a length, such as 3 in / 4 or 20 mm + 3 pt.");
+            return UI::Widget::parse_measurement(text, *field, *_document->getDisplayUnit(), _desktop, message);
         });
     }
+    _angle.set_evaluator_function([this](Glib::ustring const &text) {
+        return UI::Widget::parse_rotation(text, _angle, _desktop,
+                                      _("Rotation unchanged. Enter -360° to 360°, or try 90° / 2."));
+    });
 
     _round_loc.signal_clicked().connect([this]{
         auto [changed, x, y] = round_values(_x, _y);

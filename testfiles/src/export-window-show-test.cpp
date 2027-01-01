@@ -3394,6 +3394,102 @@ struct PropertiesTheme {
     ~PropertiesTheme() { INKSCAPE.themecontext = previous; }
 };
 
+TEST(PropertiesPictures, TransformFieldsKeepBadEditsOffTheCanvas)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    PropertiesTheme theme;
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/tools/bounding_box", 1);
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg width="200" height="120" xmlns="http://www.w3.org/2000/svg"
+             xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+             xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">
+          <sodipodi:namedview inkscape:document-units="px"/>
+          <rect id="a" x="12" y="15" width="10" height="20"/>
+          <rect id="b" x="42" y="15" width="10" height="20"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto selection = desktop.getSelection();
+    selection->set(doc->getObjectById("a"));
+    selection->add(doc->getObjectById("b"));
+    Gtk::Window host;
+    ObjectAttributes panel;
+    host.set_child(panel);
+    host.set_default_size(410, 620);
+    panel.setDesktop(&desktop);
+    auto close = scope_exit([&] {
+        host.unset_focus();
+        panel.setDesktop(nullptr);
+        host.unset_child();
+        host.close();
+    });
+    host.present();
+    wait_for_paint();
+    auto edit = [&](char const *id, char const *text) {
+        SCOPED_TRACE(id);
+        SCOPED_TRACE(text);
+        auto spin = dynamic_cast<Widget::InkSpinButton *>(UI::for_each_descendant(panel, [&](Gtk::Widget &w) {
+            return !g_strcmp0(gtk_buildable_get_buildable_id(GTK_BUILDABLE(w.gobj())), id)
+                ? UI::ForEachResult::_break : UI::ForEachResult::_continue;
+        }));
+        ASSERT_TRUE(spin);
+        Gtk::Entry *entry = nullptr;
+        for (auto child = spin->get_first_child(); child; child = child->get_next_sibling()) {
+            if ((entry = dynamic_cast<Gtk::Entry *>(child))) break;
+        }
+        ASSERT_TRUE(entry);
+        entry->set_visible(true);
+        entry->set_text(text);
+        g_signal_emit_by_name(entry->gobj(), "activate");
+        doc->ensureUpToDate();
+    };
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    for (auto field : {"obj-x", "obj-y", "obj-width", "obj-height", "obj-angle"}) {
+        for (auto bad : {"6*", "6/", "8 +", "12%", "1000001"}) {
+            edit(field, bad);
+            EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+        }
+    }
+    edit("obj-width", "-10");
+    edit("obj-angle", "45pt");
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    auto undo = [&] {
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        wait_for_paint();
+        EXPECT_EQ(original, sp_repr_save_buf(doc->getReprDoc()));
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    };
+    edit("obj-width", "1/2 in + 3pt");
+    auto box = selection->geometricBounds();
+    ASSERT_TRUE(box);
+    EXPECT_NEAR(box->width(), 52., 1e-4);
+    EXPECT_NEAR(box->height(), 20., 1e-4);
+    undo();
+    edit("obj-x", "-1/8 in");
+    box = selection->geometricBounds();
+    ASSERT_TRUE(box);
+    EXPECT_NEAR(box->width(), 40., 1e-4);
+    EXPECT_NEAR(box->left(), -12., 1e-4);
+    undo();
+    edit("obj-angle", "0.25 turn");
+    box = selection->geometricBounds();
+    ASSERT_TRUE(box);
+    EXPECT_NEAR(box->width(), 20., 1e-4);
+    EXPECT_NEAR(box->height(), 40., 1e-4);
+    undo();
+}
+
 TEST(PropertiesPictures, SelectionOpacityAcceptsPercentAndNeverBlanksTheDrawing)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();

@@ -574,6 +574,7 @@ case "$scope" in
         INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_export-window-show \
             ExportWindowPictures.CustomAreaLengthExpressions \
             PageToolbarPictures.RejectsPartialEntriesAndReadsTheMarginSpin \
+            PropertiesPictures.TransformFieldsKeepBadEditsOffTheCanvas \
             PropertiesPictures.SelectionOpacityAcceptsPercentAndNeverBlanksTheDrawing \
             DocumentTypePictures.PercentageCalculationsValidateBeforeApply
         run_suite test_export-window \
