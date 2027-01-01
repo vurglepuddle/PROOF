@@ -112,6 +112,12 @@ TEST(FieldExpression, UnfinishedOrIncompatibleInputIsNeverAZero)
     }
     EXPECT_FALSE(ExpressionEvaluator::evaluateInput(std::string("2\0mm", 4), *pt));
     EXPECT_FALSE(ExpressionEvaluator::evaluateInput(std::string(300, '0'), *pt));
+    // The fraction is representable, but converting points to inches
+    // would round this nonzero length down to zero.
+    auto const inches = UnitTable::get().getUnit("in");
+    EXPECT_FALSE(ExpressionEvaluator::evaluateInput("1e-15/1e308 pt", *inches));
+    EXPECT_EQ(ExpressionEvaluator::evaluateInput("0/1e308 pt", *inches), 0);
+    EXPECT_FALSE(ExpressionEvaluator::evaluateInput("1e308 in", *pt));
     // Existing free-form inputs keep their expression syntax.
     EXPECT_EQ(ExpressionEvaluator("2^3").evaluate().value, 8);
 }

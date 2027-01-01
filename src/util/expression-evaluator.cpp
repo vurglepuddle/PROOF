@@ -306,7 +306,12 @@ EvaluatorQuantity ExpressionEvaluator::evaluateFactor()
             }
         }
         if (resolveUnit(identifier, &result, unit)) {
-            evaluated_factor.value      /= result.value;
+            auto const before = evaluated_factor.value;
+            evaluated_factor.value /= result.value;
+            if (_field && (!std::isfinite(evaluated_factor.value) ||
+                           (before != 0 && evaluated_factor.value == 0))) {
+                throwError("Unit conversion out of range");
+            }
             evaluated_factor.dimension  += result.dimension;
         } else {
             throwError("Unit was not resolved");
