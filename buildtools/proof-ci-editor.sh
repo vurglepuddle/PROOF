@@ -574,6 +574,7 @@ case "$scope" in
         INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_export-window-show \
             ExportWindowPictures.CustomAreaLengthExpressions \
             PageToolbarPictures.RejectsPartialEntriesAndReadsTheMarginSpin \
+            PropertiesPictures.SelectionOpacityAcceptsPercentAndNeverBlanksTheDrawing \
             DocumentTypePictures.PercentageCalculationsValidateBeforeApply
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
@@ -826,6 +827,7 @@ case "$scope" in
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \
+            StrokeStyleTest.PaintOpacityExpressionsPreserveOtherChannelsAndUndo \
             StrokeStyleTest.WidthExpressionsProtectArtworkInBothEditors \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
             StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
@@ -900,6 +902,7 @@ case "$scope" in
             TypeUnits.FontSizeCalculationsRespectUnitsAndRejectPartialEdits \
             TypeSelectionCues.TextSpacingCalculationsOnlyAffectSelectedCharacters \
             TypeSelectionCues.TextSpacingCalculationsKeepTheLineHeightUnit \
+            TypeSelectionCues.TextSpacingCalculationsForShiftsAndRotation \
             TypeSelectionCues.CharacterShortcutsRespectTheActiveKeymap \
             TypeSelectionCues.CharacterActionsAtCaretAndAcrossMixedRuns \
             TypeSelectionCues.MissingGlyphCueTracksTypingUndoAndPreference \
