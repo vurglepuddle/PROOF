@@ -5,6 +5,7 @@
  * chooser also requires PROOF_SHOW_WINDOWS=1.
  */
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -2559,6 +2560,88 @@ TEST_F(StrokeStyleTest, PaintControlsForgetGradientsOfReplacedDocument)
     auto const own = gradient_stops(*source, true);
     ASSERT_EQ(own.size(), 3u);
     EXPECT_EQ(gradient_stops(*target, true), own);
+}
+
+TEST_F(StrokeStyleTest, PaintOpacityExpressionsPreserveOtherChannelsAndUndo)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect id="solid" width="50" height="50"
+          style="fill:#123456;fill-opacity:0.876543;stroke:#654321;stroke-opacity:0.456789;opacity:0.734567"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(doc.get());
+    paint.set_desktop(&desktop);
+    auto detach = scope_exit([&] { paint.set_desktop(nullptr); });
+    paint.update_from_object(doc->getObjectById("solid"));
+    pump();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto channels = [&] {
+        auto style = doc->getObjectById("solid")->style;
+        return std::array{style->fill_opacity.as_double(), style->stroke_opacity.as_double(), style->opacity.as_double()};
+    };
+    auto const original = channels();
+    auto const spins = collect<InkSpinButton>(grid);
+    auto check = [&](char const *name, unsigned channel, char const *expression, double expected) {
+        SCOPED_TRACE(name);
+        InkSpinButton *spin = nullptr;
+        for (auto candidate : spins) if (candidate->get_name() == name) spin = candidate;
+        ASSERT_TRUE(spin);
+        auto const adjustment = spin->get_adjustment();
+        if (channel == 2) {
+            auto scale = dynamic_cast<SpinScale *>(spin->get_parent());
+            ASSERT_TRUE(scale);
+            EXPECT_EQ(scale->get_adjustment(), adjustment);
+        }
+        EXPECT_EQ(adjustment->get_lower(), 0);
+        EXPECT_EQ(adjustment->get_upper(), 100);
+        EXPECT_DOUBLE_EQ(adjustment->get_value(), original[channel] * 100);
+        EXPECT_DOUBLE_EQ(spin->get_value(), original[channel]);
+        leave_entry(*spin); // A rounded display must not replace the full stored opacity.
+        auto entries = collect<Gtk::Entry>(*spin);
+        ASSERT_EQ(entries.size(), 1u);
+        auto editor = entries.front();
+        for (auto input : {"6*", "6/", "6+", "1/0", "6mm", "-1%", "100.01%", ""}) {
+            SCOPED_TRACE(input);
+            editor->set_visible(true);
+            editor->set_text(input);
+            g_signal_emit_by_name(editor->gobj(), "activate");
+            EXPECT_EQ(editor->get_text(), input);
+            EXPECT_EQ(desktop.messageStack()->currentMessageType(), WARNING_MESSAGE);
+            leave_entry(*spin);
+            EXPECT_DOUBLE_EQ(spin->get_value(), original[channel]);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        }
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+        editor->set_text(expression);
+        leave_entry(*spin);
+        doc->ensureUpToDate();
+        auto const after = channels();
+        for (unsigned i = 0; i < after.size(); ++i) {
+            EXPECT_NEAR(after[i], i == channel ? expected : original[i], 1e-6);
+        }
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        paint.update_from_object(doc->getObjectById("solid"));
+    };
+    check("PaintFillOpacity", 0, "50.1234% / 2", .250617);
+    check("PaintStrokeOpacity", 1, "2^3:2 - 4", 0.);
+    check("PaintObjectOpacity", 2, "100% - 12.5", .875);
 }
 
 TEST_F(StrokeStyleTest, PaintAttributeRefreshAndUntouchedEntriesPreserveDocumentAndUndo)

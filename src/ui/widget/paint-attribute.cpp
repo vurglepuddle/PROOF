@@ -15,6 +15,7 @@
 #include "filter-enums.h"
 #include "gradient-chemistry.h"
 #include "inkscape.h"
+#include "message-stack.h"
 #include "pattern-manager.h"
 #include "pattern-manipulation.h"
 #include "preferences.h"
@@ -38,6 +39,7 @@
 #include "object/stroke-measure.h"
 #include "object/stroke-plan.h"
 #include "svg/css-ostringstream.h"
+#include "ui/accessible-status.h"
 #include "ui/builder-utils.h"
 #include "ui/clone-dash-notice.h"
 #include "ui/util.h"
@@ -45,12 +47,35 @@
 #include "ui/tools/marker-tool.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/popover-utils.h"
+#include "util/expression-evaluator.h"
 #include "xml/attribute-record.h"
 #include "xml/sp-css-attr.h"
 
 namespace Inkscape::UI::Widget {
 
 using namespace Inkscape::UI::Utils;
+
+namespace {
+
+void setup_opacity_input(InkSpinButton &spin, SPDesktop *&desktop, char const *name, char const *label)
+{
+    spin.set_name(name);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
+    // The panel can move between drawings. Report errors to its current desktop.
+    spin.set_evaluator_function([&spin, &desktop](Glib::ustring const &text) {
+        using Util::ExpressionEvaluator;
+        static auto const percent = Util::Unit::create("%");
+        auto const value = ExpressionEvaluator::evaluateInput(text.raw(), *percent, ExpressionEvaluator::Syntax::Extended);
+        // The adjustment stores 0..100. InkSpinButton scales its signal to 0..1.
+        if (value && *value >= 0 && *value <= 100) return *value;
+        auto const message = _("Opacity unchanged. Enter 0 to 100 percent or a calculation such as 50% / 2.");
+        if (desktop && desktop->messageStack()) desktop->messageStack()->flash(WARNING_MESSAGE, message);
+        announce_status(spin, message);
+        throw Util::EvaluatorException("Invalid opacity", nullptr);
+    });
+}
+
+} // namespace
 
 PaintAttribute::PaintAttribute(Parts add_parts, unsigned int tag) :
     _fill(create_builder("paint-strip.ui"), _("Fill"), true, tag),
@@ -73,6 +98,14 @@ PaintAttribute::PaintAttribute(Parts add_parts, unsigned int tag) :
     _opacity.set_max_block_count(20); // 100/20 -> 5% increments
     _opacity.set_suffix("%", false);
     _opacity.set_scaling_factor(100.0);
+    // SpinScale shares this adjustment between its slider and its numeric field.
+    for (auto &child : UI::children(_opacity)) {
+        auto spin = dynamic_cast<InkSpinButton *>(&child);
+        if (!spin || spin->get_adjustment() != _opacity.get_adjustment()) continue;
+        setup_opacity_input(*spin, _desktop, "PaintObjectOpacity", _("Object opacity (%)"));
+        spin->set_tooltip_text(_("Object opacity. Try 50% / 2."));
+        break;
+    }
 
     _marker_start.set_flat(true);
     _marker_mid.set_flat(true);
@@ -394,6 +427,8 @@ PaintAttribute::PaintStrip::PaintStrip(Glib::RefPtr<Gtk::Builder> builder, const
         _toggle_definition.emit(true);
     });
 
+    setup_opacity_input(_alpha, _desktop, fill ? "PaintFillOpacity" : "PaintStrokeOpacity",
+                        fill ? _("Fill opacity (%)") : _("Stroke opacity (%)"));
     _alpha.signal_value_changed().connect([this, fill, tag](auto alpha) {
         if (!can_update()) return;
 
@@ -614,11 +649,11 @@ void PaintAttribute::PaintStrip::set_preview(const SPIPaint& paint, double paint
     if (mode == PaintMode::Solid) {
         _alpha.set_icon("");
         _alpha.set_label(C_("Short for 'Alpha'", "A"));
-        _alpha.set_tooltip_text(_("Alpha"));
+        _alpha.set_tooltip_text(_("Alpha. Try 50% / 2."));
     } else {
         _alpha.set_label("");
         _alpha.set_icon("opacity");
-        _alpha.set_tooltip_text(_("Opacity"));
+        _alpha.set_tooltip_text(_("Opacity. Try 50% / 2."));
     }
 
     if (mode == PaintMode::Solid || mode == PaintMode::Swatch || mode == PaintMode::Gradient || mode == PaintMode::Pattern || mode == PaintMode::Hatch) {

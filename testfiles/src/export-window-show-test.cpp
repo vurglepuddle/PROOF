@@ -9,6 +9,7 @@
 #include "gradient-chemistry.h"
 #include "ui/dialog/color-item.h"
 #include "ui/dialog/document-properties.h"
+#include "ui/dialog/object-attributes.h"
 #include "ui/dialog/export-window/window.h"
 #include "ui/dialog/fill-and-stroke.h"
 #include "object/sp-gradient.h"
@@ -25,6 +26,7 @@
 #include "object/sp-page.h"
 #include "desktop-test-application.h"
 #include "ui/tools/text-tool.h"
+#include "ui/themes.h"
 #include "document.h"
 #include "desktop.h"
 #include "selection.h"
@@ -3381,6 +3383,100 @@ TEST(TextToolbarPictures, HebrewReadingOrder)
     desktop.getSelection()->clear();
     wait_for_paint();
     EXPECT_EQ(rtl->get_tooltip_text().raw(), ordinary);
+}
+
+// Background panel preparation creates ImageProperties, which subscribes
+// to a theme. The isolated fixture does not start the full editor.
+struct PropertiesTheme {
+    UI::ThemeContext context;
+    UI::ThemeContext *previous = INKSCAPE.themecontext;
+    PropertiesTheme() { INKSCAPE.themecontext = &context; }
+    ~PropertiesTheme() { INKSCAPE.themecontext = previous; }
+};
+
+TEST(PropertiesPictures, SelectionOpacityAcceptsPercentAndNeverBlanksTheDrawing)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    PropertiesTheme theme;
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+        <svg width="200" height="100" xmlns="http://www.w3.org/2000/svg">
+          <g id="one" style="opacity:0.1234567;mix-blend-mode:multiply">
+            <rect id="child" width="10" height="10" style="fill:#ff0080;opacity:0.6"/>
+          </g>
+          <rect id="two" x="20" width="15" height="15" style="opacity:0.75;stroke:#336699"/>
+          <rect id="three" x="60" width="8" height="9" style="opacity:0.1234567"/>
+        </svg>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto one = cast<SPItem>(doc->getObjectById("one"));
+    auto two = cast<SPItem>(doc->getObjectById("two"));
+    auto three = cast<SPItem>(doc->getObjectById("three"));
+    auto child = cast<SPItem>(doc->getObjectById("child"));
+    ASSERT_TRUE(one && two && three && child);
+    desktop.getSelection()->set(one);
+    desktop.getSelection()->add(two);
+    Gtk::Window host;
+    ObjectAttributes panel;
+    host.set_child(panel);
+    host.set_default_size(400, 600);
+    panel.setDesktop(&desktop);
+    auto close = scope_exit([&] {
+        host.unset_focus();
+        panel.setDesktop(nullptr);
+        host.unset_child();
+        host.close();
+    });
+    host.present();
+    wait_for_paint();
+    auto opacity = dynamic_cast<Gtk::Entry *>(UI::find_widget_by_name(panel, "PropertiesSelectionOpacity", true));
+    ASSERT_TRUE(opacity);
+    EXPECT_TRUE(opacity->get_text().empty());
+    auto enter = [&](char const *input) {
+        opacity->set_text(input);
+        g_signal_emit_by_name(opacity->gobj(), "activate");
+        doc->ensureUpToDate();
+    };
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    auto const child_style = std::string(child->getRepr()->attribute("style"));
+    auto const blend = one->style->mix_blend_mode.computed;
+    for (auto text : {"", "  ", "6*", "6/", "20 mm", "70% +", "100 + 1", "-5", "nan", "1/0"}) {
+        SCOPED_TRACE(text);
+        enter(text);
+        EXPECT_EQ(opacity->has_css_class("error"), *text && text[0] != ' ');
+        EXPECT_EQ(opacity->get_text(), text);
+        EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    }
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    for (auto text : {"50", "100 / 2", "25% + 25"}) {
+        SCOPED_TRACE(text);
+        enter(text);
+        EXPECT_FALSE(opacity->has_css_class("error"));
+        EXPECT_NEAR(one->style->opacity.as_double(), 0.5, 1e-6);
+        EXPECT_NEAR(two->style->opacity.as_double(), 0.5, 1e-6);
+        EXPECT_EQ(one->style->mix_blend_mode.computed, blend);
+        EXPECT_EQ(child_style, child->getRepr()->attribute("style"));
+        EXPECT_NEAR(three->style->opacity.as_double(), 0.1234567, 1e-6);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        wait_for_paint();
+        EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    }
+    desktop.getSelection()->set(one);
+    desktop.getSelection()->add(three);
+    wait_for_paint();
+    ASSERT_EQ(opacity->get_text(), "12.35");
+    g_signal_emit_by_name(opacity->gobj(), "activate");
+    doc->ensureUpToDate();
+    EXPECT_EQ(before, sp_repr_save_buf(doc->getReprDoc()));
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
 TEST(PageToolbarPictures, RejectsPartialEntriesAndReadsTheMarginSpin)

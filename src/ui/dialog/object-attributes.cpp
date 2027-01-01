@@ -91,6 +91,8 @@
 #include "object/sp-text.h"
 #include "object/sp-textpath.h"
 #include "object/sp-use.h"
+#include "message-stack.h"
+#include "ui/accessible-status.h"
 #include "ui/builder-utils.h"
 #include "ui/controller.h"
 #include "ui/gridview-utils.h"
@@ -2370,27 +2372,46 @@ public:
         add_object_label();
         add_size_properties();
         add_header(_("Appearance"));
+        _opacity.set_name("PropertiesSelectionOpacity");
         _opacity.set_placeholder_text(_("Mixed"));
-        _opacity.set_width_chars(7);
-        _opacity.set_tooltip_text(_("Opacity of each selected object, from 0 to 100. Enter applies; expressions are supported."));
+        _opacity.set_width_chars(9);
+        _opacity.set_tooltip_text(_("Enter a percentage for every selected object, such as 50% or 100 / 2."));
         _grid.add_row(_("Opacity (%)"), &_opacity);
         _grid.add_row(_("Blend"), &_blend);
+        _opacity.signal_changed().connect([this] {
+            if (!_opacity.has_css_class("error")) return;
+            _opacity.remove_css_class("error");
+            _opacity.unset_icon(Gtk::Entry::IconPosition::SECONDARY);
+            gtk_accessible_reset_state(GTK_ACCESSIBLE(_opacity.gobj()), GTK_ACCESSIBLE_STATE_INVALID);
+            gtk_accessible_reset_property(GTK_ACCESSIBLE(_opacity.gobj()), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
+        });
         _opacity.signal_activate().connect([this] {
             if (!_desktop || _update.pending()) return;
-            try {
-                if (_opacity.get_text().empty()) return; // Mixed is not zero.
-                auto result = Util::ExpressionEvaluator(_opacity.get_text().c_str()).evaluate();
-                if (!std::isfinite(result.value) || result.dimension != 0 || result.value < 0 || result.value > 100) {
-                    throw std::invalid_argument("Opacity must be between 0 and 100");
-                }
-                auto css = boost::intrusive_ptr(sp_repr_css_attr_new(), false);
-                sp_repr_css_set_property_double(css.get(), "opacity", result.value / 100.0);
-                apply(css.get(), RC_("Undo", "Set selection opacity"));
-                _opacity.remove_css_class("error");
-            } catch (std::exception const &) {
+            auto const text = _opacity.get_text();
+            // Blank means mixed. The two-decimal display is only a preview
+            // and must not replace an untouched, more precise opacity.
+            if (text == _displayed_opacity || text.raw().find_first_not_of(" \t\r\n") == std::string::npos) return;
+            static auto const percent = Util::Unit::create("%");
+            auto const result = Util::ExpressionEvaluator::evaluateInput(text.raw(), *percent,
+                                                                         Util::ExpressionEvaluator::Syntax::Extended);
+            if (!result || *result < 0 || *result > 100) {
+                auto const message = _("Opacity unchanged. Enter a percentage from 0 to 100, or try 100 / 2.");
                 _opacity.add_css_class("error");
-                _opacity.set_tooltip_text(_("Enter a number or expression between 0 and 100."));
+                _opacity.set_icon_from_icon_name("dialog-warning-symbolic", Gtk::Entry::IconPosition::SECONDARY);
+                _opacity.set_icon_tooltip_text(message, Gtk::Entry::IconPosition::SECONDARY);
+                gtk_accessible_update_state(GTK_ACCESSIBLE(_opacity.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                            GTK_ACCESSIBLE_INVALID_TRUE, -1);
+                gtk_accessible_update_property(GTK_ACCESSIBLE(_opacity.gobj()), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+                                               message, -1);
+                _opacity.grab_focus();
+                _opacity.select_region(0, -1);
+                _desktop->messageStack()->flash(WARNING_MESSAGE, message);
+                announce_status(_opacity, message);
+                return;
             }
+            auto css = boost::intrusive_ptr(sp_repr_css_attr_new(), false);
+            sp_repr_css_set_property_double(css.get(), "opacity", *result / 100.);
+            apply(css.get(), RC_("Undo", "Set selection opacity"));
         });
         _blend.signal_changed().connect([this] {
             if (!_desktop || _update.pending() || !_blend.get_selected_id()) return;
@@ -2435,14 +2456,16 @@ private:
             opacity = o;
             blend = b;
         }
-        _opacity.remove_css_class("error");
-        _opacity.set_text(opacity && !mixed_opacity ? Widget::InkSpinButton::format_number(*opacity * 100, 2, true, false) : "");
+        _displayed_opacity = opacity && !mixed_opacity
+            ? Widget::InkSpinButton::format_number(*opacity * 100, 2, true, false) : "";
+        _opacity.set_text(_displayed_opacity);
         if (blend && !mixed_blend) _blend.set_active_by_id(*blend);
         else _blend.set_selected(GTK_INVALID_LIST_POSITION);
         _blend.set_tooltip_text(mixed_blend ? _("Mixed blend modes. Choosing a mode applies it to every selected object.") : _("Blend mode"));
     }
 
     Gtk::Entry _opacity;
+    Glib::ustring _displayed_opacity;
     Widget::ComboBoxEnum<SPBlendMode> _blend;
 };
 

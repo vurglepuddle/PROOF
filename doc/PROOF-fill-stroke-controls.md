@@ -145,6 +145,22 @@ a new colour or name before drawing makes a separate pattern for the new
 shapes, so existing work keeps its previous appearance. Stock patterns with
 clips or gradients keep their own resources. Hatches still need a selection.
 
+## Opacity in Properties
+
+Type a percentage or a calculation in the compact fill, stroke or object
+opacity field. For example, `50% / 2` and `100:4` both set 25% opacity.
+The field accepts values from 0 to 100. A deliberate zero makes that
+paint or object transparent. Unfinished calculations such as `6*`, lengths
+and values outside the range leave the artwork and Undo history alone.
+Leaving a field untouched keeps its full precision even when the display
+shows a whole percentage.
+
+With several objects selected, the **Opacity (%)** field in Properties
+shows **Mixed** if the values differ. Enter `50`, `50%` or `100 / 2`
+to give every selected object 50% opacity in one edit. A group's
+children keep their own opacity. Leaving the field blank preserves
+the mix. Pressing Enter on the original number keeps its full precision.
+
 ## Stroke width units
 
 Choose a unit next to **Width** to read the same stroke in points,
