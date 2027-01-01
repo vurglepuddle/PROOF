@@ -803,7 +803,7 @@ public:
         EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
     }
 
-    enum class CustomSubmit { Shortcut, Converted, Click };
+    enum class CustomSubmit { Shortcut, Converted, Click, Expression };
 
     static void custom_area_shortcut(CustomSubmit how = CustomSubmit::Shortcut)
     {
@@ -864,7 +864,59 @@ public:
                 EXPECT_EQ(win->_unit, "px");
                 for (unsigned i = 0; i < before.size(); ++i) EXPECT_DOUBLE_EQ(win->_coords[i].get_value(), before[i]);
             }
-            width.set_value(100);
+            if (how == CustomSubmit::Expression) {
+                EXPECT_FALSE(width.get_numeric());
+                EXPECT_FALSE(width.get_tooltip_text().empty());
+                auto text = gtk_editable_get_delegate(GTK_EDITABLE(width.gobj()));
+                ASSERT_TRUE(text);
+                for (auto invalid : {"20 mm +", "-1 mm", "1/0", "4 pt * 3 cm", "3 ptx", "4 rad", "10000000 + 1"}) {
+                    SCOPED_TRACE(invalid);
+                    width.set_text(invalid);
+                    g_signal_emit_by_name(text, "activate");
+                    EXPECT_EQ(width.get_text(), invalid);
+                    EXPECT_TRUE(width.has_css_class("error"));
+                    EXPECT_NE(win->_message, win->idle_status());
+                    ASSERT_TRUE(win->_export.grab_focus());
+                    EXPECT_EQ(width.get_text(), invalid);
+                    EXPECT_NE(win->_message, win->idle_status());
+                    ASSERT_TRUE(submit());
+                    ASSERT_FALSE(win->_run);
+                    EXPECT_TRUE(UI::contains_focus(width));
+                    EXPECT_EQ(width.get_text(), invalid);
+                    EXPECT_DOUBLE_EQ(width.get_value(), 96);
+                }
+                win->_units.set_active_text("in");
+                EXPECT_EQ(win->_unit, "px");
+                EXPECT_EQ(width.get_text(), "10000000 + 1");
+
+                width.set_text("20 mm + 3 pt");
+                g_signal_emit_by_name(text, "activate");
+                EXPECT_FALSE(width.has_css_class("error"));
+                EXPECT_NEAR(width.get_value(), 20 * 96. / 25.4 + 4, 1e-9);
+
+                // This point measurement sits exactly on the minimum in inches.
+                width.set_text("0.72 pt");
+                width.update();
+                win->_units.set_active_text("in");
+                ASSERT_EQ(win->_unit, "in");
+                EXPECT_NEAR(width.get_value(), .01, 1e-15);
+                auto const minimum = width.get_text();
+                ASSERT_TRUE(submit("0.72 pt - 0.0001 pt"));
+                ASSERT_FALSE(win->_run);
+                EXPECT_EQ(width.get_text(), "0.72 pt - 0.0001 pt");
+                width.set_text("0.72 pt");
+                width.update();
+                EXPECT_EQ(width.get_text(), minimum);
+                EXPECT_EQ(win->_message, win->idle_status());
+                win->_units.set_active_text("px");
+                ASSERT_EQ(win->_unit, "px");
+
+                // Pending bare values still belong to px while the menu changes.
+                win->_coords[3].set_value(36);
+                width.set_text("100 / 2 + 50");
+            } else {
+                width.set_value(100);
+            }
             win->_units.set_active_text("in");
             ASSERT_EQ(win->_units.get_active_text(), "in");
             ASSERT_EQ(win->_unit, "in");
@@ -875,7 +927,18 @@ public:
             ASSERT_TRUE(win->_export.grab_focus());
             ASSERT_TRUE(width.grab_focus());
             ASSERT_NEAR(width.get_value(), 100. / 96, 1e-10);
-            if (how == CustomSubmit::Converted) {
+            if (how == CustomSubmit::Expression) {
+                auto &x = win->_coords[0];
+                x.set_text("-10000000 - 1");
+                ASSERT_TRUE(submit());
+                ASSERT_FALSE(win->_run);
+                EXPECT_TRUE(UI::contains_focus(x));
+                EXPECT_EQ(x.get_text(), "-10000000 - 1");
+                x.set_text("-1 in / 8");
+                win->_coords[1].set_text("12 pt + 1 px");
+                win->_coords[3].set_text("1/2 in");
+                ASSERT_TRUE(submit());
+            } else if (how == CustomSubmit::Converted) {
                 ASSERT_TRUE(submit());
             } else {
                 auto click = [&] {
@@ -907,9 +970,14 @@ public:
         ASSERT_EQ(win->_run->plan.outputs.size(), 1u);
         auto const &out = win->_run->plan.outputs.front();
         auto const shortcut = how == CustomSubmit::Shortcut;
-        EXPECT_NEAR(out.file.item.area.width(), shortcut ? 64 : how == CustomSubmit::Converted ? 100 : 99.84, 1e-9);
+        if (how == CustomSubmit::Expression) {
+            EXPECT_NEAR(out.file.item.area.left(), -12, 1e-9);
+            EXPECT_NEAR(out.file.item.area.top(), 17, 1e-9);
+            EXPECT_NEAR(out.file.item.area.height(), 48, 1e-9);
+        }
+        EXPECT_NEAR(out.file.item.area.width(), shortcut ? 64 : how == CustomSubmit::Click ? 99.84 : 100, 1e-9);
         ASSERT_TRUE(out.pixels);
-        EXPECT_EQ(out.pixels->width, shortcut ? 64 : how == CustomSubmit::Converted ? 625 : 624);
+        EXPECT_EQ(out.pixels->width, shortcut ? 64 : how == CustomSubmit::Click ? 624 : 625);
         EXPECT_EQ(out.pixels->height, shortcut ? 48 : 300);
         EXPECT_FALSE(g_file_test(Glib::filename_from_utf8(out.file.filename).c_str(), G_FILE_TEST_EXISTS));
     }
@@ -1692,6 +1760,13 @@ TEST(ExportWindowPictures, CustomAreaShortcut)
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
     setup_pictures();
     WindowPictures::custom_area_shortcut();
+}
+
+TEST(ExportWindowPictures, CustomAreaLengthExpressions)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    WindowPictures::custom_area_shortcut(WindowPictures::CustomSubmit::Expression);
 }
 
 TEST(ExportWindowPictures, CustomAreaPrecisionAndClick)
@@ -3417,6 +3492,119 @@ TEST(DocumentTypePictures, ApplyResetSwitch)
     EXPECT_DOUBLE_EQ(caps->get_value(), 68.12);
     click(apply);
     EXPECT_EQ(TypeSettings::of(other.get()), original);
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+}
+
+TEST(DocumentTypePictures, PercentageCalculationsValidateBeforeApply)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_pictures();
+    auto icons = IO::Resource::get_path_string(IO::Resource::SYSTEM, IO::Resource::ICONS);
+    gtk_icon_theme_add_search_path(gtk_icon_theme_get_for_display(gdk_display_get_default()), icons.c_str());
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:proof="urn:x-proof:document:1" width="300" height="100"
+           proof:superscript="0.534567890123 0.234567891234" proof:subscript="0.54321 0.0321"
+           proof:small-caps="0.681230000"/>)svg"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    Gtk::Window window;
+    DocumentProperties dialog;
+    dialog.setDesktop(&desktop);
+    window.set_child(dialog);
+    auto close = scope_exit([&] {
+        window.unset_focus();
+        dialog.setDesktop(nullptr);
+        window.unset_child();
+        window.close();
+    });
+    auto page = UI::find_widget_by_name(dialog, "DocumentTypePage", false);
+    ASSERT_TRUE(page);
+    auto notebook = GTK_NOTEBOOK(gtk_widget_get_ancestor(GTK_WIDGET(page->gobj()), GTK_TYPE_NOTEBOOK));
+    ASSERT_TRUE(notebook);
+    auto index = gtk_notebook_page_num(notebook, GTK_WIDGET(page->gobj()));
+    ASSERT_GE(index, 0);
+    gtk_notebook_set_current_page(notebook, index);
+    window.set_default_size(580, 500);
+    window.present();
+    wait_for_paint();
+    auto find = [&](char const *name) { return UI::find_widget_by_name(*page, name, false); };
+    auto super = dynamic_cast<Gtk::SpinButton *>(find("TypeSuperscriptSize"));
+    auto raise = dynamic_cast<Gtk::SpinButton *>(find("TypeSuperscriptShift"));
+    auto sub = dynamic_cast<Gtk::SpinButton *>(find("TypeSubscriptSize"));
+    auto lower = dynamic_cast<Gtk::SpinButton *>(find("TypeSubscriptShift"));
+    auto caps = dynamic_cast<Gtk::SpinButton *>(find("TypeSmallCapsSize"));
+    auto defaults = dynamic_cast<Gtk::Button *>(find("TypeDefaults"));
+    auto apply = dynamic_cast<Gtk::Button *>(find("TypeApply"));
+    auto error = dynamic_cast<Gtk::Label *>(find("TypePercentageError"));
+    ASSERT_TRUE(super && raise && sub && lower && caps && defaults && apply && error);
+    for (auto spin : {super, raise, sub, lower, caps}) {
+        EXPECT_FALSE(spin->get_numeric());
+        EXPECT_GE(spin->get_width_chars(), 9);
+        EXPECT_TRUE(gtk_test_accessible_has_relation(GTK_ACCESSIBLE(spin->gobj()),
+                                                     GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE));
+    }
+    auto text = gtk_editable_get_delegate(GTK_EDITABLE(caps->gobj()));
+    ASSERT_TRUE(text);
+    auto click = [](Gtk::Button *button) { g_signal_emit_by_name(button->gobj(), "clicked"); };
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    auto const original = TypeSettings::of(doc.get());
+    auto const xml = sp_repr_save_buf(doc->getReprDoc());
+    ASSERT_TRUE(caps->grab_focus());
+    super->set_text("100% / 3");
+    sub->set_text("50 + 5");
+    lower->set_text("10% - 10");
+    for (auto bad : {"50% +", "2 mm", "1 / 0", "0", "400% + 0.001", "70.123%"}) {
+        SCOPED_TRACE(bad);
+        caps->set_text(bad);
+        g_signal_emit_by_name(text, "activate");
+        EXPECT_EQ(caps->get_text(), bad);
+        EXPECT_DOUBLE_EQ(caps->get_value(), 68.12);
+        EXPECT_TRUE(caps->has_css_class("error") && error->get_visible() && !error->get_text().empty());
+        ASSERT_TRUE(apply->grab_focus());
+        click(apply);
+        EXPECT_TRUE(UI::contains_focus(*caps));
+        EXPECT_EQ(caps->get_text(), bad);
+        EXPECT_EQ(TypeSettings::of(doc.get()), original);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+    }
+    caps->set_text("25% * 3");
+    g_signal_emit_by_name(text, "activate");
+    EXPECT_DOUBLE_EQ(caps->get_value(), 75);
+    EXPECT_FALSE(caps->has_css_class("error") || error->get_visible());
+    // Apply must also catch pending text that never received Enter or lost focus.
+    raise->set_text("1 - 2");
+    click(apply);
+    EXPECT_TRUE(raise->has_css_class("error") && UI::contains_focus(*raise));
+    EXPECT_EQ(raise->get_text(), "1 - 2");
+    EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), xml);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    raise->set_text("23.46"); // Keep this partner's full imported precision.
+    click(apply);
+    auto edited = original;
+    edited.superscript_size = .3333;
+    edited.subscript_size = .55;
+    edited.subscript_shift = 0;
+    edited.small_caps_size = .75;
+    EXPECT_EQ(TypeSettings::of(doc.get()), edited);
+    EXPECT_DOUBLE_EQ(super->get_value(), 33.33);
+    EXPECT_FALSE(error->get_visible());
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    caps->set_text("100 /");
+    click(apply);
+    ASSERT_TRUE(error->get_visible());
+    click(defaults);
+    EXPECT_FALSE(caps->has_css_class("error") || error->get_visible());
+    EXPECT_DOUBLE_EQ(caps->get_value(), 70);
+    EXPECT_EQ(TypeSettings::of(doc.get()), original);
+    click(apply);
+    EXPECT_EQ(TypeSettings::of(doc.get()), TypeSettings{});
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
     EXPECT_EQ(TypeSettings::of(doc.get()), original);
 }
 

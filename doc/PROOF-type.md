@@ -128,11 +128,17 @@ checks extraction, clipping, overlap, process plates and those fallbacks.
 
 **Document Properties > Type.** Set the size and vertical offset for
 superscripts and subscripts and the size of small capitals. All five
-values are percentages of the original font size. **Use Defaults**
-stages the usual values. **Apply** updates matching text throughout the
-document in one undo step. Editing a percentage leaves the full precision
-of the other imported settings intact. Switching documents discards the
-unapplied values.
+values are percentages of the original font size. You can enter a
+percentage such as `58.3` or `58.3%`, or calculate one with `50% + 8.3`
+or `100 / 3`. Press **Enter** to see a result rounded to two decimal
+places. Sizes range from 0.01% to 400%. Offsets can also be zero.
+
+**Apply** checks all five entries before updating matching text throughout
+the document in one undo step. An invalid entry stays selected for
+correction and leaves the document unchanged. Editing one percentage
+preserves the full precision of the other imported settings.
+**Use Defaults** replaces pending edits with the usual values for review.
+Switching documents discards unapplied edits.
 
 **Underline and strikethrough.** The type toolbar has an underlined U
 and a struck S. A small minus beside either letter marks a mixed

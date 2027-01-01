@@ -21,7 +21,11 @@
 
 #include "document-properties.h"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
 #include <vector>
 #include <giomm/themedicon.h>
 #include <glibmm/main.h>
@@ -43,6 +47,7 @@
 #include "selection.h"
 #include "streq.h"
 #include "type-settings.h"
+#include "ui/accessible-status.h"
 #include "ui/dialog/choose-file-utils.h"
 #include "ui/dialog/choose-file.h"
 #include "ui/icon-loader.h"
@@ -180,7 +185,8 @@ public:
         grid.set_valign(Gtk::Align::START);
 
         auto info = Gtk::make_managed<Gtk::Label>(
-            _("Values are percentages of the original font size. Apply changes all matching text in this document."));
+            _("Values are percentages of the original font size. Try 50% + 8.3 or 100 / 3. "
+              "Apply changes all matching text in this document."));
         info->set_wrap();
         info->set_xalign(0);
         info->set_max_width_chars(44);
@@ -190,27 +196,51 @@ public:
         auto add = [&](char const *name, char const *title, double TypeSettings::*member, bool shift = false) {
             auto label = Gtk::make_managed<Gtk::Label>(title, true);
             label->set_halign(Gtk::Align::START);
-            auto spin = Gtk::make_managed<Gtk::SpinButton>();
+            auto spin = Gtk::make_managed<Field>(member);
             spin->set_name(name);
-            spin->set_numeric();
             spin->set_range(shift ? 0.0 : 0.01, 400.0);
             spin->set_increments(1, 10);
             spin->set_digits(2);
-            spin->set_width_chars(7);
+            spin->set_width_chars(9);
             spin->set_update_policy(Gtk::SpinButton::UpdatePolicy::IF_VALID);
+            spin->signal_input().connect([this, spin](double &value) {
+                auto const percent = spin->read();
+                spin->unfinished = !percent;
+                if (!percent) {
+                    report_error(*spin, false);
+                    return GTK_INPUT_ERROR;
+                }
+                value = *percent;
+                return 1;
+            }, false);
+            // Enter or focus loss must leave an unfinished calculation visible.
+            spin->signal_output().connect([spin] { return std::exchange(spin->unfinished, false); }, false);
+            spin->signal_changed().connect([this, spin] { clear_error(*spin); });
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(spin->gobj()), GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE,
+                                           _error.gobj(), nullptr, -1);
             label->set_mnemonic_widget(*spin);
             auto const row = static_cast<int>(_fields.size()) + 1;
             grid.attach(*label, 0, row);
             grid.attach(*spin, 1, row);
             grid.attach(*Gtk::make_managed<Gtk::Label>("%"), 2, row);
-            _fields.push_back({spin, member});
+            _fields.push_back(spin);
         };
         add("TypeSuperscriptSize", _("S_uperscript size"), &TypeSettings::superscript_size);
         add("TypeSuperscriptShift", _("_Raise superscript by"), &TypeSettings::superscript_shift, true);
         add("TypeSubscriptSize", _("Su_bscript size"), &TypeSettings::subscript_size);
         add("TypeSubscriptShift", _("_Lower subscript by"), &TypeSettings::subscript_shift, true);
         add("TypeSmallCapsSize", _("Small _caps size"), &TypeSettings::small_caps_size);
-        _fields.back().spin->set_tooltip_text(_("Size of small capitals when the font has no small caps."));
+        _fields.back()->set_tooltip_text(_("Size of small capitals when the font has no small caps."));
+
+        _error.set_name("TypePercentageError");
+        _error.set_text(_("Invalid percentage. Enter 0.01% to 400% for sizes or 0% to 400% for offsets. "
+                          "Use up to two decimal places or a calculation such as 100% / 3."));
+        _error.set_wrap();
+        _error.set_max_width_chars(44);
+        _error.set_xalign(0);
+        _error.add_css_class("error");
+        _error.set_visible(false);
+        grid.attach(_error, 0, 6, 3, 1);
 
         auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         buttons->set_margin_top(8);
@@ -223,7 +253,7 @@ public:
         apply->signal_clicked().connect(sigc::mem_fun(*this, &TypePage::apply_changes));
         buttons->append(*defaults);
         buttons->append(*apply);
-        grid.attach(*buttons, 0, 6, 3, 1);
+        grid.attach(*buttons, 0, 7, 3, 1);
     }
 
     void refresh(bool replaced = false)
@@ -239,22 +269,76 @@ public:
     }
 
 private:
-    struct Field {
-        Gtk::SpinButton *spin;
+    struct Field final : Gtk::SpinButton {
+        explicit Field(double TypeSettings::*setting) : member(setting) {}
+
+        std::optional<double> read() const
+        {
+            static auto const unit = Util::Unit::create("%");
+            auto const text = get_text();
+            auto const parsed = Util::ExpressionEvaluator::evaluateInput(text.raw(), *unit);
+            if (!parsed) return {};
+            double low, high;
+            get_range(low, high);
+            auto const tolerance = 8 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(*parsed));
+            if (*parsed < low - tolerance || *parsed > high + tolerance) return {};
+            auto const value = std::round((std::clamp(*parsed, low, high) + tolerance) * 100) / 100;
+            if (value == *parsed) return value;
+            // Round calculations to the displayed precision, but don't turn a
+            // nonzero shift into zero or silently truncate a typed percentage.
+            if (value == 0) return {};
+            char *end = nullptr;
+            g_strtod(text.c_str(), &end);
+            while (g_ascii_isspace(*end)) ++end;
+            if (*end == '%') {
+                ++end;
+                while (g_ascii_isspace(*end)) ++end;
+            }
+            if (!*end) return {};
+            return value;
+        }
+
         double TypeSettings::*member;
         double shown = 0;
+        bool unfinished = false;
     };
     DocumentProperties &_dialog;
-    std::vector<Field> _fields;
+    std::vector<Field *> _fields;
+    Gtk::Label _error;
     TypeSettings _original;
     TypeSettings _draft;
+
+    void report_error(Field &spin, bool focus)
+    {
+        spin.add_css_class("error");
+        gtk_accessible_update_state(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                    GTK_ACCESSIBLE_INVALID_TRUE, -1);
+        _error.set_visible(true);
+        if (focus) spin.grab_focus();
+        if (UI::contains_focus(spin)) {
+            spin.select_region(0, -1);
+            announce_status(spin, _error.get_text());
+        }
+    }
+
+    void clear_error(Field &spin)
+    {
+        if (!spin.has_css_class("error")) return;
+        spin.remove_css_class("error");
+        spin.reset_state(Gtk::Accessible::State::INVALID);
+        if (std::none_of(_fields.begin(), _fields.end(), [](auto field) { return field->has_css_class("error"); })) {
+            _error.set_visible(false);
+        }
+    }
 
     void load(TypeSettings settings)
     {
         _draft = settings;
-        for (auto &field : _fields) {
-            field.spin->set_value(std::round(settings.*field.member * 10000) / 100);
-            field.shown = field.spin->get_value();
+        for (auto field : _fields) {
+            field->unfinished = false;
+            clear_error(*field);
+            field->set_value(std::round(settings.*field->member * 10000) / 100);
+            field->shown = field->get_value();
         }
     }
 
@@ -267,12 +351,17 @@ private:
             return;
         }
         auto settings = _draft;
-        for (auto const &field : _fields) {
-            field.spin->update();
+        for (auto field : _fields) {
+            // An invalid spin still has its previous adjustment. Validate all
+            // five entries before writing any part of the draft to the document.
+            auto const value = field->read();
+            if (!value) {
+                report_error(*field, true);
+                return;
+            }
             // Displaying a number to two decimal places must not quantize an
             // imported size or offset when the user edits a different field.
-            auto value = field.spin->get_value();
-            if (value != field.shown) settings.*field.member = std::round(value * 100) / 10000;
+            if (*value != field->shown) settings.*field->member = std::round(*value * 100) / 10000;
         }
         _dialog._wr.setUpdating(true);
         bool const changed = settings.write_changes(document);
