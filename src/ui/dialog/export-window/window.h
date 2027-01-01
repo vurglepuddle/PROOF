@@ -55,6 +55,7 @@ private:
     void schedule_refresh(bool edited = true);
     void observe_art();
     void update_custom();
+    void custom_error(unsigned index);
     bool accept_custom(std::string const &unit);
     void submit();
     void update_plan();
@@ -131,14 +132,16 @@ private:
     class Coordinate final : public Gtk::SpinButton {
     public:
         Coordinate();
-        bool read(double &value) const;
+        int input(double &value, std::string const &unit);
+        bool read(double &value, std::string const &unit) const;
+        bool in_range(double &value) const;
     private:
         bool _edited = false;
         bool _unfinished = false;
     };
+    std::string _unit = "px";
     std::array<Coordinate, 4> _coords;
     Gtk::ComboBoxText _units;
-    std::string _unit = "px";
     ExportTileGrid _grid;
     Gtk::Label _empty{_("Select objects in the document.")};
 

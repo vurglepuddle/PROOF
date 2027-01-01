@@ -1246,6 +1246,33 @@ TEST_F(ExportWindow, GridFocusOrder)
     EXPECT_EQ(move_focus(0, 0, 3, 2, Move::Right), -1);
 }
 
+TEST_F(ExportWindow, ExactSizeCalculations)
+{
+    Input in;
+    in.document.area = Geom::Rect::from_xywh(0, 0, 192, 96);
+    auto const result = plan_files(in, {{png.format, read_size(SizeKind::Width, "2 * (120 px + 20)")},
+                                        {png.format, read_size(SizeKind::Height, "900PX / 3")},
+                                        {png.format, read_size(SizeKind::Dpi, "601 dpi / 2")}},
+                                   72, folder, "exact");
+    ASSERT_EQ(result.outputs.size(), 3u);
+    EXPECT_EQ(result.outputs[0].pixels->width, 280);
+    EXPECT_EQ(result.outputs[1].pixels->height, 300);
+    EXPECT_EQ(result.outputs[2].pixels->dpi, 300.5);
+    EXPECT_EQ(result.outputs[2].pixels->width, 601);
+
+    auto invalid = [&](SizeKind kind, char const *entry) {
+        png.size = read_size(kind, entry);
+        EXPECT_EQ(plan_files(in, {png}, 72, folder, "bad").state, State::InvalidSize) << entry;
+    };
+    invalid(SizeKind::Width, "2 in");
+    invalid(SizeKind::Width, "300 dpi");
+    invalid(SizeKind::Height, "601 px / 2");
+    invalid(SizeKind::Height, "30 - 40");
+    invalid(SizeKind::Dpi, "300 +");
+    invalid(SizeKind::Dpi, "150 / 0");
+    invalid(SizeKind::Dpi, "1e8 * 2");
+}
+
 TEST_F(ExportWindow, ExactSizeSurvivesReopen)
 {
     auto inch = SPDocument::createNewDocFromMem(
@@ -1263,14 +1290,15 @@ TEST_F(ExportWindow, ExactSizeSurvivesReopen)
         auto const saved = decode_rows(encode_rows({{png, "raster", {}}}));
         ASSERT_EQ(saved.size(), 1u);
         // The controls display the stored number and read it back on every row edit.
-        png.size.value = read_size(size_text(saved[0].row.size.value).c_str());
+        png.size = read_size(saved[0].row.size.kind, size_text(saved[0].row.size.value));
         EXPECT_EQ(png.size.value, dpi);
         auto const plan = plan_files(in, {png}, base, folder, "inch");
         ASSERT_EQ(plan.outputs.size(), 1u);
         ASSERT_TRUE(plan.outputs[0].pixels);
         EXPECT_EQ(plan.outputs[0].pixels->width, dpi < 300.5 ? 300 : 301);
     }
-    EXPECT_EQ(read_size("3.0049999999e+2"), 300.49999999);
+    EXPECT_EQ(read_size(SizeKind::Dpi, "3.0049999999e+2").value, 300.49999999);
+    EXPECT_EQ(read_size(SizeKind::Dpi, "6.0099999998e+2 DPI / 2").value, 300.49999999);
     EXPECT_EQ(size_text(1.5), "1.5");
 }
 
@@ -1311,7 +1339,7 @@ TEST_F(ExportWindow, StoredHintNearAPresetKeepsItsPixels)
 TEST_F(ExportWindow, InvalidExactSizeKeepsOtherRows)
 {
     for (auto entry : {"nan", "-inf", "1e999", "300px", ""}) {
-        EXPECT_EQ(read_size(entry), 0) << entry;
+        EXPECT_EQ(read_size(SizeKind::Dpi, entry).value, 0) << entry;
     }
     auto check = [&](std::string const &encoded) {
         auto const rows = decode_rows(encoded);

@@ -7,6 +7,7 @@
 #include "object/sp-root.h"
 #include "preferences.h"
 #include "selection.h"
+#include "util/expression-evaluator.h"
 #include "util/units.h"
 #include "ui/dialog-run.h"
 #include "ui/dialog/pdf-viewer.h"
@@ -20,11 +21,16 @@
 #include <gtkmm/filedialog.h>
 #include <gtkmm/messagedialog.h>
 #include <gtkmm/textview.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace Inkscape::UI::Dialog::ExportPlanning {
 
 namespace {
+constexpr char const *coordinate_labels[] = {"X", "Y", "W", "H"};
+
 void field(Gtk::Box &box, char const *name, Gtk::Widget &control)
 {
     auto label = Gtk::make_managed<Gtk::Label>(name);
@@ -158,10 +164,6 @@ ExportWindow::Coordinate::Coordinate()
     // decimals on screen. Only a deliberate edit should replace that number.
     set_update_policy(UpdatePolicy::IF_VALID);
     signal_changed().connect([this] { _edited = true; });
-    signal_input().connect([this](double &value) {
-        _unfinished = !read(value);
-        return _unfinished ? GTK_INPUT_ERROR : 1;
-    }, false);
     signal_output().connect([this] {
         // A focus change can update an invalid spin before Export is clicked.
         // Keep the text for correction as well as the last valid adjustment.
@@ -174,18 +176,35 @@ ExportWindow::Coordinate::Coordinate()
     }, false);
 }
 
-bool ExportWindow::Coordinate::read(double &value) const
+int ExportWindow::Coordinate::input(double &value, std::string const &unit)
+{
+    _unfinished = !read(value, unit);
+    return _unfinished ? GTK_INPUT_ERROR : 1;
+}
+
+bool ExportWindow::Coordinate::read(double &value, std::string const &unit) const
 {
     if (!_edited) {
         value = get_value();
         return true;
     }
-    auto const text = get_text();
-    char *end = nullptr;
-    value = g_strtod(text.c_str(), &end);
+    auto const display = Util::UnitTable::get().getUnit(unit.c_str());
+    auto const result = Util::ExpressionEvaluator::evaluateInput(get_text().raw(), *display);
+    if (!result) return false;
+    value = *result;
+    return in_range(value);
+}
+
+bool ExportWindow::Coordinate::in_range(double &value) const
+{
     double low, high;
     get_range(low, high);
-    return end != text.c_str() && !*end && value >= low && value <= high;
+    // Conversion can miss an exact endpoint (e.g. 0.72 pt = 0.01 in) by a few ulps.
+    auto const bounded = std::clamp(value, low, high);
+    if (!std::isfinite(value) ||
+        std::abs(value - bounded) > 4 * std::numeric_limits<double>::epsilon() * std::abs(bounded)) return false;
+    value = bounded;
+    return true;
 }
 
 void ExportWindow::build_left()
@@ -232,19 +251,36 @@ void ExportWindow::build_left()
     _each.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::update_plan));
     _only.signal_toggled().connect(sigc::mem_fun(*this, &ExportWindow::refresh_pictures));
     _left.append(_custom);
-    unsigned i = 0;
-    for (auto text : {"X", "Y", "W", "H"}) {
-        auto &spin = _coords[i++];
+    char const *names[] = {_("X position"), _("Y position"), _("Width"), _("Height")};
+    for (unsigned i = 0; i < _coords.size(); ++i) {
+        auto &spin = _coords[i];
         spin.set_width_chars(5);
         spin.set_max_width_chars(6);
         spin.set_digits(2);
-        spin.set_range(i > 2 ? .01 : -1.e7, 1.e7);
+        spin.set_range(i >= 2 ? .01 : -1.e7, 1.e7);
         spin.set_increments(1, 10);
         spin.set_enable_undo();
-        _custom.append(*Gtk::make_managed<Gtk::Label>(text));
+        spin.set_tooltip_text(_("Enter a length or a calculation such as 20 mm + 3 pt. Numbers use the selected unit."));
+        auto label = Gtk::make_managed<Gtk::Label>(coordinate_labels[i]);
+        label->set_mnemonic_widget(spin);
+        _custom.append(*label);
         _custom.append(spin);
-        accessible(spin, i == 3 ? _("Width") : i == 4 ? _("Height") : text);
-        spin.signal_value_changed().connect(sigc::mem_fun(*this, &ExportWindow::update_custom));
+        accessible(spin, names[i]);
+        spin.signal_input().connect([this, i](double &value) {
+            auto const result = _coords[i].input(value, _unit);
+            if (result == GTK_INPUT_ERROR) custom_error(i);
+            return result;
+        }, false);
+        spin.signal_changed().connect([this, &spin] {
+            if (!spin.has_css_class("error")) return;
+            spin.remove_css_class("error");
+            gtk_accessible_reset_state(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_STATE_INVALID);
+            if (!_updating && !_busy && !_closed) status(idle_status());
+        });
+        spin.signal_value_changed().connect([this, &spin] {
+            // GTK may report the old value again on failed validation.
+            if (!spin.has_css_class("error")) update_custom();
+        });
     }
     for (auto unit : {"px", "pt", "mm", "cm", "in", "pc"}) _units.append(unit);
     _units.set_active(0);
@@ -404,6 +440,18 @@ void ExportWindow::build_footer()
     });
 }
 
+void ExportWindow::custom_error(unsigned index)
+{
+    if (_updating || _closed || _mode != Mode::Custom) return;
+    auto &spin = _coords[index];
+    spin.add_css_class("error");
+    gtk_accessible_update_state(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                GTK_ACCESSIBLE_INVALID_TRUE, -1);
+    auto message = index < 2 ? _("%1 must be between -10000000 and 10000000 %2. Try -3 mm.")
+                             : _("%1 must be between 0.01 and 10000000 %2. Try 20 mm + 3 pt.");
+    status(Glib::ustring::compose(message, coordinate_labels[index], _unit).raw());
+}
+
 bool ExportWindow::accept_custom(std::string const &unit)
 {
     bool const converting = unit != _unit;
@@ -414,19 +462,18 @@ bool ExportWindow::accept_custom(std::string const &unit)
     for (unsigned i = 0; i < _coords.size(); ++i) {
         auto &spin = _coords[i];
         auto &value = values[i];
-        if (!spin.read(value)) {
+        // The menu may already show the new unit. Pending input belongs to the old one.
+        if (!spin.read(value, _unit)) {
             spin.grab_focus();
             spin.select_region(0, -1);
-            status(_("Check the custom area value. Enter a number within the allowed range."));
+            custom_error(i);
             return false;
         }
         if (converting) {
             // A spin would clamp an unrepresentable dimension. Keep the whole
             // rectangle in its previous unit until all four values fit.
             value = Util::Quantity::convert(value, _unit, unit);
-            double low, high;
-            spin.get_range(low, high);
-            if (!(value >= low && value <= high)) {
+            if (!spin.in_range(value)) {
                 status(Glib::ustring::compose(_("The custom area is outside the range for %1. "
                                                "The values remain in %2."), unit, _unit).raw());
                 return false;

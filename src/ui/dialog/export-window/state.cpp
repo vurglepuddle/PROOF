@@ -3,6 +3,7 @@
 #include "extension/internal/pdfoutput/page-bleed.h"
 #include "extension/output.h"
 #include "ui/dialog/pdf-viewer.h"
+#include "util/expression-evaluator.h"
 
 #include <2geom/transforms.h>
 #include <charconv>
@@ -44,12 +45,15 @@ std::string size_text(double value)
     return result.ec == std::errc{} ? std::string(buffer, result.ptr) : std::string{};
 }
 
-double read_size(char const *text)
+Size read_size(SizeKind kind, std::string const &text)
 {
-    // Accept the local decimal separator and the dot used by size_text, including exponents.
-    char *end = nullptr;
-    auto value = g_strtod(text, &end);
-    return end != text && !*end && std::isfinite(value) ? value : 0;
+    if (kind == SizeKind::Scale) return {kind, 0}; // Presets come from the menu.
+    // Raster pixels are counts. Using the document's px unit would accept lengths such as 2 in.
+    static auto const px = Util::Unit::create("px");
+    static auto const dpi = Util::Unit::create("dpi");
+    auto const value = Util::ExpressionEvaluator::evaluateInput(text, kind == SizeKind::Dpi ? *dpi : *px);
+    // Keep the full result. The planner checks whole pixels and the output limits for each area.
+    return {kind, value.value_or(0)};
 }
 
 int move_focus(int pos, int count, int columns, int rows, Move move)

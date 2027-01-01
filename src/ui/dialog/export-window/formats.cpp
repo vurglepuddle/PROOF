@@ -89,7 +89,7 @@ public:
         _exact.set_width_chars(4);
         _exact.set_max_width_chars(5);
         _exact.set_enable_undo();
-        _exact.set_input_purpose(Gtk::InputPurpose::NUMBER);
+        _exact.set_tooltip_text(_("Enter whole pixels for Width or Height (1920 px / 2) or a resolution for DPI (150 dpi * 2)."));
         for (auto factor : factors) _size.append(size_text(factor) + "x");
         _size.append(_("Width"));
         _size.append(_("Height"));
@@ -332,7 +332,7 @@ private:
         _value.set_visible_child(exact ? static_cast<Gtk::Widget &>(_exact) : _dash);
         auto &row = _recipe.row;
         if (exact) {
-            row.size = {SizeKind(i - width_index + 1), read_size(_exact.get_text().c_str())};
+            row.size = read_size(SizeKind(i - width_index + 1), _exact.get_text().raw());
         } else {
             row.size = {SizeKind::Scale, i < 0 ? 0 : factors[i]};
         }

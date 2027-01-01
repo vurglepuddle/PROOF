@@ -53,6 +53,11 @@ For raster output, the window uses the first applicable size in this order.
 3. A resolution stored on the drawing.
 4. **Default export resolution** in Preferences. Enter 0 to use **1x**.
 
+For an exact pixel width or height, try `1920px / 2`. The result must be
+a whole number of pixels. For a resolution, try `300dpi / 4`. The unit
+is optional in each case. DPI can include decimals. The window saves
+the result, so reopening a row does not repeat the calculation.
+
 Width, height and DPI keep their precision when you reopen the window.
 A value just below a half pixel should produce the same pixel count
 again. A resolution stored on the drawing, page or object becomes a scale
@@ -83,11 +88,18 @@ label and an **@2x** row gives `icons-Arrow`. This keeps the 1x row
 away from the 2x file. Items with the same label keep their numbers.
 Review the proposed files when names, labels or rows have changed.
 
-In a Custom area, both **Export** and **Ctrl+Enter** check all four
-coordinates, including any value you are still typing. An invalid entry
-stays selected for correction. Changing units preserves the full size
-even when the field displays a rounded value. If the area does not fit
-the new unit’s range, all four values stay in the previous unit.
+In **Custom area**, enter a length or a calculation in any of the four
+fields. For example, use `-1 in / 8` for **X**, `20 mm + 3 pt` for **Y**
+or `1/2 in` for **W**. Numbers without a unit use the selected unit.
+Positions can be negative. Width and height must be at least 0.01 in
+the selected unit.
+
+Press **Enter** or leave the field to apply the result. Invalid text
+stays in the field for correction. **Export** and **Ctrl+Enter** check all
+four fields, including any value you are still typing, and select the
+first invalid entry. Changing units preserves the full size even when
+the field displays a rounded value. If the area does not fit the new
+unit’s range, all four values stay in the previous unit.
 
 After the suggested scales have all been used, adding another PNG row
 starts at 1x with an empty suffix. Matching filenames still receive
@@ -152,6 +164,8 @@ The isolated widget controls in `test_export-window-show` are
 `ExportWindowPictures.StableTileGeometry`,
 `ExportWindowPictures.TargetFilenames`,
 `ExportWindowPictures.CustomAreaShortcut`,
+`ExportWindowPictures.CustomAreaLengthExpressions`,
+`ExportWindowPictures.CustomAreaPrecisionAndClick`,
 `ExportWindowPictures.ExhaustedPresets`,
 `ExportWindowPictures.ReopenNamedRows`,
 `ExportWindowPictures.ReopenLabelledObjects`,
