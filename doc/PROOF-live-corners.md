@@ -33,11 +33,19 @@ Alt-click cycles Round, Inverted Round and Chamfer. Double-click opens Corners,
 with a numeric radius in the document's display units, corner type, and Absolute
 or Relative rounding. Absolute specifies a circular radius on straight sides
 and on supported curves. Relative specifies the distance along each side.
-Enter accepts the popup, Escape cancels it. If the requested radius is too large, the
+For the radius, type a number, a length such as `1/8 in`, or a calculation
+such as `3 mm + 2 pt`. Bare numbers use the unit shown beside Radius.
+Enter accepts the popup and Escape cancels it. If the requested radius is too large, the
 status bar shows the largest value that fits. The affected widgets
 and curves turn red. The popup also says **Radius limit reached**
-and shows the applied value in the drawing's units. Typing a new
-value and then changing style or clicking outside applies that value.
+and shows the applied value in the drawing's units. Changing style or
+clicking outside applies a valid pending value.
+
+An unfinished calculation, incompatible unit or negative result shows
+**Invalid radius**. Enter keeps the popup open for correction. The style
+and rounding menus keep their previous choices until the radius is valid.
+Clicking outside with an invalid radius cancels the entire group preview
+and displays a warning in the status bar.
 Opening and closing the popup keeps the full radius even though only
 two decimals are shown. A completed drag, style change or popup edit
 makes one Undo step. A cancelled edit makes none.
@@ -124,6 +132,8 @@ are implemented as separate features from the owner's brief.
 - `PathManipulator`: preview/commit, deferred shape conversion and release guards.
 - `NodeTool`: the corner cursor.
 - `testfiles/src/live-corners-test.cpp`: headless geometry regressions.
+- `testfiles/src/type-selection-cues-test.cpp` exercises grouped popup edits,
+  mixed-unit calculations, invalid input, cancellation and Undo.
 - Workspace `tools/live-corners-check.py`: disposable SVG live acceptance cases.
 
 The geometry suite covers subsets, shared radius limits, all three styles,

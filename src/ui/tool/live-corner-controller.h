@@ -42,6 +42,9 @@ private:
     void finish(bool cancelled = false);
     void cycle(std::size_t corner);
     void open(std::size_t corner, Geom::Point const &at);
+    int inputRadius(double &value);
+    bool updateRadius();
+    void setRadiusError(bool invalid);
     void applyFields();
     void commit();
     std::vector<LiveCornerController *> groupControllers();
@@ -72,6 +75,8 @@ private:
     Gtk::Label _title, _radius_label, _type_label, _rounding_label;
     Gtk::SpinButton _radius;
     Glib::ustring _displayed_radius;
+    bool _invalid_radius = false;
+    std::size_t _popup_corner = 0;
     Gtk::DropDown _type, _rounding;
 
     friend class LiveCornerWidget;

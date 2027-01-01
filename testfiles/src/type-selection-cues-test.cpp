@@ -150,7 +150,8 @@ protected:
     }
 
     void dragTransformedClip(bool grouped);
-    enum class CornerAction { Click, AcceptPopup, ChangeStyle, ClosePending, ReleasePeer, ReleaseLeader, ReplacePeer };
+    enum class CornerAction { Click, AcceptPopup, ChangeStyle, ClosePending, CalculateRadius, InvalidRadius,
+                              ReleasePeer, ReleaseLeader, ReplacePeer };
     void groupedCorners(CornerAction action);
 
     void dragCorner(Geom::Point from, Geom::Point delta)
@@ -2230,6 +2231,18 @@ TEST_F(TypeSelectionCues, GroupedCornersPopupAcceptsPendingRadiusOnClose)
     groupedCorners(CornerAction::ClosePending);
 }
 
+TEST_F(TypeSelectionCues, GroupedCornersPopupCalculatesRadiusOnReturn)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::CalculateRadius);
+}
+
+TEST_F(TypeSelectionCues, GroupedCornersPopupInvalidRadiusCancelsPreview)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    groupedCorners(CornerAction::InvalidRadius);
+}
+
 TEST_F(TypeSelectionCues, GroupedCornersPopupCancelsWhenPeerIsReleased)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -2259,6 +2272,8 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
         "<path id='left' d='M30 30H130V130H30Z'/><path id='right' d='M180 30H280V130H180Z'/>"
         "</svg>"));
     ASSERT_TRUE(doc);
+    bool const calculate = action == CornerAction::CalculateRadius;
+    if (calculate) doc->getNamedView()->setDisplayUnit("mm");
     doc->ensureUpToDate();
     activate();
     auto left = doc->getObjectById("left"), right = doc->getObjectById("right");
@@ -2374,15 +2389,69 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
     EXPECT_EQ(title->get_text(), _("Corners"));
     radius->set_text("500");
     radius->update();
-    EXPECT_NEAR(radius->get_value(), 100., .001);
+    EXPECT_NEAR(radius->get_value(), calculate ? 100. * 25.4 / 96 : 100., .001);
     EXPECT_EQ(title->get_text(), _("Radius limit reached"));
     radius->set_text(action == CornerAction::ClosePending ? "12.345678" : "12");
-    if (action == CornerAction::ChangeStyle) {
+    if (calculate) {
+        auto controllers = gtk_widget_observe_controllers(GTK_WIDGET(popup->gobj()));
+        auto cleanup = scope_exit([&] { g_object_unref(controllers); });
+        auto submit = [&] {
+            gboolean handled = FALSE;
+            for (guint i = 0; i < g_list_model_get_n_items(controllers) && !handled; ++i) {
+                auto item = g_list_model_get_item(controllers, i);
+                auto unref = scope_exit([&] { g_object_unref(item); });
+                if (GTK_IS_EVENT_CONTROLLER_KEY(item) &&
+                    gtk_event_controller_get_propagation_phase(GTK_EVENT_CONTROLLER(item)) == GTK_PHASE_CAPTURE) {
+                    g_signal_emit_by_name(item, "key-pressed", GDK_KEY_Return, 0u, 0u, &handled);
+                }
+            }
+            return handled;
+        };
+        ASSERT_TRUE(radius->grab_focus());
+        radius->set_text("1/8 in +");
+        ASSERT_TRUE(submit());
+        EXPECT_TRUE(popup->get_visible());
+        EXPECT_EQ(radius->get_text(), "1/8 in +");
+        EXPECT_TRUE(radius->has_css_class("error"));
+        EXPECT_EQ(title->get_text(), _("Invalid radius"));
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        // The unlabelled term uses mm. Each half contributes 12 document pixels.
+        radius->set_text("1/8 in + 3.175");
+        ASSERT_TRUE(submit());
+        flush();
+        EXPECT_FALSE(popup->get_visible());
+        EXPECT_FALSE(radius->has_css_class("error"));
+    } else if (action == CornerAction::ChangeStyle || action == CornerAction::InvalidRadius) {
         Gtk::DropDown *style = nullptr;
         for (auto child = title->get_next_sibling(); child; child = child->get_next_sibling()) {
             if (auto list = dynamic_cast<Gtk::DropDown *>(child)) { style = list; break; }
         }
         ASSERT_TRUE(style);
+        if (action == CornerAction::InvalidRadius) {
+            auto const limit = radius->get_value();
+            for (auto input : {"-1", "1e10", "2 deg", "1 / 0", "3 *"}) {
+                SCOPED_TRACE(input);
+                radius->set_text(input);
+                radius->update(); // Focus can leave the spin before a dropdown changes.
+                EXPECT_EQ(radius->get_text(), input);
+                EXPECT_EQ(radius->get_value(), limit);
+                EXPECT_TRUE(radius->has_css_class("error"));
+            }
+            style->set_selected(unsigned(UI::LiveCorners::Style::Chamfer));
+            EXPECT_EQ(style->get_selected(), unsigned(UI::LiveCorners::Style::Round));
+            EXPECT_EQ(radius->get_text(), "3 *");
+            radius->set_text("3 * 4");
+            radius->update();
+            EXPECT_EQ(radius->get_value(), 12.);
+            EXPECT_FALSE(radius->has_css_class("error"));
+            radius->set_text("2 mm +");
+            popup->popdown();
+            flush();
+            doc->ensureUpToDate();
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+            EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+            return;
+        }
         style->set_selected(unsigned(UI::LiveCorners::Style::Chamfer));
     } else if (action != CornerAction::ClosePending) {
         radius->update();
@@ -2431,7 +2500,7 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
         EXPECT_FALSE(DocumentUndo::undo(doc.get()));
         return;
     }
-    popup->popdown();
+    if (!calculate) popup->popdown();
     flush();
     doc->ensureUpToDate();
     double common = 0;
@@ -2444,7 +2513,8 @@ void TypeSelectionCues::groupedCorners(CornerAction action)
             ++positive;
             if (!common) common = corner.radius;
             EXPECT_DOUBLE_EQ(corner.radius, common);
-            EXPECT_NEAR(corner.radius, action == CornerAction::ClosePending ? 12.345678 : 12., 1e-6);
+            double const expected = calculate ? 24. : action == CornerAction::ClosePending ? 12.345678 : 12.;
+            EXPECT_NEAR(corner.radius, expected, 1e-6);
             EXPECT_EQ(corner.style, action == CornerAction::ChangeStyle ? UI::LiveCorners::Style::Chamfer
                                                                        : UI::LiveCorners::Style::Round);
         }
