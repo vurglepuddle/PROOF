@@ -166,9 +166,12 @@ std::optional<Geom::Point> parseSize(std::string const &input, Util::Unit const 
     // 20',40" and a pair separated by a space or an asterisk.
     static auto const number = R"re(([0-9]+[.,]?[0-9]*|\.[0-9]+) *(px|pt|pc|mm|cm|m|in|"|ft|')?)re";
     static auto const pair = Glib::Regex::create(Glib::ustring{"^ *"} + number + " *[ *Xx×,-] *" + number + " *$",
-                                                 Glib::Regex::CompileFlags::OPTIMIZE);
+                                                 Glib::Regex::CompileFlags::OPTIMIZE |
+                                                 Glib::Regex::CompileFlags::CASELESS);
     Glib::MatchInfo match;
-    if (pair->match(input.c_str(), match)) {
+    auto compact = input;
+    std::replace_if(compact.begin(), compact.end(), [](char c) { return g_ascii_isspace(c); }, ' ');
+    if (pair->match(compact.c_str(), match)) {
         auto part = [&](int i, int fallback) {
             auto value = match.fetch(i).raw();
             std::replace(value.begin(), value.end(), ',', '.');

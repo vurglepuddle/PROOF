@@ -63,6 +63,9 @@ TEST_F(PageInputTest, CustomSizeKeepsShorthandAndEvaluatesBothSides)
         EXPECT_NEAR((*size)[Geom::Y], h, 1e-8);
     };
     check("15x10cm", 15 * 96 / 2.54, 10 * 96 / 2.54);
+    check("15x10CM", 15 * 96 / 2.54, 10 * 96 / 2.54);
+    check("15\tx 10cm", 15 * 96 / 2.54, 10 * 96 / 2.54);
+    check("8.5 IN x 11", 8.5 * 96, 11 * 96);
     check("10in x 100mm", 960, 100 * 96 / 25.4);
     check("20',40\"", 20 * 12 * 96, 40 * 96);
     check("30,4-40.2", 30.4, 40.2);
