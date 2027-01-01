@@ -90,8 +90,8 @@ bool is_relative(SPCSSUnit const unit)
     return unit == SP_CSS_UNIT_NONE || unit == SP_CSS_UNIT_EM || unit == SP_CSS_UNIT_EX || unit == SP_CSS_UNIT_PERCENT;
 }
 
-double parse_text_spacing(Glib::ustring const &text, UI::Widget::SpinButton &spin, Unit const &display,
-                          SPDesktop *desktop, char const *message)
+double parse_text_measurement(Glib::ustring const &text, UI::Widget::SpinButton &spin, Unit const &display,
+                              SPDesktop *desktop, char const *message)
 {
     using Util::ExpressionEvaluator;
     auto const value = ExpressionEvaluator::evaluateInput(text.raw(), display, ExpressionEvaluator::Syntax::Extended);
@@ -106,7 +106,7 @@ double parse_text_spacing(Glib::ustring const &text, UI::Widget::SpinButton &spi
     }
     if (desktop && desktop->messageStack()) desktop->messageStack()->flash(WARNING_MESSAGE, message);
     announce_status(spin, message);
-    throw Util::EvaluatorException("Invalid text spacing", nullptr);
+    throw Util::EvaluatorException("Invalid text measurement", nullptr);
 }
 
 // Set property for object, but unset all descendents
@@ -210,19 +210,46 @@ TextToolbar::TextToolbar(Glib::RefPtr<Gtk::Builder> const &builder)
         // The tracker deliberately returns the unitless CSS unit for "lines".
         // Allow the menu label in input without ever writing it to the document.
         auto const unit = _tracker->getCurrentLabel() == "lines" ? lines.get() : _tracker->getActiveUnit();
-        return parse_text_spacing(text, _line_height_item, *unit, _desktop,
-                                  _("Line height unchanged. Enter 0 to 10000 in the selected unit, or try 3 / 2."));
+        return parse_text_measurement(text, _line_height_item, *unit, _desktop,
+                                      _("Line height unchanged. Enter 0 to 10000 in the selected unit, or try 3 / 2."));
     });
     _letter_spacing_item.set_tooltip_text(_("Spacing between letters in px. Try -1 pt or 3 px / 2."));
     _word_spacing_item.set_tooltip_text(_("Spacing between words in px. Try 1/8 in or 2 pt + 1 px."));
-    for (auto spin : {&_letter_spacing_item, &_word_spacing_item}) {
-        spin->set_evaluator_function([this, spin](Glib::ustring const &text) {
-            auto const message = spin == &_letter_spacing_item
-                ? _("Letter spacing unchanged. Enter a length from -1000 to 1000 px, or try -1 pt.")
-                : _("Word spacing unchanged. Enter a length from -1000 to 1000 px, or try 1/8 in.");
-            return parse_text_spacing(text, *spin, *Util::UnitTable::get().getUnit("px"), _desktop, message);
+    _dx_item.set_tooltip_text(_("Horizontal kerning in px before the text is scaled. Try -3 pt / 2."));
+    _dy_item.set_tooltip_text(_("Vertical kerning in px before the text is scaled. Try 1/8 in."));
+    auto const length_input = [this](UI::Widget::SpinButton &spin, char const *message) {
+        spin.set_evaluator_function([this, &spin, message](Glib::ustring const &text) {
+            // The shift controls read and write local dx/dy. Do not apply
+            // canvas zoom or the object's transform a second time.
+            return parse_text_measurement(text, spin, *Util::UnitTable::get().getUnit("px"), _desktop, message);
         });
-    }
+    };
+    length_input(_letter_spacing_item,
+                 _("Letter spacing unchanged. Enter a length from -1000 to 1000 px, or try -1 pt."));
+    length_input(_word_spacing_item,
+                 _("Word spacing unchanged. Enter a length from -1000 to 1000 px, or try 1/8 in."));
+    length_input(_dx_item,
+                 _("Horizontal kerning unchanged. Enter a length from -1000 to 1000 px, or try -3 pt / 2."));
+    length_input(_dy_item,
+                 _("Vertical kerning unchanged. Enter a length from -1000 to 1000 px, or try 1/8 in."));
+    _rotation_item.set_tooltip_text(_("Character rotation in degrees. Try 90° / 2 or 0.25 turn."));
+    _rotation_item.set_evaluator_function([this](Glib::ustring const &text) {
+        // The unit table uses the degree sign. The evaluator reads letter
+        // suffixes, so give both spellings the same radial unit and scale.
+        static auto const degrees = [] {
+            auto unit = *Util::UnitTable::get().getUnit("°");
+            unit.abbr = "deg";
+            return unit;
+        }();
+        auto input = text;
+        if (input.bytes() <= 256) {
+            for (auto pos = input.find("°"); pos != input.npos; pos = input.find("°", pos + 3)) {
+                input.replace(pos, 1, "deg");
+            }
+        }
+        return parse_text_measurement(input, _rotation_item, degrees, _desktop,
+                                      _("Character rotation unchanged. Enter -180° to 180°, or try 90° / 2."));
+    });
 
     _line_height_item.set_custom_numeric_menu_data({
         {1, _("Single spaced")},

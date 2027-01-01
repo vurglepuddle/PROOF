@@ -534,6 +534,90 @@ TEST_F(TypeSelectionCues, TextSpacingCalculationsKeepTheLineHeightUnit)
     }
 }
 
+TEST_F(TypeSelectionCues, TextSpacingCalculationsForShiftsAndRotation)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'>"
+        "<g transform='matrix(2 0 0 3 8 9)'>"
+        "<text id='type' x='10' y='30' font-size='16' dx='0 1 0 0 0' dy='0 -2 0 0 0' "
+        "rotate='0 10 20 30 0'>ABCDE</text></g></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("type"));
+    ASSERT_TRUE(item);
+    activate();
+    desktop->getSelection()->set(item);
+    desktop->setTool("/tools/text");
+    auto tool = SP_TEXT_CONTEXT(desktop->getTool());
+    ASSERT_TRUE(tool && tool->textItem() == item);
+    UI::Toolbar::TextToolbar toolbar;
+    toolbar.setDesktop(desktop.get());
+    auto cleanup = scope_exit([&] { toolbar.setDesktop(nullptr); desktop->setTool("/tools/select"); });
+    auto dx = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_dx_item");
+    auto dy = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_dy_item");
+    auto rotate = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_rotation_item");
+    ASSERT_TRUE(dx && dy && rotate);
+    auto select = [&] {
+        auto layout = te_get_layout(item);
+        tool->text_sel_start = layout->charIndexToIterator(4);
+        tool->text_sel_end = layout->charIndexToIterator(1);
+        desktop->emit_text_cursor_moved(tool);
+    };
+    select();
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    auto const transform = item->i2doc_affine();
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    for (auto const &[entry, bad] : {std::pair{dx, "1 mm +"}, {dx, "-1001"}, {dx, "2 em"}, {dy, "12%"},
+                                    {dy, "2/0"}, {dy, "1000 + .01"}, {rotate, "2 px"}, {rotate, "180° + 1"},
+                                    {rotate, "-181 deg"}, {rotate, "90degx"}, {rotate, "90° /"}}) {
+        SCOPED_TRACE(bad);
+        enter_spacing(entry, bad);
+        EXPECT_STREQ(gtk_editable_get_text(GTK_EDITABLE(entry)), bad);
+        EXPECT_EQ(desktop->messageStack()->currentMessageType(), WARNING_MESSAGE);
+        enter_spacing(entry, bad, true);
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+    }
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    struct Edit { GtkWidget *entry; char const *input; double x, y, angle; };
+    for (auto const &edit : {Edit{dx, "-3 pt : 2", -2, -2, 10}, Edit{dy, "1/8 in", 1, 12, 10},
+                             Edit{rotate, "-90° / 2", 1, -2, 315}, Edit{rotate, "45deg + 5^2", 1, -2, 70},
+                             Edit{rotate, "0.25 turn", 1, -2, 90}, Edit{rotate, "100 grad", 1, -2, 90},
+                             Edit{rotate, "1.5707963267948966 rad", 1, -2, 90}}) {
+        SCOPED_TRACE(edit.input);
+        select();
+        enter_spacing(edit.entry, edit.input, edit.entry == dy);
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_te_get_string_multiline(item), "ABCDE");
+        EXPECT_EQ(item->i2doc_affine(), transform);
+        unsigned index = 0;
+        auto attributes = text_tag_attributes_at_position(item, te_get_layout(item)->charIndexToIterator(1), &index);
+        ASSERT_TRUE(attributes);
+        ASSERT_EQ(index, 1u);
+        // The text's transform acts on the local values at display time.
+        // The opposite shift after D keeps E in its original position.
+        EXPECT_NEAR(attributes->getDx(1), edit.x, 1e-6);
+        EXPECT_NEAR(attributes->getDy(1), edit.y, 1e-6);
+        EXPECT_NEAR(attributes->getDx(4), 1 - edit.x, 1e-6);
+        EXPECT_NEAR(attributes->getDy(4), -2 - edit.y, 1e-6);
+        EXPECT_DOUBLE_EQ(attributes->getRotate(0), 0);
+        for (unsigned i = 1; i <= 3; ++i) {
+            EXPECT_NEAR(attributes->getRotate(i), edit.angle + 10 * (i - 1), 1e-5);
+        }
+        EXPECT_DOUBLE_EQ(attributes->getRotate(4), 0);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
 TEST_F(TypeSelectionCues, FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles)
 {
     auto prefs = Preferences::get();

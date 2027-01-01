@@ -28,6 +28,22 @@ length brings letters or words closer together. For example, `-3 pt / 2`
 tightens the spacing by 2 px. A length in millimetres or points
 converts to pixels before it reaches the text.
 
+## Character shifts and rotation
+
+Select characters with the Text tool to move or rotate them. Horizontal
+and vertical kerning use the text object's own pixels, from -1000 to
+1000. For example, `-3 pt / 2` gives -2 px. On text stretched to twice
+its width, that horizontal shift appears twice as wide on the page.
+The next character after the selection keeps its position.
+
+Character rotation accepts -180° to 180°. A bare number uses degrees.
+You can also enter `90° / 2`, `45deg`, `0.125 turn`, `50 grad` or a
+value in radians such as `1.5 rad`. The first selected character takes
+the requested angle. The others turn by the same amount, preserving
+differences in rotation. An incomplete calculation, incompatible unit
+or result outside the field's range leaves the text unchanged and
+shows a warning in the status bar.
+
 ## Stretching letters with a stroke
 
 Stretch the letters and the stroke stays even around them. This also works
