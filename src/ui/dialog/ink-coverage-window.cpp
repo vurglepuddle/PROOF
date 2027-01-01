@@ -3,7 +3,6 @@
 #include "ink-coverage-map.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <exception>
 #include <format>
@@ -47,6 +46,7 @@
 #include "selection.h"
 #include "ui/accessible-status.h"
 #include "ui/widget/canvas.h"
+#include "util/expression-evaluator.h"
 
 namespace Inkscape::UI::Dialog {
 namespace {
@@ -298,7 +298,9 @@ void CoverageWindow::field(Gtk::Entry &entry, int column, char const *text, char
     entry.set_name(name);
     entry.set_width_chars(6);
     entry.set_hexpand();
-    entry.set_input_purpose(Gtk::InputPurpose::DIGITS);
+    entry.set_tooltip_text(&entry == &_page ? _("Enter a page number or a calculation such as 3 + 1.")
+                           : &entry == &_ppi ? _("Enter a whole resolution in ppi, such as 150 * 2.")
+                                            : _("Enter a whole percentage, such as 320% - 20, or 0 for no limit."));
     entry.set_text(std::to_string(initial));
     entry.signal_activate().connect([this] { if (!_busy) measure(); });
     entry.signal_changed().connect([this, &entry] {
@@ -311,10 +313,17 @@ void CoverageWindow::field(Gtk::Entry &entry, int column, char const *text, char
 
 bool CoverageWindow::number(Gtk::Entry &entry, unsigned &value, unsigned low, unsigned high, Glib::ustring const &help)
 {
+    static auto const ppi = Util::Unit::create("ppi");
+    static auto const percent = Util::Unit::create("%");
+    static auto const page = Util::Unit::create("");
+    auto const &unit = &entry == &_ppi ? *ppi : &entry == &_limit ? *percent : *page;
     auto const input = entry.get_text();
-    auto const end = input.c_str() + input.bytes();
-    auto const result = std::from_chars(input.c_str(), end, value);
-    if (result.ec == std::errc{} && end == result.ptr && value >= low && value <= high) return true;
+    auto const result = Util::ExpressionEvaluator::evaluateInput(input.raw(), unit);
+    if (result && *result >= low && *result <= high && std::round(*result) == *result) {
+        value = static_cast<unsigned>(*result);
+        if (input.raw() != std::to_string(value)) entry.set_text(std::to_string(value));
+        return true;
+    }
     entry.add_css_class("error");
     gtk_accessible_update_state(GTK_ACCESSIBLE(entry.gobj()), GTK_ACCESSIBLE_STATE_INVALID,
                                 GTK_ACCESSIBLE_INVALID_TRUE, -1);

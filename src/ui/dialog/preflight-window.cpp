@@ -8,6 +8,7 @@
 #include <exception>
 #include <iomanip>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -58,6 +59,7 @@
 #include "ui/accessible-status.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/drop-down-list.h"
+#include "util/expression-evaluator.h"
 
 namespace Inkscape::UI::Dialog {
 namespace {
@@ -286,8 +288,9 @@ Glib::RefPtr<Gtk::SignalListItemFactory> name_factory(bool whole)
 class PolicyField final : public Gtk::SpinButton
 {
 public:
-    PolicyField()
+    explicit PolicyField(Util::Unit const &unit) : _unit(unit)
     {
+        set_numeric(false); // Allow units and arithmetic as well as plain numbers.
         set_update_policy(UpdatePolicy::IF_VALID);
         signal_input().connect([this](double &value) {
             _unfinished = !read(value);
@@ -299,17 +302,44 @@ public:
     bool read(double &value) const
     {
         auto const text = get_text();
-        char *end = nullptr;
-        value = g_strtod(text.c_str(), &end);
+        auto const result = Util::ExpressionEvaluator::evaluateInput(text.raw(), _unit);
+        if (!result) return false;
+
+        auto const tolerance = [](double n) {
+            return 8 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(n));
+        };
         double low, high;
         get_range(low, high);
-        if (end == text.c_str() || *end || !std::isfinite(value) || value < low || value > high) return false;
-        if (!get_digits()) return value == std::floor(value);
-        // Never check or store a more precise number than the field shows.
-        return value == std::round(value * 100.) / 100.;
+        // Zero turns off the margin or CMYK check. Never round a small value to "off".
+        if (low == 0 && *result != 0) low = get_digits() ? .01 : 1.;
+        if (*result < low - tolerance(low) || *result > high + tolerance(high)) return false;
+
+        // Round a calculation or conversion once, including ties just below
+        // a half-step due to floating-point error. Recheck and Save use this
+        // same displayed value. Resolution and CMYK still require whole numbers.
+        auto const factor = get_digits() ? 100. : 1.;
+        auto const scaled = std::clamp(*result, low, high) * factor;
+        value = std::round(scaled + tolerance(scaled)) / factor;
+        if (value == *result) return true;
+        if (!get_digits() && std::abs(*result - value) > tolerance(value)) return false;
+        return !is_literal(text);
     }
 
 private:
+    // A number in the displayed unit still has to fit the displayed precision.
+    bool is_literal(Glib::ustring const &text) const
+    {
+        char *end = nullptr;
+        g_strtod(text.c_str(), &end);
+        while (g_ascii_isspace(*end)) ++end;
+        if (g_ascii_strncasecmp(end, _unit.abbr.c_str(), _unit.abbr.bytes()) == 0) {
+            end += _unit.abbr.bytes();
+            while (g_ascii_isspace(*end)) ++end;
+        }
+        return *end == '\0';
+    }
+
+    Util::Unit const _unit;
     bool _unfinished = false;
 };
 
@@ -389,7 +419,12 @@ private:
     Gtk::Expander _inks;
     Gtk::TextView _ink_names;
     Gtk::Grid _settings;
-    PolicyField _scale, _ppi, _type, _line, _margin, _cmyk;
+    PolicyField _scale{*Util::Unit::create("%")};
+    PolicyField _ppi{*Util::Unit::create("ppi")};
+    PolicyField _type{*Util::UnitTable::get().getUnit("pt")};
+    PolicyField _line{*Util::UnitTable::get().getUnit("pt")};
+    PolicyField _margin{*Util::UnitTable::get().getUnit("mm")};
+    PolicyField _cmyk{*Util::Unit::create("%")};
 
     Gtk::MenuButton _saved;
     UI::Widget::DropDownList _set_choice; ///< Starts with a row that chooses nothing.
@@ -455,17 +490,22 @@ PreflightWindow::PreflightWindow(SPDesktop &desktop)
     _settings.set_column_spacing(12);
     _settings.set_row_spacing(8);
     field(_("_Output scale (%)"), "PreflightScale", _scale, 0, 0, policy.output_scale * 100, 1, 2);
+    _scale.set_tooltip_text(_("Enter a percentage or a calculation such as 50% * 3."));
     field(_("Minimum resol_ution (ppi)"), "PreflightPpi", _ppi, 2, 0, policy.minimum_ppi, 1, 0, 1);
+    _ppi.set_tooltip_text(_("Enter a whole number of pixels per inch or a calculation such as 600 ppi / 2."));
     field(_("Minimum _type (pt)"), "PreflightType", _type, 0, 1, policy.minimum_em_pt, .5, 2);
     field(_("Minimum _line (pt)"), "PreflightLine", _line, 2, 1, policy.minimum_line_pt, .05, 2);
+    for (auto spin : {&_type, &_line}) {
+        spin->set_tooltip_text(_("Enter points, another length such as 2 mm, or a calculation such as 12 pt / 2."));
+    }
     field(_("Text _margin (mm)"), "PreflightTextMargin", _margin, 0, 2, policy.text_margin_mm, .1, 2, 0);
-    _margin.set_width_chars(9);
     _margin.set_tooltip_text(_("Approximate distance from live text bounds to the nearest trim edge in mm at final size. "
-                               "Text converted to paths is excluded. Set to 0 to turn off."));
+                               "Text converted to paths is excluded. Try 1/8 in or set to 0 to turn off."));
     field(_("CMY_K limit (%)"), "PreflightCmykLimit", _cmyk, 2, 2, policy.maximum_cmyk_percent, 1, 0, 0);
     _cmyk.set_range(0, 400);
     _cmyk.set_tooltip_text(_("Sum of C, M, Y and K in a source colour, gradient stop, mesh corner or supported picture pixel. "
-                             "Excludes spot inks and the effects of overlapping artwork."));
+                             "Excludes spot inks and the effects of overlapping artwork. "
+                             "Enter a whole percentage or a calculation such as 300% - 20."));
     auto hint = Gtk::make_managed<Gtk::Label>(
         _("Text margin checks the gap to trim. CMYK limit checks individual colours. Set either to 0 to turn it off."));
     readable(*hint);
@@ -766,11 +806,10 @@ void PreflightWindow::field(char const *text, char const *name, Gtk::SpinButton 
     readable(*label);
     label->set_mnemonic_widget(spin);
     spin.set_name(name);
-    spin.set_numeric();
     spin.set_range(minimum, 100000.);
     spin.set_digits(digits);
     spin.set_increments(step, 10 * step);
-    spin.set_width_chars(6);
+    spin.set_width_chars(9); // Room for 100000.00 or a short calculation.
     spin.set_value(value);
     gtk_accessible_update_relation(GTK_ACCESSIBLE(spin.gobj()), GTK_ACCESSIBLE_RELATION_ERROR_MESSAGE,
                                    _status.gobj(), nullptr, -1);

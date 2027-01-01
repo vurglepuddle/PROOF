@@ -278,16 +278,11 @@ TEST(PreflightWindowTest, PendingLimitsOnRecheck)
         reject(*type, std::string(320, '9'), true);
         type->set_text("6");
         reject(*line, "0", false);
-        line->set_numeric(false);
         reject(*line, "0.075", true);
-        line->set_numeric(true);
         line->set_text("0.07");
         reject(*margin, "100000.01", true);
-        // Exercise validation independently of GTK filtering extra keystrokes.
-        margin->set_numeric(false);
         reject(*margin, "0.001", true);
         margin->set_text("0.01");
-        margin->set_numeric(true);
         check();
         EXPECT_EQ(ppi->get_value_as_int(), 457);
         EXPECT_DOUBLE_EQ(line->get_value(), .07);
@@ -441,11 +436,21 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
         EXPECT_TRUE(peak->get_text().empty() && counts->get_text().empty() && amounts->get_text().empty());
         click(*measure);
         EXPECT_TRUE(page->has_css_class("error"));
-        page->set_text("1");
+        page->set_text("1ppi");
+        click(*measure);
+        EXPECT_TRUE(page->has_css_class("error"));
+        page->set_text("2 - 1");
         ppi->set_text("1.2");
         click(*measure);
         EXPECT_TRUE(ppi->has_css_class("error"));
+        EXPECT_EQ(page->get_text(), "1");
         ppi->set_text("1200");
+        limit->set_text("200pt");
+        click(*measure);
+        EXPECT_TRUE(limit->has_css_class("error"));
+        limit->set_text("1 / 0");
+        click(*measure);
+        EXPECT_TRUE(limit->has_css_class("error"));
         limit->set_text("401");
         click(*measure);
         EXPECT_TRUE(limit->has_css_class("error"));
@@ -456,9 +461,12 @@ TEST(PreflightWindowTest, InkCoverageSamplesOverprintsAndHonoursThePreflightLimi
         EXPECT_TRUE(peak->get_text().empty());
         EXPECT_NE(status->get_text().raw().find("stopped"), std::string::npos);
 
-        ppi->set_text("48");
+        ppi->set_text("24ppi * 2");
+        limit->set_text("100% - 100");
         g_signal_emit_by_name(ppi->gobj(), "activate");
         wait();
+        EXPECT_EQ(ppi->get_text(), "48");
+        EXPECT_EQ(limit->get_text(), "0");
         EXPECT_NE(status->get_text().raw().find("No process limit"), std::string::npos);
         EXPECT_NE(amounts->get_text().raw().find("(128, 4)"), std::string::npos);
         EXPECT_EQ(source->get_text(), "300");
@@ -2020,6 +2028,122 @@ auto thin_line()
     return doc;
 }
 
+TEST(PreflightWindowTest, LimitCalculationsRoundOnceForRecheckAndSave)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto restore = Preferences::get()->temporaryPreferences();
+    clear_limit_sets();
+    auto doc = thin_line();
+    ASSERT_TRUE(doc);
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        auto const xml = sp_repr_save_buf(doc->getReprDoc());
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        LimitControls c;
+        ASSERT_NO_FATAL_FAILURE(c.find(*window));
+        for (auto field : {c.scale, c.ppi, c.type, c.line, c.margin, c.cmyk}) {
+            EXPECT_FALSE(field->get_numeric() || field->get_tooltip_text().empty()) << field->get_name();
+            EXPECT_GE(field->get_width_chars(), 9);
+        }
+        c.scale->set_text("50% * 2");
+        c.ppi->set_text("600 ppi / 2");
+        c.type->set_text("20mm + 3pt");
+        c.line->set_text("0.15 pt / 2");
+        c.margin->set_text("1/8 in");
+        c.margin->update(); // The same conversion when focus leaves before Recheck.
+        EXPECT_DOUBLE_EQ(c.margin->get_value(), 3.18);
+        c.cmyk->set_text("300% - 20");
+        EXPECT_TRUE(c.counts->get_text().empty());
+        c.check();
+        EXPECT_DOUBLE_EQ(c.scale->get_value(), 100);
+        c.expect_limits(300, 59.69, .08, 3.18, 280);
+        // The 0.075 pt line is below the displayed 0.08 pt limit.
+        ASSERT_FALSE(c.counts->get_text().empty());
+        EXPECT_TRUE(c.findings->get_row_at_index(0));
+        auto const displayed = c.rules();
+        for (auto const &entry : displayed) EXPECT_EQ(entry.find_first_of("*/%+"), std::string::npos) << entry;
+        c.check();
+        EXPECT_EQ(c.rules(), displayed);
+        EXPECT_TRUE(c.findings->get_row_at_index(0));
+        c.line->set_text("7 / 100");
+        c.check();
+        EXPECT_DOUBLE_EQ(c.line->get_value(), .07);
+        EXPECT_FALSE(c.findings->get_row_at_index(0));
+
+        c.open();
+        c.name->set_text("Calculated");
+        // The exact upper bound can convert a few ulps above 100000 pt.
+        c.type->set_text("2 in * 100000 / 144");
+        c.line->set_text("1 pt / 3");
+        c.margin->set_text("2 mm - 2");
+        c.cmyk->set_text("200% * 2");
+        c.click(c.save);
+        auto const sets = PreflightLimits::list();
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_DOUBLE_EQ(sets[0].limits.minimum_em_pt, 100000);
+        EXPECT_DOUBLE_EQ(sets[0].limits.minimum_line_pt, .33);
+        EXPECT_DOUBLE_EQ(sets[0].limits.text_margin_mm, 0);
+        EXPECT_DOUBLE_EQ(sets[0].limits.maximum_cmyk_percent, 400);
+        EXPECT_EQ(xml, sp_repr_save_buf(doc->getReprDoc()));
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
+TEST(PreflightWindowTest, LimitCalculationsLeaveInvalidEditsSelected)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    setup_window();
+    auto doc = thin_line();
+    ASSERT_TRUE(doc);
+    {
+        SPDesktop desktop(doc->getNamedView());
+        INKSCAPE.add_desktop(&desktop);
+        auto cleanup = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+        show_preflight(desktop);
+        settle();
+        auto window = visible_preflight();
+        ASSERT_TRUE(window);
+        LimitControls c;
+        ASSERT_NO_FATAL_FAILURE(c.find(*window));
+        for (auto const &[field, bad] : {
+                 std::pair{c.scale, "100% +"}, {c.scale, "100000 + .001"}, {c.ppi, "3 in"},
+                 {c.ppi, "601 ppi / 2"}, {c.type, "12 pt / 0"}, {c.line, "0.075 pt"},
+                 {c.margin, "1 mm / 1000"}, {c.margin, "1 mm - 2"}, {c.cmyk, "401% - .5"},
+                 {c.cmyk, "399% / 2"}}) {
+            SCOPED_TRACE(bad);
+            auto const good = field->get_text();
+            auto const value = field->get_value();
+            ASSERT_TRUE(field->grab_focus());
+            field->set_text(bad);
+            field->update();
+            c.check();
+            EXPECT_TRUE(c.counts->get_text().empty() && !c.findings->get_row_at_index(0));
+            EXPECT_TRUE(field->has_css_class("error") && UI::contains_focus(*field));
+            EXPECT_EQ(field->get_text(), bad);
+            EXPECT_DOUBLE_EQ(field->get_value(), value);
+            int start = 0, end = 0;
+            EXPECT_TRUE(field->get_selection_bounds(start, end));
+            EXPECT_EQ(start, 0);
+            EXPECT_EQ(end, static_cast<int>(field->get_text().size()));
+            field->set_text(good);
+            EXPECT_FALSE(field->has_css_class("error"));
+        }
+        c.ppi->set_text("1200 / 4");
+        c.check();
+        EXPECT_DOUBLE_EQ(c.ppi->get_value(), 300);
+        EXPECT_FALSE(c.counts->get_text().empty());
+    }
+    settle();
+    EXPECT_FALSE(visible_preflight());
+}
+
 TEST(PreflightWindowTest, SavedLimitsApplyOnlyWhenAskedAndKeepTheJob)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -2190,7 +2314,6 @@ TEST(PreflightWindowTest, SavingLimitsRejectsUnfinishedTextAndUsedNames)
         }
         // A third decimal is not rounded into a set.
         c.open();
-        c.line->set_numeric(false);
         c.line->set_text("0.123");
         c.click(c.save);
         settle();
@@ -2199,7 +2322,6 @@ TEST(PreflightWindowTest, SavingLimitsRejectsUnfinishedTextAndUsedNames)
         EXPECT_FALSE(c.saved->get_popover()->get_visible());
         EXPECT_EQ(c.line->get_text(), "0.123");
         c.line->set_text("0.25");
-        c.line->set_numeric(true);
         c.open();
         for (auto const &bad : {std::string(), std::string("  "), std::string(PreflightLimits::MAX_NAME + 1, 'x')}) {
             c.name->set_text(bad);

@@ -14,6 +14,9 @@ the four process inks together. Spot and finishing inks stay separate.
 
 1. Enter the page number, a resolution from 1 to 1200 ppi and your
    printer's whole percentage from 1 to 400. Use 0 to skip the limit.
+   All three fields take calculations such as `2 + 1`, `150ppi * 2` and
+   `320% - 20`. The result must be a whole number. The percentage
+   field uses percentage points, so `320% - 20` gives 300.
 2. Choose **Measure** or press **Enter** in a field. Only samples strictly
    above the limit count. Increasing the resolution can reveal thin marks
    and requires more memory. **Stop** cancels the measurement.

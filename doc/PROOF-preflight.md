@@ -92,6 +92,17 @@ setting remains available while you correct it. Resolution is a whole
 number. A type size exactly at the minimum passes, including after
 converting layout pixels back to points.
 
+In the Print Preflight window, all six fields accept arithmetic. A bare
+number uses the unit on the label. Try `50% * 3` for 150% output scale,
+`600 ppi / 2` for 300 ppi, or `20mm + 3pt` for a 59.69 pt minimum type
+size. A text margin of `1/8 in` becomes 3.18 mm. Resolution and the CMYK
+limit must work out to whole numbers. For the other fields, enter up to
+two decimal places or let the window round a calculation or conversion
+to two places. Recheck and Save limits use the displayed result.
+A positive result below the minimum cannot round down to zero and turn
+a check off. If a calculation is unfinished or uses the wrong unit, the
+field keeps the text for correction.
+
 | Setting | Starting value | What it checks |
 | --- | ---: | --- |
 | Output scale | 100% | Final physical size relative to the document |
