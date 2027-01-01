@@ -84,6 +84,23 @@ TEST(FieldExpression, LengthsAndFractionsUseTheDisplayedUnit)
     EXPECT_FALSE(ExpressionEvaluator::evaluateInput("(5%)%", *percent));
 }
 
+TEST(FieldExpression, ExistingControlsKeepRatiosAndScalarPowers)
+{
+    auto const pt = UnitTable::get().getUnit("pt");
+    auto read = [pt](char const *input) {
+        return ExpressionEvaluator::evaluateInput(input, *pt, ExpressionEvaluator::Syntax::Extended);
+    };
+    EXPECT_EQ(read("2^4"), 16);
+    EXPECT_EQ(read("0^2"), 0);
+    EXPECT_EQ(read("1:50"), .02);
+    EXPECT_EQ(read("8pt : 2"), 4);
+    EXPECT_EQ(read("2 pt * 2^3"), 16);
+    for (auto bad : {"6*", "6/", "2:", "3:0", "2^", "2^3mm", "3pt^2", "(-1)^0.5",
+                     "2^-2000", "1 / (2^2000)", "1 / (0^-1)"}) {
+        EXPECT_FALSE(read(bad)) << bad;
+    }
+}
+
 TEST(FieldExpression, UnfinishedOrIncompatibleInputIsNeverAZero)
 {
     auto const pt = UnitTable::get().getUnit("pt");

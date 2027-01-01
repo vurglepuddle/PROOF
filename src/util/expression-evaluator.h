@@ -146,7 +146,9 @@ public:
     /// Complete field input with arithmetic, compatible unit suffixes
     /// and no implicit zero for unfinished entries. Bare numbers are in
     /// the display unit. Returns no value on invalid input.
-    static std::optional<double> evaluateInput(std::string const &input, Unit const &display);
+    enum class Syntax { Arithmetic, Extended }; // Extended keeps ratios and scalar powers in existing controls.
+    static std::optional<double> evaluateInput(std::string const &input, Unit const &display,
+                                               Syntax syntax = Syntax::Arithmetic);
 
 private:
     const char *string;

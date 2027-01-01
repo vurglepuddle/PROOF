@@ -107,12 +107,13 @@ EvaluatorQuantity ExpressionEvaluator::evaluate()
     return result;
 }
 
-std::optional<double> ExpressionEvaluator::evaluateInput(std::string const &input, Unit const &display)
+std::optional<double> ExpressionEvaluator::evaluateInput(std::string const &input, Unit const &display,
+                                                          Syntax syntax)
 {
-    // Bound recursion for pasted text. Fields use ordinary arithmetic
-    // only, with one physical dimension at most per term.
+    // Bound recursion for pasted text. Allow one physical dimension at most per term.
     if (input.size() > 256 || input.find('\0') != std::string::npos ||
-        input.find_first_of("^:") != std::string::npos || !g_utf8_validate(input.c_str(), -1, nullptr)) {
+        (syntax == Syntax::Arithmetic && input.find_first_of("^:") != std::string::npos) ||
+        !g_utf8_validate(input.c_str(), -1, nullptr)) {
         return {};
     }
     try {
@@ -208,8 +209,16 @@ EvaluatorQuantity ExpressionEvaluator::evaluateExpTerm()
         EvaluatorQuantity new_signed_factor = evaluateSignedFactor();
         
         if (new_signed_factor.dimension == 0) {
-            evaluated_signed_factors.value = pow(evaluated_signed_factors.value,
-                                                 new_signed_factor.value);
+            if (_field && evaluated_signed_factors.dimension) throwError("Expected a scalar base");
+            auto const base = evaluated_signed_factors.value;
+            if (_field) errno = 0;
+            evaluated_signed_factors.value = pow(base, new_signed_factor.value);
+            // Some math libraries return zero on underflow without
+            // setting ERANGE. A zero width can remove an entire stroke.
+            if (_field && (errno == ERANGE || !std::isfinite(evaluated_signed_factors.value) ||
+                           (base != 0 && evaluated_signed_factors.value == 0))) {
+                throwError("Power out of range");
+            }
             evaluated_signed_factors.dimension *= new_signed_factor.value;
         } else {
             throwError("Unit in exponent");
