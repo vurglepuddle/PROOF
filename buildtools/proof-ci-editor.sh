@@ -123,6 +123,7 @@ case "$scope" in
     plates)    targets=(inkscape inkscape_com) ;;
     preflight) targets=(inkscape inkscape_com test_preflight-{report,paint,picture,stroke,text,bleed,window}
                         test_pdf-export-settings test_pdf-job-options test_pdf-rgb-downsample test_export-window
+                        test_util-expression-evaluator
                         test_pdf-outline test_svg-extension) ;;
     # Whole suites that no other scope builds.
     suites)    targets=(test_geom-kernel test_path-unite test_boolop-attr test_mcp-{json,protocol,pipe,tools}
@@ -493,6 +494,10 @@ case "$scope" in
             PdfJobOptions.UnusedAndLookalikePressSettingsAskForNothing \
             PdfJobOptions.PressRequestsKeepTheReadersLimits \
             PdfJobOptions.BadValueDiscardsTheWholeDraft
+        run_suite test_util-expression-evaluator \
+            FieldExpression.ExistingControlsKeepRatiosAndScalarPowers \
+            FieldExpression.LengthsAndFractionsUseTheDisplayedUnit \
+            FieldExpression.UnfinishedOrIncompatibleInputIsNeverAZero
         run_suite test_pdf-export-settings \
             PdfExportSettingsTest.StagingAndDiscardDoNotChangeParametersOrMigration \
             PdfExportSettingsTest.AcceptanceAppliesAllOptionsWithoutMigration \
@@ -554,6 +559,8 @@ case "$scope" in
             PdfTrimMarksTest.StartOutsideEachSideOfTheBleedAndFitTheSheet
         INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_pdf-export-settings \
             PdfExportSettingsTest.ZeroBleedExplainsWhySelectedMarksDoNotPrint \
+            PdfExportSettingsTest.PrintFieldsAcceptLengthsFractionsAndArithmetic \
+            PdfExportSettingsTest.RejectedLinkedBleedKeepsTheOtherSides \
             PdfExportSettingsTest.ReviewDroppedSettingsPreservesUnrelatedBleedEdits
         run_suite test_export-window \
             ExportWindow.CloneSelectionOnlyOrBoth \
@@ -571,6 +578,7 @@ case "$scope" in
             ExportWindow.CloneSelectionPdf \
             ExportWindow.OpenPdfRequiresOneCompletedStandaloneFile \
             ExportWindow.LegacyPdfRowsKeepTheirPrintDefaults \
+            ExportWindow.ExactSizeCalculations \
             ExportWindow.ExactSizeSurvivesReopen \
             ExportWindow.OpenDocumentIsNeverReplaced \
             ExportWindow.LabelledFilesKeepSizesApart \
@@ -692,6 +700,8 @@ case "$scope" in
             PreflightTextTest.MeasuresShearAndRejectsInvalidFinalMaps \
             PreflightTextTest.IgnoresWhitespaceAndAReplacedStandIn
         INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_preflight-window \
+            PreflightWindowTest.LimitCalculationsRoundOnceForRecheckAndSave \
+            PreflightWindowTest.LimitCalculationsLeaveInvalidEditsSelected \
             PreflightWindowTest.InkCoverageEstimatesSourceGradientStepsPerPage \
             PreflightWindowTest.InkCoverageSamplesOverprintsAndHonoursThePreflightLimit \
             PreflightWindowTest.InkCoverageShowsProcessColorsWithoutChangingPlates
@@ -803,6 +813,7 @@ case "$scope" in
             StrokeStyleTest.PaintControlsForgetGradientsOfReplacedDocument \
             StrokeStyleTest.PaintControlsRestoreHorizontalAndVerticalGradientStrokesTogether \
             StrokeStyleTest.PaintControlsDoNotRepaintAWholeStoryThroughSelectedLetters \
+            StrokeStyleTest.WidthExpressionsProtectArtworkInBothEditors \
             StrokeStyleTest.WidthUnitsAreDisplayOnlyAndSurviveMixedWidthsAndHairlines \
             StrokeStyleTest.FixedCloneDashesRoundTripInBothEditors \
             StrokeStyleTest.WidthEditReportsChangedCloneSpacingOnItsOwnDesktop \
@@ -871,8 +882,11 @@ case "$scope" in
             LiveCorners.DragPreviewMapsClosedSeamAndOpenEndsToTheSource \
             LiveCorners.DragPreviewKeepsTheFinalCubicLoopAtACoincidentSeam \
             LiveCorners.DragPreviewUsesLimitedPeerEndpointsAndClearsUnusedMarkers
-        INKSCAPE_TEST_GUI=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
+        INKSCAPE_TEST_GUI=1 PROOF_SHOW_WINDOWS=1 GSK_RENDERER=cairo run_suite test_type-selection-cues \
             TypeUnits.ConvertingBothSelectorsDoesNotEditTheText \
+            TypeUnits.FontSizeCalculationsRespectUnitsAndRejectPartialEdits \
+            TypeSelectionCues.TextSpacingCalculationsOnlyAffectSelectedCharacters \
+            TypeSelectionCues.TextSpacingCalculationsKeepTheLineHeightUnit \
             TypeSelectionCues.CharacterShortcutsRespectTheActiveKeymap \
             TypeSelectionCues.CharacterActionsAtCaretAndAcrossMixedRuns \
             TypeSelectionCues.MissingGlyphCueTracksTypingUndoAndPreference \
@@ -895,6 +909,8 @@ case "$scope" in
             TypeSelectionCues.ClipContentsFollowLocksAndUndo \
             TypeSelectionCues.ClipCentreMovesASharedPathOnce \
             TypeSelectionCues.ClipCentreLeavesALockedOrHiddenOwnerAlone \
+            TypeSelectionCues.GroupedCornersPopupCalculatesRadiusOnReturn \
+            TypeSelectionCues.GroupedCornersPopupInvalidRadiusCancelsPreview \
             TypeSelectionCues.LiveCornerDragPreviewsBothEndsAndEscapeRestoresThePath \
             TypeSelectionCues.LiveCornerDotAndHitAreaKeepNearbyAnchorClickable \
             TypeSelectionCues.LiveCornerClickTogglesOneMemberAcrossObjects \
