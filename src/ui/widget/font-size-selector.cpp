@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <limits>
 #include <glibmm/i18n.h>
 
 #include "font-size-selector.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
+#include "ui/accessible-status.h"
+#include "util/expression-evaluator.h"
 
 namespace Inkscape::UI::Widget {
 
@@ -46,6 +50,47 @@ void FontSizeSelector::_construct()
     _tracker = std::make_unique<UnitTracker>(Util::UNIT_TYPE_LINEAR);
     _unit_combo = _tracker->create_unit_dropdown();
     append(*_unit_combo);
+
+    // Put the warning on the editable text. Correction and Escape both replace it.
+    Gtk::Entry *editor = nullptr;
+    for (auto child = entry.get_first_child(); child; child = child->get_next_sibling()) {
+        editor = dynamic_cast<Gtk::Entry *>(child);
+        if (editor) break;
+    }
+    if (editor) {
+        editor->signal_changed().connect([editor] {
+            if (!editor->has_css_class("error")) return;
+            editor->remove_css_class("error");
+            editor->unset_icon(Gtk::Entry::IconPosition::SECONDARY);
+            gtk_accessible_reset_state(GTK_ACCESSIBLE(editor->gobj()), GTK_ACCESSIBLE_STATE_INVALID);
+            gtk_accessible_reset_property(GTK_ACCESSIBLE(editor->gobj()), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION);
+        });
+    }
+    entry.set_evaluator_function([this, editor](Glib::ustring const &text) {
+        using Util::ExpressionEvaluator;
+        auto const unit = _tracker->getActiveUnit();
+        auto const size = ExpressionEvaluator::evaluateInput(text.raw(), *unit, ExpressionEvaluator::Syntax::Extended);
+        auto const &adjustment = _size_combo->get_entry().get_adjustment();
+        double const low = adjustment->get_lower(), high = adjustment->get_upper();
+        // A unit conversion can miss an exact endpoint by a few ulps.
+        constexpr double tolerance = 4 * std::numeric_limits<double>::epsilon();
+        if (size && *size >= low - tolerance * low && *size <= high + tolerance * high) {
+            return std::clamp(*size, low, high);
+        }
+        auto const message = Glib::ustring::compose(
+            _("Font size unchanged. Enter a size from %1 to %2 %3. Try 1/8 in or 9 pt + 3 pt."), low, high, unit->abbr);
+        if (editor) {
+            editor->add_css_class("error");
+            editor->set_icon_from_icon_name("dialog-warning-symbolic", Gtk::Entry::IconPosition::SECONDARY);
+            editor->set_icon_tooltip_text(message, Gtk::Entry::IconPosition::SECONDARY);
+            gtk_accessible_update_state(GTK_ACCESSIBLE(editor->gobj()), GTK_ACCESSIBLE_STATE_INVALID,
+                                        GTK_ACCESSIBLE_INVALID_TRUE, -1);
+            gtk_accessible_update_property(GTK_ACCESSIBLE(editor->gobj()), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+                                           message.c_str(), -1);
+            announce_status(*editor, message);
+        }
+        throw Util::EvaluatorException("Invalid font size", nullptr);
+    });
 
     // Now do initial values and track future changes
     _updateUnit();
@@ -107,7 +152,7 @@ void FontSizeSelector::_updateUnit()
     auto unit_str = sp_style_get_css_unit_string(_unit);
     _tracker->setActiveUnitByAbbr(unit_str);
 
-    auto tooltip = Glib::ustring::format(_("Font size"), " (", unit_str, ")");
+    auto tooltip = Glib::ustring::compose(_("Font size (%1). Try 1/8 in or 9 pt + 3 pt."), unit_str);
     _size_combo->set_tooltip_text(tooltip);
     _size_combo->set_menu_options(sp_style_get_default_font_size_list(_unit));
 

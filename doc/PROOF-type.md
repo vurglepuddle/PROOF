@@ -2,10 +2,31 @@
 
 ## Font size units
 
+In the text toolbar or the font panel, type a size in the selected unit
+or enter a length such as `2 mm`. Calculations can mix units. For example,
+`1/8 in + 3 pt` sets the type to 12 points. You can also use `12 / 2`,
+`12:2` or `2^3` in the selected unit.
+
+An unfinished calculation, incompatible unit or size outside the allowed
+range leaves the previous font size and line spacing intact. The entry
+shows a warning with the current limits. Correct it or press Escape.
+
 Switching between points, millimetres and other length units changes
 the numbers in the size controls without applying an edit to selected
 text. If you then type a different size, the toolbar compares sizes in
 the same unit when scaling absolute line spacing.
+
+## Line height and spacing
+
+For line height, use the unit selected in the toolbar. For example,
+`3 lines / 2` with **lines** selected and `100% + 50` with **%**
+selected both give one and a half lines. A relative value stays
+relative to the text. With points selected, `1/4 in + 3` gives 21 pt.
+
+Letter and word spacing use pixels for bare numbers. A negative
+length brings letters or words closer together. For example, `-3 pt / 2`
+tightens the spacing by 2 px. A length in millimetres or points
+converts to pixels before it reaches the text.
 
 ## Stretching letters with a stroke
 

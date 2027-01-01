@@ -369,6 +369,171 @@ TEST_F(TypeSelectionCues, CharacterActionsAtCaretAndAcrossMixedRuns)
     EXPECT_EQ(sp_te_get_string_multiline(item), "+abcdxe");
 }
 
+// Exercise the toolbar's actual InkSpinButton entries without sending keyboard input.
+GtkWidget *spacing_entry(GtkWidget *widget, char const *id)
+{
+    if (!g_strcmp0(gtk_buildable_get_buildable_id(GTK_BUILDABLE(widget)), id)) {
+        for (auto child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+            if (GTK_IS_ENTRY(child)) return child;
+        }
+    }
+    for (auto child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        if (auto entry = spacing_entry(child, id)) return entry;
+    }
+    return nullptr;
+}
+
+void enter_spacing(GtkWidget *entry, char const *text, bool leave = false)
+{
+    gtk_widget_set_visible(entry, true);
+    gtk_editable_set_text(GTK_EDITABLE(entry), text);
+    if (!leave) {
+        g_signal_emit_by_name(entry, "activate");
+        return;
+    }
+    auto controllers = gtk_widget_observe_controllers(gtk_widget_get_parent(entry));
+    for (unsigned i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+        auto controller = g_list_model_get_item(controllers, i);
+        if (GTK_IS_EVENT_CONTROLLER_FOCUS(controller)) g_signal_emit_by_name(controller, "leave");
+        g_object_unref(controller);
+    }
+    g_object_unref(controllers);
+}
+
+TEST_F(TypeSelectionCues, TextSpacingCalculationsOnlyAffectSelectedCharacters)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='260' height='110'>"
+        "<text id='type' x='10' y='40' font-size='20'>AB CDE</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    auto item = cast<SPItem>(doc->getObjectById("type"));
+    ASSERT_TRUE(item);
+    activate();
+    desktop->getSelection()->set(item);
+    desktop->setTool("/tools/text");
+    auto tool = SP_TEXT_CONTEXT(desktop->getTool());
+    ASSERT_TRUE(tool && tool->textItem() == item);
+    UI::Toolbar::TextToolbar toolbar;
+    toolbar.setDesktop(desktop.get());
+    auto cleanup = scope_exit([&] { toolbar.setDesktop(nullptr); desktop->setTool("/tools/select"); });
+    auto letters = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_letter_spacing_item");
+    auto words = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_word_spacing_item");
+    ASSERT_TRUE(letters && words);
+    auto select = [&] {
+        auto layout = te_get_layout(item);
+        tool->text_sel_start = layout->charIndexToIterator(5);
+        tool->text_sel_end = layout->charIndexToIterator(1);
+        desktop->emit_text_cursor_moved(tool);
+    };
+    select();
+    auto const original = sp_repr_save_buf(doc->getReprDoc());
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    doc->setModifiedSinceSave(false);
+    for (auto entry : {letters, words}) {
+        for (auto bad : {"1 pt +", "3 / 0", "2 em", "70%", "2 ptx", "-1000.1", "1000 + 1"}) {
+            SCOPED_TRACE(bad);
+            enter_spacing(entry, bad);
+            EXPECT_STREQ(gtk_editable_get_text(GTK_EDITABLE(entry)), bad);
+            EXPECT_EQ(desktop->messageStack()->currentMessageType(), WARNING_MESSAGE);
+            enter_spacing(entry, bad, true);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        }
+    }
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    for (auto entry : {letters, words}) {
+        select();
+        bool const letter = entry == letters;
+        enter_spacing(entry, letter ? "-3 pt : 2" : "1/8 in + 3 pt", !letter);
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_te_get_string_multiline(item), "AB CDE");
+        for (int index = 0; index < 6; ++index) {
+            SCOPED_TRACE(index);
+            auto style = sp_te_style_at_position(item, te_get_layout(item)->charIndexToIterator(index));
+            ASSERT_TRUE(style);
+            auto const check = [&](SPILengthOrNormal const &spacing) {
+                if (index == 0 || index == 5) {
+                    EXPECT_TRUE(spacing.normal);
+                } else {
+                    EXPECT_EQ(spacing.unit, SP_CSS_UNIT_PX);
+                    EXPECT_NEAR(spacing.computed, letter ? -2 : 16, 1e-6);
+                }
+            };
+            if (letter) check(style->letter_spacing);
+            else check(style->word_spacing);
+        }
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), original);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
+TEST_F(TypeSelectionCues, TextSpacingCalculationsKeepTheLineHeightUnit)
+{
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/autoscrolldistance/value", -1000);
+    prefs->setInt("/tools/text/lineheight/display_unit", SP_CSS_UNIT_PT);
+    doc = SPDocument::createNewDocFromMem(std::string_view(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='260' height='200'>"
+        "<text id='lines' x='10' y='20' style='line-height:1.25'>Lines</text>"
+        "<text id='percent' x='10' y='50' style='line-height:125%'>Percent</text>"
+        "<text id='em' x='10' y='80' style='line-height:1.25em'>Em</text>"
+        "<text id='ex' x='10' y='110' style='line-height:2.5ex'>Ex</text>"
+        "<text id='length' x='10' y='140' style='line-height:20px'>Length</text></svg>"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    activate();
+    UI::Toolbar::TextToolbar toolbar;
+    auto entry = spacing_entry(GTK_WIDGET(toolbar.gobj()), "_line_height_item");
+    ASSERT_TRUE(entry);
+    struct Example { char const *id, *bad, *good; int unit; double expected; };
+    for (auto const &example : {
+             Example{"lines", "1 mm", "3 lines / 2", SP_CSS_UNIT_NONE, 1.5},
+             Example{"percent", "1 em", "100% + 5^2 * 2", SP_CSS_UNIT_PERCENT, 1.5},
+             Example{"em", "1 pt", "3 em / 2", SP_CSS_UNIT_EM, 1.5},
+             Example{"ex", "100%", "2 ex + 1", SP_CSS_UNIT_EX, 3.},
+             // A bare 3 here is three displayed points. Store the resulting length in px.
+             Example{"length", "3 lines", "1/4 in + 3", SP_CSS_UNIT_PX, 28.}}) {
+        SCOPED_TRACE(example.id);
+        auto item = cast<SPItem>(doc->getObjectById(example.id));
+        ASSERT_TRUE(item);
+        desktop->getSelection()->set(item);
+        desktop->setTool("/tools/text");
+        auto tool = SP_TEXT_CONTEXT(desktop->getTool());
+        ASSERT_TRUE(tool && tool->textItem() == item);
+        toolbar.setDesktop(desktop.get());
+        auto cleanup = scope_exit([&] { toolbar.setDesktop(nullptr); desktop->setTool("/tools/select"); });
+        tool->placeCursor(item, te_get_layout(item)->begin());
+        auto const before = sp_repr_save_buf(doc->getReprDoc());
+        DocumentUndo::setUndoSensitive(doc.get(), true);
+        DocumentUndo::clearUndo(doc.get());
+        for (auto bad : {example.bad, "1 - 2", "4 *", "2^", "10001"}) {
+            SCOPED_TRACE(bad);
+            enter_spacing(entry, bad);
+            EXPECT_STREQ(gtk_editable_get_text(GTK_EDITABLE(entry)), bad);
+            EXPECT_EQ(desktop->messageStack()->currentMessageType(), WARNING_MESSAGE);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        }
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+        enter_spacing(entry, example.good);
+        doc->ensureUpToDate();
+        EXPECT_EQ(item->style->line_height.unit, example.unit);
+        EXPECT_NEAR(item->style->line_height.value, example.expected, 1e-6);
+        ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+        doc->ensureUpToDate();
+        EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    }
+}
+
 TEST_F(TypeSelectionCues, FillKeepsAnchorsSelectedButOnlyChosenAnchorsShowBezierHandles)
 {
     auto prefs = Preferences::get();
@@ -2993,6 +3158,72 @@ TEST(TypeUnits, ConvertingBothSelectorsDoesNotEditTheText)
     toolbar.setSize(2);
     EXPECT_EQ(edits, 1);
     EXPECT_DOUBLE_EQ(toolbar.getSize(), 2);
+}
+
+TEST(TypeUnits, FontSizeCalculationsRespectUnitsAndRejectPartialEdits)
+{
+    if (g_strcmp0(g_getenv("INKSCAPE_TEST_GUI"), "1")) GTEST_SKIP();
+    if (!Application::exists()) Application::create(false);
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto prefs = Preferences::get();
+    auto restore = prefs->temporaryPreferences();
+    prefs->setInt("/options/font/unitType", SP_CSS_UNIT_PT);
+    prefs->setInt("/dialogs/textandfont/maxFontSize", 100);
+    UI::Widget::FontSizeSelector toolbar, panel;
+    int edits = 0;
+    int last_unit = -1;
+    auto edit = [](UI::Widget::FontSizeSelector &selector, char const *text, bool valid = true) {
+        SCOPED_TRACE(text);
+        auto combo = dynamic_cast<UI::Widget::NumberComboBox *>(selector.get_first_child());
+        ASSERT_TRUE(combo);
+        auto &spin = combo->get_entry();
+        Gtk::Entry *editor = nullptr;
+        for (auto child = spin.get_first_child(); child; child = child->get_next_sibling()) {
+            editor = dynamic_cast<Gtk::Entry *>(child);
+            if (editor) break;
+        }
+        ASSERT_TRUE(editor);
+        editor->set_visible(true);
+        editor->set_text(text);
+        EXPECT_FALSE(editor->has_css_class("error"));
+        g_signal_emit_by_name(editor->gobj(), "activate");
+        EXPECT_EQ(editor->has_css_class("error"), !valid);
+        if (valid) return;
+        EXPECT_EQ(editor->get_text(), text);
+        // Leaving the field retries the commit even after Enter rejected it.
+        auto controllers = gtk_widget_observe_controllers(spin.gobj());
+        for (guint i = 0; i < g_list_model_get_n_items(controllers); ++i) {
+            auto controller = g_list_model_get_item(controllers, i);
+            if (GTK_IS_EVENT_CONTROLLER_FOCUS(controller)) g_signal_emit_by_name(controller, "leave");
+            g_object_unref(controller);
+        }
+        g_object_unref(controllers);
+    };
+    for (auto selector : {&toolbar, &panel}) {
+        selector->setSize(12.345678);
+        selector->signal_size_changed().connect([&](double, int unit) { ++edits; last_unit = unit; });
+        for (auto text : {"6*", "12 / 0", "2mmx", "25%", "-1", "0.0001", "2 in"}) {
+            edit(*selector, text, false);
+            EXPECT_EQ(selector->getSize(), 12.345678);
+            EXPECT_EQ(edits, 0);
+        }
+    }
+    edit(toolbar, "2mm");
+    EXPECT_NEAR(toolbar.getSize(), 2 * 72. / 25.4, 1e-8);
+    edit(panel, "1/8 in + 3 pt");
+    EXPECT_NEAR(panel.getSize(), 12., 1e-8);
+    EXPECT_EQ(last_unit, SP_CSS_UNIT_PT);
+    prefs->setInt("/options/font/unitType", SP_CSS_UNIT_MM);
+    EXPECT_EQ(edits, 2);
+    edit(panel, "(1 in + 25.4) / 2");
+    EXPECT_NEAR(panel.getSize(), 25.4, 1e-8);
+    edit(toolbar, "2^3:2");
+    EXPECT_EQ(toolbar.getSize(), 4.);
+    edit(toolbar, "12/2");
+    EXPECT_EQ(toolbar.getSize(), 6.);
+    EXPECT_EQ(last_unit, SP_CSS_UNIT_MM);
+    EXPECT_EQ(edits, 5);
 }
 
 } // namespace
