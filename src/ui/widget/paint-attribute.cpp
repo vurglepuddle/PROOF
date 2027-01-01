@@ -45,7 +45,6 @@
 #include "ui/tools/marker-tool.h"
 #include "ui/widget/paint-switch.h"
 #include "ui/widget/popover-utils.h"
-#include "util/expression-evaluator.h"
 #include "xml/attribute-record.h"
 #include "xml/sp-css-attr.h"
 
@@ -752,15 +751,10 @@ void PaintAttribute::insert_widgets(InkPropertyGrid& grid) {
         combo->connect_edit([this,combo] { edit_marker(combo->get_loc(), _desktop); });
     }
 
-    //TODO: unit-specific adj?
-    _stroke_width.set_evaluator_function([this](auto& text) {
-        auto unit = _unit_selector.getUnit();
-        auto result = ExpressionEvaluator(text.c_str(), unit).evaluate();
-        // check if the output dimension corresponds to the input unit
-        if (result.dimension != (unit->isAbsolute() ? 1 : 0) ) {
-            throw EvaluatorException("Input dimensions do not match with parameter dimensions.", "");
-        }
-        return result.value;
+    _stroke_width.set_tooltip_text(_("Stroke width. Try 1/8 in or 2 pt + 3 px."));
+    _stroke_width.set_evaluator_function([this](Glib::ustring const &text) {
+        auto const unit = _unit_selector.get_selected() == _hairline_item ? nullptr : _unit_selector.getUnit();
+        return parse_stroke_width(text, _stroke_width, unit, _desktop);
     });
     auto set_stroke = [this](double width) {
         if (!can_update()) return;

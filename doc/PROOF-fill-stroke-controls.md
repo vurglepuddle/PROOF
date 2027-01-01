@@ -154,6 +154,13 @@ different widths temporarily shows **%**. Going back to an ordinary stroke
 restores your chosen unit. The compact paint controls also keep the
 chosen length unit across a visit to a hairline stroke.
 
+In **Stroke Style** and the compact paint controls, type a width or a
+calculation such as `1/8 in + 3 pt`. Bare numbers use the selected unit.
+Ratios such as `6:2` and powers such as `2^3` still work. In **%** mode,
+`100% / 2` halves each ordinary stroke. A length of `0` deliberately sets
+the width to zero. An unfinished calculation such as `6*` or `6/` leaves
+the artwork, dash pattern and Undo history alone.
+
 The compact controls and the status bar follow the Stroke preference,
 or the document ruler when no unit is set. A unit you choose locally
 stays in that control for the drawing, including when the panel is

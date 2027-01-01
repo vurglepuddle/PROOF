@@ -440,6 +440,112 @@ TEST_F(StrokeStyleTest, CompactWidthUnitsLeaveDashesAndNonScalingStrokesAlone)
     EXPECT_FALSE(DocumentUndo::undo(doc.get()));
 }
 
+TEST_F(StrokeStyleTest, WidthExpressionsProtectArtworkInBothEditors)
+{
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->setString("/options/units/stroke", "pt");
+    auto doc = SPDocument::createNewDocFromMem(std::string_view(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <path id="wide" d="M0 10H80" style="stroke:#123;stroke-width:8;stroke-dasharray:3,7;stroke-dashoffset:1"/>
+        <path id="narrow" d="M0 30H80" style="stroke:#123;stroke-width:4"/>
+      </svg>)"));
+    ASSERT_TRUE(doc);
+    doc->ensureUpToDate();
+    SPDesktop desktop(doc->getNamedView());
+    INKSCAPE.add_desktop(&desktop);
+    auto unregister = scope_exit([&] { INKSCAPE.remove_desktop(&desktop); });
+    auto wide = doc->getObjectById("wide");
+    auto narrow = doc->getObjectById("narrow");
+    ASSERT_TRUE(wide && narrow);
+    auto selection = desktop.getSelection();
+    selection->set(wide);
+    StrokeStyle panel;
+    panel.setDesktop(&desktop);
+    InkPropertyGrid grid;
+    PaintAttribute paint(PaintAttribute::AllParts, 0);
+    paint.insert_widgets(grid);
+    paint.set_document(doc.get());
+    paint.set_desktop(&desktop);
+    auto detach = scope_exit([&] { paint.set_desktop(nullptr); panel.setDesktop(nullptr); });
+    paint.update_from_object(wide);
+    pump();
+
+    auto width_field = [](Gtk::Widget &root) -> InkSpinButton * {
+        for (auto menu : collect<UnitMenu>(root)) {
+            if (!menu->get_item_count() || menu->get_string(menu->get_item_count() - 1) != _("Hairline")) continue;
+            auto spins = collect<InkSpinButton>(*menu->get_parent());
+            if (!spins.empty()) return spins.front();
+        }
+        return nullptr;
+    };
+    auto full = width_field(panel);
+    auto compact = width_field(grid);
+    ASSERT_TRUE(full && compact);
+    DocumentUndo::setUndoSensitive(doc.get(), true);
+    DocumentUndo::clearUndo(doc.get());
+    DocumentUndo::clearRedo(doc.get());
+    doc->setModifiedSinceSave(false);
+    auto const before = sp_repr_save_buf(doc->getReprDoc());
+    for (auto spin : {full, compact}) {
+        SCOPED_TRACE(spin == full ? "Stroke style" : "Compact");
+        ASSERT_NEAR(spin->get_value(), 6, 1e-5);
+        auto entries = collect<Gtk::Entry>(*spin);
+        ASSERT_EQ(entries.size(), 1u);
+        auto entry = entries.front();
+        for (auto input : {"6*", "6/", "6+", "6:", "2^", "1/0", "4mm * 3px", "4ptx", "20%", "-1", "1000001"}) {
+            SCOPED_TRACE(input);
+            entry->set_visible(true);
+            entry->set_text(input);
+            g_signal_emit_by_name(entry->gobj(), "activate");
+            EXPECT_EQ(entry->get_text(), input);
+            EXPECT_NEAR(spin->get_value(), 6, 1e-5);
+            EXPECT_EQ(desktop.messageStack()->currentMessageType(), WARNING_MESSAGE);
+            leave_entry(*spin);
+            EXPECT_NEAR(spin->get_value(), 6, 1e-5);
+            EXPECT_EQ(sp_repr_save_buf(doc->getReprDoc()), before);
+        }
+    }
+    EXPECT_FALSE(doc->isModifiedSinceSave());
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+
+    auto edit = [&](InkSpinButton &spin, char const *input) {
+        auto entries = collect<Gtk::Entry>(spin);
+        ASSERT_EQ(entries.size(), 1u);
+        entries.front()->set_text(input);
+        leave_entry(spin);
+        doc->ensureUpToDate();
+    };
+    edit(*compact, "1/8 in + 3 pt");
+    EXPECT_NEAR(wide->style->stroke_width.computed, 16, 1e-5);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+    EXPECT_NEAR(wide->style->stroke_width.computed, 8, 1e-5);
+
+    selection->set(narrow);
+    panel.selectionChangedCB();
+    edit(*full, "2^3:2");
+    EXPECT_NEAR(narrow->style->stroke_width.computed, 4 * 96. / 72, 1e-5);
+    edit(*full, "0");
+    EXPECT_DOUBLE_EQ(narrow->style->stroke_width.computed, 0);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    doc->ensureUpToDate();
+
+    selection->set(wide);
+    selection->add(narrow);
+    panel.selectionChangedCB();
+    ASSERT_DOUBLE_EQ(full->get_value(), 100);
+    edit(*full, "2 mm");
+    EXPECT_DOUBLE_EQ(full->get_value(), 100);
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+    edit(*full, "100% / 2");
+    EXPECT_NEAR(wide->style->stroke_width.computed, 4, 1e-5);
+    EXPECT_NEAR(narrow->style->stroke_width.computed, 2, 1e-5);
+    EXPECT_DOUBLE_EQ(full->get_value(), 100);
+    ASSERT_TRUE(DocumentUndo::undo(doc.get()));
+    EXPECT_FALSE(DocumentUndo::undo(doc.get()));
+}
+
 TEST_F(StrokeStyleTest, WidthEditReportsChangedCloneSpacingOnItsOwnDesktop)
 {
     auto restore = Preferences::get()->temporaryPreferences();

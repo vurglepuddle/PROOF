@@ -53,6 +53,8 @@ void set_scaled_dash(SPCSSAttr* css, int ndash, const double *dash, double offse
 double dash_edit_scale(SPItem const &item, double *current_scale = nullptr);
 std::vector<double> parse_dash_pattern(const Glib::ustring& input);
 double calc_scale_line_width(double width_typed, const SPItem* item, const Util::Unit* unit);
+/// Validate a typed width before the adjustment can clamp it and change the artwork.
+double parse_stroke_width(Glib::ustring const &text, InkSpinButton &spin, Util::Unit const *unit, SPDesktop *desktop);
 
 class DashSelector;
 class MarkerComboBox;

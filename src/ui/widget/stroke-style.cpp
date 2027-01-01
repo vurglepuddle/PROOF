@@ -17,6 +17,8 @@
  */
 
 #include "stroke-style.h"
+#include <algorithm>
+#include <limits>
 #include <glibmm/markup.h>
 #include <utility>
 
@@ -33,6 +35,7 @@
 #include "document.h"
 #include "fill-or-stroke.h"
 #include "inkscape.h"
+#include "message-stack.h"
 #include "object/even-stroke.h"
 #include "object/sp-namedview.h"
 #include "object/sp-shape.h"
@@ -43,6 +46,7 @@
 #include "object/stroke-plan.h"
 #include "style.h"
 #include "svg/css-ostringstream.h"
+#include "ui/accessible-status.h"
 #include "ui/clone-dash-notice.h"
 #include "ui/dialog-events.h"
 #include "ui/dialog/dialog-base.h"
@@ -54,6 +58,7 @@
 #include "ui/widget/style/marker-combo-box.h"
 #include "ui/widget/unit-menu.h"
 #include "util/display-units.h"
+#include "util/expression-evaluator.h"
 #include "widgets/style-utils.h"
 
 using Inkscape::DocumentUndo;
@@ -267,7 +272,7 @@ StrokeStyle::StrokeStyle() :
 // stroke_width_set_unit will be removed (because ScalarUnit takes care of conversions itself)
     widthAdj = Gtk::Adjustment::create(1.0, 0.0, 1000.0, 0.1, 10.0, 0.0);
     widthSpin = Gtk::make_managed<SpinButton>(widthAdj, 0.1, 3);
-    widthSpin->set_tooltip_text(_("Stroke width"));
+    widthSpin->set_tooltip_text(_("Stroke width. Try 1/8 in or 2 pt + 3 px. In percent mode, try 100% / 2."));
     widthSpin->set_visible(true);
     spw_label(table, C_("Stroke width", "_Width"), 0, i, widthSpin);
 
@@ -286,6 +291,10 @@ StrokeStyle::StrokeStyle() :
         unitSelector->setUnit(_old_unit->abbr);
     }
     widthSpin->setUnitMenu(unitSelector);
+    widthSpin->set_evaluator_function([this](Glib::ustring const &text) {
+        auto const unit = isHairlineSelected() ? nullptr : unitSelector->getUnit();
+        return parse_stroke_width(text, *widthSpin, unit, this->desktop);
+    });
     unitSelector->signal_changed().connect(sigc::mem_fun(*this, &StrokeStyle::unitChangedCB));
     unitSelector->set_visible(true);
 
@@ -989,6 +998,28 @@ void set_scaled_dash(SPCSSAttr* css, int ndash, const double *dash, double offse
         sp_repr_css_set_property(css, "stroke-dasharray", "none");
         sp_repr_css_set_property(css, "stroke-dashoffset", nullptr);
     }
+}
+
+double parse_stroke_width(Glib::ustring const &text, InkSpinButton &spin, Util::Unit const *unit, SPDesktop *desktop)
+{
+    using Util::ExpressionEvaluator;
+    if (!unit) throw Util::EvaluatorException("Hairline has no editable width", nullptr);
+    auto const width = ExpressionEvaluator::evaluateInput(text.raw(), *unit, ExpressionEvaluator::Syntax::Extended);
+    auto const &adjustment = spin.get_adjustment();
+    auto const high = adjustment->get_upper();
+    // A converted length can round just above the upper limit. Never turn a
+    // negative or incomplete width into zero, which would remove the stroke.
+    if (width && *width >= adjustment->get_lower() &&
+        *width <= high + 4 * std::numeric_limits<double>::epsilon() * high) {
+        return std::min(*width, high);
+    }
+
+    auto const message = unit->abbr == "%" ? _("Stroke width unchanged. Enter a percentage such as 100% / 2.")
+                                           : _("Stroke width unchanged. Enter a length such as 1/8 in or 2 pt + 3 px.");
+    if (desktop && desktop->messageStack()) desktop->messageStack()->flash(WARNING_MESSAGE, message);
+    announce_status(spin, message);
+    // InkSpinButton treats an exception as a rejected edit on both Enter and focus loss.
+    throw Util::EvaluatorException("Invalid stroke width", nullptr);
 }
 
 double calc_scale_line_width(double width_typed, const SPItem* item, const Unit* unit) {
