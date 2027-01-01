@@ -625,6 +625,66 @@ TEST_F(PdfExportSettingsTest, PresetShowsChangesAndRestoresEveryOption)
     }
 }
 
+TEST_F(PdfExportSettingsTest, PrintFieldsAcceptLengthsFractionsAndArithmetic)
+{
+    if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
+    gtk_init();
+    Gtk::init_gtkmm_internals();
+    auto out = output();
+    ASSERT_TRUE(out);
+    auto restore = Preferences::get()->temporaryPreferences();
+    Preferences::get()->remove(PRESETS);
+    auto expected = PdfExportSettings::defaults(*out);
+    expected.page_bleed = false;
+    expected.trim_marks = true;
+    expected.resolution = 457;
+    expected.apply(*out);
+    auto const accepted = run_options(*out, "PdfSave", [&](Gtk::Dialog &dialog) {
+        auto sections = control<Gtk::ListBox>(dialog, "PdfSections");
+        auto link = control<Gtk::CheckButton>(dialog, "PdfLinkBleedSides");
+        auto top = control<Gtk::SpinButton>(dialog, "PdfBleedTop");
+        auto left = control<Gtk::SpinButton>(dialog, "PdfBleedLeft");
+        auto offset = control<Gtk::SpinButton>(dialog, "PdfTrimMarkOffset");
+        auto weight = control<Gtk::SpinButton>(dialog, "PdfTrimMarkWeight");
+        auto dpi = control<Gtk::SpinButton>(dialog, "PdfResolution");
+        ASSERT_TRUE(sections && link && top && left && offset && weight && dpi);
+        for (auto field : {top, left, offset, weight, dpi}) {
+            EXPECT_FALSE(field->get_numeric());
+            EXPECT_FALSE(field->get_tooltip_text().empty());
+        }
+        sections->select_row(*sections->get_row_at_index(2));
+        link->set_active(true);
+        top->set_text("20 in");
+        top->update();
+        EXPECT_DOUBLE_EQ(left->get_value(), 1440);
+        top->set_text("3 mm");
+        top->update();
+        EXPECT_DOUBLE_EQ(top->get_value(), 8.5);
+        EXPECT_DOUBLE_EQ(left->get_value(), 8.5);
+        link->set_active(false);
+        left->set_text("1/8 in");
+        offset->set_text("2 in");
+        offset->update();
+        EXPECT_DOUBLE_EQ(offset->get_value(), 144);
+        offset->set_text("20 mm + 3 pt");
+        weight->set_text("1pt / 4");
+        sections->select_row(*sections->get_row_at_index(4));
+        for (auto bad : {"12pt", "72 /", "301 / 2", "2ppi * 3ppi", "1 / 0", "10000 + .01"}) {
+            dpi->set_text(bad);
+            dpi->update();
+            EXPECT_EQ(dpi->get_text(), bad);
+            EXPECT_EQ(dpi->get_value_as_int(), 457);
+        }
+        dpi->set_text("150 ppi * 2");
+    });
+    ASSERT_TRUE(accepted);
+    expected.custom_bleed = {8.5, 8.5, 8.5, 9};
+    expected.trim_mark_offset = 59.69;
+    expected.trim_mark_weight = 0.25;
+    expected.resolution = 300;
+    expect_settings(PdfExportSettings::load(*out), expected);
+}
+
 TEST_F(PdfExportSettingsTest, PendingNumbersOnSave)
 {
     if (g_strcmp0(g_getenv("PROOF_SHOW_WINDOWS"), "1")) GTEST_SKIP();
@@ -5142,7 +5202,8 @@ TEST_F(PdfExportSettingsTest, RejectedLinkedBleedKeepsTheOtherSides)
             EXPECT_TRUE(summary->get_text().find(line) != Glib::ustring::npos);
         };
         link->set_active(true);
-        for (auto text : {"1441", ""}) {
+        for (auto text : {"1441", "", "3 mm +", "1/0", "3cm * 5pt", "2ppi", "0.001 mm", "1e-20", "-1e-20",
+                          "20in + 0.001pt"}) {
             SCOPED_TRACE(text);
             sections->select_row(*sections->get_row_at_index(2));
             ASSERT_TRUE(top->grab_focus());

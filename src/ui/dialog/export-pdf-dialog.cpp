@@ -11,6 +11,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <set>
 #include <string_view>
@@ -52,6 +53,7 @@
 #include "inkscape.h"
 #include "preferences.h"
 #include "ui/dialog-run.h"
+#include "util/expression-evaluator.h"
 
 namespace Inkscape::UI::Dialog {
 
@@ -1017,9 +1019,15 @@ bool confirm_removal(Gtk::Window &parent, Glib::ustring const &name, Glib::ustri
 class PdfNumber : public Gtk::SpinButton
 {
 public:
-    PdfNumber()
+    enum class Kind { Length, Resolution };
+
+    explicit PdfNumber(Kind kind = Kind::Length)
+        : _kind(kind)
     {
         set_update_policy(UpdatePolicy::IF_VALID);
+        set_tooltip_text(kind == Kind::Length
+            ? _("Enter points, a length such as 3 mm or 1/8 in, or a calculation such as 3 mm + 2 pt.")
+            : _("Enter a whole resolution in ppi or a calculation such as 150 * 2."));
         signal_input().connect([this](double &value) {
             _unfinished = !read(value);
             return _unfinished ? GTK_INPUT_ERROR : 1;
@@ -1029,16 +1037,28 @@ public:
 
     bool read(double &value) const
     {
-        auto const text = get_text();
-        char *end = nullptr;
-        value = g_strtod(text.c_str(), &end);
+        static auto const ppi = Util::Unit::create("ppi");
+        auto const unit = _kind == Kind::Length ? Util::UnitTable::get().getUnit("pt") : ppi.get();
+        auto const parsed = Util::ExpressionEvaluator::evaluateInput(get_text().raw(), *unit);
+        if (!parsed) return false;
         double low, high;
         get_range(low, high);
-        return end != text.c_str() && !*end && std::isfinite(value) && low <= value && value <= high &&
-               (get_digits() || value == std::floor(value));
+        // An exact 2 in can convert to slightly more than the 144 pt
+        // maximum. Allow only round-off at the limits, before rounding
+        // distances to the hundredths shown by these controls.
+        auto const tolerance = 8 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(*parsed));
+        if (*parsed < low - tolerance || *parsed > high + tolerance) return false;
+        auto const bounded = std::clamp(*parsed, low, high);
+        if (_kind == Kind::Resolution) {
+            value = std::round(bounded);
+            return std::abs(value - bounded) <= tolerance;
+        }
+        value = std::round(bounded * 100) / 100;
+        return value != 0 || *parsed == 0;
     }
 
 private:
+    Kind const _kind;
     bool _unfinished = false;
 };
 
@@ -1532,7 +1552,6 @@ public:
             auto &amount = _bleed_amounts[i];
             amount.set_name(name);
             amount.set_digits(2);
-            amount.set_numeric();
             amount.set_width_chars(7);
             amount.set_range(0, PageBleed::MAXIMUM);
             amount.set_increments(1, 10);
@@ -1605,7 +1624,6 @@ public:
             title->set_mnemonic_widget(size);
             size.set_name(name);
             size.set_digits(2);
-            size.set_numeric();
             size.set_width_chars(6);
             row.append(*title);
             row.append(size);
@@ -1680,7 +1698,6 @@ public:
         _resolution.set_range(1, 10000);
         _resolution.set_increments(1, 10);
         _resolution.set_digits(0);
-        _resolution.set_numeric();
         _resolution.set_width_chars(5);
         _custom_resolution.append(_resolution);
         _custom_resolution.append(*label(_("ppi")));
@@ -1889,11 +1906,11 @@ private:
         };
         if (_bleed_sizes.get_visible()) {
             for (auto &field : _bleed_amounts) {
-                if (!accept(field, 2, _("Enter a bleed from 0 to 1440 pt."))) return false;
+                if (!accept(field, 2, _("Enter 0 or a bleed from 0.01 to 1440 pt, such as 3 mm."))) return false;
             }
         }
         if (_mark_sizes.get_visible() &&
-            !accept(_mark_offset, 2, _("Enter an offset from 0 to 144 pt."))) return false;
+            !accept(_mark_offset, 2, _("Enter 0 or an offset from 0.01 to 144 pt, such as 1/8 in."))) return false;
         if (_weight_size.get_visible() &&
             !accept(_mark_weight, 2, _("Enter a mark weight from 0.1 to 2 pt."))) return false;
         if (_custom_resolution.get_visible() && _resolution.get_sensitive() &&
@@ -2454,7 +2471,7 @@ private:
     Gtk::CheckButton _rasterize;
     Gtk::ComboBoxText _resolution_preset;
     Gtk::Box _custom_resolution{Gtk::Orientation::HORIZONTAL, 6};
-    PdfNumber _resolution;
+    PdfNumber _resolution{PdfNumber::Kind::Resolution};
     Gtk::Label _number_warning;
     Gtk::ListBox _sections;
     Gtk::Stack _pages;

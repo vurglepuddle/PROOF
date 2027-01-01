@@ -92,6 +92,10 @@ The command line never opens it.
   Enter. If an active size or resolution is empty or out of range, the
   dialog selects the field and explains the range. Switching off that
   option keeps its previous value. Resolution uses whole ppi.
+- Custom bleed, mark offset and line weight take lengths such as `3 mm`,
+  `1/8 in` or `20mm + 3pt`. Plain numbers are points. PROOF converts
+  lengths to hundredths of a point. Enter an explicit zero for no bleed
+  or offset. Custom resolution accepts expressions like `150ppi * 2`.
 - The dialog stages values in `PdfExportSettings`. Accepting it writes
   them to the extension. Cancel discards the changes and stops the save.
 
