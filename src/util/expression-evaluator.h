@@ -33,6 +33,7 @@
 #include "util/units.h"
 
 #include <exception>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <glib.h>
@@ -142,10 +143,17 @@ public:
     
     EvaluatorQuantity evaluate();
 
+    /// Complete field input with arithmetic, compatible unit suffixes
+    /// and no implicit zero for unfinished entries. Bare numbers are in
+    /// the display unit. Returns no value on invalid input.
+    static std::optional<double> evaluateInput(std::string const &input, Unit const &display);
+
 private:
     const char *string;
     Unit const *unit;
     
+    ExpressionEvaluator(char const *text, Unit const *display, bool field);
+    bool _field;
     EvaluatorToken current_token;
     const char *start_of_current_token;
     
@@ -165,7 +173,7 @@ private:
     static bool isUnitIdentifierStart(gunichar c);
     static int getIdentifierSize(const char *s, int start);
     
-    static bool resolveUnit(const char *identifier, EvaluatorQuantity *result, Unit const *unit);
+    bool resolveUnit(const char *identifier, EvaluatorQuantity *result, Unit const *unit);
     
     void throwError(const char *msg);
 };

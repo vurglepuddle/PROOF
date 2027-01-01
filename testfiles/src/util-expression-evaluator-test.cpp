@@ -48,6 +48,57 @@ TEST_P(evaluateString, testResult)
     //EXPECT_EQ(res.dimension, test.dimension); // FIXME: This is often a negative number (except it cant be)
 }
 
+TEST(FieldExpression, LengthsAndFractionsUseTheDisplayedUnit)
+{
+    auto const pt = UnitTable::get().getUnit("pt");
+    auto check = [&](char const *input, double expected) {
+        SCOPED_TRACE(input);
+        auto const result = ExpressionEvaluator::evaluateInput(input, *pt);
+        ASSERT_TRUE(result);
+        EXPECT_NEAR(*result, expected, 1e-9);
+    };
+    check("0", 0);
+    check("12 / 2", 6);
+    check("20mm + 3pt", 20 * 72 / 25.4 + 3);
+    check("7 + 2.5", 9.5);
+    check("3in / 4", 54);
+    check("1/8 in", 9);
+    check("-1/8 in", -9);
+    check("+1/8 in", 9);
+    check("(1/8 in) * 2", 18);
+    check("3mm + 1/8in", 3 * 72 / 25.4 + 9);
+    check("1/8e2", 1.0 / 800);
+    check("1 / 8 IN + 1 pt", 10);
+    check("(1/8) in", 9);
+    check(" 2 * (3mm + 1) ", 2 * (3 * 72 / 25.4 + 1));
+    check("2pc - 4px", 21);
+    check("1cm + 5MM", 15 * 72 / 25.4);
+    auto const ppi = Inkscape::Util::Unit::create("ppi");
+    EXPECT_EQ(ExpressionEvaluator::evaluateInput("150 ppi * 2", *ppi), 300);
+    EXPECT_EQ(ExpressionEvaluator::evaluateInput("600 / 2", *ppi), 300);
+    for (auto bad : {"12pt", "2ppi * 3ppi", "300ppi/2ppi", "1e-999", "\f\v"}) {
+        EXPECT_FALSE(ExpressionEvaluator::evaluateInput(bad, *ppi)) << bad;
+    }
+    auto const percent = Inkscape::Util::Unit::create("%");
+    EXPECT_EQ(ExpressionEvaluator::evaluateInput("100% / 2 + 5", *percent), 55);
+    EXPECT_FALSE(ExpressionEvaluator::evaluateInput("(5%)%", *percent));
+}
+
+TEST(FieldExpression, UnfinishedOrIncompatibleInputIsNeverAZero)
+{
+    auto const pt = UnitTable::get().getUnit("pt");
+    for (auto input : {"", "   ", "1+", "2mm -", "1 *", "1 /", "1/0", "2/(3-3)", "1/(1/0)",
+                       "2mm * 3in", "2mm / 3pt", "2/(3mm)", "1mmmmm", "2ptx", "5rad", "3em",
+                       "300ppi", "4%", "1e999", "1e-999", "1e-300 * 1e-300", "1/0mm", "1/(1e300 * 1e300)", "nan", "inf", "1.2.3", "(4",
+                       "0x10", "2^3", "1:4", "1in + 2turn", "1mm + 1ppi", "3 + ()"}) {
+        EXPECT_FALSE(ExpressionEvaluator::evaluateInput(input, *pt)) << input;
+    }
+    EXPECT_FALSE(ExpressionEvaluator::evaluateInput(std::string("2\0mm", 4), *pt));
+    EXPECT_FALSE(ExpressionEvaluator::evaluateInput(std::string(300, '0'), *pt));
+    // Existing free-form inputs keep their expression syntax.
+    EXPECT_EQ(ExpressionEvaluator("2^3").evaluate().value, 8);
+}
+
 // clang-format off
 INSTANTIATE_TEST_SUITE_P(expressionEvaluation, evaluateString, testing::Values(
       _P(in, "2",         2.0   )

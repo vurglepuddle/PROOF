@@ -29,6 +29,7 @@
 
 #include "util/expression-evaluator.h"
 
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 
@@ -47,9 +48,14 @@ EvaluatorToken::EvaluatorToken()
     value.fl = 0;
 }
 
-ExpressionEvaluator::ExpressionEvaluator(const char *string, Unit const *unit) :
-    string(string),
-    unit(unit)
+ExpressionEvaluator::ExpressionEvaluator(char const *text, Unit const *display)
+    : ExpressionEvaluator(text, display, false)
+{}
+
+ExpressionEvaluator::ExpressionEvaluator(char const *text, Unit const *display, bool field)
+    : string(text)
+    , unit(display)
+    , _field(field)
 {
     current_token.type  = TOKEN_END;
     
@@ -82,6 +88,7 @@ EvaluatorQuantity ExpressionEvaluator::evaluate()
     
     // Empty expression evaluates to 0
     if (acceptToken(TOKEN_END, nullptr)) {
+        if (_field) throwError("Empty field");
         return result;
     }
     
@@ -98,6 +105,23 @@ EvaluatorQuantity ExpressionEvaluator::evaluate()
         result.dimension  = default_unit_factor.dimension;
     }
     return result;
+}
+
+std::optional<double> ExpressionEvaluator::evaluateInput(std::string const &input, Unit const &display)
+{
+    // Bound recursion for pasted text. Fields use ordinary arithmetic
+    // only, with one physical dimension at most per term.
+    if (input.size() > 256 || input.find('\0') != std::string::npos ||
+        input.find_first_of("^:") != std::string::npos || !g_utf8_validate(input.c_str(), -1, nullptr)) {
+        return {};
+    }
+    try {
+        auto const result = ExpressionEvaluator(input.c_str(), &display, true).evaluate();
+        if (result.dimension != 1 || !std::isfinite(result.value)) return {};
+        return result.value;
+    } catch (EvaluatorException const &) {
+        return {};
+    }
 }
 
 EvaluatorQuantity ExpressionEvaluator::evaluateExpression()
@@ -136,6 +160,7 @@ EvaluatorQuantity ExpressionEvaluator::evaluateExpression()
         }
         
         evaluated_terms.value += (subtract ? -new_term.value : new_term.value);
+        if (_field && !std::isfinite(evaluated_terms.value)) throwError("Non-finite result");
     }
     
     return evaluated_terms;
@@ -153,13 +178,22 @@ EvaluatorQuantity ExpressionEvaluator::evaluateTerm()
         division = false )
     {
         EvaluatorQuantity new_exp_term = evaluateExpTerm();
-        
+        if (_field && new_exp_term.dimension && (division || evaluated_exp_terms.dimension)) {
+            throwError("Expected a scalar factor or divisor");
+        }
+
+        auto const before = evaluated_exp_terms.value;
         if (division) {
+            if (_field && new_exp_term.value == 0) throwError("Division by zero");
             evaluated_exp_terms.value     /= new_exp_term.value;
             evaluated_exp_terms.dimension -= new_exp_term.dimension;
         } else {
             evaluated_exp_terms.value     *= new_exp_term.value;
             evaluated_exp_terms.dimension += new_exp_term.dimension;
+        }
+        if (_field && (!std::isfinite(evaluated_exp_terms.value) ||
+            (evaluated_exp_terms.value == 0 && before != 0 && new_exp_term.value != 0))) {
+            throwError("Result out of range");
         }
     }
     
@@ -209,10 +243,26 @@ EvaluatorQuantity ExpressionEvaluator::evaluateFactor()
     EvaluatorToken consumed_token = EvaluatorToken();
 
     if (acceptToken(TOKEN_END, &consumed_token)) {
+        if (_field) throwError("Incomplete expression");
         return evaluated_factor;
     }
     else if (acceptToken(TOKEN_NUM, &consumed_token)) {
         evaluated_factor.value = consumed_token.value.fl;
+        // In a measurement "1/8 in" means "(1/8) in". Only take the
+        // fraction here when the next number has an explicit suffix.
+        // Leave ordinary division (including "1 in / 8") to evaluateTerm.
+        if (_field && current_token.type == '/') {
+            auto next = *this;
+            next.acceptToken('/', nullptr);
+            EvaluatorToken divisor;
+            if (next.acceptToken(TOKEN_NUM, &divisor) && next.current_token.type == TOKEN_IDENTIFIER) {
+                if (divisor.value.fl == 0) throwError("Division by zero");
+                evaluated_factor.value /= divisor.value.fl;
+                if (!std::isfinite(evaluated_factor.value) ||
+                    (evaluated_factor.value == 0 && consumed_token.value.fl != 0)) throwError("Fraction out of range");
+                *this = next;
+            }
+        }
     } else if (acceptToken('(', nullptr)) {
         evaluated_factor = evaluateExpression();
         isExpected(')', nullptr);
@@ -231,6 +281,21 @@ EvaluatorQuantity ExpressionEvaluator::evaluateFactor()
         strncpy(identifier, consumed_token.value.c, consumed_token.value.size);
         identifier[consumed_token.value.size] = '\0';
         
+        if (_field) {
+            // UnitTable indexes the first two letters. Require the whole
+            // abbreviation so that e.g. a misspelling of mm cannot pass.
+            for (auto p = identifier; *p; ++p) *p = g_ascii_tolower(*p);
+            if (unit->abbr == identifier) {
+                // A field label like ppi or % also counts as an explicit
+                // unit, so it cannot appear as both factors of a product.
+                ++evaluated_factor.dimension;
+                return evaluated_factor;
+            }
+            auto const other = UnitTable::get().getUnit(identifier);
+            if (!unit->isAbsolute() || other->type != unit->type || other->abbr != identifier) {
+                throwError("Expected a compatible unit");
+            }
+        }
         if (resolveUnit(identifier, &result, unit)) {
             evaluated_factor.value      /= result.value;
             evaluated_factor.dimension  += result.dimension;
@@ -279,9 +344,14 @@ void ExpressionEvaluator::parseNextToken()
     } else {
         // Attempt to parse a numeric value
         char *endptr = nullptr;
+        if (_field) errno = 0;
         gdouble value = g_strtod(s, &endptr);
         
         if ( endptr && endptr != s ) {
+            if (_field && (errno == ERANGE || !std::isfinite(value) ||
+                           (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')))) {
+                throwError("Expected a finite decimal number");
+            }
             // A numeric could be parsed, use it
             current_token.value.fl = value;
             
@@ -373,7 +443,7 @@ bool ExpressionEvaluator::resolveUnit (const char* identifier,
         return true;
     }else if (!identifier) {
         result->value = 1;
-        result->dimension = unit->isAbsolute() ? 1 : 0;
+        result->dimension = _field || unit->isAbsolute() ? 1 : 0;
         return true;
     } else if (unit_table.hasUnit(identifier)) {
         Unit const *identifier_unit = unit_table.getUnit(identifier);
