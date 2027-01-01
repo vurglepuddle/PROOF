@@ -106,6 +106,25 @@ TEST(SvgBoxTest, testToFromString)
     ASSERT_EQ(box.write(), "7.559055118 3.779527559");
 }
 
+TEST(SvgBoxTest, ZeroSidesAndUnequalDisplayScales)
+{
+    SVGBox box;
+    EXPECT_TRUE(box.isZero());
+    box.set(0.);
+    EXPECT_TRUE(box.isZero());
+    ASSERT_TRUE(box.read("0% 0 0 0%", Geom::Scale(1)));
+    EXPECT_TRUE(box.isZero());
+    ASSERT_TRUE(box.read("0% 0 2% 0%", Geom::Scale(1)));
+    EXPECT_FALSE(box.isZero());
+    ASSERT_TRUE(box.read("4", Geom::Scale(1)));
+    EXPECT_EQ(box.toString("px", Geom::Scale(2, 3), 2), "12px 8px");
+    EXPECT_EQ(box.write(), "4");
+    box.readOrUnset(nullptr, Geom::Scale(1));
+    EXPECT_FALSE(box);
+    EXPECT_DOUBLE_EQ(box.top().computed, 0.);
+    EXPECT_DOUBLE_EQ(box.get(BOX_LEFT), 0.);
+}
+
 TEST(SvgBoxTest, testConfine)
 {
     SVGBox box;

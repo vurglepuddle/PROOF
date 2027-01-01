@@ -66,7 +66,11 @@ std::string SVGBox::toString(const std::string &unit, const Geom::Scale &doc_sca
     for (int i = 3; i >= 0; i--) {
         SVGLength val = _value[i];
         SVGLength fallback = _value[FALLBACK(i)];
-        if (i == BOX_TOP || (val != fallback) || write) {
+        // Top and right fallback values may be equal in the SVG but
+        // differ on paper when the two axes use different scales.
+        auto const different_axes = !unit.empty() && i == BOX_RIGHT && val.unit != SVGLength::PERCENT &&
+                                    doc_scale[Geom::X] != doc_scale[Geom::Y];
+        if (i == BOX_TOP || (val != fallback) || different_axes || write) {
             if (unit.size()) {
                 auto axis_scale = doc_scale[get_scale_axis((BoxSide)i)];
                 ret = std::string(val.toString(unit, axis_scale, precision, add_unit)) + " " + ret;
@@ -124,10 +128,12 @@ bool SVGBox::fromString(BoxSide side, const std::string &value, const std::strin
  */
 bool SVGBox::isZero() const
 {
-    return _value[0] == 0.0
-        && _value[1] == 0.0
-        && _value[2] == 0.0
-        && _value[3] == 0.0;
+    // SVGLength converts to bool to report whether it was specified.
+    // Inspect the actual lengths, including percentages before layout.
+    for (auto const &side : _value) {
+        if (side && side.value != 0) return false;
+    }
+    return true;
 }
 
 /**
@@ -157,6 +163,9 @@ void SVGBox::set(BoxSide side, double px, bool confine) {
 }
 
 void SVGBox::unset() {
+    // Page geometry also reads the individual sides directly. Undo can
+    // remove the attribute, so no previous measurement may survive it.
+    for (auto &side : _value) side = SVGLength{};
     _is_set = false;
 }
 
